@@ -34,14 +34,16 @@ to override discovery.
 Example `mriya.toml`:
 
 ```toml
-[scaleway]
 secret_key = "scw-secret-key-here"
 default_project_id = "11111111-2222-3333-4444-555555555555"
-
-[sync]
 ssh_identity_file = "~/.ssh/id_ed25519"
 ssh_user = "ubuntu"
 ```
+
+Configuration file keys are root-level and use the Rust field names, matching
+`ortho-config`'s file layer. Do not wrap them in `[scaleway]`, `[sync]`, or
+`[init]` tables: those sections are not read, so their values are silently
+ignored.
 
 ## Configuration validation
 
@@ -49,7 +51,7 @@ Mriya validates all required fields at startup. If a required field is missing,
 the error message includes guidance on how to provide the value:
 
 ```text
-missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to [scaleway] in mriya.toml
+missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to mriya.toml
 ```
 
 Required fields for Scaleway credentials: `secret_key`, `default_project_id`,
@@ -315,7 +317,7 @@ Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 - `SCW_CLOUD_INIT_USER_DATA_FILE` — path to a file containing cloud-init
   user-data (optional).
 
-In `mriya.toml`, configure one of the following under `[scaleway]`:
+In `mriya.toml`, configure one of the following root-level keys:
 
 - `cloud_init_user_data = "..."` (inline)
 - `cloud_init_user_data_file = "./cloud-init.yml"` (file-based)
@@ -396,30 +398,9 @@ on this volume to persist compiled dependencies across runs.
 An existing, formatted volume can be configured without running `mriya init`.
 The steps are:
 
-1. Start from a Block Storage volume in the same availability zone as the
-   instances. No volume type has verified support for this path: the attachment
-   payload sends no `volume_type`, Mriya's own creation code has only ever
-   asked for `b_ssd`, and an `sbs_volume` is expected to be rejected as the
-   warning above explains. If the volume has no filesystem yet, attach it to a
-   temporary instance and run `sudo mkfs.ext4 -F <device>` there, naming the
-   device; Scaleway's
-   [mount-a-volume guide](https://www.scaleway.com/en/docs/block-storage/how-to/mount-a-volume/)
-   covers identifying it. Formatting erases the volume, so confirm the device
-   name before running the command. `mriya init` would run the same
-   `mkfs.ext4 -F` invocation, but its creation step does not currently succeed.
-   Detach the volume from any other server before recording its ID, because
-   Mriya treats a volume as attachable by only one instance at a time (see
-   [Concurrency](#concurrency)). Then delete the temporary instance, and check
-   that its boot volume and any public IP it held are gone too; a leftover
-   instance, volume, or address stays billable. Mriya does not check the
-   filesystem or the attachment state: an unformatted volume fails to mount
-   silently (the mount discards its error), and cache routing is then skipped,
-   so builds write to the root disk instead.
-2. Record its ID in configuration, either by exporting
-   `SCW_DEFAULT_VOLUME_ID` with the volume's UUID as its value, or by setting
-   `default_volume_id` under `[scaleway]` in `mriya.toml`.
-3. Run the build command on the remote host, for example
-   `mriya run -- cargo build`.
+   ```toml
+   default_volume_id = "11111111-2222-3333-4444-555555555555"
+   ```
 
 The scripted request tests assert the current attachment payload, so they
 cannot detect the missing field. The rejection itself was observed live on
@@ -500,7 +481,6 @@ comes from configuration or the environment only.
 The example below is illustrative: it requests 50 GiB, or 53,687,091,200 bytes.
 
 ```toml
-[init]
 volume_size_gb = 50
 ```
 
