@@ -40,6 +40,7 @@ where
             .observe_async(PhaseKind::Allocate, self.backend.create(request))
             .await
             .map_err(RunError::Provision)?;
+        self.report_created(&handle, request);
         let networking = self.wait_for_ready_or_destroy(&handle).await?;
         let phase = RunPhase {
             handle: &handle,

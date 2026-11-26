@@ -5,7 +5,7 @@
 //! using the system `ssh` client, and tears the instance down. Remote exit
 //! codes are preserved so callers observe the same status locally.
 
-use std::{fmt::Display, time::Duration};
+use std::{fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
 use thiserror::Error;
@@ -17,6 +17,7 @@ mod phases;
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
+    provisioning::ProvisioningReporter,
     sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
 };
 
@@ -134,6 +135,11 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     pre_workload_command: Option<String>,
     /// Optional remote command run immediately after the workload.
     post_workload_command: Option<String>,
+    /// Receives the boot and cache allocation facts an operator should see.
+    ///
+    /// `None` by default, so an orchestrator built without a reporter keeps
+    /// the same silent behaviour.
+    reporter: Option<Arc<dyn ProvisioningReporter>>,
 }
 
 impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
@@ -169,6 +175,7 @@ where
             observer: Box::new(NoopObserver),
             pre_workload_command: None,
             post_workload_command: None,
+            reporter: None,
         }
     }
 
@@ -213,6 +220,31 @@ where
     /// Returns the observer this orchestrator reports to.
     #[must_use]
     pub fn observer(&self) -> &dyn RunObserver { self.observer.as_ref() }
+
+    /// Installs a reporter for the boot and cache allocation facts.
+    ///
+    /// For example, `with_reporter(Arc::new(StderrReporter::new(io::stderr())))`
+    /// makes a run print one boot line and one cache line after the instance
+    /// exists.
+    #[must_use]
+    pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
+        self.reporter = Some(reporter);
+        self
+    }
+
+    /// Reports the created instance before any readiness check runs.
+    ///
+    /// The handle is billing from this point, and the cache setting comes from
+    /// the request rather than the boot record.
+    pub(super) fn report_created(
+        &self,
+        handle: &InstanceHandle,
+        request: &InstanceRequest,
+    ) {
+        if let Some(reporter) = self.reporter.as_deref() {
+            reporter.instance_created(handle, request.volume_id.as_deref());
+        }
+    }
 
     /// Overrides the cloud-init polling interval.
     ///
