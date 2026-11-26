@@ -5,13 +5,11 @@ mod error;
 mod lifecycle;
 mod types;
 mod volume;
+mod volume_type;
 
 use std::time::Duration;
 
 use backend_impl::{PROVIDER_NAME, may_have_created};
-use lifecycle::InstanceSnapshot;
-use scaleway_rs::ScalewayApi;
-use types::{Action, Zone};
 
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
@@ -26,14 +24,12 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Overall budget for each readiness or teardown wait (five minutes).
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub use error::ScalewayBackendError;
+pub use error::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails, ScalewayBackendError};
+pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider_id};
 
 /// Backend that provisions instances through the Scaleway Instances API.
 #[derive(Clone)]
 pub struct ScalewayBackend {
-    /// SDK client used for image lookups; instance, volume, and user-data calls
-    /// bypass it and use direct HTTP requests.
-    api: ScalewayApi,
     /// Base URL for the Instances API calls made by direct HTTP request.
     /// Overridable within the crate so tests can target a loopback server.
     instance_api_base: String,
@@ -117,7 +113,6 @@ impl ScalewayBackend {
     ) -> Result<Self, ScalewayBackendError> {
         config.validate()?;
         Ok(Self {
-            api: ScalewayApi::new(&config.secret_key),
             instance_api_base: lifecycle::SCALEWAY_INSTANCE_API_BASE.to_owned(),
             config,
             test_run_id,
@@ -300,10 +295,11 @@ impl ScalewayBackend {
         &self,
         request: &InstanceRequest,
         image_id: &str,
-    ) -> Result<scaleway_rs::ScalewayInstance, ScalewayBackendError> {
+        plan: &crate::boot_volume::BootVolumePlan,
+    ) -> Result<super::lifecycle::create::CreatedServer, ScalewayBackendError> {
         use crate::bench::lifecycle::LifecycleEvent;
 
-        match self.create_instance_stopped(request, image_id).await {
+        match self.create_instance_stopped(request, image_id, plan).await {
             Ok(server) => {
                 self.notify_lifecycle(&LifecycleEvent::ResourceCreated {
                     provider: String::from(PROVIDER_NAME),
@@ -324,66 +320,6 @@ impl ScalewayBackend {
                 Err(err)
             }
         }
-    }
-
-    /// Attaches the requested cache volume and powers the instance on.
-    ///
-    /// Split from [`Backend::create`] so the failure path can report the
-    /// resource it leaves behind without repeating the finish steps.
-    async fn finish_creation(
-        &self,
-        request: &InstanceRequest,
-        server: &scaleway_rs::ScalewayInstance,
-        handle: &InstanceHandle,
-    ) -> Result<(), ScalewayBackendError> {
-        // Attach cache volume before powering on (instance is stopped)
-        if let Some(ref volume_id) = request.volume_id {
-            let root_volume_id = server
-                .volumes
-                .volumes
-                .get("0")
-                .map(|v| v.id.clone())
-                .ok_or_else(|| ScalewayBackendError::VolumeNotFound {
-                    volume_id: String::from("0"),
-                    zone: request.zone.clone(),
-                })?;
-            Self::validate_cache_volume_id(volume_id, &root_volume_id, handle)?;
-            self.attach_volume(handle, volume_id, root_volume_id)
-                .await?;
-        }
-
-        let snapshot = InstanceSnapshot {
-            id: server.id.clone().into(),
-            state: server.state.clone().into(),
-            allowed_actions: server
-                .allowed_actions
-                .iter()
-                .map(|action| Action::from(action.clone()))
-                .collect(),
-            public_ip: server.public_ip.as_ref().map(|ip| ip.address.clone()),
-        };
-
-        let zone = Zone::from(request.zone.as_str());
-        self.power_on_if_needed(&zone, &snapshot).await
-    }
-
-    /// Reports the resources a failed creation leaves behind and returns the
-    /// original error unchanged.
-    fn abandon_creation(
-        &self,
-        handle: &InstanceHandle,
-        err: ScalewayBackendError,
-    ) -> ScalewayBackendError {
-        use crate::bench::lifecycle::LifecycleEvent;
-        self.notify_lifecycle(&LifecycleEvent::AllocationUncertain {
-            provider: String::from(PROVIDER_NAME),
-            location: handle.zone.clone(),
-            reason: format!(
-                "instance {} was created but could not be finished: {err}",
-                handle.id
-            ),
-        });
-        err
     }
 }
 

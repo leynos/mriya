@@ -9,36 +9,67 @@
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
+    boot_volume::BootVolumePlan,
+    scaleway::lifecycle::CreatedInstance,
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
 impl Backend for ScalewayBackend {
     type Error = ScalewayBackendError;
 
+    fn preflight<'a>(
+        &'a self,
+        request: &'a InstanceRequest,
+    ) -> BackendFuture<'a, BootVolumePlan, Self::Error> {
+        Box::pin(async move { self.resolve_boot_plan(request).await })
+    }
+
     fn create<'a>(
         &'a self,
         request: &'a InstanceRequest,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
-            request.validate()?;
-            let image_id = self.resolve_image_id(request).await?;
+            // Resolve once: the plan and the image ID must come from the same
+            // reading of the catalogue, or a preflight and its create could
+            // disagree about the disk.
+            let resolved = self.resolve_plan_and_image(request).await?;
+            let plan = resolved.plan;
 
             let server = self
-                .create_instance_stopped_observed(request, &image_id)
+                .create_instance_stopped_observed(request, &resolved.image_id, &plan)
                 .await?;
 
             let handle = InstanceHandle {
                 id: server.id.clone(),
                 zone: request.zone.clone(),
+                boot_volume: None,
             };
 
             // A server that exists but cannot be finished is still a resource
             // that will bill. Report the failure as an uncertain allocation so
-            // the benchmark records an identifier to look for, rather than
-            // reporting that nothing was created.
-            match self.finish_creation(request, &server, &handle).await {
-                Ok(()) => Ok(handle),
-                Err(err) => Err(self.abandon_creation(&handle, err)),
+            // the benchmark records an identifier to look for, then attempt
+            // cleanup before returning the original reason.
+            let created = CreatedInstance {
+                request,
+                server: &server,
+                plan: &plan,
+                handle,
+            };
+            match self.finish_created_server(created).await {
+                Ok(finished) => Ok(finished),
+                Err(failure) => {
+                    self.notify_lifecycle(
+                        &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                            provider: String::from(PROVIDER_NAME),
+                            location: failure.handle.zone.clone(),
+                            reason: format!(
+                                "instance {} was created but could not be finished: {}",
+                                failure.handle.id, failure.error
+                            ),
+                        },
+                    );
+                    Err(self.clean_up_after_failed_create(failure).await)
+                }
             }
         })
     }
