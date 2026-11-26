@@ -52,22 +52,24 @@ code.
 - **Cloud-init provisioning** – Pass cloud-config YAML or a first-boot script
   inline or from a file, and Mriya waits for it to finish before running your
   command.
-- **Persistent cache volume** – Attach a Block Storage volume to each ephemeral
-  VM and route Cargo, Go, Python, and Node caches onto it so builds stay
-  incremental between runs. Neither half works against Scaleway today: volume
-  creation through `mriya init` fails, and attaching an `sbs_volume` is
-  expected to be rejected because the request omits `volume_type`. See
-  [Use an existing volume](docs/users-guide.md#use-an-existing-volume) for the
-  procedure and its limits, and
-  [issue #153](https://github.com/leynos/mriya/issues/153) for the migration.
+- **Persistent cache volume** – Create a Block Storage volume with `mriya init`
+  and attach it to each ephemeral VM with `volume_type: sbs_volume`, routing
+  Cargo, Go, Python, and Node caches onto it so builds stay incremental between
+  runs. Mriya resolves the guest disk by the volume's `volume-<uuid>` serial
+  and routes caches only after the mount is verified; teardown detaches the
+  volume before deleting the server. Legacy `b_ssd` volumes are refused. See
+  [Persistent cache volume](docs/users-guide.md#persistent-cache-volume) and
+  [Migrating a legacy cache volume](docs/cache-volume-migration.md).
 - **Attempted teardown with reported failures** – Whenever provisioning has
   returned a server handle, Mriya asks the provider to delete that server after
   the run, successful or not, and surfaces a teardown failure instead of
-  discarding it. Two cases escape that: a provisioning failure that never
-  yields a handle, and an interrupted run, because Mriya handles neither
-  `SIGINT` nor `SIGTERM` and Ctrl+C therefore exits without sending the delete.
-  Both can leave a server behind. What this establishes is narrower than
-  "guaranteed cleanup"; see
+  discarding it. A configured cache volume is unmounted and detached first,
+  because Scaleway deletes attached volumes with the server; if detachment
+  fails, the VM is retained and both IDs are reported. Two cases escape that: a
+  provisioning failure that never yields a handle, and an interrupted run,
+  because Mriya handles neither `SIGINT` nor `SIGTERM` and Ctrl+C therefore
+  exits without sending the delete. Both can leave a server behind. What this
+  establishes is narrower than "guaranteed cleanup"; see
   [Cleanup: what is and is not verified](docs/users-guide.md#cleanup-what-is-and-is-not-verified)
   and the
   [cost and resource lifetime](docs/users-guide.md#cost-and-resource-lifetime)
@@ -83,12 +85,12 @@ Implemented in code:
   configuration defaults or per-run `--instance-type` / `--image` overrides.
 - Inline and file-based cloud-init user-data, with Mriya waiting for cloud-init
   to finish before the remote command runs.
-- Attaching, mounting, and routing language caches onto a configured Block
-  Storage volume, with scripted coverage only. Attaching an `sbs_volume` is
-  expected to fail until the migration in
-  [issue #153](https://github.com/leynos/mriya/issues/153) adds the missing
-  `volume_type` field, so today only volumes matching the current payload can
-  be attached.
+- Creating a Block Storage volume through the Block Storage API, attaching and
+  detaching it with `volume_type: sbs_volume`, resolving the guest device by its
+  `volume-<uuid>` serial, and routing language caches only after the mount is
+  verified. Every request path has loopback coverage, and the mount and format
+  scripts have a fake-tool suite; no live run of this revision has been
+  recorded.
 - Git-aware rsync sync, streamed output, exit-code preservation, and attempted
   teardown.
 
@@ -109,17 +111,6 @@ Implemented but **not currently functional against Scaleway**:
   while the server was running, leaving it up. That probe used scratch patches
   for #176 and #177 to reach teardown, and the unmodified revision fails
   earlier, so the current revision's own teardown result is unverified.
-- **Cache attachment and creation are unsupported.**
-  [Issue #153](https://github.com/leynos/mriya/issues/153) reports that a live
-  attachment of an SBS volume was rejected because the payload omits
-  `volume_type`, and that `mriya init` fails because the Instances API no
-  longer supports `b_ssd` volume creation. No volume type has verified support
-  today, and Mriya does not detach the cache before teardown; Scaleway's
-  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
-  warns that an API deletion can delete attached volumes and advises detaching
-  first. Whether Mriya's deletion removes a cache volume is unverified. The
-  [user guide](docs/users-guide.md#use-an-existing-volume) gives the details
-  and the limits that apply to the existing-volume procedure.
 
 Planned, not implemented:
 
@@ -140,8 +131,11 @@ behaviours narrow that further: in the reported probe, the raw `DELETE` was
 rejected while the server was running
 ([issue #154](https://github.com/leynos/mriya/issues/154)); and an API
 deletion can delete attached volumes, according to Scaleway's
-[Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/), so
-cache survival through teardown is unverified.
+[Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/). Mriya
+therefore unmounts and detaches a configured cache, waits for the volume to
+report `available`, and only then deletes the server. The scripted tests assert
+that order and the recovery message; no live run of this revision has observed
+the cache surviving a teardown.
 
 Mriya does not inventory every resource a run can create, and it cannot destroy
 a server when provisioning fails after the create request succeeded but before
@@ -150,10 +144,8 @@ instance on. Root storage is chosen by the provider rather than by Mriya, so
 its type and size are implicit. The live reports above used scratch patches for
 issues 176 and 177 so that the later paths could be reached.
 
-Three open issues track the gap:
+Two open issues track the gap:
 
-- [#153](https://github.com/leynos/mriya/issues/153) — migrate cache volumes to
-  the supported Block Storage API.
 - [#154](https://github.com/leynos/mriya/issues/154) — verify complete teardown
   and recover partial provisioning.
 - [#155](https://github.com/leynos/mriya/issues/155) — make boot-volume type and

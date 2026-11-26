@@ -72,13 +72,23 @@ turned into a new unticked task or a reversed tick.
   volume and retain files created in the first run.
   - Evidence: attach and detach request bodies are asserted against a loopback
     HTTP stub, and the mount and routing steps are scripted. No test performs
-    two consecutive runs, so file retention across runs is unverified. Volume
-    creation still uses the Instances API `b_ssd` contract, and the attachment
-    payload omits the `volume_type` that API expects for an `sbs_volume`;
-    both are tracked in
-    [issue #153](https://github.com/leynos/mriya/issues/153). That issue's live
-    report on 7 November 2026 observed both rejections, using scratch patches
-    for #176 and #177 so the paths could be reached.
+    two consecutive runs in the default gates, so file retention across runs is
+    unverified there; the opt-in three-VM suite covers it but needs credentials
+    and has not been recorded against a provider. The 7 November 2026 live
+    report on [issue #153](https://github.com/leynos/mriya/issues/153) observed
+    the pre-migration `b_ssd` creation and missing-`volume_type` attachment
+    rejections, using scratch patches for #176 and #177 so the paths could be
+    reached.
+- [x] Create, look up, wait for, and delete cache volumes through the Block
+  Storage API, attach and detach with `volume_type: sbs_volume`, identify the
+  guest device by its `volume-<uuid>` serial, and require a verified mount;
+  acceptance: the opt-in three-VM suite reads sentinel files across successive
+  servers and the volume is `available` after every teardown.
+  - Evidence: every Block Storage and attachment request path runs against a
+    loopback HTTP stub, and the probe, format, mount and routing scripts run
+    against fake tools. The three-VM live suite is opt-in and requires
+    credentials, so no default gate exercises the provider, and no live run of
+    this revision has been recorded.
 
 ### 2.2. Cache routing
 
