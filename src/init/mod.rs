@@ -24,8 +24,7 @@ pub use config::InitConfig;
 pub use error::{InitConfigError, InitError, InitRequestError};
 
 mod request;
-pub use request::{InitRequest, VOLUME_ID_ENV_VAR};
-
+pub use request::{InitRequest, VOLUME_ID_ENV_VAR, environment_volume_id};
 /// Outcome returned after successfully preparing a cache volume.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitOutcome {
@@ -321,3 +320,4 @@ mod tests;
 // weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your
 // resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to
 // verify your resolution
+// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your resolution
