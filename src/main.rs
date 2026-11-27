@@ -30,6 +30,7 @@ use mriya::{
     InitConfig,
     InitError,
     InitOrchestrator,
+    InitRequestInputs,
     InstanceRequest,
     RunError,
     RunOrchestrator,
@@ -40,26 +41,14 @@ use mriya::{
     StreamingCommandRunner,
     SyncConfig,
     Syncer,
-    InitRequestInputs,
     request_from_loaded_config,
 };
 #[cfg(test)]
 use test_backdoors::{run_fake_outcome, select_fake_outcome};
 
-
-};
-
-};
-#[cfg(test)]
-};
-#[cfg(test)]
-
-#[cfg(test)]
 mod cli_args;
-
 #[cfg(test)]
 mod main_request_tests;
-
 #[cfg(test)]
 mod main_tests;
 
