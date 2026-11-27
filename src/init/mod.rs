@@ -14,12 +14,6 @@ use crate::{
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
-use ortho_config::OrthoConfig;
-use serde::Deserialize;
-
-//! Volume initialization orchestration for `mriya init`.
-};
-
 mod config;
 
 mod error;
@@ -30,10 +24,7 @@ pub use config::InitConfig;
 pub use error::{InitConfigError, InitError, InitRequestError};
 
 mod request;
-
-
-pub use request::InitRequest;
-
+pub use request::{InitRequest, VOLUME_ID_ENV_VAR};
 
 /// Outcome returned after successfully preparing a cache volume.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -164,6 +155,12 @@ where
     /// effective one. That case fails even with `--force`.
     fn ensure_configurable(&self, request: &InitRequest) -> Result<(), InitError<B::Error>> {
         let stored = self.config_writer.current_volume_id()?;
+
+        if let Some(environment) = request.environment_volume_id.as_deref() {
+            return Err(InitError::EnvironmentVolumeId {
+                volume_id: environment.to_owned(),
+            });
+        }
 
         if let Some(configured) = request.configured_volume_id.as_deref()
             && stored.as_deref() != Some(configured)
@@ -324,4 +321,6 @@ fn format_failure_message(output: &RemoteCommandOutput) -> String {
 
 #[cfg(test)]
 mod tests;
-// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your resolution
+// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your
+// resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to
+// verify your resolution
