@@ -32,12 +32,22 @@ Feature: mriya init prepares a cache volume
     Then the init result is successful
     And the config is updated
 
+<<<<<<< HEAD
   Scenario: Reject an impossible boot-volume request before allocating cache
     Given a ready init workflow
     And the boot-volume preflight fails
     When I prepare the cache volume
     Then the init error kind is "provision"
     And the boot-volume preflight ran before the cache allocation
+||||||| parent of 0eda511 (Refuse forced replacement of environment volume IDs)
+=======
+  Scenario: Refuse to replace a volume ID the environment supplies
+    Given a ready init workflow
+    And the environment supplies volume id "env-volume"
+    And force overwrite is enabled
+    When I prepare the cache volume
+    Then the init error kind is "config"
+>>>>>>> 0eda511 (Refuse forced replacement of environment volume IDs)
     And the volume is not created
 
   Scenario: Surface volume creation failures
