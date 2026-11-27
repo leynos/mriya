@@ -2721,7 +2721,7 @@ dependencies = [
  "rstest-bdd-patterns",
  "rstest-bdd-policy",
  "rustc_version",
- "syn 3.0.6",
+ "syn 3.0.10",
  "thiserror 2.0.17",
  "walkdir",
 ]
