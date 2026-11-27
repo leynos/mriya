@@ -20,7 +20,6 @@ camino = "1.1"
 shell-escape = "0.1.5"
 cap-std = { version = "4.0.2", features = ["fs_utf8"] }
 mockable = { version = "3.0.0", default-features = false }
-rustix = { version = "1.1", features = ["fs"] }
 
 [build-dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -144,3 +143,6 @@ bare_urls                           = "deny"
 invalid_html_tags                   = "deny"
 invalid_codeblock_attributes        = "deny"
 unescaped_backticks                 = "deny"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
