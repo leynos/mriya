@@ -375,6 +375,22 @@ on this volume to persist compiled dependencies across runs.
 
 ### Use an existing volume
 
+`mriya init` edits only TOML configuration files. If discovery selects a YAML
+(`.yaml`, `.yml`) or JSON5 (`.json`, `.json5`) file, the command refuses it
+with an error naming the file and its format; supply a `mriya.toml` instead.
+
+1. Run `mriya init` to create and format a Block Storage volume in the
+   configured zone. The command writes the new volume ID into `mriya.toml`. Use
+   `mriya init --force` to replace an existing configured volume ID. If any
+   step after provisioning fails — including the instance read it performs
+   before detaching the volume — the command destroys the formatter instance
+   before reporting the error, so a failed run does not leave a VM billing. If
+   `SCW_DEFAULT_VOLUME_ID` is set, the environment value overrides the file on
+   every run, so `init` refuses even with `--force`; unset the variable and
+   rerun to replace the recorded volume. A variable that is set but blank is
+   rejected rather than treated as unset.
+2. (Optional) override the volume ID explicitly via configuration:
+
 > Important: no live run of this revision can currently reach the cache path.
 > Server creation itself is rejected because the create request still sends
 > `stopped` and `cloud_init`
@@ -1044,7 +1060,9 @@ Linux development build needs `mold` and a compiler that accepts
 `-fuse-ld=mold`: GCC 12.1 or newer, or clang. `make install-build-tools`
 installs the pinned `mold` and toolchain, and `make check-build-tools` reports
 what is missing; a development target stops with that report instead of falling
-back to another linker.
+back to another linker. The application builds on Rust 1.89.0; running the full
+test suite needs Rust 1.95. See
+[the developers' guide](developers-guide.md#compiler-floor).
 
 The preflight requires `mold` at exactly the version in `tools/mold/VERSION`
 (`2.41.0`) and fails on any other version, so an older distribution release
