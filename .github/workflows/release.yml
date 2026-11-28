@@ -111,22 +111,18 @@ jobs:
           set -euo pipefail
 
           # Variable content is untrusted input for the shell and for the
-          # packaging tools, so trim it and refuse what neither can carry.
-          maintainer="${MAINTAINER_CANDIDATE#"${MAINTAINER_CANDIDATE%%[![:space:]]*}"}"
-          maintainer="${maintainer%"${maintainer##*[![:space:]]}"}"
-          identifier="${MACOS_IDENTIFIER_CANDIDATE#"${MACOS_IDENTIFIER_CANDIDATE%%[![:space:]]*}"}"
-          identifier="${identifier%"${identifier##*[![:space:]]}"}"
-
-          # The shell's [[:space:]] is locale-dependent and misses characters
-          # such as U+00A0 NO-BREAK SPACE, so the Unicode tables decide.
-          IDENTITY_MAINTAINER="$maintainer" IDENTITY_IDENTIFIER="$identifier" \
+          # packaging tools. Python's Unicode tables decide what whitespace
+          # and line breaks are: the shell's [[:space:]] is locale-dependent
+          # and misses characters such as U+00A0 NO-BREAK SPACE.
+          IDENTITY_MAINTAINER="$MAINTAINER_CANDIDATE" \
+            IDENTITY_IDENTIFIER="$MACOS_IDENTIFIER_CANDIDATE" \
             python3 - <<'PY'
           import os
           import sys
 
           line_separators = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
-          maintainer = os.environ["IDENTITY_MAINTAINER"]
-          identifier = os.environ["IDENTITY_IDENTIFIER"]
+          maintainer = os.environ["IDENTITY_MAINTAINER"].strip()
+          identifier = os.environ["IDENTITY_IDENTIFIER"].strip()
           problems = []
           if not maintainer:
               problems.append(
@@ -146,11 +142,12 @@ jobs:
               )
           for problem in problems:
               print(f"::error::{problem}")
-          sys.exit(1 if problems else 0)
+          if problems:
+              sys.exit(1)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"maintainer={maintainer}\n")
+              output.write(f"macos_identifier={identifier}\n")
           PY
-
-          printf 'maintainer=%s\n' "$maintainer" >> "$GITHUB_OUTPUT"
-          printf 'macos_identifier=%s\n' "$identifier" >> "$GITHUB_OUTPUT"
 
   build:
     needs: metadata
