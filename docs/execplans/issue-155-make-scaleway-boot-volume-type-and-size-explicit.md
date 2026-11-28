@@ -407,4 +407,13 @@ document-example loader the style guide describes.
   `GetInstanceResponse` while adopting the target's field documentation. Every
   other commit replayed identically. The new lint gate adds `yamllint` and
   `actionlint` and builds rustdoc with `--cfg docsrs`, so all four gates were
-  re-run against the rebased candidate.
+  re-run against the rebased candidate. The user-wide Weave merge driver
+  participated in the overlapping files: it auto-resolved `http.rs` and left a
+  conflict in it that was resolved by hand. That is ambient enrolment rather
+  than repository consent, and the estate guidance prefers a command-scoped
+  driver override for an unattended replay. The semantic audit stands in its
+  place: all 18 target-only paths are byte-identical, every deletion against
+  the target in an overlapping file is the intended change, and the
+  repeated-block scan found only ordinary feature repetition. `weave check`
+  reports `NOTHING WAS CHECKED` after a completed rebase, which is recorded as
+  unchecked rather than clean.
