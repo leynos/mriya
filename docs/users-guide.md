@@ -448,10 +448,14 @@ which applies no such bound.
 The two 300-second readiness deadlines and the 600-second cloud-init deadline
 are polling settings, not guarantees about how long a run takes or how long it
 is billed. Each deadline is checked before an attempt starts, not while one is
-in flight, so a wait can overrun its budget by the length of the attempt that
-was already running: up to 30 seconds for the public-IP phase, whose attempt is
-a provider lookup bounded by the request timeout, and up to 2 seconds for the
-SSH phase, whose attempt is a single connection bounded by its own timeout.
+in flight, and a failed attempt is followed by a full five-second polling
+interval before the loop rechecks the deadline. A wait that ends in a timeout
+can therefore overrun its budget by the in-flight attempt plus that interval:
+about 35 seconds for the public-IP phase, whose attempt is a provider lookup
+bounded by the 30-second request timeout, and about 7 seconds for the SSH
+phase, whose attempt is a single connection bounded by its 2-second timeout. A
+successful attempt returns before sleeping, so the extra interval applies only
+to failed waits.
 
 ## Running the integration check
 
