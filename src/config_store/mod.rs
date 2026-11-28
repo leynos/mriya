@@ -27,6 +27,10 @@ const SCALEWAY_SECTION: &str = "scaleway";
 /// Key within the table that records the cache volume ID.
 const VOLUME_KEY: &str = "default_volume_id";
 /// Lock file that serializes the read-check-publish sequence.
+///
+/// The lock is taken with `flock`, so the name is only used where advisory
+/// locks exist.
+#[cfg(unix)]
 const LOCK_FILE: &str = ".mriya-config.lock";
 
 /// Errors raised while updating the configuration file.

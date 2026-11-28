@@ -118,8 +118,12 @@ pub(super) fn preserve_access_controls(
     Ok(())
 }
 
-/// Leaves access controls unchanged on other platforms.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// Leaves access controls unchanged on other Unix platforms.
+///
+/// The function exists only where `ensure_owner` can call it: non-Unix
+/// platforms use the ownership stub instead, so defining it there would be
+/// dead code.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 pub(super) fn preserve_access_controls(
     _dir: &Dir,
     _names: &Names<'_>,
