@@ -398,3 +398,13 @@ document-example loader the style guide describes.
   patches. The toolchain bump changes the compiler, rustfmt, and Clippy, so
   every gate was re-run against the rebased candidate rather than relying on
   the pre-rebase evidence.
+- 28 November 2026: rebased again, from `c903234` onto `origin/main` `6e6f036`,
+  because the target gained the split lint gate (#231), the workspace lint
+  baseline (#230), the estate YAML baseline, and a Clap bump. Two files
+  overlapped. The `Makefile` `.PHONY` line keeps both sides: the target's
+  `lint-clippy`/`lint-whitaker` targets and this branch's `scaleway-boot-test`.
+  `src/scaleway/lifecycle/http.rs` keeps this branch's `CreatedServer` model for
+  `GetInstanceResponse` while adopting the target's field documentation. Every
+  other commit replayed identically. The new lint gate adds `yamllint` and
+  `actionlint` and builds rustdoc with `--cfg docsrs`, so all four gates were
+  re-run against the rebased candidate.
