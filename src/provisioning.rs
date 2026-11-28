@@ -19,7 +19,7 @@ use std::{
 
 use crate::{
     backend::InstanceHandle,
-    boot_volume::{BootVolumePlan, format_size},
+    boot_volume::{BootVolumePlan, BootVolumeType, format_size},
 };
 
 /// Receives provisioning facts an operator should see.
@@ -122,17 +122,28 @@ pub fn render_allocation_lines(handle: &InstanceHandle, cache_volume_id: Option<
     format!("{boot}\n{cache}")
 }
 
-/// Describes where the plan's settings came from.
+/// Describes where the plan's settings came from, and why a default was used.
+///
+/// The rationale matters more than the choice: a local default takes the
+/// instance type's maximum because the provider does the same for a
+/// marketplace image, while a Block Storage default is the larger of the
+/// image's root and the documented floor.
 ///
 /// For example, a plan defaulted only in size renders
-/// `compatibility default: size`.
+/// `compatibility default: size (block storage uses the image root or 10 GB)`.
 fn source_label(plan: &BootVolumePlan) -> String {
     let defaulted = plan.compatibility_default;
-    if defaulted.has_default() {
-        format!("compatibility default: {}", defaulted.describe())
-    } else {
-        String::from("configured")
+    if !defaulted.has_default() {
+        return String::from("configured");
     }
+    let rationale = match plan.volume_type {
+        BootVolumeType::Local => "local maximum",
+        BootVolumeType::Sbs => "image root or 10 GB",
+    };
+    format!(
+        "compatibility default: {} ({rationale})",
+        defaulted.describe()
+    )
 }
 
 /// Writes each reported fact to a stream, one line per fact.
@@ -246,13 +257,20 @@ mod tests {
         );
     }
 
-    /// A defaulted plan names exactly which settings were defaulted.
+    /// A defaulted plan names exactly which settings were defaulted, and why
+    /// that default applies to the chosen storage type.
     #[rstest]
-    #[case::type_only(CompatibilityDefault { volume_type: true, size: false }, "compatibility default: type")]
-    #[case::size(CompatibilityDefault { volume_type: false, size: true }, "compatibility default: size")]
+    #[case::type_only(
+        CompatibilityDefault { volume_type: true, size: false },
+        "compatibility default: type (image root or 10 GB)"
+    )]
+    #[case::size(
+        CompatibilityDefault { volume_type: false, size: true },
+        "compatibility default: size (image root or 10 GB)"
+    )]
     #[case::both(
         CompatibilityDefault { volume_type: true, size: true },
-        "compatibility default: type, size"
+        "compatibility default: type, size (image root or 10 GB)"
     )]
     fn plan_line_names_the_defaulted_settings(
         #[case] defaulted: CompatibilityDefault,
@@ -260,6 +278,21 @@ mod tests {
     ) {
         let line = render_plan_line(&plan(BootVolumeType::Sbs, 10_000_000_000, defaulted));
         assert!(line.contains(expected), "{line}");
+    }
+
+    /// A defaulted local plan states the local rationale, not the Block
+    /// Storage one.
+    #[test]
+    fn plan_line_states_the_local_rationale() {
+        let line = render_plan_line(&plan(
+            BootVolumeType::Local,
+            40_000_000_000,
+            CompatibilityDefault {
+                volume_type: true,
+                size: true,
+            },
+        ));
+        assert!(line.contains("local maximum"), "{line}");
     }
 
     /// The allocation report carries the reported root identifier and both

@@ -47,7 +47,8 @@ pub enum ScalewayBackendError {
     /// Raised when the instance type offers a different architecture.
     #[error(
         "instance type '{instance_type}' offers architecture '{offered_arch}', \
-         but the request asks for '{requested_arch}'"
+         but the request asks for '{requested_arch}'; choose an instance type \
+         with --instance-type that provides the requested architecture"
     )]
     BootVolumeArchitectureMismatch {
         /// Requested commercial type.
@@ -61,7 +62,7 @@ pub enum ScalewayBackendError {
     /// instance type or the image.
     #[error(
         "cannot use a {volume_type} boot volume on instance type \
-         '{instance_type}': {reason}"
+         '{instance_type}': {reason}; set SCW_BOOT_VOLUME_TYPE to a supported type"
     )]
     BootVolumeTypeUnavailable {
         /// Requested commercial type.
@@ -75,7 +76,8 @@ pub enum ScalewayBackendError {
     #[error(
         "boot volume of {size_bytes} bytes is smaller than the image's \
          {image_size_bytes} byte root volume, which a {volume_type} boot disk \
-         on instance type '{instance_type}' must cover"
+         on instance type '{instance_type}' must cover; increase \
+         SCW_BOOT_VOLUME_SIZE_GB"
     )]
     BootVolumeBelowImageSize {
         /// Requested commercial type.
@@ -90,7 +92,8 @@ pub enum ScalewayBackendError {
     /// Raised when the requested size falls outside the accepted range.
     #[error(
         "boot volume of {size_bytes} bytes is outside the {min_size}..={max_size} \
-         byte range instance type '{instance_type}' accepts for {volume_type}"
+         byte range instance type '{instance_type}' accepts for {volume_type}; \
+         set SCW_BOOT_VOLUME_SIZE_GB inside that range"
     )]
     BootVolumeSizeOutOfBounds {
         /// Requested commercial type.
@@ -106,7 +109,10 @@ pub enum ScalewayBackendError {
     },
     /// Raised when a computed size is not a multiple of the provider's
     /// 512-byte increment.
-    #[error("boot volume size {size_bytes} is not a multiple of {alignment} bytes")]
+    #[error(
+        "boot volume size {size_bytes} is not a multiple of {alignment} bytes; \
+         set SCW_BOOT_VOLUME_SIZE_GB to a whole-gigabyte size"
+    )]
     BootVolumeSizeUnaligned {
         /// Size that failed alignment.
         size_bytes: u64,

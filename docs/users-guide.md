@@ -190,7 +190,9 @@ default rather than guessing per run:
    This mirrors Scaleway's own behaviour for a marketplace image ID.
 2. Otherwise use `sbs_volume` at the larger of the image's own root size and
    10 GB, rounded up to a whole gigabyte. The 10 GB floor mirrors the
-   provider's documented default OS size.
+   provider's documented default OS size. The result is clamped into the
+   instance type's accepted range; if that range cannot hold the image's own
+   root, the request is refused rather than given a disk that cannot boot.
 
 When the type is named but the size is not, local storage still defaults to the
 type's maximum and Block Storage still defaults to the larger of the image root
@@ -200,7 +202,7 @@ Each defaulted setting is recorded and printed, so a profile that meant to be
 explicit can see that it was not:
 
 ```text
-boot volume: l_ssd 40 GB (40000000000 bytes) [compatibility default: type, size]
+boot volume: l_ssd 40 GB (40000000000 bytes) [compatibility default: type, size (local maximum)]
 cache volume: none
 ```
 
@@ -220,11 +222,12 @@ combination costs nothing:
 - the size is a multiple of the provider's 512-byte increment.
 
 A request that names a size and type is never silently adjusted. A refusal
-names both routes a user can change, for example:
+names the setting to change, for example:
 
 ```text
 boot volume of 41000000000 bytes is outside the 20000000000..=40000000000
-byte range instance type 'DEV1-S' accepts for l_ssd
+byte range instance type 'DEV1-S' accepts for l_ssd; set
+SCW_BOOT_VOLUME_SIZE_GB inside that range
 ```
 
 ### What a run reports
@@ -1006,7 +1009,9 @@ unreadable configuration, a provider permission error, or an empty case list is
 a failure. For each case it clears the cache volume, sets the boot type and
 size, creates the server, compares the handle's record with the resolved plan,
 and independently re-reads the server and — for Block Storage — the Block
-Storage volume to compare identifier, type, and size.
+Storage volume to compare identifier, type, and size. The comparison is against
+the provider's reported volume capacity; it does not measure the filesystem's
+usable capacity, which the guest controls after formatting.
 
 Every created server is destroyed even when an assertion fails. The captured
 root volume is then checked for survival: if it remains, the check deletes it

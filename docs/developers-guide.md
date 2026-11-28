@@ -459,10 +459,11 @@ the domain inputs, then maps a refusal into `ScalewayBackendError`, adding the
 commercial type an operator needs. A new backend implements the same
 translation rather than copying the policy.
 
-`Backend::preflight` is a required port method. `ScalewayBackend` resolves the
-same plan `create` will send, so a preflight that succeeds and a create that
-follows cannot disagree; `InitOrchestrator` calls it before allocating the
-cache volume. `RunOrchestrator` and `InitOrchestrator` accept an optional
+`Backend::preflight` is a required port method. `ScalewayBackend` applies the
+same resolution rules `create` will apply; both read the catalogue and image
+separately, so a provider change between the reads can still alter the outcome,
+but the policy cannot. `InitOrchestrator` calls the preflight before allocating
+the cache volume. `RunOrchestrator` and `InitOrchestrator` accept an optional
 `ProvisioningReporter` through `with_reporter`; `main.rs` wires
 `StderrReporter`, and `test_support::RecordingReporter` records the plan and
 allocation events in call order for assertions. `NoopReporter` is the default

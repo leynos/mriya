@@ -119,8 +119,9 @@ impl ScalewayBackend {
 
     /// Resolves the boot-volume plan without creating anything.
     ///
-    /// This is the same resolution `create` performs, so a preflight that
-    /// succeeds and a create that follows cannot disagree about the disk.
+    /// This applies the same rules `create` does. Both read the catalogue and
+    /// the image separately, so a provider change between the two reads can
+    /// still alter the outcome; the policy cannot.
     ///
     /// # Errors
     ///
