@@ -369,7 +369,7 @@ async fn image_pages_are_collected_until_an_empty_page() {
         Vec::new(),
     ])));
 
-    let collected = super::super::image::collect_image_pages(|_page| {
+    let collected = super::super::image_source::collect_image_pages(|_page| {
         let batch = batches.borrow_mut().pop_front().unwrap_or_default();
         async move { Ok(batch) }
     })

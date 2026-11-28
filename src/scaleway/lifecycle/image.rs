@@ -1,10 +1,11 @@
 //! Image resolution helpers for the Scaleway backend.
 
-use std::future::Future;
+use scaleway_rs::ScalewayImage;
 
-use scaleway_rs::{ScalewayApi, ScalewayImage, ScalewayListInstanceImagesBuilder};
-
-use super::super::{ImageStorageIncompatibleDetails, ScalewayBackend, ScalewayBackendError};
+use super::{
+    super::{ImageStorageIncompatibleDetails, ScalewayBackend, ScalewayBackendError},
+    image_source::ImageFilters,
+};
 use crate::{
     backend::InstanceRequest,
     boot_volume::{BootVolumeType, ImageStorage},
@@ -76,110 +77,6 @@ pub(in crate::scaleway) struct ImageRoot {
     pub(crate) storage: ImageStorage,
     /// The identifier the provider reported, kept for error messages.
     pub(crate) volume_type: String,
-}
-
-/// Page size requested from the image list endpoint.
-///
-/// The Instances API accepts at most 100 and paginates by default, so a
-/// selection that read only the first page could miss a compatible image.
-const IMAGE_PAGE_SIZE: u32 = 100;
-
-/// Fetches every page a source returns, stopping at the first empty page.
-///
-/// The API's own end marker is an empty page, so this never needs a total
-/// count, which the pinned SDK does not expose. One request beyond the last
-/// page is the cost of not trusting a total that may change mid-read.
-pub(super) async fn collect_image_pages<Build, Fut>(
-    build_page: Build,
-) -> Result<Vec<ScalewayImage>, ScalewayBackendError>
-where
-    Build: Fn(u32) -> Fut,
-    Fut: Future<Output = Result<Vec<ScalewayImage>, ScalewayBackendError>>,
-{
-    let mut images = Vec::new();
-    let mut page = 1_u32;
-    loop {
-        let batch = build_page(page).await?;
-        if batch.is_empty() {
-            return Ok(images);
-        }
-        images.extend(batch);
-        page += 1;
-    }
-}
-
-/// Filters shared by every page request for one image source.
-#[derive(Clone, Debug)]
-struct ImageFilters {
-    /// Zone whose image catalogue is queried.
-    zone: String,
-    /// Project scope, absent for the public source.
-    project: Option<String>,
-    /// Organisation scope, when configured.
-    organization: Option<String>,
-    /// Image label to match.
-    label: String,
-    /// Architecture to match.
-    arch: String,
-}
-
-impl ImageFilters {
-    /// The project-scoped source, or `None` when no project is configured.
-    fn project(request: &InstanceRequest) -> Option<Self> {
-        if request.project_id.is_empty() {
-            return None;
-        }
-        Some(Self {
-            zone: request.zone.clone(),
-            project: Some(request.project_id.clone()),
-            organization: request.organisation_id.clone(),
-            label: request.image_label.clone(),
-            arch: request.architecture.clone(),
-        })
-    }
-
-    /// The public source with the same label and architecture.
-    fn public(request: &InstanceRequest) -> Self {
-        Self {
-            zone: request.zone.clone(),
-            project: None,
-            organization: None,
-            label: request.image_label.clone(),
-            arch: request.architecture.clone(),
-        }
-    }
-
-    /// Fetches every page of this source.
-    async fn fetch_all(
-        &self,
-        api: &ScalewayApi,
-    ) -> Result<Vec<ScalewayImage>, ScalewayBackendError> {
-        collect_image_pages(|page| self.fetch_page(api, page)).await
-    }
-
-    /// Fetches one page of this source.
-    async fn fetch_page(
-        &self,
-        api: &ScalewayApi,
-        page: u32,
-    ) -> Result<Vec<ScalewayImage>, ScalewayBackendError> {
-        let mut builder = ScalewayListInstanceImagesBuilder::new(api.clone(), &self.zone)
-            .public(true)
-            .name(&self.label)
-            .arch(&self.arch)
-            .per_page(IMAGE_PAGE_SIZE)
-            .page(page);
-        if let Some(project) = &self.project {
-            builder = builder.project(project);
-        }
-        if let Some(organization) = &self.organization {
-            builder = builder.organization(organization);
-        }
-        builder
-            .run_async()
-            .await
-            .map_err(ScalewayBackendError::from)
-    }
 }
 
 impl ScalewayBackend {

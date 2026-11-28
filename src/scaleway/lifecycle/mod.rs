@@ -8,6 +8,7 @@ mod create;
 mod create_response;
 mod http;
 mod image;
+mod image_source;
 mod products;
 mod root_capture;
 mod volume_attach;
