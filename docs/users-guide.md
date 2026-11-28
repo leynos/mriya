@@ -246,7 +246,13 @@ on this volume to persist compiled dependencies across runs.
 
 ### Use an existing volume
 
-> Important: attachment sends only the volume ID and boot flag, but the
+> Important: no live run of this revision can currently reach the cache path.
+> Server creation itself is rejected because the create request still sends
+> `stopped` and `cloud_init`
+> ([issue #176](https://github.com/leynos/mriya/issues/176)), and responses for
+> SBS-rooted servers fail to parse
+> ([issue #177](https://github.com/leynos/mriya/issues/177)).
+> Beyond that, attachment sends only the volume ID and boot flag, but the
 > Instances API expects a `volume_type` alongside the ID for an existing
 > `sbs_volume`. Mriya does not send one, so attaching an `sbs_volume` is
 > expected to be rejected, and the rejection happens after the server already
@@ -285,8 +291,13 @@ The steps are:
    `mriya run -- cargo build`.
 
 The scripted request tests assert the current attachment payload, so they
-cannot detect the missing field; the limitation above is a reading of the
-provider's schema, not an observed live rejection.
+cannot detect the missing field. The rejection itself was observed live on
+7 November 2026: attaching a 20 GiB SBS volume failed with
+`{"type": "not_found", "resource": "instance_volume", ...}` because the payload
+does not declare `volume_type: sbs_volume`
+([issue #153](https://github.com/leynos/mriya/issues/153)). That probe used
+scratch patches for #176 and #177 so that the attachment path could be reached;
+the unmodified revision fails earlier, at server creation.
 
 ### Create and format a volume with `mriya init`
 
@@ -370,13 +381,24 @@ they are part of the configuration surface users already have on disk.
   first use. The creation path that `mriya init` would run formats it
   automatically, but that path does not currently succeed against Scaleway;
   format the volume through the provider instead.
-- Only one instance can attach a given volume at a time. Mriya has no lock,
-  queue, or retry around this: two concurrent runs that share a volume will
-  contend, and the loser's attachment is rejected after its server has already
-  been created, leaving that stopped server behind. Run one `mriya run` per
-  cache volume at a time.
+- Mriya operates on the constraint that a cache volume has one attached
+  instance at a time (see [Concurrency](#concurrency); the provider's published
+  attach guide states the same-zone rule but not the per-volume limit). Mriya
+  has no lock, queue, or retry around this: two concurrent runs that share a
+  volume will contend, and the loser's attachment is rejected after its server
+  has already been created, leaving that stopped server behind. Run one
+  `mriya run` per cache volume at a time.
 
 ## What the Scaleway backend does now
+
+> Important: the code below exists, but live provisioning is currently blocked.
+> The create request still sends `stopped` and, when configured, `cloud_init`,
+> and the Instances API rejects both
+> ([issue #176](https://github.com/leynos/mriya/issues/176)). Responses for
+> SBS-rooted servers also fail to parse after the server exists
+> ([issue #177](https://github.com/leynos/mriya/issues/177)). The reports are
+> from 7 November 2026 against an earlier revision; no live run of this
+> revision has been recorded.
 
 - Resolves an image by label, architecture, and zone using the order described
   under [Run a command remotely](#run-a-command-remotely): the project-scoped
@@ -396,7 +418,14 @@ they are part of the configuration surface users already have on disk.
   probes TCP port 22. Each of those two waits has its own 300-second budget, so
   the combined readiness phase can run for about ten minutes.
 - Sends a delete request for the instance and polls until the API no longer
-  lists it, failing when the server is still listed at the deadline.
+  lists it, failing when the server is still listed at the deadline. A live
+  report found the raw `DELETE` rejected while the server is running, so this
+  attempt currently fails and leaves the server up
+  ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya does not
+  detach the cache before deleting; Scaleway's
+  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
+  warns that an API deletion can delete attached volumes and advises detaching
+  first. Cache survival through teardown is unverified.
 
 Teardown verification stops at server disappearance. Mriya does not inventory
 attached storage or public IP addresses, and a failure between a successful
@@ -535,14 +564,16 @@ decides both. This has two cost consequences:
   setting is expressed in configuration.
 - The storage tier is not necessarily the one the instance type suggests. A live
   inspection recorded in
-  [issue #155](https://github.com/leynos/mriya/issues/155) found a 10 GB SBS
-  root volume, with 5.9 GB free after boot, on an instance type that also
-  offers local storage.
+  [issue #155](https://github.com/leynos/mriya/issues/155), made on
+  7 November 2026 with scratch patches for #176 and #177 so that a server could
+  be created, found a 10 GB SBS root volume, with 5.9 GB free after boot, on an
+  instance type that also offers local storage.
 
 Root volumes are billed as storage for as long as they exist. The investigation
-recorded in [issue #154](https://github.com/leynos/mriya/issues/154) observed
-an SBS root volume surviving server deletion and remaining billable. Making
-boot storage explicit is tracked in
+recorded in [issue #154](https://github.com/leynos/mriya/issues/154), also made
+with the #176/#177 scratch patches, observed an SBS root volume surviving
+server deletion and remaining billable. The unmodified revision does not reach
+that path. Making boot storage explicit is tracked in
 [issue #155](https://github.com/leynos/mriya/issues/155); ownership-aware
 deletion is tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
 
@@ -553,8 +584,11 @@ active and whether or not it is attached. Its cost is the capacity times the
 storage rate times the **billed** hours. Those hours keep the per-resource
 minimum but use the storage granularity rather than the compute one: a volume
 kept for ten minutes is still billed for at least `M`, and on an hourly storage
-granularity a 61-minute retention is billed as two hours. Beyond that, a cache
-retained for a week costs far more than the runs that used it.
+granularity a 61-minute retention is billed as two hours. That last figure is
+an arithmetic assumption about hourly metering; the Block Storage FAQ[^3] says
+billing is by the hour but does not publish an explicit rounding rule, so
+confirm the provider's actual treatment. Beyond that, a cache retained for a
+week costs far more than the runs that used it.
 
 Two failure modes extend that lifetime unexpectedly:
 
@@ -619,13 +653,13 @@ instance does not make storage per-minute:
   lifetime, which usually spans many runs.
 - The `mriya init` formatter instance is a run of its own for compute purposes.
 
-Take ten runs of a two-minute command with three minutes of setup and three
-minutes of teardown. Each run measures eight minutes, so 80 minutes of measured
-lifetime cover 20 minutes of command time. With `M = 60` minutes and
-`g_compute = g_storage = 60` minutes, each run is billed as one hour: the
-per-run billed compute is `max(60, ceil((3 + 2 + 3) / 60) * 60)`, which is 60
-minutes, and the total compute cost is `10 * 60 / 60 * R_vm`, which is
-`10 * R_vm`.
+Take ten runs of a two-minute command with three minutes of combined overhead:
+one minute of setup and two minutes of teardown. Each run measures five
+minutes, so 50 minutes of measured lifetime cover 20 minutes of command time.
+With `M = 60` minutes and `g_compute = g_storage = 60` minutes, each run is
+billed as one hour: the per-run billed compute is
+`max(60, ceil((1 + 2 + 2) / 60) * 60)`, which is 60 minutes, and the total
+compute cost is `10 * 60 / 60 * R_vm`, which is `10 * R_vm`.
 
 So 20 minutes of command time costs 10 instance-hours of compute — ten times
 `R_vm` — before storage or IP charges are added. Halving the command time
@@ -655,11 +689,20 @@ request for that server after the run and polls until the provider stops
 listing it. That is the extent of the guarantee:
 
 - The delete is **attempted** whenever the workflow reaches teardown with a
-  server handle, and a teardown failure is reported rather than swallowed.
-  Mriya does not handle `SIGINT` or `SIGTERM`, so an interrupted process —
-  including Ctrl+C during a run — exits without sending the delete at all. The
-  roadmap lists that handling as unfinished; until it lands, treat an
-  interrupted run as leaving a server behind.
+  server handle, and a teardown failure is reported rather than swallowed. The
+  attempt is currently expected to fail for a running server: the raw `DELETE`
+  is rejected with `precondition_failed`
+  ([issue #154](https://github.com/leynos/mriya/issues/154)), so a normal run
+  leaves its server up and reports the error. Mriya does not handle `SIGINT` or
+  `SIGTERM` either, so an interrupted process — including Ctrl+C during a run —
+  exits without sending the delete at all. The roadmap lists that handling as
+  unfinished.
+- Mriya does not detach the cache volume before deleting the server.
+  Scaleway's
+  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
+  warns that an API deletion can delete attached volumes and advises detaching
+  first, so cache survival through teardown is unverified; Mriya may destroy
+  the cache, and the tests cannot observe it either way.
 - Verification covers server disappearance only. Attached storage and public IP
   addresses are not inventoried, so a residual volume or address will not be
   reported by Mriya. See
@@ -680,10 +723,13 @@ longer needed.
 
 ### Concurrency
 
-Only one instance can attach a given Block Storage volume at a time, and the
-volume must be in the same availability zone as the instance; Scaleway's Block
-Storage attach guide[^6] states both constraints. This is a provider rule, so
-it applies to every client, not just Mriya.
+Mriya treats a cache volume as attachable by only one instance at a time. That
+one-attached-instance limit is a Mriya operating constraint adopted for this
+guide, not a provider guarantee: Scaleway's Block Storage attach guide[^6]
+states the same availability-zone requirement that this section relies on, but
+the guide does not state the per-volume limit, so confirm current behaviour
+before relying on it. The same-zone requirement is a provider rule and applies
+to every client, not just Mriya.
 
 Mriya enforces nothing on top of it. There is no lock, queue, or retry around
 the attachment. Two runs sharing a cache volume contend, and the losing run's

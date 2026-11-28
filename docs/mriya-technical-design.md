@@ -264,6 +264,27 @@ provisioning) that will guide subsequent optimizations.
 
 #### Status notes (26 November 2026)
 
+- **Live provisioning is blocked at server creation:** the create-server body
+  still sends `stopped` and, when configured, `cloud_init`. A live report on
+  7 November 2026 found the Instances API rejecting both fields, so every run
+  and every `mriya init` that reaches creation fails
+  ([issue #176](https://github.com/leynos/mriya/issues/176)). Responses for
+  SBS-rooted servers also fail to parse after the server exists
+  ([issue #177](https://github.com/leynos/mriya/issues/177)). The same report
+  notes that removing `stopped` still produced a stopped server, so
+  attach-before-boot remained possible in the probe.
+- **Teardown cannot delete a running server:** the live report in
+  [issue #154](https://github.com/leynos/mriya/issues/154) found the raw
+  `DELETE /servers/{id}` rejected with `precondition_failed` while the server
+  was running. The delete succeeds on a stopped server, and an SBS root volume
+  survived in both cases. The probe used scratch patches for #176 and #177 so
+  that a server could be created first.
+- **Cache survival through teardown is unverified:** `destroy` does not detach
+  the cache volume before deleting the server. Scaleway's
+  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
+  warns that an API deletion can delete attached volumes and advises detaching
+  before termination. Do not read that as proof that Mriya's raw `DELETE`
+  removes a cache; it is a risk that the current tests cannot observe.
 - **Volume creation contract:** Cache volumes are still created by posting to
   the Instances API volume endpoint with the hard-coded `b_ssd` type, and the
   format command assumes the `scsi-0SCW_BSSD_` device prefix. Scaleway's
@@ -1540,20 +1561,18 @@ pair. We give flexibility:
   keep the private part temporarily. This might be a future security
   enhancement.
 
-**Cloud Resource Cleanup on Failure:** Failures can happen at any step – the
-design aims not to leak resources, subject to the limits recorded in the status
-notes:
+**Cloud Resource Cleanup on Failure:** Failures can happen at any step – we
+ensure that we don’t leak resources:
 
-- If VM creation is **known** not to have happened (an API error that names the
-  cause, or no quota before the request was accepted), we propagate that error
-  and nothing needs cleanup. Two cases fall outside that: a request whose
-  response timed out, where the client saw a failure but the provider may
-  already have created the server, and a request that succeeded but was
-  followed by a volume or power-on failure. Both can leave a server behind,
-  stopped unless a timed-out power-on left it running. See the status notes
-  under
-  [Implementation status (October 2026)](#implementation-status-october-2026)
-  and [issue #154](https://github.com/leynos/mriya/issues/154).
+- If VM creation fails (API error or no quota), we propagate that error and
+  nothing needs cleanup (no VM was created).
+
+  Status signpost: this holds only when creation is known not to have happened.
+  A timed-out create response, or a post-create volume or power-on failure, can
+  leave a server behind; see the status notes above and
+  [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
+  is currently blocked before that point by
+  [issue #176](https://github.com/leynos/mriya/issues/176).
 
 - If VM created but we fail to SSH (maybe cloud-init misconfigured the key, or
   network issue), Mriya will **destroy the VM** and report the error. We will

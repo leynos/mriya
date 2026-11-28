@@ -25,10 +25,16 @@ turned into a new unticked task or a reversed tick.
     The opt-in live scenario provisions a `DEV1-S` instance, waits for a
     reachable public IPv4, and destroys it. Teardown is verified only by
     polling until the server disappears from the provider's listing; volumes
-    and IP addresses are not inventoried. Partial provisioning can leave a
-    server when attachment or power-on fails before a handle is returned,
-    stopped unless a timed-out power-on left it running. See
-    [issue #154](https://github.com/leynos/mriya/issues/154).
+    and IP addresses are not inventoried. A live report on 7 November 2026
+    found the raw `DELETE` rejected while the server was running, so the
+    teardown scenario cannot currently pass unmodified; that probe used scratch
+    patches for #176 and #177. Partial provisioning can leave a server when
+    attachment or power-on fails before a handle is returned, stopped unless a
+    timed-out power-on left it running. See
+    [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
+    is itself blocked by the create-request rejection in
+    [issue #176](https://github.com/leynos/mriya/issues/176) and the response
+    parsing failure in [issue #177](https://github.com/leynos/mriya/issues/177).
   - The boot-volume type and size are left to provider defaults and are not
     recorded. See [issue #155](https://github.com/leynos/mriya/issues/155).
 - [x] Ship git-aware file sync that uses rsync with `.gitignore` filters and
@@ -68,8 +74,11 @@ turned into a new unticked task or a reversed tick.
     HTTP stub, and the mount and routing steps are scripted. No test performs
     two consecutive runs, so file retention across runs is unverified. Volume
     creation still uses the Instances API `b_ssd` contract, and the attachment
-    payload omits the `volume_type` that API expects for an `sbs_volume`; both
-    are tracked in [issue #153](https://github.com/leynos/mriya/issues/153).
+    payload omits the `volume_type` that API expects for an `sbs_volume`;
+    both are tracked in
+    [issue #153](https://github.com/leynos/mriya/issues/153). That issue's live
+    report on 7 November 2026 observed both rejections, using scratch patches
+    for #176 and #177 so the paths could be reached.
 
 ### 2.2. Cache routing
 
@@ -91,8 +100,12 @@ turned into a new unticked task or a reversed tick.
   - Evidence: request construction for a valid non-default type and image is
     unit-tested. The opt-in live scenarios reject an unknown type and an
     unknown image label, but none proves that a valid non-default override is
-    accepted by the provider. The instance type is validated from the
-    create-server response, not by a preflight availability check.
+    accepted by the provider, and none can currently run unmodified because
+    the create request is rejected (#176). The unknown-type scenario also
+    accepts any provider `invalid_arguments` error, which includes the
+    `stopped`-field rejection, so a pass is not proof of type-specific
+    validation. The instance type is validated from the create-server response,
+    not by a preflight availability check.
 
 ### 3.2. Cloud-init provisioning
 
@@ -102,7 +115,10 @@ turned into a new unticked task or a reversed tick.
   run that uses a cloud-config to install a package and then executes it.
   - Evidence: an opt-in live scenario installs `jq` through cloud-config and
     runs `jq --version`; the repository records no executed result for it, only
-    that it is skipped without `MRIYA_RUN_SCALEWAY_TESTS`. Readiness ordering,
+    that it is skipped without `MRIYA_RUN_SCALEWAY_TESTS`, and the scenario
+    cannot currently run unmodified because the create request's `cloud_init`
+    field is rejected ([issue #176](https://github.com/leynos/mriya/issues/176)).
+    Readiness ordering,
     timeout, and teardown are scripted.
 
 ## 4. `mriya init` for cache volume preparation

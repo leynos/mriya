@@ -94,14 +94,31 @@ Implemented in code:
 
 Implemented but **not currently functional against Scaleway**:
 
-- `mriya init`, which formats a new cache volume and records its ID. Its
-  volume-creation call uses an endpoint Scaleway retired for new volumes in
-  April 2025, so treat it as expected to fail until
-  [issue #153](https://github.com/leynos/mriya/issues/153) lands. Attaching an
-  already-created `sbs_volume` is also expected to fail for a related reason.
-  No volume type has verified support today. The
-  [user guide](docs/users-guide.md#use-an-existing-volume) gives the details,
-  the unverified existing-volume procedure, and the limits that apply to it.
+- **Live provisioning is blocked at server creation.** The create request still
+  sends `stopped` and, when configured, `cloud_init`;
+  [issue #176](https://github.com/leynos/mriya/issues/176) reports the
+  Instances API rejecting both fields, so every `mriya run` and `mriya init`
+  that reaches creation fails. Responses for SBS-rooted servers also fail to
+  parse after the server exists
+  ([issue #177](https://github.com/leynos/mriya/issues/177)). Both reports are
+  from 7 November 2026 against an earlier revision, not from a live run of this
+  revision.
+- **Teardown is expected to fail for a running server.**
+  [Issue #154](https://github.com/leynos/mriya/issues/154) reports that the raw
+  `DELETE /servers/{id}` Mriya sends is rejected with `precondition_failed`
+  while the server is running, so the server stays up. The live report used
+  scratch patches for #176 and #177 to reach that point.
+- **Cache attachment and creation are unsupported.**
+  [Issue #153](https://github.com/leynos/mriya/issues/153) reports that a live
+  attachment of an SBS volume was rejected because the payload omits
+  `volume_type`, and that `mriya init` fails because the Instances API no
+  longer supports `b_ssd` volume creation. No volume type has verified support
+  today, and Mriya does not detach the cache before teardown; Scaleway's
+  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
+  warns that an API deletion can delete attached volumes and advises detaching
+  first. Whether Mriya's deletion removes a cache volume is unverified. The
+  [user guide](docs/users-guide.md#use-an-existing-volume) gives the details
+  and the limits that apply to the existing-volume procedure.
 
 Planned, not implemented:
 
@@ -116,13 +133,21 @@ See the [roadmap](docs/roadmap.md) for the phased plan behind each item, and the
 
 ### Cleanup: what is and is not verified
 
-Mriya deletes the server through the provider's delete endpoint and polls until
-the provider stops listing it; the integration test asserts exactly that. It
-does not inventory every resource a run can create, and it cannot destroy a
-server when provisioning fails after the create request succeeded but before a
-handle was returned — for example, while attaching a volume or powering the
+Mriya sends a delete request for the server and polls until the provider stops
+listing it; the integration test asserts only that disappearance. Two provider
+behaviours narrow that further: the raw `DELETE` is rejected while the server
+is running ([issue #154](https://github.com/leynos/mriya/issues/154)), so a
+normal run's teardown attempt currently fails and leaves the server up; and an
+API deletion can delete attached volumes, according to Scaleway's
+[Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/), so
+cache survival through teardown is unverified.
+
+Mriya does not inventory every resource a run can create, and it cannot destroy
+a server when provisioning fails after the create request succeeded but before
+a handle was returned — for example, while attaching a volume or powering the
 instance on. Root storage is chosen by the provider rather than by Mriya, so
-its type and size are implicit.
+its type and size are implicit. The live reports above used scratch patches for
+issues 176 and 177 so that the later paths could be reached.
 
 Three open issues track the gap:
 
