@@ -222,6 +222,7 @@ pub fn json_volumes(volumes: &[(&str, &str, &[&str])]) -> String {
 /// vectors would let the wrong order pass.
 #[derive(Clone, Debug, Default)]
 pub struct RecordingReporter {
+    /// Every callback received so far, in call order.
     events: std::sync::Arc<std::sync::Mutex<Vec<ReportEvent>>>,
 }
 
