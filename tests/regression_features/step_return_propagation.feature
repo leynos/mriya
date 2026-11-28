@@ -12,5 +12,7 @@ Feature: Step return propagation under rstest-bdd 0.6
     Then the marker fixture holds 7
 
   Scenario: A unit aliased step result injects nothing
+    When a step returns an aliased Ok carrying 7
+    Then the marker fixture holds 7
     When a step returns an aliased Ok of unit after parsing 5
-    Then the marker fixture still holds 3
+    Then the marker fixture still holds 7

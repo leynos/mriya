@@ -5,6 +5,14 @@
 //! aliased `Err` fails the scenario, an aliased `Ok(T)` injects `T` for a later
 //! step to read, and an aliased `Ok(())` injects nothing.
 //!
+//! Unit has exactly one value, so no fixture value can differ after a unit
+//! override. The unit scenario therefore observes the contract the only way the
+//! public step API allows: it first records an `Ok(Marker)` override, then runs
+//! the unit step, then requires the override to survive. A unit step that stored
+//! a value or reset the scenario state fails that assertion. The library's
+//! documented rule (imported users' guide, "Step return values") is that
+//! returning `()` or `Ok(())` produces no stored value.
+//!
 //! The feature file sits in `tests/regression_features/`, outside
 //! `tests/features/`, because its first scenario fails by design. The test
 //! that loads it is `#[should_panic]` with the step's error text, so a
@@ -54,9 +62,9 @@ fn marker_holds_injected_value(marker: &Marker) {
 #[when("a step returns an aliased Ok of unit after parsing {number}")]
 fn step_returns_aliased_ok_unit(number: String) -> Outcome<()> { parse_number(&number).map(drop) }
 
-#[then("the marker fixture still holds 3")]
-fn marker_keeps_original_value(marker: &Marker) {
-    assert_eq!(*marker, Marker(3));
+#[then("the marker fixture still holds {expected:u32}")]
+fn marker_still_holds(marker: &Marker, expected: u32) {
+    assert_eq!(*marker, Marker(expected));
 }
 
 #[scenario(
