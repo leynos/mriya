@@ -207,25 +207,10 @@ impl ScalewayBackend {
             body,
         } = response;
         if status.is_success() {
-            return match serde_json::from_slice::<ServerResponse>(body) {
-                Ok(parsed) => Ok(parsed.server),
-                Err(error) => {
-                    self.reconcile_or_unknown(tag, scope, &error.to_string())
-                        .await
-                }
-            };
+            return self.created_server(tag, scope, body).await;
         }
-
-        let text = String::from_utf8_lossy(body).into_owned();
         if status.is_client_error() {
-            if let Some(error) = Self::instance_type_rejection(request, body) {
-                return Err(error);
-            }
-            return Err(classify_error(
-                Operation("create server"),
-                status,
-                text.as_bytes(),
-            ));
+            return Err(Self::client_rejection(request, status, body));
         }
 
         self.reconcile_or_unknown(
@@ -234,6 +219,34 @@ impl ScalewayBackend {
             &format!("provider answered {}", status.as_u16()),
         )
         .await
+    }
+
+    /// Decodes a successful create body, reconciling an unreadable one.
+    async fn created_server(
+        &self,
+        tag: &AllocationTag,
+        scope: &AllocationScope,
+        body: &[u8],
+    ) -> Result<ServerModel, ScalewayBackendError> {
+        match serde_json::from_slice::<ServerResponse>(body) {
+            Ok(parsed) => Ok(parsed.server),
+            Err(error) => {
+                self.reconcile_or_unknown(tag, scope, &error.to_string())
+                    .await
+            }
+        }
+    }
+
+    /// Maps a client rejection, preferring the instance-type diagnosis.
+    fn client_rejection(
+        request: &InstanceRequest,
+        status: reqwest::StatusCode,
+        body: &[u8],
+    ) -> ScalewayBackendError {
+        Self::instance_type_rejection(request, body).unwrap_or_else(|| {
+            let text = String::from_utf8_lossy(body);
+            classify_error(Operation("create server"), status, text.as_bytes())
+        })
     }
 
     /// Maps a rejection that names the requested instance type.
