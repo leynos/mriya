@@ -15,12 +15,18 @@ use super::{
 use crate::test_helpers::{mock_env, mock_env_with_raw};
 
 /// Builds a syncer whose identity file is `identity`.
-fn syncer_with_identity(identity: &str) -> Syncer<crate::test_support::ScriptedRunner> {
+///
+/// Configuration validation is fallible, so the helper propagates the error
+/// rather than panicking: each calling test body unwraps, where a failure is
+/// that test's verdict and carries its own line.
+fn syncer_with_identity(
+    identity: &str,
+) -> Result<Syncer<crate::test_support::ScriptedRunner>, SyncError> {
     let cfg = SyncConfig {
         ssh_identity_file: Some(String::from(identity)),
         ..base_config()
     };
-    Syncer::new(cfg, crate::test_support::ScriptedRunner::new()).expect("config should validate")
+    Syncer::new(cfg, crate::test_support::ScriptedRunner::new())
 }
 
 /// Builds an environment whose `HOME` cannot be decoded.
@@ -61,7 +67,7 @@ fn an_undecodable_home_reaches_every_expansion_site(
         &mockable::MockEnv,
     ) -> Result<(), SyncError>,
 ) {
-    let syncer = syncer_with_identity("~/keys/id");
+    let syncer = syncer_with_identity("~/keys/id").expect("config should validate");
     let env = env_with_undecodable_home();
 
     let result = run(&syncer, &env);
@@ -88,7 +94,7 @@ fn an_undecodable_home_reaches_every_expansion_site(
 #[case::absolute("/keys/id_ed25519", "/keys/id_ed25519")]
 #[case::expanded("~/.ssh/id_ed25519", "/home/tester/.ssh/id_ed25519")]
 fn ssh_options_forward_the_expanded_identity_file(#[case] identity: &str, #[case] expected: &str) {
-    let syncer = syncer_with_identity(identity);
+    let syncer = syncer_with_identity(identity).expect("config should validate");
     let env = mock_env(&[("HOME", "/home/tester")]);
 
     let args = syncer
@@ -105,7 +111,7 @@ fn ssh_options_forward_the_expanded_identity_file(#[case] identity: &str, #[case
 fn ssh_options_forward_an_unexpanded_tilde_when_home_is_absent() {
     // `ssh` resolves `~` itself when HOME is unset, so passing the path
     // through unchanged is the intended fallback, not a silent failure.
-    let syncer = syncer_with_identity("~/.ssh/id_ed25519");
+    let syncer = syncer_with_identity("~/.ssh/id_ed25519").expect("config should validate");
     let env = mock_env(&[]);
 
     let args = syncer
@@ -117,7 +123,7 @@ fn ssh_options_forward_an_unexpanded_tilde_when_home_is_absent() {
 
 #[test]
 fn ssh_options_ignore_an_undecodable_home_for_an_absolute_path() {
-    let syncer = syncer_with_identity("/keys/id");
+    let syncer = syncer_with_identity("/keys/id").expect("config should validate");
     let env = env_with_undecodable_home();
 
     let args = syncer
