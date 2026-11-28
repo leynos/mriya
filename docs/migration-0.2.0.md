@@ -12,7 +12,8 @@ provider's per-image default. An existing profile that names neither setting
 keeps working and receives the documented compatibility default: `l_ssd` at the
 instance type's maximum when the type and image can both use local storage,
 otherwise `sbs_volume` at the larger of the image's root size and 10 GB,
-rounded up to a whole gigabyte.
+rounded up to a whole gigabyte and clamped into the instance type's accepted
+range.
 
 Set the environment variables:
 

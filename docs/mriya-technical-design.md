@@ -209,12 +209,16 @@ provisioning) that will guide subsequent optimizations.
 - Resolve image storage compatibility by exact provider identifier: `l_ssd` is
   local, `sbs_snapshot` and `sbs_volume` are Block Storage, `unified` is both.
   Every other value, including the deprecated `b_ssd` and `scratch`, is refused
-  by name rather than assumed compatible.
+  by name rather than assumed compatible. The image list is followed page by
+  page to its empty end marker, so a compatible image on a later page is not
+  mistaken for an absent one.
 - Compatibility default: local at the instance type's maximum capacity when
   the type offers local storage and the image can back it, mirroring the
   documented behaviour for a marketplace image ID; otherwise Block Storage at
-  the larger of the image root and 10 GB, rounded up to a whole gigabyte. Each
-  defaulted setting is recorded on the plan and printed.
+  the larger of the image root and 10 GB, rounded up to a whole gigabyte and
+  clamped into the type's accepted range (a clamped size below the image's root
+  is refused by the size rule). Each defaulted setting is recorded on the plan
+  and printed with the reason the default applies.
 - Named constants and their sources:
   - `SBS_MIN_SIZE_BYTES = 5 GB` and `SBS_MAX_SIZE_BYTES = 15 TB`: Scaleway
     Block Storage FAQ, <https://www.scaleway.com/en/docs/block-storage/faq/>.
@@ -493,6 +497,7 @@ classDiagram
         +String default_image
         +String default_architecture
         +load_from_sources() Result~ScalewayConfig, ConfigError~
+        +load_without_cli_args() Result~ScalewayConfig, ConfigError~
         +as_request() Result~InstanceRequest, ConfigError~
         +validate() Result~(), ConfigError~
     }

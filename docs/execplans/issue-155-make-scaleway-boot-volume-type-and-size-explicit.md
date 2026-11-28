@@ -354,6 +354,31 @@ Update `docs/users-guide.md` and `docs/mriya-technical-design.md`, add
   Rationale: every existing configuration error uses the same wording, the gap
   is tracked in issue #195, and changing one message in isolation would make
   the suite inconsistent.
+- Decision: clamp the Block Storage compatibility default into the instance
+  type's accepted range rather than refusing a default above the type's
+  maximum. Rationale: the type cannot sell a larger disk, and a clamped size
+  that still covers the image's own root boots; a clamped size below that root
+  is refused by the size rule. `unset_sbs_size_is_clamped_to_the_type_maximum`
+  pins the boundary.
+- Decision: page the image list to its empty end marker instead of selecting
+  from one SDK response. Rationale: the Instances API paginates, so a
+  compatible image on a later page could otherwise be missed and preflight
+  would refuse a valid request. The pinned SDK exposes `page`/`per_page` but
+  not a total, so an empty page is the end marker; one extra request per source
+  is the cost.
+- Decision: the opt-in live check reads configuration with
+  `load_without_cli_args`. Rationale: `cargo test` passes the harness's own
+  arguments (`--test-threads=1`), which the configuration parser does not
+  define; parsing process arguments would fail the check before provisioning.
+- Reassessment: at `4038db0`, the change measures 5,253 net lines of code
+  across `src/` and `tests/` (comments and blank lines excluded), above the
+  3,500 trigger. The policy/domain, create path, reporting, and live check are
+  separable in principle, but the issue's acceptance criteria and the create
+  path require the domain and preflight in one change; an intermediate branch
+  could not create a boot disk. The decomposition is therefore applied at file
+  level (`boot_volume/{offer,refusal,resolve}`, `create_response`, `run/`,
+  split test modules), every file stays under 400 lines, and this exceedance is
+  recorded rather than silently accepted.
 - Decision: move the pure resolution policy into `src/boot_volume/resolve.rs`,
   with `InstanceStorageOffer`, `ImageFacts`, and `BootVolumeRefusal` as domain
   inputs and outcomes; `src/scaleway/lifecycle/boot_plan.rs` becomes a
@@ -438,3 +463,15 @@ document-example loader the style guide describes.
   the `[scaleway]` keys are read while issue #195 is open. This plan revision
   changes after the previous assessment round, so completeness and
   original-issue assessments must be re-run for the new head.
+- 29 November 2026, second review round: the assessment replies found three
+  further defects, all repaired. Image selection now follows every page to its
+  empty end marker, so a compatible image on a later page is not missed; the
+  live check reads configuration without parsing the test harness's arguments;
+  and the SBS default's clamp is documented and pinned rather than left to
+  contradict the stated floor. Error messages now name the setting to change,
+  the run report states why the default applies, and the preflight comment no
+  longer overclaims agreement when the provider data itself can change between
+  reads. A parameterized test joins each image kind to the POST payload. The
+  plan's 3,500-line tolerance was measured at 5,253 net code lines and the
+  decomposition reassessment recorded in the Decision Log. The `[scaleway]`
+  file-loader gap remains issue #195's scope, as the plan already recorded.
