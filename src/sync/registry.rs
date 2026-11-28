@@ -18,6 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(unix)]
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+
 /// How often a waiting runner checks whether its child has exited.
 ///
 /// The wait polls rather than blocking so the same [`Child`] can be terminated
@@ -34,7 +37,7 @@ const CHILD_KILL_GRACE: Duration = Duration::from_secs(5);
 
 /// Type of a process-group identifier.
 #[cfg(unix)]
-type GroupId = libc::pid_t;
+type GroupId = i32;
 
 /// Type of a process-group identifier on platforms without process groups.
 #[cfg(not(unix))]
@@ -139,16 +142,17 @@ fn terminate(entry: &mut RegisteredChild) -> bool {
             // this process too; only the child itself can be terminated.
             return entry.child.kill().is_ok();
         };
+        let Some(group) = Pid::from_raw(pgid) else {
+            return false;
+        };
         // A reaped leader's id is only useful while a descendant keeps the
-        // group alive. Probing with signal 0 distinguishes a live group from an
+        // group alive. A zero-signal probe distinguishes a live group from an
         // id the kernel may have recycled, so an unrelated process is never
         // signalled.
-        if entry.reaped && !group_exists(pgid) {
+        if entry.reaped && !group_exists(group) {
             return false;
         }
-        // SAFETY: `pgid` is the id of a process group this process created for
-        // a child it spawned, and `killpg` only sends a signal.
-        unsafe { libc::killpg(pgid, libc::SIGTERM) == 0 }
+        kill_process_group(group, Signal::TERM).is_ok()
     }
     #[cfg(not(unix))]
     {
@@ -169,15 +173,13 @@ pub(super) fn terminate_registered_child(id: u64) {
 
 /// Reports whether the process group `pgid` still has a member.
 #[cfg(unix)]
-fn group_exists(pgid: GroupId) -> bool {
-    // SAFETY: `killpg` with signal 0 only tests for the group's existence.
-    let result = unsafe { libc::killpg(pgid, 0) };
-    if result == 0 {
-        return true;
-    }
+fn group_exists(pgid: Pid) -> bool {
     // `EPERM` means members exist that this process may not signal, which still
     // proves the group was not recycled by an unrelated process.
-    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    matches!(
+        test_kill_process_group(pgid),
+        Ok(()) | Err(rustix::io::Errno::PERM)
+    )
 }
 
 /// Escalates a group that ignored `SIGTERM` to `SIGKILL`.
@@ -194,13 +196,13 @@ fn escalate_if_needed(entry: &mut RegisteredChild) {
             drop(entry.child.kill());
             return;
         };
-        if entry.reaped && !group_exists(pgid) {
+        let Some(group) = Pid::from_raw(pgid) else {
+            return;
+        };
+        if entry.reaped && !group_exists(group) {
             return;
         }
-        // SAFETY: as in `terminate`; the group was ours and is still alive.
-        unsafe {
-            libc::killpg(pgid, libc::SIGKILL);
-        }
+        let _escalated = kill_process_group(group, Signal::KILL);
     }
     #[cfg(not(unix))]
     {
@@ -210,7 +212,7 @@ fn escalate_if_needed(entry: &mut RegisteredChild) {
 
 /// Returns the process group a freshly spawned `child` leads, if any.
 #[cfg(unix)]
-fn spawned_group(child: &Child) -> Option<GroupId> { libc::pid_t::try_from(child.id()).ok() }
+fn spawned_group(child: &Child) -> Option<GroupId> { i32::try_from(child.id()).ok() }
 
 /// Reports whether a child should be given its own process group.
 ///
