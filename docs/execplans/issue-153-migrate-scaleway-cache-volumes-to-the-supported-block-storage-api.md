@@ -223,6 +223,42 @@ updates.
 - [x] 2026-11-26: All deterministic gates pass again after the second
   remediation, and CodeScene's local delta reports `no-issues-found` over 95
   eligible files.
+- [x] 2026-11-27: Review rounds three through five closed: owner-only
+  temporary configuration files with an exclusive lock, a typed
+  `VolumeRequestError` variant, exact-name create reconciliation, a
+  `wipefs --no-act` authorization probe with first-and-last-MiB readability,
+  mount-source rechecks, an explicit named export argument, and module splits
+  for the cache scenarios and the script, config-store and volume modules.
+- [x] 2026-11-27: Review rounds six through eight closed: `wipefs`-based
+  probing, ACL preservation and group-change refusal, the environment override
+  reported before the file ID, a paused-clock transition test, whole-command
+  recovery assertions, `--one-file-system` for rsync, decimal-device end
+  reads, and a typed absent-configuration result.
+- [x] 2026-11-28: Review round nine closed: durable `fsync` of the file and
+  directory before success, identity-only create reconciliation, status-aware
+  terminal recovery hints, a bounded cloud-init SSH call, nested-cache
+  exclusion for rsync, propagated mode and ACL failures, and the `sbs_15k`
+  formatter bandwidth note.
+- [x] 2026-11-28: Review round ten closed: `rustix` moved to a Unix-only
+  target dependency with gated call sites, the macOS new-file and owner-only
+  write restored, and 5xx create reconciliation ordered before the
+  instance-type classifier.
+- [x] 2026-11-28: The remaining hardening items were recorded as deferred
+  follow-ups rather than implemented: external template assets, native macOS
+  ACL support, device-mapper ancestry traversal, single-snapshot access
+  checks, a distinct cache-refusal exit status, and an explicit `timeout`
+  prerequisite check.
+- [x] 2026-11-29: Branch rebased onto `origin/main` (`6e6f036`) from the
+  exclusive boundary `06e1802`: 22 commits replayed with `zdiff3` and the
+  Weave driver bypassed, because the managed user-wide attributes select it
+  only ambiently. Conflicts were confined to conflict-resolution
+  documentation comments in `src/sync/mod.rs`, `src/sync/ssh.rs` and
+  `src/scaleway/lifecycle/http.rs`, the `Cargo.toml` lint and dependency
+  tables, and a new private-field documentation lint; the target's doc
+  comments and lint baseline were preserved. Gates pass again on the rebased
+  candidate: `make check-fmt`, `make lint`, `make test` (630 nextest tests and
+  18 doctests), `make markdownlint`, `make spelling` and `make nixie`, with
+  CodeScene's local delta reporting no issues.
 
 ## Surprises & discoveries
 
@@ -275,6 +311,11 @@ updates.
 - rstest's fixture macro re-emits a single-expression body inside braces, which
   trips `unused_braces`; the repository already provides
   `#[mriya_test_macros::allow_fixture_expansion_lints]` for that expansion.
+- The rebase onto current `main` surfaced a new `missing_docs_in_private_items`
+  lint on this branch's private struct fields, while main had added its own doc
+  comments to files the branch rewrote. Both sides are load-bearing: the
+  conflict resolutions keep the target's documentation and add the fields'
+  docs, rather than taking one side wholesale.
 
 ## Decision log
 
@@ -352,6 +393,21 @@ exists and reinterpreting or reformatting deployed data is exactly the outcome
 the issue forbids. `sbs_1k` is not offered; the issue scopes `sbs_5k` and
 `sbs_15k`.
 
+Deferred hardening follow-ups, recorded from the review rounds rather than
+implemented:
+
+- Move the guarded shell scripts and the live-suite scripts to external
+  template assets instead of the current inline string construction.
+- Preserve native macOS ACLs on the configuration file rather than the current
+  fail-closed refusal when the target grants group or other access.
+- Walk the full device-mapper ancestry when resolving the guest device, instead
+  of the current single snapshot of the resolved path.
+- Take the access checks for the configuration file from one metadata snapshot
+  rather than re-reading the target between checks.
+- Distinguish a cache-refusal exit status from other run failures.
+- Check for the `timeout` command explicitly before bounding remote calls with
+  it.
+
 Assumptions that survived: the provider's published OpenAPI schemas match the
 live paths, the create response is the unwrapped `Volume`, every attached
 volume is deleted with its server, and readiness must be confirmed on the Block
@@ -381,3 +437,9 @@ refusals, verified detach and mount, ordered teardown, the single cache volume
 ID source, the bounded SSH options, the typed shell-test state files and the
 module splits), the full gate evidence, the CodeScene result and the draft pull
 request.
+
+Revision 4 (29 November 2026) records review rounds three through ten, the
+deferred hardening follow-ups, and the rebase onto `origin/main` at `6e6f036`
+with its conflict decisions and post-rebase gate evidence. The implementation
+is complete; remaining work is publication of the rebased branch and the
+hosted review.
