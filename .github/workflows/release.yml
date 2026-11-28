@@ -117,28 +117,37 @@ jobs:
           identifier="${MACOS_IDENTIFIER_CANDIDATE#"${MACOS_IDENTIFIER_CANDIDATE%%[![:space:]]*}"}"
           identifier="${identifier%"${identifier##*[![:space:]]}"}"
 
-          if [[ -z "$maintainer" ]]; then
-            echo "::error::The release maintainer is empty."
-            echo "Set the maintainer input or the RELEASE_MAINTAINER variable."
-            exit 1
-          fi
-          if [[ "$maintainer" == *$'\n'* ]]; then
-            echo "::error::The release maintainer must be a single line."
-            exit 1
-          fi
-          if [[ -z "$identifier" ]]; then
-            echo "::error::The macOS package identifier is empty."
-            echo "Set the macos-identifier input or RELEASE_MACOS_IDENTIFIER."
-            exit 1
-          fi
-          if [[ "$identifier" == *$'\n'* ]]; then
-            echo "::error::The macOS package identifier must be a single line."
-            exit 1
-          fi
-          if [[ "$identifier" == *[[:space:]]* ]]; then
-            echo "::error::The macOS package identifier must not contain whitespace."
-            exit 1
-          fi
+          # The shell's [[:space:]] is locale-dependent and misses characters
+          # such as U+00A0 NO-BREAK SPACE, so the Unicode tables decide.
+          IDENTITY_MAINTAINER="$maintainer" IDENTITY_IDENTIFIER="$identifier" \
+            python3 - <<'PY'
+          import os
+          import sys
+
+          line_separators = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+          maintainer = os.environ["IDENTITY_MAINTAINER"]
+          identifier = os.environ["IDENTITY_IDENTIFIER"]
+          problems = []
+          if not maintainer:
+              problems.append(
+                  "The release maintainer is empty. Set the maintainer input or "
+                  "RELEASE_MAINTAINER."
+              )
+          elif any(character in line_separators for character in maintainer):
+              problems.append("The release maintainer must be a single line.")
+          if not identifier:
+              problems.append(
+                  "The macOS package identifier is empty. Set the "
+                  "macos-identifier input or RELEASE_MACOS_IDENTIFIER."
+              )
+          elif any(character.isspace() for character in identifier):
+              problems.append(
+                  "The macOS package identifier must not contain whitespace."
+              )
+          for problem in problems:
+              print(f"::error::{problem}")
+          sys.exit(1 if problems else 0)
+          PY
 
           printf 'maintainer=%s\n' "$maintainer" >> "$GITHUB_OUTPUT"
           printf 'macos_identifier=%s\n' "$identifier" >> "$GITHUB_OUTPUT"

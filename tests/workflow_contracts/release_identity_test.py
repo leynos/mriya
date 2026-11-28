@@ -201,8 +201,14 @@ def test_the_repository_release_identity_is_configured() -> None:
             "maintainer=Ada Lovelace <ada@example.test>\n"
             "macos_identifier=com.example.mriya\n",
         ),
+        (
+            "José Álvarez <jose@example.test>",
+            "com.example.mriya",
+            "maintainer=José Álvarez <jose@example.test>\n"
+            "macos_identifier=com.example.mriya\n",
+        ),
     ],
-    ids=["exact", "trimmed"],
+    ids=["exact", "trimmed", "non_ascii_maintainer"],
 )
 def test_the_resolver_publishes_trimmed_identities(
     maintainer: str, identifier: str, expected: str, tmp_path: Path
@@ -221,17 +227,25 @@ def test_the_resolver_publishes_trimmed_identities(
         ("   ", "net.df12.mriya"),
         (rules.MAINTAINER_DEFAULT, "   "),
         ("Ada <a@b.test>\nEvil <e@b.test>", "net.df12.mriya"),
+        ("Ada <a@b.test>\rEvil <e@b.test>", "net.df12.mriya"),
+        ("Ada <a@b.test>\u2028Evil <e@b.test>", "net.df12.mriya"),
         (rules.MAINTAINER_DEFAULT, "net.df12.mriya\nnet.df12.other"),
         (rules.MAINTAINER_DEFAULT, "net.df12.mriya extra"),
         (rules.MAINTAINER_DEFAULT, "net.df12.mriya\textra"),
+        (rules.MAINTAINER_DEFAULT, "net.df12.\u00a0mriya"),
+        (rules.MAINTAINER_DEFAULT, "net.df12.\u2003mriya"),
     ],
     ids=[
         "empty_maintainer",
         "empty_identifier",
         "multi_line_maintainer",
+        "carriage_return_maintainer",
+        "unicode_line_separator_maintainer",
         "multi_line_identifier",
         "identifier_space",
         "identifier_tab",
+        "identifier_nbsp",
+        "identifier_em_space",
     ],
 )
 def test_the_resolver_refuses_unusable_identities(
