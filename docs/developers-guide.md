@@ -498,9 +498,9 @@ recipes and the CI step for masking.
 ## Test helper policy
 
 Fixtures and helper functions are not tests. A test body states the verdict; a
-helper only arranges state, and arrangement can fail. Whitaker's
-`no_expect_outside_tests` lint enforces that split, and its remedy is to make
-the helper fallible rather than to suppress the lint or to gate the module.
+helper only arranges state, and arrangement can fail. The split below is
+repository policy, and the remedy is to make the helper fallible rather than to
+suppress a lint or to gate the module.
 
 - A helper returns `Result` and propagates with `?`; it does not call
   `expect`, `expect_err`, `unwrap` or `unwrap_err`. `ssh_option_strings` in
@@ -517,10 +517,13 @@ the helper fallible rather than to suppress the lint or to gate the module.
 - A shared query-plus-assertion shape that must still point at the calling test
   uses a macro rather than a helper, so the panic line numbers stay in the test.
 
-The lint recognizes a file-backed `#[cfg(test)]` module's ancestry, so a helper
-inside the test tree is not always reported even when it panics on fallible
-arrangement. The convention above still applies: an unreported site is debt,
-not an exemption, and the next helper added there should propagate.
+Whitaker's `no_expect_outside_tests` checks one part of this policy: an
+`expect` call on an `Option` or a `Result` outside recognized test code. It
+matches neither `expect_err` nor `unwrap` nor `unwrap_err`, and it treats a
+file-backed `#[cfg(test)]` module's ancestry as test-only, so a helper inside
+the test tree is not always reported even when it panics on fallible
+arrangement. Treat the lint as a backstop, not as the definition: an unreported
+site is still debt, and the next helper added there should propagate.
 
 ## The build standard
 
