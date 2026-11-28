@@ -24,10 +24,11 @@ unchanged. The users' guide replaces the stale copy that described 0.2.
 
 ## Version boundary
 
-The v0.6.0 text describes some v0.6.1-beta and v0.7.0 interfaces, such as
-guard-based `StepContext` borrowing and the GPUI stateful-step variants. Mriya
-adopts nothing beyond 0.6.0, and the upstream `main` v0.7.0 guide is not
-imported.
+The v0.6.0 text describes some v0.6.1-beta and v0.7.0 interfaces: guard-based
+`StepContext` borrowing (`try_borrow`, `try_borrow_mut`, `FixtureRef`,
+`FixtureRefMut`, and concurrent mutable guards) and the GPUI stateful-step
+variants. Mriya adopts nothing beyond 0.6.0, and the upstream `main` v0.7.0
+guide is not imported.
 
 ## Repository-local handling
 
@@ -47,10 +48,12 @@ the imports. A reader following one of these finds no file.
 | v0.6.0 migration guide | `rstest-bdd-design.md` and three section anchors             | `docs/`                                                      |
 | v0.6.0 migration guide | `developers-guide.md`                                        | resolves to Mriya's own guide, which is a different document |
 
-In-page anchors resolve inside each file. None of the targets is imported, to
-stay inside the three documents the migration called for. If a link checker is
-added later, give it a map from these targets to the upstream tag rather than
-editing the imports.
+In-page anchors resolve inside each file. The ADR and design targets are not
+imported, to stay inside the three documents the migration called for.
+[`rstest-bdd-link-compatibility.md`](rstest-bdd-link-compatibility.md) maps
+each target to its pinned upstream URL, and
+[`v0-6-0-migration-guide.md`](v0-6-0-migration-guide.md) is a forwarding page
+for the migration-guide link. Neither changes the imports' bytes.
 
 ### Gate exclusions
 

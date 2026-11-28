@@ -777,7 +777,12 @@ and
 [`rstest-bdd-doc-provenance.md`](rstest-bdd-doc-provenance.md)
 records where they came from and the disposition of every breaking change from
 0.3 to 0.6. Do not use 0.6.1 or 0.7 APIs, although the imported 0.6.0 text
-mentions some.
+mentions some. In particular it describes v0.7.0 guard-based `StepContext`
+borrowing (`try_borrow`, `try_borrow_mut`, `FixtureRef`, `FixtureRefMut`, and
+concurrent mutable guards) and the GPUI stateful-step variants; none of those
+APIs exists in 0.6.0. Relative links in the imports that name upstream
+documents are mapped by
+[`rstest-bdd-link-compatibility.md`](rstest-bdd-link-compatibility.md).
 
 - **Fallible fixtures need a fallible scenario.** The scenario prelude unwraps
   every `Result<T, E>` fixture with `?` and registers `T`. A scenario that
@@ -813,3 +818,30 @@ mentions some.
   attribute (the scenario then continues and panics with the "neutralized"
   message, which no longer matches), or to the `Ok(Marker)` step (the marker
   keeps its original value). Restore the step afterwards.
+
+### Data table errors
+
+The imported users' guide's "Debugging data table errors" section ends with an
+import-only snippet; upstream omits the example body. `DataTableError` carries
+the row number and, where the failure has one, the column, so a handler can
+report both. The enum is `#[non_exhaustive]`, so keep a catch-all arm:
+
+```rust,no_run
+use rstest_bdd::datatable::DataTableError;
+
+fn describe(error: &DataTableError) -> String {
+    match error {
+        DataTableError::UnevenRow {
+            row_number,
+            expected,
+            actual,
+        } => format!("row {row_number}: {actual} cells, expected {expected}"),
+        DataTableError::CellParse {
+            row_number,
+            column_label,
+            ..
+        } => format!("row {row_number}, column {column_label}"),
+        other => other.to_string(),
+    }
+}
+```
