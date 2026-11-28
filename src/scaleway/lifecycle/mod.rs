@@ -5,6 +5,7 @@ use std::{sync::LazyLock, time::Duration};
 mod boot_capture;
 mod boot_plan;
 mod create;
+mod create_response;
 mod http;
 mod image;
 mod products;

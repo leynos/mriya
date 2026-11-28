@@ -352,7 +352,7 @@ impl ScalewayBackend {
         })?;
 
         if status.is_success() {
-            return self.decode_created_server(request, &body).await;
+            return self.finish_create_response(request, &body).await;
         }
 
         let message = String::from_utf8_lossy(&body).into_owned();

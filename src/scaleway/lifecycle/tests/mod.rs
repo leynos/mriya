@@ -271,6 +271,8 @@ fn resolve(
 mod boot_plan;
 mod boot_plan_defaults;
 mod create_cleanup;
+mod create_power;
+mod decode;
 mod image;
 mod wait;
 

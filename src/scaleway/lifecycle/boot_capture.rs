@@ -233,51 +233,6 @@ impl ScalewayBackend {
         Ok(handle)
     }
 
-    /// Decodes a successful create response, cleaning up when it cannot.
-    ///
-    /// A 2xx response means the provider created a server, and a body this
-    /// client cannot read does not change that: without the identifier the
-    /// server would keep billing with nothing able to delete it. The body is
-    /// re-read only far enough to find `server.id`, and the server is deleted
-    /// best-effort before the decoding failure is reported.
-    pub(in crate::scaleway) async fn decode_created_server(
-        &self,
-        request: &InstanceRequest,
-        body: &[u8],
-    ) -> Result<CreatedServer, ScalewayBackendError> {
-        let decode_error = match serde_json::from_slice::<super::create::CreateServerResponse>(body)
-        {
-            Ok(parsed) => return Ok(parsed.server),
-            Err(error) => error,
-        };
-
-        let Some(id) = created_server_id(body) else {
-            return Err(ScalewayBackendError::Provider {
-                message: format!(
-                    "created server response could not be read ({decode_error}) and its id \
-                     could not be extracted, so the server was not cleaned up"
-                ),
-            });
-        };
-
-        let handle = InstanceHandle {
-            id: id.clone(),
-            zone: request.zone.clone(),
-            boot_volume: None,
-        };
-        let teardown = self.delete_instance(&handle).await.err();
-        let message = append_teardown_note(
-            format!("created server {id} response could not be read: {decode_error}"),
-            teardown.as_ref(),
-        );
-        Err(ScalewayBackendError::CreateCleanupFailed {
-            message,
-            source: Box::new(ScalewayBackendError::Provider {
-                message: decode_error.to_string(),
-            }),
-        })
-    }
-
     /// Decides whether the server may be destroyed after an attachment
     /// failure.
     ///
@@ -368,17 +323,4 @@ impl ScalewayBackend {
     ) -> Result<(), ScalewayBackendError> {
         self.delete_instance(handle).await
     }
-}
-
-/// Reads `server.id` from a create response body, even when the rest of it is
-/// not decodable.
-///
-/// For example, a body carrying every expected field except one yields the
-/// identifier, while a body that is not JSON at all yields `None`.
-fn created_server_id(body: &[u8]) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    value
-        .pointer("/server/id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
 }
