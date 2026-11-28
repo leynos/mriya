@@ -28,6 +28,11 @@ where
 }
 
 /// Helper to assert that SSH identity validation fails with the expected error.
+///
+/// This is an assertion helper rather than an arrangement helper, so it
+/// reports a wrong outcome with `panic!` instead of propagating a `Result`:
+/// there is no error to hand back, because an `Ok(())` is exactly the
+/// failure. It still avoids the four unwrapping methods the policy names.
 fn assert_ssh_identity_validation_fails(
     base_config: SyncConfig,
     ssh_identity_file: Option<String>,
@@ -36,9 +41,9 @@ fn assert_ssh_identity_validation_fails(
         ssh_identity_file,
         ..base_config
     };
-    let err = cfg
-        .validate()
-        .expect_err("ssh_identity_file validation should fail");
+    let Err(err) = cfg.validate() else {
+        panic!("ssh_identity_file validation should fail");
+    };
     let SyncError::InvalidConfig { ref field } = err else {
         panic!("expected InvalidConfig, got {err:?}");
     };
