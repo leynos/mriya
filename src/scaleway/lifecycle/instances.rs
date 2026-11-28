@@ -2,7 +2,15 @@
 
 use super::{
     HTTP_CLIENT,
-    http::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
+    http::{
+        LIST_PAGE_SIZE,
+        ListQuery,
+        Operation,
+        checked_json,
+        checked_response,
+        collect_pages,
+        request_error,
+    },
     models::{Presence, ServerList, ServerModel, ServerResponse},
 };
 use crate::{
@@ -19,12 +27,24 @@ impl ScalewayBackend {
         &self,
         resource: &ResourceRef,
     ) -> Result<ServerModel, ScalewayBackendError> {
-        let response: ServerResponse = checked_json(
-            Operation("get server"),
-            self.server_endpoint(reqwest::Method::GET, resource),
-        )
-        .await?;
-        Ok(response.server)
+        let response = self
+            .server_call(reqwest::Method::GET, resource, Operation("get server"))
+            .await?;
+        let parsed: ServerResponse = response
+            .json()
+            .await
+            .map_err(|error| request_error(Operation("get server"), &error))?;
+        Ok(parsed.server)
+    }
+
+    /// Sends one authenticated request to a server endpoint.
+    async fn server_call(
+        &self,
+        method: reqwest::Method,
+        resource: &ResourceRef,
+        operation: Operation,
+    ) -> Result<reqwest::Response, ScalewayBackendError> {
+        checked_response(operation, self.server_endpoint(method, resource)).await
     }
 
     /// Builds an authenticated request against one server's endpoint.
@@ -172,9 +192,10 @@ impl ScalewayBackend {
         &self,
         resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
-        checked_response(
+        self.server_call(
+            reqwest::Method::DELETE,
+            resource,
             Operation("delete server"),
-            self.server_endpoint(reqwest::Method::DELETE, resource),
         )
         .await?;
         Ok(())

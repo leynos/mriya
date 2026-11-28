@@ -4,7 +4,15 @@ use std::collections::HashMap;
 
 use super::{
     HTTP_CLIENT,
-    http::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
+    http::{
+        LIST_PAGE_SIZE,
+        ListQuery,
+        Operation,
+        checked_json,
+        checked_response,
+        collect_pages,
+        request_error,
+    },
     models::{InstanceVolumeList, InstanceVolumeResponse, Presence, VolumeModel},
     volume_attach::{VolumePatchContext, patch_instance_volumes},
 };
@@ -68,12 +76,24 @@ impl ScalewayBackend {
         &self,
         resource: &ResourceRef,
     ) -> Result<VolumeModel, ScalewayBackendError> {
-        let response: InstanceVolumeResponse = checked_json(
-            Operation("get volume"),
-            self.volume_endpoint(reqwest::Method::GET, resource),
-        )
-        .await?;
-        Ok(response.volume)
+        let response = self
+            .volume_call(reqwest::Method::GET, resource, Operation("get volume"))
+            .await?;
+        let parsed: InstanceVolumeResponse = response
+            .json()
+            .await
+            .map_err(|error| request_error(Operation("get volume"), &error))?;
+        Ok(parsed.volume)
+    }
+
+    /// Sends one authenticated request to a volume endpoint.
+    async fn volume_call(
+        &self,
+        method: reqwest::Method,
+        resource: &ResourceRef,
+        operation: Operation,
+    ) -> Result<reqwest::Response, ScalewayBackendError> {
+        checked_response(operation, self.volume_endpoint(method, resource)).await
     }
 
     /// Builds an authenticated request against one volume's endpoint.
@@ -179,9 +199,10 @@ impl ScalewayBackend {
         &self,
         resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
-        checked_response(
+        self.volume_call(
+            reqwest::Method::DELETE,
+            resource,
             Operation("delete volume"),
-            self.volume_endpoint(reqwest::Method::DELETE, resource),
         )
         .await?;
         Ok(())

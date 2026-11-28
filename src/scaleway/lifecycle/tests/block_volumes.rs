@@ -169,24 +169,18 @@ async fn delete_block_volume_removes_it() -> Result<()> {
 }
 
 #[rstest]
+#[case::detached("sbs-1", true)]
+#[case::missing("absent", false)]
 #[tokio::test]
-async fn waiting_for_an_idle_volume_returns_immediately_when_detached() -> Result<()> {
+async fn waiting_for_an_idle_volume_returns_immediately(
+    #[case] volume_id: &str,
+    #[case] present: bool,
+) -> Result<()> {
     let harness = Harness::new().await?;
-    harness.insert("sbs-1", None);
-    let resource = ResourceRef::block_volume("sbs-1", "zone");
-
-    harness
-        .backend
-        .wait_for_block_volume_idle(&resource)
-        .await?;
-    Ok(())
-}
-
-#[rstest]
-#[tokio::test]
-async fn waiting_for_a_missing_volume_returns_immediately() -> Result<()> {
-    let harness = Harness::new().await?;
-    let resource = ResourceRef::block_volume("absent", "zone");
+    if present {
+        harness.insert(volume_id, None);
+    }
+    let resource = ResourceRef::block_volume(volume_id, "zone");
 
     harness
         .backend

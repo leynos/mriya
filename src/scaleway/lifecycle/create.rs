@@ -218,13 +218,8 @@ impl ScalewayBackend {
 
         let text = String::from_utf8_lossy(body).into_owned();
         if status.is_client_error() {
-            if let Ok(api_error) = serde_json::from_slice::<ScalewayApiError>(body)
-                && Self::is_instance_type_error(&api_error, request)
-            {
-                return Err(ScalewayBackendError::InstanceTypeUnavailable {
-                    instance_type: request.instance_type.clone(),
-                    zone: request.zone.clone(),
-                });
+            if let Some(error) = Self::instance_type_rejection(request, body) {
+                return Err(error);
             }
             return Err(classify_error(
                 Operation("create server"),
@@ -239,6 +234,24 @@ impl ScalewayBackend {
             &format!("provider answered {}", status.as_u16()),
         )
         .await
+    }
+
+    /// Maps a rejection that names the requested instance type.
+    ///
+    /// The provider reports an unavailable type as a client error whose
+    /// resource names the type, which cleanup cannot act on; the caller must
+    /// see it as a request problem instead.
+    fn instance_type_rejection(
+        request: &InstanceRequest,
+        body: &[u8],
+    ) -> Option<ScalewayBackendError> {
+        let api_error = serde_json::from_slice::<ScalewayApiError>(body).ok()?;
+        Self::is_instance_type_error(&api_error, request).then(|| {
+            ScalewayBackendError::InstanceTypeUnavailable {
+                instance_type: request.instance_type.clone(),
+                zone: request.zone.clone(),
+            }
+        })
     }
 
     /// Reconciles an ambiguous create, or reports that the outcome is unknown.

@@ -115,9 +115,8 @@ fn bounded_runner_captures_output_within_the_bound() {
     assert_eq!(output.stdout, "done");
 }
 
-#[rstest]
-fn bounded_runner_terminates_a_command_that_outlives_the_bound() {
-    let runner = StreamingCommandRunner::default();
+/// Asserts that `runner` ends a command that outlives a short bound.
+fn assert_bounded_termination<R: CommandRunner>(runner: &R) {
     let started = std::time::Instant::now();
     let output = runner
         .run_bounded(
@@ -135,20 +134,12 @@ fn bounded_runner_terminates_a_command_that_outlives_the_bound() {
 }
 
 #[rstest]
-fn the_process_runner_honours_the_bound() {
-    let runner = ProcessCommandRunner;
-    let started = std::time::Instant::now();
-    let output = runner
-        .run_bounded(
-            "sh",
-            &[OsString::from("-c"), OsString::from("sleep 30")],
-            std::time::Duration::from_millis(100),
-        )
-        .expect("a terminated command still reports its captured output");
-
-    assert_eq!(output.code, None);
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+fn bounded_runner_terminates_a_command_that_outlives_the_bound() {
+    assert_bounded_termination(&StreamingCommandRunner::default());
 }
+
+#[rstest]
+fn the_process_runner_honours_the_bound() { assert_bounded_termination(&ProcessCommandRunner); }
 
 #[rstest]
 fn cancelling_a_scope_terminates_its_running_child() {

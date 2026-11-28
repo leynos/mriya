@@ -30,18 +30,47 @@ pub(super) fn create_server(state: &mut FakeState, zone: &str, request: &Request
         return Response::empty(0);
     }
     let id = state.next_id("srv");
-    let mut volumes = BTreeMap::new();
-    if !state.knobs.omit_root_volume {
-        let root_id = state.next_id("vol");
-        let root = FakeVolume {
-            id: root_id.clone(),
-            zone: zone.to_owned(),
-            volume_type: String::from("b_ssd"),
-            attached_to: Some(id.clone()),
-        };
-        state.instance_volumes.insert(root_id, root.clone());
-        volumes.insert(String::from("0"), root);
+    let volumes = create_root_volume(state, zone, &id);
+    let (tags, project) = create_request_fields(request);
+    let server = FakeServer {
+        id: id.clone(),
+        zone: zone.to_owned(),
+        project,
+        state: String::from("stopped"),
+        tags,
+        volumes,
+        ips: Vec::new(),
+    };
+    state.servers.insert(id, server.clone());
+    if state.knobs.drop_create_response {
+        // The create is applied; the caller will see a closed connection.
+        return Response::empty(0);
     }
+    Response::json(201, &json!({ "server": server_json(&server) }))
+}
+
+/// Creates the server's root volume unless the scenario omits it.
+fn create_root_volume(
+    state: &mut FakeState,
+    zone: &str,
+    server_id: &str,
+) -> BTreeMap<String, FakeVolume> {
+    if state.knobs.omit_root_volume {
+        return BTreeMap::new();
+    }
+    let root_id = state.next_id("vol");
+    let root = FakeVolume {
+        id: root_id.clone(),
+        zone: zone.to_owned(),
+        volume_type: String::from("b_ssd"),
+        attached_to: Some(server_id.to_owned()),
+    };
+    state.instance_volumes.insert(root_id, root.clone());
+    BTreeMap::from([(String::from("0"), root)])
+}
+
+/// Returns the tags and project named by a create request.
+fn create_request_fields(request: &Request) -> (Vec<String>, String) {
     let tags = request
         .body
         .get("tags")
@@ -58,21 +87,7 @@ pub(super) fn create_server(state: &mut FakeState, zone: &str, request: &Request
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let server = FakeServer {
-        id: id.clone(),
-        zone: zone.to_owned(),
-        project,
-        state: String::from("stopped"),
-        tags,
-        volumes,
-        ips: Vec::new(),
-    };
-    state.servers.insert(id, server.clone());
-    if state.knobs.drop_create_response {
-        // The create is applied; the caller will see a closed connection.
-        return Response::empty(0);
-    }
-    Response::json(201, &json!({ "server": server_json(&server) }))
+    (tags, project)
 }
 
 /// Returns the allocation tag named by a create request, if any.
