@@ -4,6 +4,37 @@
 link-time surprise. This note lists what an existing checkout must change; a
 fresh clone needs only the install step.
 
+## Boot volume is explicit
+
+Mriya now sends the boot volume in every create request as `volumes["0"]`, with
+an explicit storage type and capacity, instead of leaving both to the
+provider's per-image default. An existing profile that names neither setting
+keeps working and receives the documented compatibility default: `l_ssd` at the
+instance type's maximum when the type and image can both use local storage,
+otherwise `sbs_volume` at the larger of the image's root size and 10 GB,
+rounded up to a whole gigabyte.
+
+Set the environment variables:
+
+- `SCW_BOOT_VOLUME_TYPE` — `l_ssd` (local SSD) or `sbs_volume` (Block
+  Storage);
+- `SCW_BOOT_VOLUME_SIZE_GB` — capacity in decimal gigabytes (10^9 bytes).
+
+The matching `boot_volume_type` and `boot_volume_size_gb` keys in `[scaleway]`
+are accepted by the schema but not yet read by the loader (issue #195); use the
+environment variables until that gap closes. The size unit is decimal
+gigabytes, not the binary gibibytes used by the cache volume's `volume_size_gb`
+setting; the two are not interchangeable.
+
+A profile that names only one setting has the other defaulted, and the run
+output records which settings were defaulted. An impossible combination is
+refused before anything is created, and `mriya init` runs the same check before
+it creates a cache volume, so a bad boot configuration leaves no volume behind.
+
+The boot volume is not the retained cache volume: `default_volume_id` still
+names the cache, and a run reports the boot and cache allocations on separate
+lines.
+
 ## Install the pinned tools
 
 `make build`, `make test`, `make lint`, `make typecheck`, `make scaleway-test`,

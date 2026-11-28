@@ -145,17 +145,18 @@ the image was named, whether the instance type offers local storage, and the
 marketplace image's own type. Mriya therefore resolves the boot volume
 explicitly and sends it in the create request.
 
-Set the boot volume in `[scaleway]`:
+Set the boot volume through the environment:
+
+- `SCW_BOOT_VOLUME_TYPE` — `l_ssd` (local SSD) or `sbs_volume` (Block Storage).
+- `SCW_BOOT_VOLUME_SIZE_GB` — capacity in **decimal gigabytes** (10^9 bytes).
+
+The matching keys in `[scaleway]` are accepted by the schema but not yet read
+by the loader (issue #195); use the environment variables until that gap closes:
 
 ```toml
 boot_volume_type = "l_ssd"
 boot_volume_size_gb = 20
 ```
-
-Or through the environment:
-
-- `SCW_BOOT_VOLUME_TYPE` — `l_ssd` (local SSD) or `sbs_volume` (Block Storage).
-- `SCW_BOOT_VOLUME_SIZE_GB` — capacity in **decimal gigabytes** (10^9 bytes).
 
 Only those two storage types are accepted. The deprecated `b_ssd`, `scratch`,
 `unified`, and snapshot identifiers are refused by name rather than silently

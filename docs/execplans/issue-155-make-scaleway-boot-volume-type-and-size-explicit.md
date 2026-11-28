@@ -354,6 +354,15 @@ Update `docs/users-guide.md` and `docs/mriya-technical-design.md`, add
   Rationale: every existing configuration error uses the same wording, the gap
   is tracked in issue #195, and changing one message in isolation would make
   the suite inconsistent.
+- Decision: move the pure resolution policy into `src/boot_volume/resolve.rs`,
+  with `InstanceStorageOffer`, `ImageFacts`, and `BootVolumeRefusal` as domain
+  inputs and outcomes; `src/scaleway/lifecycle/boot_plan.rs` becomes a
+  translator. Rationale: CodeRabbit's Domain Architecture check found the
+  policy in the adapter; the move follows the existing decision to keep the
+  provider-neutral model in `src/boot_volume/`, lets the rule table be tested
+  without catalogue fixtures, and adds property tests over the invariants. The
+  adapter still owns catalogue and image translation and the provider's error
+  wording, so no operator-facing message changes.
 
 ## Outcomes & Retrospective
 
@@ -417,3 +426,15 @@ document-example loader the style guide describes.
   repeated-block scan found only ordinary feature repetition. `weave check`
   reports `NOTHING WAS CHECKED` after a completed rebase, which is recorded as
   unchecked rather than clean.
+- 29 November 2026: reconciled CodeRabbit's automatic pre-merge checks. The
+  two errors are repaired: the power-on failure path now has tests with a cache
+  volume for both a successful and a failed detach, and `decode_created_server`
+  is pure, returning a typed `DecodedCreate`, with the cleanup delete moved to
+  `clean_up_unreadable_create` and unit tests for every decode outcome. The
+  four warnings are also actioned: the resolution policy moved into the domain
+  (above), property tests assert plan coverage, alignment, bounds, both default
+  sizes, and explicit-size handling, the migration note and developer guide
+  document the new behaviour and surfaces, and the users guide no longer claims
+  the `[scaleway]` keys are read while issue #195 is open. This plan revision
+  changes after the previous assessment round, so completeness and
+  original-issue assessments must be re-run for the new head.
