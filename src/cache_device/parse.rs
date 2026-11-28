@@ -125,7 +125,9 @@ impl CacheDeviceStatus {
 /// Parsed status line and its `KEY=value` fields.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CacheDeviceReport {
+    /// Parsed status token.
     status: CacheDeviceStatus,
+    /// `KEY=value` fields from the status line and the path line.
     fields: BTreeMap<String, String>,
 }
 
