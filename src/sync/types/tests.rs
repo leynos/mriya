@@ -23,6 +23,7 @@ use proptest::prelude::*;
 use rstest::rstest;
 
 use super::forward_stream;
+use crate::sync::SyncError;
 
 /// One scripted outcome for a [`ScriptedReader`] read call.
 enum ReadStep {
@@ -90,24 +91,34 @@ impl Read for ScriptedReader {
     }
 }
 
-/// A zero-byte read is end of file, and the forwarder must stop there.
+/// Forwards a scripted sequence and returns its capture.
 ///
-/// The second read fails, so a forwarder that treats `0` as "keep reading"
-/// cannot spin: it returns the scripted failure as
-/// [`SyncError::Spawn`](crate::sync::SyncError::Spawn), and this assertion
-/// fails promptly instead of the suite hanging at the join.
-#[rstest]
-fn zero_byte_read_ends_the_forwarder() {
-    let reader = ScriptedReader::new([
+/// The script always ends with end of file and then a failing read, so a
+/// forwarder that keeps reading after end of file reports the failure instead
+/// of spinning.
+fn capture_steps(steps: impl IntoIterator<Item = ReadStep>) -> Result<String, SyncError> {
+    let reader = ScriptedReader::new(steps.into_iter().chain([
         ReadStep::EndOfFile,
         ReadStep::Failed("read after end of file"),
-    ]);
+    ]));
 
-    let captured = forward_stream(reader, false, "scripted-reader")
+    forward_stream(reader, false, "scripted-reader")
         .join()
-        .expect("forwarder thread should not panic");
+        .expect("forwarder thread should not panic")
+}
 
-    assert_eq!(captured, Ok(String::new()));
+/// A zero-byte read is end of file, and the forwarder must stop there.
+///
+/// The read after end of file fails, so a forwarder that treats `0` as "keep
+/// reading" cannot spin: it returns the scripted failure as
+/// [`SyncError::Spawn`], and this assertion fails promptly instead of the suite
+/// hanging at the join.
+#[rstest]
+fn zero_byte_read_ends_the_forwarder() {
+    assert_eq!(
+        capture_steps(std::iter::empty::<ReadStep>()),
+        Ok(String::new())
+    );
 }
 
 /// A payload is captured in full, and the end of file that follows ends it.
@@ -118,17 +129,11 @@ fn zero_byte_read_ends_the_forwarder() {
 #[rstest]
 fn payload_is_captured_before_end_of_file() {
     let payload = b"forwarded output".to_vec();
-    let reader = ScriptedReader::new([
-        ReadStep::Bytes(payload.clone()),
-        ReadStep::EndOfFile,
-        ReadStep::Failed("read after end of file"),
-    ]);
 
-    let captured = forward_stream(reader, false, "scripted-reader")
-        .join()
-        .expect("forwarder thread should not panic");
-
-    assert_eq!(captured, Ok(String::from_utf8_lossy(&payload).into_owned()));
+    assert_eq!(
+        capture_steps([ReadStep::Bytes(payload.clone())]),
+        Ok(String::from_utf8_lossy(&payload).into_owned())
+    );
 }
 
 /// A chunk larger than the forwarder's buffer is captured without loss.
@@ -138,34 +143,23 @@ fn payload_is_captured_before_end_of_file() {
 #[rstest]
 fn payload_larger_than_the_read_buffer_is_captured() {
     let payload = vec![b'x'; 9_000];
-    let reader = ScriptedReader::new([
-        ReadStep::Bytes(payload.clone()),
-        ReadStep::EndOfFile,
-        ReadStep::Failed("read after end of file"),
-    ]);
 
-    let captured = forward_stream(reader, false, "scripted-reader")
-        .join()
-        .expect("forwarder thread should not panic");
-
-    assert_eq!(captured, Ok(String::from_utf8_lossy(&payload).into_owned()));
+    assert_eq!(
+        capture_steps([ReadStep::Bytes(payload.clone())]),
+        Ok(String::from_utf8_lossy(&payload).into_owned())
+    );
 }
 
 /// An empty chunk is skipped rather than mistaken for end of file.
 #[rstest]
 fn empty_chunks_do_not_end_the_stream() {
-    let reader = ScriptedReader::new([
-        ReadStep::Bytes(Vec::new()),
-        ReadStep::Bytes(b"after-empty".to_vec()),
-        ReadStep::EndOfFile,
-        ReadStep::Failed("read after end of file"),
-    ]);
-
-    let captured = forward_stream(reader, false, "scripted-reader")
-        .join()
-        .expect("forwarder thread should not panic");
-
-    assert_eq!(captured, Ok(String::from("after-empty")));
+    assert_eq!(
+        capture_steps([
+            ReadStep::Bytes(Vec::new()),
+            ReadStep::Bytes(b"after-empty".to_vec()),
+        ]),
+        Ok(String::from("after-empty"))
+    );
 }
 
 proptest! {
@@ -183,19 +177,7 @@ proptest! {
         ),
     ) {
         let expected = chunks.concat();
-        let reader = ScriptedReader::new(
-            chunks
-                .into_iter()
-                .map(ReadStep::Bytes)
-                .chain([
-                    ReadStep::EndOfFile,
-                    ReadStep::Failed("read after end of file"),
-                ]),
-        );
-
-        let captured = forward_stream(reader, false, "scripted-reader")
-            .join()
-            .expect("forwarder thread should not panic");
+        let captured = capture_steps(chunks.into_iter().map(ReadStep::Bytes));
 
         prop_assert_eq!(
             captured,
