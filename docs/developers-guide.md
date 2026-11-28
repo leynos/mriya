@@ -495,6 +495,33 @@ step. `tests/build_standard_support/whitaker_gate.rs` runs the real Make routes
 against fakes at several `-j` values, fails Whitaker on purpose, and reads the
 recipes and the CI step for masking.
 
+## Test helper policy
+
+Fixtures and helper functions are not tests. A test body states the verdict; a
+helper only arranges state, and arrangement can fail. Whitaker's
+`no_expect_outside_tests` lint enforces that split, and its remedy is to make
+the helper fallible rather than to suppress the lint or to gate the module.
+
+- A helper returns `Result` and propagates with `?`; it does not call
+  `expect`, `expect_err`, `unwrap` or `unwrap_err`. `ssh_option_strings` in
+  `src/sync/tests/ssh.rs` and `run_remote_with_fake_output` in
+  `src/sync/tests/remote.rs` show the shape: each returns `Result` and leaves
+  the unwrap to the calling `#[rstest]`.
+- Only a `#[test]` or `#[rstest]` body unwraps, because a failure there is the
+  verdict and carries the test's own line. `run_streaming_script` in
+  `src/sync/tests/streaming.rs` returns the runner's
+  `Result<CommandOutput, SyncError>` unchanged, and each test body unwraps it.
+- Keep values that are test data inside a successful result. A non-zero exit
+  status is the runner's report, not a runner error, so a helper returns it as
+  `Ok` and the test asserts on it.
+- A shared query-plus-assertion shape that must still point at the calling test
+  uses a macro rather than a helper, so the panic line numbers stay in the test.
+
+The lint recognizes a file-backed `#[cfg(test)]` module's ancestry, so a helper
+inside the test tree is not always reported even when it panics on fallible
+arrangement. The convention above still applies: an unreported site is debt,
+not an exemption, and the next helper added there should propagate.
+
 ## The build standard
 
 Development, test, lint, and typecheck builds use the parallel `rustc` frontend
