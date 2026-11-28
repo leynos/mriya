@@ -270,3 +270,66 @@ fn an_empty_version_banner_is_an_error() {
     assert!(parse_version_banner("\n \n").is_err());
     assert!(split_banner("   ").is_err());
 }
+
+#[test]
+fn a_parsed_report_builds_the_measured_allocation_and_warm_cache() {
+    let report = parse_probe_report(concat!(
+        "arch=aarch64\ncpu=4\nmem=8589934592\ndisk=107374182400\n",
+        "cache_mounted=1\ncache_bytes=4096\ncache_total_bytes=8192\ncache_entries=3\n",
+        "rustc=rustc 1.93.0\ncargo=cargo 1.93.0\n",
+    ))
+    .expect("a complete report parses");
+    let allocation = report.allocation();
+    assert_eq!(allocation.requested_architecture, "");
+    assert_eq!(allocation.cpu_count, 4);
+    assert_eq!(allocation.memory_bytes, 8_589_934_592);
+    assert_eq!(allocation.disk_bytes, 107_374_182_400);
+    assert_eq!(allocation.guest_architecture, GuestArchitecture::Aarch64);
+    let cache = report.cache();
+    assert_eq!(cache.state, CacheState::Warm);
+    assert_eq!(cache.size_bytes, 4096);
+    assert!(cache.mounted);
+    assert_eq!(cache.saved_bytes, 0);
+}
+
+#[test]
+fn an_unmounted_report_builds_an_absent_empty_cache() {
+    let report = parse_probe_report(concat!(
+        "arch=x86_64\ncpu=2\nmem=1024\ndisk=2048\n",
+        "cache_mounted=0\ncache_bytes=4096\ncache_total_bytes=8192\ncache_entries=3\n",
+        "rustc=rustc 1.93.0\ncargo=cargo 1.93.0\n",
+    ))
+    .expect("a complete report parses");
+    let cache = report.cache();
+    assert_eq!(cache.state, CacheState::Absent);
+    assert_eq!(cache.size_bytes, 0);
+    assert!(!cache.mounted);
+}
+
+#[test]
+fn a_non_numeric_cpu_count_is_a_probe_error() {
+    let report = concat!(
+        "arch=x86_64\ncpu=many\nmem=1024\ndisk=2048\n",
+        "cache_mounted=0\ncache_bytes=0\ncache_total_bytes=0\ncache_entries=0\n",
+        "rustc=rustc 1.93.0\ncargo=cargo 1.93.0\n",
+    );
+    let error = parse_probe_report(report).expect_err("a CPU count must be a number");
+    assert!(
+        matches!(error, ProbeError::NotANumber { probe: "cpu", .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_report_missing_a_fact_names_the_fact() {
+    let report = concat!(
+        "arch=x86_64\ncpu=2\nmem=1024\n",
+        "cache_mounted=0\ncache_bytes=0\ncache_total_bytes=0\ncache_entries=0\n",
+        "rustc=rustc 1.93.0\ncargo=cargo 1.93.0\n",
+    );
+    let error = parse_probe_report(report).expect_err("the disk fact is absent");
+    assert!(
+        matches!(error, ProbeError::MissingKey { key: "disk" }),
+        "{error}"
+    );
+}

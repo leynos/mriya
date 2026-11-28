@@ -113,3 +113,34 @@ fn guest_architectures_map_from_the_strings_a_guest_reports() {
         GuestArchitecture::Other
     );
 }
+
+#[test]
+fn every_record_kind_formats_as_its_persisted_tag() {
+    assert_eq!(RecordKind::CampaignHeader.to_string(), "campaign-header");
+    assert_eq!(RecordKind::Run.to_string(), "run");
+    assert_eq!(RecordKind::Phase.to_string(), "phase");
+    assert_eq!(
+        RecordKind::ResidualResource.to_string(),
+        "residual-resource"
+    );
+}
+
+#[test]
+fn a_record_whose_kind_disagrees_with_its_variant_is_refused() {
+    let mut run = super::support::run_with(|_| {});
+    run.kind = RecordKind::Phase;
+    let error = to_line(&Record::Run(Box::new(run))).expect_err("the tag must match the variant");
+    assert!(
+        error.to_string().contains("kind field says phase"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_non_string_kind_is_malformed_rather_than_missing() {
+    let error = parse_line(r#"{"schema":1,"kind":5}"#).expect_err("a numeric kind is malformed");
+    assert!(
+        error.to_string().contains("kind must be a string"),
+        "{error}"
+    );
+}

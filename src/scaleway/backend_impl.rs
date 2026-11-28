@@ -120,3 +120,41 @@ pub(super) const PROVIDER_NAME: &str = "scaleway";
 pub(super) const fn may_have_created(err: &ScalewayBackendError) -> bool {
     matches!(err, ScalewayBackendError::Provider { .. })
 }
+
+#[cfg(test)]
+mod tests {
+    //! Tests for allocation-uncertainty classification.
+
+    use super::{ScalewayBackendError, may_have_created};
+
+    #[test]
+    fn only_an_uncertain_provider_failure_may_have_created_a_resource() {
+        assert!(may_have_created(&ScalewayBackendError::Provider {
+            message: String::from("connection reset"),
+        }));
+    }
+
+    #[test]
+    fn a_validation_rejection_cannot_have_created_a_resource() {
+        assert!(!may_have_created(&ScalewayBackendError::Validation(
+            String::from("zone")
+        )));
+        assert!(!may_have_created(&ScalewayBackendError::Rejected {
+            message: String::from("no such image"),
+        }));
+        assert!(!may_have_created(
+            &ScalewayBackendError::InstanceTypeUnavailable {
+                instance_type: String::from("DEV1-XL"),
+                zone: String::from("fr-par-1"),
+            }
+        ));
+    }
+
+    #[test]
+    fn a_definite_rejection_says_the_provider_refused() {
+        let error = ScalewayBackendError::Rejected {
+            message: String::from("no such image"),
+        };
+        assert!(error.to_string().contains("rejected"), "{error}");
+    }
+}

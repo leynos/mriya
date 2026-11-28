@@ -10,7 +10,10 @@ mod billing;
 mod billing_sheet;
 mod campaign;
 mod campaign_doubles;
+mod campaign_errors;
 mod driver;
+mod facts;
+mod observe;
 mod plan;
 mod probe;
 mod record;
@@ -18,5 +21,6 @@ mod report;
 mod report_groups;
 mod support;
 mod validate;
+mod validate_complaints;
 
 pub use support::fixture;

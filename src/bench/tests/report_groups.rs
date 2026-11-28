@@ -3,9 +3,9 @@
 use super::{
     super::{
         record::CacheState,
-        report::{build_report, render},
+        report::{build_report, campaign_subscription_micros, render},
     },
-    support::{campaign_with, example_sheet, run_with},
+    support::{campaign_with, example_sheet, hourly_product, run_with, sheet_with_plan},
 };
 
 #[test]
@@ -311,4 +311,54 @@ fn each_providers_subscription_is_attributed_only_to_that_provider() {
         boat_share, report.subscription_micros,
         "Boat's whole plan is attributed to Boat"
     );
+}
+
+#[test]
+fn every_way_two_timed_attempts_can_differ_is_reported() {
+    let first = run_with(|_| {});
+    let second = run_with(|run| {
+        run.repetition = 2;
+        run.tree.commit = String::from("other-commit");
+        run.tree.tree_digest = String::from("other-digest");
+        run.tree.dirty = true;
+        run.toolchain.compiler_version = String::from("other-version");
+        run.allocation.guest_architecture = super::super::record::GuestArchitecture::Aarch64;
+    });
+    let report = build_report(
+        &campaign_with(vec![first, second]).expect("a valid campaign"),
+        &example_sheet().expect("the example sheet parses"),
+    )
+    .expect("priced");
+    for needle in [
+        "different revisions",
+        "different tree digests",
+        "mixed dirty and clean trees",
+        "different toolchains",
+        "different architectures",
+    ] {
+        assert!(
+            report
+                .comparability_problems
+                .iter()
+                .any(|problem| problem.contains(needle)),
+            "expected {needle:?} in {:?}",
+            report.comparability_problems
+        );
+    }
+}
+
+#[test]
+fn a_plan_in_an_unconvertible_currency_is_refused() {
+    let mut sheet = sheet_with_plan(hourly_product(), 0);
+    if let Some(provider) = sheet.providers.get_mut("prov") {
+        provider.currency = String::from("USD");
+    }
+    let run = run_with(|run| {
+        run.provider.provider = String::from("prov");
+        run.provider.product = String::from("p");
+    });
+    let campaign = campaign_with(vec![run]).expect("a valid campaign");
+    let error = campaign_subscription_micros(&campaign, &sheet)
+        .expect_err("the sheet declares no USD rate");
+    assert!(error.to_string().contains("USD"), "{error}");
 }

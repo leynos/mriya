@@ -163,7 +163,14 @@ fn exec_report(args: &ReportArgs) -> i32 {
 ///
 /// The opt-in is read from the process environment and passed explicitly, so
 /// the policy is visible at the call site rather than hidden inside the driver.
-fn exec_run(args: &RunArgs) -> i32 {
+fn exec_run(args: &RunArgs) -> i32 { exec_run_with(args, &mockable::DefaultEnv) }
+
+/// Runs a paid campaign, reading the opt-in through `env`.
+///
+/// Split from [`exec_run`] so both permission outcomes can be tested without
+/// mutating the process environment. Every refusal below happens before a
+/// driver is built, so the test never needs provider credentials.
+fn exec_run_with(args: &RunArgs, env: &impl mockable::Env) -> i32 {
     let plan_text = match read_text(&args.campaign) {
         Ok(contents) => contents,
         Err(message) => {
@@ -181,7 +188,7 @@ fn exec_run(args: &RunArgs) -> i32 {
     // The opt-in is checked before the driver is built, so a refusal never
     // depends on credentials being present. An operator who has not enabled
     // paid runs should not have to configure a provider to be told so.
-    let opt_in = paid_run_opt_in(&mockable::DefaultEnv);
+    let opt_in = paid_run_opt_in(env);
     if let Err(err) = mriya::bench::campaign::require_opt_in(opt_in.as_deref()) {
         report(&err.to_string());
         return 1;
@@ -324,6 +331,7 @@ fn say(message: &str) { writeln!(io::stdout(), "{message}").ok(); }
 fn report(message: &str) { writeln!(io::stderr(), "{message}").ok(); }
 
 /// An exclusive claim on one output path, held for the life of a paid run.
+#[derive(Debug)]
 struct OutputClaim {
     /// Directory holding the claim file.
     directory: Dir,
@@ -363,25 +371,5 @@ impl Drop for OutputClaim {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Tests for the binary's environment boundary.
-
-    use mockable::MockEnv;
-
-    use super::{OPT_IN_ENV, paid_run_opt_in};
-
-    #[test]
-    fn the_opt_in_is_read_through_the_environment_boundary() {
-        let mut env = MockEnv::new();
-        env.expect_string()
-            .returning(|key| (key == OPT_IN_ENV).then(|| String::from("1")));
-        assert_eq!(paid_run_opt_in(&env).as_deref(), Some("1"));
-    }
-
-    #[test]
-    fn an_unset_opt_in_is_reported_as_absent() {
-        let mut env = MockEnv::new();
-        env.expect_string().returning(|_| None);
-        assert_eq!(paid_run_opt_in(&env), None);
-    }
-}
+#[path = "mriya_bench_support/tests.rs"]
+mod tests;

@@ -52,7 +52,7 @@ pub(super) struct Measurement {
 }
 
 /// Returns the current working directory as a UTF-8 path.
-pub(super) fn current_directory() -> DriverResult<Utf8PathBuf> {
+pub(crate) fn current_directory() -> DriverResult<Utf8PathBuf> {
     let directory = std::env::current_dir().map_err(|err| format!("working directory: {err}"))?;
     Utf8PathBuf::from_path_buf(directory)
         .map_err(|bad| format!("working directory is not UTF-8: {}", bad.display()))
@@ -153,7 +153,7 @@ impl ScalewayDriver {
 }
 
 /// Returns the absolute deadline an attempt must finish its work by.
-fn attempt_deadline(
+pub(crate) fn attempt_deadline(
     started: Instant,
     lifetime_nanos: u64,
 ) -> Result<Instant, super::ports::AttemptFailure> {
@@ -167,7 +167,7 @@ fn attempt_deadline(
 }
 
 /// Adapts an `Arc<RecordingObserver>` to the orchestrator's boxed observer.
-pub(super) struct SharedObserver(Arc<RecordingObserver>);
+pub(crate) struct SharedObserver(pub(crate) Arc<RecordingObserver>);
 
 impl RunObserver for SharedObserver {
     fn observe(&self, observation: Observation<'_>) { self.0.observe(observation); }

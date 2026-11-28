@@ -42,3 +42,34 @@ fn a_plan_with_no_providers_is_refused() {
     let error = CampaignPlan::from_toml(&text).expect_err("a comparison needs providers");
     assert!(error.contains("must declare the providers"), "{error}");
 }
+
+#[test]
+fn a_plan_with_a_blank_identifier_is_refused() {
+    let text = EXAMPLE_CAMPAIGN.replace("id = \"example-2026-11-26\"", "id = \"   \"");
+    let error = CampaignPlan::from_toml(&text).expect_err("a campaign needs an identifier");
+    assert!(error.contains("needs an identifier"), "{error}");
+}
+
+#[test]
+fn a_plan_with_a_zero_limit_is_refused() {
+    let text = EXAMPLE_CAMPAIGN.replace("max_spend_micros = 5000000", "max_spend_micros = 0");
+    let error = CampaignPlan::from_toml(&text).expect_err("every limit must be positive");
+    assert!(error.contains("greater than zero"), "{error}");
+}
+
+#[test]
+fn a_plan_listing_more_attempts_than_its_limit_is_refused() {
+    let text = EXAMPLE_CAMPAIGN.replace("max_attempts = 40", "max_attempts = 2");
+    let error = CampaignPlan::from_toml(&text).expect_err("the attempts exceed the limit");
+    assert!(error.contains("the limit is 2"), "{error}");
+}
+
+#[test]
+fn two_attempts_with_one_identity_are_refused() {
+    let text = EXAMPLE_CAMPAIGN.replace(
+        "workload_id = \"warm-incremental\"",
+        "workload_id = \"cold-build\"",
+    );
+    let error = CampaignPlan::from_toml(&text).expect_err("attempt identities must be unique");
+    assert!(error.contains("two attempts share"), "{error}");
+}

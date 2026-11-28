@@ -14,7 +14,7 @@ use super::{PlannedAttempt, scaleway_driver::DriverResult};
 /// real setting rather than a copy of what the guest happened to provide. A
 /// guest with fewer CPUs then shows up as a difference between intended and
 /// effective, which is the point of recording both.
-pub(super) const INTENDED_WORKERS: u32 = 8;
+pub(crate) const INTENDED_WORKERS: u32 = 8;
 use crate::bench::{
     observe::RecordedObservation,
     probe::ProbeReport,
@@ -38,7 +38,7 @@ use crate::bench::{
 /// Returns a message naming the workload when the identifier is not one the
 /// protocol defines, rather than running a command that does not match the
 /// record.
-pub(super) fn workload_command(workload_id: &str) -> DriverResult<Vec<String>> {
+pub(crate) fn workload_command(workload_id: &str) -> DriverResult<Vec<String>> {
     let mut cargo = String::from("cargo");
     let script = match workload_id {
         "cold-build" => concat!(
@@ -76,7 +76,7 @@ pub(super) fn workload_command(workload_id: &str) -> DriverResult<Vec<String>> {
 }
 
 /// Maps the remote command's output onto a protocol outcome.
-pub(super) fn outcome_of(output: &crate::sync::RemoteCommandOutput) -> RunOutcome {
+pub(crate) fn outcome_of(output: &crate::sync::RemoteCommandOutput) -> RunOutcome {
     match output.exit_code {
         Some(0) => RunOutcome::Completed {
             exit_code: 0,
@@ -94,7 +94,7 @@ pub(super) fn outcome_of(output: &crate::sync::RemoteCommandOutput) -> RunOutcom
 }
 
 /// Builds the toolchain pin from the probe's version banners.
-pub(super) fn toolchain_pin(probe: &ProbeReport) -> crate::bench::record::ToolchainPin {
+pub(crate) fn toolchain_pin(probe: &ProbeReport) -> crate::bench::record::ToolchainPin {
     let (compiler, compiler_version) = banner_parts(&probe.rustc);
     let (package_manager, package_manager_version) = banner_parts(&probe.cargo);
     crate::bench::record::ToolchainPin {
@@ -107,7 +107,7 @@ pub(super) fn toolchain_pin(probe: &ProbeReport) -> crate::bench::record::Toolch
 
 /// Splits a banner into name and version, keeping the whole banner as the
 /// version when it does not split cleanly.
-pub(super) fn banner_parts(banner: &str) -> (String, String) {
+pub(crate) fn banner_parts(banner: &str) -> (String, String) {
     match banner.split_once(char::is_whitespace) {
         Some((tool, version)) if !tool.is_empty() => (tool.to_owned(), version.trim().to_owned()),
         _ => (String::from("unknown"), banner.trim().to_owned()),
@@ -115,7 +115,7 @@ pub(super) fn banner_parts(banner: &str) -> (String, String) {
 }
 
 /// Returns the worker count every workload was asked to use.
-pub(super) const fn intended_workers() -> u32 { INTENDED_WORKERS }
+pub(crate) const fn intended_workers() -> u32 { INTENDED_WORKERS }
 
 /// Builds the tree pin from the repository the campaign runs in.
 ///
@@ -123,7 +123,7 @@ pub(super) const fn intended_workers() -> u32 { INTENDED_WORKERS }
 ///
 /// Returns a message when the repository state cannot be read, because a record
 /// that guessed its revision would be evidence of nothing.
-pub(super) fn tree_pin(source: &Utf8PathBuf) -> DriverResult<TreePin> {
+pub(crate) fn tree_pin(source: &Utf8PathBuf) -> DriverResult<TreePin> {
     let commit = git_output(source, &["rev-parse", "HEAD"])?;
     let remote = git_output(source, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
     // A status that could not be read is not an empty status: an empty one
@@ -220,7 +220,7 @@ pub(super) fn git_output(source: &Utf8PathBuf, args: &[&str]) -> DriverResult<St
 /// the status text's digest rather than pretending to a tree hash: two dirty
 /// trees with the same file names but different content would collide, which is
 /// why the `dirty` flag is also recorded and a dirty comparison is refused.
-pub(super) fn status_signature(status: &str) -> String {
+pub(crate) fn status_signature(status: &str) -> String {
     let mut hash = 0_u64;
     for byte in status.bytes() {
         hash = hash.wrapping_mul(31).wrapping_add(u64::from(byte));
@@ -229,7 +229,7 @@ pub(super) fn status_signature(status: &str) -> String {
 }
 
 /// Converts a `Duration` into nanoseconds without a lossy cast.
-pub(super) fn elapsed_nanos(elapsed: std::time::Duration) -> u64 {
+pub(crate) fn elapsed_nanos(elapsed: std::time::Duration) -> u64 {
     u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
 }
 
@@ -250,7 +250,7 @@ pub(crate) fn shell_escape(command: &[String]) -> String {
 /// It includes the provider and product because a campaign compares backends
 /// with the same workload and repetition, and those attempts must not share
 /// timings.
-pub(super) fn run_identifier(campaign_id: &str, attempt: &PlannedAttempt) -> String {
+pub(crate) fn run_identifier(campaign_id: &str, attempt: &PlannedAttempt) -> String {
     format!(
         "{campaign_id}/{}/{}/{}/{}",
         attempt.provider, attempt.product, attempt.workload_id, attempt.repetition
@@ -262,7 +262,7 @@ pub(super) fn run_identifier(campaign_id: &str, attempt: &PlannedAttempt) -> Str
 /// `timeout` sends `TERM` at the deadline and `KILL` thirty seconds later, so a
 /// workload that ignores the first signal still stops. The wrapper is part of
 /// the command the record pins, because it is part of what ran.
-pub(super) fn bounded_command(workload: &[String], limit_nanos: u64) -> Vec<String> {
+pub(crate) fn bounded_command(workload: &[String], limit_nanos: u64) -> Vec<String> {
     const NANOS_PER_SECOND: u64 = 1_000_000_000;
     let seconds = limit_nanos
         .checked_div(NANOS_PER_SECOND)
@@ -284,7 +284,7 @@ pub(super) fn bounded_command(workload: &[String], limit_nanos: u64) -> Vec<Stri
 /// takes the next segment number for its phase. The validator then sees a
 /// prefix of complete phases and a segment count that matches the observations,
 /// rather than a set of records that cannot be distinguished.
-pub(super) fn phase_records(
+pub(crate) fn phase_records(
     campaign_id: &str,
     run_id: &str,
     attempt: &PlannedAttempt,

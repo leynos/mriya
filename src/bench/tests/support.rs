@@ -18,7 +18,8 @@ use super::super::{
         StorageRule,
         load_price_sheet,
     },
-    record::{Record, RunRecord, parse_line},
+    probe::ProbeReport,
+    record::{GuestArchitecture, Record, RunRecord, parse_line},
     validate::{Campaign, validate_str},
 };
 
@@ -203,4 +204,20 @@ pub fn run_with(change: impl FnOnce(&mut RunRecord)) -> RunRecord {
     let mut run = run_record(0);
     change(&mut run);
     run
+}
+
+/// Returns a probe report whose banners name a known toolchain.
+pub fn probe_report() -> ProbeReport {
+    ProbeReport {
+        architecture: GuestArchitecture::X86_64,
+        cpu_count: 8,
+        memory_bytes: 16 * 1024 * 1024 * 1024,
+        disk_bytes: 100 * 1024 * 1024 * 1024,
+        cache_mounted: true,
+        cache_bytes: 4096,
+        cache_total_bytes: 8192,
+        cache_entries: 3,
+        rustc: String::from("rustc 1.93.0-nightly (abc 2026-11-01)"),
+        cargo: String::from("cargo 1.93.0-nightly (abc 2026-11-01)"),
+    }
 }

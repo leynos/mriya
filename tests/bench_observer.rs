@@ -325,3 +325,59 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
         "a hook that exits non-zero must not be treated as a measurement"
     );
 }
+
+#[test]
+fn every_run_error_explains_itself() {
+    use mriya::RunError;
+
+    let sync = SyncError::MissingSource {
+        path: Utf8PathBuf::from("/missing"),
+    };
+    let cases: Vec<(RunError<ScriptedError>, &str)> = vec![
+        (
+            RunError::Provision(ScriptedError::Teardown),
+            "failed to create instance",
+        ),
+        (
+            RunError::Wait {
+                message: String::from("not ready"),
+                source: ScriptedError::Teardown,
+            },
+            "did not become ready",
+        ),
+        (
+            RunError::Provisioning {
+                message: String::from("provisioning"),
+                source: sync.clone(),
+            },
+            "did not complete",
+        ),
+        (
+            RunError::ProvisioningTimeout {
+                message: String::from("timed out"),
+            },
+            "did not complete",
+        ),
+        (
+            RunError::Sync {
+                message: String::from("sync"),
+                source: sync.clone(),
+            },
+            "sync failed",
+        ),
+        (
+            RunError::Remote {
+                message: String::from("remote"),
+                source: sync,
+            },
+            "remote command failed",
+        ),
+        (
+            RunError::Teardown(ScriptedError::Teardown),
+            "failed to destroy instance",
+        ),
+    ];
+    for (error, needle) in cases {
+        assert!(error.to_string().contains(needle), "{error}");
+    }
+}

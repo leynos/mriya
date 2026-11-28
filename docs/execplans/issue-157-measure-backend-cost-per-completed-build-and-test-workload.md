@@ -291,6 +291,12 @@ from `make test` or CI.
   replayed unchanged (`range-diff` reports `=` throughout), and
   `make check-fmt`, `make typecheck`, `make test` (696 tests plus doctests) and
   `make lint` pass on the rebased result.
+- [x] 2026-11-29: Hosted `build-test` failed the coverage ratchet at 75.00%
+  against the 81.32% baseline. Added focused tests for the provider-free
+  driver, measurement and binary helpers, the campaign and validation error
+  surfaces, and the record and report branches they exercise. The same
+  llvm-cov/nextest selection then measured 84.08% locally. The enlarged test
+  modules were split to stay within the 400-line budget.
 
 ## Surprises & Discoveries
 
@@ -370,6 +376,10 @@ from `make test` or CI.
   port is shared with future adapters.
 - Keep the paid route out of every aggregate Make goal, because a default goal
   that can spend money is a hazard regardless of how it is guarded.
+- Treat the coverage drop as in-scope work: the benchmark's provider-free
+  helpers, CLI refusals and error surfaces are testable without provisioning a
+  resource, so they are covered rather than exempted, suppressed or left to
+  lower the repository's ratchet.
 - Rebase onto `main` rather than merging it: the branch is linear and shares
   its whole base with `main`, so a replay keeps the reviewed commit series and
   leaves no merge commit to explain. Recovery refs preserve the pre-rebase

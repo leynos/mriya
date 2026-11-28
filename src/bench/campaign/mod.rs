@@ -40,4 +40,23 @@ pub use ports::{
 pub use runner::run_campaign;
 pub use scaleway_driver::ScalewayDriver;
 #[cfg(test)]
-pub(crate) use scaleway_facts::{redact_remote, shell_escape, tree_size};
+pub(crate) use scaleway_driver::retained_storage;
+#[cfg(test)]
+pub(crate) use scaleway_facts::{
+    banner_parts,
+    bounded_command,
+    elapsed_nanos,
+    intended_workers,
+    outcome_of,
+    phase_records,
+    redact_remote,
+    run_identifier,
+    shell_escape,
+    status_signature,
+    toolchain_pin,
+    tree_pin,
+    tree_size,
+    workload_command,
+};
+#[cfg(test)]
+pub(crate) use scaleway_measure::{SharedObserver, attempt_deadline, current_directory};

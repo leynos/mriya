@@ -362,20 +362,6 @@ fn an_attempt_that_fails_writes_a_residual_record_before_stopping() {
 }
 
 #[test]
-fn two_runs_of_one_campaign_do_not_overlap() {
-    use super::super::campaign::CampaignLock;
-
-    let lock = CampaignLock::acquire("lock-test-campaign").expect("the first lock is free");
-    let second = CampaignLock::acquire("lock-test-campaign");
-    assert!(
-        matches!(second, Err(CampaignError::CampaignAlreadyRunning { .. })),
-        "a held campaign lock must refuse a second run"
-    );
-    drop(lock);
-    CampaignLock::acquire("lock-test-campaign").expect("the lock is released with the guard");
-}
-
-#[test]
 fn a_run_record_that_cannot_be_written_still_verifies_teardown() {
     // The attempt succeeded, so its teardown must be checked even though its
     // record cannot be written; the error must name what may remain.
