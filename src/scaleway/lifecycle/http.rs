@@ -7,7 +7,24 @@
 //! may be absent) from a 401 or 403 (a failure to act) and from a 5xx (an
 //! outcome that may still have been applied).
 
-use std::future::Future;
+use std::{fmt, future::Future};
+
+/// A provider operation name, used to label diagnostics.
+///
+/// The name is static by construction, so an error can carry it without
+/// allocating and a caller cannot accidentally pass a body as the label.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::scaleway) struct Operation(pub(in crate::scaleway) &'static str);
+
+impl Operation {
+    /// Returns the operation name.
+    #[must_use]
+    pub(in crate::scaleway) const fn as_str(self) -> &'static str { self.0 }
+}
+
+impl fmt::Display for Operation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result { formatter.write_str(self.0) }
+}
 
 /// A paginated listing's zone, project, and optional tag filter.
 #[derive(Clone, Copy, Debug)]
@@ -38,7 +55,7 @@ pub(in crate::scaleway) const MAX_LIST_PAGES: u32 = 100;
 /// Returns the first page failure, and a provider error when the listing does
 /// not terminate within [`MAX_LIST_PAGES`].
 pub(in crate::scaleway) async fn collect_pages<T, F, Fut>(
-    operation: &str,
+    operation: Operation,
     mut fetch: F,
 ) -> Result<Vec<T>, ScalewayBackendError>
 where
@@ -73,7 +90,7 @@ use super::super::{ScalewayBackend, ScalewayBackendError};
 /// For example, a connection timeout names the operation before
 /// `Request: <cause>`, so a report can say which call failed.
 pub(in crate::scaleway) fn request_error(
-    operation: &str,
+    operation: Operation,
     error: &reqwest::Error,
 ) -> ScalewayBackendError {
     ScalewayBackendError::Provider {
@@ -85,9 +102,9 @@ pub(in crate::scaleway) fn request_error(
 ///
 /// For example, `{"type":"denied","message":"no access"}` yields
 /// `denied - no access`, while a non-JSON body is returned trimmed.
-pub(in crate::scaleway) fn provider_message(body: &str) -> String {
-    serde_json::from_str::<ScalewayApiError>(body).map_or_else(
-        |_| body.trim().to_owned(),
+pub(in crate::scaleway) fn provider_message(body: &[u8]) -> String {
+    serde_json::from_slice::<ScalewayApiError>(body).map_or_else(
+        |_| String::from_utf8_lossy(body).trim().to_owned(),
         |error| format!("{} - {}", error.etype, error.message),
     )
 }
@@ -99,19 +116,19 @@ pub(in crate::scaleway) fn provider_message(body: &str) -> String {
 /// becomes a [`ScalewayBackendError::Provider`] naming the operation and
 /// status.
 pub(in crate::scaleway) fn classify_error(
-    operation: &str,
+    operation: Operation,
     status: StatusCode,
-    body: &str,
+    body: &[u8],
 ) -> ScalewayBackendError {
     let message = provider_message(body);
     match status.as_u16() {
         401 | 403 => ScalewayBackendError::AccessDenied {
-            operation: operation.to_owned(),
+            operation: operation.as_str().to_owned(),
             status: status.as_u16(),
             message,
         },
         404 => ScalewayBackendError::NotFound {
-            operation: operation.to_owned(),
+            operation: operation.as_str().to_owned(),
             message,
         },
         _ => ScalewayBackendError::Provider {
@@ -130,7 +147,7 @@ pub(in crate::scaleway) fn classify_error(
 /// Returns a transport [`ScalewayBackendError::Provider`] when no response
 /// arrives, and the classified error for a non-success status.
 pub(in crate::scaleway) async fn checked_response(
-    operation: &str,
+    operation: Operation,
     request: RequestBuilder,
 ) -> Result<Response, ScalewayBackendError> {
     let response = request
@@ -150,7 +167,7 @@ pub(in crate::scaleway) async fn checked_response(
         .text()
         .await
         .unwrap_or_else(|error| format!("response body could not be read: {error}"));
-    Err(classify_error(operation, status, &body))
+    Err(classify_error(operation, status, body.as_bytes()))
 }
 
 /// Sends `request` and decodes a successful JSON response.
@@ -160,7 +177,7 @@ pub(in crate::scaleway) async fn checked_response(
 /// Returns the same failures as [`checked_response`], and a provider error
 /// when a successful body cannot be decoded.
 pub(in crate::scaleway) async fn checked_json<T: DeserializeOwned>(
-    operation: &str,
+    operation: Operation,
     request: RequestBuilder,
 ) -> Result<T, ScalewayBackendError> {
     let response = checked_response(operation, request).await?;
@@ -196,15 +213,15 @@ mod tests {
     use reqwest::StatusCode;
     use tokio::net::TcpListener;
 
-    use super::{checked_response, classify_error};
+    use super::{Operation, checked_response, classify_error};
     use crate::scaleway::ScalewayBackendError;
 
     #[test]
     fn a_denied_response_is_classified_as_access_denied() {
         let error = classify_error(
-            "delete server",
+            Operation("delete server"),
             StatusCode::FORBIDDEN,
-            r#"{"type":"denied","message":"no access"}"#,
+            r#"{"type":"denied","message":"no access"}"#.as_bytes(),
         );
         assert_eq!(
             error,
@@ -218,7 +235,7 @@ mod tests {
 
     #[test]
     fn a_not_found_response_is_classified_as_not_found() {
-        let error = classify_error("get volume", StatusCode::NOT_FOUND, "missing");
+        let error = classify_error(Operation("get volume"), StatusCode::NOT_FOUND, b"missing");
         assert_eq!(
             error,
             ScalewayBackendError::NotFound {
@@ -230,7 +247,11 @@ mod tests {
 
     #[test]
     fn an_unexpected_status_keeps_the_provider_message() {
-        let error = classify_error("create server", StatusCode::BAD_REQUEST, "bad request");
+        let error = classify_error(
+            Operation("create server"),
+            StatusCode::BAD_REQUEST,
+            b"bad request",
+        );
         assert!(
             matches!(
                 error,
@@ -256,7 +277,7 @@ mod tests {
             .build()
             .expect("test client should build without a total timeout");
         let mut request_task = tokio::spawn(async move {
-            checked_response("probe", client.get(format!("http://{address}/"))).await
+            checked_response(Operation("probe"), client.get(format!("http://{address}/"))).await
         });
 
         let (server_stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())

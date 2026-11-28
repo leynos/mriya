@@ -39,9 +39,7 @@ impl ScalewayBackend {
             }
             Ok(VolumeState::Detached) => {
                 if resource.kind() == ResourceKind::BlockVolume
-                    && let Err(error) = self
-                        .wait_for_block_volume_idle(resource.zone(), resource.id())
-                        .await
+                    && let Err(error) = self.wait_for_block_volume_idle(resource).await
                 {
                     acc.add(resource.clone(), error.to_string());
                     return;
@@ -71,10 +69,7 @@ impl ScalewayBackend {
             );
             return;
         }
-        match self
-            .wait_for_block_volume_idle(resource.zone(), resource.id())
-            .await
-        {
+        match self.wait_for_block_volume_idle(resource).await {
             Ok(()) => self.delete_and_verify_volume(resource, acc).await,
             Err(error) => acc.add(resource.clone(), format!("{server}: {error}")),
         }
@@ -83,14 +78,8 @@ impl ScalewayBackend {
     /// Deletes a detached owned volume and confirms it is gone.
     async fn delete_and_verify_volume(&self, resource: &ResourceRef, acc: &mut CleanupAccumulator) {
         let deleted = match resource.kind() {
-            ResourceKind::BlockVolume => {
-                self.delete_block_volume(resource.zone(), resource.id())
-                    .await
-            }
-            _ => {
-                self.delete_instance_volume(resource.zone(), resource.id())
-                    .await
-            }
+            ResourceKind::BlockVolume => self.delete_block_volume(resource).await,
+            _ => self.delete_instance_volume(resource).await,
         };
 
         if let Err(error) = deleted

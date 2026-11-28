@@ -245,7 +245,10 @@ impl Backend for ScalewayBackend {
             // cache is attached so the root is recorded as owned, rather than
             // being classified as borrowed at cleanup and preserved.
             let root_refresh = if request.volume_id.is_some() && server.root_volume().is_none() {
-                Some(self.get_server(&request.zone, &handle.id).await?)
+                Some(
+                    self.get_server(&ResourceRef::server(&handle.id, &request.zone))
+                        .await?,
+                )
             } else {
                 None
             };
@@ -269,7 +272,10 @@ impl Backend for ScalewayBackend {
             // borrowed address it must preserve. A refresh failure is not
             // fatal: the server and root volume are already recorded, and the
             // run can continue.
-            if let Ok(powered_on) = self.get_server(&request.zone, &handle.id).await {
+            if let Ok(powered_on) = self
+                .get_server(&ResourceRef::server(&handle.id, &request.zone))
+                .await
+            {
                 record_server_creation(&powered_on, ledger);
             }
 

@@ -5,6 +5,7 @@ use std::{ffi::OsString, fmt::Write as _};
 use rstest::rstest;
 
 use super::super::*;
+use crate::{CancelHandle, Signal};
 
 /// Run `script` through `StreamingCommandRunner` as `sh -c script`.
 ///
@@ -97,4 +98,100 @@ fn streaming_runner_failed_spawn_returns_spawn_error() {
         Err(SyncError::Spawn { .. }) => {}
         other => panic!("expected SyncError::Spawn, got {other:?}"),
     }
+}
+
+#[rstest]
+fn bounded_runner_captures_output_within_the_bound() {
+    let runner = StreamingCommandRunner::default();
+    let output = runner
+        .run_bounded(
+            "sh",
+            &[OsString::from("-c"), OsString::from("printf done")],
+            std::time::Duration::from_secs(5),
+        )
+        .expect("command should execute successfully");
+
+    assert_eq!(output.code, Some(0));
+    assert_eq!(output.stdout, "done");
+}
+
+#[rstest]
+fn bounded_runner_terminates_a_command_that_outlives_the_bound() {
+    let runner = StreamingCommandRunner::default();
+    let started = std::time::Instant::now();
+    let output = runner
+        .run_bounded(
+            "sh",
+            &[OsString::from("-c"), OsString::from("sleep 30")],
+            std::time::Duration::from_millis(100),
+        )
+        .expect("a terminated command still reports its captured output");
+
+    assert_eq!(output.code, None, "a terminated child has no exit code");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the bound must end the command"
+    );
+}
+
+#[rstest]
+fn the_process_runner_honours_the_bound() {
+    let runner = ProcessCommandRunner;
+    let started = std::time::Instant::now();
+    let output = runner
+        .run_bounded(
+            "sh",
+            &[OsString::from("-c"), OsString::from("sleep 30")],
+            std::time::Duration::from_millis(100),
+        )
+        .expect("a terminated command still reports its captured output");
+
+    assert_eq!(output.code, None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[rstest]
+fn cancelling_a_scope_terminates_its_running_child() {
+    let (handle, cancellation) = CancelHandle::channel();
+    let scope = cancellation.scope();
+    let runner = StreamingCommandRunner::new(scope);
+    let cancelling = handle.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cancelling.cancel(Signal::Interrupt);
+    });
+
+    let output = runner
+        .run("sh", &[OsString::from("-c"), OsString::from("sleep 30")])
+        .expect("a cancelled command still reports its output");
+    canceller.join().expect("the canceller must finish");
+
+    assert_eq!(output.code, None);
+}
+
+#[rstest]
+fn a_terminating_child_is_escalated_when_it_ignores_sigterm() {
+    let (handle, cancellation) = CancelHandle::channel();
+    let scope = cancellation.scope();
+    let runner = StreamingCommandRunner::new(scope);
+    let cancelling = handle.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        cancelling.cancel(Signal::Interrupt);
+    });
+
+    // A shell that ignores SIGTERM and leaves a descendant holding stdout: the
+    // runner must escalate rather than wait forever.
+    let output = runner
+        .run(
+            "sh",
+            &[
+                OsString::from("-c"),
+                OsString::from("trap '' TERM; sleep 30 & wait"),
+            ],
+        )
+        .expect("an escalated command still reports its output");
+    canceller.join().expect("the canceller must finish");
+
+    assert_eq!(output.code, None);
 }

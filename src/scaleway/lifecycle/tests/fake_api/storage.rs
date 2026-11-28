@@ -33,19 +33,34 @@ pub(super) fn create_instance_volume(
 
 /// Lists Instances API volumes for one page.
 pub(super) fn list_instance_volumes(state: &FakeState, request: &Request) -> Response {
+    list_volume_page(
+        &state.instance_volumes,
+        request,
+        state.knobs.page_size,
+        |volume| volume_json(volume, is_attached(volume, &state.servers)),
+    )
+}
+
+/// Lists one page of `volumes`, projecting each row with `render`.
+fn list_volume_page(
+    volumes: &BTreeMap<String, FakeVolume>,
+    request: &Request,
+    page_size: usize,
+    render: impl Fn(&FakeVolume) -> Value,
+) -> Response {
     let page = request
         .query
         .get("page")
         .and_then(|page| page.parse::<usize>().ok())
         .unwrap_or(1);
-    let volumes = state.instance_volumes.values().collect::<Vec<_>>();
-    let selected = page_items(&volumes, page, state.knobs.page_size);
+    let rows = volumes.values().collect::<Vec<_>>();
+    let selected = page_items(&rows, page, page_size);
     Response::json(
         200,
         &json!({
             "volumes": selected
                 .into_iter()
-                .map(|volume| volume_json(volume, is_attached(volume, &state.servers)))
+                .map(|volume| render(volume))
                 .collect::<Vec<_>>(),
         }),
     )
@@ -105,26 +120,21 @@ pub(super) fn delete_ip(state: &mut FakeState, id: &str) -> Response {
 
 /// Lists Block Storage volumes for one page.
 pub(super) fn list_block_volumes(state: &FakeState, request: &Request) -> Response {
-    let page = request
-        .query
-        .get("page")
-        .and_then(|page| page.parse::<usize>().ok())
-        .unwrap_or(1);
-    let volumes = state.block_volumes.values().collect::<Vec<_>>();
-    let selected = page_items(&volumes, page, state.knobs.page_size);
-    Response::json(
-        200,
-        &json!({
-            "volumes": selected
-                .into_iter()
-                .map(|volume| json!({
-                    "id": volume.id,
-                    "zone": volume.zone,
-                    "status": if volume.attached_to.is_some() { "in_use" } else { "available" },
-                }))
-                .collect::<Vec<_>>(),
-        }),
+    list_volume_page(
+        &state.block_volumes,
+        request,
+        state.knobs.page_size,
+        block_volume_json,
     )
+}
+
+/// Serializes one Block Storage volume.
+fn block_volume_json(volume: &FakeVolume) -> Value {
+    json!({
+        "id": volume.id,
+        "zone": volume.zone,
+        "status": if volume.attached_to.is_some() { "in_use" } else { "available" },
+    })
 }
 
 /// Returns one Block Storage volume.
@@ -135,11 +145,9 @@ pub(super) fn get_block_volume(state: &FakeState, id: &str) -> Response {
             Response::json(
                 200,
                 &json!({
-                    "volume": {
-                        "id": volume.id,
-                        "zone": volume.zone,
-                        "status": if volume.attached_to.is_some() { "in_use" } else { "available" },
-                    },
+                    "id": volume.id,
+                    "zone": volume.zone,
+                    "status": if volume.attached_to.is_some() { "in_use" } else { "available" },
                 }),
             )
         },

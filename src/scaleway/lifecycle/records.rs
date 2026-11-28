@@ -41,7 +41,8 @@ impl ScalewayBackend {
             });
         }
 
-        match self.get_instance_volume(zone, volume_id).await {
+        let resource = ResourceRef::instance_volume(volume_id, zone);
+        match self.get_instance_volume(&resource).await {
             Ok(volume) => {
                 // Derive the reference and the returned family from the same
                 // value: an `sbs*` response must not be recorded as an
@@ -51,7 +52,10 @@ impl ScalewayBackend {
                 Ok(family)
             }
             Err(ScalewayBackendError::NotFound { .. }) => {
-                match self.get_block_volume(zone, volume_id).await {
+                match self
+                    .get_block_volume(&ResourceRef::block_volume(volume_id, zone))
+                    .await
+                {
                     Ok(_) => {
                         ledger.record(
                             ResourceRef::block_volume(volume_id, zone),
@@ -120,6 +124,12 @@ pub(in crate::scaleway) fn record_server_creation(server: &ServerModel, ledger: 
 /// An unrecorded *volume* stays `Borrowed`: it may be a user's, attached after
 /// mriya read the server.
 pub(in crate::scaleway) fn classify_unrecorded(server: &ServerModel, ledger: &ResourceLedger) {
+    record_unrecorded_volumes(server, ledger);
+    record_unrecorded_ips(server, ledger);
+}
+
+/// Records every volume the ledger has not seen as borrowed.
+fn record_unrecorded_volumes(server: &ServerModel, ledger: &ResourceLedger) {
     let zone = ledger.scope().zone;
     for volume in server.volumes.values() {
         let resource = volume_ref(volume, &zone);
@@ -127,18 +137,26 @@ pub(in crate::scaleway) fn classify_unrecorded(server: &ServerModel, ledger: &Re
             ledger.record(resource, Disposition::Borrowed);
         }
     }
+}
+
+/// Records every public IP the ledger has not seen, by allocation ownership.
+fn record_unrecorded_ips(server: &ServerModel, ledger: &ResourceLedger) {
+    let zone = ledger.scope().zone;
     for ip in server.ip_allocations() {
-        if ledger.find(ResourceKind::PublicIp, &ip.id).is_none() {
-            let disposition = if ip.dynamic {
-                Disposition::Owned
-            } else {
-                Disposition::Borrowed
-            };
-            ledger.record(
-                ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
-                disposition,
-            );
+        if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
+            continue;
         }
+        // A dynamic address was allocated with the run's server; a static one
+        // may have been attached later from the user's pool.
+        let disposition = if ip.dynamic {
+            Disposition::Owned
+        } else {
+            Disposition::Borrowed
+        };
+        ledger.record(
+            ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
+            disposition,
+        );
     }
 }
 

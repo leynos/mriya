@@ -7,7 +7,10 @@
 
 use tokio::time::{Instant, sleep};
 
-use super::models::{ServerModel, VolumeModel};
+use super::{
+    http::ListQuery,
+    models::{ServerModel, VolumeModel},
+};
 use crate::{
     ownership::{AllocationScope, AllocationTag},
     scaleway::{ScalewayBackend, ScalewayBackendError},
@@ -31,7 +34,11 @@ impl ScalewayBackend {
         scope: &AllocationScope,
     ) -> Result<Option<ServerModel>, ScalewayBackendError> {
         let matches = self
-            .list_servers(&scope.zone, &scope.project_id, Some(tag.as_str()))
+            .list_servers(ListQuery {
+                zone: &scope.zone,
+                project_id: &scope.project_id,
+                tag: Some(tag.as_str()),
+            })
             .await?;
         match matches.as_slice() {
             [] => Ok(None),
@@ -64,7 +71,11 @@ impl ScalewayBackend {
         let deadline = Instant::now() + self.wait_timeout;
         loop {
             let matches = self
-                .list_servers(&scope.zone, &scope.project_id, Some(tag.as_str()))
+                .list_servers(ListQuery {
+                    zone: &scope.zone,
+                    project_id: &scope.project_id,
+                    tag: Some(tag.as_str()),
+                })
                 .await?;
             match matches.as_slice() {
                 [] => {}
@@ -102,7 +113,11 @@ impl ScalewayBackend {
         let deadline = Instant::now() + self.wait_timeout;
         loop {
             let matches = self
-                .list_instance_volumes(&scope.zone, &scope.project_id, Some(tag.as_str()))
+                .list_instance_volumes(ListQuery {
+                    zone: &scope.zone,
+                    project_id: &scope.project_id,
+                    tag: Some(tag.as_str()),
+                })
                 .await?;
             match matches.as_slice() {
                 [] => {}

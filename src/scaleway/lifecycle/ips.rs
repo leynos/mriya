@@ -2,7 +2,7 @@
 
 use super::{
     HTTP_CLIENT,
-    http::{LIST_PAGE_SIZE, checked_json, checked_response, collect_pages},
+    http::{LIST_PAGE_SIZE, Operation, checked_json, checked_response, collect_pages},
     models::{IpList, IpResponse, Presence, PublicIpModel},
 };
 use crate::{
@@ -24,7 +24,7 @@ impl ScalewayBackend {
     ) -> Result<PublicIpModel, ScalewayBackendError> {
         let url = self.instance_url(zone, &format!("ips/{ip_id}"));
         let response: IpResponse =
-            checked_json("get ip", self.authorized(HTTP_CLIENT.get(&url))).await?;
+            checked_json(Operation("get ip"), self.authorized(HTTP_CLIENT.get(&url))).await?;
         Ok(response.ip)
     }
 
@@ -39,7 +39,7 @@ impl ScalewayBackend {
         zone: &str,
         project_id: &str,
     ) -> Result<Vec<PublicIpModel>, ScalewayBackendError> {
-        collect_pages("list ips", |page| {
+        collect_pages(Operation("list ips"), |page| {
             self.fetch_ip_page(zone, project_id, page)
         })
         .await
@@ -60,7 +60,7 @@ impl ScalewayBackend {
             ("page", &page_text),
         ]);
 
-        let response: IpList = checked_json("list ips", request).await?;
+        let response: IpList = checked_json(Operation("list ips"), request).await?;
         Ok(response.ips)
     }
 
@@ -75,7 +75,11 @@ impl ScalewayBackend {
         ip_id: &str,
     ) -> Result<(), ScalewayBackendError> {
         let url = self.instance_url(zone, &format!("ips/{ip_id}"));
-        checked_response("delete ip", self.authorized(HTTP_CLIENT.delete(&url))).await?;
+        checked_response(
+            Operation("delete ip"),
+            self.authorized(HTTP_CLIENT.delete(&url)),
+        )
+        .await?;
         Ok(())
     }
 

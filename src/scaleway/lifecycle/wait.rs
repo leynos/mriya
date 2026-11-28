@@ -14,8 +14,12 @@ use tokio::{
 use super::{
     super::{ScalewayBackend, ScalewayBackendError},
     InstanceSnapshot,
+    http::ListQuery,
 };
-use crate::backend::{InstanceHandle, InstanceNetworking};
+use crate::{
+    backend::{InstanceHandle, InstanceNetworking},
+    ownership::ResourceRef,
+};
 
 /// Limit for a single TCP connection attempt when probing SSH readiness.
 const SSH_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -34,7 +38,8 @@ impl ScalewayBackend {
         &self,
         handle: &InstanceHandle,
     ) -> Result<Option<InstanceSnapshot>, ScalewayBackendError> {
-        match self.get_server(&handle.zone, &handle.id).await {
+        let resource = ResourceRef::server(&handle.id, &handle.zone);
+        match self.get_server(&resource).await {
             Ok(server) if server.id == handle.id => Ok(Some(server.snapshot())),
             Ok(server) => Err(ScalewayBackendError::Provider {
                 message: format!(
@@ -44,7 +49,11 @@ impl ScalewayBackend {
             }),
             Err(ScalewayBackendError::NotFound { .. }) => {
                 let servers = self
-                    .list_servers(&handle.zone, &self.config.default_project_id, None)
+                    .list_servers(ListQuery {
+                        zone: &handle.zone,
+                        project_id: &self.config.default_project_id,
+                        tag: None,
+                    })
                     .await?;
                 Ok(servers
                     .into_iter()

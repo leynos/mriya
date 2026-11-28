@@ -2,7 +2,7 @@
 
 use super::{
     HTTP_CLIENT,
-    http::{LIST_PAGE_SIZE, ListQuery, checked_json, collect_pages},
+    http::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
     models::{Presence, ServerList, ServerModel, ServerResponse},
 };
 use crate::{
@@ -17,13 +17,24 @@ impl ScalewayBackend {
     /// provider denial becomes an `AccessDenied` error.
     pub(in crate::scaleway) async fn get_server(
         &self,
-        zone: &str,
-        server_id: &str,
+        resource: &ResourceRef,
     ) -> Result<ServerModel, ScalewayBackendError> {
-        let url = self.instance_url(zone, &format!("servers/{server_id}"));
-        let response: ServerResponse =
-            checked_json("get server", self.authorized(HTTP_CLIENT.get(&url))).await?;
+        let response: ServerResponse = checked_json(
+            Operation("get server"),
+            self.server_endpoint(reqwest::Method::GET, resource),
+        )
+        .await?;
         Ok(response.server)
+    }
+
+    /// Builds an authenticated request against one server's endpoint.
+    fn server_endpoint(
+        &self,
+        method: reqwest::Method,
+        resource: &ResourceRef,
+    ) -> reqwest::RequestBuilder {
+        let url = self.instance_url(resource.zone(), &format!("servers/{}", resource.id()));
+        self.authorized(HTTP_CLIENT.request(method, &url))
     }
 
     /// Lists servers in `zone`, optionally keeping only those tagged `tag`.
@@ -40,22 +51,17 @@ impl ScalewayBackend {
     /// not terminate.
     pub(in crate::scaleway) async fn list_servers(
         &self,
-        zone: &str,
-        project_id: &str,
-        tag: Option<&str>,
+        query: ListQuery<'_>,
     ) -> Result<Vec<ServerModel>, ScalewayBackendError> {
-        let query = ListQuery {
-            zone,
-            project_id,
-            tag,
-        };
-        let page_items =
-            collect_pages("list servers", |page| self.fetch_server_page(query, page)).await?;
+        let page_items = collect_pages(Operation("list servers"), |page| {
+            self.fetch_server_page(query, page)
+        })
+        .await?;
         Ok(page_items
             .into_iter()
-            .filter(|server| server.is_in_zone(zone))
-            .filter(|server| server.is_in_project(project_id))
-            .filter(|server| tag.is_none_or(|wanted| server.has_tag(wanted)))
+            .filter(|server| server.is_in_zone(query.zone))
+            .filter(|server| server.is_in_project(query.project_id))
+            .filter(|server| query.tag.is_none_or(|wanted| server.has_tag(wanted)))
             .collect())
     }
 
@@ -76,7 +82,7 @@ impl ScalewayBackend {
             request = request.query(&[("tags", filter)]);
         }
 
-        let response: ServerList = checked_json("list servers", request).await?;
+        let response: ServerList = checked_json(Operation("list servers"), request).await?;
         Ok(response.servers)
     }
 
@@ -97,12 +103,12 @@ impl ScalewayBackend {
         project_id: &str,
     ) -> Result<Presence<ServerModel>, ScalewayBackendError> {
         let zone = resource.zone();
-        match self.get_server(zone, resource.id()).await {
+        match self.get_server(resource).await {
             Ok(server) => {
                 verify_server_identity(
                     &server,
-                    "get server",
                     ExpectedServer {
+                        operation: Operation("get server"),
                         id: resource.id(),
                         zone,
                         project: project_id,
@@ -114,7 +120,13 @@ impl ScalewayBackend {
                 // The unfiltered listing is deliberate: a row whose ID matches
                 // but whose scope contradicts the record must be an error, and
                 // the filtered listing would have dropped it before the check.
-                let servers = self.list_servers_unfiltered(zone, project_id).await?;
+                let servers = self
+                    .list_servers_unfiltered(ListQuery {
+                        zone,
+                        project_id,
+                        tag: None,
+                    })
+                    .await?;
                 let Some(server) = servers
                     .into_iter()
                     .find(|server| server.id == resource.id())
@@ -123,8 +135,8 @@ impl ScalewayBackend {
                 };
                 verify_server_identity(
                     &server,
-                    "list servers",
                     ExpectedServer {
+                        operation: Operation("list servers"),
                         id: resource.id(),
                         zone,
                         project: project_id,
@@ -142,15 +154,12 @@ impl ScalewayBackend {
     /// scope is still visible to the identity check.
     async fn list_servers_unfiltered(
         &self,
-        zone: &str,
-        project_id: &str,
+        query: ListQuery<'_>,
     ) -> Result<Vec<ServerModel>, ScalewayBackendError> {
-        let query = ListQuery {
-            zone,
-            project_id,
-            tag: None,
-        };
-        collect_pages("list servers", |page| self.fetch_server_page(query, page)).await
+        collect_pages(Operation("list servers"), |page| {
+            self.fetch_server_page(query, page)
+        })
+        .await
     }
 
     /// Deletes a server and leaves verification to the caller.
@@ -161,12 +170,13 @@ impl ScalewayBackend {
     /// gone, which the caller must still verify by listing.
     pub(in crate::scaleway) async fn delete_server(
         &self,
-        zone: &str,
-        server_id: &str,
+        resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
-        let url = self.instance_url(zone, &format!("servers/{server_id}"));
-        super::http::checked_response("delete server", self.authorized(HTTP_CLIENT.delete(&url)))
-            .await?;
+        checked_response(
+            Operation("delete server"),
+            self.server_endpoint(reqwest::Method::DELETE, resource),
+        )
+        .await?;
         Ok(())
     }
 }
@@ -175,7 +185,7 @@ impl ScalewayBackend {
 #[derive(Clone, Copy, Debug)]
 pub(in crate::scaleway) struct FetchedIdentity<'a> {
     /// Operation that returned the resource.
-    pub(in crate::scaleway) operation: &'a str,
+    pub(in crate::scaleway) operation: Operation,
     /// Identifier the provider returned.
     pub(in crate::scaleway) id: &'a str,
     /// Zone the provider reported, possibly empty.
@@ -187,6 +197,8 @@ pub(in crate::scaleway) struct FetchedIdentity<'a> {
 /// The server a read was asked for, as recorded by the run.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::scaleway) struct ExpectedServer<'a> {
+    /// Operation that returned the server.
+    pub(in crate::scaleway) operation: Operation,
     /// Identifier the run recorded.
     pub(in crate::scaleway) id: &'a str,
     /// Zone the run recorded.
@@ -202,28 +214,39 @@ pub(in crate::scaleway) struct ExpectedServer<'a> {
 /// from, and delete a server the run never created.
 pub(in crate::scaleway) fn verify_server_identity(
     server: &ServerModel,
-    operation: &str,
     expected: ExpectedServer<'_>,
 ) -> Result<(), ScalewayBackendError> {
     if server.id != expected.id {
         return Err(ScalewayBackendError::Provider {
             message: format!(
-                "{operation} returned {}, but {expected_id} was requested",
-                server.id,
+                "{operation} returned {actual}, but {expected_id} was requested",
+                operation = expected.operation,
+                actual = server.id,
                 expected_id = expected.id
             ),
         });
     }
     ensure_identity(
         FetchedIdentity {
-            operation,
+            operation: expected.operation,
             id: &server.id,
             zone: &server.zone,
             project: &server.project,
         },
-        expected.zone,
-        expected.project,
+        ExpectedScope {
+            zone: expected.zone,
+            project: expected.project,
+        },
     )
+}
+
+/// The zone and project a fetched resource must agree with.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::scaleway) struct ExpectedScope<'a> {
+    /// Zone the record names.
+    pub(in crate::scaleway) zone: &'a str,
+    /// Project the record names.
+    pub(in crate::scaleway) project: &'a str,
 }
 
 /// Rejects a fetched resource whose zone or project contradicts the request.
@@ -234,8 +257,7 @@ pub(in crate::scaleway) fn verify_server_identity(
 /// project would be catastrophic.
 pub(in crate::scaleway) fn ensure_identity(
     actual: FetchedIdentity<'_>,
-    expected_zone: &str,
-    expected_project: &str,
+    expected: ExpectedScope<'_>,
 ) -> Result<(), ScalewayBackendError> {
     let FetchedIdentity {
         operation,
@@ -243,17 +265,19 @@ pub(in crate::scaleway) fn ensure_identity(
         zone: actual_zone,
         project: actual_project,
     } = actual;
-    if !actual_zone.trim().is_empty() && actual_zone != expected_zone {
+    if !actual_zone.trim().is_empty() && actual_zone != expected.zone {
         return Err(ScalewayBackendError::Provider {
             message: format!(
-                "{operation} returned {id} in zone {actual_zone}, but {expected_zone} was requested"
+                "{operation} returned {id} in zone {actual_zone}, but {expected_zone} was requested",
+                expected_zone = expected.zone
             ),
         });
     }
-    if !actual_project.trim().is_empty() && actual_project != expected_project {
+    if !actual_project.trim().is_empty() && actual_project != expected.project {
         return Err(ScalewayBackendError::Provider {
             message: format!(
-                "{operation} returned {id} in project {actual_project}, but {expected_project} was requested"
+                "{operation} returned {id} in project {actual_project}, but {expected_project} was requested",
+                expected_project = expected.project
             ),
         });
     }

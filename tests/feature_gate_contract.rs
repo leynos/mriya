@@ -93,29 +93,43 @@ fn the_fake_run_module_is_guarded_by_cfg_test_alone() -> Result<(), String> {
     let mut found_import = false;
     for file in RUN_ENTRY_FILES {
         let candidate = read(file)?;
-        if candidate.contains(&format!("#[cfg(test)]\nuse crate::{FAKE_RUN_MODULE}::"))
-            || candidate.contains(&format!("#[cfg(test)]\nuse {FAKE_RUN_MODULE}::"))
-        {
-            found_import = true;
-        }
-        if candidate.contains(RETIRED_FEATURE) {
+        found_import |= has_guarded_import(&candidate);
+        require_no_retired_feature(file, &candidate)?;
+        require_test_guards(file, &candidate)?;
+    }
+    if found_import {
+        return Ok(());
+    }
+    Err(String::from("the fake-run module import guard is missing"))
+}
+
+/// Reports whether `source` imports the fake-run module behind `cfg(test)`.
+fn has_guarded_import(source: &str) -> bool {
+    source.contains(&format!("#[cfg(test)]\nuse crate::{FAKE_RUN_MODULE}::"))
+        || source.contains(&format!("#[cfg(test)]\nuse {FAKE_RUN_MODULE}::"))
+}
+
+/// Fails when `source` names the retired feature.
+fn require_no_retired_feature(file: &str, source: &str) -> Result<(), String> {
+    if source.contains(RETIRED_FEATURE) {
+        return Err(format!(
+            "{file} names `{RETIRED_FEATURE}`; the guard must be `#[cfg(test)]` alone"
+        ));
+    }
+    Ok(())
+}
+
+/// Fails when any conditional-compilation attribute is not a test guard.
+fn require_test_guards(file: &str, source: &str) -> Result<(), String> {
+    for (index, line) in source.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
+        if is_condition && !trimmed.contains("test") {
             return Err(format!(
-                "{file} names `{RETIRED_FEATURE}`; the guard must be `#[cfg(test)]` alone"
+                "{file}:{}: `{trimmed}` is not a test guard",
+                index + 1
             ));
         }
-        for (index, line) in candidate.lines().enumerate() {
-            let trimmed = line.trim_start();
-            let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
-            if is_condition && !trimmed.contains("test") {
-                return Err(format!(
-                    "{file}:{}: `{trimmed}` is not a test guard",
-                    index + 1
-                ));
-            }
-        }
-    }
-    if !found_import {
-        return Err(String::from("the fake-run module import guard is missing"));
     }
     Ok(())
 }

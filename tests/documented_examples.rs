@@ -73,37 +73,33 @@ struct ExampleParser {
 
 impl ExampleParser {
     /// Consumes one Markdown line.
-    fn push_line(&mut self, line: &str) -> Result<(), String> {
-        let trimmed = line.trim();
-        if trimmed.starts_with(MARKER_PREFIX) {
-            return self.open_marker(line, trimmed);
+    fn push_line(&mut self, line: &Line<'_>) -> Result<(), String> {
+        if line.trimmed.starts_with(MARKER_PREFIX) {
+            return self.open_marker(line);
         }
-        if let Some((fence, rest)) = split_fence(trimmed) {
-            return self.toggle_fence(
-                line,
-                &Fence {
-                    delimiter: fence,
-                    run: &fence_run(trimmed, fence),
-                    info: rest.trim(),
-                },
-            );
+        if let Some(opener) = Fence::parse(line) {
+            return self.toggle_fence(line, &opener);
         }
         if let Some(current) = self.current.as_mut() {
-            current.lines.push(line.to_owned());
+            current.lines.push(line.raw.to_owned());
         }
         Ok(())
     }
 
     /// Records the identifier a marker names for the next fence.
-    fn open_marker(&mut self, line: &str, trimmed: &str) -> Result<(), String> {
-        let identifier = trimmed
+    fn open_marker(&mut self, line: &Line<'_>) -> Result<(), String> {
+        let identifier = line
+            .trimmed
             .strip_prefix(MARKER_PREFIX)
             .and_then(|rest| rest.strip_suffix(MARKER_SUFFIX))
-            .ok_or_else(|| format!("unterminated example marker: {line}"))?
+            .ok_or_else(|| format!("unterminated example marker: {}", line.raw))?
             .trim()
             .to_owned();
         if identifier.is_empty() {
-            return Err(format!("example marker without an identifier: {line}"));
+            return Err(format!(
+                "example marker without an identifier: {}",
+                line.raw
+            ));
         }
         if !self.seen.insert(identifier.clone()) {
             return Err(format!("duplicate example identifier: {identifier}"));
@@ -115,7 +111,7 @@ impl ExampleParser {
     }
 
     /// Opens an example or completes the one currently open.
-    fn toggle_fence(&mut self, line: &str, opener: &Fence<'_>) -> Result<(), String> {
+    fn toggle_fence(&mut self, line: &Line<'_>, opener: &Fence<'_>) -> Result<(), String> {
         let Fence {
             delimiter: fence,
             run,
@@ -128,7 +124,7 @@ impl ExampleParser {
                 let identifier = self
                     .pending
                     .take()
-                    .ok_or_else(|| format!("unmarked fenced example at: {line}"))?;
+                    .ok_or_else(|| format!("unmarked fenced example at: {}", line.raw))?;
                 self.current = Some(OpenExample {
                     identifier,
                     fence: fence.to_owned(),
@@ -142,12 +138,15 @@ impl ExampleParser {
                 // as long, and carry no info string.
                 if open.fence != fence || run.len() < open.run.len() {
                     return Err(format!(
-                        "closing fence {run} does not match opening fence {}: {line}",
-                        open.run
+                        "closing fence {run} does not match opening fence {}: {}",
+                        open.run, line.raw
                     ));
                 }
                 if !language.is_empty() {
-                    return Err(format!("closing fence carries an info string: {line}"));
+                    return Err(format!(
+                        "closing fence carries an info string: {}",
+                        line.raw
+                    ));
                 }
                 self.examples.push(open.finish());
             }
@@ -170,6 +169,24 @@ impl ExampleParser {
     }
 }
 
+/// One Markdown line with its trimmed form.
+struct Line<'a> {
+    /// The line as written.
+    raw: &'a str,
+    /// The line without surrounding whitespace.
+    trimmed: &'a str,
+}
+
+impl<'a> Line<'a> {
+    /// Wraps `raw`, trimming it once for every check.
+    fn new(raw: &'a str) -> Self {
+        Self {
+            raw,
+            trimmed: raw.trim(),
+        }
+    }
+}
+
 /// One fence line's delimiter, full run, and info string.
 struct Fence<'a> {
     /// The fence character's three-character prefix.
@@ -180,30 +197,43 @@ struct Fence<'a> {
     info: &'a str,
 }
 
+impl<'a> Fence<'a> {
+    /// Parses a fence line, or reports that the line is ordinary content.
+    fn parse(line: &'a Line<'_>) -> Option<Self> {
+        let (delimiter, rest) = split_fence(line.trimmed)?;
+        let run_len = fence_run_len(line.trimmed, delimiter);
+        Some(Self {
+            delimiter,
+            run: line.trimmed.get(..run_len)?,
+            info: rest.trim(),
+        })
+    }
+}
+
 /// Splits a fence line into its delimiter and remainder.
-///
-/// Only the first three characters identify the fence character; the full run
-/// is kept so a closing fence can be required to be at least as long as the
-/// opening one.
 fn split_fence(line: &str) -> Option<(&'static str, &str)> {
     FENCE_PREFIXES
         .iter()
         .find_map(|prefix| line.strip_prefix(prefix).map(|rest| (*prefix, rest)))
 }
 
-/// Returns the full run of the fence character at the start of `line`.
-fn fence_run(line: &str, delimiter: &str) -> String {
-    let character = delimiter.chars().next().unwrap_or('`');
-    line.chars()
-        .take_while(|candidate| *candidate == character)
-        .collect()
+/// Returns the length in bytes of the fence character run at the start.
+fn fence_run_len(line: &str, delimiter: &str) -> usize {
+    let Some(character) = delimiter.chars().next() else {
+        return 0;
+    };
+    line.char_indices()
+        .take_while(|(_, candidate)| *candidate == character)
+        .map(|(index, candidate)| index + candidate.len_utf8())
+        .last()
+        .unwrap_or(0)
 }
 
 /// Extracts every marked example from `document`, rejecting a bad structure.
 fn examples(document: &str) -> Result<Vec<Example>, String> {
     let mut parser = ExampleParser::default();
-    for line in document.lines() {
-        parser.push_line(line)?;
+    for raw in document.lines() {
+        parser.push_line(&Line::new(raw))?;
     }
     parser.finish()
 }

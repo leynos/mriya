@@ -73,40 +73,44 @@ pub(super) fn assert_failure_contains(
     }
 }
 
+/// Requires the run to have failed with `expected`.
+fn require_failure_kind(
+    run_context: &RunContext,
+    expected: &RunFailureKind,
+    label: &str,
+) -> Result<(), StepError> {
+    let Some(RunResult::Failure(failure)) = &run_context.outcome else {
+        return Err(StepError::Assertion(format!(
+            "expected a {label}, got {:?}",
+            run_context.outcome
+        )));
+    };
+    if failure.kind == *expected {
+        return Ok(());
+    }
+    Err(StepError::Assertion(format!(
+        "expected a {label}, got {kind:?}: {message}",
+        kind = failure.kind,
+        message = failure.message
+    )))
+}
+
 #[then("the run error is a provisioning timeout")]
 fn provisioning_timeout(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let Some(result) = &run_context.outcome else {
-        return Err(StepError::Assertion(String::from("missing outcome")));
-    };
-
-    match result {
-        RunResult::Failure(failure) if failure.kind == RunFailureKind::ProvisioningTimeout => {
-            Ok(())
-        }
-        RunResult::Failure(failure) => Err(StepError::Assertion(format!(
-            "expected provisioning timeout, got {kind:?}: {message}",
-            kind = failure.kind,
-            message = failure.message
-        ))),
-        RunResult::Success(_) => Err(StepError::Assertion(String::from(
-            "expected failure, got success",
-        ))),
-    }
+    require_failure_kind(
+        context(run_context_result)?,
+        &RunFailureKind::ProvisioningTimeout,
+        "provisioning timeout",
+    )
 }
 
 #[then("the run error is a cancellation")]
 fn run_cancelled(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let Some(result) = &run_context.outcome else {
-        return Err(StepError::Assertion(String::from("missing outcome")));
-    };
-    match result {
-        RunResult::Failure(failure) if failure.kind == RunFailureKind::Cancelled => Ok(()),
-        other => Err(StepError::Assertion(format!(
-            "expected a cancellation, got {other:?}"
-        ))),
-    }
+    require_failure_kind(
+        context(run_context_result)?,
+        &RunFailureKind::Cancelled,
+        "cancellation",
+    )
 }
 
 #[then("the run error includes a cleanup failure note")]
@@ -129,16 +133,11 @@ fn sync_failure_reported(run_context_result: &RunContextResult) -> Result<(), St
 
 #[then("the run error is a provisioning failure")]
 fn run_error_is_provision(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let Some(result) = &run_context.outcome else {
-        return Err(StepError::Assertion(String::from("missing outcome")));
-    };
-    match result {
-        RunResult::Failure(failure) if failure.kind == RunFailureKind::Provision => Ok(()),
-        other => Err(StepError::Assertion(format!(
-            "expected a provisioning failure, got {other:?}"
-        ))),
-    }
+    require_failure_kind(
+        context(run_context_result)?,
+        &RunFailureKind::Provision,
+        "provisioning failure",
+    )
 }
 
 #[then("the run error mentions provisioning failure")]

@@ -180,41 +180,65 @@ pub(super) fn server_action(state: &mut FakeState, id: &str, request: &Request) 
 /// Validation finishes before any attachment state changes, so a rejected
 /// request leaves the provider untouched.
 pub(super) fn patch_server(state: &mut FakeState, id: &str, request: &Request) -> Response {
+    let replacement = match validated_replacement(state, id, request) {
+        Ok(replacement) => replacement,
+        Err(response) => return response,
+    };
+    apply_replacement(state, id, replacement);
+    Response::json(200, &json!({}))
+}
+
+/// Validates a volume-map update and builds the replacement map.
+///
+/// Every check runs before any state changes, so a rejected request leaves the
+/// provider untouched.
+fn validated_replacement(
+    state: &FakeState,
+    id: &str,
+    request: &Request,
+) -> Result<BTreeMap<String, FakeVolume>, Response> {
     if state.knobs.deny_volume_attach {
-        return Response::error(403, "denied");
+        return Err(Response::error(403, "denied"));
     }
     let Some(volumes) = request.body.get("volumes").and_then(Value::as_object) else {
-        return Response::error(400, "volumes missing");
+        return Err(Response::error(400, "volumes missing"));
     };
     if !state.servers.contains_key(id) {
-        return Response::error(404, "no such server");
+        return Err(Response::error(404, "no such server"));
     }
     let mut replacement: BTreeMap<String, FakeVolume> = BTreeMap::new();
     for (index, entry) in volumes {
         let Some(volume_id) = entry.get("id").and_then(Value::as_str) else {
-            return Response::error(400, "volume id missing");
+            return Err(Response::error(400, "volume id missing"));
         };
         let Some(volume) = state.instance_volumes.get(volume_id) else {
-            return Response::error(404, "no such volume");
+            return Err(Response::error(404, "no such volume"));
         };
         replacement.insert(index.clone(), volume.clone());
     }
+    Ok(replacement)
+}
 
-    let Some(server) = state.servers.get_mut(id) else {
-        return Response::error(404, "no such server");
-    };
-    // Clear the attachment only for volumes the replacement drops; a volume
-    // still present keeps its server reference.
+/// Applies a validated replacement map to the server and its volumes.
+fn apply_replacement(
+    state: &mut FakeState,
+    id: &str,
+    mut replacement: BTreeMap<String, FakeVolume>,
+) {
     let kept = replacement
         .values()
-        .map(|volume| volume.id.as_str())
+        .map(|volume| volume.id.clone())
         .collect::<Vec<_>>();
-    for previous in server.volumes.values() {
-        if kept.contains(&previous.id.as_str()) {
-            continue;
-        }
-        if let Some(volume) = state.instance_volumes.get_mut(&previous.id) {
-            volume.attached_to = None;
+    if let Some(server) = state.servers.get_mut(id) {
+        // Clear the attachment only for volumes the replacement drops; a
+        // volume still present keeps its server reference.
+        for previous in server.volumes.values() {
+            if kept.contains(&previous.id) {
+                continue;
+            }
+            if let Some(volume) = state.instance_volumes.get_mut(&previous.id) {
+                volume.attached_to = None;
+            }
         }
     }
     for volume in replacement.values_mut() {
@@ -223,6 +247,7 @@ pub(super) fn patch_server(state: &mut FakeState, id: &str, request: &Request) -
             .instance_volumes
             .insert(volume.id.clone(), volume.clone());
     }
-    server.volumes = replacement;
-    Response::json(200, &json!({}))
+    if let Some(server) = state.servers.get_mut(id) {
+        server.volumes = replacement;
+    }
 }

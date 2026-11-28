@@ -9,7 +9,7 @@ use tokio::time::{Instant, sleep};
 use super::{
     HTTP_CLIENT,
     InstanceSnapshot,
-    http::checked_response,
+    http::{Operation, checked_response},
     instances::{ExpectedServer, verify_server_identity},
 };
 use crate::scaleway::{ScalewayBackend, ScalewayBackendError, types::Zone};
@@ -28,7 +28,7 @@ impl ScalewayBackend {
     ) -> Result<(), ScalewayBackendError> {
         let url = self.instance_url(zone, &format!("servers/{server_id}/action"));
         checked_response(
-            "server action",
+            Operation("server action"),
             self.authorized(HTTP_CLIENT.post(&url))
                 .json(&serde_json::json!({ "action": action })),
         )
@@ -125,14 +125,15 @@ impl ScalewayBackend {
     ) -> Result<(), ScalewayBackendError> {
         let deadline = Instant::now() + self.wait_timeout;
         loop {
-            let finished = match self.get_server(zone, server_id).await {
+            let resource = crate::ownership::ResourceRef::server(server_id, zone);
+            let finished = match self.get_server(&resource).await {
                 Ok(server) => {
                     // A zone- and project-scoped read that returns a different
                     // server must not confirm that *this* server stopped.
                     verify_server_identity(
                         &server,
-                        "wait for the server to stop",
                         ExpectedServer {
+                            operation: Operation("wait for the server to stop"),
                             id: server_id,
                             zone,
                             project: project_id,

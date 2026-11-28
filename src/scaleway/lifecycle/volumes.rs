@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::{
     HTTP_CLIENT,
-    http::{LIST_PAGE_SIZE, ListQuery, checked_json, checked_response, collect_pages},
+    http::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
     models::{InstanceVolumeList, InstanceVolumeResponse, Presence, VolumeModel},
     volume_attach::{VolumePatchContext, patch_instance_volumes},
 };
@@ -31,11 +31,31 @@ pub(in crate::scaleway) struct CacheAttachment<'a> {
     pub(in crate::scaleway) root_family: StorageFamily,
 }
 
+/// A provider volume type the Instances API can record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InstanceVolumeType {
+    /// Local SSD.
+    Local,
+    /// Basic Block Storage.
+    Basic,
+}
+
+impl InstanceVolumeType {
+    /// Returns the provider's name for this type.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "l_ssd",
+            Self::Basic => "b_ssd",
+        }
+    }
+}
+
 /// Volume types the Instances API can record for this backend.
 ///
 /// A listing must name them explicitly: the provider defaults the
 /// `volume_type` filter to `l_ssd`, which would hide a `b_ssd` volume.
-const INSTANCE_VOLUME_TYPES: &[&str] = &["l_ssd", "b_ssd"];
+const INSTANCE_VOLUME_TYPES: &[InstanceVolumeType] =
+    &[InstanceVolumeType::Local, InstanceVolumeType::Basic];
 
 impl ScalewayBackend {
     /// Reads one Instances API volume.
@@ -46,13 +66,24 @@ impl ScalewayBackend {
     /// [`ScalewayBackendError::NotFound`].
     pub(in crate::scaleway) async fn get_instance_volume(
         &self,
-        zone: &str,
-        volume_id: &str,
+        resource: &ResourceRef,
     ) -> Result<VolumeModel, ScalewayBackendError> {
-        let url = self.instance_url(zone, &format!("volumes/{volume_id}"));
-        let response: InstanceVolumeResponse =
-            checked_json("get volume", self.authorized(HTTP_CLIENT.get(&url))).await?;
+        let response: InstanceVolumeResponse = checked_json(
+            Operation("get volume"),
+            self.volume_endpoint(reqwest::Method::GET, resource),
+        )
+        .await?;
         Ok(response.volume)
+    }
+
+    /// Builds an authenticated request against one volume's endpoint.
+    fn volume_endpoint(
+        &self,
+        method: reqwest::Method,
+        resource: &ResourceRef,
+    ) -> reqwest::RequestBuilder {
+        let url = self.instance_url(resource.zone(), &format!("volumes/{}", resource.id()));
+        self.authorized(HTTP_CLIENT.request(method, &url))
     }
 
     /// Lists Instances API volumes in `zone`, optionally keeping only those
@@ -65,22 +96,17 @@ impl ScalewayBackend {
     /// not terminate.
     pub(in crate::scaleway) async fn list_instance_volumes(
         &self,
-        zone: &str,
-        project_id: &str,
-        tag: Option<&str>,
+        query: ListQuery<'_>,
     ) -> Result<Vec<VolumeModel>, ScalewayBackendError> {
-        let query = ListQuery {
-            zone,
-            project_id,
-            tag,
-        };
         let mut volumes = self
             .list_instance_volumes_for_types(query, INSTANCE_VOLUME_TYPES)
             .await?;
         volumes.retain(|volume| {
-            volume.zone.trim().is_empty()
-                || volume.zone == zone
-                    && tag.is_none_or(|wanted| volume.tags.iter().any(|t| t == wanted))
+            let in_zone = volume.zone.trim().is_empty() || volume.zone == query.zone;
+            let has_tag = query
+                .tag
+                .is_none_or(|wanted| volume.tags.iter().any(|t| t == wanted));
+            in_zone && has_tag
         });
         Ok(volumes)
     }
@@ -94,12 +120,12 @@ impl ScalewayBackend {
     async fn list_instance_volumes_for_types(
         &self,
         query: ListQuery<'_>,
-        volume_types: &[&str],
+        volume_types: &[InstanceVolumeType],
     ) -> Result<Vec<VolumeModel>, ScalewayBackendError> {
         let mut volumes: Vec<VolumeModel> = Vec::new();
         for volume_type in volume_types {
-            let page_items = collect_pages("list volumes", |page| {
-                self.fetch_instance_volume_page(query, page, volume_type)
+            let page_items = collect_pages(Operation("list volumes"), |page| {
+                self.fetch_instance_volume_page(query, page, *volume_type)
             })
             .await?;
             Self::merge_volumes(&mut volumes, page_items);
@@ -126,7 +152,7 @@ impl ScalewayBackend {
         &self,
         query: ListQuery<'_>,
         page: u32,
-        volume_type: &str,
+        volume_type: InstanceVolumeType,
     ) -> Result<Vec<VolumeModel>, ScalewayBackendError> {
         let url = self.instance_url(query.zone, "volumes");
         let page_text = page.to_string();
@@ -134,13 +160,13 @@ impl ScalewayBackend {
             ("project", query.project_id),
             ("per_page", &LIST_PAGE_SIZE.to_string()),
             ("page", &page_text),
-            ("volume_type", volume_type),
+            ("volume_type", volume_type.as_str()),
         ]);
         if let Some(filter) = query.tag {
             request = request.query(&[("tags", filter)]);
         }
 
-        let response: InstanceVolumeList = checked_json("list volumes", request).await?;
+        let response: InstanceVolumeList = checked_json(Operation("list volumes"), request).await?;
         Ok(response.volumes)
     }
 
@@ -151,11 +177,13 @@ impl ScalewayBackend {
     /// Returns a classified provider error; the caller verifies absence.
     pub(in crate::scaleway) async fn delete_instance_volume(
         &self,
-        zone: &str,
-        volume_id: &str,
+        resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
-        let url = self.instance_url(zone, &format!("volumes/{volume_id}"));
-        checked_response("delete volume", self.authorized(HTTP_CLIENT.delete(&url))).await?;
+        checked_response(
+            Operation("delete volume"),
+            self.volume_endpoint(reqwest::Method::DELETE, resource),
+        )
+        .await?;
         Ok(())
     }
 
@@ -170,7 +198,7 @@ impl ScalewayBackend {
         project_id: &str,
     ) -> Result<Presence<VolumeModel>, ScalewayBackendError> {
         let zone = resource.zone();
-        match self.get_instance_volume(zone, resource.id()).await {
+        match self.get_instance_volume(resource).await {
             Ok(volume) if volume.id == resource.id() => {
                 ensure_volume_zone(&volume, zone)?;
                 Ok(Presence::Present(volume))
@@ -186,7 +214,11 @@ impl ScalewayBackend {
                 // Unfiltered on purpose: a row whose ID matches but whose zone
                 // contradicts the record must be an error, not silently gone.
                 let volumes = self
-                    .list_instance_volumes_unfiltered(zone, project_id)
+                    .list_instance_volumes_unfiltered(ListQuery {
+                        zone,
+                        project_id,
+                        tag: None,
+                    })
                     .await?;
                 let Some(volume) = volumes
                     .into_iter()
@@ -204,14 +236,8 @@ impl ScalewayBackend {
     /// Lists Instances API volumes without the local zone or tag filters.
     async fn list_instance_volumes_unfiltered(
         &self,
-        zone: &str,
-        project_id: &str,
+        query: ListQuery<'_>,
     ) -> Result<Vec<VolumeModel>, ScalewayBackendError> {
-        let query = ListQuery {
-            zone,
-            project_id,
-            tag: None,
-        };
         self.list_instance_volumes_for_types(query, INSTANCE_VOLUME_TYPES)
             .await
     }
@@ -285,7 +311,8 @@ impl ScalewayBackend {
             return Ok(());
         }
 
-        let server = self.get_server(&handle.zone, &handle.id).await?;
+        let server_resource = ResourceRef::server(&handle.id, &handle.zone);
+        let server = self.get_server(&server_resource).await?;
         let already_detached = !server
             .volumes
             .values()
@@ -319,7 +346,7 @@ impl ScalewayBackend {
         let request = UpdateInstanceVolumesRequest { volumes };
         patch_instance_volumes(self, handle, &request, VolumePatchContext::detach(first)).await?;
 
-        let refreshed = self.get_server(&handle.zone, &handle.id).await?;
+        let refreshed = self.get_server(&server_resource).await?;
         if let Some(remaining) = refreshed
             .volumes
             .values()

@@ -7,7 +7,7 @@
 
 use crate::{
     ownership::{AllocationScope, ResourceRef},
-    scaleway::{ScalewayBackend, ScalewayBackendError},
+    scaleway::{ScalewayBackend, ScalewayBackendError, lifecycle::ListQuery},
 };
 
 /// Every server, volume, and public IP held in one zone and project.
@@ -97,13 +97,25 @@ impl ScalewayBackend {
         scope: &AllocationScope,
     ) -> Result<ResourceInventory, ScalewayBackendError> {
         let servers = self
-            .list_servers(&scope.zone, &scope.project_id, None)
+            .list_servers(ListQuery {
+                zone: &scope.zone,
+                project_id: &scope.project_id,
+                tag: None,
+            })
             .await?;
         let instance_volumes = self
-            .list_instance_volumes(&scope.zone, &scope.project_id, None)
+            .list_instance_volumes(ListQuery {
+                zone: &scope.zone,
+                project_id: &scope.project_id,
+                tag: None,
+            })
             .await?;
         let block_volumes = self
-            .list_block_volumes(&scope.zone, &scope.project_id, None)
+            .list_block_volumes(ListQuery {
+                zone: &scope.zone,
+                project_id: &scope.project_id,
+                tag: None,
+            })
             .await?;
         let ips = self.list_ips(&scope.zone, &scope.project_id).await?;
 

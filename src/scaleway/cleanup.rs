@@ -172,7 +172,7 @@ impl ScalewayBackend {
         // The detach set is derived from a fresh read taken after power-off:
         // a volume attached between the first read and now would otherwise be
         // missing from the set and still attached when the server is deleted.
-        let refreshed = match self.get_server(&zone, &server.id).await {
+        let refreshed = match self.get_server(&server_ref).await {
             Ok(refreshed) => refreshed,
             Err(ScalewayBackendError::NotFound { .. }) => {
                 // The server disappeared on its own; the caller's absence check
@@ -236,7 +236,7 @@ impl ScalewayBackend {
         server_ref: &ResourceRef,
         acc: &mut CleanupAccumulator,
     ) {
-        match self.delete_server(server_ref.zone(), server_ref.id()).await {
+        match self.delete_server(server_ref).await {
             Ok(()) | Err(ScalewayBackendError::NotFound { .. }) => {}
             Err(error) => {
                 acc.add(server_ref.clone(), format!("delete failed: {error}"));
@@ -325,23 +325,42 @@ impl ScalewayBackend {
         project_id: &str,
     ) -> Result<VolumeState, ScalewayBackendError> {
         if resource.kind() == ResourceKind::BlockVolume {
-            return match self.block_volume_presence(resource, project_id).await? {
-                Presence::ConfirmedAbsent => Ok(VolumeState::Absent),
-                Presence::Present(volume) if volume.is_in_use() => {
-                    Ok(VolumeState::AttachedTo(String::from("an instance")))
-                }
-                Presence::Present(_) => Ok(VolumeState::Detached),
-            };
+            return self.block_volume_state(resource, project_id).await;
         }
+        self.instance_volume_state(resource, project_id).await
+    }
 
-        match self.instance_volume_presence(resource, project_id).await? {
-            Presence::ConfirmedAbsent => Ok(VolumeState::Absent),
+    /// Resolves a Block Storage volume's state through the Block API.
+    async fn block_volume_state(
+        &self,
+        resource: &ResourceRef,
+        project_id: &str,
+    ) -> Result<VolumeState, ScalewayBackendError> {
+        let state = match self.block_volume_presence(resource, project_id).await? {
+            Presence::ConfirmedAbsent => VolumeState::Absent,
+            Presence::Present(volume) if volume.is_in_use() => {
+                VolumeState::AttachedTo(String::from("an instance"))
+            }
+            Presence::Present(_) => VolumeState::Detached,
+        };
+        Ok(state)
+    }
+
+    /// Resolves an Instances API volume's state through the Instances API.
+    async fn instance_volume_state(
+        &self,
+        resource: &ResourceRef,
+        project_id: &str,
+    ) -> Result<VolumeState, ScalewayBackendError> {
+        let state = match self.instance_volume_presence(resource, project_id).await? {
+            Presence::ConfirmedAbsent => VolumeState::Absent,
             Presence::Present(volume) => {
                 match volume.server.filter(|server| !server.id.trim().is_empty()) {
-                    Some(server) => Ok(VolumeState::AttachedTo(server.id)),
-                    None => Ok(VolumeState::Detached),
+                    Some(server) => VolumeState::AttachedTo(server.id),
+                    None => VolumeState::Detached,
                 }
             }
-        }
+        };
+        Ok(state)
     }
 }

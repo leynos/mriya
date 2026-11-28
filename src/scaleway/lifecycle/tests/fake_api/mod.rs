@@ -36,7 +36,7 @@ use handlers::{
     patch_server,
     server_action,
 };
-pub(super) use state::{FakeState, FakeVolume, Knobs};
+pub(super) use state::{FakeIp, FakeServer, FakeState, FakeVolume, Knobs};
 use storage::{
     create_instance_volume,
     delete_block_volume,

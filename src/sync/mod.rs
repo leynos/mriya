@@ -149,7 +149,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
         let remote_cmd_wrapped = self.build_remote_command(remote_command);
-        self.execute_ssh(networking, &remote_cmd_wrapped)
+        self.execute_ssh(networking, &remote_cmd_wrapped, None)
     }
 
     /// Executes `remote_command` over SSH without applying the working
@@ -169,7 +169,7 @@ impl<R: CommandRunner> Syncer<R> {
         networking: &InstanceNetworking,
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.execute_ssh(networking, remote_command)
+        self.execute_ssh(networking, remote_command, None)
     }
 
     /// Executes `remote_command` over SSH with a wall-clock bound.
@@ -187,26 +187,23 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         bound: Duration,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        let args = self.build_ssh_args(networking, remote_command, &DefaultEnv)?;
-        let output = self
-            .runner
-            .run_bounded(&self.config.ssh_bin, &args, bound)?;
-        Ok(RemoteCommandOutput {
-            exit_code: output.code,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
+        self.execute_ssh(networking, remote_command, Some(bound))
     }
 
-    /// Runs `command` over ssh and captures its output.
+    /// Runs `command` over ssh and captures its output, optionally bounded.
     fn execute_ssh(
         &self,
         networking: &InstanceNetworking,
         command: &str,
+        bound: Option<Duration>,
     ) -> Result<RemoteCommandOutput, SyncError> {
         let args = self.build_ssh_args(networking, command, &DefaultEnv)?;
-        let output = self.runner.run(&self.config.ssh_bin, &args)?;
-
+        let output = match bound {
+            Some(limit) => self
+                .runner
+                .run_bounded(&self.config.ssh_bin, &args, limit)?,
+            None => self.runner.run(&self.config.ssh_bin, &args)?,
+        };
         Ok(RemoteCommandOutput {
             exit_code: output.code,
             stdout: output.stdout,

@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::{
     HTTP_CLIENT,
-    http::{classify_error, request_error},
+    http::{Operation, classify_error, request_error},
     models::{ServerModel, ServerResponse},
 };
 use crate::{
@@ -67,6 +67,19 @@ struct CreateServerRequest {
     organization: Option<String>,
 }
 
+/// One create reply: a received response, or a server found by reconciliation.
+pub(super) enum CreateReply<Server> {
+    /// The provider answered; the body still needs classification.
+    Received {
+        /// HTTP status returned.
+        status: reqwest::StatusCode,
+        /// Response body bytes.
+        body: Vec<u8>,
+    },
+    /// Reconciliation found the allocated server.
+    Reconciled(Server),
+}
+
 /// A create-server response awaiting classification.
 struct CreateResponse<'a> {
     /// The request that produced the response.
@@ -115,46 +128,16 @@ impl ScalewayBackend {
             organization: request.organisation_id.clone(),
         };
 
-        let send = self
+        let request_body = self
             .authorized(HTTP_CLIENT.post(&url))
             .json(&payload)
-            .timeout(super::HTTP_TIMEOUT)
-            .send()
-            .await;
-
-        let response = match send {
-            Ok(response) => response,
-            // A connection failure means the request never reached the
-            // provider, so nothing was created and reconciliation would only
-            // waste the wait window.
-            Err(error) if error.is_connect() => {
-                return Err(request_error("create server", &error));
-            }
-            Err(error) => {
-                return self
-                    .reconcile_or_unknown(&tag, &scope, &error.to_string())
-                    .await;
-            }
-        };
-
-        let status = response.status();
-        let body = match response.bytes().await {
-            Ok(body) => body,
-            // A definitive client rejection stays a rejection even when its
-            // body is unreadable: the provider decided, so the request was not
-            // applied and reconciliation would only waste the wait window.
-            Err(error) if status.is_client_error() => {
-                return Err(classify_error(
-                    "create server",
-                    status,
-                    &format!("response body could not be read: {error}"),
-                ));
-            }
-            Err(error) => {
-                return self
-                    .reconcile_or_unknown(&tag, &scope, &error.to_string())
-                    .await;
-            }
+            .timeout(super::HTTP_TIMEOUT);
+        let (status, body) = match self
+            .create_server_response(request_body, &tag, &scope)
+            .await?
+        {
+            CreateReply::Received { status, body } => (status, body),
+            CreateReply::Reconciled(server) => return Ok(server),
         };
 
         self.classify_create_response(CreateResponse {
@@ -165,6 +148,49 @@ impl ScalewayBackend {
             body: &body,
         })
         .await
+    }
+
+    /// Sends the create request, reconciling an unreachable or unreadable
+    /// response by allocation tag.
+    ///
+    /// A connection failure never reached the provider, so it is reported
+    /// rather than reconciled. A definitive client rejection stays a rejection
+    /// even when its body is unreadable.
+    async fn create_server_response(
+        &self,
+        request_body: reqwest::RequestBuilder,
+        tag: &AllocationTag,
+        scope: &AllocationScope,
+    ) -> Result<CreateReply<ServerModel>, ScalewayBackendError> {
+        let response = match request_body.send().await {
+            Ok(response) => response,
+            Err(error) if error.is_connect() => {
+                return Err(request_error(Operation("create server"), &error));
+            }
+            Err(error) => {
+                return self
+                    .reconcile_or_unknown(tag, scope, &error.to_string())
+                    .await
+                    .map(CreateReply::Reconciled);
+            }
+        };
+
+        let status = response.status();
+        match response.bytes().await {
+            Ok(body) => Ok(CreateReply::Received {
+                status,
+                body: body.to_vec(),
+            }),
+            Err(error) if status.is_client_error() => Err(classify_error(
+                Operation("create server"),
+                status,
+                format!("response body could not be read: {error}").as_bytes(),
+            )),
+            Err(error) => self
+                .reconcile_or_unknown(tag, scope, &error.to_string())
+                .await
+                .map(CreateReply::Reconciled),
+        }
     }
 
     /// Maps a create response body to a server, a rejection, or a
@@ -200,7 +226,11 @@ impl ScalewayBackend {
                     zone: request.zone.clone(),
                 });
             }
-            return Err(classify_error("create server", status, &text));
+            return Err(classify_error(
+                Operation("create server"),
+                status,
+                text.as_bytes(),
+            ));
         }
 
         self.reconcile_or_unknown(

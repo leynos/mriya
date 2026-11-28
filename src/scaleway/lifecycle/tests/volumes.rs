@@ -213,6 +213,21 @@ async fn detach_volumes_preserves_every_other_volume(
     Ok(())
 }
 
+/// Runs one detach request against a scripted provider.
+async fn detach_with(
+    backend: ScalewayBackend,
+    handle: &InstanceHandle,
+    replies: Vec<Reply>,
+) -> Result<(Result<(), ScalewayBackendError>, Vec<String>)> {
+    let (result, requests) = with_stub(backend, replies, async |api_backend| {
+        api_backend
+            .detach_volumes(handle, &[String::from("vol-cache")])
+            .await
+    })
+    .await?;
+    Ok((result, requests))
+}
+
 /// Scenario: the provider accepts the PATCH but keeps the volume attached.
 ///
 /// Invariant: verification re-reads the instance and reports
@@ -224,14 +239,10 @@ async fn detach_volumes_rejects_an_unverified_detachment(
     backend_fixture: ScalewayBackend,
     handle: InstanceHandle,
 ) -> Result<()> {
-    let (result, requests) = with_stub(
+    let (result, requests) = detach_with(
         backend_fixture,
+        &handle,
         vec![attached_instance(), patched(), attached_instance()],
-        async |backend| {
-            backend
-                .detach_volumes(&handle, &[String::from("vol-cache")])
-                .await
-        },
     )
     .await?;
     let error = result.expect_err("a still-attached volume must not verify");
@@ -253,14 +264,10 @@ async fn detach_volumes_reports_the_operation_error(
     backend_fixture: ScalewayBackend,
     handle: InstanceHandle,
 ) -> Result<()> {
-    let (result, requests) = with_stub(
+    let (result, requests) = detach_with(
         backend_fixture,
+        &handle,
         vec![attached_instance(), rejected_update()],
-        async |backend| {
-            backend
-                .detach_volumes(&handle, &[String::from("vol-cache")])
-                .await
-        },
     )
     .await?;
     let error = result.expect_err("a rejected detachment must fail");

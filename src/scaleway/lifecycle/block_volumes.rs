@@ -4,7 +4,8 @@ use tokio::time::{Instant, sleep};
 
 use super::{
     HTTP_CLIENT,
-    http::{LIST_PAGE_SIZE, ListQuery, checked_json, checked_response, collect_pages},
+    http::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
+    instances::ExpectedScope,
     models::{BlockVolumeList, BlockVolumeModel, Presence},
 };
 use crate::{
@@ -21,13 +22,25 @@ impl ScalewayBackend {
     /// [`ScalewayBackendError::NotFound`].
     pub(in crate::scaleway) async fn get_block_volume(
         &self,
-        zone: &str,
-        volume_id: &str,
+        resource: &ResourceRef,
     ) -> Result<BlockVolumeModel, ScalewayBackendError> {
-        let url = self.block_url(zone, &format!("volumes/{volume_id}"));
         // The Block Storage v1 endpoint returns the volume object at the top
         // level; there is no `volume` wrapper to unwrap.
-        checked_json("get block volume", self.authorized(HTTP_CLIENT.get(&url))).await
+        checked_json(
+            Operation("get block volume"),
+            self.block_volume_endpoint(reqwest::Method::GET, resource),
+        )
+        .await
+    }
+
+    /// Builds an authenticated request against one Block Storage volume.
+    fn block_volume_endpoint(
+        &self,
+        method: reqwest::Method,
+        resource: &ResourceRef,
+    ) -> reqwest::RequestBuilder {
+        let url = self.block_url(resource.zone(), &format!("volumes/{}", resource.id()));
+        self.authorized(HTTP_CLIENT.request(method, &url))
     }
 
     /// Lists Block Storage volumes in `zone`, optionally keeping only those
@@ -40,24 +53,23 @@ impl ScalewayBackend {
     /// not terminate.
     pub(in crate::scaleway) async fn list_block_volumes(
         &self,
-        zone: &str,
-        project_id: &str,
-        tag: Option<&str>,
+        query: ListQuery<'_>,
     ) -> Result<Vec<BlockVolumeModel>, ScalewayBackendError> {
-        let query = ListQuery {
-            zone,
-            project_id,
-            tag,
-        };
-        let page_items = collect_pages("list block volumes", |page| {
+        let page_items = collect_pages(Operation("list block volumes"), |page| {
             self.fetch_block_volume_page(query, page)
         })
         .await?;
         Ok(page_items
             .into_iter()
-            .filter(|volume| volume.zone.trim().is_empty() || volume.zone == zone)
-            .filter(|volume| volume.project_id.trim().is_empty() || volume.project_id == project_id)
-            .filter(|volume| tag.is_none_or(|wanted| volume.tags.iter().any(|t| t == wanted)))
+            .filter(|volume| volume.zone.trim().is_empty() || volume.zone == query.zone)
+            .filter(|volume| {
+                volume.project_id.trim().is_empty() || volume.project_id == query.project_id
+            })
+            .filter(|volume| {
+                query
+                    .tag
+                    .is_none_or(|wanted| volume.tags.iter().any(|t| t == wanted))
+            })
             .collect())
     }
 
@@ -78,7 +90,8 @@ impl ScalewayBackend {
             request = request.query(&[("tags", filter)]);
         }
 
-        let response: BlockVolumeList = checked_json("list block volumes", request).await?;
+        let response: BlockVolumeList =
+            checked_json(Operation("list block volumes"), request).await?;
         Ok(response.volumes)
     }
 
@@ -89,13 +102,11 @@ impl ScalewayBackend {
     /// Returns a classified provider error; the caller verifies absence.
     pub(in crate::scaleway) async fn delete_block_volume(
         &self,
-        zone: &str,
-        volume_id: &str,
+        resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
-        let url = self.block_url(zone, &format!("volumes/{volume_id}"));
         checked_response(
-            "delete block volume",
-            self.authorized(HTTP_CLIENT.delete(&url)),
+            Operation("delete block volume"),
+            self.block_volume_endpoint(reqwest::Method::DELETE, resource),
         )
         .await?;
         Ok(())
@@ -118,9 +129,13 @@ impl ScalewayBackend {
         project_id: &str,
     ) -> Result<Presence<BlockVolumeModel>, ScalewayBackendError> {
         let zone = resource.zone();
-        match self.get_block_volume(zone, resource.id()).await {
+        let expected = ExpectedScope {
+            zone,
+            project: project_id,
+        };
+        match self.get_block_volume(resource).await {
             Ok(volume) if volume.id == resource.id() => {
-                ensure_block_scope(&volume, zone, project_id)?;
+                ensure_block_scope(&volume, expected)?;
                 Ok(Presence::Present(volume))
             }
             Ok(volume) => Err(ScalewayBackendError::Provider {
@@ -131,14 +146,20 @@ impl ScalewayBackend {
                 ),
             }),
             Err(ScalewayBackendError::NotFound { .. }) => {
-                let volumes = self.list_block_volumes_unfiltered(zone, project_id).await?;
+                let volumes = self
+                    .list_block_volumes_unfiltered(ListQuery {
+                        zone,
+                        project_id,
+                        tag: None,
+                    })
+                    .await?;
                 let Some(matching) = volumes
                     .into_iter()
                     .find(|volume| volume.id == resource.id())
                 else {
                     return Ok(Presence::ConfirmedAbsent);
                 };
-                ensure_block_scope(&matching, zone, project_id)?;
+                ensure_block_scope(&matching, expected)?;
                 Ok(Presence::Present(matching))
             }
             Err(error) => Err(error),
@@ -149,15 +170,9 @@ impl ScalewayBackend {
     /// filters, so a contradicting row is still visible to the presence check.
     async fn list_block_volumes_unfiltered(
         &self,
-        zone: &str,
-        project_id: &str,
+        query: ListQuery<'_>,
     ) -> Result<Vec<BlockVolumeModel>, ScalewayBackendError> {
-        let query = ListQuery {
-            zone,
-            project_id,
-            tag: None,
-        };
-        collect_pages("list block volumes", |page| {
+        collect_pages(Operation("list block volumes"), |page| {
             self.fetch_block_volume_page(query, page)
         })
         .await
@@ -176,12 +191,11 @@ impl ScalewayBackend {
     /// other than a 404.
     pub(in crate::scaleway) async fn wait_for_block_volume_idle(
         &self,
-        zone: &str,
-        volume_id: &str,
+        resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
         let deadline = Instant::now() + self.wait_timeout;
         loop {
-            match self.get_block_volume(zone, volume_id).await {
+            match self.get_block_volume(resource).await {
                 Ok(volume) if !volume.is_in_use() => return Ok(()),
                 Ok(_) => {}
                 Err(ScalewayBackendError::NotFound { .. }) => return Ok(()),
@@ -194,7 +208,7 @@ impl ScalewayBackend {
             if now > deadline {
                 return Err(ScalewayBackendError::VolumeTimeout {
                     action: String::from("wait for the volume to leave in_use"),
-                    volume_id: volume_id.to_owned(),
+                    volume_id: resource.id().to_owned(),
                 });
             }
             // Never sleep past the deadline: the loop then re-checks it before
@@ -212,12 +226,11 @@ impl ScalewayBackend {
 /// would be catastrophic.
 fn ensure_block_scope(
     volume: &BlockVolumeModel,
-    expected_zone: &str,
-    expected_project: &str,
+    expected: ExpectedScope<'_>,
 ) -> Result<(), ScalewayBackendError> {
-    let zone_mismatch = !volume.zone.trim().is_empty() && volume.zone != expected_zone;
+    let zone_mismatch = !volume.zone.trim().is_empty() && volume.zone != expected.zone;
     let project_mismatch =
-        !volume.project_id.trim().is_empty() && volume.project_id != expected_project;
+        !volume.project_id.trim().is_empty() && volume.project_id != expected.project;
     if zone_mismatch || project_mismatch {
         return Err(ScalewayBackendError::Provider {
             message: format!(
@@ -225,7 +238,9 @@ fn ensure_block_scope(
                  project {expected_project} was requested",
                 volume.id,
                 zone = volume.zone,
-                project = volume.project_id
+                project = volume.project_id,
+                expected_zone = expected.zone,
+                expected_project = expected.project
             ),
         });
     }

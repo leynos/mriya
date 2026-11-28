@@ -202,38 +202,106 @@ fn outcome(
         source_tmp,
         ..
     } = run_context;
-    let syncer = Syncer::new(sync_config.clone(), runner.clone())
-        .map_err(RunTestError::from)
-        .map_err(StepError::from)?;
-    let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
-        RunOrchestrator::new(backend.clone(), syncer);
-    if let Some(interval) = cloud_init_poll_interval_override {
-        orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
-    }
-    if let Some(timeout) = cloud_init_wait_timeout_override {
-        orchestrator = orchestrator.with_cloud_init_wait_timeout(timeout);
-    }
-
+    let orchestrator = build_orchestrator(
+        &backend,
+        &runner,
+        &sync_config,
+        TimingOverrides {
+            poll_interval: cloud_init_poll_interval_override,
+            wait_timeout: cloud_init_wait_timeout_override,
+        },
+    )?;
     let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
         request.zone.clone(),
         request.project_id.clone(),
     ));
     let requested_command = command.clone();
+    let result = execute_run(
+        &runtime,
+        orchestrator,
+        RunExecutionInputs {
+            request: &request,
+            source: &source,
+            ledger: &ledger,
+            command: &command,
+            cancel_after_allocation,
+            backend: &backend,
+        },
+    );
+
+    let result_enum = match result {
+        Ok(output) => RunResult::Success(output),
+        Err(err) => RunResult::Failure(RunFailure {
+            kind: failure_kind(&err),
+            message: err.to_string(),
+        }),
+    };
+
+    Ok(Ok(RunContext {
+        backend,
+        runner,
+        sync_config,
+        request,
+        source,
+        cloud_init_poll_interval_override,
+        cloud_init_wait_timeout_override,
+        outcome: Some(result_enum),
+        cancel_after_allocation,
+        requested_command: Some(requested_command),
+        source_tmp,
+    }))
+}
+
+/// Builds the orchestrator for one scenario, applying timing overrides.
+fn build_orchestrator(
+    backend: &ScriptedBackend,
+    runner: &ScriptedRunner,
+    sync_config: &mriya::sync::SyncConfig,
+    timing: TimingOverrides,
+) -> Result<RunOrchestrator<ScriptedBackend, ScriptedRunner>, StepError> {
+    let TimingOverrides {
+        poll_interval,
+        wait_timeout,
+    } = timing;
+    let syncer = Syncer::new(sync_config.clone(), runner.clone())
+        .map_err(RunTestError::from)
+        .map_err(StepError::from)?;
+    let mut orchestrator = RunOrchestrator::new(backend.clone(), syncer);
+    if let Some(interval) = poll_interval {
+        orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
+    }
+    if let Some(timeout) = wait_timeout {
+        orchestrator = orchestrator.with_cloud_init_wait_timeout(timeout);
+    }
+    Ok(orchestrator)
+}
+
+/// Executes one run, optionally cancelling it after its first allocation.
+fn execute_run(
+    runtime: &Runtime,
+    orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner>,
+    inputs: RunExecutionInputs<'_>,
+) -> RunExecution {
+    let RunExecutionInputs {
+        request,
+        source,
+        ledger,
+        command,
+        cancel_after_allocation,
+        backend,
+    } = inputs;
     let (cancel, cancellation) = CancelHandle::channel();
-    let request_for_run = request.clone();
-    let source_for_run = source.clone();
-    let ledger_for_run = ledger.clone();
     let recorder = backend.clone();
-    let result = runtime.block_on(async move {
+    runtime.block_on(async move {
         let execute = orchestrator.execute(mriya::run::RunInputs {
-            request: &request_for_run,
-            ledger: &ledger_for_run,
-            source: &source_for_run,
-            remote_command: command.as_str(),
+            request,
+            ledger,
+            source,
+            remote_command: command,
             cancellation: &cancellation,
         });
         if !cancel_after_allocation {
-            return execute.await;
+            return execute.await.map(|outcome| outcome.output);
         }
 
         // The backend records its allocation and then pends, so the observer
@@ -255,30 +323,41 @@ fn outcome(
         })
         .await
         .expect("the cancellation scenario must settle within its bound")
-    });
-
-    let result_enum = match result {
-        Ok(outcome) => RunResult::Success(outcome.output),
-        Err(err) => RunResult::Failure(RunFailure {
-            kind: failure_kind(&err),
-            message: err.to_string(),
-        }),
-    };
-
-    Ok(Ok(RunContext {
-        backend,
-        runner,
-        sync_config,
-        request,
-        source,
-        cloud_init_poll_interval_override,
-        cloud_init_wait_timeout_override,
-        outcome: Some(result_enum),
-        cancel_after_allocation,
-        requested_command: Some(requested_command),
-        source_tmp,
-    }))
+        .map(|outcome| outcome.output)
+    })
 }
+
+/// Cloud-init timing overrides gathered from a scenario.
+#[derive(Clone, Copy, Debug, Default)]
+struct TimingOverrides {
+    /// Readiness poll interval override.
+    poll_interval: Option<Duration>,
+    /// Readiness wait timeout override.
+    wait_timeout: Option<Duration>,
+}
+
+/// Inputs for one scenario run.
+#[derive(Clone, Copy)]
+struct RunExecutionInputs<'a> {
+    /// The instance request to run.
+    request: &'a mriya::InstanceRequest,
+    /// The workspace to synchronize.
+    source: &'a camino::Utf8Path,
+    /// The run's ownership ledger.
+    ledger: &'a mriya::ResourceLedger,
+    /// The remote command to execute.
+    command: &'a str,
+    /// Whether the scenario cancels after the first allocation.
+    cancel_after_allocation: bool,
+    /// The scripted backend, used to observe the allocation.
+    backend: &'a ScriptedBackend,
+}
+
+/// The result of one scenario run.
+type RunExecution = Result<
+    mriya::sync::RemoteCommandOutput,
+    mriya::RunError<super::test_doubles::ScriptedBackendError>,
+>;
 
 /// Classifies a run failure for scenario assertions.
 fn failure_kind(

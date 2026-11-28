@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     HTTP_CLIENT,
-    http::{classify_error, request_error},
+    create::CreateReply,
+    http::{Operation, classify_error, request_error},
 };
 use crate::{
     ownership::{
@@ -103,6 +104,18 @@ struct ScalewayVolume {
     zone: String,
 }
 
+/// One create-volume call awaiting its response.
+struct VolumeCreateCall<'a> {
+    /// The volume request that produced the call.
+    request: &'a VolumeRequest,
+    /// The prepared HTTP request.
+    request_body: reqwest::RequestBuilder,
+    /// Allocation tag used to reconcile an ambiguous outcome.
+    tag: &'a AllocationTag,
+    /// Scope used to reconcile an ambiguous outcome.
+    scope: &'a AllocationScope,
+}
+
 /// A create-volume response awaiting classification.
 struct VolumeCreateResponse<'a> {
     /// The request that produced the response.
@@ -177,48 +190,19 @@ impl ScalewayBackend {
             tags: Self::volume_tags(self.test_run_id.as_deref(), Some(tag.as_str())),
         };
 
-        let send = self
+        let request_body = self
             .authorized(HTTP_CLIENT.post(&url))
             .json(&payload)
-            .timeout(super::HTTP_TIMEOUT)
-            .send()
-            .await;
-
-        let response = match send {
-            Ok(response) => response,
-            Err(error) if error.is_connect() => {
-                return Err(request_error("create volume", &error));
-            }
-            Err(error) => {
-                return self
-                    .reconcile_created_volume(&tag, &scope, &error.to_string())
-                    .await;
-            }
+            .timeout(super::HTTP_TIMEOUT);
+        let call = VolumeCreateCall {
+            request,
+            request_body,
+            tag: &tag,
+            scope: &scope,
         };
-
-        let status = response.status();
-        let body = match response.bytes().await {
-            Ok(body) => body,
-            // The provider decided, so the create was not applied; keep the
-            // rejection rather than reconciling an allocation that cannot
-            // exist.
-            Err(error) if status.is_client_error() => {
-                return Err(ScalewayBackendError::VolumeCreateFailed {
-                    name: request.name.clone(),
-                    zone: request.zone.clone(),
-                    message: classify_error(
-                        "create volume",
-                        status,
-                        &format!("response body could not be read: {error}"),
-                    )
-                    .to_string(),
-                });
-            }
-            Err(error) => {
-                return self
-                    .reconcile_created_volume(&tag, &scope, &error.to_string())
-                    .await;
-            }
+        let (status, body) = match self.create_volume_response(call).await? {
+            CreateReply::Received { status, body } => (status, body),
+            CreateReply::Reconciled(handle) => return Ok(handle),
         };
 
         self.classify_volume_response(VolumeCreateResponse {
@@ -229,6 +213,60 @@ impl ScalewayBackend {
             body: &body,
         })
         .await
+    }
+
+    /// Sends the create request, reconciling an unreachable or unreadable
+    /// response by allocation tag.
+    ///
+    /// A definitive client rejection stays a rejection even when its body is
+    /// unreadable, because the provider decided and the allocation cannot
+    /// exist.
+    async fn create_volume_response(
+        &self,
+        call: VolumeCreateCall<'_>,
+    ) -> Result<CreateReply<VolumeHandle>, ScalewayBackendError> {
+        let VolumeCreateCall {
+            request,
+            request_body,
+            tag,
+            scope,
+        } = call;
+        let response = match request_body.send().await {
+            Ok(response) => response,
+            Err(error) if error.is_connect() => {
+                return Err(request_error(Operation("create volume"), &error));
+            }
+            Err(error) => {
+                return self
+                    .reconcile_created_volume(tag, scope, &error.to_string())
+                    .await
+                    .map(CreateReply::Reconciled);
+            }
+        };
+
+        let status = response.status();
+        match response.bytes().await {
+            Ok(body) => Ok(CreateReply::Received {
+                status,
+                body: body.to_vec(),
+            }),
+            Err(error) if status.is_client_error() => {
+                Err(ScalewayBackendError::VolumeCreateFailed {
+                    name: request.name.clone(),
+                    zone: request.zone.clone(),
+                    message: classify_error(
+                        Operation("create volume"),
+                        status,
+                        format!("response body could not be read: {error}").as_bytes(),
+                    )
+                    .to_string(),
+                })
+            }
+            Err(error) => self
+                .reconcile_created_volume(tag, scope, &error.to_string())
+                .await
+                .map(CreateReply::Reconciled),
+        }
     }
 
     /// Maps a create response body to a handle, a rejection, or an attempt to
@@ -269,7 +307,8 @@ impl ScalewayBackend {
             return Err(ScalewayBackendError::VolumeCreateFailed {
                 name: request.name.clone(),
                 zone: request.zone.clone(),
-                message: classify_error("create volume", status, &text).to_string(),
+                message: classify_error(Operation("create volume"), status, text.as_bytes())
+                    .to_string(),
             });
         }
 

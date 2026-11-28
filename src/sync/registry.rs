@@ -39,10 +39,6 @@ const CHILD_KILL_GRACE: Duration = Duration::from_secs(5);
 #[cfg(unix)]
 type GroupId = i32;
 
-/// Type of a process-group identifier on platforms without process groups.
-#[cfg(not(unix))]
-type GroupId = ();
-
 /// A streaming child that cancellation may terminate.
 #[derive(Debug)]
 struct RegisteredChild {
@@ -55,7 +51,9 @@ struct RegisteredChild {
     /// Process group the child leads, when it was isolated into one.
     ///
     /// `None` when the child shares this process's group, which happens for
-    /// commands that inherit a terminal and must keep terminal control.
+    /// commands that inherit a terminal and must keep terminal control. Only
+    /// Unix targets signal a process group, so the field exists only there.
+    #[cfg(unix)]
     pgid: Option<GroupId>,
     /// Whether this child has been reaped.
     ///

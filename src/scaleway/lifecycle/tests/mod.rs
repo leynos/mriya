@@ -159,6 +159,7 @@ fn handle() -> InstanceHandle {
     }
 }
 
+mod block_volumes;
 mod cleanup;
 mod fake_api;
 mod image;
@@ -166,6 +167,7 @@ mod wait;
 
 mod http_stub;
 mod instances;
+mod inventory;
 mod network;
 mod properties;
 mod volumes;

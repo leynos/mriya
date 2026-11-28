@@ -5,6 +5,8 @@ use std::{sync::LazyLock, time::Duration};
 mod block_volumes;
 mod create;
 mod http;
+
+pub(in crate::scaleway) use http::ListQuery;
 mod image;
 mod instances;
 mod ips;

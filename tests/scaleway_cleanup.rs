@@ -468,16 +468,19 @@ fn a_retained_cache_keeps_its_marker_across_runs() {
 
     // Both runs are captured before anything panics: an assertion failure must
     // not strand the cache this test created.
-    let (second, second_cleanup) = match first.as_ref() {
-        Ok(written) if written.output.exit_code == Some(0) => {
-            run_with_cache(&backend, &syncer, &request_with_cache, &read_command)
-        }
-        _ => (
+    // A failed first run is not retried; the assertions below report it.
+    let first_wrote = first
+        .as_ref()
+        .is_ok_and(|written| written.output.exit_code == Some(0));
+    let (second, second_cleanup) = if first_wrote {
+        run_with_cache(&backend, &syncer, &request_with_cache, &read_command)
+    } else {
+        (
             Err(mriya::RunError::Provision(ScalewayBackendError::Provider {
                 message: String::from("the first run did not complete"),
             })),
             None,
-        ),
+        )
     };
     let removal = always_remove_cache(&backend, &cache, &cache_ledger);
 

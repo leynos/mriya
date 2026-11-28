@@ -5,7 +5,7 @@
 //! must not discard that identifier: the sweep still attempts every recorded
 //! root and reports each one that remains.
 
-use super::{Janitor, JanitorError, ScwServer, boot_volume_zone};
+use super::{Janitor, JanitorError, ScwServer, ScwVolume, boot_volume_zone};
 
 impl<R: super::CommandRunner> Janitor<R> {
     /// Returns `(id, zone, is_block_storage)` for each server's root volume.
@@ -45,19 +45,31 @@ impl<R: super::CommandRunner> Janitor<R> {
         if boot_volumes.is_empty() {
             return Ok(());
         }
+        self.delete_recorded_roots(boot_volumes, first_error)?;
+        let leftovers = self.remaining_roots(boot_volumes)?;
+        if leftovers.is_empty() {
+            return Ok(());
+        }
+        Err(JanitorError::NotClean {
+            message: format!("boot volumes remaining: [{}]", leftovers.join(", ")),
+        })
+    }
+
+    /// Deletes every recorded root the provider still reports.
+    ///
+    /// A failed deletion is collected so one failure cannot hide the others;
+    /// the caller reports the survivors afterwards.
+    fn delete_recorded_roots(
+        &self,
+        boot_volumes: &[(String, String, bool)],
+        first_error: &mut Option<JanitorError>,
+    ) -> Result<(), JanitorError> {
         let instance = self.list_instance_volumes()?;
         let block = self.list_block_volumes()?;
         for (id, _zone, is_block) in boot_volumes {
-            let candidate = if *is_block {
-                block.iter().find(|volume| &volume.id == id)
-            } else {
-                instance.iter().find(|volume| &volume.id == id)
-            };
-            let Some(volume) = candidate else {
+            let Some(volume) = find_root(&instance, &block, id, *is_block) else {
                 continue;
             };
-            // One failed root must not hide the others: the remaining roots are
-            // still attempted and their identifiers reported below.
             let deleted = if *is_block {
                 self.delete_volume(volume)
             } else {
@@ -67,25 +79,31 @@ impl<R: super::CommandRunner> Janitor<R> {
                 first_error.get_or_insert(error);
             }
         }
-        let remaining_instance = self.list_instance_volumes()?;
-        let remaining_block = self.list_block_volumes()?;
-        let leftovers = boot_volumes
-            .iter()
-            .filter(|(id, _, is_block)| {
-                let inventory = if *is_block {
-                    &remaining_block
-                } else {
-                    &remaining_instance
-                };
-                inventory.iter().any(|volume| &volume.id == id)
-            })
-            .map(|(id, zone, _)| format!("{id}@{zone}"))
-            .collect::<Vec<_>>();
-        if leftovers.is_empty() {
-            return Ok(());
-        }
-        Err(JanitorError::NotClean {
-            message: format!("boot volumes remaining: [{}]", leftovers.join(", ")),
-        })
+        Ok(())
     }
+
+    /// Returns the recorded roots that are still present, as `id@zone`.
+    fn remaining_roots(
+        &self,
+        boot_volumes: &[(String, String, bool)],
+    ) -> Result<Vec<String>, JanitorError> {
+        let instance = self.list_instance_volumes()?;
+        let block = self.list_block_volumes()?;
+        Ok(boot_volumes
+            .iter()
+            .filter(|(id, _, is_block)| find_root(&instance, &block, id, *is_block).is_some())
+            .map(|(id, zone, _)| format!("{id}@{zone}"))
+            .collect())
+    }
+}
+
+/// Finds a recorded root in the inventory that owns its API family.
+fn find_root<'a>(
+    instance: &'a [ScwVolume],
+    block: &'a [ScwVolume],
+    id: &str,
+    is_block: bool,
+) -> Option<&'a ScwVolume> {
+    let inventory = if is_block { block } else { instance };
+    inventory.iter().find(|volume| volume.id == id)
 }
