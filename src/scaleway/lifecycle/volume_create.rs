@@ -123,6 +123,15 @@ impl ScalewayBackend {
         );
     }
 
+    /// Creates a Block Storage volume and returns its handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns a provider error when the create request fails, or a
+    /// [`ScalewayBackendError::Provider`] error when a successful response
+    /// cannot be read or parsed. The lifecycle event emitted for an
+    /// unreadable successful response reports the allocation as uncertain,
+    /// because the volume may exist without an identifier here.
     pub(in crate::scaleway) async fn create_volume(
         &self,
         request: &VolumeRequest,

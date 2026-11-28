@@ -297,6 +297,14 @@ from `make test` or CI.
   surfaces, and the record and report branches they exercise. The same
   llvm-cov/nextest selection then measured 84.08% locally. The enlarged test
   modules were split to stay within the 400-line budget.
+- [x] 2026-11-29: Rebased again, onto `origin/main` at `6e6f036`, after `main`
+  landed the split lint gate, the estate YAML baseline and the final workspace
+  lint baseline. Kept both the new lint targets and the benchmark targets in
+  the Makefile `.PHONY` list, kept the new lint-baseline and cost-benchmark
+  sections in the developer guide, and documented the two private items the new
+  `missing-docs-in-private-items` lint names. `make check-fmt`,
+  `make typecheck`, `make test` (783 tests plus doctests) and `make lint` pass
+  on the rebased result.
 
 ## Surprises & Discoveries
 
@@ -376,6 +384,9 @@ from `make test` or CI.
   port is shared with future adapters.
 - Keep the paid route out of every aggregate Make goal, because a default goal
   that can spend money is a hazard regardless of how it is guarded.
+- Adopt `main`'s split lint gate by keeping its `lint-clippy`/`lint-whitaker`
+  targets alongside the benchmark routes, rather than restoring the old
+  monolithic `lint` prerequisite list.
 - Treat the coverage drop as in-scope work: the benchmark's provider-free
   helpers, CLI refusals and error surfaces are testable without provisioning a
   resource, so they are covered rather than exempted, suppressed or left to

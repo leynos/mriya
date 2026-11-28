@@ -253,6 +253,7 @@ mod tests;
 /// cannot exceed it.
 #[derive(Clone, Debug)]
 pub struct DeadlineCommandRunner {
+    /// Absolute time by which every child must finish.
     deadline: Instant,
 }
 
@@ -371,6 +372,7 @@ fn kill_tree(child: &mut Child, group: Option<u32>) {
     child.wait().ok();
 }
 
+
 /// Sends `SIGKILL` to the process group `group`, when one was created.
 #[cfg(unix)]
 fn kill_group(group: Option<u32>) {
@@ -388,9 +390,11 @@ fn kill_group(group: Option<u32>) {
         .ok();
 }
 
+
 /// Non-Unix builds cannot create a process group here, so no group is killed.
 #[cfg(not(unix))]
 fn kill_group(_group: Option<u32>) {}
+
 
 /// Builds the error a failed spawn or wait reports.
 fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
