@@ -5,13 +5,15 @@
 //! aliased `Err` fails the scenario, an aliased `Ok(T)` injects `T` for a later
 //! step to read, and an aliased `Ok(())` injects nothing.
 //!
-//! Unit has exactly one value, so no fixture value can differ after a unit
-//! override. The unit scenario therefore observes the contract the only way the
-//! public step API allows: it first records an `Ok(Marker)` override, then runs
-//! the unit step, then requires the override to survive. A unit step that stored
-//! a value or reset the scenario state fails that assertion. The library's
+//! The unit scenario observes what the public step API can show, and no more.
+//! Overrides match by fixture type, and `()` has exactly one value, so neither a
+//! matching unit fixture nor a fixture value comparison can reveal a stored
+//! unit. The scenario therefore records an `Ok(Marker)` override, runs the unit
+//! step, and requires the override to survive: a unit return that replaced or
+//! reset scenario state fails, but a stored unit value would not. The library's
 //! documented rule (imported users' guide, "Step return values") is that
-//! returning `()` or `Ok(())` produces no stored value.
+//! returning `()` or `Ok(())` produces no stored value; this test does not
+//! independently prove that no unit value is stored.
 //!
 //! The feature file sits in `tests/regression_features/`, outside
 //! `tests/features/`, because its first scenario fails by design. The test
