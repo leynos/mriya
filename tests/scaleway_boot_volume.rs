@@ -109,7 +109,9 @@ async fn live_boot_volume_matches_the_request() {
     }
 
     let cases = cases_from_env().unwrap_or_else(|error| panic!("{error}"));
-    let config = ScalewayConfig::load_from_sources()
+    // The test harness supplies its own arguments (for example
+    // `--test-threads=1`), which the configuration parser does not define.
+    let config = ScalewayConfig::load_without_cli_args()
         .unwrap_or_else(|error| panic!("live boot check cannot read configuration: {error}"));
     let backend = ScalewayBackend::new(config.clone())
         .unwrap_or_else(|error| panic!("live boot check cannot build the backend: {error}"));

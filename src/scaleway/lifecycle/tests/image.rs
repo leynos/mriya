@@ -1,6 +1,10 @@
 //! Tests for image resolution and selection logic.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    rc::Rc,
+};
 
 use rstest::rstest;
 use scaleway_rs::ScalewayImage;
@@ -341,4 +345,36 @@ async fn unset_type_selects_an_image_the_instance_can_boot(
         .expect("an image the instance can boot should resolve");
 
     assert_eq!(root.id, expected);
+}
+
+/// Scenario: a compatible image is on a later page.
+///
+/// Invariant: every page is read until the API returns an empty one, so a
+/// selection cannot miss an image the provider publishes past the first page.
+#[tokio::test]
+async fn image_pages_are_collected_until_an_empty_page() {
+    let batches = Rc::new(RefCell::new(VecDeque::from([
+        vec![super::image(super::ImageSpec {
+            id: "first",
+            arch: "x86_64",
+            state: "available",
+            creation_date: "2026-01-01T00:00:00Z",
+        })],
+        vec![super::image(super::ImageSpec {
+            id: "second",
+            arch: "x86_64",
+            state: "available",
+            creation_date: "2026-02-01T00:00:00Z",
+        })],
+        Vec::new(),
+    ])));
+
+    let collected = super::super::image::collect_image_pages(|_page| {
+        let batch = batches.borrow_mut().pop_front().unwrap_or_default();
+        async move { Ok(batch) }
+    })
+    .await
+    .expect("every page should be read");
+
+    assert_eq!(collected.len(), 2, "both non-empty pages must be collected");
 }
