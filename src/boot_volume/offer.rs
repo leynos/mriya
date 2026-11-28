@@ -1,0 +1,90 @@
+//! Domain inputs describing what a type offers and what an image requires.
+//!
+//! A backend adapter translates its catalogue entry and its selected image
+//! into these values; the resolver reads nothing else. Keeping them in one
+//! module makes the vocabulary a new backend must supply visible in one place.
+
+use super::types::ImageStorage;
+
+/// An inclusive range of accepted volume sizes, in bytes.
+///
+/// # Examples
+///
+/// ```ignore
+/// let range = SizeRange::new(10_000_000_000, 100_000_000_000);
+/// assert!(range.contains(20_000_000_000));
+/// assert!(!range.contains(5_000_000_000));
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SizeRange {
+    /// Smallest accepted size, in bytes.
+    pub min_size: u64,
+    /// Largest accepted size, in bytes.
+    pub max_size: u64,
+}
+
+impl SizeRange {
+    /// Creates an inclusive range.
+    ///
+    /// An inverted range is allowed here and refused by resolution as
+    /// [`BootVolumeRefusal::EmptyRange`](super::BootVolumeRefusal::EmptyRange),
+    /// so a catalogue that publishes one produces an error rather than a
+    /// panic.
+    #[must_use]
+    pub const fn new(min_size: u64, max_size: u64) -> Self { Self { min_size, max_size } }
+
+    /// Reports whether `size_bytes` is inside the inclusive range.
+    ///
+    /// For example, `SizeRange::new(5, 10)` contains 5 and 10 but not 11.
+    #[must_use]
+    pub const fn contains(self, size_bytes: u64) -> bool {
+        size_bytes >= self.min_size && size_bytes <= self.max_size
+    }
+}
+
+/// The storage an instance type offers, translated from a provider catalogue.
+///
+/// # Examples
+///
+/// ```ignore
+/// let offer = InstanceStorageOffer {
+///     local: Some(SizeRange::new(10_000_000_000, 100_000_000_000)),
+///     block_storage: true,
+///     volumes: SizeRange::new(10_000_000_000, 100_000_000_000),
+///     architecture: String::from("x86_64"),
+/// };
+/// assert!(offer.local.is_some());
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstanceStorageOffer {
+    /// Local-storage range, or `None` when the type offers no local storage.
+    pub local: Option<SizeRange>,
+    /// True when the type can attach Block Storage volumes.
+    pub block_storage: bool,
+    /// General range every volume on the type must fall within.
+    pub volumes: SizeRange,
+    /// Architecture the type provides; empty when the provider did not say.
+    pub architecture: String,
+}
+
+/// The facts resolution needs about the image being booted.
+///
+/// # Examples
+///
+/// ```ignore
+/// let image = ImageFacts {
+///     size_bytes: 10_000_000_000,
+///     storage: ImageStorage::new(true, true),
+///     volume_type: "unified",
+/// };
+/// assert!(image.storage.supports(BootVolumeType::Sbs));
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImageFacts<'a> {
+    /// Size of the image's own root volume, in bytes.
+    pub size_bytes: u64,
+    /// Storage kinds the image can be booted from.
+    pub storage: ImageStorage,
+    /// Provider identifier of the image's root type, for error messages.
+    pub volume_type: &'a str,
+}

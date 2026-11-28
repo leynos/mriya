@@ -18,7 +18,10 @@
 
 mod allocation;
 mod measurement;
+mod offer;
 mod plan;
+mod refusal;
+mod resolve;
 mod types;
 
 use std::{
@@ -33,7 +36,17 @@ pub use measurement::{
     decimal_gb_to_bytes,
     format_size,
 };
+pub use offer::{ImageFacts, InstanceStorageOffer, SizeRange};
 pub use plan::{BootVolumePlan, CompatibilityDefault};
+pub use refusal::BootVolumeRefusal;
+pub use resolve::{
+    Resolution,
+    SBS_DEFAULT_FLOOR_BYTES,
+    SBS_MAX_SIZE_BYTES,
+    SBS_MIN_SIZE_BYTES,
+    ensure_architecture,
+    resolve_boot_volume,
+};
 use serde::{Deserialize, Serialize};
 pub use types::{BootVolumeError, BootVolumeRequest, ImageStorage};
 

@@ -18,11 +18,17 @@ use super::{
     sbs_image,
 };
 use crate::{
-    boot_volume::{BootVolumeRequest, BootVolumeType, CompatibilityDefault, ImageStorage},
+    boot_volume::{
+        BootVolumeRequest,
+        BootVolumeType,
+        CompatibilityDefault,
+        ImageStorage,
+        SBS_DEFAULT_FLOOR_BYTES,
+    },
     scaleway::{
         ScalewayBackendError,
         lifecycle::{
-            boot_plan::{Resolution, SBS_DEFAULT_FLOOR_BYTES, resolve_boot_volume},
+            boot_plan::{Resolution, resolve_boot_volume},
             products::ConstraintSizes,
         },
     },
