@@ -100,10 +100,13 @@ fn init_refuses_an_environment_volume_id(
     let result = runtime.block_on(async { orchestrator.execute(&request).await });
 
     let refused = match (expected, &result) {
-        (ExpectedRefusal::Environment(id), Err(InitError::EnvironmentVolumeId { volume_id })) => {
-            volume_id == id
-        }
-        (ExpectedRefusal::Blank, Err(InitError::BlankEnvironmentVolumeId { variable })) => {
+        (
+            ExpectedRefusal::Environment(id),
+            Err(InitError::EnvironmentVolumeIdSource {
+                value: supplied, ..
+            }),
+        ) => supplied == id,
+        (ExpectedRefusal::Blank, Err(InitError::BlankVolumeIdSource { variable })) => {
             *variable == "SCW_DEFAULT_VOLUME_ID"
         }
         _ => false,
@@ -225,20 +228,31 @@ fn environment_source_refuses_with_force_through_the_public_constructor() -> Res
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
     };
-    let request = InitRequest::from_config(
+    let configured = InitRequest::from_config(
         &scaleway,
         &InitConfig { volume_size_gb: 20 },
         "project",
         true,
     )
-    .map_err(|err| StepError::Assertion(err.to_string()))?
-    .with_volume_id_source(VolumeIdSource::Environment(String::from("env-volume")));
+    .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let request = InitRequest::new(
+        configured.volume.clone(),
+        configured.instance_request.clone(),
+        true,
+        VolumeIdSource::Environment {
+            variable: mriya::VOLUME_ID_ENV_VAR,
+            value: String::from("env-volume"),
+        },
+    );
     let (orchestrator, backend) = orchestrator_with_empty_store()?;
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
 
     let result = runtime.block_on(async { orchestrator.execute(&request).await });
 
-    if !matches!(result, Err(mriya::InitError::EnvironmentVolumeId { .. })) {
+    if !matches!(
+        result,
+        Err(mriya::InitError::EnvironmentVolumeIdSource { .. })
+    ) {
         return Err(StepError::Assertion(format!(
             "expected the environment guard, got {result:?}"
         )));

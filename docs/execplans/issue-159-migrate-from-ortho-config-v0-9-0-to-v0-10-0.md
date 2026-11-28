@@ -82,10 +82,10 @@ The migration is observable by running the repository gates (`make check-fmt`,
   `src/**/tests.rs`, `src/main_request_tests.rs`, `src/main_tests.rs`,
   `src/sync/tests/**`): these are verification demanded by the hosted
   completeness assessments and do not widen the production surface. On that
-  basis the change against the merged target is 19 files and 1,135 net lines,
+  basis the change against the merged target is 19 files and 1,197 net lines,
   inside both limits; the imports add 1,653 net lines of upstream text and the
-  test code adds 1,418 net lines. Counting tests too, the branch is 33 files
-  and 2,553 net lines, so both limits are exceeded by review-mandated tests; the
+  test code adds 1,442 net lines. Counting tests too, the branch is 33 files
+  and 2,639 net lines, so both limits are exceeded by review-mandated tests; the
   `Decision log` records that exception and its reasoning.
 - Interface: if a public API signature must change, stop and escalate. The
   `ConfigWriter` trait and the public configuration structs must keep their
@@ -664,10 +664,12 @@ have a unit test.
 
 2026-11-28, seventh update: the formal review asked for an explicit domain
 boundary. `VolumeIdSource` (`None`, `File`, `Environment(value)`) is now the
-required, private statement of provenance on `InitRequest`; `init` reads no
-environment, and the new `init_composition` adapter translates an injected
-`ScanEnvSource` for the binary. The review's documentation and extension-case
-tests are applied, and the migration note now names the selected TOML file.
+required, private statement of provenance on `InitRequest`. The `init` request
+and guard do not scan the environment for a volume ID, though the module still
+loads `InitConfig` through `ortho_config`; the new `init_composition` adapter
+translates an injected `ScanEnvSource` for the binary. The review's
+documentation and extension-case tests are applied, and the migration note now
+names the selected TOML file.
 
 2026-11-27, sixth update: answered the formal review. A file-backed volume ID
 now has its own refusal naming `--force`, while an environment-supplied ID

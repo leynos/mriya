@@ -1,14 +1,29 @@
 //! Composition of an init request with the environment boundary.
 //!
-//! The `init` domain module must not depend on `ortho_config` or on the
-//! process environment. This module is the adapter: it scans the injected
-//! environment source, translates the result into the domain's
-//! [`VolumeIdSource`], and builds the request the binary runs with.
+//! The `init` request and guard must not scan the process environment. This
+//! module is the adapter: it scans the injected environment source, translates
+//! the result into the domain's [`VolumeIdSource`], and builds the request the
+//! binary runs with. The `init` module still derives and loads `InitConfig`
+//! through `ortho_config`; what stays out of it is the volume-ID scan.
 
 use crate::{
     ScalewayConfig,
     init::{InitConfig, InitRequest, InitRequestError, VolumeIdSource},
 };
+
+/// Errors raised while composing a request from configuration and environment.
+#[derive(Debug, thiserror::Error)]
+pub enum InitCompositionError {
+    /// Raised when the request itself is invalid.
+    #[error(transparent)]
+    Request(#[from] InitRequestError),
+    /// Raised when the volume-ID variable cannot be decoded as UTF-8.
+    #[error("{variable} is not valid UTF-8; unset it or give it a UTF-8 volume ID")]
+    NonUtf8VolumeId {
+        /// Name of the environment variable.
+        variable: &'static str,
+    },
+}
 
 /// Environment variable that supplies the volume ID directly.
 pub const VOLUME_ID_ENV_VAR: &str = "SCW_DEFAULT_VOLUME_ID";
@@ -34,11 +49,11 @@ pub const VOLUME_ID_ENV_VAR: &str = "SCW_DEFAULT_VOLUME_ID";
 ///
 /// # Errors
 ///
-/// Returns [`InitRequestError::NonUtf8EnvironmentVolumeId`] for a value the
-/// boundary cannot decode.
+/// Returns [`InitCompositionError::NonUtf8VolumeId`] for a value the boundary
+/// cannot decode.
 pub fn environment_volume_id(
     env: &dyn ortho_config::ScanEnvSource,
-) -> Result<VolumeIdSource, InitRequestError> {
+) -> Result<VolumeIdSource, InitCompositionError> {
     let mut found = VolumeIdSource::None;
     for (key, raw) in env.scan() {
         if !key
@@ -49,12 +64,15 @@ pub fn environment_volume_id(
         }
         let text = raw
             .into_string()
-            .map_err(|_| InitRequestError::NonUtf8EnvironmentVolumeId {
+            .map_err(|_| InitCompositionError::NonUtf8VolumeId {
                 variable: VOLUME_ID_ENV_VAR,
             })?;
         // A blank layer is still a layer: record it as an environment value so
         // the orchestrator refuses before any backend work.
-        found = VolumeIdSource::Environment(text.trim().to_owned());
+        found = VolumeIdSource::Environment {
+            variable: VOLUME_ID_ENV_VAR,
+            value: text.trim().to_owned(),
+        };
     }
     Ok(found)
 }
@@ -98,7 +116,7 @@ pub struct InitRequestInputs<'a> {
 pub fn request_from_loaded_config(
     inputs: InitRequestInputs<'_>,
     env: &dyn ortho_config::ScanEnvSource,
-) -> Result<InitRequest, InitRequestError> {
+) -> Result<InitRequest, InitCompositionError> {
     let source = environment_volume_id(env)?;
     let request = InitRequest::from_config(
         inputs.scaleway,
@@ -147,7 +165,10 @@ mod tests {
 
         assert_eq!(
             source,
-            VolumeIdSource::Environment(String::from("volume-123"))
+            VolumeIdSource::Environment {
+                variable: VOLUME_ID_ENV_VAR,
+                value: String::from("volume-123"),
+            }
         );
     }
 
@@ -159,7 +180,13 @@ mod tests {
 
         let source = environment_volume_id(&env).expect("a case variant should be accepted");
 
-        assert_eq!(source, VolumeIdSource::Environment(String::from("old-id")));
+        assert_eq!(
+            source,
+            VolumeIdSource::Environment {
+                variable: VOLUME_ID_ENV_VAR,
+                value: String::from("old-id"),
+            }
+        );
     }
 
     #[test]
@@ -168,7 +195,13 @@ mod tests {
 
         let source = environment_volume_id(&env).expect("a blank value is recorded");
 
-        assert_eq!(source, VolumeIdSource::Environment(String::new()));
+        assert_eq!(
+            source,
+            VolumeIdSource::Environment {
+                variable: VOLUME_ID_ENV_VAR,
+                value: String::new(),
+            }
+        );
     }
 
     #[cfg(unix)]
@@ -181,7 +214,7 @@ mod tests {
         let err = environment_volume_id(&env).expect_err("a non-UTF-8 value must be rejected");
 
         assert!(
-            err.to_string().contains("not valid UTF-8"),
+            matches!(err, InitCompositionError::NonUtf8VolumeId { variable } if variable == VOLUME_ID_ENV_VAR),
             "unexpected error: {err}"
         );
     }
@@ -214,7 +247,13 @@ mod tests {
 
             let source = environment_volume_id(&env).expect("a UTF-8 value should be accepted");
 
-            assert_eq!(source, VolumeIdSource::Environment(id.clone()));
+            assert_eq!(
+                source,
+                VolumeIdSource::Environment {
+                    variable: VOLUME_ID_ENV_VAR,
+                    value: id.clone(),
+                }
+            );
         }
     }
 }

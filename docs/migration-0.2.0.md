@@ -110,6 +110,30 @@ replace such a volume, unset `SCW_DEFAULT_VOLUME_ID` and rerun
 configuration file, which discovery may place at an explicit path, a home
 dotfile, or `mriya.toml`.
 
+## Library API changes
+
+- `mriya::init::InitRequest` can no longer be built with a struct literal: its
+  `configured_volume_id` and `volume_id_source` fields are private. Build it
+  with `InitRequest::new(volume, instance_request, overwrite, source)` when the
+  parts and source are already known, or with `InitRequest::from_config(...)`,
+  which records the configured file source. The removed public fields are
+  `configured_volume_id` and `environment_volume_id`; read them through
+  `configured_volume_id()` and `volume_id_source()`.
+- `VolumeIdSource` is new: `None`, `File`, or
+  `Environment { variable, value }`, where an empty `value` means the variable
+  was present but blank.
+- `ConfigStoreError` gains `UnsupportedFormat { path, format }`; add a match
+  arm to exhaustive matches.
+- `InitError` gains `EnvironmentVolumeIdSource { variable, value }`,
+  `BlankVolumeIdSource { variable }`, and
+  `FileVolumeAlreadyConfigured { volume_id }`; add match arms to exhaustive
+  matches.
+- `InitCompositionError` is new, wraps `InitRequestError`, and adds
+  `NonUtf8VolumeId { variable }`; the composition helpers return it.
+- New public re-exports: `VolumeIdSource`, `InitRequestInputs`,
+  `InitCompositionError`, `VOLUME_ID_ENV_VAR`, `environment_volume_id`, and
+  `request_from_loaded_config`.
+
 ## What did not change
 
 - macOS and Windows keep their platform linker; the preflight skips the linker

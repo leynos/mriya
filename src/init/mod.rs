@@ -25,13 +25,6 @@ pub use error::{InitConfigError, InitError, InitRequestError};
 
 mod request;
 pub use request::{InitRequest, VolumeIdSource};
-pub use request::{
-    InitRequest,
-    InitRequestInputs,
-    VOLUME_ID_ENV_VAR,
-    environment_volume_id,
-    request_from_loaded_config,
-};
 
 /// Outcome returned after successfully preparing a cache volume.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,17 +63,16 @@ fn refuse_environment_source<BackendError>(
 where
     BackendError: std::error::Error + 'static,
 {
-    let VolumeIdSource::Environment(volume_id) = request.volume_id_source() else {
+    let VolumeIdSource::Environment { variable, value } = request.volume_id_source() else {
         return Ok(());
     };
-    let trimmed = volume_id.trim();
+    let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(InitError::BlankEnvironmentVolumeId {
-            variable: crate::VOLUME_ID_ENV_VAR,
-        });
+        return Err(InitError::BlankVolumeIdSource { variable });
     }
-    Err(InitError::EnvironmentVolumeId {
-        volume_id: trimmed.to_owned(),
+    Err(InitError::EnvironmentVolumeIdSource {
+        variable,
+        value: trimmed.to_owned(),
     })
 }
 

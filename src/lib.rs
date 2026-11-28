@@ -45,6 +45,7 @@ pub use config::ScalewayConfig;
 pub use config_store::{ConfigStore, ConfigStoreError, ConfigWriter};
 pub use init::{InitConfig, InitError, InitOrchestrator, InitOutcome, InitRequest, VolumeIdSource};
 pub use init_composition::{
+    InitCompositionError,
     InitRequestInputs,
     VOLUME_ID_ENV_VAR,
     environment_volume_id,

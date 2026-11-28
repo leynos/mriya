@@ -33,12 +33,6 @@ pub enum InitRequestError {
     /// Raised when the volume size cannot be represented in bytes.
     #[error("volume size is too large to represent")]
     SizeOverflow,
-    /// Raised when the volume-ID variable cannot be decoded as UTF-8.
-    #[error("{variable} is not valid UTF-8; unset it or give it a UTF-8 volume ID")]
-    NonUtf8EnvironmentVolumeId {
-        /// Name of the environment variable.
-        variable: &'static str,
-    },
 }
 
 /// Errors raised while initializing a cache volume.
@@ -53,17 +47,19 @@ where
     /// Raised when the environment supplies a volume ID that a file write
     /// cannot replace.
     #[error(
-        "volume ID {volume_id} is set by the environment; unset SCW_DEFAULT_VOLUME_ID \
-         before running init, because init can only update the configuration file"
+        "volume ID {value} is set by {variable}; unset it before running init, \
+         because init can only update the configuration file"
     )]
-    EnvironmentVolumeId {
+    EnvironmentVolumeIdSource {
+        /// Environment variable that supplied the value.
+        variable: &'static str,
         /// Identifier the environment supplies.
-        volume_id: String,
+        value: String,
     },
-    /// Raised when the volume-ID variable is present but blank.
+    /// Raised when the volume-ID source is present but holds no value.
     #[error("{variable} is set but blank; unset it or give it a volume ID")]
-    BlankEnvironmentVolumeId {
-        /// Name of the environment variable.
+    BlankVolumeIdSource {
+        /// Environment variable that supplied the blank value.
         variable: &'static str,
     },
     /// Raised when a file-backed volume ID is configured and overwriting was

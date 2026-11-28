@@ -116,9 +116,19 @@ fn environment_supplies_volume_id(
     volume_id: String,
 ) -> Result<InitContextResult, StepError> {
     let mut init_context = init_context_result?;
-    init_context
-        .request
-        .set_volume_id_source(VolumeIdSource::Environment(volume_id));
+    let source = VolumeIdSource::Environment {
+        variable: mriya::VOLUME_ID_ENV_VAR,
+        value: volume_id,
+    };
+    // Rebuild through the public constructor; the source setters are
+    // crate-private so the domain cannot be mutated past its invariants.
+    let request = &init_context.request;
+    init_context.request = mriya::InitRequest::new(
+        request.volume.clone(),
+        request.instance_request.clone(),
+        request.overwrite_existing_volume_id,
+        source,
+    );
     Ok(Ok(init_context))
 }
 
@@ -287,8 +297,8 @@ const fn map_failure_kind(
 ) -> InitFailureKind {
     match err {
         InitError::Config(_)
-        | InitError::EnvironmentVolumeId { .. }
-        | InitError::BlankEnvironmentVolumeId { .. }
+        | InitError::EnvironmentVolumeIdSource { .. }
+        | InitError::BlankVolumeIdSource { .. }
         | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
         InitError::Volume(_) => InitFailureKind::Volume,
         InitError::Provision(_) => InitFailureKind::Provision,

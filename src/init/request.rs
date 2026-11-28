@@ -32,9 +32,15 @@ pub enum VolumeIdSource {
     File,
     /// An ID supplied by the environment.
     ///
-    /// An empty string records a present but blank variable, which the
-    /// orchestrator refuses.
-    Environment(String),
+    /// `variable` names the source so the orchestrator can tell the user what
+    /// to unset; an empty `value` records a present but blank variable, which
+    /// the orchestrator refuses.
+    Environment {
+        /// Environment variable that supplied the value.
+        variable: &'static str,
+        /// Trimmed value; empty for a present blank variable.
+        value: String,
+    },
 }
 
 /// Inputs required to prepare a cache volume.
@@ -57,19 +63,20 @@ impl InitRequest {
     ///
     /// Prefer [`Self::from_config`] when configuration is available; this
     /// constructor exists for callers that already hold the request parts and
-    /// supplies a [`VolumeIdSource::None`] source.
+    /// already know the volume-ID source.
     #[must_use]
     pub const fn new(
         volume: VolumeRequest,
         instance_request: InstanceRequest,
         overwrite_existing_volume_id: bool,
+        volume_id_source: VolumeIdSource,
     ) -> Self {
         Self {
             volume,
             instance_request,
             overwrite_existing_volume_id,
             configured_volume_id: None,
-            volume_id_source: VolumeIdSource::None,
+            volume_id_source,
         }
     }
 
@@ -157,14 +164,9 @@ impl InitRequest {
     ///
     /// The request with the source set, for chaining.
     #[must_use]
-    pub fn with_volume_id_source(mut self, source: VolumeIdSource) -> Self {
+    pub(crate) fn with_volume_id_source(mut self, source: VolumeIdSource) -> Self {
         self.volume_id_source = source;
         self
-    }
-
-    /// Sets the volume-ID source on an existing request.
-    pub fn set_volume_id_source(&mut self, source: VolumeIdSource) {
-        self.volume_id_source = source;
     }
 
     /// The source of the volume ID the run must respect.

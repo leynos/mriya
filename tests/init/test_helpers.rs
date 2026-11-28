@@ -82,7 +82,7 @@ pub fn build_init_context() -> Result<InitContext, InitTestError> {
         backend: ScriptedVolumeBackend::new(),
         runner: ScriptedRunner::new(),
         sync_config,
-        request: InitRequest::new(volume, instance_request, false),
+        request: InitRequest::new(volume, instance_request, false, mriya::VolumeIdSource::None),
         config_store: MemoryConfigStore::new(),
         outcome: None,
     })
