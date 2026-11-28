@@ -232,8 +232,8 @@ updates.
 - [x] 2026-11-27: Review rounds six through eight closed: `wipefs`-based
   probing, ACL preservation and group-change refusal, the environment override
   reported before the file ID, a paused-clock transition test, whole-command
-  recovery assertions, `--one-file-system` for rsync, decimal-device end
-  reads, and a typed absent-configuration result.
+  recovery assertions, `--one-file-system` for rsync, decimal-device end reads,
+  and a typed absent-configuration result.
 - [x] 2026-11-28: Review round nine closed: durable `fsync` of the file and
   directory before success, identity-only create reconciliation, status-aware
   terminal recovery hints, a bounded cloud-init SSH call, nested-cache
@@ -245,19 +245,19 @@ updates.
   instance-type classifier.
 - [x] 2026-11-28: The remaining hardening items were recorded as deferred
   follow-ups rather than implemented: external template assets, native macOS
-  ACL support, device-mapper ancestry traversal, single-snapshot access
-  checks, a distinct cache-refusal exit status, and an explicit `timeout`
-  prerequisite check.
+  ACL support, device-mapper ancestry traversal, single-snapshot access checks,
+  a distinct cache-refusal exit status, and an explicit `timeout` prerequisite
+  check.
 - [x] 2026-11-29: Branch rebased onto `origin/main` (`6e6f036`) from the
-  exclusive boundary `06e1802`: 22 commits replayed with `zdiff3` and the
-  Weave driver bypassed, because the managed user-wide attributes select it
-  only ambiently. Conflicts were confined to conflict-resolution
-  documentation comments in `src/sync/mod.rs`, `src/sync/ssh.rs` and
+  exclusive boundary `06e1802`: 22 commits replayed with `zdiff3` and the Weave
+  driver bypassed, because the managed user-wide attributes select it only
+  ambiently. Conflicts were confined to conflict-resolution documentation
+  comments in `src/sync/mod.rs`, `src/sync/ssh.rs` and
   `src/scaleway/lifecycle/http.rs`, the `Cargo.toml` lint and dependency
-  tables, and a new private-field documentation lint; the target's doc
-  comments and lint baseline were preserved. Gates pass again on the rebased
-  candidate: `make check-fmt`, `make lint`, `make test` (630 nextest tests and
-  18 doctests), `make markdownlint`, `make spelling` and `make nixie`, with
+  tables, and a new private-field documentation lint; the target's doc comments
+  and lint baseline were preserved. Gates pass again on the rebased candidate:
+  `make check-fmt`, `make lint`, `make test` (630 nextest tests and 18
+  doctests), `make markdownlint`, `make spelling` and `make nixie`, with
   CodeScene's local delta reporting no issues.
 
 ## Surprises & discoveries
@@ -441,5 +441,5 @@ request.
 Revision 4 (29 November 2026) records review rounds three through ten, the
 deferred hardening follow-ups, and the rebase onto `origin/main` at `6e6f036`
 with its conflict decisions and post-rebase gate evidence. The implementation
-is complete; remaining work is publication of the rebased branch and the
-hosted review.
+is complete; remaining work is publication of the rebased branch and the hosted
+review.
