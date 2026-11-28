@@ -511,6 +511,13 @@ suppress a lint or to gate the module.
   verdict and carries the test's own line. `run_streaming_script` in
   `src/sync/tests/streaming.rs` returns the runner's
   `Result<CommandOutput, SyncError>` unchanged, and each test body unwraps it.
+- An assertion helper is the exception to the shape above. It returns `()` and
+  reports a wrong outcome with `panic!`, because there is no error to
+  propagate: an unexpected `Ok` is exactly the failure. It still avoids the
+  four unwrapping methods. `assert_ssh_identity_validation_fails` and
+  `assert_validation_rejects_field` in `src/sync/tests/config.rs` are the two
+  examples of an assertion helper, as distinct from a fallible arrangement
+  helper such as `run_remote_with_fake_output`.
 - Keep values that are test data inside a successful result. A non-zero exit
   status is the runner's report, not a runner error, so a helper returns it as
   `Ok` and the test asserts on it.
