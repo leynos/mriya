@@ -277,13 +277,14 @@ The steps are:
    covers identifying it. Formatting erases the volume, so confirm the device
    name before running the command. `mriya init` would run the same
    `mkfs.ext4 -F` invocation, but its creation step does not currently succeed.
-   Detach the volume from any other server before recording its ID, because a
-   volume can be attached to only one instance at a time. Then delete the
-   temporary instance, and check that its boot volume and any public IP it held
-   are gone too; a leftover instance, volume, or address stays billable. Mriya
-   does not check the filesystem or the attachment state: an unformatted volume
-   fails to mount silently (the mount discards its error), and cache routing is
-   then skipped, so builds write to the root disk instead.
+   Detach the volume from any other server before recording its ID, because
+   Mriya treats a volume as attachable by only one instance at a time (see
+   [Concurrency](#concurrency)). Then delete the temporary instance, and check
+   that its boot volume and any public IP it held are gone too; a leftover
+   instance, volume, or address stays billable. Mriya does not check the
+   filesystem or the attachment state: an unformatted volume fails to mount
+   silently (the mount discards its error), and cache routing is then skipped,
+   so builds write to the root disk instead.
 2. Record its ID in configuration, either by exporting
    `SCW_DEFAULT_VOLUME_ID` with the volume's UUID as its value, or by setting
    `default_volume_id` under `[scaleway]` in `mriya.toml`.
@@ -385,8 +386,8 @@ they are part of the configuration surface users already have on disk.
   instance at a time (see [Concurrency](#concurrency); the provider's published
   attach guide states the same-zone rule but not the per-volume limit). Mriya
   has no lock, queue, or retry around this: two concurrent runs that share a
-  volume will contend, and the loser's attachment is rejected after its server
-  has already been created, leaving that stopped server behind. Run one
+  volume can contend, and an attachment can be rejected after its server has
+  already been created, which can leave that stopped server behind. Run one
   `mriya run` per cache volume at a time.
 
 ## What the Scaleway backend does now
@@ -419,10 +420,11 @@ they are part of the configuration surface users already have on disk.
   the combined readiness phase can run for about ten minutes.
 - Sends a delete request for the instance and polls until the API no longer
   lists it, failing when the server is still listed at the deadline. A live
-  report found the raw `DELETE` rejected while the server is running, so this
-  attempt currently fails and leaves the server up
-  ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya does not
-  detach the cache before deleting; Scaleway's
+  probe using the #176/#177 scratch patches found the raw `DELETE` rejected
+  while the server was running, leaving it up
+  ([issue #154](https://github.com/leynos/mriya/issues/154)); the unmodified
+  revision does not reach this path. Mriya does not detach the cache before
+  deleting; Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
   warns that an API deletion can delete attached volumes and advises detaching
   first. Cache survival through teardown is unverified.
@@ -545,9 +547,12 @@ The charge interval is separate from the minimum, and it differs by resource
 class. The Instances FAQ[^2] describes CPU instances as billed per hour of
 uptime and GPU instances per minute, except RENDER-S, which is billed per hour.
 Block Storage has its own interval: the Block Storage FAQ[^3] bills volumes by
-the hour, based on the provisioned size rather than the data stored. A volume
-retained for 61 minutes on a per-minute GPU instance is therefore billed as two
-storage hours even though the compute side is metered per minute.
+the hour, based on the provisioned size rather than the data stored. On the
+assumption that each started hour is rounded up, a volume retained for 61
+minutes on a per-minute GPU instance is billed as two storage hours even though
+the compute side is metered per minute. The FAQ does not publish an explicit
+rounding rule, so treat that as an assumption rather than a documented
+guarantee.
 
 The Billing FAQ and the Instance pricing guide[^4] disagree on when instance
 billing starts: the FAQ says power-on, the pricing guide says creation. Confirm
@@ -643,9 +648,11 @@ applying the formula, and the remaining interval is what the minimum and
 granularity act on.
 
 Root storage and cache storage use a separate `billed_hours`, which is
-`max(M, ceil(retained_minutes / g_storage) * g_storage) / 60`. Storage keeps
-the per-resource minimum but uses its own granularity, so a per-minute compute
-instance does not make storage per-minute:
+`max(M, ceil(retained_minutes / g_storage) * g_storage) / 60`. The `ceil` term
+is the same rounding assumption as above: each started storage granularity
+period is charged in full. Storage keeps the per-resource minimum but uses its
+own granularity, so a per-minute compute instance does not make storage
+per-minute:
 
 - Per-run root storage is `capacity_GiB * billed_hours * R_storage` over that
   run's own root volume.
@@ -689,14 +696,15 @@ request for that server after the run and polls until the provider stops
 listing it. That is the extent of the guarantee:
 
 - The delete is **attempted** whenever the workflow reaches teardown with a
-  server handle, and a teardown failure is reported rather than swallowed. The
-  attempt is currently expected to fail for a running server: the raw `DELETE`
-  is rejected with `precondition_failed`
-  ([issue #154](https://github.com/leynos/mriya/issues/154)), so a normal run
-  leaves its server up and reports the error. Mriya does not handle `SIGINT` or
-  `SIGTERM` either, so an interrupted process — including Ctrl+C during a run —
-  exits without sending the delete at all. The roadmap lists that handling as
-  unfinished.
+  server handle, and a teardown failure is reported rather than swallowed. In
+  the reported probe, which used scratch patches for #176 and #177 to reach
+  teardown, the raw `DELETE` was rejected with `precondition_failed` while the
+  server was running, so that server stayed up. The unmodified revision fails
+  earlier, at creation, so whether its teardown attempt would succeed is
+  unverified ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya
+  does not handle `SIGINT` or `SIGTERM` either, so an interrupted process —
+  including Ctrl+C during a run — exits without sending the delete at all. The
+  roadmap lists that handling as unfinished.
 - Mriya does not detach the cache volume before deleting the server.
   Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
@@ -732,10 +740,10 @@ before relying on it. The same-zone requirement is a provider rule and applies
 to every client, not just Mriya.
 
 Mriya enforces nothing on top of it. There is no lock, queue, or retry around
-the attachment. Two runs sharing a cache volume contend, and the losing run's
-attachment is rejected after its server already exists, leaving a stopped
-server that Mriya cannot destroy because it never received a handle. Serialize
-runs that share a volume. When runs must overlap, give each its own volume: the
+the attachment. Two runs sharing a cache volume can contend, and an attachment
+that is rejected after its server already exists can leave a stopped server
+that Mriya cannot destroy because it never received a handle. Serialize runs
+that share a volume. When runs must overlap, give each its own volume: the
 volume has to be in the instance's zone, so moving one run to another zone
 requires a separate volume there rather than making the shared one attachable.
 

@@ -103,11 +103,12 @@ Implemented but **not currently functional against Scaleway**:
   ([issue #177](https://github.com/leynos/mriya/issues/177)). Both reports are
   from 7 November 2026 against an earlier revision, not from a live run of this
   revision.
-- **Teardown is expected to fail for a running server.**
+- **A running server could not be deleted in the reported probe.**
   [Issue #154](https://github.com/leynos/mriya/issues/154) reports that the raw
-  `DELETE /servers/{id}` Mriya sends is rejected with `precondition_failed`
-  while the server is running, so the server stays up. The live report used
-  scratch patches for #176 and #177 to reach that point.
+  `DELETE /servers/{id}` Mriya sends was rejected with `precondition_failed`
+  while the server was running, leaving it up. That probe used scratch patches
+  for #176 and #177 to reach teardown, and the unmodified revision fails
+  earlier, so the current revision's own teardown result is unverified.
 - **Cache attachment and creation are unsupported.**
   [Issue #153](https://github.com/leynos/mriya/issues/153) reports that a live
   attachment of an SBS volume was rejected because the payload omits
@@ -135,10 +136,10 @@ See the [roadmap](docs/roadmap.md) for the phased plan behind each item, and the
 
 Mriya sends a delete request for the server and polls until the provider stops
 listing it; the integration test asserts only that disappearance. Two provider
-behaviours narrow that further: the raw `DELETE` is rejected while the server
-is running ([issue #154](https://github.com/leynos/mriya/issues/154)), so a
-normal run's teardown attempt currently fails and leaves the server up; and an
-API deletion can delete attached volumes, according to Scaleway's
+behaviours narrow that further: in the reported probe, the raw `DELETE` was
+rejected while the server was running
+([issue #154](https://github.com/leynos/mriya/issues/154)); and an API
+deletion can delete attached volumes, according to Scaleway's
 [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/), so
 cache survival through teardown is unverified.
 

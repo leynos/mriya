@@ -98,14 +98,15 @@ turned into a new unticked task or a reversed tick.
   with provider-specific validation; acceptance: unsupported type/image names
   yield clear errors and valid overrides take effect in create requests.
   - Evidence: request construction for a valid non-default type and image is
-    unit-tested. The opt-in live scenarios reject an unknown type and an
+    unit-tested. The opt-in live scenarios assert an unknown type and an
     unknown image label, but none proves that a valid non-default override is
-    accepted by the provider, and none can currently run unmodified because
-    the create request is rejected (#176). The unknown-type scenario also
-    accepts any provider `invalid_arguments` error, which includes the
-    `stopped`-field rejection, so a pass is not proof of type-specific
-    validation. The instance type is validated from the create-server response,
-    not by a preflight availability check.
+    accepted by the provider. The unknown-image scenario can resolve to
+    `ImageNotFound` before any create request. The unknown-type scenario
+    cannot reach the create response unmodified, because the create request is
+    rejected (#176); its assertion also accepts any provider
+    `invalid_arguments` error, which includes that rejection, so a pass is not
+    proof of type-specific validation. The instance type is validated from the
+    create-server response, not by a preflight availability check.
 
 ### 3.2. Cloud-init provisioning
 

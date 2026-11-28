@@ -273,12 +273,13 @@ provisioning) that will guide subsequent optimizations.
   ([issue #177](https://github.com/leynos/mriya/issues/177)). The same report
   notes that removing `stopped` still produced a stopped server, so
   attach-before-boot remained possible in the probe.
-- **Teardown cannot delete a running server:** the live report in
+- **The reported probe could not delete a running server:** the live report in
   [issue #154](https://github.com/leynos/mriya/issues/154) found the raw
   `DELETE /servers/{id}` rejected with `precondition_failed` while the server
-  was running. The delete succeeds on a stopped server, and an SBS root volume
+  was running. The delete succeeded on a stopped server, and an SBS root volume
   survived in both cases. The probe used scratch patches for #176 and #177 so
-  that a server could be created first.
+  that a server could be created first; the unmodified revision fails earlier,
+  so its own teardown result is unverified.
 - **Cache survival through teardown is unverified:** `destroy` does not detach
   the cache volume before deleting the server. Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
@@ -297,8 +298,10 @@ provisioning) that will guide subsequent optimizations.
   [issue #153](https://github.com/leynos/mriya/issues/153).
 - **Boot storage is implicit:** the create-server body carries no `volumes`
   object, so the boot-volume type and size are provider defaults that Mriya
-  neither chooses nor reports. A live inspection reported a 10 GB SBS root
-  volume with 5.9 GB free after boot. Making the choice explicit is tracked in
+  neither chooses nor reports. A live inspection on 7 November 2026, made with
+  scratch patches for #176 and #177 so that a server could be created, reported
+  a 10 GB SBS root volume with 5.9 GB free after boot. Making the choice
+  explicit is tracked in
   [issue #155](https://github.com/leynos/mriya/issues/155).
 - **Teardown is server disappearance only:** `destroy` sends the delete request
   and polls until the instance stops being listed. It does not inventory
