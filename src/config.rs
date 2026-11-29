@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::{
     backend::InstanceRequest,
-    boot_volume::{BootVolumeError, BootVolumeRequest, BootVolumeType},
+    boot_volume::BootVolumeRequest,
     cloud_init::{CloudInitError, resolve_cloud_init_user_data_with_env},
 };
 
@@ -197,8 +197,9 @@ impl ScalewayConfig {
     /// Resolves the boot-volume settings, refusing values the backend cannot
     /// request.
     ///
-    /// Each failure names both the environment variable and the TOML key, so
-    /// a user can correct either route.
+    /// Each failure names the environment variable that currently works. The
+    /// matching `[scaleway]` keys are accepted by the schema but not read by
+    /// the loader until issue #195 closes.
     ///
     /// For example, `boot_volume_type = "l_ssd"` with a size of 20 yields a
     /// fully explicit request, while `"b_ssd"` is refused by name because the
@@ -208,7 +209,7 @@ impl ScalewayConfig {
     ///
     /// Returns [`ConfigError::Parse`] when the type is not one this backend can
     /// request, or when the size is zero. Both messages name the environment
-    /// variable and the TOML key a user can change.
+    /// variable a user can change.
     pub fn resolve_boot_volume(&self) -> Result<BootVolumeRequest, ConfigError> {
         let volume_type = self
             .boot_volume_type
@@ -216,22 +217,17 @@ impl ScalewayConfig {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(|value| {
-                value.parse::<BootVolumeType>().map_err(|err| {
+                crate::scaleway::parse_volume_type(value).map_err(|err| {
                     ConfigError::Parse(format!(
-                        concat!(
-                            "{err}; set SCW_BOOT_VOLUME_TYPE or add boot_volume_type ",
-                            "to [scaleway] in mriya.toml"
-                        ),
-                        err = err
+                        "{err}; set SCW_BOOT_VOLUME_TYPE to l_ssd or sbs_volume"
                     ))
                 })
             })
             .transpose()?;
 
         if self.boot_volume_size_gb == Some(0) {
-            return Err(ConfigError::Parse(BootVolumeError::describe_zero_size(
-                "SCW_BOOT_VOLUME_SIZE_GB",
-                "boot_volume_size_gb",
+            return Err(ConfigError::Parse(String::from(
+                "boot volume size must be greater than zero: set SCW_BOOT_VOLUME_SIZE_GB",
             )));
         }
 

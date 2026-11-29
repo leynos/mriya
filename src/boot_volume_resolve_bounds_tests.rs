@@ -31,6 +31,8 @@ fn sbs_request_without_block_storage_is_refused() {
     let offer = InstanceStorageOffer {
         local: None,
         block_storage: false,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
         volumes: SizeRange::new(10 * GB, 100 * GB),
         architecture: String::from("x86_64"),
     };
@@ -62,8 +64,14 @@ fn image_storage_mismatch_is_refused_with_the_root_type() {
     assert!(
         matches!(
             error,
-            BootVolumeRefusal::TypeUnavailable { ref reason, .. }
-                if reason.contains("l_ssd") && reason.contains("supports l_ssd")
+            BootVolumeRefusal::TypeUnavailable {
+                reason: crate::boot_volume::TypeUnavailableReason::ImageCannotBack {
+                    ref image_volume_type,
+                    supported,
+                },
+                ..
+            } if image_volume_type == "l_ssd"
+                && supported == ImageStorage::new(true, false)
         ),
         "{error:?}"
     );
@@ -122,6 +130,8 @@ fn sbs_size_above_the_general_maximum_is_accepted() {
     let offer = InstanceStorageOffer {
         local: None,
         block_storage: true,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
         volumes: SizeRange::new(10 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };
@@ -139,6 +149,8 @@ fn local_size_above_the_general_maximum_is_refused() {
     let offer = InstanceStorageOffer {
         local: Some(SizeRange::new(10 * GB, 100 * GB)),
         block_storage: true,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
         volumes: SizeRange::new(20 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };
@@ -167,6 +179,8 @@ fn local_default_respects_the_general_maximum() {
     let offer = InstanceStorageOffer {
         local: Some(SizeRange::new(10 * GB, 100 * GB)),
         block_storage: true,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
         volumes: SizeRange::new(20 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };

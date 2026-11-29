@@ -19,8 +19,34 @@ use std::{
 
 use crate::{
     backend::InstanceHandle,
-    boot_volume::{BootVolumePlan, BootVolumeType, format_size},
+    boot_volume::{BYTES_PER_DECIMAL_GB, BootVolumePlan, BootVolumeType, CompatibilityDefault},
+    scaleway::provider_id,
 };
+
+/// Renders a byte size as both decimal gigabytes and raw bytes.
+///
+/// For example, `20_000_000_000` bytes renders as
+/// `20 GB (20000000000 bytes)`, so a reader never has to guess the unit.
+#[must_use]
+pub fn format_size(size_bytes: u64) -> String {
+    format!(
+        "{} GB ({size_bytes} bytes)",
+        size_bytes.div_ceil(BYTES_PER_DECIMAL_GB)
+    )
+}
+
+/// The settings a compatibility default supplied, as report text.
+///
+/// For example, a plan defaulted only in size yields `size`, and one defaulted
+/// in both yields `type, size`.
+const fn defaulted_settings(defaulted: CompatibilityDefault) -> &'static str {
+    match (defaulted.volume_type, defaulted.size) {
+        (true, true) => "type, size",
+        (true, false) => "type",
+        (false, true) => "size",
+        (false, false) => "",
+    }
+}
 
 /// Receives provisioning facts an operator should see.
 ///
@@ -78,7 +104,7 @@ impl ProvisioningReporter for NoopReporter {}
 pub fn render_plan_line(plan: &BootVolumePlan) -> String {
     format!(
         "boot volume: {} {} [{}]",
-        plan.volume_type.provider_id(),
+        provider_id(plan.volume_type),
         format_size(plan.size_bytes),
         source_label(plan)
     )
@@ -109,7 +135,7 @@ pub fn render_allocation_lines(handle: &InstanceHandle, cache_volume_id: Option<
             format!(
                 "boot volume: {} {} {} [{}]",
                 record.root.id,
-                record.root.volume_type.provider_id(),
+                provider_id(record.root.volume_type),
                 format_size(record.root.size_bytes),
                 source_label(&record.plan)
             )
@@ -148,7 +174,7 @@ fn source_label(plan: &BootVolumePlan) -> String {
     }
     format!(
         "compatibility default: {} ({})",
-        defaulted.describe(),
+        defaulted_settings(defaulted),
         reasons.join("; ")
     )
 }

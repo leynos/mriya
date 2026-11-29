@@ -8,8 +8,10 @@
 
 use std::future::Future;
 
-use scaleway_rs::{ScalewayApi, ScalewayImage, ScalewayListInstanceImagesBuilder};
-
+use super::{
+    super::ScalewayBackend,
+    image::{Image, ImageListResponse},
+};
 use crate::{backend::InstanceRequest, scaleway::ScalewayBackendError};
 
 /// Page size requested from the image list endpoint.
@@ -25,10 +27,10 @@ const IMAGE_PAGE_SIZE: u32 = 100;
 /// page is the cost of not trusting a total that may change mid-read.
 pub(super) async fn collect_image_pages<Build, Fut>(
     build_page: Build,
-) -> Result<Vec<ScalewayImage>, ScalewayBackendError>
+) -> Result<Vec<Image>, ScalewayBackendError>
 where
     Build: Fn(u32) -> Fut,
-    Fut: Future<Output = Result<Vec<ScalewayImage>, ScalewayBackendError>>,
+    Fut: Future<Output = Result<Vec<Image>, ScalewayBackendError>>,
 {
     let mut images = Vec::new();
     let mut page = 1_u32;
@@ -86,32 +88,43 @@ impl ImageFilters {
     /// Fetches every page of this source.
     pub(super) async fn fetch_all(
         &self,
-        api: &ScalewayApi,
-    ) -> Result<Vec<ScalewayImage>, ScalewayBackendError> {
-        collect_image_pages(|page| self.fetch_page(api, page)).await
+        backend: &ScalewayBackend,
+    ) -> Result<Vec<Image>, ScalewayBackendError> {
+        collect_image_pages(|page| self.fetch_page(backend, page)).await
     }
 
-    /// Fetches one page of this source.
+    /// Fetches one page of this source through the substitutable HTTP
+    /// boundary, so a loopback stub can prove the query path is read-only.
     async fn fetch_page(
         &self,
-        api: &ScalewayApi,
+        backend: &ScalewayBackend,
         page: u32,
-    ) -> Result<Vec<ScalewayImage>, ScalewayBackendError> {
-        let mut builder = ScalewayListInstanceImagesBuilder::new(api.clone(), &self.zone)
-            .public(true)
-            .name(&self.label)
-            .arch(&self.arch)
-            .per_page(IMAGE_PAGE_SIZE)
-            .page(page);
+    ) -> Result<Vec<Image>, ScalewayBackendError> {
+        let url = format!("{}/zones/{}/images", backend.instance_api_base, self.zone);
+        let mut params = vec![
+            ("public", String::from("true")),
+            ("name", self.label.clone()),
+            ("arch", self.arch.clone()),
+            ("per_page", IMAGE_PAGE_SIZE.to_string()),
+            ("page", page.to_string()),
+        ];
         if let Some(project) = &self.project {
-            builder = builder.project(project);
+            params.push(("project", project.clone()));
         }
         if let Some(organization) = &self.organization {
-            builder = builder.organization(organization);
+            params.push(("organization", organization.clone()));
         }
-        builder
-            .run_async()
+        let response = super::http::checked_response(
+            super::HTTP_CLIENT
+                .get(&url)
+                .header("X-Auth-Token", &backend.config.secret_key)
+                .query(&params),
+        )
+        .await?;
+        response
+            .json::<ImageListResponse>()
             .await
-            .map_err(ScalewayBackendError::from)
+            .map(|body| body.images)
+            .map_err(|error| super::http::request_error(&error))
     }
 }

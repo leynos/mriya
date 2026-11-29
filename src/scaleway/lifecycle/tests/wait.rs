@@ -14,7 +14,6 @@ use std::{
 };
 
 use rstest::rstest;
-use scaleway_rs::ScalewayApi;
 
 use super::{
     super::wait::{PollSettings, poll_for_public_ip, poll_until_gone},
@@ -160,7 +159,6 @@ async fn wait_for_ssh_ready_matches_listener_state(
     };
 
     let backend = ScalewayBackend {
-        api: ScalewayApi::new("dummy"),
         instance_api_base: String::from("http://127.0.0.1:9/instance/v1"),
         block_api_base: String::from("http://127.0.0.1:9/block/v1"),
         config: super::dummy_config(),

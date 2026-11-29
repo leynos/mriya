@@ -72,12 +72,12 @@ fn ensure_entry_matches_record(
             handle.id, entry.id, record.root.id
         ));
     }
-    if entry.volume_type != record.root.volume_type.provider_id() {
+    if entry.volume_type != cases::provider_id(record.root.volume_type) {
         return Err(format!(
             "instance {} reports root type {}, expected {}",
             handle.id,
             entry.volume_type,
-            record.root.volume_type.provider_id()
+            cases::provider_id(record.root.volume_type)
         ));
     }
     Ok(())

@@ -58,6 +58,29 @@ fn missing_cases() -> String {
     format!("{CASES_VARIABLE} must list at least one instance_type:volume_type:size_gb case")
 }
 
+/// The provider identifier for `volume_type`.
+///
+/// The live check is outside the crate, so it carries the Scaleway vocabulary
+/// locally rather than reaching into the domain model.
+pub(super) const fn provider_id(volume_type: BootVolumeType) -> &'static str {
+    match volume_type {
+        BootVolumeType::Local => "l_ssd",
+        BootVolumeType::Sbs => "sbs_volume",
+    }
+}
+
+/// Parses one provider boot-volume identifier.
+///
+/// For example, `l_ssd` yields the local kind, while an unknown value is
+/// reported by name.
+fn parse_volume_type(value: &str) -> Result<BootVolumeType, String> {
+    match value.trim() {
+        "l_ssd" => Ok(BootVolumeType::Local),
+        "sbs_volume" => Ok(BootVolumeType::Sbs),
+        other => Err(format!("unknown boot volume type '{other}'")),
+    }
+}
+
 /// Parses the semicolon-separated case list.
 ///
 /// For example, `DEV1-S:l_ssd:20;DEV1-S:sbs_volume:20` yields two cases.
@@ -81,12 +104,12 @@ fn parse_case(entry: &str) -> Result<Case, String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("case '{entry}' is missing its instance type"))?;
-    let volume_type = fields
+    let raw_volume_type = fields
         .next()
         .ok_or_else(|| format!("case '{entry}' is missing its volume type"))?
-        .trim()
-        .parse::<BootVolumeType>()
-        .map_err(|error| format!("case '{entry}': {error}"))?;
+        .trim();
+    let volume_type =
+        parse_volume_type(raw_volume_type).map_err(|error| format!("case '{entry}': {error}"))?;
     let size_gb = fields
         .next()
         .ok_or_else(|| format!("case '{entry}' is missing its size in GB"))?

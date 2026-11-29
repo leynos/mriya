@@ -237,6 +237,6 @@ fn a_resolved_plan_reports_its_type_and_size() {
     )
     .expect("plan should resolve");
 
-    assert_eq!(plan.volume_type.provider_id(), "l_ssd");
+    assert_eq!(crate::scaleway::provider_id(plan.volume_type), "l_ssd");
     assert_eq!(plan.size_bytes, 20_000_000_000);
 }

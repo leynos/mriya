@@ -318,6 +318,6 @@ fn root_volume_carries_the_identifier_type_and_size() {
         size_bytes: 20_000_000_000,
     };
     assert_eq!(root.id, "vol-root");
-    assert_eq!(root.volume_type.provider_id(), "sbs_volume");
+    assert_eq!(crate::scaleway::provider_id(root.volume_type), "sbs_volume");
     assert_eq!(root.size_bytes, 20_000_000_000);
 }

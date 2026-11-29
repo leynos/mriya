@@ -68,6 +68,6 @@ async fn each_image_kind_reaches_the_create_payload(
         .and_then(|boot| boot.get("volume_type"))
         .and_then(serde_json::Value::as_str)
         .expect("the payload names the boot volume type");
-    assert_eq!(sent, expected.provider_id());
+    assert_eq!(sent, crate::scaleway::provider_id(expected));
     Ok(())
 }

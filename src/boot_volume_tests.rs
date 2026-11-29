@@ -4,68 +4,12 @@ use rstest::rstest;
 
 use super::*;
 
-/// Every supported type round-trips through `FromStr` and `Display`.
+/// The domain labels its storage kinds neutrally.
 #[rstest]
-#[case::local("l_ssd", BootVolumeType::Local, "l_ssd", "local")]
-#[case::sbs("sbs_volume", BootVolumeType::Sbs, "sbs_volume", "sbs")]
-fn boot_volume_type_round_trips(
-    #[case] input: &str,
-    #[case] expected: BootVolumeType,
-    #[case] provider_id: &str,
-    #[case] label: &str,
-) {
-    let parsed: BootVolumeType = input.parse().expect("supported type should parse");
-    assert_eq!(parsed, expected);
-    assert_eq!(parsed.provider_id(), provider_id);
-    assert_eq!(parsed.to_string(), provider_id);
-    assert_eq!(parsed.label(), label);
-}
-
-/// Parsing trims surrounding whitespace before matching.
-#[test]
-fn boot_volume_type_parse_trims_whitespace() {
-    assert_eq!(
-        "  sbs_volume ".parse::<BootVolumeType>(),
-        Ok(BootVolumeType::Sbs)
-    );
-}
-
-/// Provider identifiers this backend cannot request are refused by name.
-#[rstest]
-#[case::deprecated_block("b_ssd")]
-#[case::scratch("scratch")]
-#[case::unified("unified")]
-#[case::snapshot("sbs_snapshot")]
-#[case::empty("")]
-#[case::unknown("block")]
-fn boot_volume_type_rejects_unsupported_identifiers(#[case] input: &str) {
-    let error = input
-        .parse::<BootVolumeType>()
-        .expect_err("unsupported type must be refused");
-    assert_eq!(error, BootVolumeError::UnknownType(input.to_owned()));
-    // The message names the supported alternatives so a user can correct it.
-    assert!(
-        error.to_string().contains("l_ssd") && error.to_string().contains("sbs_volume"),
-        "{error}"
-    );
-}
-
-/// Serde uses the provider identifiers verbatim, so configuration files and
-/// provider payloads agree.
-#[test]
-fn boot_volume_type_serde_uses_provider_identifiers() {
-    assert_eq!(
-        serde_json::to_string(&BootVolumeType::Local).expect("serialize"),
-        r#""l_ssd""#
-    );
-    assert_eq!(
-        serde_json::to_string(&BootVolumeType::Sbs).expect("serialize"),
-        r#""sbs_volume""#
-    );
-    assert_eq!(
-        serde_json::from_str::<BootVolumeType>(r#""l_ssd""#).expect("deserialize"),
-        BootVolumeType::Local
-    );
+#[case::local(BootVolumeType::Local, "local")]
+#[case::sbs(BootVolumeType::Sbs, "sbs")]
+fn boot_volume_type_has_a_neutral_label(#[case] volume_type: BootVolumeType, #[case] label: &str) {
+    assert_eq!(volume_type.label(), label);
 }
 
 /// The decimal conversion is exact and states its unit.
@@ -88,22 +32,15 @@ fn decimal_gb_is_not_a_gibibyte() {
     assert_ne!(decimal, 10 * 1024 * 1024 * 1024);
 }
 
-/// Size rendering states decimal GB and bytes together.
-#[rstest]
-#[case::ten(10_000_000_000, "10 GB (10000000000 bytes)")]
-#[case::partial(10_000_000_001, "11 GB (10000000001 bytes)")]
-fn format_size_states_both_units(#[case] size_bytes: u64, #[case] expected: &str) {
-    assert_eq!(format_size(size_bytes), expected);
-}
-
-/// A zero size is refused, naming the variable and key a user must change.
+/// A zero size is refused with provider-neutral wording.
 #[test]
 fn boot_volume_request_rejects_zero_size() {
     let request = BootVolumeRequest::new(BootVolumeType::Local, 0);
     assert_eq!(request.validate(), Err(BootVolumeError::ZeroSize));
-    let message = BootVolumeError::describe_zero_size("SCW_X_TYPE", "x_type");
-    assert!(message.contains("SCW_X_TYPE"), "{message}");
-    assert!(message.contains("x_type"), "{message}");
+    assert_eq!(
+        BootVolumeError::ZeroSize.to_string(),
+        "boot volume size must be greater than zero"
+    );
 }
 
 /// Unset detection distinguishes an empty request from a partial one.
@@ -125,31 +62,17 @@ fn boot_volume_request_reports_whether_it_is_unset(
     assert_eq!(request.is_unset(), expected);
 }
 
-/// Defaulted settings are named for the report.
+/// Any defaulted setting marks the plan as carrying a compatibility default.
 #[rstest]
-#[case::none(CompatibilityDefault { volume_type: false, size: false }, false, "")]
-#[case::type_only(
-    CompatibilityDefault { volume_type: true, size: false },
-    true,
-    "type",
-)]
-#[case::size_only(
-    CompatibilityDefault { volume_type: false, size: true },
-    true,
-    "size",
-)]
-#[case::both(
-    CompatibilityDefault { volume_type: true, size: true },
-    true,
-    "type, size",
-)]
-fn compatibility_default_describes_settings(
+#[case::none(CompatibilityDefault { volume_type: false, size: false }, false)]
+#[case::type_only(CompatibilityDefault { volume_type: true, size: false }, true)]
+#[case::size_only(CompatibilityDefault { volume_type: false, size: true }, true)]
+#[case::both(CompatibilityDefault { volume_type: true, size: true }, true)]
+fn compatibility_default_reports_whether_it_applies(
     #[case] defaulted: CompatibilityDefault,
     #[case] has_default: bool,
-    #[case] description: &str,
 ) {
     assert_eq!(defaulted.has_default(), has_default);
-    assert_eq!(defaulted.describe(), description);
 }
 
 /// A plan reports its capacity rounded up to whole decimal gigabytes.
@@ -184,7 +107,8 @@ fn allocation_accepts_a_matching_root() {
     assert_eq!(allocation.plan, plan);
 }
 
-/// A root that differs in type or size fails, naming both sides.
+/// A root that differs in type or size fails, carrying both sides as
+/// structured values rather than preformatted text.
 #[rstest]
 #[case::wrong_type(BootVolumeType::Sbs, 20_000_000_000)]
 #[case::wrong_size(BootVolumeType::Local, 21_000_000_000)]
@@ -205,12 +129,17 @@ fn allocation_rejects_a_differing_root(
     let error = BootVolumeAllocation::verify("srv-1", &plan, root)
         .expect_err("a differing root must be rejected");
     let BootVolumeMismatch::Differs {
-        expected, actual, ..
+        expected_type,
+        expected_size_bytes,
+        actual_type,
+        actual_size_bytes,
+        ..
     } = &error
     else {
         panic!("expected a differing-root mismatch, got {error:?}");
     };
-    assert!(expected.contains("l_ssd"), "{expected}");
-    assert!(expected.contains("20 GB"), "{expected}");
-    assert!(actual.contains("GB"), "{actual}");
+    assert_eq!(*expected_type, BootVolumeType::Local);
+    assert_eq!(*expected_size_bytes, 20_000_000_000);
+    assert_eq!(*actual_type, volume_type);
+    assert_eq!(*actual_size_bytes, size_bytes);
 }

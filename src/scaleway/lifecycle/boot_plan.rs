@@ -17,8 +17,34 @@ use crate::{
         InstanceStorageOffer,
         SizeRange,
     },
-    scaleway::{ScalewayBackendError, lifecycle::products::ProductServerType},
+    scaleway::{
+        ScalewayBackendError,
+        describe_image_storage,
+        lifecycle::products::ProductServerType,
+        provider_id,
+    },
 };
+
+/// Smallest Block Storage volume the provider sells, in bytes.
+///
+/// Source: Scaleway Block Storage FAQ, which states the minimum Block Storage
+/// volume is 5 GB and the maximum is 15 TB
+/// (<https://www.scaleway.com/en/docs/block-storage/faq/>).
+pub(in crate::scaleway) const SBS_MIN_SIZE_BYTES: u64 = 5_000_000_000;
+
+/// Largest Block Storage volume the provider sells, in bytes.
+///
+/// Source: the same FAQ page; 15 TB decimal is 15 * 10^12 bytes. This is a
+/// provider-wide bound, independent of the instance type's own
+/// `volumes_constraint`.
+pub(in crate::scaleway) const SBS_MAX_SIZE_BYTES: u64 = 15_000_000_000_000;
+
+/// Capacity a defaulted Block Storage boot volume will not go below, in bytes.
+///
+/// Source: Scaleway Instances API, "Creating an Instance: the volumes object",
+/// which states that an image label defaults to an `sbs_volume` "the size of
+/// the OS (typically 10GB in most cases)".
+pub(in crate::scaleway) const SBS_DEFAULT_FLOOR_BYTES: u64 = 10_000_000_000;
 
 /// The facts resolution needs about the image being booted.
 #[derive(Clone, Copy, Debug)]
@@ -121,6 +147,8 @@ fn storage_offer(product: &ProductServerType) -> InstanceStorageOffer {
             .local_constraint()
             .map(|sizes| SizeRange::new(sizes.min_size, sizes.max_size)),
         block_storage: product.supports_block_storage(),
+        block_storage_bounds: SizeRange::new(SBS_MIN_SIZE_BYTES, SBS_MAX_SIZE_BYTES),
+        default_block_storage_floor: SBS_DEFAULT_FLOOR_BYTES,
         volumes: SizeRange::new(
             product.volumes_constraint.min_size,
             product.volumes_constraint.max_size,
@@ -146,7 +174,7 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
         } => ScalewayBackendError::BootVolumeTypeUnavailable {
             instance_type: instance_type.to_owned(),
             volume_type,
-            reason,
+            reason: describe_unavailable(reason),
         },
         BootVolumeRefusal::BelowImageSize {
             volume_type,
@@ -187,8 +215,34 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
             size_bytes,
             alignment,
         },
+        BootVolumeRefusal::ImageTooLarge {
+            volume_type,
+            size_bytes,
+            max_size,
+        } => ScalewayBackendError::BootVolumeInvalid {
+            message: format!(
+                "image root volume of {size_bytes} bytes exceeds the {max_size} byte                  maximum for a {} boot volume",
+                provider_id(volume_type)
+            ),
+        },
         BootVolumeRefusal::InvalidSetting(error) => ScalewayBackendError::BootVolumeInvalid {
             message: error.to_string(),
         },
+    }
+}
+
+/// Formats a type-unavailable reason with the provider's identifiers.
+fn describe_unavailable(reason: boot_volume::TypeUnavailableReason) -> String {
+    match reason {
+        boot_volume::TypeUnavailableReason::InstanceTypeLacksStorage => {
+            String::from("the instance type does not offer this storage")
+        }
+        boot_volume::TypeUnavailableReason::ImageCannotBack {
+            image_volume_type,
+            supported,
+        } => format!(
+            "image root type '{image_volume_type}' supports {}",
+            describe_image_storage(supported)
+        ),
     }
 }

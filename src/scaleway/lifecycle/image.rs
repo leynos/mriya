@@ -1,6 +1,6 @@
 //! Image resolution helpers for the Scaleway backend.
 
-use scaleway_rs::ScalewayImage;
+use serde::Deserialize;
 
 use super::{
     super::{ImageStorageIncompatibleDetails, ScalewayBackend, ScalewayBackendError},
@@ -10,6 +10,44 @@ use crate::{
     backend::InstanceRequest,
     boot_volume::{BootVolumeType, ImageStorage},
 };
+
+/// One image as the provider's list endpoint reports it.
+///
+/// Only the fields selection reads are modelled. The provider's image payload
+/// is much larger, and an unfamiliar field must not fail a lookup.
+#[derive(Clone, Debug, Deserialize)]
+pub(in crate::scaleway) struct Image {
+    /// Provider identifier of the image.
+    pub(in crate::scaleway) id: String,
+    /// Architecture the image targets.
+    #[serde(default)]
+    pub(in crate::scaleway) arch: String,
+    /// Provider lifecycle state; only `available` is selectable.
+    #[serde(default)]
+    pub(in crate::scaleway) state: String,
+    /// Creation timestamp, used to pick the newest candidate.
+    #[serde(default)]
+    pub(in crate::scaleway) creation_date: String,
+    /// The image's own root volume.
+    pub(in crate::scaleway) root_volume: ImageRootVolume,
+}
+
+/// The root volume facts an image reports.
+#[derive(Clone, Debug, Deserialize)]
+pub(in crate::scaleway) struct ImageRootVolume {
+    /// Root capacity in bytes.
+    pub(in crate::scaleway) size: u64,
+    /// Provider identifier of the root storage type.
+    #[serde(default)]
+    pub(in crate::scaleway) volume_type: String,
+}
+
+/// One page of the image list.
+#[derive(Debug, Deserialize)]
+pub(in crate::scaleway) struct ImageListResponse {
+    /// Images on this page; an empty list marks the end of pagination.
+    pub(in crate::scaleway) images: Vec<Image>,
+}
 
 /// Maps an image's own root-volume type onto the storage kinds a boot plan can
 /// use.
@@ -104,11 +142,11 @@ impl ScalewayBackend {
             ImageQuery::new(request, supported),
             || async {
                 match ImageFilters::project(request) {
-                    Some(filters) => filters.fetch_all(&self.api).await,
+                    Some(filters) => filters.fetch_all(self).await,
                     None => Ok(Vec::new()),
                 }
             },
-            || async { ImageFilters::public(request).fetch_all(&self.api).await },
+            || async { ImageFilters::public(request).fetch_all(self).await },
         )
         .await
     }
@@ -149,8 +187,8 @@ impl ScalewayBackend {
     where
         FetchA: FnOnce() -> FutA,
         FetchB: FnOnce() -> FutB,
-        FutA: Future<Output = Result<Vec<ScalewayImage>, ScalewayBackendError>>,
-        FutB: Future<Output = Result<Vec<ScalewayImage>, ScalewayBackendError>>,
+        FutA: Future<Output = Result<Vec<Image>, ScalewayBackendError>>,
+        FutB: Future<Output = Result<Vec<Image>, ScalewayBackendError>>,
     {
         let project_images = project_fetch().await?;
 
@@ -188,7 +226,7 @@ impl ScalewayBackend {
     /// assert!(matches!(err, ScalewayBackendError::ImageNotFound { .. }));
     /// ```
     pub(in crate::scaleway) fn select_image_id(
-        mut candidates: Vec<ScalewayImage>,
+        mut candidates: Vec<Image>,
         request: &InstanceRequest,
     ) -> Result<ImageRoot, ScalewayBackendError> {
         if candidates.is_empty() {
@@ -219,7 +257,7 @@ impl ScalewayBackend {
     /// For example, an `l_ssd` image yields local-only storage, while a
     /// `scratch` image is refused by name.
     fn image_root(
-        image: ScalewayImage,
+        image: Image,
         request: &InstanceRequest,
     ) -> Result<ImageRoot, ScalewayBackendError> {
         let volume_type = image.root_volume.volume_type.clone();
@@ -262,8 +300,8 @@ impl ScalewayBackend {
     /// assert_eq!(id, project_id);
     /// ```
     pub(in crate::scaleway) fn select_image_from_sources(
-        project_images: Vec<ScalewayImage>,
-        public_images: Vec<ScalewayImage>,
+        project_images: Vec<Image>,
+        public_images: Vec<Image>,
         query: ImageQuery<'_>,
     ) -> Result<ImageRoot, ScalewayBackendError> {
         let request = query.request;
@@ -313,9 +351,9 @@ impl ScalewayBackend {
     /// assert_eq!(kept.len(), 1);
     /// ```
     pub(in crate::scaleway) fn filter_images(
-        images: Vec<ScalewayImage>,
+        images: Vec<Image>,
         request: &InstanceRequest,
-    ) -> Vec<ScalewayImage> {
+    ) -> Vec<Image> {
         images
             .into_iter()
             .filter(|image| image.arch == request.architecture)
@@ -339,10 +377,10 @@ impl ScalewayBackend {
     /// even when that image is the newest, and an instance with no local
     /// storage drops a local-only image when the profile names no type.
     pub(in crate::scaleway) fn filter_by_storage(
-        images: Vec<ScalewayImage>,
+        images: Vec<Image>,
         requested: Option<BootVolumeType>,
         supported: ImageStorage,
-    ) -> Vec<ScalewayImage> {
+    ) -> Vec<Image> {
         images
             .into_iter()
             .filter(|image| {
@@ -363,7 +401,7 @@ impl ScalewayBackend {
     ///
     /// For example, two images reporting `sbs_snapshot` yield
     /// `sbs_snapshot`, while a mixed pair yields `l_ssd, sbs_snapshot`.
-    fn observed_root_types(images: &[ScalewayImage]) -> String {
+    fn observed_root_types(images: &[Image]) -> String {
         let mut observed: Vec<&str> = images
             .iter()
             .map(|image| image.root_volume.volume_type.as_str())

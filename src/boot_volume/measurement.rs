@@ -1,9 +1,12 @@
-//! Decimal-gigabyte arithmetic and rendering for boot-volume sizes.
+//! Decimal-gigabyte arithmetic for boot-volume sizes.
 //!
 //! Boot sizes are decimal gigabytes (10^9 bytes), the unit Scaleway's
 //! published examples use. The cache volume's own size keeps its binary GiB
 //! conversion; the two are deliberately not interchangeable, so these
 //! conversions live together rather than in a shared "size" helper.
+//!
+//! Rendering lives with the reporting layer, not here: the domain carries the
+//! byte value and leaves display text to the edge.
 
 use super::BootVolumeError;
 
@@ -34,16 +37,4 @@ pub fn decimal_gb_to_bytes(size_gb: u32) -> Result<u64, BootVolumeError> {
     u64::from(size_gb)
         .checked_mul(BYTES_PER_DECIMAL_GB)
         .ok_or(BootVolumeError::SizeOverflow { size_gb })
-}
-
-/// Renders a byte size as both decimal gigabytes and raw bytes.
-///
-/// For example, `20_000_000_000` bytes renders as
-/// `20 GB (20000000000 bytes)`, so a reader never has to guess the unit.
-#[must_use]
-pub fn format_size(size_bytes: u64) -> String {
-    format!(
-        "{} GB ({size_bytes} bytes)",
-        size_bytes.div_ceil(BYTES_PER_DECIMAL_GB)
-    )
 }

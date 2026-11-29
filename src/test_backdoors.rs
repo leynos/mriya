@@ -136,7 +136,10 @@ fn dump_request(args: &RunCommand, stdout: &mut impl Write) -> Result<i32, CliEr
         "boot_volume_type={}",
         request.boot_volume.volume_type.map_or_else(
             || String::from("unset"),
-            |kind| kind.provider_id().to_owned()
+            |kind| match kind {
+                mriya::BootVolumeType::Local => String::from("l_ssd"),
+                mriya::BootVolumeType::Sbs => String::from("sbs_volume"),
+            }
         )
     )
     .ok();

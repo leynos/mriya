@@ -2,13 +2,12 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
     rc::Rc,
 };
 
 use rstest::rstest;
-use scaleway_rs::ScalewayImage;
 
+use super::super::image::{Image, ImageRootVolume};
 use crate::{
     boot_volume::ImageStorage,
     scaleway::{ScalewayBackend, ScalewayBackendError, lifecycle::image::ImageQuery},
@@ -55,7 +54,7 @@ fn select_image_id_returns_newest_creation_date() {
 #[test]
 fn select_image_id_errors_on_empty() {
     let request = super::base_request();
-    let images: Vec<ScalewayImage> = Vec::new();
+    let images: Vec<Image> = Vec::new();
     let err = ScalewayBackend::select_image_id(images, &request)
         .expect_err("empty candidates should fail");
     assert!(matches!(err, ScalewayBackendError::ImageNotFound { .. }));
@@ -162,16 +161,14 @@ fn image_with_root(
     creation_date: &'static str,
     volume_type: &'static str,
     size: u64,
-) -> scaleway_rs::ScalewayImage {
+) -> Image {
     let mut built = super::image(super::ImageSpec {
         id,
         arch: "x86_64",
         state: "available",
         creation_date,
     });
-    built.root_volume = scaleway_rs::ScalewayImageRootVolume {
-        id: String::new(),
-        name: String::new(),
+    built.root_volume = ImageRootVolume {
         size,
         volume_type: volume_type.to_owned(),
     };
@@ -349,32 +346,35 @@ async fn unset_type_selects_an_image_the_instance_can_boot(
 
 /// Scenario: a compatible image is on a later page.
 ///
-/// Invariant: every page is read until the API returns an empty one, so a
-/// selection cannot miss an image the provider publishes past the first page.
+/// Invariant: pages are requested in order and collection stops at the first
+/// empty page, so neither a repeated page nor an early stop can pass.
 #[tokio::test]
 async fn image_pages_are_collected_until_an_empty_page() {
-    let batches = Rc::new(RefCell::new(VecDeque::from([
-        vec![super::image(super::ImageSpec {
-            id: "first",
-            arch: "x86_64",
-            state: "available",
-            creation_date: "2026-01-01T00:00:00Z",
-        })],
-        vec![super::image(super::ImageSpec {
-            id: "second",
-            arch: "x86_64",
-            state: "available",
-            creation_date: "2026-02-01T00:00:00Z",
-        })],
-        Vec::new(),
-    ])));
+    let requested = Rc::new(RefCell::new(Vec::new()));
 
-    let collected = super::super::image_source::collect_image_pages(|_page| {
-        let batch = batches.borrow_mut().pop_front().unwrap_or_default();
+    let collected = super::super::image_source::collect_image_pages(|page| {
+        requested.borrow_mut().push(page);
+        let batch = match page {
+            1 => vec![super::image(super::ImageSpec {
+                id: "first",
+                arch: "x86_64",
+                state: "available",
+                creation_date: "2026-01-01T00:00:00Z",
+            })],
+            2 => vec![super::image(super::ImageSpec {
+                id: "second",
+                arch: "x86_64",
+                state: "available",
+                creation_date: "2026-02-01T00:00:00Z",
+            })],
+            3 => Vec::new(),
+            other => panic!("unexpected page {other}"),
+        };
         async move { Ok(batch) }
     })
     .await
     .expect("every page should be read");
 
     assert_eq!(collected.len(), 2, "both non-empty pages must be collected");
+    assert_eq!(*requested.borrow(), vec![1, 2, 3]);
 }

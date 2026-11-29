@@ -503,3 +503,16 @@ document-example loader the style guide describes.
   attachment failures by HTTP status, the validation-before-billing claims
   carry the init/create re-read exception, and the cache section treats the
   #177 parse failure as historical with live verification outstanding.
+- 29 November 2026, domain-boundary review: the formal review required the
+  domain to carry only typed facts. Provider identifiers moved to
+  `src/scaleway/volume_type.rs`; the Block Storage bounds and default floor
+  moved into the adapter and reached the resolver through
+  `InstanceStorageOffer`; `format_size`, the compatibility-default label, and
+  image-storage wording moved to the reporting or adapter edge;
+  `BootVolumeMismatch::Differs` and `BootVolumeTypeUnavailable` carry
+  structured values; the configuration wording left `BootVolumeError` for
+  `config.rs`; the default rounding is overflow-safe; and a loopback test proves
+  `preflight` sends only GET requests. The domain now parses no provider
+  identifier, derives no wire format, applies no provider bounds, and emits no
+  vendor wording; the adapter owns all four, so the module's provider-neutral
+  claim is literal.

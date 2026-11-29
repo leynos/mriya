@@ -1,11 +1,13 @@
 //! Unit tests for Scaleway lifecycle helpers.
 
-use std::{collections::HashMap, time::Duration};
+use std::time::Duration;
 
 use rstest::{fixture, rstest};
-use scaleway_rs::{ScalewayApi, ScalewayImage};
 
-use super::InstanceSnapshot;
+use super::{
+    InstanceSnapshot,
+    image::{Image, ImageRootVolume},
+};
 use crate::{
     BootVolumeMismatch,
     ScalewayConfig,
@@ -50,32 +52,15 @@ struct ImageSpec {
     creation_date: &'static str,
 }
 
-fn image(spec: ImageSpec) -> ScalewayImage {
-    ScalewayImage {
+fn image(spec: ImageSpec) -> Image {
+    Image {
         id: spec.id.to_owned(),
-        name: String::new(),
         arch: spec.arch.to_owned(),
-        creation_date: spec.creation_date.to_owned(),
-        modification_date: String::new(),
-        from_server: None,
-        organization: String::new(),
-        public: true,
         state: spec.state.to_owned(),
-        project: String::new(),
-        tags: vec![],
-        zone: String::new(),
-        // A local root by default: the selection cases are about dates and
-        // sources, not storage, and an empty type would now be refused by the
-        // storage filter before selection ran.
-        root_volume: scaleway_rs::ScalewayImageRootVolume {
-            id: String::new(),
-            name: String::new(),
+        creation_date: spec.creation_date.to_owned(),
+        root_volume: ImageRootVolume {
             size: 10_000_000_000,
             volume_type: String::from("l_ssd"),
-        },
-        default_bootscript: None,
-        extra_volumes: scaleway_rs::ScalewayImageExtraVolumes {
-            volumes: HashMap::new(),
         },
     }
 }
@@ -119,7 +104,6 @@ fn base_request() -> InstanceRequest {
 #[fixture]
 fn backend_fixture() -> ScalewayBackend {
     ScalewayBackend {
-        api: ScalewayApi::new("dummy"),
         instance_api_base: String::from("http://127.0.0.1:9/instance/v1"),
         block_api_base: String::from("http://127.0.0.1:9/block/v1"),
         config: dummy_config(),
@@ -280,6 +264,7 @@ mod wait;
 mod http_stub;
 mod instances;
 mod network;
+mod preflight;
 mod products;
 mod properties;
 mod root_volume;

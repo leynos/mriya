@@ -23,7 +23,10 @@ use super::{
 use crate::{
     backend::InstanceRequest,
     boot_volume::{BootVolumePlan, BootVolumeType},
-    scaleway::types::{Action, Zone},
+    scaleway::{
+        provider_id,
+        types::{Action, Zone},
+    },
 };
 
 /// Suffix `boot` carries on the single volume entry the create request sends.
@@ -109,7 +112,7 @@ impl CreateBootVolume {
     /// `boot: true`.
     fn from_plan(plan: &BootVolumePlan) -> Self {
         Self {
-            volume_type: plan.volume_type.provider_id().to_owned(),
+            volume_type: provider_id(plan.volume_type).to_owned(),
             size: plan.size_bytes,
             boot: true,
         }
@@ -377,5 +380,5 @@ pub(in crate::scaleway) fn reported_volume_type(volume: &CreatedVolume) -> Optio
     volume
         .volume_type
         .as_deref()
-        .and_then(|value| value.parse::<BootVolumeType>().ok())
+        .and_then(|value| crate::scaleway::parse_volume_type(value).ok())
 }

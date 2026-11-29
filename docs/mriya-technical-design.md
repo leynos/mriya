@@ -223,7 +223,8 @@ provisioning) that will guide subsequent optimizations.
   type's general range to SBS could refuse disks that client would otherwise
   send. The API's own SBS contract remains unverified. Each defaulted setting
   is recorded on the plan and printed with its own reason.
-- Named constants and their sources:
+- Named constants and their sources (defined in the Scaleway adapter and
+  supplied to the resolver through `InstanceStorageOffer`):
   - `SBS_MIN_SIZE_BYTES = 5 GB` and `SBS_MAX_SIZE_BYTES = 15 TB`: Scaleway
     Block Storage FAQ, <https://www.scaleway.com/en/docs/block-storage/faq/>.
   - `SBS_DEFAULT_FLOOR_BYTES = 10 GB`: Scaleway Instances API, "Creating an

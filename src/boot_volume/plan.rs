@@ -39,20 +39,6 @@ impl CompatibilityDefault {
     /// For example, a plan defaulted only in size yields `true`.
     #[must_use]
     pub const fn has_default(self) -> bool { self.volume_type || self.size }
-
-    /// The settings that were defaulted, as report text.
-    ///
-    /// For example, a type-only default renders `type` and both defaults
-    /// render `type, size`.
-    #[must_use]
-    pub fn describe(self) -> String {
-        match (self.volume_type, self.size) {
-            (true, true) => String::from("type, size"),
-            (true, false) => String::from("type"),
-            (false, true) => String::from("size"),
-            (false, false) => String::new(),
-        }
-    }
 }
 
 /// A boot-volume choice that satisfies every known constraint.

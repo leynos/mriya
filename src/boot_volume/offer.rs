@@ -50,6 +50,8 @@ impl SizeRange {
 /// let offer = InstanceStorageOffer {
 ///     local: Some(SizeRange::new(10_000_000_000, 100_000_000_000)),
 ///     block_storage: true,
+///     block_storage_bounds: SizeRange::new(5_000_000_000, 15_000_000_000_000),
+///     default_block_storage_floor: 10_000_000_000,
 ///     volumes: SizeRange::new(10_000_000_000, 100_000_000_000),
 ///     architecture: String::from("x86_64"),
 /// };
@@ -61,6 +63,13 @@ pub struct InstanceStorageOffer {
     pub local: Option<SizeRange>,
     /// True when the type can attach Block Storage volumes.
     pub block_storage: bool,
+    /// Range the provider sells for one Block Storage volume.
+    ///
+    /// This is provider policy supplied by the adapter; the resolver applies
+    /// it to an SBS root instead of the type's total-local range.
+    pub block_storage_bounds: SizeRange,
+    /// Capacity a defaulted Block Storage volume will not go below, in bytes.
+    pub default_block_storage_floor: u64,
     /// Range the total size of the type's local volumes must fall within.
     ///
     /// The provider's first-party CLI sums only `l_ssd` volumes against this

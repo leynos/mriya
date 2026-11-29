@@ -30,32 +30,8 @@ use super::{
     SIZE_ALIGNMENT_BYTES,
     decimal_gb_to_bytes,
     offer::{ImageFacts, InstanceStorageOffer, SizeRange},
-    refusal::BootVolumeRefusal,
+    refusal::{BootVolumeRefusal, TypeUnavailableReason},
 };
-
-/// Smallest Block Storage volume Scaleway sells, in bytes.
-///
-/// Source: Scaleway Block Storage FAQ, which states the minimum Block Storage
-/// volume is 5 GB and the maximum is 15 TB
-/// (<https://www.scaleway.com/en/docs/block-storage/faq/>). Expressed in
-/// decimal GB, the unit this backend uses throughout for boot storage.
-pub const SBS_MIN_SIZE_BYTES: u64 = 5_000_000_000;
-
-/// Largest Block Storage volume Scaleway sells, in bytes.
-///
-/// Source: the same FAQ page; 15 TB decimal is 15 * 10^12 bytes. This is a
-/// provider-wide bound, independent of the instance type's own
-/// `volumes_constraint`.
-pub const SBS_MAX_SIZE_BYTES: u64 = 15_000_000_000_000;
-
-/// Capacity a defaulted Block Storage boot volume will not go below, in bytes.
-///
-/// Source: Scaleway Instances API, "Creating an Instance: the volumes object",
-/// which states that an image label defaults to an `sbs_volume` "the size of
-/// the OS (typically 10GB in most cases)". Defaulting to at least 10 GB
-/// reproduces the documented behaviour instead of producing a disk smaller
-/// than the operating system it must hold.
-pub const SBS_DEFAULT_FLOOR_BYTES: u64 = 10_000_000_000;
 
 /// Everything one resolution needs.
 ///
@@ -200,7 +176,7 @@ impl Resolution<'_> {
                 min_size: local.min_size.max(self.offer.volumes.min_size),
                 max_size: local.max_size.min(self.offer.volumes.max_size),
             }),
-            BootVolumeType::Sbs => Some(SizeRange::new(SBS_MIN_SIZE_BYTES, SBS_MAX_SIZE_BYTES)),
+            BootVolumeType::Sbs => Some(self.offer.block_storage_bounds),
         }
     }
 
@@ -231,17 +207,16 @@ impl Resolution<'_> {
         if !self.offers(wanted) {
             return Err(BootVolumeRefusal::TypeUnavailable {
                 volume_type: wanted,
-                reason: String::from("the instance type does not offer this storage"),
+                reason: TypeUnavailableReason::InstanceTypeLacksStorage,
             });
         }
         if !self.image.storage.supports(wanted) {
             return Err(BootVolumeRefusal::TypeUnavailable {
                 volume_type: wanted,
-                reason: format!(
-                    "image root type '{}' supports {}",
-                    self.image.volume_type,
-                    self.image.storage.describe()
-                ),
+                reason: TypeUnavailableReason::ImageCannotBack {
+                    image_volume_type: self.image.volume_type.to_owned(),
+                    supported: self.image.storage,
+                },
             });
         }
         Ok(())
@@ -283,18 +258,34 @@ impl Resolution<'_> {
     /// Local defaults to the maximum the local and general ranges allow, which
     /// is what the provider does for a marketplace image ID on a local-storage
     /// type. Block Storage defaults to the larger of the image's root volume
-    /// and [`SBS_DEFAULT_FLOOR_BYTES`], rounded up to a whole decimal gigabyte
-    /// and bounded by the provider-wide Block Storage range.
+    /// and the offer's default floor, rounded up to a whole decimal gigabyte
+    /// and bounded by the offer's Block Storage range.
     fn default_size(&self, volume_type: BootVolumeType) -> Result<u64, BootVolumeRefusal> {
         let bounds = self.bounds_or_unavailable(volume_type)?;
 
-        Ok(match volume_type {
-            BootVolumeType::Local => bounds.max_size,
+        match volume_type {
+            BootVolumeType::Local => Ok(bounds.max_size),
             BootVolumeType::Sbs => {
-                let floor = self.image.size_bytes.max(SBS_DEFAULT_FLOOR_BYTES);
-                round_up_to_decimal_gb(floor).clamp(bounds.min_size, bounds.max_size)
+                let floor = self
+                    .image
+                    .size_bytes
+                    .max(self.offer.default_block_storage_floor);
+                if floor > bounds.max_size {
+                    return Err(BootVolumeRefusal::ImageTooLarge {
+                        volume_type,
+                        size_bytes: self.image.size_bytes,
+                        max_size: bounds.max_size,
+                    });
+                }
+                let rounded =
+                    round_up_to_decimal_gb(floor).ok_or(BootVolumeRefusal::ImageTooLarge {
+                        volume_type,
+                        size_bytes: self.image.size_bytes,
+                        max_size: bounds.max_size,
+                    })?;
+                Ok(rounded.clamp(bounds.min_size, bounds.max_size))
             }
-        })
+        }
     }
 
     /// Returns the type's bounds, or the refusal that says it publishes none.
@@ -306,12 +297,12 @@ impl Resolution<'_> {
         &self,
         volume_type: BootVolumeType,
     ) -> Result<SizeRange, BootVolumeRefusal> {
-        let bounds =
-            self.bounds(volume_type)
-                .ok_or_else(|| BootVolumeRefusal::TypeUnavailable {
-                    volume_type,
-                    reason: String::from("the instance type publishes no size range for it"),
-                })?;
+        let bounds = self
+            .bounds(volume_type)
+            .ok_or(BootVolumeRefusal::TypeUnavailable {
+                volume_type,
+                reason: TypeUnavailableReason::InstanceTypeLacksStorage,
+            })?;
         if bounds.min_size > bounds.max_size {
             return Err(BootVolumeRefusal::EmptyRange {
                 volume_type,
@@ -326,9 +317,12 @@ impl Resolution<'_> {
 /// Rounds a byte size up to the next whole decimal gigabyte.
 ///
 /// For example, `20_000_000_001` becomes `21_000_000_000`, and an exact multiple is
-/// unchanged.
-const fn round_up_to_decimal_gb(size_bytes: u64) -> u64 {
-    size_bytes.div_ceil(BYTES_PER_DECIMAL_GB) * BYTES_PER_DECIMAL_GB
+/// unchanged. Returns `None` when the rounded value cannot be represented,
+/// which a caller reports as a refusal rather than a panic.
+const fn round_up_to_decimal_gb(size_bytes: u64) -> Option<u64> {
+    size_bytes
+        .div_ceil(BYTES_PER_DECIMAL_GB)
+        .checked_mul(BYTES_PER_DECIMAL_GB)
 }
 
 /// Refuses a size the provider would reject as misaligned.

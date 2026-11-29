@@ -129,8 +129,6 @@ struct ExpectedRoutes {
     value: &'static str,
     /// Environment variable expected.
     env_var: &'static str,
-    /// TOML key expected.
-    toml_key: &'static str,
 }
 
 /// A value the provider cannot accept is refused, naming the environment
@@ -141,7 +139,6 @@ struct ExpectedRoutes {
     ExpectedRoutes {
         value: "b_ssd",
         env_var: "SCW_BOOT_VOLUME_TYPE",
-        toml_key: "boot_volume_type",
     }
 )]
 #[case::zero_size(
@@ -149,7 +146,6 @@ struct ExpectedRoutes {
     ExpectedRoutes {
         value: "",
         env_var: "SCW_BOOT_VOLUME_SIZE_GB",
-        toml_key: "boot_volume_size_gb",
     }
 )]
 fn invalid_boot_volume_settings_name_both_routes(
@@ -176,7 +172,10 @@ fn invalid_boot_volume_settings_name_both_routes(
         assert!(message.contains(routes.value), "{message}");
     }
     assert!(message.contains(routes.env_var), "{message}");
-    assert!(message.contains(routes.toml_key), "{message}");
+    assert!(
+        !message.contains("mriya.toml"),
+        "the inactive file route must not be advised: {message}"
+    );
 }
 
 /// A blank boot-volume type is treated as unset rather than refused, so an

@@ -8,7 +8,7 @@
 
 use thiserror::Error;
 
-use super::{BootVolumePlan, BootVolumeType, format_size};
+use super::{BootVolumePlan, BootVolumeType};
 
 /// The root volume an instance actually reports after creation.
 ///
@@ -24,7 +24,7 @@ use super::{BootVolumePlan, BootVolumeType, format_size};
 ///     volume_type: BootVolumeType::Local,
 ///     size_bytes: 20_000_000_000,
 /// };
-/// assert_eq!(root.volume_type.provider_id(), "l_ssd");
+/// assert_eq!(root.volume_type.label(), "local");
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RootVolume {
@@ -81,21 +81,24 @@ pub enum BootVolumeMismatch {
         instance_id: String,
     },
     /// Raised when the reported type or size differs from the plan.
-    // thiserror 1.x accepts only a literal here, so the line is joined with a
-    // continuation escape; `concat!` is rejected outright.
     #[error(
-        "instance {instance_id} root volume {volume_id} is {actual}, but the plan \
-         requested {expected}"
+        "instance {instance_id} root volume {volume_id} is {actual_type:?} at \
+         {actual_size_bytes} bytes, but the plan requested {expected_type:?} at \
+         {expected_size_bytes} bytes"
     )]
     Differs {
         /// Instance holding the root volume.
         instance_id: String,
         /// Provider identifier of the root volume.
         volume_id: String,
-        /// What the plan asked for, already formatted.
-        expected: String,
-        /// What the provider reported, already formatted.
-        actual: String,
+        /// Storage type the plan asked for.
+        expected_type: BootVolumeType,
+        /// Capacity the plan asked for, in bytes.
+        expected_size_bytes: u64,
+        /// Storage type the provider reported.
+        actual_type: BootVolumeType,
+        /// Capacity the provider reported, in bytes.
+        actual_size_bytes: u64,
     },
 }
 
@@ -110,16 +113,10 @@ impl BootVolumeMismatch {
         Self::Differs {
             instance_id: instance_id.to_owned(),
             volume_id: root.id.clone(),
-            expected: format!(
-                "{} {}",
-                plan.volume_type.provider_id(),
-                format_size(plan.size_bytes)
-            ),
-            actual: format!(
-                "{} {}",
-                root.volume_type.provider_id(),
-                format_size(root.size_bytes)
-            ),
+            expected_type: plan.volume_type,
+            expected_size_bytes: plan.size_bytes,
+            actual_type: root.volume_type,
+            actual_size_bytes: root.size_bytes,
         }
     }
 }

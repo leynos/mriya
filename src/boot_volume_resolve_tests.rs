@@ -15,7 +15,6 @@ use super::{
     ImageFacts,
     InstanceStorageOffer,
     Resolution,
-    SBS_DEFAULT_FLOOR_BYTES,
     SizeRange,
     resolve_boot_volume,
 };
@@ -24,11 +23,22 @@ use crate::boot_volume::ImageStorage;
 /// One decimal gigabyte in bytes.
 const GB: u64 = 1_000_000_000;
 
+/// Provider-wide Block Storage bounds used by these fixtures.
+const SBS_MIN: u64 = 5 * GB;
+
+/// Largest provider-wide Block Storage size.
+const SBS_MAX: u64 = 15_000 * GB;
+
+/// Capacity a defaulted Block Storage volume will not go below.
+const SBS_FLOOR: u64 = 10 * GB;
+
 /// A type offering 20–40 GB local and a 10–100 GB general range.
 fn dual_offer() -> InstanceStorageOffer {
     InstanceStorageOffer {
         local: Some(SizeRange::new(20 * GB, 40 * GB)),
         block_storage: true,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
         volumes: SizeRange::new(10 * GB, 100 * GB),
         architecture: String::from("x86_64"),
     }
@@ -39,6 +49,8 @@ fn sbs_only_offer() -> InstanceStorageOffer {
     InstanceStorageOffer {
         local: None,
         block_storage: true,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
         volumes: SizeRange::new(10 * GB, 100 * GB),
         architecture: String::from("x86_64"),
     }
@@ -121,7 +133,7 @@ fn unset_sbs_size_defaults_to_the_floor() {
     let plan = resolve(request, &dual_offer(), dual_image())
         .expect("the Block Storage default should resolve");
 
-    assert_eq!(plan.size_bytes, SBS_DEFAULT_FLOOR_BYTES);
+    assert_eq!(plan.size_bytes, SBS_FLOOR);
     assert_eq!(
         plan.compatibility_default,
         CompatibilityDefault {
@@ -154,6 +166,8 @@ fn unset_sbs_size_ignores_the_general_maximum() {
     let offer = InstanceStorageOffer {
         local: None,
         block_storage: true,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
         volumes: SizeRange::new(5 * GB, 8 * GB),
         architecture: String::from("x86_64"),
     };
@@ -164,7 +178,7 @@ fn unset_sbs_size_ignores_the_general_maximum() {
     let plan = resolve(request, &offer, dual_image()).expect("the default is inside SBS bounds");
 
     assert_eq!(
-        plan.size_bytes, SBS_DEFAULT_FLOOR_BYTES,
+        plan.size_bytes, SBS_FLOOR,
         "the documented 10 GB floor is not clamped to the local general maximum"
     );
 }
@@ -176,6 +190,8 @@ fn empty_local_range_is_refused() {
     let offer = InstanceStorageOffer {
         local: Some(SizeRange::new(GB, 2 * GB)),
         block_storage: true,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
         volumes: SizeRange::new(10 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };
@@ -193,6 +209,24 @@ fn empty_local_range_is_refused() {
                 ..
             }
         ),
+        "{error:?}"
+    );
+}
+
+/// An image larger than the Block Storage maximum is refused instead of
+/// overflowing the default rounding.
+#[test]
+fn sbs_default_rejects_an_image_above_the_provider_maximum() {
+    let offer = sbs_only_offer();
+    let huge = image(u64::MAX, ImageStorage::new(false, true), "sbs_snapshot");
+    let request = BootVolumeRequest {
+        volume_type: Some(BootVolumeType::Sbs),
+        size_gb: None,
+    };
+    let error = resolve(request, &offer, huge).expect_err("the image cannot fit");
+
+    assert!(
+        matches!(error, BootVolumeRefusal::ImageTooLarge { .. }),
         "{error:?}"
     );
 }

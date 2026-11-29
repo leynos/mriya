@@ -55,7 +55,7 @@ impl ScalewayBackend {
                 let volume_type = volume
                     .volume_type
                     .as_deref()
-                    .and_then(|value| value.parse::<crate::boot_volume::BootVolumeType>().ok());
+                    .and_then(|value| crate::scaleway::parse_volume_type(value).ok());
                 (volume.id.clone(), volume_type)
             })
             .ok_or_else(|| ScalewayBackendError::VolumeNotFound {

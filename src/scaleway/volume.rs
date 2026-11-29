@@ -35,7 +35,7 @@ impl VolumeAttachment {
             boot: true,
             volume_type: volume_type
                 .filter(|kind| *kind == crate::boot_volume::BootVolumeType::Sbs)
-                .map(|kind| kind.provider_id().to_owned()),
+                .map(|kind| crate::scaleway::provider_id(kind).to_owned()),
         }
     }
 
