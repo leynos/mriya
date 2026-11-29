@@ -52,6 +52,7 @@ impl SizeRange {
 ///     block_storage: true,
 ///     block_storage_bounds: SizeRange::new(5_000_000_000, 15_000_000_000_000),
 ///     default_block_storage_floor: 10_000_000_000,
+///     alignment_bytes: 512,
 ///     volumes: SizeRange::new(10_000_000_000, 100_000_000_000),
 ///     architecture: String::from("x86_64"),
 /// };
@@ -70,6 +71,8 @@ pub struct InstanceStorageOffer {
     pub block_storage_bounds: SizeRange,
     /// Capacity a defaulted Block Storage volume will not go below, in bytes.
     pub default_block_storage_floor: u64,
+    /// Increment every requested size must be a multiple of, in bytes.
+    pub alignment_bytes: u64,
     /// Range the total size of the type's local volumes must fall within.
     ///
     /// The provider's first-party CLI sums only `l_ssd` volumes against this

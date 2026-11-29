@@ -127,8 +127,9 @@ Invariants:
 
 Lemmas:
 
-- `BootVolumeType::from_str` and `Display` round-trip every supported
-  provider identifier, and reject unknown ones.
+- `parse_volume_type` and `provider_id` in the Scaleway adapter round-trip
+  every supported provider identifier and reject unknown ones; the domain enum
+  carries neutral variants and no provider parser.
 - Decimal-GB conversion is exact and overflow-checked for every `u32` input.
 
 Axioms (external interfaces, taken as given): the published OpenAPI schemas
@@ -346,11 +347,11 @@ Update `docs/users-guide.md` and `docs/mriya-technical-design.md`, add
   may omit the boot flag, and `CreatedVolume`'s boolean default cannot tell an
   omitted flag from an explicit `false`, so tightening only the live check
   would reject a valid response shape.
-- Decision: leave the `[scaleway]` mention in configuration error messages,
-  while the new field docs name the environment variable as the working route.
-  Rationale: every existing configuration error uses the same wording, the gap
-  is tracked in issue #195, and changing one message in isolation would make
-  the suite inconsistent.
+- Decision: boot-volume configuration diagnostics name only the working
+  `SCW_*` variables, while the remaining configuration errors keep their
+  existing `[scaleway]` mention. Rationale: the boot fields are new, so their
+  guidance can be correct from the start; changing every other message is issue
+  #195's scope, and the field docs record the gap.
 - Decision: apply the general `volumes_constraint` to local roots by
   intersecting it with the per-volume `l_ssd` range, and bound Block Storage
   roots by the provider-wide 5 GB–15 TB range alone. Rationale: Scaleway's

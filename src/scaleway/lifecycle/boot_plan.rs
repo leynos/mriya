@@ -47,6 +47,9 @@ pub(in crate::scaleway) const SBS_MAX_SIZE_BYTES: u64 = 15_000_000_000_000;
 /// the OS (typically 10GB in most cases)".
 pub(in crate::scaleway) const SBS_DEFAULT_FLOOR_BYTES: u64 = 10_000_000_000;
 
+/// Smallest size increment the provider accepts, in bytes.
+pub(in crate::scaleway) const SIZE_ALIGNMENT_BYTES: u64 = 512;
+
 /// The facts resolution needs about the image being booted.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::scaleway) struct ImageFacts<'a> {
@@ -150,6 +153,7 @@ fn storage_offer(product: &ProductServerType) -> InstanceStorageOffer {
         block_storage: product.supports_block_storage(),
         block_storage_bounds: SizeRange::new(SBS_MIN_SIZE_BYTES, SBS_MAX_SIZE_BYTES),
         default_block_storage_floor: SBS_DEFAULT_FLOOR_BYTES,
+        alignment_bytes: SIZE_ALIGNMENT_BYTES,
         volumes: SizeRange::new(
             product.volumes_constraint.min_size,
             product.volumes_constraint.max_size,
@@ -174,7 +178,7 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
             reason,
         } => ScalewayBackendError::BootVolumeTypeUnavailable {
             instance_type: instance_type.to_owned(),
-            volume_type,
+            volume_type: provider_id(volume_type).to_owned(),
             reason: describe_unavailable(reason),
         },
         BootVolumeRefusal::BelowImageSize {
@@ -183,7 +187,7 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
             image_size_bytes,
         } => ScalewayBackendError::BootVolumeBelowImageSize {
             instance_type: instance_type.to_owned(),
-            volume_type,
+            volume_type: provider_id(volume_type).to_owned(),
             size_bytes,
             image_size_bytes,
         },
@@ -194,7 +198,7 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
             max_size,
         } => ScalewayBackendError::BootVolumeSizeOutOfBounds {
             instance_type: instance_type.to_owned(),
-            volume_type,
+            volume_type: provider_id(volume_type).to_owned(),
             size_bytes,
             min_size,
             max_size,
@@ -204,10 +208,7 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
             min_size,
             max_size,
         } => ScalewayBackendError::BootVolumeInvalid {
-            message: format!(
-                "instance type '{instance_type}' publishes an empty {volume_type} range: \
-                 {min_size}..={max_size} bytes"
-            ),
+            message: empty_range_message(instance_type, volume_type, min_size, max_size),
         },
         BootVolumeRefusal::UnalignedSize {
             size_bytes,
@@ -250,6 +251,20 @@ fn image_too_large_message(volume_type: BootVolumeType, size_bytes: u64, max_siz
     format!(
         "image root volume of {size_bytes} bytes exceeds the {max_size} byte \
          maximum for a {} boot volume",
+        provider_id(volume_type)
+    )
+}
+
+/// Formats an empty-range refusal with the provider's identifier.
+fn empty_range_message(
+    instance_type: &str,
+    volume_type: BootVolumeType,
+    min_size: u64,
+    max_size: u64,
+) -> String {
+    format!(
+        "instance type '{instance_type}' publishes an empty {} range: \
+         {min_size}..={max_size} bytes",
         provider_id(volume_type)
     )
 }

@@ -4,8 +4,6 @@
 //! type or the image identifier: a backend adapter adds those when it maps the
 //! refusal into its own error, so the domain stays free of provider wording.
 
-use std::fmt::{Display, Formatter};
-
 use thiserror::Error;
 
 use super::{BootVolumeError, BootVolumeType, ImageStorage};
@@ -24,36 +22,6 @@ pub enum TypeUnavailableReason {
     },
 }
 
-impl Display for TypeUnavailableReason {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InstanceTypeLacksStorage => {
-                formatter.write_str("the instance type does not offer this storage")
-            }
-            Self::ImageCannotBack {
-                image_volume_type,
-                supported,
-            } => write!(
-                formatter,
-                "image root type '{image_volume_type}' supports {}",
-                storage_labels(*supported)
-            ),
-        }
-    }
-}
-
-/// Names the storage kinds an image can back, without provider identifiers.
-///
-/// For example, a local-only image yields `local storage`.
-const fn storage_labels(storage: ImageStorage) -> &'static str {
-    match (storage.local, storage.sbs) {
-        (true, true) => "local and Block Storage",
-        (true, false) => "local storage",
-        (false, true) => "Block Storage",
-        (false, false) => "no storage",
-    }
-}
-
 /// Why resolution refused a request.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum BootVolumeRefusal {
@@ -69,7 +37,7 @@ pub enum BootVolumeRefusal {
         offered_arch: String,
     },
     /// The storage type is unavailable on the instance type or image.
-    #[error("cannot use a {volume_type:?} boot volume: {reason}")]
+    #[error("cannot use a {volume_type:?} boot volume")]
     TypeUnavailable {
         /// Storage type that cannot be used.
         volume_type: BootVolumeType,

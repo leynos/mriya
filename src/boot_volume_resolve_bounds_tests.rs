@@ -33,6 +33,7 @@ fn sbs_request_without_block_storage_is_refused() {
         block_storage: false,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 512,
         volumes: SizeRange::new(10 * GB, 100 * GB),
         architecture: String::from("x86_64"),
     };
@@ -132,6 +133,7 @@ fn sbs_size_above_the_general_maximum_is_accepted() {
         block_storage: true,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 512,
         volumes: SizeRange::new(10 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };
@@ -151,6 +153,7 @@ fn local_size_above_the_general_maximum_is_refused() {
         block_storage: true,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 512,
         volumes: SizeRange::new(20 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };
@@ -181,6 +184,7 @@ fn local_default_respects_the_general_maximum() {
         block_storage: true,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 512,
         volumes: SizeRange::new(20 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };

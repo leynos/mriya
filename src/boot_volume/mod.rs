@@ -31,7 +31,7 @@ mod resolve;
 mod types;
 
 pub use allocation::{BootVolumeAllocation, BootVolumeMismatch, RootVolume};
-pub use measurement::{BYTES_PER_DECIMAL_GB, SIZE_ALIGNMENT_BYTES, decimal_gb_to_bytes};
+pub use measurement::{BYTES_PER_DECIMAL_GB, decimal_gb_to_bytes};
 pub use offer::{ImageFacts, InstanceStorageOffer, SizeRange};
 pub use plan::{BootVolumePlan, CompatibilityDefault};
 pub use refusal::{BootVolumeRefusal, TypeUnavailableReason};

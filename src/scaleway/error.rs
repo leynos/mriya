@@ -70,7 +70,7 @@ pub enum ScalewayBackendError {
         /// Requested commercial type.
         instance_type: String,
         /// Storage type that cannot be used.
-        volume_type: BootVolumeType,
+        volume_type: String,
         /// Why the combination is refused.
         reason: String,
     },
@@ -85,7 +85,7 @@ pub enum ScalewayBackendError {
         /// Requested commercial type.
         instance_type: String,
         /// Storage type being planned.
-        volume_type: BootVolumeType,
+        volume_type: String,
         /// Requested size in bytes.
         size_bytes: u64,
         /// Image root size in bytes.
@@ -101,7 +101,7 @@ pub enum ScalewayBackendError {
         /// Requested commercial type.
         instance_type: String,
         /// Storage type being planned.
-        volume_type: BootVolumeType,
+        volume_type: String,
         /// Requested size in bytes.
         size_bytes: u64,
         /// Smallest accepted size in bytes.
@@ -272,7 +272,7 @@ pub enum ScalewayBackendError {
      '{observed}', which cannot back {requested}",
     requested = requested.map_or_else(
         || String::from("any boot volume"),
-        |kind| format!("a {kind} boot volume"),
+        |kind| format!("a {} boot volume", provider_id(kind)),
     )
 )]
 pub struct ImageStorageIncompatibleDetails {

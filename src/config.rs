@@ -225,16 +225,14 @@ impl ScalewayConfig {
             })
             .transpose()?;
 
-        if self.boot_volume_size_gb == Some(0) {
-            return Err(ConfigError::Parse(String::from(
-                "boot volume size must be greater than zero: set SCW_BOOT_VOLUME_SIZE_GB",
-            )));
-        }
-
-        Ok(BootVolumeRequest {
+        let request = BootVolumeRequest {
             volume_type,
             size_gb: self.boot_volume_size_gb,
-        })
+        };
+        request
+            .validate()
+            .map_err(|error| ConfigError::Parse(format!("{error}: set SCW_BOOT_VOLUME_SIZE_GB")))?;
+        Ok(request)
     }
 
     /// Resolves the inline and file settings into user-data, rewording each

@@ -53,9 +53,9 @@ fn ensure_record_matches_plan(
     Err(format!(
         "instance {} recorded {} / {} bytes, but the plan asked for {} / {} bytes",
         handle.id,
-        record.root.volume_type,
+        cases::provider_id(record.root.volume_type),
         record.root.size_bytes,
-        plan.volume_type,
+        cases::provider_id(plan.volume_type),
         plan.size_bytes
     ))
 }

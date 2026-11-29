@@ -39,6 +39,7 @@ fn offer_with_local(local: Option<SizeRange>) -> InstanceStorageOffer {
         block_storage: true,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 512,
         volumes: SizeRange::new(10 * GB, 100 * GB),
         architecture: String::from("x86_64"),
     }
@@ -162,6 +163,7 @@ fn unset_sbs_size_ignores_the_general_maximum() {
         block_storage: true,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 512,
         volumes: SizeRange::new(5 * GB, 8 * GB),
         architecture: String::from("x86_64"),
     };
@@ -186,6 +188,7 @@ fn empty_local_range_is_refused() {
         block_storage: true,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 512,
         volumes: SizeRange::new(10 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };

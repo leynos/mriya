@@ -4,15 +4,7 @@
 //! that knows the provider's `l_ssd` and `sbs_volume` vocabulary, so a
 //! configuration parser, a create payload, and a report all agree on it.
 
-use std::fmt::{Display, Formatter};
-
 use crate::boot_volume::{BootVolumeError, BootVolumeType, ImageStorage};
-
-impl Display for BootVolumeType {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(provider_id(*self))
-    }
-}
 
 /// The provider's identifier for `volume_type`.
 ///
@@ -52,5 +44,33 @@ pub(crate) fn describe_image_storage(storage: ImageStorage) -> String {
         (true, false) => String::from("l_ssd"),
         (false, true) => String::from("sbs_volume"),
         (false, false) => String::from("none"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Provider-identifier round-trips.
+
+    use rstest::rstest;
+
+    use super::{parse_volume_type, provider_id};
+    use crate::boot_volume::{BootVolumeError, BootVolumeType};
+
+    /// Each supported identifier round-trips through the adapter mapping.
+    #[rstest]
+    #[case::local("l_ssd", BootVolumeType::Local)]
+    #[case::sbs("sbs_volume", BootVolumeType::Sbs)]
+    fn provider_identifiers_round_trip(#[case] id: &str, #[case] kind: BootVolumeType) {
+        assert_eq!(provider_id(kind), id);
+        assert_eq!(parse_volume_type(id), Ok(kind));
+    }
+
+    /// An identifier the provider no longer accepts is refused by name.
+    #[test]
+    fn unknown_provider_identifier_is_refused() {
+        assert_eq!(
+            parse_volume_type("b_ssd"),
+            Err(BootVolumeError::UnknownType(String::from("b_ssd")))
+        );
     }
 }

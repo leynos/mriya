@@ -27,7 +27,6 @@ use super::{
     BootVolumeRequest,
     BootVolumeType,
     CompatibilityDefault,
-    SIZE_ALIGNMENT_BYTES,
     decimal_gb_to_bytes,
     offer::{ImageFacts, InstanceStorageOffer, SizeRange},
     refusal::{BootVolumeRefusal, TypeUnavailableReason},
@@ -137,7 +136,7 @@ pub fn resolve_boot_volume(
 
     let (volume_type, type_was_defaulted) = resolution.choose_type()?;
     let size_bytes = resolution.choose_size(volume_type)?;
-    ensure_aligned(size_bytes)?;
+    ensure_aligned(size_bytes, resolution.offer.alignment_bytes)?;
 
     Ok(BootVolumePlan::new(
         volume_type,
@@ -333,13 +332,13 @@ const fn round_up_to_decimal_gb(size_bytes: u64) -> Option<u64> {
 /// size this policy constructs from whole gigabytes is already aligned. This
 /// check exists for sizes that come from the catalogue instead, such as a
 /// local default taken from a type's published maximum.
-const fn ensure_aligned(size_bytes: u64) -> Result<(), BootVolumeRefusal> {
-    if size_bytes.is_multiple_of(SIZE_ALIGNMENT_BYTES) {
+const fn ensure_aligned(size_bytes: u64, alignment: u64) -> Result<(), BootVolumeRefusal> {
+    if size_bytes.is_multiple_of(alignment) {
         return Ok(());
     }
     Err(BootVolumeRefusal::UnalignedSize {
         size_bytes,
-        alignment: SIZE_ALIGNMENT_BYTES,
+        alignment,
     })
 }
 

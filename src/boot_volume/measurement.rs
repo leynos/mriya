@@ -13,12 +13,6 @@ use super::BootVolumeError;
 /// Bytes in one decimal gigabyte (10^9), the unit used for boot-volume sizes.
 pub const BYTES_PER_DECIMAL_GB: u64 = 1_000_000_000;
 
-/// Smallest volume increment the provider accepts, in bytes.
-///
-/// Scaleway's `VolumeServerTemplate.size` documentation states "Disk size of
-/// the volume, must be a multiple of 512. (in bytes)".
-pub const SIZE_ALIGNMENT_BYTES: u64 = 512;
-
 /// Converts a capacity in decimal gigabytes to bytes, checked for overflow.
 ///
 /// # Errors

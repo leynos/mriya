@@ -7,7 +7,7 @@
 
 use thiserror::Error;
 
-use super::{BootVolumeType, SIZE_ALIGNMENT_BYTES};
+use super::BootVolumeType;
 
 /// The storage kinds an image can be booted from.
 ///
@@ -69,7 +69,9 @@ pub enum BootVolumeError {
     },
     /// Raised when a computed byte size is not a multiple of the provider's
     /// 512-byte increment.
-    #[error("boot volume size {size_bytes} bytes is not a multiple of {SIZE_ALIGNMENT_BYTES}")]
+    #[error(
+        "boot volume size {size_bytes} bytes is not a multiple of the provider's size increment"
+    )]
     UnalignedSize {
         /// The size that failed alignment.
         size_bytes: u64,

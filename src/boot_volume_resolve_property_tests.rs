@@ -15,7 +15,6 @@ use super::{
     ImageFacts,
     InstanceStorageOffer,
     Resolution,
-    SIZE_ALIGNMENT_BYTES,
     SizeRange,
     resolve_boot_volume,
 };
@@ -23,6 +22,9 @@ use crate::boot_volume::ImageStorage;
 
 /// One decimal gigabyte in bytes.
 const GB: u64 = 1_000_000_000;
+
+/// Size increment the fixtures use.
+const ALIGNMENT: u64 = 512;
 
 /// Upper bound for arbitrary generated sizes: 20 TB.
 const MAX_BYTES: u64 = 20_000_000_000_000;
@@ -76,6 +78,7 @@ fn offer_for_requested_architecture(
         block_storage,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 512,
         volumes,
         architecture: String::from(ARCHITECTURE),
     }
@@ -199,7 +202,7 @@ proptest! {
                 plan.size_bytes
             );
             prop_assert!(
-                plan.size_bytes.is_multiple_of(SIZE_ALIGNMENT_BYTES),
+                plan.size_bytes.is_multiple_of(ALIGNMENT),
                 "a plan must be 512-byte aligned"
             );
         }
@@ -260,7 +263,7 @@ proptest! {
         let plan = resolve(&case.request, &case.offer, case.image)
             .expect("a feasible explicit case must resolve");
         prop_assert!(plan.size_bytes >= case.image.size_bytes);
-        prop_assert!(plan.size_bytes.is_multiple_of(SIZE_ALIGNMENT_BYTES));
+        prop_assert!(plan.size_bytes.is_multiple_of(ALIGNMENT));
         let requested = u64::from(
             case.request.size_gb.expect("the case names a size")
         ) * GB;
@@ -347,6 +350,7 @@ proptest! {
             block_storage: true,
             block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
             default_block_storage_floor: SBS_FLOOR,
+            alignment_bytes: 512,
             volumes: SizeRange::new(10 * GB, 100 * GB),
             architecture: String::from(offered),
         };

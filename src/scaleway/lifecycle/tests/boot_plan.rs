@@ -62,8 +62,8 @@ enum Refusal {
     },
     /// The storage type is not available for this instance type or image.
     TypeUnavailable {
-        /// The storage type that was refused.
-        volume_type: BootVolumeType,
+        /// Provider identifier of the storage type that was refused.
+        volume_type: String,
     },
     /// Any other refusal, named by its rendered message.
     Other(String),
@@ -83,7 +83,7 @@ impl Refusal {
             }
             ScalewayBackendError::BootVolumeTypeUnavailable { volume_type, .. } => {
                 Self::TypeUnavailable {
-                    volume_type: *volume_type,
+                    volume_type: volume_type.clone(),
                 }
             }
             other => Self::Other(other.to_string()),
@@ -142,13 +142,13 @@ fn explicit_plan_inside_bounds_is_accepted(
     request(BootVolumeType::Local, 20),
     product("x86_64", general_range(), None, Some(true)),
     local_image(),
-    Refusal::TypeUnavailable { volume_type: BootVolumeType::Local },
+    Refusal::TypeUnavailable { volume_type: String::from("l_ssd") },
 )]
 #[case::no_block_storage(
     request(BootVolumeType::Sbs, 20),
     product("x86_64", general_range(), Some(local_range()), Some(false)),
     sbs_image(),
-    Refusal::TypeUnavailable { volume_type: BootVolumeType::Sbs },
+    Refusal::TypeUnavailable { volume_type: String::from("sbs_volume") },
 )]
 fn a_refused_request_names_its_rule(
     #[case] request: BootVolumeRequest,
