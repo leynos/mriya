@@ -441,10 +441,11 @@ teardown also fails. A teardown failure leaves the server's final state
 unknown: the delete may have succeeded before the poll failed, or the server
 may still exist and be billable, so check the provider console. A failure
 during instance creation itself, after the server request succeeds but before a
-handle is returned, has no handle to destroy. `mriya init` never deletes the
-volume it created either: a failed run can leave an unrecorded volume that only
-manual cleanup removes, because the janitor sweeps only resources carrying a
-`mriya-test-run-<id>` tag.
+handle is returned, is cleaned up when the response still names the server; a
+response whose identifier cannot be recovered can leave one behind.
+`mriya init` never deletes the volume it created either: a failed run can leave
+an unrecorded volume that only manual cleanup removes, because the janitor
+sweeps only resources carrying a `mriya-test-run-<id>` tag.
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has
