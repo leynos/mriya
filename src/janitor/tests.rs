@@ -210,3 +210,96 @@ fn sweep_surfaces_runner_failures() {
     let err = janitor.sweep().expect_err("sweep should fail");
     assert!(matches!(err, JanitorError::Runner(_)));
 }
+
+/// Builds a server listing whose root volume is an SBS volume.
+fn json_sbs_server(server_id: &str, root_id: &str, tag: &str) -> String {
+    serde_json::json!({
+        "servers": [{
+            "id": server_id,
+            "zone": "fr-par-1",
+            "tags": [tag],
+            "volumes": {
+                "0": {"id": root_id, "zone": "fr-par-1", "volume_type": "sbs_volume"}
+            }
+        }],
+        "total_count": 1
+    })
+    .to_string()
+}
+
+#[rstest]
+fn sweep_deletes_an_sbs_root_through_the_block_api() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+    let tag = cfg.test_run_tag();
+    // list servers
+    runner.push_output(Some(0), json_sbs_server("srv-a", "sbs-root", &tag), "");
+    // delete server
+    runner.push_success();
+    // instance volume inventory (SBS roots are not listed here)
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // block volume inventory contains the recorded root
+    runner.push_output(Some(0), json_volumes(&[("sbs-root", "fr-par-1", &[])]), "");
+    // delete the SBS root through the block API
+    runner.push_success();
+    // post-delete inventories: both are empty
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // the tagged-volume sweep lists block volumes
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // ensure: no tagged servers or volumes remain
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // ensure: both volume inventories are empty
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+
+    let janitor = Janitor::new(cfg, runner.clone());
+    let summary = janitor.sweep().expect("the sweep must succeed");
+    assert_eq!(summary.deleted_servers, 1);
+
+    assert!(
+        runner.invocations().iter().any(|call| {
+            call.args.iter().any(|arg| arg.to_string_lossy() == "block")
+                && call
+                    .args
+                    .iter()
+                    .any(|arg| arg.to_string_lossy() == "sbs-root")
+        }),
+        "the SBS root must be deleted through the block API"
+    );
+}
+
+#[rstest]
+fn sweep_reports_an_sbs_root_that_survives_deletion() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+    let tag = cfg.test_run_tag();
+    runner.push_output(Some(0), json_sbs_server("srv-a", "sbs-root", &tag), "");
+    runner.push_success(); // delete server
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[("sbs-root", "fr-par-1", &[])]), "");
+    runner.push_success(); // delete attempt succeeds
+    // post-delete inventories: the Instance inventory is empty
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // post-delete inventories: the Block inventory still holds the root
+    runner.push_output(Some(0), json_volumes(&[("sbs-root", "fr-par-1", &[])]), "");
+    // the tagged-volume sweep lists Block volumes
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // ensure: no tagged servers or volumes remain
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // ensure: the Instance inventory is empty
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // ensure: the Block inventory still holds the root
+    runner.push_output(Some(0), json_volumes(&[("sbs-root", "fr-par-1", &[])]), "");
+
+    let janitor = Janitor::new(cfg, runner);
+    let error = janitor
+        .sweep()
+        .expect_err("a surviving root must fail the sweep");
+    let JanitorError::NotClean { message } = error else {
+        panic!("expected NotClean, got {error:?}");
+    };
+    assert!(message.contains("sbs-root@fr-par-1"), "{message}");
+}

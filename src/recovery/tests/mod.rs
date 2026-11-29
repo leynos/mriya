@@ -53,6 +53,12 @@ pub(super) fn write_staged_file(root: &camino::Utf8Path) {
     write_file(&root.join(".staged.tmp"), "{}");
 }
 
+/// Creates the journal root directory when a test writes into it directly.
+pub(super) fn ensure_root(dir: &JournalDir) {
+    cap_std::fs_utf8::Dir::create_ambient_dir_all(dir.store.root(), cap_std::ambient_authority())
+        .expect("the journal directory must be created");
+}
+
 /// Reads `path` through a capability on its parent directory.
 pub(super) fn read_text(path: &camino::Utf8Path) -> Result<String, String> {
     use cap_std::ambient_authority;

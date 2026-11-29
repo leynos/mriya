@@ -265,6 +265,16 @@ impl RecoveryJournal {
         }
     }
 
+    /// Builds a journal handle at `path`, for error-path tests.
+    #[cfg(test)]
+    pub(super) const fn with_path_for_test(path: Utf8PathBuf) -> Self { Self { path, owner: None } }
+
+    /// Writes `contents` atomically, for error-path tests.
+    #[cfg(test)]
+    pub(super) fn write_contents_for_test(&self, contents: &str) -> Result<(), JournalError> {
+        write_atomic(&self.path, contents)
+    }
+
     /// Serializes `record` and replaces the journal with it atomically.
     fn write(&self, record: &JournalRecord) -> Result<(), JournalError> {
         let rendered = serde_json::to_string_pretty(record).map_err(|err| JournalError::Parse {
