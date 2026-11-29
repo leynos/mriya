@@ -167,21 +167,25 @@ proptest! {
     ///
     /// The generated chunks include empty payloads and chunks larger than the
     /// forwarder's buffer, so each case also exercises the reader's remainder
-    /// handling. The scripted error after end of file keeps a wrong comparison
-    /// from spinning.
+    /// handling. Chunks are valid UTF-8 because the forwarder writes them to
+    /// the process stdout, and cargo-mutants reads a mutant's captured output
+    /// as UTF-8; arbitrary bytes would make its log unreadable. The scripted
+    /// error after end of file keeps a wrong comparison from spinning.
     #[test]
     fn capture_is_the_concatenation_of_chunks(
         chunks in prop::collection::vec(
-            prop::collection::vec(any::<u8>(), 0..=12_000),
+            prop::collection::vec(any::<char>(), 0..=12_000)
+                .prop_map(|chars| chars.into_iter().collect::<String>()),
             0..=6,
         ),
     ) {
         let expected = chunks.concat();
-        let captured = capture_steps(chunks.into_iter().map(ReadStep::Bytes));
-
-        prop_assert_eq!(
-            captured,
-            Ok(String::from_utf8_lossy(&expected).into_owned())
+        let captured = capture_steps(
+            chunks
+                .into_iter()
+                .map(|chunk| ReadStep::Bytes(chunk.into_bytes())),
         );
+
+        prop_assert_eq!(captured, Ok(expected));
     }
 }
