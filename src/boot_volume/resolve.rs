@@ -188,16 +188,18 @@ impl Resolution<'_> {
 
     /// The size range that applies to `volume_type`.
     ///
-    /// Local volumes use the type's own local range. Block Storage uses the
-    /// intersection of the type's general `volumes` range and the provider-wide
-    /// SBS range, because both must hold.
+    /// A local root must satisfy both the type's per-volume local range and
+    /// the range the provider applies to the total local volume size, so the
+    /// two are intersected. Block Storage is bounded by the provider-wide
+    /// range instead: the first-party CLI counts only local volumes against
+    /// the general range, so applying it to SBS would refuse valid disks.
     fn bounds(&self, volume_type: BootVolumeType) -> Option<SizeRange> {
         match volume_type {
-            BootVolumeType::Local => self.offer.local,
-            BootVolumeType::Sbs => Some(SizeRange::new(
-                self.offer.volumes.min_size.max(SBS_MIN_SIZE_BYTES),
-                self.offer.volumes.max_size.min(SBS_MAX_SIZE_BYTES),
-            )),
+            BootVolumeType::Local => self.offer.local.map(|local| SizeRange {
+                min_size: local.min_size.max(self.offer.volumes.min_size),
+                max_size: local.max_size.min(self.offer.volumes.max_size),
+            }),
+            BootVolumeType::Sbs => Some(SizeRange::new(SBS_MIN_SIZE_BYTES, SBS_MAX_SIZE_BYTES)),
         }
     }
 
@@ -277,11 +279,11 @@ impl Resolution<'_> {
 
     /// Chooses the capacity used when the profile named none.
     ///
-    /// Local defaults to the type's maximum, which is what the provider does
-    /// for a marketplace image ID on a local-storage type. Block Storage
-    /// defaults to the larger of the image's root volume and
-    /// [`SBS_DEFAULT_FLOOR_BYTES`], rounded up to a whole decimal gigabyte and
-    /// clamped into the accepted range.
+    /// Local defaults to the maximum the local and general ranges allow, which
+    /// is what the provider does for a marketplace image ID on a local-storage
+    /// type. Block Storage defaults to the larger of the image's root volume
+    /// and [`SBS_DEFAULT_FLOOR_BYTES`], rounded up to a whole decimal gigabyte
+    /// and bounded by the provider-wide Block Storage range.
     fn default_size(&self, volume_type: BootVolumeType) -> Result<u64, BootVolumeRefusal> {
         let bounds = self.bounds_or_unavailable(volume_type)?;
 

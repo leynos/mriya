@@ -130,19 +130,20 @@ proptest! {
             match plan.volume_type {
                 BootVolumeType::Local => {
                     let range = local.expect("a local plan needs a local range");
+                    let min_size = range.min_size.max(volumes.min_size);
+                    let max_size = range.max_size.min(volumes.max_size);
                     prop_assert!(
-                        range.contains(plan.size_bytes),
-                        "{} is outside {range:?}",
+                        plan.size_bytes >= min_size && plan.size_bytes <= max_size,
+                        "{} is outside the intersected {min_size}..={max_size}",
                         plan.size_bytes
                     );
                 }
                 BootVolumeType::Sbs => {
                     prop_assert!(block_storage, "an SBS plan needs Block Storage");
-                    let min_size = volumes.min_size.max(SBS_MIN_SIZE_BYTES);
-                    let max_size = volumes.max_size.min(SBS_MAX_SIZE_BYTES);
                     prop_assert!(
-                        plan.size_bytes >= min_size && plan.size_bytes <= max_size,
-                        "{} is outside {min_size}..={max_size}",
+                        plan.size_bytes >= SBS_MIN_SIZE_BYTES
+                            && plan.size_bytes <= SBS_MAX_SIZE_BYTES,
+                        "{} is outside the provider-wide Block Storage range",
                         plan.size_bytes
                     );
                 }
@@ -151,8 +152,8 @@ proptest! {
     }
 
     /// The default Block Storage size is the smallest whole gigabyte at or
-    /// above the larger of the image and the documented floor, clamped to the
-    /// type's accepted range.
+    /// above the larger of the image and the documented floor, bounded by the
+    /// provider-wide Block Storage range.
     #[test]
     fn default_sbs_size_is_the_smallest_whole_gb_above_the_floor(
         volumes in size_range(),
@@ -171,8 +172,8 @@ proptest! {
         };
 
         if let Ok(plan) = resolve(&request, &offer, image) {
-            let min_size = volumes.min_size.max(SBS_MIN_SIZE_BYTES);
-            let max_size = volumes.max_size.min(SBS_MAX_SIZE_BYTES);
+            let min_size = SBS_MIN_SIZE_BYTES;
+            let max_size = SBS_MAX_SIZE_BYTES;
             let floor = image_size.max(SBS_DEFAULT_FLOOR_BYTES);
             let expected = floor.div_ceil(GB) * GB;
             prop_assert_eq!(
@@ -182,18 +183,16 @@ proptest! {
         }
     }
 
-    /// The default local size is exactly the type's published maximum.
+    /// The default local size is the largest size both the per-volume and
+    /// general ranges allow.
     #[test]
-    fn default_local_size_is_the_type_maximum(
+    fn default_local_size_is_the_intersected_maximum(
         local in size_range(),
+        volumes in size_range(),
         image_size in 0_u64..=MAX_BYTES,
         image_sbs in any::<bool>(),
     ) {
-        let offer = offer_for_requested_architecture(
-            Some(local),
-            true,
-            SizeRange::new(1, MAX_BYTES),
-        );
+        let offer = offer_for_requested_architecture(Some(local), true, volumes);
         let image = ImageFacts {
             size_bytes: image_size,
             storage: ImageStorage::new(true, image_sbs),
@@ -203,7 +202,10 @@ proptest! {
 
         if let Ok(plan) = resolve(&request, &offer, image) {
             prop_assert_eq!(plan.volume_type, BootVolumeType::Local);
-            prop_assert_eq!(plan.size_bytes, local.max_size);
+            prop_assert_eq!(
+                plan.size_bytes,
+                local.max_size.min(volumes.max_size)
+            );
         }
     }
 

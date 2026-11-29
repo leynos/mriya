@@ -61,7 +61,10 @@ pub struct InstanceStorageOffer {
     pub local: Option<SizeRange>,
     /// True when the type can attach Block Storage volumes.
     pub block_storage: bool,
-    /// General range every volume on the type must fall within.
+    /// Range the total size of the type's local volumes must fall within.
+    ///
+    /// The provider's first-party CLI sums only `l_ssd` volumes against this
+    /// range; Block Storage is bounded by the provider-wide range instead.
     pub volumes: SizeRange,
     /// Architecture the type provides; empty when the provider did not say.
     pub architecture: String,

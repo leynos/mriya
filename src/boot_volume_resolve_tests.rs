@@ -176,25 +176,91 @@ fn size_below_the_image_is_refused() {
     );
 }
 
-/// A size outside the type's range is refused and reports the range.
+/// A Block Storage size outside the provider-wide range is refused and
+/// reports that range.
+///
+/// The type's general range bounds the total of its local volumes, not its
+/// Block Storage disks, so only the provider-wide range applies here.
 #[test]
-fn size_outside_the_range_is_refused() {
-    let request = BootVolumeRequest::new(BootVolumeType::Sbs, 200);
+fn sbs_size_outside_the_provider_range_is_refused() {
+    let request = BootVolumeRequest::new(BootVolumeType::Sbs, 20_000);
     let error = resolve(request, &dual_offer(), dual_image())
-        .expect_err("200 GB exceeds the general range");
+        .expect_err("20 TB exceeds the provider-wide Block Storage maximum");
 
     assert!(
         matches!(
             error,
             BootVolumeRefusal::SizeOutOfBounds {
-                size_bytes: 200_000_000_000,
-                min_size: 10_000_000_000,
-                max_size: 100_000_000_000,
+                size_bytes: 20_000_000_000_000,
+                min_size: 5_000_000_000,
+                max_size: 15_000_000_000_000,
                 ..
             }
         ),
         "{error:?}"
     );
+}
+
+/// A Block Storage size above the type's general maximum is still accepted,
+/// because that range does not bound Block Storage.
+#[test]
+fn sbs_size_above_the_general_maximum_is_accepted() {
+    let offer = InstanceStorageOffer {
+        local: None,
+        block_storage: true,
+        volumes: SizeRange::new(10 * GB, 40 * GB),
+        architecture: String::from("x86_64"),
+    };
+    let request = BootVolumeRequest::new(BootVolumeType::Sbs, 100);
+    let plan = resolve(request, &offer, dual_image())
+        .expect("Block Storage is bounded by the provider-wide range");
+
+    assert_eq!(plan.size_bytes, 100 * GB);
+}
+
+/// A local size inside the per-volume range but above the general maximum is
+/// refused, because a local root counts against both.
+#[test]
+fn local_size_above_the_general_maximum_is_refused() {
+    let offer = InstanceStorageOffer {
+        local: Some(SizeRange::new(10 * GB, 100 * GB)),
+        block_storage: true,
+        volumes: SizeRange::new(20 * GB, 40 * GB),
+        architecture: String::from("x86_64"),
+    };
+    let request = BootVolumeRequest::new(BootVolumeType::Local, 80);
+    let error = resolve(request, &offer, dual_image())
+        .expect_err("80 GB exceeds the general maximum for local volumes");
+
+    assert!(
+        matches!(
+            error,
+            BootVolumeRefusal::SizeOutOfBounds {
+                size_bytes: 80_000_000_000,
+                min_size: 20_000_000_000,
+                max_size: 40_000_000_000,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+/// A local default never exceeds the general maximum even when the
+/// per-volume range would allow more.
+#[test]
+fn local_default_respects_the_general_maximum() {
+    let offer = InstanceStorageOffer {
+        local: Some(SizeRange::new(10 * GB, 100 * GB)),
+        block_storage: true,
+        volumes: SizeRange::new(20 * GB, 40 * GB),
+        architecture: String::from("x86_64"),
+    };
+    let plan = resolve(BootVolumeRequest::default(), &offer, dual_image())
+        .expect("the intersected local range is not empty");
+
+    assert_eq!(plan.volume_type, BootVolumeType::Local);
+    assert_eq!(plan.size_bytes, 40 * GB, "the general maximum binds");
 }
 
 /// An unset request defaults to local at the type's maximum when both the type
@@ -264,39 +330,40 @@ fn unset_sbs_size_rounds_up_to_a_whole_gb() {
     assert_eq!(plan.size_bytes, 31 * GB);
 }
 
-/// A default Block Storage size is clamped to the type's maximum when that is
-/// below the floor.
+/// A Block Storage default ignores the type's general maximum, which bounds
+/// local volumes only.
 #[test]
-fn unset_sbs_size_is_clamped_to_the_type_maximum() {
+fn unset_sbs_size_ignores_the_general_maximum() {
     let offer = InstanceStorageOffer {
         local: None,
         block_storage: true,
         volumes: SizeRange::new(5 * GB, 8 * GB),
         architecture: String::from("x86_64"),
     };
-    let small = image(GB, ImageStorage::new(false, true), "sbs_snapshot");
     let request = BootVolumeRequest {
         volume_type: Some(BootVolumeType::Sbs),
         size_gb: None,
     };
-    let plan = resolve(request, &offer, small).expect("the clamped size is inside the range");
+    let plan = resolve(request, &offer, dual_image()).expect("the default is inside SBS bounds");
 
-    assert_eq!(plan.size_bytes, 8 * GB, "8 GB is the type's maximum");
+    assert_eq!(
+        plan.size_bytes, SBS_DEFAULT_FLOOR_BYTES,
+        "the documented 10 GB floor is not clamped to the local general maximum"
+    );
 }
 
-/// A general range that does not overlap the Block Storage range is refused
-/// rather than producing an empty default.
+/// A local range that does not overlap the general range is refused rather
+/// than producing an empty default.
 #[test]
-fn empty_sbs_range_is_refused() {
+fn empty_local_range_is_refused() {
     let offer = InstanceStorageOffer {
-        local: None,
+        local: Some(SizeRange::new(GB, 2 * GB)),
         block_storage: true,
-        // Below the provider-wide 5 GB minimum, so the intersection is empty.
-        volumes: SizeRange::new(GB, 2 * GB),
+        volumes: SizeRange::new(10 * GB, 40 * GB),
         architecture: String::from("x86_64"),
     };
     let request = BootVolumeRequest {
-        volume_type: Some(BootVolumeType::Sbs),
+        volume_type: Some(BootVolumeType::Local),
         size_gb: None,
     };
     let error = resolve(request, &offer, dual_image()).expect_err("the range is empty");
@@ -305,7 +372,7 @@ fn empty_sbs_range_is_refused() {
         matches!(
             error,
             BootVolumeRefusal::EmptyRange {
-                volume_type: BootVolumeType::Sbs,
+                volume_type: BootVolumeType::Local,
                 ..
             }
         ),

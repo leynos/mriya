@@ -58,7 +58,10 @@ pub(in crate::scaleway) struct ConstraintsByType {
 /// ```
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub(in crate::scaleway) struct ProductServerType {
-    /// Range every volume on this type must fall within.
+    /// Range the total size of this type's local volumes must fall within.
+    ///
+    /// The provider's first-party CLI sums only `l_ssd` volumes against this
+    /// range; Block Storage is bounded by the provider-wide range instead.
     pub(crate) volumes_constraint: ConstraintSizes,
     /// Additional per-type constraints, empty when none are published.
     #[serde(default)]
