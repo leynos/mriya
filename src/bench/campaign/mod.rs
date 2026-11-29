@@ -22,9 +22,11 @@ mod plan;
 mod ports;
 mod residual;
 mod runner;
+mod scaleway_bounds;
 mod scaleway_driver;
 mod scaleway_facts;
 mod scaleway_measure;
+mod scaleway_probe;
 mod tree_pin;
 
 #[cfg(test)]
@@ -46,6 +48,7 @@ pub use ports::{
     JsonLinesSink,
     RecordSink,
     SweepReport,
+    TeardownCapability,
     TeardownReport,
     require_opt_in,
 };

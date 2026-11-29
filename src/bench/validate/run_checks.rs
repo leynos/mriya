@@ -6,7 +6,15 @@
 //! module decides whether what it contains is evidence.
 
 use crate::bench::{
-    record::{CacheState, GpuSpec, GuestArchitecture, RunOutcome, RunRecord, WorkloadClass},
+    record::{
+        CacheState,
+        GpuSpec,
+        GuestArchitecture,
+        PartialFailureRecord,
+        RunOutcome,
+        RunRecord,
+        WorkloadClass,
+    },
     validate::Complaint,
 };
 
@@ -30,6 +38,59 @@ pub(super) fn check_runs(runs: &[(usize, RunRecord)], complaints: &mut Vec<Compl
                 ),
             });
         }
+    }
+}
+
+/// Requires every attempt identifier to be present and unique across complete
+/// runs and partial failures.
+///
+/// A partial failure is evidence for the same attempt namespace as a run
+/// record. An empty identifier cannot be attributed, and one shared with a run
+/// or another failure would let a reader merge two attempts into one.
+pub(super) fn check_attempt_identities(
+    runs: &[(usize, RunRecord)],
+    partials: &[(usize, PartialFailureRecord)],
+    complaints: &mut Vec<Complaint>,
+) {
+    for (line, failure) in partials {
+        if failure.run_id.trim().is_empty() {
+            complaints.push(Complaint::MissingPin {
+                line: *line,
+                field: "run_id",
+            });
+        }
+    }
+    // Complete runs are seeded without a complaint: their own duplicates are
+    // already reported by `check_runs`, and only a partial failure reusing an
+    // identifier is a cross-namespace problem.
+    let mut seen: std::collections::BTreeMap<String, usize> = runs
+        .iter()
+        .filter(|(_, run)| !run.run_id.trim().is_empty())
+        .map(|(line, run)| (run.run_id.clone(), *line))
+        .collect();
+    let identifiers = partials
+        .iter()
+        .filter(|(_, failure)| !failure.run_id.trim().is_empty())
+        .map(|(line, failure)| (*line, failure.run_id.as_str()));
+    for (line, identifier) in identifiers {
+        report_reused_identifier(&mut seen, identifier, line, complaints);
+    }
+}
+
+/// Reports an identifier already claimed by an earlier attempt.
+fn report_reused_identifier(
+    seen: &mut std::collections::BTreeMap<String, usize>,
+    identifier: &str,
+    line: usize,
+    complaints: &mut Vec<Complaint>,
+) {
+    if let Some(first) = seen.insert(identifier.to_owned(), line) {
+        complaints.push(Complaint::Incoherent {
+            line,
+            message: format!(
+                "attempt identifier {identifier:?} is already used by the record on line {first}"
+            ),
+        });
     }
 }
 

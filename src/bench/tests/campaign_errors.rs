@@ -1,9 +1,20 @@
 //! Tests for campaign errors and record sinks.
 
+use rstest::rstest;
+
 use super::{
     super::{
-        campaign::{AttemptRecords, CampaignError, JsonLinesSink},
-        record::{PhaseKind, PhaseRecord, PhaseStatus, RecordKind, SCHEMA_VERSION},
+        campaign::{AttemptFailure, AttemptRecords, CampaignError, JsonLinesSink},
+        record::{
+            PartialFailureRecord,
+            PartialPhase,
+            PhaseKind,
+            PhaseRecord,
+            PhaseStatus,
+            ProviderProduct,
+            RecordKind,
+            SCHEMA_VERSION,
+        },
     },
     support::run_record,
 };
@@ -43,6 +54,12 @@ fn every_campaign_error_explains_what_happened() {
                 reason: String::from("listing failed"),
             },
             "cleanup could not be verified",
+        ),
+        (
+            CampaignError::TeardownNotReconcilable {
+                reason: String::from("flexible IPs are not inventoried"),
+            },
+            "refused before allocation",
         ),
         (
             CampaignError::RecordWriteFailed {
@@ -116,53 +133,42 @@ fn two_runs_of_one_campaign_do_not_overlap() {
 }
 
 #[test]
-fn a_partial_failure_is_written_before_the_campaign_stops() {
-    use std::{collections::VecDeque, sync::Mutex};
-
+fn a_driver_that_cannot_reconcile_its_resources_is_refused_before_any_work() {
     use super::{
-        super::{
-            campaign::{AttemptFailure, CampaignError, run_campaign},
-            record::{
-                PartialFailureRecord,
-                PartialPhase,
-                PhaseKind,
-                PhaseStatus,
-                ProviderProduct,
-                SCHEMA_VERSION,
-            },
-        },
+        super::campaign::{CampaignError, TeardownCapability, run_campaign},
         campaign_doubles::{MemorySink, ScriptedDriver, plan},
     };
 
     let mut driver = ScriptedDriver::healthy(1);
-    driver.runs = Mutex::new(VecDeque::from(vec![Err(AttemptFailure {
-        reason: String::from("the probe could not be read"),
-        resource_ids: Vec::new(),
-        allocation_uncertain: false,
-        partial: Some(Box::new(PartialFailureRecord {
-            schema: SCHEMA_VERSION,
-            kind: RecordKind::AttemptFailure,
-            campaign_id: String::from("c"),
-            run_id: String::from("c/1"),
-            workload_id: String::from("cold-build"),
-            repetition: 1,
-            provider: ProviderProduct {
-                provider: String::from("scaleway"),
-                product: String::from("DEV1-S"),
-                location: String::from("fr-par-1"),
-            },
-            total_nanos: 1,
-            outcome: None,
-            phases: vec![PartialPhase {
-                phase: PhaseKind::Sync,
-                segment: 1,
-                duration_nanos: 1,
-                status: PhaseStatus::Ok,
-            }],
-            reason: String::from("the probe could not be read"),
-            cleanup_verified: true,
-        })),
-    })]));
+    driver.capability = TeardownCapability::NotReconcilable {
+        reason: String::from("flexible IPs are not inventoried"),
+    };
+    let mut sink = MemorySink::default();
+    let error = run_campaign(&plan(1), Some("1"), &driver, &mut sink)
+        .expect_err("the driver cannot prove its resources gone");
+    assert!(
+        matches!(error, CampaignError::TeardownNotReconcilable { .. }),
+        "{error}"
+    );
+    assert_eq!(
+        driver.calls(),
+        Vec::<String>::new(),
+        "no sweep or attempt may run"
+    );
+    assert!(sink.records.is_empty(), "no record may be written");
+}
+
+#[test]
+fn a_partial_failure_is_written_before_the_campaign_stops() {
+    use std::{collections::VecDeque, sync::Mutex};
+
+    use super::{
+        super::campaign::{CampaignError, run_campaign},
+        campaign_doubles::{MemorySink, ScriptedDriver, plan},
+    };
+
+    let mut driver = ScriptedDriver::healthy(1);
+    driver.runs = Mutex::new(VecDeque::from(vec![Err(failed_probe())]));
     let mut sink = MemorySink::default();
     let error =
         run_campaign(&plan(1), Some("1"), &driver, &mut sink).expect_err("the attempt failed");
@@ -173,4 +179,73 @@ fn a_partial_failure_is_written_before_the_campaign_stops() {
             .any(|record| record.kind() == RecordKind::AttemptFailure),
         "the measurements must be persisted"
     );
+}
+
+#[rstest]
+#[case(true)]
+#[case(false)]
+fn a_partial_record_write_failure_still_names_the_resources(#[case] fail_append: bool) {
+    use std::{collections::VecDeque, sync::Mutex};
+
+    use super::{
+        super::campaign::{CampaignError, run_campaign},
+        campaign_doubles::{PartialWriteSink, ScriptedDriver, plan},
+    };
+
+    let mut driver = ScriptedDriver::healthy(1);
+    driver.runs = Mutex::new(VecDeque::from(vec![Err(failed_probe())]));
+    let mut sink = PartialWriteSink {
+        fail_append,
+        ..PartialWriteSink::default()
+    };
+    let error =
+        run_campaign(&plan(1), Some("1"), &driver, &mut sink).expect_err("the sink is full");
+    let CampaignError::RecordWriteFailed {
+        residual: Some(named),
+        ..
+    } = error
+    else {
+        panic!("expected a write failure naming the residual resources, got {error}");
+    };
+    assert!(named.contains("vol-1"), "{named}");
+    assert!(named.contains("unlisted"), "{named}");
+}
+
+/// Returns the failure a probe that could not be read reports.
+fn failed_probe() -> AttemptFailure {
+    AttemptFailure {
+        reason: String::from("the probe could not be read"),
+        resource_ids: vec![String::from("vol-1")],
+        allocation_uncertain: true,
+        partial: Some(Box::new(partial_failure_record())),
+    }
+}
+
+/// Returns the partial record such a failure persists.
+fn partial_failure_record() -> PartialFailureRecord {
+    PartialFailureRecord {
+        schema: SCHEMA_VERSION,
+        kind: RecordKind::AttemptFailure,
+        campaign_id: String::from("c"),
+        run_id: String::from("c/1"),
+        workload_id: String::from("cold-build"),
+        repetition: 1,
+        provider: ProviderProduct {
+            provider: String::from("scaleway"),
+            product: String::from("DEV1-S"),
+            location: String::from("fr-par-1"),
+        },
+        resource_ids: vec![String::from("vol-1")],
+        allocation_uncertain: true,
+        total_nanos: 1,
+        outcome: None,
+        phases: vec![PartialPhase {
+            phase: PhaseKind::Sync,
+            segment: 1,
+            duration_nanos: 1,
+            status: PhaseStatus::Ok,
+        }],
+        reason: String::from("the probe could not be read"),
+        cleanup_verified: false,
+    }
 }

@@ -9,99 +9,16 @@
 //! evidence that the records can be compared under the protocol, which is the
 //! precondition for the report.
 
-use std::{collections::BTreeSet, fmt};
+use std::collections::BTreeSet;
 
+mod complaints;
 mod run_checks;
 
-use run_checks::check_runs;
+pub use complaints::Complaint;
+use complaints::complaint_line;
+use run_checks::{check_attempt_identities, check_runs};
 
 use super::record::{CampaignHeader, Record, RunRecord, SCHEMA_VERSION, parse_line};
-
-/// One reason a campaign file is not acceptable evidence.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Complaint {
-    /// A line could not be read at all.
-    Unreadable {
-        /// One-based line number.
-        line: usize,
-        /// Why the line could not be read.
-        message: String,
-    },
-    /// A record declares a schema version this build does not read.
-    SchemaMismatch {
-        /// One-based line number.
-        line: usize,
-        /// The version the record declares.
-        found: u32,
-    },
-    /// The file has no campaign header.
-    MissingHeader,
-    /// The file has more than one campaign header.
-    RepeatedHeader {
-        /// One-based line numbers where headers appear.
-        lines: Vec<usize>,
-    },
-    /// The file has no run records, so it cannot support any claim.
-    NoRuns,
-    /// Two records disagree about the campaign they belong to.
-    MixedCampaigns {
-        /// The identifier the header declares.
-        expected: String,
-        /// The identifiers that disagree with it.
-        found: Vec<String>,
-    },
-    /// A required pin is empty or absent.
-    MissingPin {
-        /// One-based line number.
-        line: usize,
-        /// The dotted name of the missing pin.
-        field: &'static str,
-    },
-    /// A run record does not describe a coherent experiment.
-    Incoherent {
-        /// One-based line number.
-        line: usize,
-        /// What is wrong, in one sentence.
-        message: String,
-    },
-    /// A residual resource means the campaign stopped on a cleanup doubt.
-    CleanupDoubt {
-        /// One-based line number of the residual record.
-        line: usize,
-        /// Identifiers that could not be verified gone.
-        resource_ids: Vec<String>,
-    },
-}
-
-impl fmt::Display for Complaint {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable { line, message } | Self::Incoherent { line, message } => {
-                write!(formatter, "line {line}: {message}")
-            }
-            Self::SchemaMismatch { line, found } => write!(
-                formatter,
-                "line {line}: schema {found} is not readable by this build (expected {SCHEMA_VERSION})"
-            ),
-            Self::MissingHeader => formatter.write_str("no campaign header record"),
-            Self::RepeatedHeader { lines } => {
-                write!(formatter, "campaign header repeated on lines {lines:?}")
-            }
-            Self::NoRuns => formatter.write_str("no run records; the file proves nothing"),
-            Self::MixedCampaigns { expected, found } => write!(
-                formatter,
-                "records name campaigns other than {expected:?}: {found:?}"
-            ),
-            Self::MissingPin { line, field } => {
-                write!(formatter, "line {line}: missing pin {field}")
-            }
-            Self::CleanupDoubt { line, resource_ids } => write!(
-                formatter,
-                "line {line}: campaign stopped with unverified resources {resource_ids:?}"
-            ),
-        }
-    }
-}
 
 /// A campaign file that passed validation, with its records and line numbers.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -190,6 +107,7 @@ fn finish(buckets: Buckets, mut complaints: Vec<Complaint>) -> Result<Campaign, 
     check_campaign_identity(header.as_ref(), &buckets, &mut complaints);
     check_partial_cleanup(&buckets.partial_failures, &mut complaints);
     check_runs(&buckets.runs, &mut complaints);
+    check_attempt_identities(&buckets.runs, &buckets.partial_failures, &mut complaints);
     check_phase_references(&buckets.runs, &buckets.phases, &mut complaints);
 
     if let Some(single) = header
@@ -352,9 +270,11 @@ fn check_partial_cleanup(
 ) {
     for (line, failure) in failures {
         if !failure.cleanup_verified {
-            complaints.push(Complaint::CleanupDoubt {
+            complaints.push(Complaint::UnverifiedAttempt {
                 line: *line,
-                resource_ids: vec![failure.run_id.clone()],
+                run_id: failure.run_id.clone(),
+                resource_ids: failure.resource_ids.clone(),
+                allocation_uncertain: failure.allocation_uncertain,
             });
         }
     }
@@ -377,21 +297,4 @@ pub fn format_complaints(complaints: &[Complaint]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// Returns the line a complaint refers to, or `usize::MAX` for a file-level one.
-fn complaint_line(complaint: &Complaint) -> usize {
-    match complaint {
-        Complaint::Unreadable { line, .. }
-        | Complaint::SchemaMismatch { line, .. }
-        | Complaint::MissingPin { line, .. }
-        | Complaint::Incoherent { line, .. }
-        | Complaint::CleanupDoubt { line, .. } => *line,
-        // The second header is where the file first departs from the
-        // one-header contract, so it is the located problem a reader must fix.
-        Complaint::RepeatedHeader { lines } => lines.get(1).copied().unwrap_or(usize::MAX),
-        Complaint::MissingHeader | Complaint::NoRuns | Complaint::MixedCampaigns { .. } => {
-            usize::MAX
-        }
-    }
 }

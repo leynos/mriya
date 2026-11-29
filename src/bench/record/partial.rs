@@ -41,6 +41,14 @@ pub struct PartialFailureRecord {
     pub repetition: u32,
     /// Provider, product and location the attempt targeted.
     pub provider: ProviderProduct,
+    /// Provider identifiers the attempt is known to have created.
+    ///
+    /// Persisted here rather than only in the residual record, because a
+    /// process that stops between the two writes must still leave an operator
+    /// the identifiers to clean up.
+    pub resource_ids: Vec<String>,
+    /// Whether a create may have produced an unidentified resource.
+    pub allocation_uncertain: bool,
     /// Measured attempt lifetime, in nanoseconds.
     pub total_nanos: u64,
     /// The workload outcome, when the workload ran.

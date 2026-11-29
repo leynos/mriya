@@ -308,6 +308,10 @@ Paid execution requires all of the following, and refuses to start otherwise:
 - The operator declares, in the campaign file, the maximum spend, the maximum
   number of attempts, and the maximum lifetime of any one attempt.
 - The provider credentials are present.
+- The driver declares that every resource class it can create is inventoried
+  well enough to verify it is gone. A driver that cannot reconcile its own
+  resources is refused before the campaign lock, the header and the sweep, so
+  no money is spent discovering that its teardown cannot be proven.
 
 A campaign runs one instance at a time. Before it allocates anything it sweeps
 for residual resources carrying the campaign's tag and stops if any remain; the
@@ -323,10 +327,17 @@ never deleted by a campaign teardown, and it is tagged outside the campaign tag
 so it cannot be swept.
 
 A failed attempt that still has measurements is written as an `attempt-failure`
-record carrying its lifetime, outcome, phase observations, provider and cleanup
-status. It is kept out of equal-work comparisons, and a report that omits its
-cost labels its totals incomplete. A partial failure is a cleanup doubt until
-its campaign-tagged resources are re-listed.
+record carrying its lifetime, outcome, phase observations, provider, known
+resource identifiers, allocation uncertainty and cleanup status. The
+identifiers live in this record as well as in any residual record, so a process
+that stops between the two writes still leaves an operator the names to clean
+up. It is kept out of equal-work comparisons, and a report that omits its cost
+labels its totals incomplete. A partial failure is a cleanup doubt until its
+campaign-tagged resources are re-listed.
+
+The validator requires every attempt identifier — on a complete run or a
+partial failure — to be non-empty and unique across the whole file, so an
+imported partial failure cannot reuse a run's identity or claim none at all.
 
 ### 10.1 Known limits of the in-repo Scaleway adapter
 
@@ -335,7 +346,10 @@ it does not claim conformance until an authorized paid run verifies them.
 
 - Teardown verification lists and deletes campaign-tagged servers and Block
   Storage volumes. It does not inventory flexible IP addresses, so an IP that
-  outlives its server is not covered by the residual record.
+  outlives its server is not covered by the residual record. Because of this
+  gap the adapter reports that it cannot reconcile its resources and refuses
+  every paid campaign before allocation; the harness is exercised with scripted
+  drivers until the inventory checks exist.
 - Cache-volume attachment happens inside the backend's create call and is
   therefore timed under `allocate`; the overlap is named here rather than split
   into a separate phase.
@@ -362,7 +376,9 @@ A backend adapter passes conformance when every item holds:
 - It reports cache mount status and cache size, or declares that it cannot.
 - It reports whether teardown was verified by a listing.
 - It records the guest-reported architecture and parallelism.
-- It refuses to run when the opt-in or any declared limit is absent.
+- It refuses to run when the opt-in or any declared limit is absent, and
+  refuses before allocation when it cannot reconcile every resource class it
+  can create.
 - It never deletes a retained cache volume during teardown.
 - Its price-sheet entry cites a source for every rate, granularity, minimum, and
   cap it declares.

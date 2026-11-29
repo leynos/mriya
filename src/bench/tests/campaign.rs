@@ -15,6 +15,7 @@ use super::{
             JsonLinesSink,
             RecordSink,
             SweepReport,
+            TeardownCapability,
             TeardownReport,
             require_opt_in,
             run_campaign,
@@ -307,6 +308,7 @@ fn an_aborted_run_is_recorded_as_a_failure_rather_than_dropped() {
         teardowns: Mutex::new(VecDeque::from(vec![Ok(TeardownReport::verified())])),
         attempts_run: std::sync::atomic::AtomicU64::new(0),
         resource_ids: Vec::new(),
+        capability: TeardownCapability::Reconcilable,
     };
     let mut sink = MemorySink::default();
     run_campaign(&plan(1), Some("1"), &driver, &mut sink).expect("a failed attempt is still data");

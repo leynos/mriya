@@ -9,7 +9,7 @@
 use super::{
     CampaignPlan,
     PlannedAttempt,
-    ports::{CampaignError, RecordSink, TeardownReport},
+    ports::{AttemptFailure, CampaignError, RecordSink, TeardownReport},
 };
 use crate::bench::record::{Record, RecordKind, ResidualRecord, SCHEMA_VERSION};
 
@@ -27,24 +27,27 @@ pub(super) struct ResidualDetail {
 pub(super) fn abandon_attempt<S: RecordSink>(
     plan: &CampaignPlan,
     attempt: &PlannedAttempt,
-    failure: super::ports::AttemptFailure,
+    failure: AttemptFailure,
     sink: &mut S,
 ) -> Result<(), CampaignError> {
-    let reason = failure.reason;
+    // Captured before the partial record is written: if that write fails, the
+    // error must still name the resources the record would have carried.
+    let write_residual = failure_residual(attempt, &failure);
     // Measurements that survived the failure are persisted before the campaign
     // stops, so a billable attempt cannot disappear from the record set.
     if let Some(partial) = failure.partial.as_ref() {
         sink.append(&Record::AttemptFailure(partial.clone()))
             .map_err(|message| CampaignError::RecordWriteFailed {
                 message,
-                residual: None,
+                residual: Some(write_residual.clone()),
             })?;
         sink.flush()
             .map_err(|message| CampaignError::RecordWriteFailed {
                 message,
-                residual: None,
+                residual: Some(write_residual),
             })?;
     }
+    let reason = failure.reason;
     // A failure that names no resource and reports no uncertainty states that
     // nothing remains — a probe that could not be read after a verified
     // teardown, for example. Recording a cleanup doubt for it would tell an
@@ -72,6 +75,19 @@ pub(super) fn abandon_attempt<S: RecordSink>(
         },
     )?;
     Err(CampaignError::AttemptFailed(reason))
+}
+
+/// Describes what a failed partial-record write must still tell an operator.
+fn failure_residual(attempt: &PlannedAttempt, failure: &AttemptFailure) -> String {
+    let uncertainty = if failure.allocation_uncertain {
+        "; a create may have produced an unlisted resource"
+    } else {
+        ""
+    };
+    format!(
+        "provider {:?} resources {:?}{uncertainty}: {}",
+        attempt.provider, failure.resource_ids, failure.reason
+    )
 }
 
 /// Describes what a write failure left behind, when anything is known.

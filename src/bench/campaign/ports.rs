@@ -17,6 +17,44 @@ pub struct SweepReport {
     pub residual_ids: Vec<String>,
 }
 
+/// Whether a driver can prove that every resource it creates is gone.
+///
+/// A paid campaign must refuse to allocate when the driver cannot reconcile
+/// every resource class it can create: a charge that cannot be verified gone is
+/// not measurable, and discovering that after the first attempt has already
+/// spent money is too late.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TeardownCapability {
+    /// Every resource class the driver can create is inventoried and swept.
+    Reconcilable,
+    /// At least one resource class is not inventoried, so a paid attempt
+    /// cannot be reconciled after it runs.
+    NotReconcilable {
+        /// Why the driver cannot reconcile its own resources.
+        reason: String,
+    },
+}
+
+impl TeardownCapability {
+    /// Returns whether a paid campaign may allocate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mriya::bench::campaign::TeardownCapability;
+    ///
+    /// assert!(TeardownCapability::Reconcilable.is_paid_run_allowed());
+    /// assert!(
+    ///     !TeardownCapability::NotReconcilable {
+    ///         reason: String::from("flexible IPs are not inventoried"),
+    ///     }
+    ///     .is_paid_run_allowed()
+    /// );
+    /// ```
+    #[must_use]
+    pub const fn is_paid_run_allowed(&self) -> bool { matches!(self, Self::Reconcilable) }
+}
+
 /// The outcome of verifying that one attempt's resources are gone.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TeardownReport {
@@ -107,6 +145,15 @@ pub trait CampaignDriver {
     /// The harness checks every attempt against this before it sweeps or
     /// allocates, so a plan cannot quietly run on a provider it did not name.
     fn provider(&self) -> &'static str;
+
+    /// Reports whether every resource class this driver can create is
+    /// inventoried well enough to verify it is gone.
+    ///
+    /// The campaign checks this before the pre-sweep and before any allocation.
+    /// A driver that cannot reconcile its own resources must say so rather
+    /// than let an operator pay for an attempt whose teardown cannot be
+    /// proven.
+    fn teardown_capability(&self) -> TeardownCapability;
 
     /// Lists and deletes anything an earlier run of this campaign left behind.
     ///
@@ -222,6 +269,12 @@ pub enum CampaignError {
         /// Why verification failed.
         reason: String,
     },
+    /// The driver cannot reconcile every resource it creates, so a paid run
+    /// is refused before anything is allocated.
+    TeardownNotReconcilable {
+        /// Why the driver cannot prove its resources gone.
+        reason: String,
+    },
     /// A record could not be written.
     RecordWriteFailed {
         /// What the writer reported.
@@ -261,6 +314,11 @@ impl fmt::Display for CampaignError {
                 formatter,
                 "cleanup could not be verified, campaign stopped; residual resources {residual_ids:?}: \
                  {reason}"
+            ),
+            Self::TeardownNotReconcilable { reason } => write!(
+                formatter,
+                "a paid run is refused before allocation because the driver cannot verify that \
+                 every resource it creates is gone: {reason}"
             ),
             Self::RecordWriteFailed { message, residual } => match residual {
                 Some(named) => write!(

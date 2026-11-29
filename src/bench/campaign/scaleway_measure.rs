@@ -5,21 +5,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Extra time allowed for teardown after an attempt's declared lifetime.
-const TEARDOWN_GRACE: Duration = Duration::from_secs(300);
-
 use camino::Utf8PathBuf;
 
 use super::{
     PlannedAttempt,
     ids::{CommandVector, WorkloadId},
+    scaleway_bounds::{AttemptCall, FailureContext, run_bounded},
     scaleway_driver::{DriverResult, ScalewayDriver},
     scaleway_facts::{bounded_command, elapsed_nanos, shell_escape, workload_command},
     tree_pin::tree_pin,
 };
 use crate::{
     RunOrchestrator,
-    ScalewayBackend,
     backend::InstanceRequest,
     bench::{
         lifecycle::RecordingSink,
@@ -86,7 +83,6 @@ impl ScalewayDriver {
             .with_pre_workload_command(probe.clone())
             .with_post_workload_command(probe);
         let attempt_output = match self.bounded_output(
-            campaign_id,
             run_bounded(
                 &prepared.runtime,
                 &AttemptCall {
@@ -98,18 +94,19 @@ impl ScalewayDriver {
                 },
             ),
             &lifecycle,
+            &FailureContext {
+                campaign_id,
+                attempt,
+                request,
+                source: &prepared.source,
+                rsync_bin: &prepared.rsync_bin,
+                tree: &prepared.tree,
+                observer: &observer,
+                started,
+            },
         ) {
             Ok(output) => output,
-            Err(mut failure) => {
-                failure.reason.push_str("; ");
-                failure
-                    .reason
-                    .push_str(&super::scaleway_facts::measurement_summary(
-                        started.elapsed(),
-                        &observer.observations(),
-                    ));
-                return Err(failure);
-            }
+            Err(failure) => return Err(annotate_failure(failure, started, &observer)),
         };
         let total_nanos = elapsed_nanos(started.elapsed());
         prepared.finish(
@@ -126,12 +123,28 @@ impl ScalewayDriver {
     }
 }
 
+/// Adds the elapsed time and phase summary to a failure's reason.
+fn annotate_failure(
+    mut failure: super::ports::AttemptFailure,
+    started: Instant,
+    observer: &RecordingObserver,
+) -> super::ports::AttemptFailure {
+    failure.reason.push_str("; ");
+    failure
+        .reason
+        .push_str(&super::scaleway_facts::measurement_summary(
+            started.elapsed(),
+            &observer.observations(),
+        ));
+    failure
+}
+
 /// The local facts and runtime an attempt needs before it allocates.
-struct PreparedAttempt {
+pub(super) struct PreparedAttempt {
     /// The workspace to synchronize.
-    source: Utf8PathBuf,
+    pub(super) source: Utf8PathBuf,
     /// The pin taken before the workload runs.
-    tree: TreePin,
+    pub(super) tree: TreePin,
     /// The command vector the record carries.
     command: Vec<String>,
     /// The command line the remote shell runs.
@@ -139,7 +152,7 @@ struct PreparedAttempt {
     /// The runtime that drives the asynchronous phases.
     runtime: tokio::runtime::Runtime,
     /// The rsync binary used to list the transferred content.
-    rsync_bin: String,
+    pub(super) rsync_bin: String,
 }
 
 /// The observation seams one finished attempt reports through.
@@ -256,138 +269,4 @@ pub(crate) struct SharedObserver(pub(crate) Arc<RecordingObserver>);
 
 impl RunObserver for SharedObserver {
     fn observe(&self, observation: Observation<'_>) { self.0.observe(observation); }
-}
-
-/// How a bounded attempt ended when it did not return an observed run.
-enum BoundedOutcome {
-    /// The attempt returned an error of its own.
-    Failed(String),
-    /// The attempt outlived its declared lifetime and did not tear down.
-    Expired,
-}
-
-/// Runs one attempt's work under its deadline, then tears it down in the grace.
-///
-/// The body is bounded by the declared deadline alone, so a provisioning or
-/// readiness call cannot consume the teardown grace. Teardown receives the
-/// grace as its own bound. A body that overruns is abandoned to the
-/// campaign-tagged reconciliation sweep.
-fn run_bounded(
-    runtime: &tokio::runtime::Runtime,
-    call: &AttemptCall<'_>,
-) -> Result<crate::ObservedRun, BoundedOutcome> {
-    let body_limit = call.deadline.saturating_duration_since(Instant::now());
-    let body = runtime.block_on(async {
-        tokio::time::timeout(
-            body_limit,
-            call.orchestrator
-                .execute_phases(call.request, call.source, call.rendered),
-        )
-        .await
-    });
-    let (handle, observed) = match body {
-        Ok(Ok(completed)) => completed,
-        Ok(Err(err)) => return Err(BoundedOutcome::Failed(format!("run failed: {err}"))),
-        Err(_elapsed) => return Err(BoundedOutcome::Expired),
-    };
-    let teardown_deadline = call
-        .deadline
-        .checked_add(TEARDOWN_GRACE)
-        .unwrap_or(call.deadline);
-    let grace = teardown_deadline.saturating_duration_since(Instant::now());
-    match runtime.block_on(async {
-        tokio::time::timeout(grace, call.orchestrator.teardown_observed(handle)).await
-    }) {
-        Ok(Ok(())) => Ok(observed),
-        Ok(Err(err)) => Err(BoundedOutcome::Failed(format!("teardown failed: {err}"))),
-        Err(_elapsed) => Err(BoundedOutcome::Expired),
-    }
-}
-
-/// Describes a failure that kept the attempt's own known resources.
-fn attempt_failure(
-    reason: impl Into<String>,
-    lifecycle: &Arc<RecordingSink>,
-) -> super::ports::AttemptFailure {
-    super::ports::AttemptFailure {
-        reason: reason.into(),
-        resource_ids: lifecycle.created_ids(),
-        allocation_uncertain: lifecycle.allocation_uncertain(),
-        partial: None,
-    }
-}
-
-impl ScalewayDriver {
-    /// Maps a bounded attempt's outcome onto a failure the harness records.
-    fn bounded_output(
-        &self,
-        campaign_id: &str,
-        outcome: Result<crate::ObservedRun, BoundedOutcome>,
-        lifecycle: &Arc<RecordingSink>,
-    ) -> Result<crate::ObservedRun, super::ports::AttemptFailure> {
-        match outcome {
-            Ok(output) => Ok(output),
-            Err(BoundedOutcome::Failed(reason)) => Err(attempt_failure(reason, lifecycle)),
-            Err(BoundedOutcome::Expired) => Err(self.expired_attempt(campaign_id, lifecycle)),
-        }
-    }
-
-    /// Reconciles an attempt that outlived its lifetime before it failed.
-    ///
-    /// The orchestrator's own teardown did not run, so the campaign's tag is
-    /// used to find and delete whatever the attempt created. A successful
-    /// sweep verifies that nothing carrying the tag remains, which is the
-    /// strongest statement available without the instance handle.
-    fn expired_attempt(
-        &self,
-        campaign_id: &str,
-        lifecycle: &Arc<RecordingSink>,
-    ) -> super::ports::AttemptFailure {
-        match self.sweep(campaign_id) {
-            Ok(report) if report.residual_ids.is_empty() => super::ports::AttemptFailure {
-                reason: String::from(
-                    "the attempt exceeded its declared lifetime before teardown completed; a \
-                     reconciliation sweep removed every resource it could see, but a cancelled \
-                     create request may still complete after the sweep, so the zone must be \
-                     reconciled for late arrivals",
-                ),
-                resource_ids: lifecycle.created_ids(),
-                // A create cancelled by the deadline may still reach the provider.
-                allocation_uncertain: true,
-                partial: None,
-            },
-            Ok(report) => super::ports::AttemptFailure {
-                reason: String::from(
-                    "the attempt exceeded its declared lifetime before teardown completed, and \
-                     the reconciliation sweep could not delete every campaign-tagged resource",
-                ),
-                resource_ids: report.residual_ids,
-                allocation_uncertain: true,
-                partial: None,
-            },
-            Err(reason) => super::ports::AttemptFailure {
-                reason: format!(
-                    "the attempt exceeded its declared lifetime before teardown completed, and \
-                     the reconciliation sweep failed: {reason}"
-                ),
-                resource_ids: lifecycle.created_ids(),
-                allocation_uncertain: true,
-                partial: None,
-            },
-        }
-    }
-}
-
-/// The inputs one bounded attempt call needs.
-struct AttemptCall<'a> {
-    /// The orchestrator that runs the attempt.
-    orchestrator: &'a RunOrchestrator<ScalewayBackend, DeadlineCommandRunner>,
-    /// The instance request to create.
-    request: &'a InstanceRequest,
-    /// The workspace to synchronize.
-    source: &'a Utf8PathBuf,
-    /// The rendered command to run.
-    rendered: &'a str,
-    /// Absolute time the attempt's work must finish by.
-    deadline: Instant,
 }

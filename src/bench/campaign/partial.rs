@@ -36,34 +36,47 @@ pub(super) struct PartialInputs<'a> {
     pub(super) tree: &'a crate::bench::record::TreePin,
 }
 
+/// Builds the partial-failure record from measurements already taken.
+pub(super) fn record(
+    inputs: PartialInputs<'_>,
+    resource_ids: Vec<String>,
+    allocation_uncertain: bool,
+) -> PartialFailureRecord {
+    PartialFailureRecord {
+        schema: SCHEMA_VERSION,
+        kind: RecordKind::AttemptFailure,
+        campaign_id: inputs.campaign_id.to_owned(),
+        run_id: inputs.run_id.to_owned(),
+        workload_id: inputs.attempt.workload_id.clone(),
+        repetition: inputs.attempt.repetition,
+        provider: ProviderProduct {
+            provider: String::from("scaleway"),
+            product: inputs.attempt.product.clone(),
+            location: inputs.location.to_owned(),
+        },
+        resource_ids,
+        allocation_uncertain,
+        total_nanos: inputs.total_nanos,
+        outcome: Some(inputs.outcome),
+        phases: super::scaleway_facts::partial_phases(inputs.observations),
+        reason: inputs.reason,
+        cleanup_verified: false,
+    }
+}
+
 /// Returns a failure carrying the partial record and any known identifiers.
 pub(super) fn measured_failure(
     inputs: PartialInputs<'_>,
     resource_ids: Vec<String>,
     allocation_uncertain: bool,
 ) -> AttemptFailure {
+    let reason = inputs.reason.clone();
+    let partial = record(inputs, resource_ids.clone(), allocation_uncertain);
     AttemptFailure {
-        reason: inputs.reason.clone(),
+        reason,
         resource_ids,
         allocation_uncertain,
-        partial: Some(Box::new(PartialFailureRecord {
-            schema: SCHEMA_VERSION,
-            kind: RecordKind::AttemptFailure,
-            campaign_id: inputs.campaign_id.to_owned(),
-            run_id: inputs.run_id.to_owned(),
-            workload_id: inputs.attempt.workload_id.clone(),
-            repetition: inputs.attempt.repetition,
-            provider: ProviderProduct {
-                provider: String::from("scaleway"),
-                product: inputs.attempt.product.clone(),
-                location: inputs.location.to_owned(),
-            },
-            total_nanos: inputs.total_nanos,
-            outcome: Some(inputs.outcome),
-            phases: super::scaleway_facts::partial_phases(inputs.observations),
-            reason: inputs.reason,
-            cleanup_verified: false,
-        })),
+        partial: Some(Box::new(partial)),
     }
 }
 

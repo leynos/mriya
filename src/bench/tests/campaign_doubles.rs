@@ -13,6 +13,7 @@ use super::{
             PlannedAttempt,
             RecordSink,
             SweepReport,
+            TeardownCapability,
             TeardownReport,
         },
         record::{CampaignLimits, Record, RecordKind, RunRecord},
@@ -35,6 +36,8 @@ pub struct ScriptedDriver {
     pub attempts_run: std::sync::atomic::AtomicU64,
     /// Identifiers each attempt reports as created.
     pub resource_ids: Vec<String>,
+    /// What the driver reports about its teardown inventory.
+    pub capability: TeardownCapability,
 }
 
 impl ScriptedDriver {
@@ -51,6 +54,7 @@ impl ScriptedDriver {
             teardowns: Mutex::new((0..runs).map(|_| Ok(TeardownReport::verified())).collect()),
             attempts_run: std::sync::atomic::AtomicU64::new(0),
             resource_ids: Vec::new(),
+            capability: TeardownCapability::Reconcilable,
         }
     }
 
@@ -75,6 +79,8 @@ impl ScriptedDriver {
 
 impl CampaignDriver for ScriptedDriver {
     fn provider(&self) -> &'static str { "scaleway" }
+
+    fn teardown_capability(&self) -> TeardownCapability { self.capability.clone() }
 
     fn pre_sweep(&self, _campaign_id: &str) -> Result<SweepReport, String> {
         self.note(String::from("sweep"));
@@ -148,6 +154,40 @@ pub struct FailingSink;
 
 impl RecordSink for FailingSink {
     fn append(&mut self, _record: &Record) -> Result<(), String> { Err(String::from("disk full")) }
+}
+
+/// A sink that fails while a partial-failure record is being written.
+///
+/// The header and run records are accepted, so the harness reaches the
+/// partial-failure path; the failure then happens either on the append or on
+/// the flush that follows it.
+#[derive(Debug, Default)]
+pub struct PartialWriteSink {
+    /// Fail when the partial record is appended rather than when it is flushed.
+    pub fail_append: bool,
+    /// Records accepted before the failure.
+    pub records: Vec<Record>,
+    /// Whether a partial-failure record has been accepted.
+    pub seen_failure: bool,
+}
+
+impl RecordSink for PartialWriteSink {
+    fn append(&mut self, record: &Record) -> Result<(), String> {
+        let is_failure = record.kind() == RecordKind::AttemptFailure;
+        if is_failure && self.fail_append {
+            return Err(String::from("disk full"));
+        }
+        self.seen_failure = self.seen_failure || is_failure;
+        self.records.push(record.clone());
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        if self.seen_failure {
+            return Err(String::from("disk full"));
+        }
+        Ok(())
+    }
 }
 
 /// Builds a plan with `attempts` attempts and generous limits.

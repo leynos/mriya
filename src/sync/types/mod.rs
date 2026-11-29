@@ -371,16 +371,13 @@ fn kill_tree(child: &mut Child, group: Option<u32>) {
     child.kill().ok();
     child.wait().ok();
 }
-
-
 /// Sends `SIGKILL` to the process group `group`, when one was created.
 #[cfg(unix)]
 fn kill_group(group: Option<u32>) {
     let Some(pgid) = group else {
         return;
     };
-    // `kill -KILL -<pgid>` targets the whole group, which is how descendants
-    // that inherited the output pipes are stopped too.
+    // `kill -KILL -<pgid>` stops the whole group, including pipe holders.
     Command::new("kill")
         .arg("-KILL")
         .arg(format!("-{pgid}"))
@@ -390,11 +387,9 @@ fn kill_group(group: Option<u32>) {
         .ok();
 }
 
-
 /// Non-Unix builds cannot create a process group here, so no group is killed.
 #[cfg(not(unix))]
 fn kill_group(_group: Option<u32>) {}
-
 
 /// Builds the error a failed spawn or wait reports.
 fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {

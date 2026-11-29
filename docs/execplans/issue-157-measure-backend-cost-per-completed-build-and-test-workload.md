@@ -351,9 +351,19 @@ from `make test` or CI.
   A partial attempt remains a cleanup doubt until its tagged resources are
   re-listed, and the report labels totals that omit partial-failure costs as
   incomplete.
+- [x] 2026-11-29: Fourth assessment round addressed: a driver must declare
+  whether every resource class it creates is reconcilable, and the campaign
+  refuses an unreconcilable driver before the lock, header and sweep. The
+  Scaleway adapter therefore refuses paid campaigns before allocation until its
+  system-disk, flexible-IP and retained-volume inventory exists; its teardown
+  check stays fail-closed. Partial-failure records now persist the known
+  resource identifiers and allocation uncertainty, a failed partial write still
+  names them, a teardown failure after a completed workload is preserved as a
+  partial record, and the validator checks attempt identifiers across complete
+  runs and partial failures.
 - [ ] Open: flexible-IP inventory, attach timing and snapshot/IP pricing remain
   adapter-conformance limits recorded in the protocol; no paid campaign has
-  verified them.
+  verified them, and the Scaleway driver refuses to start one until they do.
 
 ## Surprises & Discoveries
 
@@ -456,9 +466,12 @@ developer, design, and roadmap documentation.
 Deferred: no live campaign was run, because it spends money and the operator's
 opt-in is deliberately not something an agent can give itself. The Scaleway
 adapter implements the protocol in code but does not claim conformance: the
-provider inventory, attach timing, cache-hit and snapshot/IP limits listed above
-remain unverified until an authorized operator runs a paid campaign after the
-#153–#155 work lands. The storage-dependent parts of the checklist also wait on #153–#155.
+provider inventory, attach timing, cache-hit and snapshot/IP limits listed
+above remain unverified. Because the adapter cannot yet inventory every
+resource it creates, it refuses a paid campaign before allocation rather than
+spend money on an attempt whose teardown it cannot prove gone; an authorized
+operator can run one only after the inventory checks land with the #153–#155
+work. The storage-dependent parts of the checklist also wait on #153–#155.
 
 Assumptions that survived: a provider states its granularity and minimum period
 independently; a plan's monthly price is a campaign-level cost; and a benchmark

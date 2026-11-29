@@ -1,9 +1,13 @@
 //! Tests for the named complaints a campaign can report.
 
+use rstest::rstest;
+
 use super::{
     super::{
         record::{
             CampaignHeader,
+            PartialFailureRecord,
+            ProviderProduct,
             Record,
             RecordKind,
             RunRecord,
@@ -107,6 +111,15 @@ fn every_complaint_explains_itself() {
             },
             "unverified resources",
         ),
+        (
+            Complaint::UnverifiedAttempt {
+                line: 7,
+                run_id: String::from("c/1"),
+                resource_ids: vec![String::from("vol-1")],
+                allocation_uncertain: true,
+            },
+            "known resources [\"vol-1\"] may remain, and a create may have produced another",
+        ),
     ];
     for (complaint, needle) in cases {
         let message = complaint.to_string();
@@ -115,24 +128,89 @@ fn every_complaint_explains_itself() {
 }
 
 #[test]
-fn a_remote_carrying_http_credentials_is_incoherent() {
-    let mut run = valid_run();
-    run.tree.remote = String::from("https://user:secret@github.com/leynos/mriya.git");
-    let complaints = validate_str(&campaign_with_run(&run))
-        .expect_err("a credential must not be persisted in a record");
+fn an_unverified_partial_failure_names_its_own_resources() {
+    let run = valid_run();
+    let mut text = campaign_with_run(&run);
+    text.push_str(&partial_failure_line(&run, "c/1", false, &["vol-1"]));
+    let complaints = validate_str(&text).expect_err("cleanup is unverified");
+    let rendered = format_complaints(&complaints);
     assert!(
-        format_complaints(&complaints).contains("carries HTTP(S) credentials"),
-        "{}",
-        format_complaints(&complaints)
+        rendered.contains("attempt \"c/1\" did not verify cleanup"),
+        "{rendered}"
     );
+    assert!(rendered.contains("vol-1"), "{rendered}");
 }
 
 #[test]
-fn a_remote_carrying_a_credential_query_is_incoherent() {
+fn partial_attempt_identifiers_must_be_present_and_unique() {
+    let run = valid_run();
+    let mut duplicated = campaign_with_run(&run);
+    duplicated.push_str(&partial_failure_line(&run, &run.run_id, true, &[]));
+    let complaints = validate_str(&duplicated).expect_err("the identifier is shared");
+    assert!(
+        complaints.iter().any(|complaint| matches!(
+            complaint,
+            Complaint::Incoherent { message, .. } if message.contains("already used")
+        )),
+        "{complaints:?}"
+    );
+
+    let mut unnamed = campaign_with_run(&run);
+    unnamed.push_str(&partial_failure_line(&run, "", true, &[]));
+    let empty_id = validate_str(&unnamed).expect_err("the identifier is empty");
+    assert!(
+        empty_id.iter().any(|complaint| matches!(
+            complaint,
+            Complaint::MissingPin {
+                field: "run_id",
+                ..
+            }
+        )),
+        "{empty_id:?}"
+    );
+}
+
+/// Returns one serialized partial-failure record for `run`.
+fn partial_failure_line(
+    run: &RunRecord,
+    run_id: &str,
+    cleanup_verified: bool,
+    resource_ids: &[&str],
+) -> String {
+    let record = PartialFailureRecord {
+        schema: SCHEMA_VERSION,
+        kind: RecordKind::AttemptFailure,
+        campaign_id: run.campaign_id.clone(),
+        run_id: run_id.to_owned(),
+        workload_id: run.workload_id.clone(),
+        repetition: run.repetition,
+        provider: ProviderProduct {
+            provider: run.provider.provider.clone(),
+            product: run.provider.product.clone(),
+            location: run.provider.location.clone(),
+        },
+        resource_ids: resource_ids.iter().map(|id| (*id).to_owned()).collect(),
+        allocation_uncertain: false,
+        total_nanos: 1,
+        outcome: None,
+        phases: Vec::new(),
+        reason: String::from("the attempt failed"),
+        cleanup_verified,
+    };
+    format!(
+        "{}\n",
+        to_line(&Record::AttemptFailure(Box::new(record))).expect("partial record serializes")
+    )
+}
+
+#[rstest]
+#[case("https://user:secret@github.com/leynos/mriya.git")]
+#[case("https://example.com/repo.git?access_token=secret")]
+fn a_remote_carrying_credentials_is_incoherent(#[case] remote: &str) {
     let mut run = valid_run();
-    run.tree.remote = String::from("https://example.com/repo.git?access_token=secret");
+    run.tree.remote = String::from(remote);
     let complaints = validate_str(&campaign_with_run(&run))
-        .expect_err("a credential query must not be persisted in a record");
+        .expect_err("a credential must not be persisted in a record");
     assert!(
         format_complaints(&complaints).contains("carries HTTP(S) credentials"),
         "{}",

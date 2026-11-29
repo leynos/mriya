@@ -212,6 +212,7 @@ fn describe_cache_classes(classes: &BTreeSet<CacheState>) -> String {
 ///     },
 ///     runs: Vec::new(),
 ///     phases: Vec::new(),
+///     partial_failures: Vec::new(),
 /// };
 /// let sheet = PriceSheet {
 ///     currency: String::from("EUR"),

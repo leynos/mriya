@@ -8,7 +8,7 @@
 use super::{
     CampaignPlan,
     PlannedAttempt,
-    ports::{CampaignDriver, CampaignError, RecordSink, require_opt_in},
+    ports::{CampaignDriver, CampaignError, RecordSink, TeardownCapability, require_opt_in},
     residual::{ResidualDetail, abandon_attempt, record_residual, residual_detail},
 };
 use crate::bench::record::Record;
@@ -52,6 +52,7 @@ use crate::bench::record::Record;
 ///         PlannedAttempt,
 ///         RecordSink,
 ///         SweepReport,
+///         TeardownCapability,
 ///         TeardownReport,
 ///         run_campaign,
 ///     },
@@ -62,6 +63,7 @@ use crate::bench::record::Record;
 ///
 /// impl CampaignDriver for NeverCalled {
 ///     fn provider(&self) -> &'static str { "scaleway" }
+///     fn teardown_capability(&self) -> TeardownCapability { TeardownCapability::Reconcilable }
 ///     fn pre_sweep(&self, _: &str) -> Result<SweepReport, String> {
 ///         panic!("the driver must not be called when paid runs are disabled")
 ///     }
@@ -125,6 +127,9 @@ where
     require_opt_in(opt_in)?;
     plan.validate()?;
     check_served_provider(plan, driver)?;
+    // Refused before the lock, the header and the sweep: a campaign that
+    // cannot verify its own teardown must not spend money discovering that.
+    require_reconcilable_teardown(driver)?;
     // Held for the whole campaign, so a second invocation cannot pass its own
     // sweep while this one is allocating.
     let _lock = super::CampaignLock::acquire(&plan.campaign_id)?;
@@ -238,6 +243,16 @@ fn append_attempt<S: RecordSink>(records: Vec<Record>, sink: &mut S) -> Result<(
         sink.append(&record)?;
     }
     Ok(())
+}
+
+/// Refuses a paid campaign whose driver cannot reconcile its resources.
+fn require_reconcilable_teardown<D: CampaignDriver>(driver: &D) -> Result<(), CampaignError> {
+    match driver.teardown_capability() {
+        TeardownCapability::Reconcilable => Ok(()),
+        TeardownCapability::NotReconcilable { reason } => {
+            Err(CampaignError::TeardownNotReconcilable { reason })
+        }
+    }
 }
 
 /// Requires every attempt to target the provider the driver serves.

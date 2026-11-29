@@ -19,9 +19,11 @@ use super::{
     CampaignDriver,
     PlannedAttempt,
     SweepReport,
+    TeardownCapability,
     TeardownReport,
     ids::{CampaignId, RecordScope},
     scaleway_facts::{intended_workers, outcome_of, phase_records, run_identifier, toolchain_pin},
+    scaleway_probe::{PartialContext, partial_failure},
 };
 use crate::{
     ScalewayConfig,
@@ -53,6 +55,14 @@ pub type DriverResult<T> = Result<T, String>;
 /// A sweep is the campaign's only way to prove the account is clean, so it is
 /// bounded rather than allowed to hang a campaign that is trying to stop.
 const SWEEP_LIMIT: Duration = Duration::from_secs(600);
+
+/// Why the driver cannot yet prove every resource class it can create is gone.
+///
+/// This is stated once because both the pre-allocation refusal and the
+/// post-attempt teardown check must report the same limit.
+const INVENTORY_LIMIT: &str = "the sweep verifies servers and Block Storage volumes, but flexible \
+                               IPs, a consistency window and retained-volume persistence are not \
+                               inventoried";
 
 /// The production driver.
 pub struct ScalewayDriver {
@@ -183,6 +193,14 @@ impl ScalewayDriver {
 impl CampaignDriver for ScalewayDriver {
     fn provider(&self) -> &'static str { "scaleway" }
 
+    fn teardown_capability(&self) -> TeardownCapability {
+        // Refusing here is the only honest answer while a flexible IP or a
+        // retained volume could outlive the sweep without being listed.
+        TeardownCapability::NotReconcilable {
+            reason: String::from(INVENTORY_LIMIT),
+        }
+    }
+
     fn pre_sweep(&self, campaign_id: &str) -> DriverResult<SweepReport> { self.sweep(campaign_id) }
 
     fn run_attempt(
@@ -266,10 +284,7 @@ impl CampaignDriver for ScalewayDriver {
         match self.sweep(campaign_id) {
             Ok(report) if report.residual_ids.is_empty() => Ok(TeardownReport {
                 residual_ids: Vec::new(),
-                reason: String::from(
-                    "the sweep verifies servers and Block Storage volumes, but flexible IPs, a \
-                     consistency window and retained-volume persistence are not inventoried",
-                ),
+                reason: String::from(INVENTORY_LIMIT),
             }),
             Ok(report) => Ok(TeardownReport {
                 residual_ids: report.residual_ids,
@@ -300,91 +315,6 @@ pub(crate) fn retained_storage(
         bytes: probe.cache_total_bytes,
         held_nanos,
     }]
-}
-
-/// Builds the partial-failure record for an attempt whose probe could not be read.
-/// Inputs for the partial-failure record.
-#[derive(Clone, Copy)]
-struct PartialContext<'a> {
-    /// Campaign the attempt belongs to.
-    campaign_id: &'a str,
-    /// Identifier shared by the attempt's records.
-    run_id: &'a str,
-    /// The planned attempt.
-    attempt: &'a PlannedAttempt,
-    /// The provider request.
-    request: &'a InstanceRequest,
-    /// The measurements taken before the failure.
-    measured: &'a super::scaleway_measure::Measurement,
-}
-
-/// Builds the partial-failure record for an attempt whose probe could not be read.
-fn partial_failure(context: PartialContext<'_>) -> crate::bench::record::PartialFailureRecord {
-    use crate::bench::{
-        observe::RecordedObservation,
-        record::{PartialPhase, PhaseStatus},
-    };
-    let PartialContext {
-        campaign_id,
-        run_id,
-        attempt,
-        request,
-        measured,
-    } = context;
-    let mut segments: std::collections::BTreeMap<crate::bench::record::PhaseKind, u32> =
-        std::collections::BTreeMap::new();
-    let phases = measured
-        .observations
-        .iter()
-        .filter_map(|observation| {
-            let (phase, duration_nanos, status) = match observation {
-                RecordedObservation::Started(_) => return None,
-                RecordedObservation::Finished {
-                    phase,
-                    duration_nanos,
-                    succeeded,
-                } => (
-                    *phase,
-                    *duration_nanos,
-                    if *succeeded {
-                        PhaseStatus::Ok
-                    } else {
-                        PhaseStatus::Failed
-                    },
-                ),
-                RecordedObservation::Unverified {
-                    phase,
-                    duration_nanos,
-                } => (*phase, *duration_nanos, PhaseStatus::Unverified),
-            };
-            let segment = segments.entry(phase).or_insert(0);
-            *segment = segment.saturating_add(1);
-            Some(PartialPhase {
-                phase,
-                segment: *segment,
-                duration_nanos,
-                status,
-            })
-        })
-        .collect();
-    crate::bench::record::PartialFailureRecord {
-        schema: SCHEMA_VERSION,
-        kind: RecordKind::AttemptFailure,
-        campaign_id: campaign_id.to_owned(),
-        run_id: run_id.to_owned(),
-        workload_id: attempt.workload_id.clone(),
-        repetition: attempt.repetition,
-        provider: ProviderProduct {
-            provider: String::from("scaleway"),
-            product: attempt.product.clone(),
-            location: request.zone.clone(),
-        },
-        total_nanos: measured.total_nanos,
-        outcome: Some(outcome_of(&measured.output)),
-        phases,
-        reason: String::from("the pre-workload probe could not be read"),
-        cleanup_verified: false,
-    }
 }
 
 #[cfg(test)]
