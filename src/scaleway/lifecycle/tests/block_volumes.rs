@@ -71,18 +71,39 @@ async fn get_block_volume_reads_the_top_level_object() -> Result<()> {
     Ok(())
 }
 
+/// A Block Storage call that can be made against a missing volume.
+#[derive(Clone, Copy, Debug)]
+enum MissingCall {
+    /// Read the volume.
+    Get,
+    /// Delete the volume.
+    Delete,
+}
+
 #[rstest]
+#[case::get(MissingCall::Get)]
+#[case::delete(MissingCall::Delete)]
 #[tokio::test]
-async fn a_missing_block_volume_is_not_found() -> Result<()> {
+async fn a_missing_block_volume_reports_not_found(#[case] call: MissingCall) -> Result<()> {
     let harness = Harness::new().await?;
     let resource = ResourceRef::block_volume("absent", "zone");
 
-    let error = harness
-        .backend
-        .get_block_volume(&resource)
-        .await
-        .expect_err("a missing volume must fail");
-    assert!(matches!(error, ScalewayBackendError::NotFound { .. }));
+    let error = match call {
+        MissingCall::Get => harness
+            .backend
+            .get_block_volume(&resource)
+            .await
+            .expect_err("a missing volume must fail"),
+        MissingCall::Delete => harness
+            .backend
+            .delete_block_volume(&resource)
+            .await
+            .expect_err("a missing volume cannot be deleted"),
+    };
+    assert!(
+        matches!(error, ScalewayBackendError::NotFound { .. }),
+        "{error:?}"
+    );
     Ok(())
 }
 
@@ -203,24 +224,6 @@ async fn a_contradicting_zone_is_rejected() -> Result<()> {
         .expect_err("a contradicting zone must be an error");
     assert!(
         matches!(error, ScalewayBackendError::Provider { .. }),
-        "{error:?}"
-    );
-    Ok(())
-}
-
-#[rstest]
-#[tokio::test]
-async fn deleting_a_missing_block_volume_is_not_found() -> Result<()> {
-    let harness = Harness::new().await?;
-    let resource = ResourceRef::block_volume("absent", "zone");
-
-    let error = harness
-        .backend
-        .delete_block_volume(&resource)
-        .await
-        .expect_err("a missing volume cannot be deleted");
-    assert!(
-        matches!(error, ScalewayBackendError::NotFound { .. }),
         "{error:?}"
     );
     Ok(())

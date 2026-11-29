@@ -9,9 +9,13 @@ use super::{
     ledger,
 };
 use crate::{
+    ownership::{Disposition, ResourceKind},
     scaleway::{ScalewayBackend, ScalewayBackendError},
     volume::VolumeRequest,
 };
+
+/// The cache-volume request shared by every create case.
+fn volume_request() -> VolumeRequest { VolumeRequest::new("cache", 10_000_000_000, "zone", "proj") }
 
 /// Builds a volume list page containing `id` with allocation `tag`.
 fn tagged_volume_page(id: &str, tag: &str) -> String {
@@ -26,131 +30,59 @@ fn tagged_volume_page(id: &str, tag: &str) -> String {
     .to_string()
 }
 
-#[rstest]
-#[tokio::test]
-async fn an_ambiguous_create_is_reconciled_by_tag(backend_fixture: ScalewayBackend) -> Result<()> {
-    let ledger = ledger();
-    let tag = ledger.tag();
-    let (result, requests) = with_stub(
-        backend_fixture,
-        vec![
-            Reply {
-                status: 500,
-                body: String::from("gateway"),
-            },
-            Reply {
-                status: 200,
-                body: String::from(r#"{"volumes":[]}"#),
-            },
-            Reply {
-                status: 200,
-                body: tagged_volume_page("vol-recon", tag.as_str()),
-            },
-            Reply {
-                status: 200,
-                body: String::from(r#"{"volumes":[]}"#),
-            },
-        ],
-        async |backend| {
-            backend
-                .create_volume(
-                    &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
-                    &ledger,
-                )
-                .await
+/// Builds an empty Instances API volume page.
+fn empty_volume_page() -> Reply {
+    Reply {
+        status: 200,
+        body: String::from(r#"{"volumes":[]}"#),
+    }
+}
+
+/// Builds the replies for a create that must be reconciled by allocation tag.
+fn reconciliation_replies(create: Reply, tag: &str) -> Vec<Reply> {
+    vec![
+        create,
+        empty_volume_page(),
+        Reply {
+            status: 200,
+            body: tagged_volume_page("vol-recon", tag),
         },
-    )
+        empty_volume_page(),
+    ]
+}
+
+#[rstest]
+#[case::provider_error(500, "gateway")]
+#[case::blank_created_id(201, r#"{"volume":{"id":"  ","zone":"zone"}}"#)]
+#[case::unreadable_success_body(201, "not-json")]
+#[tokio::test]
+async fn a_failed_or_unreadable_create_is_reconciled_by_tag(
+    backend_fixture: ScalewayBackend,
+    #[case] status: u16,
+    #[case] body: &str,
+) -> Result<()> {
+    let ledger = ledger();
+    let replies = reconciliation_replies(
+        Reply {
+            status,
+            body: body.to_owned(),
+        },
+        ledger.tag().as_str(),
+    );
+    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
+        backend.create_volume(&volume_request(), &ledger).await
+    })
     .await?;
 
     let handle = result?;
     assert_eq!(handle.id, "vol-recon");
     assert_eq!(
         ledger
-            .find(crate::ownership::ResourceKind::InstanceVolume, "vol-recon")
+            .find(ResourceKind::InstanceVolume, "vol-recon")
             .map(|entry| entry.disposition),
-        Some(crate::ownership::Disposition::Owned)
+        Some(Disposition::Owned)
     );
     assert_eq!(requests.len(), 4);
-    Ok(())
-}
-
-#[rstest]
-#[tokio::test]
-async fn a_blank_created_id_is_reconciled_by_tag(backend_fixture: ScalewayBackend) -> Result<()> {
-    let ledger = ledger();
-    let tag = ledger.tag();
-    let (result, _) = with_stub(
-        backend_fixture,
-        vec![
-            Reply {
-                status: 201,
-                body: String::from(r#"{"volume":{"id":"  ","zone":"zone"}}"#),
-            },
-            Reply {
-                status: 200,
-                body: String::from(r#"{"volumes":[]}"#),
-            },
-            Reply {
-                status: 200,
-                body: tagged_volume_page("vol-recon", tag.as_str()),
-            },
-            Reply {
-                status: 200,
-                body: String::from(r#"{"volumes":[]}"#),
-            },
-        ],
-        async |backend| {
-            backend
-                .create_volume(
-                    &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
-                    &ledger,
-                )
-                .await
-        },
-    )
-    .await?;
-
-    assert_eq!(result?.id, "vol-recon");
-    Ok(())
-}
-
-#[rstest]
-#[tokio::test]
-async fn an_unreadable_success_body_is_reconciled(backend_fixture: ScalewayBackend) -> Result<()> {
-    let ledger = ledger();
-    let tag = ledger.tag();
-    let (result, _) = with_stub(
-        backend_fixture,
-        vec![
-            Reply {
-                status: 201,
-                body: String::from("not-json"),
-            },
-            Reply {
-                status: 200,
-                body: String::from(r#"{"volumes":[]}"#),
-            },
-            Reply {
-                status: 200,
-                body: tagged_volume_page("vol-recon", tag.as_str()),
-            },
-            Reply {
-                status: 200,
-                body: String::from(r#"{"volumes":[]}"#),
-            },
-        ],
-        async |backend| {
-            backend
-                .create_volume(
-                    &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
-                    &ledger,
-                )
-                .await
-        },
-    )
-    .await?;
-
-    assert_eq!(result?.id, "vol-recon");
     Ok(())
 }
 
@@ -166,14 +98,7 @@ async fn a_created_volume_in_another_zone_is_rejected(
             status: 201,
             body: String::from(r#"{"volume":{"id":"vol-1","zone":"elsewhere"}}"#),
         }],
-        async |backend| {
-            backend
-                .create_volume(
-                    &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
-                    &ledger,
-                )
-                .await
-        },
+        async |backend| backend.create_volume(&volume_request(), &ledger).await,
     )
     .await?;
 
