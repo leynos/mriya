@@ -30,6 +30,7 @@ pub use parsers::{
     cache_from,
     cache_state,
     parse_architecture,
+    parse_digest,
     parse_mount_status,
     parse_unsigned,
 };

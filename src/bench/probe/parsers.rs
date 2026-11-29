@@ -15,7 +15,13 @@ use super::{
     ProbeText,
     truncate,
 };
-use crate::bench::record::{Allocation, CacheObservation, CacheState, GuestArchitecture};
+use crate::bench::record::{
+    Allocation,
+    CacheDigest,
+    CacheObservation,
+    CacheState,
+    GuestArchitecture,
+};
 
 /// Prints whether the cache mount path is a mount point, as `0` or `1`.
 ///
@@ -79,6 +85,11 @@ pub enum ProbeError {
         /// The absent fact.
         key: &'static str,
     },
+    /// A cache digest was neither a state marker nor a SHA-256 hex digest.
+    InvalidDigest {
+        /// What the digest fact contained, truncated for the message.
+        found: String,
+    },
 }
 
 impl fmt::Display for ProbeError {
@@ -96,6 +107,12 @@ impl fmt::Display for ProbeError {
             }
             Self::MissingKey { key } => {
                 write!(formatter, "probe report omitted the {key} fact")
+            }
+            Self::InvalidDigest { found } => {
+                write!(
+                    formatter,
+                    "cache digest {found:?} is not a SHA-256 hex digest"
+                )
             }
         }
     }
@@ -262,37 +279,40 @@ pub struct ProbeOutputs<'a> {
     pub disk: ProbeText<'a>,
 }
 
-/// Builds a cache observation from the mount and size probes.
+/// Builds a cache observation from the mount, size, entry and digest probes.
 ///
 /// A cache that is not mounted is reported as [`CacheState::Absent`] whatever
 /// the declared intent was, because a record must not claim a cache it did not
-/// have.
+/// have. Its digest is [`CacheDigest::Absent`] for the same reason.
 ///
 /// # Errors
 ///
-/// Returns [`ProbeError`] when the mount status or size cannot be read.
+/// Returns [`ProbeError`] when the mount status, size, entries or digest cannot
+/// be read.
 ///
 /// # Examples
 ///
 /// ```
 /// use mriya::bench::{
 ///     probe::{ProbeText, cache_from},
-///     record::CacheState,
+///     record::{CacheDigest, CacheState},
 /// };
 ///
 /// let absent = cache_from(
 ///     ProbeText::new("1\n"),
 ///     ProbeText::new("0\n"),
 ///     ProbeText::new("0\n"),
+///     ProbeText::new("absent\n"),
 /// )?;
 /// assert_eq!(absent.state, CacheState::Absent);
-/// assert!(!absent.mounted);
+/// assert_eq!(absent.content_digest, CacheDigest::Absent);
 /// # Ok::<(), mriya::bench::probe::ProbeError>(())
 /// ```
 pub fn cache_from(
     mount_output: ProbeText<'_>,
     size_output: ProbeText<'_>,
     entries_output: ProbeText<'_>,
+    digest_output: ProbeText<'_>,
 ) -> Result<CacheObservation, ProbeError> {
     let mounted = parse_mount_status(mount_output)?;
     let size_bytes = if mounted {
@@ -308,12 +328,53 @@ pub fn cache_from(
     } else {
         0
     };
+    let content_digest = if mounted {
+        parse_digest(digest_output)?
+    } else {
+        CacheDigest::Absent
+    };
     Ok(CacheObservation {
         state: cache_state(mounted, entries),
         size_bytes,
         mounted,
         saved_bytes: 0,
+        content_digest,
     })
+}
+
+/// Reads a cache digest, accepting only the documented states or a SHA-256.
+///
+/// # Errors
+///
+/// Returns [`ProbeError::InvalidDigest`] for any other text, because a digest
+/// that cannot be read must not be recorded as if it were verified.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::bench::{
+///     probe::{ProbeText, parse_digest},
+///     record::CacheDigest,
+/// };
+///
+/// assert_eq!(
+///     parse_digest(ProbeText::new("absent\n"))?,
+///     CacheDigest::Absent
+/// );
+/// assert!(parse_digest(ProbeText::new("not-a-digest\n")).is_err());
+/// # Ok::<(), mriya::bench::probe::ProbeError>(())
+/// ```
+pub fn parse_digest(output: ProbeText<'_>) -> Result<CacheDigest, ProbeError> {
+    match output.as_str().trim() {
+        "absent" => Ok(CacheDigest::Absent),
+        "unavailable" => Ok(CacheDigest::Unavailable),
+        text if text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            Ok(CacheDigest::Content(text.to_owned()))
+        }
+        other => Err(ProbeError::InvalidDigest {
+            found: truncate(ProbeText(other)),
+        }),
+    }
 }
 
 /// Classifies a mounted cache by whether it already held anything.

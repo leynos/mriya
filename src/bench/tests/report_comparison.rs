@@ -63,6 +63,52 @@ fn a_cpu_and_a_gpu_experiment_are_never_grouped_together() {
 }
 
 #[test]
+fn two_warm_caches_with_different_contents_are_not_equal_work() {
+    use super::super::record::{CacheDigest, CacheState};
+
+    let first = run_with(|run| {
+        run.repetition = 1;
+        run.cache.state = CacheState::Warm;
+        run.cache.size_bytes = 4096;
+        run.cache.mounted = true;
+        run.cache.content_digest = CacheDigest::Content(String::from(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ));
+    });
+    let second = run_with(|run| {
+        run.repetition = 2;
+        run.cache.state = CacheState::Warm;
+        run.cache.size_bytes = 4096;
+        run.cache.mounted = true;
+        run.cache.content_digest = CacheDigest::Content(String::from(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ));
+    });
+    let report = build_report(
+        &campaign_with(vec![first, second]).expect("a valid campaign"),
+        &example_sheet().expect("the example sheet parses"),
+    )
+    .expect("priced");
+    assert_eq!(
+        report
+            .workloads
+            .get("cold-build")
+            .and_then(|results| results.first())
+            .map(|result| result.cache_bytes),
+        Some(4096),
+        "the two caches are the same class and size"
+    );
+    assert!(
+        report
+            .comparability_problems
+            .iter()
+            .any(|problem| problem.contains("different content identities")),
+        "{:?}",
+        report.comparability_problems
+    );
+}
+
+#[test]
 fn two_dirty_trees_are_not_treated_as_equal_work() {
     let first = run_with(|run| {
         run.repetition = 1;

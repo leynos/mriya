@@ -25,7 +25,7 @@ use super::super::{
         probe_command,
         split_banner,
     },
-    record::{CacheState, GuestArchitecture},
+    record::{CacheDigest, CacheState, GuestArchitecture},
 };
 
 #[rstest]
@@ -111,6 +111,12 @@ fn parse_mount_status_reads_the_exit_status(
     assert_eq!(parse_mount_status(output).expect("a status"), expected);
 }
 
+/// Digest the probe reports for an empty cache.
+const EMPTY_DIGEST: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// Digest the probe reports for a populated cache.
+const WARM_DIGEST: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
 /// One cache-observation scenario.
 struct CacheCase {
     /// Mount-status probe output.
@@ -119,6 +125,10 @@ struct CacheCase {
     size: ProbeText<'static>,
     /// Entry-count probe output.
     entries: ProbeText<'static>,
+    /// Cache-digest probe output.
+    digest: ProbeText<'static>,
+    /// Expected cache digest.
+    content_digest: CacheDigest,
     /// Expected cache state.
     state: CacheState,
     /// Expected used bytes.
@@ -132,6 +142,8 @@ struct CacheCase {
     mount: ProbeText::new("1\n"),
     size: ProbeText::new("4096\n"),
     entries: ProbeText::new("1\n"),
+    digest: ProbeText::new("absent\n"),
+    content_digest: CacheDigest::Absent,
     state: CacheState::Absent,
     bytes: 0,
     mounted: false,
@@ -140,6 +152,8 @@ struct CacheCase {
     mount: ProbeText::new("0\n"),
     size: ProbeText::new("0\n"),
     entries: ProbeText::new("0\n"),
+    digest: ProbeText::new(EMPTY_DIGEST),
+    content_digest: CacheDigest::Content(String::from(EMPTY_DIGEST)),
     state: CacheState::Empty,
     bytes: 0,
     mounted: true,
@@ -148,19 +162,23 @@ struct CacheCase {
     mount: ProbeText::new("0\n"),
     size: ProbeText::new("4096\n"),
     entries: ProbeText::new("3\n"),
+    digest: ProbeText::new(WARM_DIGEST),
+    content_digest: CacheDigest::Content(String::from(WARM_DIGEST)),
     state: CacheState::Warm,
     bytes: 4096,
     mounted: true,
 })]
 fn a_cache_observation_reflects_the_mount_and_entry_count(#[case] case: CacheCase) {
-    let observation = cache_from(case.mount, case.size, case.entries).expect("a cache observation");
+    let observation =
+        cache_from(case.mount, case.size, case.entries, case.digest).expect("a cache observation");
     assert_eq!(
         (
             observation.state,
             observation.size_bytes,
-            observation.mounted
+            observation.mounted,
+            observation.content_digest,
         ),
-        (case.state, case.bytes, case.mounted)
+        (case.state, case.bytes, case.mounted, case.content_digest)
     );
 }
 
@@ -169,6 +187,7 @@ fn a_parsed_report_builds_the_measured_allocation_and_warm_cache() {
     let report = parse_probe_report(concat!(
         "arch=aarch64\ncpu=4\nmem=8589934592\ndisk=107374182400\n",
         "cache_mounted=1\ncache_bytes=4096\ncache_total_bytes=8192\ncache_entries=3\n",
+        "cache_digest=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
         "rustc=rustc 1.93.0\ncargo=cargo 1.93.0\n",
     ))
     .expect("a complete report parses");
@@ -190,6 +209,7 @@ fn an_unmounted_report_builds_an_absent_empty_cache() {
     let report = parse_probe_report(concat!(
         "arch=x86_64\ncpu=2\nmem=1024\ndisk=2048\n",
         "cache_mounted=0\ncache_bytes=4096\ncache_total_bytes=8192\ncache_entries=3\n",
+        "cache_digest=absent\n",
         "rustc=rustc 1.93.0\ncargo=cargo 1.93.0\n",
     ))
     .expect("a complete report parses");
@@ -314,6 +334,7 @@ fn a_cache_whose_listing_failed_is_a_probe_error() {
         ProbeText::new("0\n"),
         ProbeText::new("4096\n"),
         ProbeText::new("unreadable\n"),
+        ProbeText::new("unavailable\n"),
     )
     .expect_err("a failed listing must not be counted as zero");
     assert!(matches!(error, ProbeError::NotANumber { .. }), "{error}");

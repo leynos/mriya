@@ -136,8 +136,26 @@ impl fmt::Display for CacheState {
     }
 }
 
+/// What identifies the contents of a cache, when it can be identified.
+///
+/// A cache class and size do not distinguish two warm caches holding different
+/// artefacts. The digest is what makes the cache a pinned experimental input;
+/// when it is unavailable, a comparison is unverified rather than assumed
+/// equal.
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CacheDigest {
+    /// No cache was mounted, so there were no contents to identify.
+    Absent,
+    /// SHA-256 over the cache's sorted file contents and symlink targets.
+    Content(String),
+    /// The cache was mounted, but its contents could not be read.
+    #[default]
+    Unavailable,
+}
+
 /// What the attempt observed about its cache.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CacheObservation {
     /// The cache class the attempt started from.
@@ -148,6 +166,13 @@ pub struct CacheObservation {
     pub mounted: bool,
     /// Bytes written back to the cache when the attempt finished.
     pub saved_bytes: u64,
+    /// Reproducible identity of the cache contents before the workload ran.
+    ///
+    /// A record written before this pin existed parses as
+    /// [`CacheDigest::Unavailable`], so it cannot be mistaken for a verified
+    /// cache.
+    #[serde(default)]
+    pub content_digest: CacheDigest,
 }
 
 /// The provider and product a run used.

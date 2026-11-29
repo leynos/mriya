@@ -109,9 +109,13 @@ Each attempt declares the cache state it started from:
 The probe counts regular files under the configured mount path, not
 directories, so a freshly created tree of empty cache subdirectories is `empty`
 rather than `warm`. The record carries the cache class, the measured cache size
-in bytes, the file count, and the cache mount status. A comparison between two
-backends must state their cache capability difference when the classes are not
-identical.
+in bytes, the file count, the cache mount status, and a reproducible content
+identity. The identity is a SHA-256 over the cache's sorted file contents and
+symlink targets, computed on the guest before the workload runs. A cache that
+is mounted but whose contents cannot be read records `unavailable`, and a cache
+that is not mounted records `absent`; an unavailable identity makes the
+comparison unverified rather than equal. A comparison between two backends must
+also state their cache capability difference when the classes are not identical.
 
 ## 3. Pinned facts
 
@@ -129,7 +133,8 @@ invalid, and the validator reports each missing pin by name.
   the architecture the guest reported.
 - Concurrency: the intended worker count and the effective parallelism the
   guest reported.
-- Cache: the cache class, size in bytes, and whether it was mounted.
+- Cache: the cache class, size in bytes, whether it was mounted, and the
+  content digest or its unavailable marker.
 - Provider: the product name, the location or zone, and the resource class
   actually allocated.
 - Allocation: central processing unit (CPU) count, random access memory (RAM)
@@ -265,7 +270,9 @@ Two results may be compared only when all of the following hold:
 - The repository commit and tree digest are identical, and neither attempt ran
   on a dirty tree. A remote's HTTP(S) userinfo or credential-bearing query is
   neither persisted nor accepted by the validator.
-- The cache class is identical, or the difference is stated.
+- The cache class is identical, or the difference is stated, and every timed
+  attempt records the same cache content identity. A missing identity makes the
+  comparison unverified; a differing identity is not equal work.
 - Both attempts completed, or both failed in the same declared way.
 - The target architecture is identical.
 

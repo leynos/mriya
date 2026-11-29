@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::WorkloadResult;
 use crate::bench::{
     billing::{PriceSheet, PriceSheetError, convert_micros},
-    record::{CacheState, GuestArchitecture, RunRecord, RunRole, WorkloadClass},
+    record::{CacheDigest, CacheState, GuestArchitecture, RunRecord, RunRole, WorkloadClass},
     validate::Campaign,
 };
 
@@ -168,6 +168,33 @@ fn note_comparability(attempts: &[&RunRecord], workload_id: &str, problems: &mut
     if architectures.len() > 1 {
         problems.push(format!(
             "{workload_id}: attempts ran on different architectures, so they are not equal work"
+        ));
+    }
+    note_cache_identity(workload_id, &timed, problems);
+}
+
+/// Reports attempts whose caches are not the same pinned input.
+///
+/// A cache class and size do not identify contents: two warm caches of the
+/// same size can hold different artefacts. The digest is the pin that makes
+/// the cache an equal experimental input.
+fn note_cache_identity(workload_id: &str, attempts: &[&RunRecord], problems: &mut Vec<String>) {
+    let digests: BTreeSet<&CacheDigest> = attempts
+        .iter()
+        .map(|run| &run.cache.content_digest)
+        .collect();
+    if digests.len() > 1 {
+        problems.push(format!(
+            "{workload_id}: attempts started from caches with different content identities, so \
+             they are not equal work"
+        ));
+    } else if attempts
+        .iter()
+        .any(|run| matches!(run.cache.content_digest, CacheDigest::Unavailable))
+    {
+        problems.push(format!(
+            "{workload_id}: attempts do not record a cache content identity, so their cache \
+             contents are unverified"
         ));
     }
 }

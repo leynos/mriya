@@ -21,6 +21,7 @@ mod run;
 pub use partial::{PartialFailureRecord, PartialPhase};
 pub use pins::{
     Allocation,
+    CacheDigest,
     CacheObservation,
     CacheState,
     Concurrency,

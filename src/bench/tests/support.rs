@@ -230,6 +230,9 @@ pub fn probe_report() -> ProbeReport {
         cache_bytes: 4096,
         cache_total_bytes: 8192,
         cache_entries: 3,
+        cache_digest: crate::bench::record::CacheDigest::Content(String::from(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        )),
         rustc: String::from("rustc 1.93.0-nightly (abc 2026-11-01)"),
         cargo: String::from("cargo 1.93.0-nightly (abc 2026-11-01)"),
     }

@@ -361,6 +361,13 @@ from `make test` or CI.
   names them, a teardown failure after a completed workload is preserved as a
   partial record, and the validator checks attempt identifiers across complete
   runs and partial failures.
+- [x] 2026-11-29: Fifth assessment round addressed: every cache observation now
+  carries a reproducible content identity, a SHA-256 over the guest cache's
+  sorted file contents and symlink targets. The probe reports `absent` for an
+  unmounted cache and `unavailable` when the contents cannot be read, and the
+  report refuses to treat differing identities as equal work or an unavailable
+  identity as verified. An offline regression test covers two warm caches of
+  the same size with different contents.
 - [ ] Open: flexible-IP inventory, attach timing and snapshot/IP pricing remain
   adapter-conformance limits recorded in the protocol; no paid campaign has
   verified them, and the Scaleway driver refuses to start one until they do.

@@ -13,9 +13,11 @@ use super::{
     ProbeName,
     ProbeText,
     cache_state,
+    parse_digest,
     parse_unsigned,
     truncate,
 };
+use crate::bench::record::CacheDigest;
 
 /// Builds the shell command that prints every guest fact a record needs.
 ///
@@ -41,7 +43,7 @@ use super::{
 /// let command = probe_command("/mriya");
 /// assert!(command.contains("cache=/mriya"));
 /// assert_eq!(
-///     parse_probe_report("arch=x86_64\ncpu=1\nmem=1\ndisk=1\ncache_mounted=0\ncache_bytes=0\ncache_total_bytes=0\ncache_entries=0\nrustc=unknown\ncargo=unknown\n")
+///     parse_probe_report("arch=x86_64\ncpu=1\nmem=1\ndisk=1\ncache_mounted=0\ncache_bytes=0\ncache_total_bytes=0\ncache_entries=0\ncache_digest=absent\nrustc=unknown\ncargo=unknown\n")
 ///         .map(|report| report.cpu_count),
 ///     Ok(1)
 /// );
@@ -63,7 +65,11 @@ pub fn probe_command(mount_path: &str) -> String {
             "if entries=$(find \"$cache\" -type f); then ",
             "printf 'cache_entries=%s\\n' \"$(printf '%s\\n' \"$entries\" | grep -c .)\"; ",
             "else printf 'cache_entries=unreadable\\n'; fi; ",
-            "else printf 'cache_mounted=0\\ncache_bytes=0\\ncache_total_bytes=0\\ncache_entries=0\\n'; fi; ",
+            "if command -v sha256sum >/dev/null 2>&1; then ",
+            "if digest=$({{ find \"$cache\" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; find \"$cache\" -type l -printf 'link %p -> %l\\n' | LC_ALL=C sort; }} | sha256sum | cut -d' ' -f1); then ",
+            "printf 'cache_digest=%s\\n' \"$digest\"; else printf 'cache_digest=unavailable\\n'; fi; ",
+            "else printf 'cache_digest=unavailable\\n'; fi; ",
+            "else printf 'cache_mounted=0\\ncache_bytes=0\\ncache_total_bytes=0\\ncache_entries=0\\ncache_digest=absent\\n'; fi; ",
             "printf 'rustc=%s\\n' \"$(rustc --version 2>/dev/null || echo unknown)\"; ",
             "printf 'cargo=%s\\n' \"$(cargo --version 2>/dev/null || echo unknown)\""
         ),
@@ -94,6 +100,8 @@ pub struct ProbeReport {
     /// a previous attempt's artefacts: a freshly formatted filesystem reports
     /// positive usage without holding any.
     pub cache_entries: u64,
+    /// Reproducible identity of the cache's contents.
+    pub cache_digest: CacheDigest,
     /// The compiler's version banner, or `unknown`.
     pub rustc: String,
     /// The package manager's version banner, or `unknown`.
@@ -122,7 +130,7 @@ impl ProbeReport {
 
     /// Builds the cache observation this probe reported.
     #[must_use]
-    pub const fn cache(&self) -> CacheObservation {
+    pub fn cache(&self) -> CacheObservation {
         CacheObservation {
             state: cache_state(self.cache_mounted, self.cache_entries),
             size_bytes: if self.cache_mounted {
@@ -132,6 +140,7 @@ impl ProbeReport {
             },
             mounted: self.cache_mounted,
             saved_bytes: 0,
+            content_digest: self.cache_digest.clone(),
         }
     }
 }
@@ -150,7 +159,7 @@ impl ProbeReport {
 ///
 /// let report = parse_probe_report(concat!(
 ///     "arch=x86_64\ncpu=2\nmem=1024\ndisk=2048\n",
-///     "cache_mounted=0\ncache_bytes=0\ncache_total_bytes=0\ncache_entries=0\n",
+///     "cache_mounted=0\ncache_bytes=0\ncache_total_bytes=0\ncache_entries=0\ncache_digest=absent\n",
 ///     "rustc=rustc 1.93.0\ncargo=cargo 1.93.0\n",
 /// ))?;
 /// assert_eq!(report.cpu_count, 2);
@@ -188,6 +197,7 @@ pub fn parse_probe_report<'a>(output: impl Into<ProbeText<'a>>) -> Result<ProbeR
             ProbeName("cache_entries"),
             facts.required(ProbeName("cache_entries"))?,
         )?,
+        cache_digest: parse_digest(facts.required(ProbeName("cache_digest"))?)?,
         rustc: facts.required(ProbeName("rustc"))?.as_str().to_owned(),
         cargo: facts.required(ProbeName("cargo"))?.as_str().to_owned(),
     })

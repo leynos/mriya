@@ -1,6 +1,7 @@
 //! Tests for the persisted record shapes.
 
 use super::super::record::{
+    CacheDigest,
     CacheObservation,
     CacheState,
     GuestArchitecture,
@@ -91,6 +92,7 @@ fn a_cache_observation_round_trips_every_state() {
             size_bytes: 7,
             mounted: state != CacheState::Absent,
             saved_bytes: 3,
+            content_digest: CacheDigest::Unavailable,
         };
         let json = serde_json::to_string(&observation).expect("observation serializes");
         let back: CacheObservation = serde_json::from_str(&json).expect("observation parses");
