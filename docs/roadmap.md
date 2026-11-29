@@ -97,8 +97,8 @@ turned into a new unticked task or a reversed tick.
   session; acceptance: repeated `cargo test` runs compile incrementally with
   unchanged source.
   - Evidence: the exported variables are asserted in the rendered remote
-    command, and routing is gated on the mount path being a mount point. No
-    test compiles twice or measures incremental reuse.
+    command, and routing is gated on the mount path's source being the verified
+    device. No test compiles twice or measures incremental reuse.
 
 ## 3. Configurable instances and cloud-init
 
@@ -144,11 +144,10 @@ turned into a new unticked task or a reversed tick.
   - Evidence: nine scripted scenarios cover success, formatting, readiness,
     detachment, and teardown failures, and `--force` against a fake backend and
     scripted SSH runner. No live `mriya init` and no `init`-then-`run` test
-    exists. A failed `init` leaves its created volume unrecorded. Volume
-    creation still posts to the Instance API, which Scaleway's changelog says
-    has been unable to create block volumes since 30 April 2025, so the
-    creation step is expected to fail until the migration lands. See
-    [issue #153](https://github.com/leynos/mriya/issues/153) and
+    exists. Creation now uses the Block Storage API, and a failed `init` rolls
+    back the formatter and the volume it created through the same scripted
+    paths, as recorded in the 2.1 item above. Live creation remains blocked by
+    the server-creation rejections in #176 and #177. See
     [issue #154](https://github.com/leynos/mriya/issues/154).
 
 ### 4.2. Mount conventions
@@ -157,8 +156,9 @@ turned into a new unticked task or a reversed tick.
   set symlinks or environment overrides so language toolchains and build
   outputs land on the volume; acceptance: after `mriya init`, caches survive VM
   teardown and are discovered automatically on subsequent runs.
-  - Evidence: mounting, cache-directory creation, and environment routing are
-    scripted. Cache survival across VM teardown is unverified.
+  - Evidence: mounting, cache-directory creation, environment routing, and the
+    ordered unmount-and-detach before server deletion are scripted. No live run
+    has recorded the cache surviving a teardown.
 
 ## 5. `mriya bake-image`
 
