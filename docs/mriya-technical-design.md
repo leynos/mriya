@@ -203,8 +203,9 @@ provisioning) that will guide subsequent optimizations.
 - Validate against the zone product catalogue
   (`GET /instance/v1/zones/{zone}/products/servers`, paginated) and the image's
   own root volume. The rule order is architecture, storage availability, size
-  bounds, then 512-byte alignment. `volumes_constraint` gives the type's
-  general range; `per_volume_constraint.l_ssd` gives the local range;
+  bounds, then 512-byte alignment. `volumes_constraint` bounds the total size
+  of the type's local volumes, `per_volume_constraint.l_ssd` bounds one local
+  volume, so a local root must satisfy both (the intersection);
   `capabilities.block_storage` reports Block Storage support.
 - Resolve image storage compatibility by exact provider identifier: `l_ssd` is
   local, `sbs_snapshot` and `sbs_volume` are Block Storage, `unified` is both.
@@ -212,13 +213,15 @@ provisioning) that will guide subsequent optimizations.
   by name rather than assumed compatible. The image list is followed page by
   page to its empty end marker, so a compatible image on a later page is not
   mistaken for an absent one.
-- Compatibility default: local at the instance type's maximum capacity when
-  the type offers local storage and the image can back it, mirroring the
-  documented behaviour for a marketplace image ID; otherwise Block Storage at
-  the larger of the image root and 10 GB, rounded up to a whole gigabyte and
-  clamped into the type's accepted range (a clamped size below the image's root
-  is refused by the size rule). Each defaulted setting is recorded on the plan
-  and printed with the reason the default applies.
+- Compatibility default: local at the largest capacity both the type's local
+  range and its total-local range allow when the type offers local storage and
+  the image can back it, mirroring the documented behaviour for a marketplace
+  image ID; otherwise Block Storage at the larger of the image root and 10 GB,
+  rounded up to a whole gigabyte and kept inside the provider-wide Block
+  Storage range. Block Storage is bounded by that range alone: the first-party
+  CLI does not count SBS disks against `volumes_constraint`, so applying the
+  type's general range to SBS would refuse valid disks. Each defaulted setting
+  is recorded on the plan and printed with its own reason.
 - Named constants and their sources:
   - `SBS_MIN_SIZE_BYTES = 5 GB` and `SBS_MAX_SIZE_BYTES = 15 TB`: Scaleway
     Block Storage FAQ, <https://www.scaleway.com/en/docs/block-storage/faq/>.

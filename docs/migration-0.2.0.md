@@ -10,10 +10,10 @@ Mriya now sends the boot volume in every create request as `volumes["0"]`, with
 an explicit storage type and capacity, instead of leaving both to the
 provider's per-image default. An existing profile that names neither setting
 keeps working and receives the documented compatibility default: `l_ssd` at the
-instance type's maximum when the type and image can both use local storage,
-otherwise `sbs_volume` at the larger of the image's root size and 10 GB,
-rounded up to a whole gigabyte and clamped into the instance type's accepted
-range.
+largest local capacity the type allows when the type and image can both use
+local storage, otherwise `sbs_volume` at the larger of the image's root size
+and 10 GB, rounded up to a whole gigabyte and kept inside the provider-wide
+Block Storage range.
 
 Set the environment variables:
 

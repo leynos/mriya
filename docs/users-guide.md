@@ -186,23 +186,24 @@ When a profile names neither setting, Mriya applies a documented, deterministic
 default rather than guessing per run:
 
 1. If the instance type offers local storage and the image can be booted from
-   local storage, use `l_ssd` at the instance type's maximum local capacity.
-   This mirrors Scaleway's own behaviour for a marketplace image ID.
+   local storage, use `l_ssd` at the largest capacity both the type's local
+   range and its total-local range allow. This mirrors Scaleway's own behaviour
+   for a marketplace image ID.
 2. Otherwise use `sbs_volume` at the larger of the image's own root size and
    10 GB, rounded up to a whole gigabyte. The 10 GB floor mirrors the
-   provider's documented default OS size. The result is clamped into the
-   instance type's accepted range; if that range cannot hold the image's own
-   root, the request is refused rather than given a disk that cannot boot.
+   provider's documented default OS size. The result stays inside Scaleway's
+   provider-wide Block Storage range; if the image's own root cannot fit there,
+   the request is refused rather than given a disk that cannot boot.
 
-When the type is named but the size is not, local storage still defaults to the
-type's maximum and Block Storage still defaults to the larger of the image root
-and 10 GB. A named type is never replaced by the other type.
+When the type is named but the size is not, local storage still defaults to
+that largest allowed capacity and Block Storage still defaults to the larger of
+the image root and 10 GB. A named type is never replaced by the other type.
 
-Each defaulted setting is recorded and printed, so a profile that meant to be
-explicit can see that it was not:
+Each defaulted setting is recorded and printed with its own reason, so a
+profile that meant to be explicit can see that it was not and why:
 
 ```text
-boot volume: l_ssd 40 GB (40000000000 bytes) [compatibility default: type, size (local maximum)]
+boot volume: l_ssd 40 GB (40000000000 bytes) [compatibility default: type, size (local available; type maximum)]
 cache volume: none
 ```
 
@@ -217,9 +218,14 @@ combination costs nothing:
 - the instance type offers the requested storage type;
 - the image's own root volume can back the requested storage type;
 - the requested size covers the image's root volume;
-- the requested size sits inside the instance type's range for that storage
-  type, and inside Scaleway's Block Storage range for `sbs_volume`;
+- a local size sits inside both the instance type's per-volume local range
+  and the range that type applies to the total size of its local volumes, and a
+  Block Storage size sits inside Scaleway's provider-wide Block Storage range;
 - the size is a multiple of the provider's 512-byte increment.
+
+The total-local range is the instance type's `volumes_constraint`. Scaleway's
+own CLI sums only local volumes against it; a Block Storage boot disk is not
+counted there, so Mriya applies it to local storage alone.
 
 A request that names a size and type is never silently adjusted. A refusal
 names the setting to change, for example:

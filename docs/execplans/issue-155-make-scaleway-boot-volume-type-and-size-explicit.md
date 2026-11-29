@@ -354,12 +354,15 @@ Update `docs/users-guide.md` and `docs/mriya-technical-design.md`, add
   Rationale: every existing configuration error uses the same wording, the gap
   is tracked in issue #195, and changing one message in isolation would make
   the suite inconsistent.
-- Decision: clamp the Block Storage compatibility default into the instance
-  type's accepted range rather than refusing a default above the type's
-  maximum. Rationale: the type cannot sell a larger disk, and a clamped size
-  that still covers the image's own root boots; a clamped size below that root
-  is refused by the size rule. `unset_sbs_size_is_clamped_to_the_type_maximum`
-  pins the boundary.
+- Decision: apply the general `volumes_constraint` to local roots by
+  intersecting it with the per-volume `l_ssd` range, and bound Block Storage
+  roots by the provider-wide 5 GB–15 TB range alone. Rationale: Scaleway's
+  first-party CLI sums only `l_ssd` volumes against `volumes_constraint` and
+  treats SBS independently, so applying the general range to SBS would refuse
+  disks the provider accepts, while omitting it from local roots would accept a
+  local disk above the type's total-local maximum. The published API schema
+  calls this the server type's volume range without spelling out the SBS case;
+  the CLI is the first-party evidence, and that uncertainty is recorded here.
 - Decision: page the image list to its empty end marker instead of selecting
   from one SDK response. Rationale: the Instances API paginates, so a
   compatible image on a later page could otherwise be missed and preflight
@@ -467,11 +470,15 @@ document-example loader the style guide describes.
   further defects, all repaired. Image selection now follows every page to its
   empty end marker, so a compatible image on a later page is not missed; the
   live check reads configuration without parsing the test harness's arguments;
-  and the SBS default's clamp is documented and pinned rather than left to
-  contradict the stated floor. Error messages now name the setting to change,
-  the run report states why the default applies, and the preflight comment no
-  longer overclaims agreement when the provider data itself can change between
-  reads. A parameterized test joins each image kind to the POST payload. The
-  plan's 3,500-line tolerance was measured at 5,253 net code lines and the
-  decomposition reassessment recorded in the Decision Log. The `[scaleway]`
-  file-loader gap remains issue #195's scope, as the plan already recorded.
+  and the catalogue constraints now follow the first-party CLI: a local root
+  satisfies the intersection of the per-volume and total-local ranges, Block
+  Storage is bounded by the provider-wide range, and each defaulted setting
+  reports its own reason. A loader-level test sets both environment variables
+  through the real `ortho_config` loader. Error messages now name the setting
+  to change, the run report states why the default applies, and the preflight
+  comment no longer overclaims agreement when the provider data itself can
+  change between reads. A parameterized test joins each image kind to the POST
+  payload. The plan's 3,500-line tolerance was measured at 5,253 net code lines
+  and the decomposition reassessment recorded in the Decision Log. The
+  `[scaleway]` file-loader gap remains issue #195's scope, as the plan already
+  recorded.
