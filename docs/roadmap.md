@@ -6,12 +6,12 @@ for concrete, testable deliverables.
 
 Checkbox states record whether the workstream's code exists; they do not assert
 that every clause of a task's acceptance text has been demonstrated. Evidence
-notes, dated 26 November 2026, record what the test suite actually establishes,
-so a ticked box is not mistaken for live provider verification. Where a task
-bundles several clauses, the note names the ones that remain unproven rather
-than letting the tick imply them. Checkbox states are preserved as historical
-delivery records, so a partial gap is recorded in the note instead of being
-turned into a new unticked task or a reversed tick.
+notes record what the test suite actually establishes, so a ticked box is not
+mistaken for live provider verification. Where a task bundles several clauses,
+the note names the ones that remain unproven rather than letting the tick imply
+them. Checkbox states are preserved as historical delivery records, so a
+partial gap is recorded in the note instead of being turned into a new unticked
+task or a reversed tick.
 
 ## 1. MVP – Scaleway single backend
 
@@ -20,23 +20,24 @@ turned into a new unticked task or a reversed tick.
 - [x] Implement `ScalewayBackend` with create/wait/destroy covering token,
   project, image, and instance type inputs, and verify teardown leaves no
   residual resources via an integration check.
-  - Evidence: the lifecycle code and its integration check exist, so the box
-    stays ticked, but the "no residual resources" clause is **not** met.
-    The opt-in live scenario provisions a `DEV1-S` instance, waits for a
-    reachable public IPv4, and destroys it. Teardown is verified only by
-    polling until the server disappears from the provider's listing; volumes
-    and IP addresses are not inventoried. A live report on 7 November 2026
-    found the raw `DELETE` rejected while the server was running, so the
-    teardown scenario cannot currently pass unmodified; that probe used scratch
-    patches for #176 and #177. Partial provisioning can leave a server when
-    attachment or power-on fails before a handle is returned, stopped unless a
-    timed-out power-on left it running. See
-    [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
-    is itself blocked by the create-request rejection in
+  - Evidence: the lifecycle code and its opt-in inventory check exist, so the
+    box stays ticked, but no live run of this revision has executed the check.
+    The live scenario inventories servers, Instance volumes, Block Storage
+    volumes, and public IPs before and after the run. Cleanup works from an
+    ownership ledger and journal: it powers the server off, detaches retained
+    and borrowed volumes, deletes the server and owned resources, and verifies
+    each postcondition, so partial provisioning is covered by the same path.
+    Loopback tests exercise the production sequence. A live report on
+    7 November 2026 found the raw `DELETE` rejected while the server was
+    running; this revision powers off first, but that probe used scratch
+    patches for #176 and #177 and the unmodified revision fails earlier. Live
+    provisioning is blocked by the create-request rejection in
     [issue #176](https://github.com/leynos/mriya/issues/176) and the response
     parsing failure in [issue #177](https://github.com/leynos/mriya/issues/177).
-  - The boot-volume type and size are left to provider defaults and are not
-    recorded. See [issue #155](https://github.com/leynos/mriya/issues/155).
+  - The boot-volume type and size are still left to provider defaults. The
+    provider-reported root volume is recorded and deleted as an owned resource
+    when it survives the server, but making the choice explicit remains in
+    [issue #155](https://github.com/leynos/mriya/issues/155).
 - [x] Ship git-aware file sync that uses rsync with `.gitignore` filters and
   avoids deleting ignored cache paths, proven by an end-to-end run where a
   pre-created `target/` on the remote is preserved and the local exit code
@@ -71,14 +72,15 @@ turned into a new unticked task or a reversed tick.
   mounting to a stable path; acceptance: two consecutive runs reuse the same
   volume and retain files created in the first run.
   - Evidence: attach and detach request bodies are asserted against a loopback
-    HTTP stub, and the mount and routing steps are scripted. No test performs
-    two consecutive runs, so file retention across runs is unverified. Volume
-    creation still uses the Instances API `b_ssd` contract, and the attachment
-    payload omits the `volume_type` that API expects for an `sbs_volume`;
-    both are tracked in
-    [issue #153](https://github.com/leynos/mriya/issues/153). That issue's live
-    report on 7 November 2026 observed both rejections, using scratch patches
-    for #176 and #177 so the paths could be reached.
+    HTTP stub, including `volume_type: sbs_volume` for a Block Storage cache,
+    and the mount and routing steps are scripted. No test performs two
+    consecutive runs, so file retention across runs is unverified. Volume
+    creation still uses the Instances API `b_ssd` contract, which Scaleway's
+    changelog says no longer creates block volumes; that remains tracked in
+    [issue #153](https://github.com/leynos/mriya/issues/153). The missing
+    `volume_type` field from that issue's 7 November 2026 live report has since
+    been added, but no live attachment has been recorded because creation is
+    blocked.
 
 ### 2.2. Cache routing
 
@@ -132,14 +134,15 @@ turned into a new unticked task or a reversed tick.
   zone, format it (ext4), and detach it cleanly; acceptance: the new volume ID
   is written to `mriya.toml` and can be attached on the next `mriya run`.
   - Evidence: nine scripted scenarios cover success, formatting, readiness,
-    detachment, and teardown failures, and `--force` against a fake backend and
+    detachment, and cleanup failures, and `--force` against a fake backend and
     scripted SSH runner. No live `mriya init` and no `init`-then-`run` test
-    exists. A failed `init` leaves its created volume unrecorded. Volume
-    creation still posts to the Instance API, which Scaleway's changelog says
+    exists. A failure before formatting now deletes the created volume and
+    names it; after formatting the volume is retained, and a failed
+    configuration write names the ID so `mriya recover` can verify it. Volume
+    creation still posts to the Instances API, which Scaleway's changelog says
     has been unable to create block volumes since 30 April 2025, so the
     creation step is expected to fail until the migration lands. See
-    [issue #153](https://github.com/leynos/mriya/issues/153) and
-    [issue #154](https://github.com/leynos/mriya/issues/154).
+    [issue #153](https://github.com/leynos/mriya/issues/153).
 
 ### 4.2. Mount conventions
 
@@ -148,7 +151,9 @@ turned into a new unticked task or a reversed tick.
   outputs land on the volume; acceptance: after `mriya init`, caches survive VM
   teardown and are discovered automatically on subsequent runs.
   - Evidence: mounting, cache-directory creation, and environment routing are
-    scripted. Cache survival across VM teardown is unverified.
+    scripted. Cleanup detaches retained volumes and verifies their detached
+    state in loopback tests; no live run has executed it, so survival across a
+    real VM teardown is unverified.
 
 ## 5. `mriya bake-image`
 
@@ -179,6 +184,10 @@ turned into a new unticked task or a reversed tick.
   command execution, plus SIGINT/SIGTERM handling that aborts the remote job
   and destroys the VM; acceptance: manual Ctrl+C leaves no orphaned instances
   or volumes.
+  - Evidence: SIGINT/SIGTERM handling, remote child-process termination, exit
+    statuses 130 and 143, and `mriya recover` are implemented and covered by
+    scripted tests. The configurable lifecycle and remote-command timeouts
+    remain unimplemented, so the box stays unticked.
 
 ### 6.3. Progress visibility
 

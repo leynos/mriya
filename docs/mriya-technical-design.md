@@ -209,9 +209,10 @@ provisioning) that will guide subsequent optimizations.
   `mriya-test-run-<id>`.
 - The janitor uses the Scaleway CLI (`scw`) to list candidate servers (scoped
   to the configured project) and deletes only those that include the test run
-  tag. Server deletion is performed with `with-volumes=none` to avoid deleting
-  user-managed persistent cache volumes; tagged volumes (if any are created in
-  future phases) are deleted separately.
+  tag. Server deletion is performed with `with-volumes=root`, so the implicitly
+  created boot volume — which carries none of the janitor's tags — is removed
+  with the server. Tagged Block Storage volumes are deleted separately, and
+  user-managed cache volumes are left alone.
 - The Makefile target `make scaleway-test` runs a pre-sweep, executes the
   Scaleway integration suite, and ensures a post-sweep runs via a shell `trap`
   so cleanup executes even when tests fail.
@@ -220,12 +221,17 @@ provisioning) that will guide subsequent optimizations.
 
 - Keep the system `ssh` client for MVP and stream stdout/stderr via a
   streaming command runner so local output mirrors the remote console.
-- Preserve remote exit codes verbatim in `mriya run`; when the local `ssh`
-  process ends without a status (for example, because a signal terminates it),
-  exit with code 1 and surface the missing status to the user. A remote command
-  killed by a signal is reported as 128 plus the signal number when the remote
-  shell forks (as it does with the default cache-routing preamble), and as 255
-  when the shell replaces itself with the command; both are returned unchanged.
+- Preserve remote exit codes verbatim in `mriya run`; when cleanup also fails,
+  exit 1 and keep the remote status in the diagnostic. When the local `ssh`
+  process ends without a status for any other reason, exit with code 1 and
+  surface the missing status. A remote command killed by a signal is reported
+  as 128 plus the signal number when the remote shell forks (as it does with
+  the default cache-routing preamble), and as 255 when the shell replaces
+  itself with the command; both are returned unchanged.
+- Handle SIGINT and SIGTERM locally through a cancellation channel shared with
+  the orchestrator, terminate the registered remote child, run ownership-aware
+  cleanup, and exit 130 or 143 when cleanup completes. A second signal stops
+  cleanup and leaves the journal for `mriya recover`.
 - Load Scaleway and sync configuration via `ortho-config` defaults, config
   files, and environment variables without consuming unrelated CLI flags from
   `mriya run` itself.
@@ -235,10 +241,12 @@ provisioning) that will guide subsequent optimizations.
 ### Implementation status (October 2026)
 
 - **Backend API boundary:** The backend retains `scaleway-rs` for image
-  searches only. Direct HTTP handles the single-instance read — including the
-  one detachment uses to recover the root volume — instance creation, volume
-  creation and attachment updates, and lifecycle snapshot listing, power-on,
-  and deletion.
+  searches only. Direct HTTP handles instance reads and listings, create, power
+  actions, attachment updates, and deletion; Instances API volume reads,
+  listings, creation, attachment, detachment, and deletion; Block Storage
+  volume reads, listings, idle waits, and deletion; and public IP release. The
+  HTTP client disables redirects, so a redirect cannot forward the
+  `X-Auth-Token` header.
 - **Configuration:** Credentials and defaults are layered via `ortho-config`
   with the `SCW_*` prefix. The loader honours defaults (zone `fr-par-1`, type
   `DEV1-S`, image label `Ubuntu 24.04 Noble Numbat`, arch `x86_64`) and merges
@@ -246,15 +254,20 @@ provisioning) that will guide subsequent optimizations.
   fail fast during validation.
 - **Lifecycle contract:** Creation resolves the freshest image ID matching the
   requested label and architecture in the target zone, then requests a public
-  routed IP so SSH is reachable. Readiness polling runs every 5 seconds, using
-  a 5-minute polling deadline, and requires a `running` state with a parseable
-  public IP.
-- **Teardown verification:** Destruction calls the Instances API delete
-  endpoint then polls until the server stops being listed, failing the
-  integration test if the server is still listed at the deadline. Volumes and
-  IP addresses are not inventoried; see the status notes below. Integration
-  coverage provisions the smallest shape (`DEV1-S`) to keep cost and blast
-  radius low.
+  routed IP so SSH is reachable. Every create carries a per-allocation
+  `mriya-alloc-<uuid>` tag written to the durable ledger before the request, so
+  an ambiguous response can be reconciled and an interrupted run recovered.
+  Readiness polling runs every 5 seconds, using a 5-minute polling deadline,
+  and requires a `running` state with a parseable public IP.
+- **Cleanup contract:** Destruction works from the ownership ledger, not a
+  returned server handle. It powers the server off and waits for `stopped`,
+  detaches and verifies retained and borrowed volumes, deletes the server and
+  verifies absence with an identity-checked listing, then deletes owned volumes
+  and public IPs through their owning APIs and verifies each is gone. A 404 is
+  evidence only when a successful listing confirms absence; 401 and 403 are
+  failures. The loopback fake exercises the production path. Live coverage
+  remains blocked by creation, as the status notes record. Integration coverage
+  provisions the smallest shape (`DEV1-S`) to keep cost and blast radius low.
 - **Environment boundary:** Process-environment reads go through
   `mockable::Env`, injected at each boundary and defaulting to `DefaultEnv` at
   the entry points. The decision is recorded in
@@ -276,26 +289,29 @@ provisioning) that will guide subsequent optimizations.
 - **The reported probe could not delete a running server:** the live report in
   [issue #154](https://github.com/leynos/mriya/issues/154) found the raw
   `DELETE /servers/{id}` rejected with `precondition_failed` while the server
-  was running. The delete succeeded on a stopped server, and an SBS root volume
-  survived in both cases. The probe used scratch patches for #176 and #177 so
-  that a server could be created first; the unmodified revision fails earlier,
-  so its own teardown result is unverified.
-- **Cache survival through teardown is unverified:** `destroy` does not detach
-  the cache volume before deleting the server. Scaleway's
+  was running, and an SBS root volume surviving deletion of a stopped server.
+  This revision addresses both: cleanup powers the server off and waits for
+  `stopped` before deleting it, and owned volumes are deleted and verified
+  separately. The probe used scratch patches for #176 and #177 so that a server
+  could be created first; the unmodified revision fails earlier, so the live
+  result of this revision's cleanup is unverified. The loopback fake exercises
+  the sequence.
+- **Cache survival is implemented but not live-verified:** cleanup detaches
+  retained and borrowed volumes, verifies the detachment by re-reading the
+  server, and never deletes them. This avoids the
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
-  warns that an API deletion can delete attached volumes and advises detaching
-  before termination. Do not read that as proof that Mriya's raw `DELETE`
-  removes a cache; it is a risk that the current tests cannot observe.
+  warning about deleting a server with attached volumes. No live run of this
+  revision has executed the path because creation is blocked.
 - **Volume creation contract:** Cache volumes are still created by posting to
   the Instances API volume endpoint with the hard-coded `b_ssd` type, and the
   format command assumes the `scsi-0SCW_BSSD_` device prefix. Scaleway's
   changelog records the removal of new Block Storage creation through the
   Instances API on 30 April 2025, so this path rests on a retired creation
-  contract. Attachment remains at the documented server boundary, but the
-  payload carries only the volume identifier and boot flag. The Instances API
-  expects a `volume_type` for an existing `sbs_volume`, so attaching one is
-  expected to be rejected until that field is added. Migration is tracked in
-  [issue #153](https://github.com/leynos/mriya/issues/153).
+  contract. Attachment now names `volume_type: sbs_volume` for a Block Storage
+  cache, so the missing-field rejection recorded in
+  [issue #153](https://github.com/leynos/mriya/issues/153) no longer applies to
+  the request shape; no live attachment has been verified. Creation migration
+  remains tracked in that issue.
 - **Boot storage is implicit:** the create-server body carries no `volumes`
   object, so the boot-volume type and size are provider defaults that Mriya
   neither chooses nor reports. A live inspection on 7 November 2026, made with
@@ -303,14 +319,21 @@ provisioning) that will guide subsequent optimizations.
   a 10 GB SBS root volume with 5.9 GB free after boot. Making the choice
   explicit is tracked in
   [issue #155](https://github.com/leynos/mriya/issues/155).
-- **Teardown is server disappearance only:** `destroy` sends the delete request
-  and polls until the instance stops being listed. It does not inventory
-  attached storage or public IP addresses, and a failure after the create
-  request succeeds but before `create` returns a handle — volume validation,
-  attachment, or power-on — leaves a server that nothing tracked. That server
-  is normally still stopped, but a power-on whose response times out can leave
-  it running. Both gaps are tracked in
-  [issue #154](https://github.com/leynos/mriya/issues/154).
+- **Ownership ledger and recovery journal:** Every provider allocation is
+  recorded as it succeeds in a shared ledger, which is persisted to a
+  per-allocation journal before the first create request. The journal lives
+  under `MRIYA_STATE_DIR` (or the XDG state directory) in `mriya/runs/`, is
+  written with mode `0600`, is replaced atomically, and records an
+  `outcome_unknown` marker when a create cannot be reconciled. A run that is
+  interrupted, crashes, or fails during cleanup leaves enough durable state for
+  `mriya recover` to finish or verify the cleanup. `mriya run` and `mriya init`
+  reach cleanup from success, remote failure, readiness or sync failure,
+  cancellation, and partial provisioning.
+- **Journal ownership:** A `JournalClaim` lock file records the owning process
+  identity (PID and start time). A later command can reclaim a journal whose
+  owner is dead, because `/proc` no longer reports that identity; a live owner
+  is left alone. Cleanup never treats a 404 as proof of absence: it requires a
+  successful, identity-checked listing in the recorded zone and project.
 - **Volume size is binary:** `[init].volume_size_gb` is multiplied by 1024³ in
   `src/init/helpers.rs`, so the configured number counts gibibytes (GiB), not
   decimal gigabytes. The `_gb` and `_GB` identifiers keep their current
@@ -481,28 +504,38 @@ classDiagram
 ```
 <!-- markdownlint-enable MD013 -->
 
-**`Backend` Trait – Minimal Interface:** At v0, the trait can be very simple,
-focusing on the VM lifecycle:
+**`Backend` Trait – Minimal Interface:** The trait covers the VM lifecycle and
+owns the ledger-backed cleanup contract:
 
 ```rust
 trait Backend {
-    fn create_vm(&self, opts: CreateOpts) -> Result<InstanceHandle>;
-    fn wait_for_ssh(&self, handle: &InstanceHandle) -> Result<IpAddr>;
-    fn destroy_vm(&self, handle: InstanceHandle) -> Result<()>;
+    fn create(
+        &self,
+        request: &InstanceRequest,
+        ledger: &ResourceLedger,
+    ) -> Result<InstanceHandle, Self::Error>;
+    fn wait_for_ready(
+        &self,
+        handle: &InstanceHandle,
+    ) -> Result<InstanceNetworking, Self::Error>;
+    fn cleanup(
+        &self,
+        ledger: &ResourceLedger,
+    ) -> Result<CleanupReport, CleanupFailure>;
 }
 ```
 
-- `create_vm` should provision a new VM instance and return an `InstanceHandle`
-  (which might include the instance ID or other metadata like volume IDs, plus
-  the chosen SSH login user and possibly an initial public IP).
+- `create` provisions a new VM instance, records each allocation in `ledger`
+  before the request, and returns an `InstanceHandle` with the instance ID,
+  zone, SSH user, and networking details.
 
-- `wait_for_ssh` will block until the instance is reachable via SSH on its
-  public IP, returning the IP (and possibly ensuring the SSH service is up).
-  This could be implemented by polling the instance status via API and/or
-  attempting socket connections on port 22.
+- `wait_for_ready` blocks until the instance is running and reachable via SSH
+  on its public IP. It polls the provider status and probes TCP port 22.
 
-- `destroy_vm` tears down the instance (deleting it and freeing any allocated
-  resources like IPs).
+- `cleanup` works from `ledger` rather than a handle, so it also covers partial
+  provisioning. It powers the server off, detaches retained and borrowed
+  volumes, deletes the server and owned resources, and verifies each
+  postcondition. A failure reports residual identifiers in `CleanupFailure`.
 
 Each backend implementation (Scaleway, Hetzner, etc.) will encapsulate the
 provider-specific logic for these steps. For example, Scaleway’s `create_vm`
@@ -562,14 +595,15 @@ differences:
 - **Teardown semantics:** Destroying an instance is straightforward on all
   providers, but we must also consider any ancillary resources. For example,
   Scaleway and AWS allocate elastic IPs or volumes that might need cleaning up
-  if not automatically removed with the VM. The MVP simply deletes the VM and
-  assumes the provider cleans attached resources (Scaleway by default deletes
-  the attached root volume with the instance). That assumption did not hold in
-  a later live inspection, which found an SBS root volume surviving server
-  deletion; see the status notes and
-  [issue #154](https://github.com/leynos/mriya/issues/154). In the future, our
-  trait might need to handle explicit cleanup of things like volumes or
-  floating IPs if they were allocated separately.
+  if not automatically removed with the VM. The MVP originally assumed the
+  provider cleaned attached resources; a live inspection found an SBS root
+  volume surviving server deletion. The current Scaleway backend records every
+  allocation in the ownership ledger, powers the server off, detaches retained
+  and borrowed volumes, deletes the server, then deletes and verifies owned
+  volumes and IPs. The `Backend` port now takes the ledger into `create`,
+  `wait_for_ready`, and `cleanup` so cleanup has the same durable state on
+  every path. Other providers will need to implement the same contract or
+  document why their resource lifecycle differs.
 
 **Evolving the Trait:** We anticipate adding more capabilities to the Backend
 trait as Mriya gains features (volumes, snapshots, etc.). Initially, we keep it
@@ -1205,16 +1239,12 @@ the connection which should terminate the remote shell).
 - For `wait_for_ssh`, we’ll cap how long we wait (maybe 2 minutes), after which
   we consider the VM initialization failed and destroy it.
 
-**Ctrl+C Handling (planned for v1.0, not implemented in the MVP):** We
-intercept SIGINT/SIGTERM on the Mriya process. If the user cancels, we want to
-**terminate the remote job and destroy the VM**. With the SSH library, if we
-drop the session, the remote process will terminate (as its controlling session
-ended). We then proceed to call `destroy_vm`. We should do this carefully to
-avoid leaving the VM if the process is killed forcibly. (We might not catch
-SIGKILL of course, but for Ctrl+C we can handle.)
-
-We will likely use the `ctrlc` crate to register a handler that triggers a
-graceful shutdown sequence.
+**Ctrl+C Handling:** `mriya run` and `mriya init` intercept SIGINT and SIGTERM,
+publish the signal through a cancellation channel, and terminate the registered
+remote process group before running ownership-aware cleanup. The process exits
+130 for SIGINT or 143 for SIGTERM when cleanup completes. A second signal stops
+cleanup and leaves the journal for `mriya recover`. SIGKILL cannot be caught,
+so the durable journal is the safety net for that case.
 
 **Logging:** By v1.0, we will refine logging output. The user should see:
 
@@ -1570,12 +1600,14 @@ ensure that we don’t leak resources:
 - If VM creation fails (API error or no quota), we propagate that error and
   nothing needs cleanup (no VM was created).
 
-  Status signpost: this holds only when creation is known not to have happened.
-  A timed-out create response, or a post-create volume or power-on failure, can
-  leave a server behind; see the status notes above and
-  [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
-  is currently blocked before that point by
-  [issue #176](https://github.com/leynos/mriya/issues/176).
+  Status signpost: cleanup no longer depends on knowing that creation did not
+  happen. Every allocation is recorded in the journal before the request, and a
+  timed-out or unreadable create response is reconciled by allocation tag. When
+  reconciliation finds nothing, the command reports an unknown allocation
+  outcome and keeps the journal for `mriya recover`. Live provisioning is
+  currently blocked before this point by
+  [issue #176](https://github.com/leynos/mriya/issues/176), so the path has
+  loopback coverage rather than live evidence.
 
 - If VM created but we fail to SSH (maybe cloud-init misconfigured the key, or
   network issue), Mriya will **destroy the VM** and report the error. We will
@@ -1593,14 +1625,13 @@ ensure that we don’t leak resources:
   code to indicate test failure. The VM is still removed because it’s ephemeral
   by design.
 
-- If something weird happens like our process crashes, we can’t guarantee
-  cleanup unless the user runs some recovery. However, we might build a safety
-  net: next time Mriya starts, it could check for “orphaned” resources (like a
-  tag on instances indicating they were started by Mriya). But implementing
-  that requires listing user’s instances/volumes which might be too invasive.
-  Instead, we rely on timeouts and catches around critical sections to minimize
-  abrupt termination. Proper Ctrl+C handling (as discussed) will cover the
-  common user-initiated abort.
+- If the process crashes or is killed after a resource is allocated, cleanup
+  cannot run in-process. The durable journal is the safety net: `mriya recover`
+  replays every leftover journal, deletes only owned resources, verifies
+  retained volumes remain present and detached, and reports residual
+  identifiers instead of claiming success. A later run also warns when journals
+  from earlier runs remain. SIGINT and SIGTERM are handled in-process and still
+  run cleanup; a second signal leaves the journal to `mriya recover`.
 
 **Timeouts:** We will implement sensible default timeouts:
 
@@ -1665,29 +1696,31 @@ and kills the job, we rely on our earlier point about catching kill signals –
 we may not catch a forced kill from a CI system, but hopefully CI will allow a
 grace period with SIGTERM first.
 
-**Example Failure Scenario Walk-through (planned; the MVP has no signal
-handler, so Ctrl+C currently exits without a delete):** Consider the scenario:
-user runs `mriya test` and nothing happens for a while, then they hit Ctrl+C.
-Once the v1.0 signal handling lands, Mriya’s signal handler will trigger:
+**Example failure scenario walk-through:** Consider the scenario: the user runs
+`mriya test` and nothing happens for a while, then they hit Ctrl+C. The signal
+handler triggers:
 
-- If VM was already created, we log “Cancelling… destroying instance” to
-  inform user.
+- If a VM was already created, Mriya reports that it is cancelling and starts
+  ownership-aware cleanup.
 
-- It calls backend.destroy_vm. If that fails (say network issue contacting
-  API), we might retry a couple times. If still fails, we warn user: “Instance
-  could not be destroyed, please check cloud console.” This is rare but we
-  handle it.
+- Cleanup powers the server off, detaches retained and borrowed volumes,
+  deletes the server, then deletes owned volumes and IPs and verifies each
+  postcondition. If a call fails — for example, a network error contacting the
+  API — the error names the residual identifiers and the journal remains for
+  `mriya recover`.
 
-- If rsync was in progress, we cancel it (kill the process or drop SSH session).
+- If rsync or the remote command was in progress, Mriya terminates the
+  registered child process group before exiting.
 
-- Then exit. The user can be confident no stragglers remain except in rare API
-  failure.
+- Mriya exits 130 for SIGINT or 143 for SIGTERM when cleanup completes. The
+  user can run `mriya recover` after a second signal or a cleanup failure to
+  finish and verify the remaining work.
 
 Now consider if the test is running and the user doesn’t cancel, but the test
 itself hangs beyond the timeout we set. We then:
 
-- Drop SSH channel (which should terminate remote process) and destroy VM, and
-  report a timeout error.
+- Drop the SSH channel and run ownership-aware cleanup, then report a timeout
+  error.
 
 - The exit code can be a special code (or we might use 124 like Unix
   `timeout(1)` command does) to indicate timeout.
