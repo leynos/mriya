@@ -29,9 +29,10 @@ impl Backend for ScalewayBackend {
         request: &'a InstanceRequest,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
-            // Resolve once: the plan and the image ID must come from the same
-            // reading of the catalogue, or a preflight and its create could
-            // disagree about the disk.
+            // Resolve once per create: the plan and the image ID come from the
+            // same reading of the catalogue. A separate preflight reads again,
+            // so a provider change between the two calls can still alter the
+            // plan or fail the create.
             let resolved = self.resolve_plan_and_image(request).await?;
             let plan = resolved.plan;
 

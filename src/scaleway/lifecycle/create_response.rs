@@ -101,9 +101,26 @@ impl ScalewayBackend {
             DecodedCreate::Unreadable {
                 id: Some(id),
                 message,
-            } => Err(self
-                .clean_up_unreadable_create(request, &id, &message)
-                .await),
+            } => {
+                // The provider created this server even though its body could
+                // not be read. The delete below is best-effort and does not
+                // confirm disappearance, so the allocation must stay visible
+                // to a benchmark's residual record.
+                self.notify_lifecycle(
+                    &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                        provider: String::from(
+                            crate::scaleway::backend_impl::PROVIDER_NAME,
+                        ),
+                        location: request.zone.clone(),
+                        reason: format!(
+                            "instance {id} was created but its response could not be read: {message}"
+                        ),
+                    },
+                );
+                Err(self
+                    .clean_up_unreadable_create(request, &id, &message)
+                    .await)
+            }
             DecodedCreate::Unreadable { id: None, message } => {
                 Err(ScalewayBackendError::Provider {
                     message: format!(

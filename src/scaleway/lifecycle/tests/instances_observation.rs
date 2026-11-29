@@ -165,3 +165,132 @@ async fn a_verified_teardown_reports_both_events(backend_fixture: ScalewayBacken
     );
     Ok(())
 }
+
+/// A 2xx create response whose body cannot be decoded but still names its
+/// server.
+fn unreadable_with_id() -> Reply {
+    Reply {
+        status: 201,
+        body: String::from(
+            r#"{"server":{"id":"srv-9","state":"stopped",
+                 "volumes":{"0":{"id":"vol-1","size":"twenty"}}}}"#,
+        ),
+    }
+}
+
+/// A successful delete reply.
+fn deleted() -> Reply {
+    Reply {
+        status: 204,
+        body: String::new(),
+    }
+}
+
+/// A rejected delete reply.
+fn delete_rejected() -> Reply {
+    Reply {
+        status: 500,
+        body: String::from(r#"{"message":"boom"}"#),
+    }
+}
+
+/// Runs the create wrapper against the supplied delete reply and returns the
+/// error and the sink events.
+async fn recoverable_create(
+    backend_fixture: ScalewayBackend,
+    delete: Reply,
+    base_request: InstanceRequest,
+) -> Result<(
+    ScalewayBackendError,
+    Vec<crate::bench::lifecycle::LifecycleEvent>,
+)> {
+    use crate::bench::lifecycle::RecordingSink;
+
+    let sink = std::sync::Arc::new(RecordingSink::default());
+    let backend = backend_fixture.with_lifecycle_sink(sink.clone());
+    let plan = BootVolumePlan::new(
+        BootVolumeType::Local,
+        20_000_000_000,
+        CompatibilityDefault::default(),
+    );
+
+    let (result, _) = with_stub(
+        backend,
+        vec![unreadable_with_id(), delete],
+        async |stubbed| {
+            stubbed
+                .create_instance_stopped_observed(&base_request, "img-test", &plan)
+                .await
+        },
+    )
+    .await?;
+    let error = result.expect_err("an unreadable body must fail the create");
+    Ok((error, sink.events()))
+}
+
+/// Scenario: an unreadable create response that still names its server, and a
+/// successful delete.
+///
+/// Invariant: the recovered identifier reaches the lifecycle sink as an
+/// uncertain allocation, so a benchmark residual record can name it even
+/// though the create failed.
+#[rstest]
+#[tokio::test]
+async fn a_recoverable_unreadable_create_reports_its_id(
+    backend_fixture: ScalewayBackend,
+    base_request: InstanceRequest,
+) -> Result<()> {
+    let (error, events) = recoverable_create(backend_fixture, deleted(), base_request).await?;
+    assert!(
+        matches!(error, ScalewayBackendError::CreateCleanupFailed { .. }),
+        "{error:?}"
+    );
+    let [event] = events.as_slice() else {
+        panic!("expected one event, got {events:?}");
+    };
+    assert!(
+        matches!(
+            event,
+            crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                provider,
+                location,
+                reason,
+            } if provider == "scaleway" && location == "zone" && reason.contains("srv-9")
+        ),
+        "{events:?}"
+    );
+    Ok(())
+}
+
+/// Scenario: the delete after an unreadable create is rejected.
+///
+/// Invariant: the same uncertain-allocation event is still reported, because
+/// the server may still exist and only a residual record can find it.
+#[rstest]
+#[tokio::test]
+async fn a_failed_cleanup_still_reports_the_recovered_id(
+    backend_fixture: ScalewayBackend,
+    base_request: InstanceRequest,
+) -> Result<()> {
+    let (error, events) =
+        recoverable_create(backend_fixture, delete_rejected(), base_request).await?;
+    assert!(
+        matches!(error, ScalewayBackendError::CreateCleanupFailed { .. }),
+        "{error:?}"
+    );
+    let [event] = events.as_slice() else {
+        panic!("expected one event, got {events:?}");
+    };
+    assert!(
+        matches!(
+            event,
+            crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                provider,
+                reason,
+                ..
+            } if provider == "scaleway" && reason.contains("srv-9")
+        ),
+        "{events:?}"
+    );
+    Ok(())
+}
