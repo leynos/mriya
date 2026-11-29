@@ -711,9 +711,9 @@ period is charged in full. Storage keeps the per-resource minimum but uses its
 own granularity, so a per-minute compute instance does not make storage
 per-minute:
 
-- Per-run root storage is `capacity_GiB * billed_hours * R_storage` over that
+- Per-run root storage is `capacity_GB * billed_hours * R_storage` over that
   run's own root volume.
-- A cache volume is `capacity_GiB * billed_hours * R_storage` over its whole
+- A cache volume is `capacity_GB * billed_hours * R_storage` over its whole
   lifetime, which usually spans many runs.
 - The `mriya init` formatter instance is a run of its own for compute purposes.
 
