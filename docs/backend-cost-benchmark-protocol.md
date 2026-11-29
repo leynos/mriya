@@ -113,13 +113,14 @@ in bytes, the file count, the cache mount status, and a reproducible content
 identity. The identity is a SHA-256 over the cache's sorted file contents and
 symlink targets, using paths relative to the cache root so the same contents
 under different mount paths agree, and computed on the guest before the
-workload runs. Symlink paths and targets are NUL-delimited, so a target that
-contains a newline cannot imitate a second record. Every listing, sort, hashing
-and concatenation step must succeed; if any cannot read the cache, the record
-says `unavailable` rather than a digest of a partial read. A record written
-before this pin existed derives a missing identity from its mount status:
-`unavailable` for a mounted cache and `absent` for an unmounted one. A cache
-that is not mounted records `absent`. An unavailable identity makes the
+workload runs. Each symlink path and target is hashed together as one ordered
+pair, and the pair hashes are sorted, so neither a target that contains a
+newline nor two swapped targets can imitate another cache. Every listing, sort,
+hashing and concatenation step must succeed; if any cannot read the cache, the
+record says `unavailable` rather than a digest of a partial read. A record
+written before this pin existed derives a missing identity from its mount
+status: `unavailable` for a mounted cache and `absent` for an unmounted one. A
+cache that is not mounted records `absent`. An unavailable identity makes the
 comparison unverified rather than equal, and the validator rejects a malformed
 digest or one that contradicts the mount status. A comparison between two
 backends must also state their cache capability difference when the classes are

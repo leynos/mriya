@@ -88,8 +88,9 @@ pub(crate) const CACHE_DIGEST_SCRIPT: &str = concat!(
     "if ! find . -type f -print0 > \"$tmp/files\"; then exit 1; fi; ",
     "if ! LC_ALL=C sort -z \"$tmp/files\" > \"$tmp/sorted\"; then exit 1; fi; ",
     "if ! xargs -0 -r sha256sum < \"$tmp/sorted\" > \"$tmp/hashes\"; then exit 1; fi; ",
-    "if ! find . -type l -printf 'link %P\\0%l\\0' > \"$tmp/links-raw\"; then exit 1; fi; ",
-    "if ! LC_ALL=C sort -z \"$tmp/links-raw\" > \"$tmp/links\"; then exit 1; fi; ",
+    "if ! find . -type l -print0 > \"$tmp/links-list\"; then exit 1; fi; ",
+    "if ! xargs -0 -r -n1 sh -c 'target=$(readlink \"$1\") || exit 1; pair=$(printf \"%s\\0%s\\0\" \"$1\" \"$target\" | sha256sum) || exit 1; printf \"%s\\n\" \"${pair%% *}\"' sh < \"$tmp/links-list\" > \"$tmp/links-raw\"; then exit 1; fi; ",
+    "if ! LC_ALL=C sort \"$tmp/links-raw\" > \"$tmp/links\"; then exit 1; fi; ",
     "if ! cat \"$tmp/hashes\" \"$tmp/links\" > \"$tmp/all\"; then exit 1; fi; ",
     "if ! sha256sum < \"$tmp/all\" > \"$tmp/digest\"; then exit 1; fi; ",
     "cut -d' ' -f1 \"$tmp/digest\"); then ",
@@ -340,6 +341,18 @@ mod tests {
         assert_ne!(
             digest(nested.path(), None).expect("nested digest"),
             digest(split.path(), None).expect("split digest")
+        );
+
+        // Swapping two targets must change the identity: sorting paths and
+        // targets separately would lose which target belongs to which path.
+        let swapped = TempDir::new().expect("swapped temp dir");
+        symlink(&split, "left", "x").expect("first paired link");
+        symlink(&split, "right", "y").expect("second paired link");
+        symlink(&swapped, "right", "x").expect("first swapped link");
+        symlink(&swapped, "left", "y").expect("second swapped link");
+        assert_ne!(
+            digest(split.path(), None).expect("paired digest"),
+            digest(swapped.path(), None).expect("swapped digest")
         );
     }
 
