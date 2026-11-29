@@ -86,9 +86,11 @@ failed attempt rather than as a fast one.
 ### 2.1 Input data
 
 The input is the workload repository at a pinned commit. The record carries the
-commit identifier, the repository remote, and a digest of the synchronized
-tree. A dirty working tree is recorded as `dirty: true` and must not be
-compared against a clean tree.
+commit identifier, the repository remote, and a digest of the working tree's
+status. The digest is a status signature, not a content hash, so two dirty
+trees with the same changed path names can differ in content. A dirty working
+tree is therefore recorded as `dirty: true` and is never treated as equal work,
+whether it is compared with a clean tree or with another dirty one.
 
 ### 2.2 Cache contents
 
@@ -189,6 +191,17 @@ A price sheet declares, per provider and product:
   rate limit, for example, so the report must say its total is an upper bound
   rather than present the figure as exact.
 
+The campaign budget is enforced against the operator's per-attempt
+`estimated_micros`. A zero estimate is rejected, and when the plan names a
+price sheet every estimate must cover that product's minimum charge on the
+sheet, because an estimate below the minimum would make the budget
+unenforceable. Without a named sheet the budget is an operator declaration
+rather than a sheet-verified cap, and the protocol says so.
+
+Retained storage is priced for each attempt's declared lifetime. Time between
+attempts, and time after teardown while a retained volume still exists, is not
+attributed, so the report labels those totals incomplete.
+
 Chargeable lifetime is computed with integer ceiling arithmetic: billable units
 are the ceiling of the measured lifetime over the granularity, and the charged
 lifetime is that product floored at the minimum period. No floating-point value
@@ -238,14 +251,16 @@ names.
 Two results may be compared only when all of the following hold:
 
 - The workload identifier and command vector are identical.
-- The repository commit and tree digest are identical.
+- The repository commit and tree digest are identical, and neither attempt ran
+  on a dirty tree.
 - The cache class is identical, or the difference is stated.
 - Both attempts completed, or both failed in the same declared way.
 - The target architecture is identical.
 
 A failed attempt is reported with its cost and is never averaged into a
 success. A campaign that cannot complete a workload on one backend reports the
-failure rather than substituting a different workload.
+failure rather than substituting a different workload. Both the marginal and
+the total-account cost are reported per completed gate.
 
 ## 8. Capability differences
 

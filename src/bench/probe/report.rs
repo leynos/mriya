@@ -17,34 +17,59 @@ use super::{
     truncate,
 };
 
-/// One shell command that prints every guest fact a record needs.
+/// Builds the shell command that prints every guest fact a record needs.
 ///
 /// A single command keeps the probe cost to one remote round trip, and printing
 /// `key=value` lines rather than a fixed column order means a probe that fails
 /// on a particular host cannot silently shift every later value into the wrong
-/// field. The cache probes tolerate a missing mount path: a backend without a
-/// cache still has to produce a record.
-pub const PROBE_COMMAND: &str = concat!(
-    "printf 'arch=%s\\n' \"$(uname -m)\"; ",
-    "printf 'cpu=%s\\n' \"$(getconf _NPROCESSORS_ONLN)\"; ",
-    "printf 'mem=%s\\n' \"$(awk '/^MemTotal:/ {print $2 * 1024}' /proc/meminfo)\"; ",
-    "printf 'disk=%s\\n' \"$(df -B1 --output=size \"$PWD\" | tail -n 1)\"; ",
-    "cache=\"${MRIYA_SYNC_VOLUME_MOUNT_PATH:-/mriya}\"; ",
-    "if mountpoint -q \"$cache\" 2>/dev/null; then ",
-    "printf 'cache_mounted=1\\n'; ",
-    "printf 'cache_bytes=%s\\n' \"$(du -sb \"$cache\" | cut -f1)\"; ",
-    "printf 'cache_total_bytes=%s\\n' \"$(df -B1 --output=size \"$cache\" | tail -n 1)\"; ",
-    // The listing's status is checked rather than piped into `wc`: a `find`
-    // that cannot read the directory prints nothing, and a count of zero would
-    // then record a populated cache as empty. A failed listing is reported as
-    // a non-numeric fact, which the parser rejects as a probe failure.
-    "if entries=$(find \"$cache\" -mindepth 1 -maxdepth 1 ! -name lost+found); then ",
-    "printf 'cache_entries=%s\\n' \"$(printf '%s\\n' \"$entries\" | grep -c .)\"; ",
-    "else printf 'cache_entries=unreadable\\n'; fi; ",
-    "else printf 'cache_mounted=0\\ncache_bytes=0\\ncache_total_bytes=0\\ncache_entries=0\\n'; fi; ",
-    "printf 'rustc=%s\\n' \"$(rustc --version 2>/dev/null || echo unknown)\"; ",
-    "printf 'cargo=%s\\n' \"$(cargo --version 2>/dev/null || echo unknown)\""
-);
+/// field. The cache path is the host's configured mount path, so a non-default
+/// mount is measured rather than inferred from a guest environment variable.
+///
+/// # Parameters
+///
+/// - `mount_path`: the cache mount path from the sync configuration.
+///
+/// # Returns
+///
+/// One shell command whose output [`parse_probe_report`] reads.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::bench::probe::{parse_probe_report, probe_command};
+///
+/// let command = probe_command("/mriya");
+/// assert!(command.contains("cache=/mriya"));
+/// assert_eq!(
+///     parse_probe_report("arch=x86_64\ncpu=1\nmem=1\ndisk=1\ncache_mounted=0\ncache_bytes=0\ncache_total_bytes=0\ncache_entries=0\nrustc=unknown\ncargo=unknown\n")
+///         .map(|report| report.cpu_count),
+///     Ok(1)
+/// );
+/// ```
+#[must_use]
+pub fn probe_command(mount_path: &str) -> String {
+    let cache = shell_escape::unix::escape(mount_path.into());
+    format!(
+        concat!(
+            "cache={cache}; ",
+            "printf 'arch=%s\\n' \"$(uname -m)\"; ",
+            "printf 'cpu=%s\\n' \"$(getconf _NPROCESSORS_ONLN)\"; ",
+            "printf 'mem=%s\\n' \"$(awk '/^MemTotal:/ {{print $2 * 1024}}' /proc/meminfo)\"; ",
+            "printf 'disk=%s\\n' \"$(df -B1 --output=size \"$PWD\" | tail -n 1)\"; ",
+            "if mountpoint -q \"$cache\" 2>/dev/null; then ",
+            "printf 'cache_mounted=1\\n'; ",
+            "printf 'cache_bytes=%s\\n' \"$(du -sb \"$cache\" | cut -f1)\"; ",
+            "printf 'cache_total_bytes=%s\\n' \"$(df -B1 --output=size \"$cache\" | tail -n 1)\"; ",
+            "if entries=$(find \"$cache\" -mindepth 1 -maxdepth 1 ! -name lost+found ! -empty); then ",
+            "printf 'cache_entries=%s\\n' \"$(printf '%s\\n' \"$entries\" | grep -c .)\"; ",
+            "else printf 'cache_entries=unreadable\\n'; fi; ",
+            "else printf 'cache_mounted=0\\ncache_bytes=0\\ncache_total_bytes=0\\ncache_entries=0\\n'; fi; ",
+            "printf 'rustc=%s\\n' \"$(rustc --version 2>/dev/null || echo unknown)\"; ",
+            "printf 'cargo=%s\\n' \"$(cargo --version 2>/dev/null || echo unknown)\""
+        ),
+        cache = cache
+    )
+}
 
 /// The guest facts one probe round trip reported.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -111,7 +136,7 @@ impl ProbeReport {
     }
 }
 
-/// Parses the `key=value` lines [`PROBE_COMMAND`] prints.
+/// Parses the `key=value` lines [`probe_command`] prints.
 ///
 /// # Errors
 ///

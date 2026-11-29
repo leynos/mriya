@@ -58,9 +58,10 @@ struct ValidateArgs {
 /// Arguments for `mriya-bench report`.
 #[derive(Debug, Parser)]
 struct ReportArgs {
-    /// Campaign file to price.
-    records: String,
-    /// Price sheet to price it with.
+    /// Campaign files to price, one per provider or campaign.
+    #[arg(required = true, num_args = 1..)]
+    records: Vec<String>,
+    /// Price sheet to price them with.
     #[arg(long, value_name = "PATH")]
     price_sheet: String,
 }
@@ -117,19 +118,28 @@ fn exec_validate(args: &ValidateArgs) -> i32 {
     }
 }
 
+/// Reads and validates one campaign file for the report command.
+fn read_campaign(path: &str) -> Result<mriya::bench::validate::Campaign, String> {
+    let text = read_text(OutputPath(path))?;
+    validate_str(&text).map_err(|complaints| format_complaints(&complaints))
+}
+
 /// Runs `report`, printing the priced comparison.
 fn exec_report(args: &ReportArgs) -> i32 {
-    let records_text = match read_text(OutputPath(&args.records)) {
-        Ok(contents) => contents,
-        Err(message) => {
-            report(Message(&message));
-            return 1;
+    let mut campaigns = Vec::new();
+    for path in &args.records {
+        match read_campaign(path) {
+            Ok(campaign) => campaigns.push(campaign),
+            Err(message) => {
+                report(Message(&message));
+                return 1;
+            }
         }
-    };
-    let campaign = match validate_str(&records_text) {
+    }
+    let campaign = match mriya::bench::report::merge_campaigns(&campaigns) {
         Ok(campaign) => campaign,
-        Err(complaints) => {
-            report(Message(&format_complaints(&complaints)));
+        Err(err) => {
+            report(Message(&err.to_string()));
             return 1;
         }
     };
@@ -189,6 +199,12 @@ fn exec_run_with(args: &RunArgs, env: &impl mockable::Env) -> i32 {
 /// read, so a misconfigured campaign is reported without provider access.
 fn execute_paid_run(args: &RunArgs, env: &impl mockable::Env) -> Result<String, String> {
     let plan = CampaignPlan::from_toml(&read_text(OutputPath(&args.campaign))?)?;
+    if let Some(path) = plan.price_sheet.as_deref() {
+        let sheet = load_price_sheet(&read_text(OutputPath(path))?)
+            .map_err(|err| format!("price sheet: {err}"))?;
+        plan.check_estimates(&sheet)
+            .map_err(|err| err.to_string())?;
+    }
     // The opt-in is checked before the driver is built, so a refusal never
     // depends on credentials being present. An operator who has not enabled
     // paid runs should not have to configure a provider to be told so.

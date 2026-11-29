@@ -8,7 +8,10 @@
 use serde::Deserialize;
 
 use super::ports::CampaignError;
-use crate::bench::record::{CampaignHeader, CampaignLimits, RecordKind, RunRole, SCHEMA_VERSION};
+use crate::bench::{
+    billing::{PriceSheet, Usage, charge},
+    record::{CampaignHeader, CampaignLimits, RecordKind, RunRole, SCHEMA_VERSION},
+};
 
 /// One attempt a campaign intends to make.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -147,6 +150,38 @@ impl CampaignPlan {
         Ok(())
     }
 
+    /// Requires each attempt's estimate to cover the sheet's minimum charge.
+    ///
+    /// The harness enforces its budget against declared estimates, so an
+    /// estimate below what the provider's own rules charge for the attempt
+    /// would make the budget unenforceable. The check uses the product's
+    /// minimum period and start charge, which are the smallest bill it can
+    /// produce for one attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CampaignError::InvalidPlan`] naming the attempt whose estimate
+    /// is below its minimum charge, or when the sheet lacks the attempt's
+    /// provider or product.
+    pub fn check_estimates(&self, sheet: &PriceSheet) -> Result<(), CampaignError> {
+        for attempt in &self.attempts {
+            let usage = Usage::new(attempt.provider.clone(), attempt.product.clone(), 0);
+            let breakdown = charge(sheet, &usage).map_err(|err| {
+                CampaignError::InvalidPlan(format!(
+                    "attempt for {} cannot be priced: {err}",
+                    attempt.workload_id
+                ))
+            })?;
+            if attempt.estimated_micros < breakdown.marginal_micros {
+                return Err(CampaignError::InvalidPlan(format!(
+                    "attempt for {} estimates {} micro-units but the sheet's minimum charge is {}",
+                    attempt.workload_id, attempt.estimated_micros, breakdown.marginal_micros
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Requires each attempt to be distinct and within the lifetime limit.
     fn check_attempts(&self) -> Result<(), CampaignError> {
         let mut identities = std::collections::BTreeSet::new();
@@ -160,6 +195,12 @@ impl CampaignPlan {
             if attempt.repetition == 0 {
                 return Err(CampaignError::InvalidPlan(format!(
                     "attempt for {} has repetition zero; repetitions start at one",
+                    attempt.workload_id
+                )));
+            }
+            if attempt.estimated_micros == 0 {
+                return Err(CampaignError::InvalidPlan(format!(
+                    "attempt for {} estimates zero micro-units, so the budget cannot cover it",
                     attempt.workload_id
                 )));
             }

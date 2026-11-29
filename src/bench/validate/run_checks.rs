@@ -101,6 +101,32 @@ fn report_incoherence(line: usize, run: &RunRecord, complaints: &mut Vec<Complai
     report_class(line, run, complaints);
     report_completed_outcome(line, run, complaints);
     report_cache_and_kind(line, run, complaints);
+    report_remote_credentials(line, run, complaints);
+}
+
+/// Reports a repository remote that still carries HTTP(S) credentials.
+fn report_remote_credentials(line: usize, run: &RunRecord, complaints: &mut Vec<Complaint>) {
+    if remote_has_credentials(&run.tree.remote) {
+        complaints.push(Complaint::Incoherent {
+            line,
+            message: String::from(
+                "the repository remote carries HTTP(S) credentials, which a record must not persist",
+            ),
+        });
+    }
+}
+
+/// Returns whether an HTTP(S) remote carries userinfo.
+fn remote_has_credentials(remote: &str) -> bool {
+    let trimmed = remote.trim();
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let authority = rest.split('/').next().unwrap_or(rest);
+    authority.contains('@')
 }
 
 /// Reports the repetition and lifetime contradictions.

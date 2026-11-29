@@ -73,3 +73,31 @@ fn two_attempts_with_one_identity_are_refused() {
     let error = CampaignPlan::from_toml(&text).expect_err("attempt identities must be unique");
     assert!(error.contains("two attempts share"), "{error}");
 }
+
+#[test]
+fn an_attempt_estimating_zero_is_refused() {
+    let text = EXAMPLE_CAMPAIGN.replace("estimated_micros = 8980", "estimated_micros = 0");
+    let error = CampaignPlan::from_toml(&text).expect_err("a zero estimate cannot cover a charge");
+    assert!(error.contains("estimates zero"), "{error}");
+}
+
+#[test]
+fn an_estimate_below_the_sheets_minimum_is_refused() {
+    let sheet = super::support::example_sheet().expect("the example sheet parses");
+    let mut plan = CampaignPlan::from_toml(EXAMPLE_CAMPAIGN).expect("the example plan loads");
+    if let Some(attempt) = plan.attempts.first_mut() {
+        attempt.estimated_micros = 1;
+    }
+    let error = plan
+        .check_estimates(&sheet)
+        .expect_err("the estimate is below the minimum");
+    assert!(error.to_string().contains("minimum charge"), "{error}");
+}
+
+#[test]
+fn an_estimate_covering_the_sheets_minimum_is_accepted() {
+    let sheet = super::support::example_sheet().expect("the example sheet parses");
+    let plan = CampaignPlan::from_toml(EXAMPLE_CAMPAIGN).expect("the example plan loads");
+    plan.check_estimates(&sheet)
+        .expect("the example estimates cover the minimum charge");
+}

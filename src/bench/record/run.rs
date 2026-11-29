@@ -92,7 +92,7 @@ pub enum RunRole {
 }
 
 /// Whether an experiment measured a processor or an accelerator.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "kebab-case")]
 pub enum WorkloadClass {

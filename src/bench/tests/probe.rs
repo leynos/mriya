@@ -22,6 +22,7 @@ use super::super::{
         parse_probe_report,
         parse_unsigned,
         parse_version_banner,
+        probe_command,
         split_banner,
     },
     record::{CacheState, GuestArchitecture},
@@ -316,4 +317,11 @@ fn a_cache_whose_listing_failed_is_a_probe_error() {
     )
     .expect_err("a failed listing must not be counted as zero");
     assert!(matches!(error, ProbeError::NotANumber { .. }), "{error}");
+}
+
+#[test]
+fn the_probe_uses_the_configured_mount_path_and_ignores_empty_entries() {
+    let command = probe_command("/custom cache");
+    assert!(command.contains("cache='/custom cache'"), "{command}");
+    assert!(command.contains("! -empty"), "{command}");
 }

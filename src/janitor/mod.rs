@@ -135,6 +135,14 @@ pub enum JanitorError {
         /// Parser error message.
         message: String,
     },
+    /// Raised when a known resource could not be deleted.
+    #[error("failed to delete {resource_id}: {message}")]
+    DeleteFailed {
+        /// Identifier of the resource that could not be deleted.
+        resource_id: String,
+        /// Why the deletion failed.
+        message: String,
+    },
     /// Raised when resources remain after the sweep.
     #[error("resources remain after janitor sweep: {message}")]
     NotClean {
@@ -144,6 +152,16 @@ pub enum JanitorError {
     /// Raised when command execution fails.
     #[error(transparent)]
     Runner(#[from] SyncError),
+}
+
+/// The list, delete and identifier operations for one resource kind.
+struct TaggedOperations<T, R: CommandRunner> {
+    /// Lists resources carrying the tag.
+    list: fn(&Janitor<R>, &str) -> Result<Vec<T>, JanitorError>,
+    /// Deletes one resource.
+    delete: fn(&Janitor<R>, &T) -> Result<CommandOutput, JanitorError>,
+    /// Returns the identifier an operator can act on.
+    identifier: fn(&T) -> String,
 }
 
 /// Deletes test-run-tagged Scaleway resources by shelling out to `scw`.
@@ -181,8 +199,22 @@ impl<R: CommandRunner> Janitor<R> {
     pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
         let tag = self.config.test_run_tag();
 
-        let deleted_servers = self.delete_tagged_servers(&tag)?;
-        let deleted_volumes = self.delete_tagged_volumes(&tag)?;
+        let deleted_servers = self.delete_tagged(
+            &tag,
+            &TaggedOperations {
+                list: Self::list_tagged_servers,
+                delete: Self::delete_server,
+                identifier: |server| format!("{}@{}", server.id, server.zone),
+            },
+        )?;
+        let deleted_volumes = self.delete_tagged(
+            &tag,
+            &TaggedOperations {
+                list: Self::list_tagged_volumes,
+                delete: Self::delete_volume,
+                identifier: |volume| format!("{}@{}", volume.id, volume.zone),
+            },
+        )?;
         self.ensure_no_remaining(&tag)?;
 
         Ok(SweepSummary {
@@ -198,24 +230,16 @@ impl<R: CommandRunner> Janitor<R> {
     fn delete_tagged<T>(
         &self,
         tag: &str,
-        list: fn(&Self, &str) -> Result<Vec<T>, JanitorError>,
-        delete: fn(&Self, &T) -> Result<CommandOutput, JanitorError>,
+        operations: &TaggedOperations<T, R>,
     ) -> Result<usize, JanitorError> {
-        let items = list(self, tag)?;
+        let items = (operations.list)(self, tag)?;
         for item in &items {
-            delete(self, item)?;
+            (operations.delete)(self, item).map_err(|err| JanitorError::DeleteFailed {
+                resource_id: (operations.identifier)(item),
+                message: err.to_string(),
+            })?;
         }
         Ok(items.len())
-    }
-
-    /// Deletes every server carrying `tag`.
-    fn delete_tagged_servers(&self, tag: &str) -> Result<usize, JanitorError> {
-        self.delete_tagged(tag, Self::list_tagged_servers, Self::delete_server)
-    }
-
-    /// Deletes every volume carrying `tag`.
-    fn delete_tagged_volumes(&self, tag: &str) -> Result<usize, JanitorError> {
-        self.delete_tagged(tag, Self::list_tagged_volumes, Self::delete_volume)
     }
 
     /// Re-lists tagged servers and volumes and fails with `NotClean` if any

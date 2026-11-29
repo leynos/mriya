@@ -378,3 +378,16 @@ fn campaign_text(runs: Vec<RunRecord>) -> String {
     }
     text
 }
+
+#[test]
+fn a_remote_carrying_http_credentials_is_incoherent() {
+    let mut run = valid_run();
+    run.tree.remote = String::from("https://user:secret@github.com/leynos/mriya.git");
+    let complaints = validate_str(&campaign_with_run(&run))
+        .expect_err("a credential must not be persisted in a record");
+    assert!(
+        messages(&complaints).contains("carries HTTP(S) credentials"),
+        "{}",
+        messages(&complaints)
+    );
+}

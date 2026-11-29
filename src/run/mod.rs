@@ -10,15 +10,13 @@ use std::{fmt::Display, time::Duration};
 use camino::Utf8Path;
 use thiserror::Error;
 
+mod lifecycle;
 mod observation;
 mod phases;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
-    bench::{
-        observe::{NoopObserver, RunObserver},
-        record::PhaseKind,
-    },
+    bench::observe::{NoopObserver, RunObserver},
     sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
 };
 
@@ -274,20 +272,8 @@ where
         source: &Utf8Path,
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
-        let handle = self
-            .observe_async(PhaseKind::Allocate, self.backend.create(request))
-            .await
-            .map_err(RunError::Provision)?;
-        let networking = self.wait_for_ready_or_destroy(&handle).await?;
-        let phase = RunPhase {
-            handle: &handle,
-            networking: &networking,
-            request,
-            source,
-            remote_command,
-        };
-        let observed = self.prepare_and_run(&phase).await?;
-        self.destroy_observed(handle).await?;
+        let (handle, observed) = self.execute_phases(request, source, remote_command).await?;
+        self.teardown_observed(handle).await?;
         Ok(observed)
     }
 

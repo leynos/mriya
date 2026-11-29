@@ -33,7 +33,7 @@ pub use parsers::{
     parse_mount_status,
     parse_unsigned,
 };
-pub use report::{PROBE_COMMAND, ProbeReport, parse_probe_report};
+pub use report::{ProbeReport, parse_probe_report, probe_command};
 pub use text::{ProbeName, ProbeText};
 
 use super::record::{Allocation, CacheObservation, Concurrency, GuestArchitecture};

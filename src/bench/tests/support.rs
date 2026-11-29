@@ -186,7 +186,7 @@ pub fn campaign_with(runs: Vec<RunRecord>) -> Result<Campaign, String> {
     for (index, mut run) in runs.into_iter().enumerate() {
         // Each attempt needs its own identity, or the validator reports the
         // duplicates this helper would otherwise build.
-        run.run_id = format!("{}/run-{index}", run.campaign_id);
+        run.run_id = format!("{}/{index}", run.run_id);
         let record = Record::Run(Box::new(run));
         text.push_str(&super::super::record::to_line(&record).map_err(|err| err.to_string())?);
         text.push('\n');

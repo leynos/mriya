@@ -788,13 +788,15 @@ support any claim.
 
 ### Price a campaign against a dated sheet
 
-`mriya-bench report` prices a validated campaign against a TOML price sheet and
-prints the comparison. It is equally offline.
+`mriya-bench report` prices one or more validated campaign files against a TOML
+price sheet and prints the comparison. It is equally offline. Pass several
+files to compare separately produced provider campaigns; the records merge into
+one comparison, provided no run identifier is reused.
 
 <!-- tested-example: bench-report -->
 
 ```bash
-mriya-bench report results.jsonl \
+mriya-bench report scaleway.jsonl hetzner.jsonl \
   --price-sheet benchmarks/price-sheet.example.toml
 ```
 
@@ -803,12 +805,12 @@ provider quoting in a different currency needs a declared conversion rate under
 `[fx.<CODE>]`. Without one, the report refuses to price that provider rather
 than adding two currencies together.
 
-Two figures are printed for every result:
+Two figures are printed for every result, each per completed gate:
 
 - **Marginal cost per completed gate** is what one more identical gate costs
   once the plan and its included usage are already paid for.
-- **Total-account cost** is what the campaign adds to the bill, including a
-  plan's monthly price.
+- **Total-account cost per completed gate** is the campaign's total-account
+  cost, including a plan's monthly price, divided by its completed gates.
 
 The two differ exactly when a platform charges for a plan. The report prints
 both, and shows the compute time a plan absorbed, rather than printing one

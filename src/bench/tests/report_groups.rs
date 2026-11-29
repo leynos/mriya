@@ -332,7 +332,7 @@ fn every_way_two_timed_attempts_can_differ_is_reported() {
     for needle in [
         "different revisions",
         "different tree digests",
-        "mixed dirty and clean trees",
+        "attempts include a dirty tree",
         "different toolchains",
         "different architectures",
     ] {

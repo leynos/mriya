@@ -195,7 +195,7 @@ fn a_valid_campaign_prices_against_the_example_sheet() {
     );
     assert_eq!(
         exec_report(&ReportArgs {
-            records: records.to_owned(),
+            records: vec![records.to_owned()],
             price_sheet: sheet.to_owned(),
         }),
         0
@@ -212,7 +212,7 @@ fn a_sheet_without_a_currency_is_reported_by_the_report_command() {
     write(&handle, "sheet.toml", "[sheet]\n");
     assert_eq!(
         exec_report(&ReportArgs {
-            records: records.to_owned(),
+            records: vec![records.to_owned()],
             price_sheet: path_of(&directory, "sheet.toml"),
         }),
         1

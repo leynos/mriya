@@ -78,3 +78,19 @@ pub(super) fn note_upper_bounds(campaign: &Campaign, sheet: &PriceSheet, notes: 
         }
     }
 }
+
+/// States that retained storage is priced only for each attempt's lifetime.
+pub(super) fn note_retained_scope(campaign: &Campaign, notes: &mut Vec<String>) {
+    let providers: BTreeSet<&str> = campaign
+        .runs
+        .iter()
+        .filter(|(_, run)| !run.retained.is_empty())
+        .map(|(_, run)| run.provider.provider.as_str())
+        .collect();
+    for provider in providers {
+        notes.push(format!(
+            "{provider}: retained storage is priced for each attempt's lifetime only; time \
+             between attempts and after teardown is not included"
+        ));
+    }
+}

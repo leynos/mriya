@@ -11,15 +11,20 @@ use super::{
     BenchmarkReport,
     ReportError,
     WorkloadResult,
-    notes::{note_unpriced_extras, note_upper_bounds, note_workload_differences},
+    notes::{
+        note_retained_scope,
+        note_unpriced_extras,
+        note_upper_bounds,
+        note_workload_differences,
+    },
     subscription::{PlanAllowances, attribute_subscription, remote_execution_phases},
 };
 
 /// The provider, product, cache class and role a group is keyed by.
-type GroupKey = (String, String, CacheState, RunRole);
+type GroupKey = (String, String, CacheState, RunRole, WorkloadClass);
 use crate::bench::{
     billing::{CostBreakdown, PriceSheet, RetainedStorage, Totals, Usage, charge},
-    record::{CacheState, RunOutcome, RunRecord, RunRole},
+    record::{CacheState, RunOutcome, RunRecord, RunRole, WorkloadClass},
     validate::Campaign,
 };
 
@@ -95,6 +100,8 @@ struct GroupBuilder {
     workload_id: String,
     /// Whether the group's attempts were timed or only warmed the cache.
     role: RunRole,
+    /// Whether the group measured a processor or an accelerator.
+    class: WorkloadClass,
     /// Cache class the first attempt declared.
     cache_state: CacheState,
     /// Every cache class the group's attempts declared.
@@ -133,6 +140,7 @@ impl GroupBuilder {
             product: run.provider.product.clone(),
             workload_id: run.workload_id.clone(),
             role: run.role,
+            class: run.class,
             cache_state: run.cache.state,
             cache_states: BTreeSet::from([run.cache.state]),
             cache_bytes: run.cache.size_bytes,
@@ -202,6 +210,7 @@ impl GroupBuilder {
             product: self.product,
             workload_id: self.workload_id,
             role: self.role,
+            class: self.class,
             cache_state: self.cache_state,
             cache_states: self.cache_states,
             cache_bytes: self.cache_bytes,
@@ -264,6 +273,7 @@ pub fn build_report(
     note_unpriced_extras(campaign, sheet, &mut incomplete_totals);
     let mut upper_bounds = Vec::new();
     note_upper_bounds(campaign, sheet, &mut upper_bounds);
+    note_retained_scope(campaign, &mut incomplete_totals);
     let mut comparability_problems = Vec::new();
     for (workload_id, result) in flat {
         workloads.entry(workload_id).or_default().push(result);
@@ -311,6 +321,7 @@ fn price_and_group(
                 run.provider.product.clone(),
                 run.cache.state,
                 run.role,
+                run.class,
             ))
             .or_insert_with(|| GroupBuilder::new(run))
             .push(run, &breakdown, execution_phases.get(&run.run_id));

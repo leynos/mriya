@@ -20,17 +20,19 @@ use std::{
 };
 
 mod build;
+mod merge;
 mod notes;
 mod render;
 mod rules;
 mod subscription;
 
+pub use merge::merge_campaigns;
 pub use render::{format_duration, render};
 pub use rules::{campaign_subscription_micros, provider_subscriptions};
 
 use super::{
     billing::{PriceSheet, Totals},
-    record::{CacheState, RunRole},
+    record::{CacheState, RunRole, WorkloadClass},
     validate::Campaign,
 };
 
@@ -48,6 +50,8 @@ pub struct WorkloadResult {
     /// The repetition requirement applies to timed work; a warm-up is recorded
     /// and costed but is not evidence of a completed gate.
     pub role: RunRole,
+    /// Whether the group measured a processor or an accelerator.
+    pub class: WorkloadClass,
     /// Cache class the group's first attempt started from.
     pub cache_state: CacheState,
     /// Every cache class the group's attempts declared.
@@ -96,7 +100,7 @@ impl WorkloadResult {
     ///
     /// ```
     /// use mriya::bench::{
-    ///     record::{CacheState, RunRole},
+    ///     record::{CacheState, RunRole, WorkloadClass},
     ///     report::WorkloadResult,
     /// };
     ///
@@ -105,6 +109,7 @@ impl WorkloadResult {
     ///     product: String::from("DEV1-S"),
     ///     workload_id: String::from("cold-build"),
     ///     role: RunRole::Timed,
+    ///     class: WorkloadClass::Cpu,
     ///     cache_state: CacheState::Empty,
     ///     cache_states: std::collections::BTreeSet::from([CacheState::Empty]),
     ///     cache_bytes: 0,
@@ -124,22 +129,50 @@ impl WorkloadResult {
     /// ```
     #[must_use]
     pub fn marginal_per_gate_micros(&self) -> Option<u64> {
-        if self.completed == 0 {
-            return None;
-        }
-        self.completed_marginal_micros
-            .checked_div(u64::from(self.completed))
-            .map(|quotient| {
-                let remainder = self
-                    .completed_marginal_micros
-                    .checked_rem(u64::from(self.completed))
-                    .unwrap_or(0);
-                if remainder == 0 {
-                    quotient
-                } else {
-                    quotient.saturating_add(1)
-                }
-            })
+        per_gate_micros(self.completed_marginal_micros, self.completed)
+    }
+
+    /// Returns the total-account cost of one completed gate, or `None` when
+    /// nothing completed.
+    ///
+    /// This divides the group's total-account cost, including its subscription
+    /// share, by its completed attempts, so both figures the protocol requires
+    /// are available per gate.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mriya::bench::{
+    ///     record::{CacheState, RunRole, WorkloadClass},
+    ///     report::WorkloadResult,
+    /// };
+    ///
+    /// let result = WorkloadResult {
+    ///     provider: String::from("scaleway"),
+    ///     product: String::from("DEV1-S"),
+    ///     workload_id: String::from("cold-build"),
+    ///     role: RunRole::Timed,
+    ///     class: WorkloadClass::Cpu,
+    ///     cache_state: CacheState::Empty,
+    ///     cache_states: std::collections::BTreeSet::from([CacheState::Empty]),
+    ///     cache_bytes: 0,
+    ///     completed: 2,
+    ///     failed: 0,
+    ///     executions_nanos: vec![1, 2],
+    ///     completed_marginal_micros: 3,
+    ///     failed_marginal_micros: 0,
+    ///     warm_up_marginal_micros: 0,
+    ///     subscription_micros: 0,
+    ///     failed_subscription_micros: 0,
+    ///     total_account_micros: 5,
+    ///     absorbed_nanos: 0,
+    ///     chargeable_nanos: 0,
+    /// };
+    /// assert_eq!(result.total_account_per_gate_micros(), Some(3));
+    /// ```
+    #[must_use]
+    pub fn total_account_per_gate_micros(&self) -> Option<u64> {
+        per_gate_micros(self.total_account_micros, self.completed)
     }
 
     /// Returns the least remote-execution duration, or `None` when nothing
@@ -149,7 +182,7 @@ impl WorkloadResult {
     ///
     /// ```
     /// use mriya::bench::{
-    ///     record::{CacheState, RunRole},
+    ///     record::{CacheState, RunRole, WorkloadClass},
     ///     report::WorkloadResult,
     /// };
     ///
@@ -158,6 +191,7 @@ impl WorkloadResult {
     ///     product: String::from("x"),
     ///     workload_id: String::from("w"),
     ///     role: RunRole::Timed,
+    ///     class: WorkloadClass::Cpu,
     ///     cache_state: CacheState::Empty,
     ///     cache_states: std::collections::BTreeSet::from([CacheState::Empty]),
     ///     cache_bytes: 0,
@@ -200,6 +234,21 @@ impl WorkloadResult {
         let middle = ordered.len().checked_sub(1)?.checked_div(2)?;
         ordered.get(middle).copied()
     }
+}
+
+/// Divides a group's cost by its completed gates, rounding up.
+fn per_gate_micros(total_micros: u64, completed: u32) -> Option<u64> {
+    if completed == 0 {
+        return None;
+    }
+    let gates = u64::from(completed);
+    total_micros.checked_div(gates).map(|quotient| {
+        if total_micros.checked_rem(gates).unwrap_or(0) == 0 {
+            quotient
+        } else {
+            quotient.saturating_add(1)
+        }
+    })
 }
 
 /// The whole report, grouped so a reader can check comparability.

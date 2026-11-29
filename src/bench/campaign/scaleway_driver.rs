@@ -144,6 +144,14 @@ impl ScalewayDriver {
         // successful sweep that found nothing is the only acceptable start.
         match Janitor::new(config, DeadlineCommandRunner::new(deadline)).sweep() {
             Ok(_) => Ok(SweepReport::default()),
+            // A delete that failed names the resource it could not remove, so
+            // the harness can write an actionable residual instead of only a
+            // message.
+            Err(crate::janitor::JanitorError::DeleteFailed { resource_id, .. }) => {
+                Ok(SweepReport {
+                    residual_ids: vec![resource_id],
+                })
+            }
             Err(err) => Err(err.to_string()),
         }
     }

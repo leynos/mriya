@@ -291,6 +291,21 @@ from `make test` or CI.
   replayed unchanged (`range-diff` reports `=` throughout), and
   `make check-fmt`, `make typecheck`, `make test` (696 tests plus doctests) and
   `make lint` pass on the rebased result.
+- [x] 2026-11-29: CodeRabbit's ExecPlan assessment found 11 issues. Ten were
+  addressed in code and docs: estimates are sheet-validated and zero estimates
+  are refused; the work and teardown have separate deadlines; a failed janitor
+  delete carries the residual identifier; the validator rejects HTTP(S)
+  credentials in `tree.remote`; dirty attempts are never equal work; the probe
+  uses the configured mount path and ignores empty entries; retained-storage
+  scope is labelled incomplete; total-account cost is reported per completed
+  gate; CPU and GPU are separate group keys; and `mriya-bench report` accepts
+  several validated campaign files. The failure-recording finding was rebutted:
+  workload failures are recorded with their phases and cost, while an
+  infrastructure failure precedes the pins a `RunRecord` requires and is
+  recorded as a residual. The stop-after-failed-workload request was rebutted:
+  the protocol requires recording failures and only a cleanup doubt stops the
+  campaign. The non-required CodeScene coverage check remains queued for
+  main-side coverage data; it is not a candidate defect.
 - [x] 2026-11-29: Hosted `build-test` failed the coverage ratchet at 75.00%
   against the 81.32% baseline. Added focused tests for the provider-free
   driver, measurement and binary helpers, the campaign and validation error

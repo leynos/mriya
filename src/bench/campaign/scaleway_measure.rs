@@ -28,7 +28,7 @@ use crate::{
     bench::{
         lifecycle::RecordingSink,
         observe::{Observation, RecordedObservation, RecordingObserver, RunObserver},
-        probe::PROBE_COMMAND,
+        probe::probe_command,
         record::TreePin,
     },
     sync::{DeadlineCommandRunner, Syncer},
@@ -88,10 +88,11 @@ impl ScalewayDriver {
         )
         .map_err(|err| super::ports::AttemptFailure::without_resources(format!("syncer: {err}")))?;
         let observer = Arc::new(RecordingObserver::default());
+        let probe = probe_command(&self.sync_config.volume_mount_path);
         let orchestrator = RunOrchestrator::new(backend, syncer)
             .with_observer(Box::new(SharedObserver(observer.clone())))
-            .with_pre_workload_command(PROBE_COMMAND)
-            .with_post_workload_command(PROBE_COMMAND);
+            .with_pre_workload_command(probe.clone())
+            .with_post_workload_command(probe);
         let attempt_output = self.bounded_output(
             campaign_id,
             run_bounded(
@@ -236,33 +237,40 @@ enum BoundedOutcome {
     Expired,
 }
 
-/// Runs one attempt under its declared lifetime plus a teardown grace.
+/// Runs one attempt's work under its deadline, then tears it down in the grace.
 ///
-/// The blocking runner stops every remote command at the attempt deadline, so
-/// the future returns and the orchestrator tears down. This outer bound is the
-/// backstop for a provider call that hangs; the grace lets the orchestrator's
-/// teardown run after the workload deadline.
+/// The body is bounded by the declared deadline alone, so a provisioning or
+/// readiness call cannot consume the teardown grace. Teardown receives the
+/// grace as its own bound. A body that overruns is abandoned to the
+/// campaign-tagged reconciliation sweep.
 fn run_bounded(
     runtime: &tokio::runtime::Runtime,
     call: &AttemptCall<'_>,
 ) -> Result<crate::ObservedRun, BoundedOutcome> {
-    // The deadline was validated when it was computed; a representation
-    // overflow here is impossible in practice, and dropping the grace is safer
-    // than panicking out of a measurement.
-    let outer_deadline = call
+    let body_limit = call.deadline.saturating_duration_since(Instant::now());
+    let body = runtime.block_on(async {
+        tokio::time::timeout(
+            body_limit,
+            call.orchestrator
+                .execute_phases(call.request, call.source, call.rendered),
+        )
+        .await
+    });
+    let (handle, observed) = match body {
+        Ok(Ok(completed)) => completed,
+        Ok(Err(err)) => return Err(BoundedOutcome::Failed(format!("run failed: {err}"))),
+        Err(_elapsed) => return Err(BoundedOutcome::Expired),
+    };
+    let teardown_deadline = call
         .deadline
         .checked_add(TEARDOWN_GRACE)
         .unwrap_or(call.deadline);
-    let outer_limit = outer_deadline.saturating_duration_since(Instant::now());
+    let grace = teardown_deadline.saturating_duration_since(Instant::now());
     match runtime.block_on(async {
-        tokio::time::timeout(
-            outer_limit,
-            call.orchestrator
-                .execute_observed(call.request, call.source, call.rendered),
-        )
-        .await
+        tokio::time::timeout(grace, call.orchestrator.teardown_observed(handle)).await
     }) {
-        Ok(result) => result.map_err(|err| BoundedOutcome::Failed(format!("run failed: {err}"))),
+        Ok(Ok(())) => Ok(observed),
+        Ok(Err(err)) => Err(BoundedOutcome::Failed(format!("teardown failed: {err}"))),
         Err(_elapsed) => Err(BoundedOutcome::Expired),
     }
 }
@@ -306,7 +314,7 @@ impl ScalewayDriver {
         lifecycle: &Arc<RecordingSink>,
     ) -> super::ports::AttemptFailure {
         match self.sweep(campaign_id) {
-            Ok(_swept) => super::ports::AttemptFailure {
+            Ok(report) if report.residual_ids.is_empty() => super::ports::AttemptFailure {
                 reason: String::from(
                     "the attempt exceeded its declared lifetime before teardown completed; a \
                      reconciliation sweep then removed every campaign-tagged resource and \
@@ -314,6 +322,14 @@ impl ScalewayDriver {
                 ),
                 resource_ids: lifecycle.created_ids(),
                 allocation_uncertain: false,
+            },
+            Ok(report) => super::ports::AttemptFailure {
+                reason: String::from(
+                    "the attempt exceeded its declared lifetime before teardown completed, and \
+                     the reconciliation sweep could not delete every campaign-tagged resource",
+                ),
+                resource_ids: report.residual_ids,
+                allocation_uncertain: true,
             },
             Err(reason) => super::ports::AttemptFailure {
                 reason: format!(

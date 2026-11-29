@@ -136,10 +136,13 @@ fn note_comparability(attempts: &[&RunRecord], workload_id: &str, problems: &mut
             "{workload_id}: attempts ran different tree digests, so they are not equal work"
         ));
     }
-    let cleanliness: BTreeSet<bool> = timed.iter().map(|run| run.tree.dirty).collect();
-    if cleanliness.len() > 1 {
+    // A dirty tree's digest is a status signature, not a content hash, so two
+    // dirty trees with the same changed path names can differ in content. No
+    // dirty attempt is therefore accepted as equal work.
+    if timed.iter().any(|run| run.tree.dirty) {
         problems.push(format!(
-            "{workload_id}: attempts mixed dirty and clean trees, which are not comparable"
+            "{workload_id}: attempts include a dirty tree, whose status digest is not a content \
+             hash and therefore is not equal work"
         ));
     }
     let toolchains: BTreeSet<(&str, &str, &str, &str)> = timed

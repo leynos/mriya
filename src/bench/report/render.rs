@@ -110,11 +110,31 @@ fn push_notes(lines: &mut Vec<String>, title: &str, notes: &[String]) {
     lines.push(String::new());
 }
 
+/// Renders the execution-time summary, when the group measured one.
+fn render_execution(result: &WorkloadResult) -> Option<String> {
+    let (minimum, median, maximum) = (
+        result.minimum_execution_nanos()?,
+        result.median_execution_nanos()?,
+        result.maximum_execution_nanos()?,
+    );
+    Some(format!(
+        "    execution min {} median {} max {}",
+        format_duration(minimum),
+        format_duration(median),
+        format_duration(maximum)
+    ))
+}
+
 /// Renders one provider-product group.
 fn render_result(report: &BenchmarkReport, result: &WorkloadResult) -> Vec<String> {
     let mut lines = vec![format!(
-        "  {} / {} product {}: {} completed, {} failed",
-        result.workload_id, result.provider, result.product, result.completed, result.failed
+        "  {} / {} product {} ({:?}): {} completed, {} failed",
+        result.workload_id,
+        result.provider,
+        result.product,
+        result.class,
+        result.completed,
+        result.failed
     )];
     lines.push(format!(
         "    cache {}, {} bytes; absorbed by plan {}; chargeable {}",
@@ -133,6 +153,12 @@ fn render_result(report: &BenchmarkReport, result: &WorkloadResult) -> Vec<Strin
             "    no completed gate, so no marginal cost per gate is reported",
         ));
     }
+    if let Some(per_gate) = result.total_account_per_gate_micros() {
+        lines.push(format!(
+            "    total-account cost per completed gate {}",
+            format_currency(&report.currency, per_gate)
+        ));
+    }
     if result.failed > 0 {
         lines.push(format!(
             "    failed-attempt cost {}, with subscription share {}",
@@ -146,17 +172,8 @@ fn render_result(report: &BenchmarkReport, result: &WorkloadResult) -> Vec<Strin
             format_currency(&report.currency, result.warm_up_marginal_micros)
         ));
     }
-    if let (Some(minimum), Some(median), Some(maximum)) = (
-        result.minimum_execution_nanos(),
-        result.median_execution_nanos(),
-        result.maximum_execution_nanos(),
-    ) {
-        lines.push(format!(
-            "    execution min {} median {} max {}",
-            format_duration(minimum),
-            format_duration(median),
-            format_duration(maximum)
-        ));
+    if let Some(line) = render_execution(result) {
+        lines.push(line);
     }
     if !figures_agree(
         result.completed_marginal_micros,
