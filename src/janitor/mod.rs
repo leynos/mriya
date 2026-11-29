@@ -50,6 +50,9 @@ pub struct JanitorConfig {
     pub test_run_id: String,
     /// Path to the `scw` CLI binary.
     pub scw_bin: String,
+    /// A retained volume the sweep must never delete, such as the cache volume
+    /// the campaign reuses across attempts.
+    pub excluded_volume_id: Option<String>,
 }
 
 impl JanitorConfig {
@@ -89,7 +92,16 @@ impl JanitorConfig {
             project_id: trimmed_project_id,
             test_run_id: trimmed_test_run_id,
             scw_bin: trimmed_scw_bin,
+            excluded_volume_id: None,
         })
+    }
+
+    /// Protects `volume_id` from every sweep.
+    #[must_use]
+    pub fn with_excluded_volume(mut self, volume_id: impl Into<String>) -> Self {
+        let trimmed = volume_id.into().trim().to_owned();
+        self.excluded_volume_id = (!trimmed.is_empty()).then_some(trimmed);
+        self
     }
 
     /// Returns the full tag used for this test run.
@@ -135,15 +147,35 @@ pub enum JanitorError {
         /// Parser error message.
         message: String,
     },
+    /// Raised when a known resource could not be deleted.
+    #[error("failed to delete resources {resource_ids:?}: {message}")]
+    DeleteFailed {
+        /// Every known identifier that could not be verified gone.
+        resource_ids: Vec<String>,
+        /// Why the deletion failed.
+        message: String,
+    },
     /// Raised when resources remain after the sweep.
     #[error("resources remain after janitor sweep: {message}")]
     NotClean {
+        /// Every identifier that remains.
+        resource_ids: Vec<String>,
         /// Human-readable description of what remains.
         message: String,
     },
     /// Raised when command execution fails.
     #[error(transparent)]
     Runner(#[from] SyncError),
+}
+
+/// The list, delete and identifier operations for one resource kind.
+struct TaggedOperations<T, R: CommandRunner> {
+    /// Lists resources carrying the tag.
+    list: fn(&Janitor<R>, &str) -> Result<Vec<T>, JanitorError>,
+    /// Deletes one resource.
+    delete: fn(&Janitor<R>, &T) -> Result<CommandOutput, JanitorError>,
+    /// Returns the identifier an operator can act on.
+    identifier: fn(&T) -> String,
 }
 
 /// Deletes test-run-tagged Scaleway resources by shelling out to `scw`.
@@ -181,14 +213,36 @@ impl<R: CommandRunner> Janitor<R> {
     pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
         let tag = self.config.test_run_tag();
 
-        let deleted_servers = self.delete_tagged_servers(&tag)?;
-        let deleted_volumes = self.delete_tagged_volumes(&tag)?;
+        let deleted_servers = self.delete_tagged(
+            &tag,
+            &TaggedOperations {
+                list: Self::list_tagged_servers,
+                delete: Self::delete_server,
+                identifier: |server| format!("{}@{}", server.id, server.zone),
+            },
+        )?;
+        let deleted_volumes = self.delete_tagged(
+            &tag,
+            &TaggedOperations {
+                list: Self::list_tagged_volumes,
+                delete: Self::delete_volume,
+                identifier: |volume| format!("{}@{}", volume.id, volume.zone),
+            },
+        )?;
         self.ensure_no_remaining(&tag)?;
 
         Ok(SweepSummary {
             deleted_servers,
             deleted_volumes,
         })
+    }
+
+    /// Returns every identifier a fresh listing still reports.
+    fn remaining_ids<T>(&self, tag: &str, operations: &TaggedOperations<T, R>) -> Vec<String> {
+        (operations.list)(self, tag).map_or_else(
+            |_| Vec::new(),
+            |items| items.iter().map(operations.identifier).collect(),
+        )
     }
 
     /// Lists items with `list` and deletes each with `delete`, returning how many
@@ -198,24 +252,27 @@ impl<R: CommandRunner> Janitor<R> {
     fn delete_tagged<T>(
         &self,
         tag: &str,
-        list: fn(&Self, &str) -> Result<Vec<T>, JanitorError>,
-        delete: fn(&Self, &T) -> Result<CommandOutput, JanitorError>,
+        operations: &TaggedOperations<T, R>,
     ) -> Result<usize, JanitorError> {
-        let items = list(self, tag)?;
+        let items = (operations.list)(self, tag)?;
         for item in &items {
-            delete(self, item)?;
+            if let Err(err) = (operations.delete)(self, item) {
+                // List again so every item that deletion did not reach is named,
+                // not only the one whose delete call failed.
+                // Start from the whole listing: a failed re-list must not lose
+                // the items after the failed deletion.
+                let mut resource_ids: Vec<String> =
+                    items.iter().map(operations.identifier).collect();
+                resource_ids.extend(self.remaining_ids(tag, operations));
+                resource_ids.sort();
+                resource_ids.dedup();
+                return Err(JanitorError::DeleteFailed {
+                    resource_ids,
+                    message: err.to_string(),
+                });
+            }
         }
         Ok(items.len())
-    }
-
-    /// Deletes every server carrying `tag`.
-    fn delete_tagged_servers(&self, tag: &str) -> Result<usize, JanitorError> {
-        self.delete_tagged(tag, Self::list_tagged_servers, Self::delete_server)
-    }
-
-    /// Deletes every volume carrying `tag`.
-    fn delete_tagged_volumes(&self, tag: &str) -> Result<usize, JanitorError> {
-        self.delete_tagged(tag, Self::list_tagged_volumes, Self::delete_volume)
     }
 
     /// Re-lists tagged servers and volumes and fails with `NotClean` if any
@@ -245,6 +302,15 @@ impl<R: CommandRunner> Janitor<R> {
             .collect::<Vec<_>>()
             .join(", ");
 
+        let resource_ids = remaining_servers
+            .iter()
+            .map(|server| format!("{}@{}", server.id, server.zone))
+            .chain(
+                remaining_volumes
+                    .iter()
+                    .map(|volume| format!("{}@{}", volume.id, volume.zone)),
+            )
+            .collect();
         let message = format!(
             "servers remaining: {} [{}], volumes remaining: {} [{}] (showing up to {} of each)",
             remaining_servers.len(),
@@ -253,7 +319,10 @@ impl<R: CommandRunner> Janitor<R> {
             remaining_volume_ids,
             MAX_ITEMS_TO_SHOW
         );
-        Err(JanitorError::NotClean { message })
+        Err(JanitorError::NotClean {
+            resource_ids,
+            message,
+        })
     }
 
     /// Reports whether `tags` contains `tag` exactly.
@@ -274,6 +343,7 @@ impl<R: CommandRunner> Janitor<R> {
             .list_volumes()?
             .into_iter()
             .filter(|vol| Self::has_tag(&vol.tags, tag))
+            .filter(|vol| self.config.excluded_volume_id.as_deref() != Some(vol.id.as_str()))
             .collect())
     }
 }

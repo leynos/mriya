@@ -131,7 +131,7 @@ fn sweep_errors_when_tagged_resources_remain() {
 
     let janitor = Janitor::new(cfg, runner);
     let err = janitor.sweep().expect_err("sweep should fail");
-    let JanitorError::NotClean { message } = err else {
+    let JanitorError::NotClean { message, .. } = err else {
         panic!("expected NotClean, got {err:?}");
     };
     assert!(
@@ -201,4 +201,54 @@ fn sweep_surfaces_runner_failures() {
     let janitor = Janitor::new(cfg, runner);
     let err = janitor.sweep().expect_err("sweep should fail");
     assert!(matches!(err, JanitorError::Runner(_)));
+}
+
+#[rstest]
+fn a_failed_delete_names_the_resource_it_could_not_remove() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-a",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-test-run-run-1"],
+        )]),
+        "",
+    );
+    runner.push_output(Some(1), "", "the provider rejected the delete");
+
+    let error = Janitor::new(cfg, runner)
+        .sweep()
+        .expect_err("a failed delete is not a clean sweep");
+    match error {
+        JanitorError::DeleteFailed { resource_ids, .. } => {
+            assert_eq!(resource_ids, vec![String::from("srv-a@fr-par-1")]);
+        }
+        other => panic!("expected DeleteFailed, got {other:?}"),
+    }
+}
+
+#[rstest]
+fn a_sweep_never_deletes_the_configured_retained_volume() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_excluded_volume("vol-cache");
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(
+        Some(0),
+        json_volumes(&[
+            ("vol-cache", "fr-par-1", &["mriya-test-run-run-1"]),
+            ("vol-other", "fr-par-1", &["mriya-test-run-run-1"]),
+        ]),
+        "",
+    );
+    runner.push_success();
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+
+    Janitor::new(cfg, runner)
+        .sweep()
+        .expect("the sweep is clean");
 }
