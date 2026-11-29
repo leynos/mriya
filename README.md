@@ -22,11 +22,14 @@ mriya run -- cargo test --workspace --all-features
 ```
 
 That's it. Mriya provisions a VM, syncs your project (respecting `.gitignore`),
-runs the command over SSH, and then attempts to tear the VM down and report any
-failure to do so. When teardown succeeds, the exit code from your remote
-command is preserved, so CI integration works out of the box. A teardown
-failure makes the run fail and reports the teardown error instead of that exit
-code.
+runs the command over SSH, and then runs ownership-aware cleanup. Cleanup
+powers the server off, detaches the volumes it must keep, deletes the server
+and the resources the run owns, and verifies each postcondition. When cleanup
+succeeds, the exit code from your remote command is preserved, so CI
+integration works out of the box. A cleanup failure makes the run fail and
+reports the failure, with residual identifiers, instead of that exit code. Live
+provisioning is currently blocked by the provider issues described under
+[Current status](#current-status).
 
 ## What it does
 
@@ -38,14 +41,14 @@ code.
   An ignored path on the remote survives only when the receiving directory
   already holds the matching `.gitignore`, because rsync's default delete mode
   can remove it before that file arrives. Persistence *across* runs needs a
-  cache volume: a later run never reuses the previous VM's own disk. The root
-  volume itself can outlive the server and stay billable; see the
+  cache volume: a later run never reuses the previous VM's own disk. Cleanup
+  removes the server's owned boot volume and verifies the result; see the
   [cleanup notes](docs/users-guide.md#cleanup-what-is-and-is-not-verified).
 - **Live output streaming** – stdout and stderr stream back to your terminal in
   real time.
 - **Exit code preservation** – If `cargo test` fails remotely with status 101,
-  you get 101 locally, provided teardown succeeds; a teardown failure reports
-  its own error instead.
+  you get 101 locally, provided cleanup succeeds; a cleanup failure reports its
+  own error instead.
 - **Configurable instances and images** – Set a default instance type and image
   in configuration, or override either for one run with `--instance-type` and
   `--image`.
@@ -54,20 +57,19 @@ code.
   command.
 - **Persistent cache volume** – Attach a Block Storage volume to each ephemeral
   VM and route Cargo, Go, Python, and Node caches onto it so builds stay
-  incremental between runs. Neither half works against Scaleway today: volume
-  creation through `mriya init` fails, and attaching an `sbs_volume` is
-  expected to be rejected because the request omits `volume_type`. See
+  incremental between runs. Volume creation through `mriya init` still fails
+  because the Instances API no longer creates `b_ssd` volumes
+  ([issue #153](https://github.com/leynos/mriya/issues/153)). Attachment now
+  names `volume_type: sbs_volume` for Block Storage, but live verification is
+  blocked by the provisioning issues below. See
   [Use an existing volume](docs/users-guide.md#use-an-existing-volume) for the
-  procedure and its limits, and
-  [issue #153](https://github.com/leynos/mriya/issues/153) for the migration.
-- **Attempted teardown with reported failures** – Whenever provisioning has
-  returned a server handle, Mriya asks the provider to delete that server after
-  the run, successful or not, and surfaces a teardown failure instead of
-  discarding it. Two cases escape that: a provisioning failure that never
-  yields a handle, and an interrupted run, because Mriya handles neither
-  `SIGINT` nor `SIGTERM` and Ctrl+C therefore exits without sending the delete.
-  Both can leave a server behind. What this establishes is narrower than
-  "guaranteed cleanup"; see
+  procedure and its limits.
+- **Verified cleanup** – Every run records what it allocates in an ownership
+  ledger and a durable recovery journal, then powers the server off, detaches
+  the volumes it keeps, deletes the server and the resources it owns, and
+  confirms each is gone. A run that fails during provisioning, is interrupted,
+  or fails during cleanup still reaches ownership-aware cleanup, and
+  `mriya recover` replays any journal left behind. See
   [Cleanup: what is and is not verified](docs/users-guide.md#cleanup-what-is-and-is-not-verified)
   and the
   [cost and resource lifetime](docs/users-guide.md#cost-and-resource-lifetime)
@@ -84,13 +86,14 @@ Implemented in code:
 - Inline and file-based cloud-init user-data, with Mriya waiting for cloud-init
   to finish before the remote command runs.
 - Attaching, mounting, and routing language caches onto a configured Block
-  Storage volume, with scripted coverage only. Attaching an `sbs_volume` is
-  expected to fail until the migration in
-  [issue #153](https://github.com/leynos/mriya/issues/153) adds the missing
-  `volume_type` field, so today only volumes matching the current payload can
-  be attached.
-- Git-aware rsync sync, streamed output, exit-code preservation, and attempted
-  teardown.
+  Storage volume, with scripted coverage only. The attachment request now names
+  `volume_type: sbs_volume`; volume creation through `mriya init` remains
+  unsupported until the migration in
+  [issue #153](https://github.com/leynos/mriya/issues/153).
+- Git-aware rsync sync, streamed output, and exit-code preservation.
+- Ownership-aware cleanup from a durable ledger, including partial
+  provisioning, SIGINT/SIGTERM cancellation, residual-identifier reporting, and
+  `mriya recover`.
 
 Implemented but **not currently functional against Scaleway**:
 
@@ -103,21 +106,18 @@ Implemented but **not currently functional against Scaleway**:
   ([issue #177](https://github.com/leynos/mriya/issues/177)). Both reports are
   from 7 November 2026 against an earlier revision, not from a live run of this
   revision.
-- **A running server could not be deleted in the reported probe.**
-  [Issue #154](https://github.com/leynos/mriya/issues/154) reports that the raw
-  `DELETE /servers/{id}` Mriya sends was rejected with `precondition_failed`
-  while the server was running, leaving it up. That probe used scratch patches
-  for #176 and #177 to reach teardown, and the unmodified revision fails
-  earlier, so the current revision's own teardown result is unverified.
-- **Cache attachment and creation are unsupported.**
-  [Issue #153](https://github.com/leynos/mriya/issues/153) reports that a live
-  attachment of an SBS volume was rejected because the payload omits
-  `volume_type`, and that `mriya init` fails because the Instances API no
-  longer supports `b_ssd` volume creation. No volume type has verified support
-  today, and Mriya does not detach the cache before teardown; Scaleway's
-  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
-  warns that an API deletion can delete attached volumes and advises detaching
-  first. Whether Mriya's deletion removes a cache volume is unverified. The
+- **Live cleanup remains unverified.** The code now powers the server off
+  before deleting it, detaches retained and borrowed volumes, and deletes only
+  resources recorded as owned. No current live run reaches that path because
+  creation is blocked, and the reported probe that found the raw `DELETE`
+  rejected ([issue #154](https://github.com/leynos/mriya/issues/154)) used
+  scratch patches for #176 and #177. The loopback fake exercises the production
+  cleanup sequence, but it is not a live provider result.
+- **Cache creation remains unsupported.** `mriya init` still calls the
+  Instances API `b_ssd` creation endpoint, which Scaleway no longer supports
+  ([issue #153](https://github.com/leynos/mriya/issues/153)). The attachment
+  request now names `volume_type: sbs_volume`, so the previously missing field
+  is no longer the blocker; no live success has been recorded. The
   [user guide](docs/users-guide.md#use-an-existing-volume) gives the details
   and the limits that apply to the existing-volume procedure.
 
@@ -126,7 +126,7 @@ Planned, not implemented:
 - `mriya bake-image` for pre-baked images.
 - Backends other than Scaleway — Hetzner Cloud, DigitalOcean, and AWS EC2.
 - A native SSH client in place of the system `ssh` binary.
-- Configurable lifecycle timeouts and signal handling.
+- Configurable lifecycle timeouts.
 - Structured progress reporting.
 
 See the [roadmap](docs/roadmap.md) for the phased plan behind each item, and the
@@ -134,28 +134,38 @@ See the [roadmap](docs/roadmap.md) for the phased plan behind each item, and the
 
 ### Cleanup: what is and is not verified
 
-Mriya sends a delete request for the server and polls until the provider stops
-listing it; the integration test asserts only that disappearance. Two provider
-behaviours narrow that further: in the reported probe, the raw `DELETE` was
-rejected while the server was running
-([issue #154](https://github.com/leynos/mriya/issues/154)); and an API
-deletion can delete attached volumes, according to Scaleway's
-[Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/), so
-cache survival through teardown is unverified.
+Cleanup works from an ownership ledger rather than a single server handle.
+Every allocation the provider reports is recorded as soon as it is confirmed,
+and the ledger is persisted to a recovery journal before the first create
+request. Cleanup also recovers an unrecorded boot volume from the server's own
+volume map, so a crash between recording the server and its root cannot leave
+the root behind. On success, remote failure, readiness or sync failure,
+cancellation, and partial provisioning, cleanup:
 
-Mriya does not inventory every resource a run can create, and it cannot destroy
-a server when provisioning fails after the create request succeeded but before
-a handle was returned — for example, while attaching a volume or powering the
-instance on. Root storage is chosen by the provider rather than by Mriya, so
-its type and size are implicit. The live reports above used scratch patches for
-issues 176 and 177 so that the later paths could be reached.
+1. powers the server off and waits until the provider reports `stopped`;
+2. detaches retained and borrowed volumes and verifies the detachment;
+3. deletes the server and confirms absence through a successful,
+   identity-checked listing;
+4. deletes owned volumes and public IPs through the API that owns each, and
+   confirms they are gone.
 
-Three open issues track the gap:
+A 404 is treated as evidence, not proof: absence requires a successful listing
+that returns no matching identifier. A 401 or 403 is a failure, reported with
+residual identifiers. Running cleanup again after it succeeded is safe.
+Retained and borrowed volumes are never deleted, and `mriya recover` replays
+journals left by a crash or a second signal.
+
+Two limits remain. First, no current live run reaches cleanup: creation is
+blocked by issues 176 and 177, so the loopback fake is the only executed
+evidence for the sequence, and the earlier live probe used scratch patches for
+those issues. Second, `mriya init` still cannot create a volume against the
+Instances API (#153), although the failure now deletes a volume it created
+before formatting and names a formatted volume that remains recoverable by ID.
+
+Two open issues track the remaining gaps:
 
 - [#153](https://github.com/leynos/mriya/issues/153) — migrate cache volumes to
   the supported Block Storage API.
-- [#154](https://github.com/leynos/mriya/issues/154) — verify complete teardown
-  and recover partial provisioning.
 - [#155](https://github.com/leynos/mriya/issues/155) — make boot-volume type and
   size explicit.
 

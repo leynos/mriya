@@ -10,4 +10,5 @@ mod rsync;
 mod ssh;
 mod ssh_home;
 mod streaming;
+mod types;
 mod util;

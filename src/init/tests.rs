@@ -5,10 +5,16 @@
 
 use rstest::rstest;
 
-use super::{InitConfig, InitConfigError, format_failure_message};
+use super::{
+    InitConfig,
+    InitConfigError,
+    InitRequest,
+    InitRequestError,
+    format::{FormatFailure, format_failure_message, format_spawn_failure},
+};
 use crate::{
+    ScalewayConfig,
     sync::{RemoteCommandOutput, SyncError},
-    teardown::append_teardown_note,
 };
 
 /// Checks that zero-sized volumes return `InvalidVolumeSize`.
@@ -52,7 +58,7 @@ fn format_failure_message_covers_every_arm(
 /// Verifies the public display text for a formatting failure.
 #[test]
 fn format_failure_display_writes_the_message() {
-    let failure = super::FormatFailure {
+    let failure = FormatFailure {
         message: String::from("mkfs.ext4 exited with status 1"),
         source: None,
     };
@@ -67,7 +73,7 @@ fn format_failure_display_writes_the_message() {
 /// for a broken volume and fix `HOME` instead.
 #[test]
 fn format_failure_names_the_unusable_home() {
-    let failure = super::format_spawn_failure(SyncError::HomeUnavailable {
+    let failure = format_spawn_failure(SyncError::HomeUnavailable {
         path: String::from("~/keys/id"),
         source: crate::sync::HomeUnavailable,
     });
@@ -85,23 +91,73 @@ fn format_failure_names_the_unusable_home() {
     }
 }
 
-/// Ensures successful teardown leaves the original provisioning error intact.
-#[test]
-fn append_teardown_note_returns_message_unchanged_without_error() {
-    let note = append_teardown_note::<SyncError>(String::from("provision failed"), None);
-    assert_eq!(note, "provision failed");
+/// Returns a valid Scaleway configuration for request construction.
+fn scaleway_config() -> ScalewayConfig {
+    ScalewayConfig {
+        access_key: None,
+        secret_key: String::from("secret"),
+        default_organization_id: None,
+        default_project_id: String::from("project"),
+        default_zone: String::from("fr-par-1"),
+        default_instance_type: String::from("DEV1-S"),
+        default_image: String::from("ubuntu"),
+        default_architecture: String::from("x86_64"),
+        default_volume_id: None,
+        cloud_init_user_data: None,
+        cloud_init_user_data_file: None,
+    }
 }
 
-/// Checks that teardown failure is appended without replacing the primary
-/// error.
 #[test]
-fn append_teardown_note_appends_teardown_failure() {
-    let teardown = SyncError::InvalidConfig {
-        field: String::from("ssh_user"),
-    };
-    let note = super::append_teardown_note(String::from("provision failed"), Some(&teardown));
-    assert_eq!(
-        note,
-        format!("provision failed (teardown also failed: {teardown})")
+fn from_config_builds_a_volume_and_instance_request() {
+    let scaleway = scaleway_config();
+    let init = InitConfig { volume_size_gb: 20 };
+
+    let request = InitRequest::from_config(&scaleway, &init, "work", true)
+        .expect("a valid configuration must build a request");
+
+    assert_eq!(request.volume.zone, "fr-par-1");
+    assert_eq!(request.volume.project_id, "project");
+    assert!(request.volume.name.contains("work"));
+    assert!(request.overwrite_existing_volume_id);
+}
+
+#[test]
+fn from_config_rejects_an_invalid_volume_size() {
+    let scaleway = scaleway_config();
+    let init = InitConfig { volume_size_gb: 0 };
+
+    let error = InitRequest::from_config(&scaleway, &init, "work", false)
+        .expect_err("a zero size must be rejected");
+    assert!(
+        matches!(
+            error,
+            InitRequestError::InitConfig(InitConfigError::InvalidVolumeSize)
+        ),
+        "{error:?}"
     );
+}
+
+#[test]
+fn from_config_falls_back_to_a_default_name_for_a_blank_project() {
+    let scaleway = scaleway_config();
+    let init = InitConfig { volume_size_gb: 20 };
+
+    let request = InitRequest::from_config(&scaleway, &init, "  ", false)
+        .expect("a blank project name uses the default volume name");
+
+    assert_eq!(request.volume.name, "mriya-cache");
+}
+
+#[test]
+fn from_config_accepts_the_largest_representable_size() {
+    let scaleway = scaleway_config();
+    let init = InitConfig {
+        volume_size_gb: u32::MAX,
+    };
+
+    let request = InitRequest::from_config(&scaleway, &init, "work", false)
+        .expect("every u32 size is representable in bytes");
+
+    assert!(request.volume.size_bytes > 0);
 }

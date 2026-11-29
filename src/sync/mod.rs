@@ -2,7 +2,7 @@
 //! `.gitignore` filters and wrapping SSH commands while preserving remote
 //! exit codes.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, time::Duration};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
@@ -10,7 +10,9 @@ use mockable::{DefaultEnv, Env};
 use crate::backend::InstanceNetworking;
 
 mod config;
+mod registry;
 mod remote_command;
+mod runner;
 mod types;
 mod util;
 
@@ -22,6 +24,7 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
+pub use registry::kill_active_children;
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
 pub use types::{
     CommandOutput,
@@ -146,7 +149,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
         let remote_cmd_wrapped = self.build_remote_command(remote_command);
-        self.execute_ssh(networking, &remote_cmd_wrapped)
+        self.execute_ssh(networking, &remote_cmd_wrapped, None)
     }
 
     /// Executes `remote_command` over SSH without applying the working
@@ -166,18 +169,41 @@ impl<R: CommandRunner> Syncer<R> {
         networking: &InstanceNetworking,
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.execute_ssh(networking, remote_command)
+        self.execute_ssh(networking, remote_command, None)
     }
 
-    /// Runs `command` over ssh and captures its output.
+    /// Executes `remote_command` over SSH with a wall-clock bound.
+    ///
+    /// A command that outlives `bound` is terminated, and its exit code is then
+    /// absent. This bounds a blocking SSH call that a deadline cannot
+    /// otherwise stop, such as a readiness probe or a cache release.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any failure to spawn or execute the SSH command.
+    pub fn run_remote_raw_bounded(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        bound: Duration,
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.execute_ssh(networking, remote_command, Some(bound))
+    }
+
+    /// Runs `command` over ssh and captures its output, optionally bounded.
     fn execute_ssh(
         &self,
         networking: &InstanceNetworking,
         command: &str,
+        bound: Option<Duration>,
     ) -> Result<RemoteCommandOutput, SyncError> {
         let args = self.build_ssh_args(networking, command, &DefaultEnv)?;
-        let output = self.runner.run(&self.config.ssh_bin, &args)?;
-
+        let output = match bound {
+            Some(limit) => self
+                .runner
+                .run_bounded(&self.config.ssh_bin, &args, limit)?,
+            None => self.runner.run(&self.config.ssh_bin, &args)?,
+        };
         Ok(RemoteCommandOutput {
             exit_code: output.code,
             stdout: output.stdout,
