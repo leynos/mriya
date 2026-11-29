@@ -202,3 +202,129 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the failure and cancellation cleanup outcomes.
+
+    use super::*;
+    use crate::init::retain::tests::{
+        CleanupMode,
+        FakeBackend,
+        FakeError,
+        FakeWriter,
+        orchestrator,
+        request,
+        volume,
+    };
+
+    fn context<'a>(
+        request: &'a InitRequest,
+        ledger: &'a ResourceLedger,
+        cancellation: &'a Cancellation,
+    ) -> InitContext<'a> {
+        InitContext {
+            request,
+            ledger,
+            cancellation,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failure_after_the_volume_notes_that_it_was_deleted() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
+        let request = request();
+        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
+            "fr-par-1", "project",
+        ));
+        let cancellation = Cancellation::never();
+        let context = context(&request, &ledger, &cancellation);
+
+        let error = orchestrator
+            .finish_failure_after_volume(&context, &volume(), InitError::Volume(FakeError))
+            .await;
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("was deleted"), "{rendered}");
+        assert_eq!(error.kind(), InitErrorKind::Volume);
+        assert_eq!(backend.cleanup_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failure_with_an_unverified_cleanup_keeps_the_residual_note() {
+        let backend = FakeBackend::new(CleanupMode::Failed);
+        let orchestrator = orchestrator(backend, FakeWriter::new(false));
+        let request = request();
+        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
+            "fr-par-1", "project",
+        ));
+        let cancellation = Cancellation::never();
+        let context = context(&request, &ledger, &cancellation);
+
+        let error = orchestrator
+            .finish_failure_after_volume(&context, &volume(), InitError::Volume(FakeError))
+            .await;
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("may remain"), "{rendered}");
+        assert!(rendered.contains("cleanup failed"), "{rendered}");
+        assert_eq!(error.kind(), InitErrorKind::Volume);
+    }
+
+    #[tokio::test]
+    async fn a_failure_before_the_volume_is_reported_unchanged() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let orchestrator = orchestrator(backend, FakeWriter::new(false));
+        let request = request();
+        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
+            "fr-par-1", "project",
+        ));
+        let cancellation = Cancellation::never();
+        let context = context(&request, &ledger, &cancellation);
+
+        let error = orchestrator
+            .finish_failure_without_volume(&context, FakeError)
+            .await;
+
+        assert!(matches!(error, InitError::Volume(FakeError)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failure_before_the_volume_with_a_failed_cleanup_names_the_allocation() {
+        let backend = FakeBackend::new(CleanupMode::Failed);
+        let orchestrator = orchestrator(backend, FakeWriter::new(false));
+        let request = request();
+        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
+            "fr-par-1", "project",
+        ));
+        let cancellation = Cancellation::never();
+        let context = context(&request, &ledger, &cancellation);
+
+        let error = orchestrator
+            .finish_failure_without_volume(&context, FakeError)
+            .await;
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("may remain"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_initialization_reports_the_signal() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let orchestrator = orchestrator(backend, FakeWriter::new(false));
+        let request = request();
+        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
+            "fr-par-1", "project",
+        ));
+        let (handle, cancellation) = crate::CancelHandle::channel();
+        handle.cancel(Signal::Interrupt);
+        let context = context(&request, &ledger, &cancellation);
+
+        let error = orchestrator.finish_cancelled(&context).await;
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("SIGINT"), "{rendered}");
+        assert!(rendered.contains("cleaned up"), "{rendered}");
+    }
+}
