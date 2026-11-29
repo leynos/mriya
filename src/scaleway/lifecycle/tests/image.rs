@@ -7,7 +7,7 @@ use std::{
 
 use rstest::rstest;
 
-use super::super::image::{Image, ImageRootVolume};
+use super::super::image_model::{Image, ImageRootVolume};
 use crate::{
     boot_volume::ImageStorage,
     scaleway::{ScalewayBackend, ScalewayBackendError, lifecycle::image::ImageQuery},

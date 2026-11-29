@@ -10,7 +10,7 @@ use std::future::Future;
 
 use super::{
     super::ScalewayBackend,
-    image::{Image, ImageListResponse},
+    image_model::{Image, ImageListResponse},
 };
 use crate::{backend::InstanceRequest, scaleway::ScalewayBackendError};
 

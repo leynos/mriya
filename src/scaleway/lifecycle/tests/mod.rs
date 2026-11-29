@@ -6,7 +6,7 @@ use rstest::{fixture, rstest};
 
 use super::{
     InstanceSnapshot,
-    image::{Image, ImageRootVolume},
+    image_model::{Image, ImageRootVolume},
 };
 use crate::{
     ScalewayConfig,
