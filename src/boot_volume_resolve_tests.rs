@@ -32,10 +32,10 @@ const SBS_MAX: u64 = 15_000 * GB;
 /// Capacity a defaulted Block Storage volume will not go below.
 const SBS_FLOOR: u64 = 10 * GB;
 
-/// A type offering 20–40 GB local and a 10–100 GB general range.
-fn dual_offer() -> InstanceStorageOffer {
+/// A type offering `local` and a 10–100 GB general range.
+fn offer_with_local(local: Option<SizeRange>) -> InstanceStorageOffer {
     InstanceStorageOffer {
-        local: Some(SizeRange::new(20 * GB, 40 * GB)),
+        local,
         block_storage: true,
         block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
         default_block_storage_floor: SBS_FLOOR,
@@ -44,17 +44,11 @@ fn dual_offer() -> InstanceStorageOffer {
     }
 }
 
+/// A type offering 20–40 GB local and a 10–100 GB general range.
+fn dual_offer() -> InstanceStorageOffer { offer_with_local(Some(SizeRange::new(20 * GB, 40 * GB))) }
+
 /// A type with no local storage but Block Storage.
-fn sbs_only_offer() -> InstanceStorageOffer {
-    InstanceStorageOffer {
-        local: None,
-        block_storage: true,
-        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
-        default_block_storage_floor: SBS_FLOOR,
-        volumes: SizeRange::new(10 * GB, 100 * GB),
-        architecture: String::from("x86_64"),
-    }
-}
+fn sbs_only_offer() -> InstanceStorageOffer { offer_with_local(None) }
 
 /// Image facts for a root of `size_bytes` reporting `volume_type`.
 fn image(size_bytes: u64, storage: ImageStorage, volume_type: &'static str) -> ImageFacts<'static> {

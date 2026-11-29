@@ -13,6 +13,7 @@ use crate::{
         BootVolumePlan,
         BootVolumeRefusal,
         BootVolumeRequest,
+        BootVolumeType,
         ImageStorage,
         InstanceStorageOffer,
         SizeRange,
@@ -220,10 +221,7 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
             size_bytes,
             max_size,
         } => ScalewayBackendError::BootVolumeInvalid {
-            message: format!(
-                "image root volume of {size_bytes} bytes exceeds the {max_size} byte                  maximum for a {} boot volume",
-                provider_id(volume_type)
-            ),
+            message: image_too_large_message(volume_type, size_bytes, max_size),
         },
         BootVolumeRefusal::InvalidSetting(error) => ScalewayBackendError::BootVolumeInvalid {
             message: error.to_string(),
@@ -245,4 +243,13 @@ fn describe_unavailable(reason: boot_volume::TypeUnavailableReason) -> String {
             describe_image_storage(supported)
         ),
     }
+}
+
+/// Formats an image-too-large refusal with the provider's identifier.
+fn image_too_large_message(volume_type: BootVolumeType, size_bytes: u64, max_size: u64) -> String {
+    format!(
+        "image root volume of {size_bytes} bytes exceeds the {max_size} byte \
+         maximum for a {} boot volume",
+        provider_id(volume_type)
+    )
 }
