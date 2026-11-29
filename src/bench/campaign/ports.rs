@@ -81,6 +81,9 @@ pub struct AttemptFailure {
     /// to list the provider's resources in the target zone, because the harness
     /// cannot name what may exist.
     pub allocation_uncertain: bool,
+    /// Available measurements from an attempt that failed before a complete
+    /// run record could be written.
+    pub partial: Option<Box<crate::bench::record::PartialFailureRecord>>,
 }
 
 impl AttemptFailure {
@@ -91,6 +94,7 @@ impl AttemptFailure {
             reason: reason.into(),
             resource_ids: Vec::new(),
             allocation_uncertain: false,
+            partial: None,
         }
     }
 }

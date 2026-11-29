@@ -112,6 +112,8 @@ pub struct Campaign {
     pub runs: Vec<(usize, RunRecord)>,
     /// Every phase record, paired with the line it came from.
     pub phases: Vec<(usize, super::record::PhaseRecord)>,
+    /// Every partial-failure record, paired with the line it came from.
+    pub partial_failures: Vec<(usize, super::record::PartialFailureRecord)>,
 }
 
 impl Campaign {
@@ -201,6 +203,7 @@ fn finish(buckets: Buckets, mut complaints: Vec<Complaint>) -> Result<Campaign, 
             header: single,
             runs: buckets.runs,
             phases: buckets.phases,
+            partial_failures: buckets.partial_failures,
         });
     }
     if complaints.is_empty() {
@@ -219,6 +222,7 @@ fn collect(record: Record, line: usize, buckets: &mut Buckets, complaints: &mut 
         Record::Header(header) => buckets.headers.push((line, *header)),
         Record::Run(run) => buckets.runs.push((line, *run)),
         Record::Phase(phase) => buckets.phases.push((line, *phase)),
+        Record::AttemptFailure(failure) => buckets.partial_failures.push((line, *failure)),
         Record::Residual(residual) => complaints.push(Complaint::CleanupDoubt {
             line,
             resource_ids: residual.resource_ids,
@@ -235,6 +239,8 @@ struct Buckets {
     runs: Vec<(usize, RunRecord)>,
     /// Phase records, with their line numbers.
     phases: Vec<(usize, super::record::PhaseRecord)>,
+    /// Partial-failure records, with their line numbers.
+    partial_failures: Vec<(usize, super::record::PartialFailureRecord)>,
 }
 
 /// Reports header problems and returns the single header when there is one.

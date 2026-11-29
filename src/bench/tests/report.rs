@@ -198,6 +198,7 @@ fn a_run_charged_less_than_its_measurement_is_refused() {
             .header,
         runs: vec![(2, run)],
         phases: Vec::new(),
+        partial_failures: Vec::new(),
     };
     let error = build_report(
         &campaign,

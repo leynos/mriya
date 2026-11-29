@@ -160,6 +160,23 @@ impl ScalewayDriver {
     }
 }
 
+impl ScalewayDriver {
+    /// Reads the pre-workload probe or reports a partial failure.
+    fn read_probe(
+        context: PartialContext<'_>,
+    ) -> Result<crate::bench::probe::ProbeReport, super::ports::AttemptFailure> {
+        parse_probe_report(&context.measured.probe_stdout).map_err(|err| {
+            let reason = format!("the pre-workload probe could not be read: {err}");
+            super::ports::AttemptFailure {
+                reason,
+                resource_ids: context.measured.resource_ids.clone(),
+                allocation_uncertain: false,
+                partial: Some(Box::new(partial_failure(context))),
+            }
+        })
+    }
+}
+
 impl CampaignDriver for ScalewayDriver {
     fn provider(&self) -> &'static str { "scaleway" }
 
@@ -176,11 +193,14 @@ impl CampaignDriver for ScalewayDriver {
         let measured = self.measure(campaign_id, attempt, &request)?;
         let run_id = run_identifier(&CampaignId(campaign_id), attempt);
         // The run completed and its teardown was verified, so a probe that
-        // cannot be read leaves nothing behind.
-        let probe = parse_probe_report(&measured.probe_stdout).map_err(|err| {
-            super::ports::AttemptFailure::without_resources(format!(
-                "the pre-workload probe could not be read: {err}"
-            ))
+        // cannot be read leaves nothing behind, but its measurements are still
+        // persisted as a partial failure.
+        let probe = Self::read_probe(PartialContext {
+            campaign_id,
+            run_id: &run_id,
+            attempt,
+            request: &request,
+            measured: &measured,
         })?;
         Ok(AttemptRecords {
             run: RunRecord {
@@ -273,78 +293,91 @@ pub(crate) fn retained_storage(
     }]
 }
 
-#[cfg(test)]
-mod tests {
-    //! Tests for the driver's record-building half that need no provider.
+/// Builds the partial-failure record for an attempt whose probe could not be read.
+/// Inputs for the partial-failure record.
+#[derive(Clone, Copy)]
+struct PartialContext<'a> {
+    /// Campaign the attempt belongs to.
+    campaign_id: &'a str,
+    /// Identifier shared by the attempt's records.
+    run_id: &'a str,
+    /// The planned attempt.
+    attempt: &'a PlannedAttempt,
+    /// The provider request.
+    request: &'a InstanceRequest,
+    /// The measurements taken before the failure.
+    measured: &'a super::scaleway_measure::Measurement,
+}
 
-    use super::*;
-
-    /// Returns a driver built from fixed configuration.
-    fn test_driver() -> ScalewayDriver {
-        ScalewayDriver {
-            config: ScalewayConfig {
-                access_key: None,
-                secret_key: String::from("dummy"),
-                default_organization_id: None,
-                default_project_id: String::from("proj"),
-                default_zone: String::from("fr-par-1"),
-                default_instance_type: String::from("DEV1-S"),
-                default_image: String::from("ubuntu"),
-                default_architecture: String::from("x86_64"),
-                default_volume_id: None,
-                cloud_init_user_data: None,
-                cloud_init_user_data_file: None,
-            },
-            sync_config: SyncConfig {
-                rsync_bin: String::from("rsync"),
-                ssh_bin: String::from("ssh"),
-                ssh_user: String::from("root"),
-                remote_path: String::from("/home/ubuntu/project"),
-                ssh_batch_mode: true,
-                ssh_strict_host_key_checking: false,
-                ssh_known_hosts_file: String::from("/dev/null"),
-                ssh_identity_file: None,
-                volume_mount_path: String::from("/mriya"),
-                route_build_caches: true,
-                create_cache_directories: true,
-            },
-            scw_bin: String::from("scw"),
-        }
-    }
-
-    /// Returns a planned attempt for the driver's request-building tests.
-    fn test_attempt() -> PlannedAttempt {
-        PlannedAttempt {
-            workload_id: String::from("cold-build"),
-            repetition: 1,
-            role: crate::bench::record::RunRole::Timed,
+/// Builds the partial-failure record for an attempt whose probe could not be read.
+fn partial_failure(context: PartialContext<'_>) -> crate::bench::record::PartialFailureRecord {
+    use crate::bench::{
+        observe::RecordedObservation,
+        record::{PartialPhase, PhaseStatus},
+    };
+    let PartialContext {
+        campaign_id,
+        run_id,
+        attempt,
+        request,
+        measured,
+    } = context;
+    let mut segments: std::collections::BTreeMap<crate::bench::record::PhaseKind, u32> =
+        std::collections::BTreeMap::new();
+    let phases = measured
+        .observations
+        .iter()
+        .filter_map(|observation| {
+            let (phase, duration_nanos, status) = match observation {
+                RecordedObservation::Started(_) => return None,
+                RecordedObservation::Finished {
+                    phase,
+                    duration_nanos,
+                    succeeded,
+                } => (
+                    *phase,
+                    *duration_nanos,
+                    if *succeeded {
+                        PhaseStatus::Ok
+                    } else {
+                        PhaseStatus::Failed
+                    },
+                ),
+                RecordedObservation::Unverified {
+                    phase,
+                    duration_nanos,
+                } => (*phase, *duration_nanos, PhaseStatus::Unverified),
+            };
+            let segment = segments.entry(phase).or_insert(0);
+            *segment = segment.saturating_add(1);
+            Some(PartialPhase {
+                phase,
+                segment: *segment,
+                duration_nanos,
+                status,
+            })
+        })
+        .collect();
+    crate::bench::record::PartialFailureRecord {
+        schema: SCHEMA_VERSION,
+        kind: RecordKind::AttemptFailure,
+        campaign_id: campaign_id.to_owned(),
+        run_id: run_id.to_owned(),
+        workload_id: attempt.workload_id.clone(),
+        repetition: attempt.repetition,
+        provider: ProviderProduct {
             provider: String::from("scaleway"),
-            product: String::from("DEV1-S"),
-            planned_lifetime_nanos: 60_000_000_000,
-            estimated_micros: 1,
-        }
-    }
-
-    #[test]
-    fn the_driver_serves_scaleway() {
-        assert_eq!(test_driver().provider(), "scaleway");
-    }
-
-    #[test]
-    fn a_request_uses_the_attempt_product_and_the_configured_zone() {
-        let driver = test_driver();
-        let request = driver
-            .request("campaign", &test_attempt())
-            .expect("the request builds");
-        assert_eq!(request.instance_type, "DEV1-S");
-        assert_eq!(request.zone, "fr-par-1");
-        assert_eq!(request.project_id, "proj");
-    }
-
-    #[test]
-    fn the_debug_output_names_the_zone_and_product() {
-        let text = format!("{:?}", test_driver());
-        assert!(text.contains("fr-par-1"), "{text}");
-        assert!(text.contains("DEV1-S"), "{text}");
+            product: attempt.product.clone(),
+            location: request.zone.clone(),
+        },
+        total_nanos: measured.total_nanos,
+        outcome: Some(outcome_of(&measured.output)),
+        phases,
+        reason: String::from("the pre-workload probe could not be read"),
+        cleanup_verified: true,
     }
 }
+
+#[cfg(test)]
+#[path = "scaleway_driver_tests.rs"]
+mod tests;

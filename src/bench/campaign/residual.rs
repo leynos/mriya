@@ -31,6 +31,20 @@ pub(super) fn abandon_attempt<S: RecordSink>(
     sink: &mut S,
 ) -> Result<(), CampaignError> {
     let reason = failure.reason;
+    // Measurements that survived the failure are persisted before the campaign
+    // stops, so a billable attempt cannot disappear from the record set.
+    if let Some(partial) = failure.partial.as_ref() {
+        sink.append(&Record::AttemptFailure(partial.clone()))
+            .map_err(|message| CampaignError::RecordWriteFailed {
+                message,
+                residual: None,
+            })?;
+        sink.flush()
+            .map_err(|message| CampaignError::RecordWriteFailed {
+                message,
+                residual: None,
+            })?;
+    }
     // A failure that names no resource and reports no uncertainty states that
     // nothing remains — a probe that could not be read after a verified
     // teardown, for example. Recording a cleanup doubt for it would tell an

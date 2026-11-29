@@ -114,3 +114,63 @@ fn two_runs_of_one_campaign_do_not_overlap() {
     drop(lock);
     CampaignLock::acquire("lock-test-campaign").expect("the lock is released with the guard");
 }
+
+#[test]
+fn a_partial_failure_is_written_before_the_campaign_stops() {
+    use std::{collections::VecDeque, sync::Mutex};
+
+    use super::{
+        super::{
+            campaign::{AttemptFailure, CampaignError, run_campaign},
+            record::{
+                PartialFailureRecord,
+                PartialPhase,
+                PhaseKind,
+                PhaseStatus,
+                ProviderProduct,
+                SCHEMA_VERSION,
+            },
+        },
+        campaign_doubles::{MemorySink, ScriptedDriver, plan},
+    };
+
+    let mut driver = ScriptedDriver::healthy(1);
+    driver.runs = Mutex::new(VecDeque::from(vec![Err(AttemptFailure {
+        reason: String::from("the probe could not be read"),
+        resource_ids: Vec::new(),
+        allocation_uncertain: false,
+        partial: Some(Box::new(PartialFailureRecord {
+            schema: SCHEMA_VERSION,
+            kind: RecordKind::AttemptFailure,
+            campaign_id: String::from("c"),
+            run_id: String::from("c/1"),
+            workload_id: String::from("cold-build"),
+            repetition: 1,
+            provider: ProviderProduct {
+                provider: String::from("scaleway"),
+                product: String::from("DEV1-S"),
+                location: String::from("fr-par-1"),
+            },
+            total_nanos: 1,
+            outcome: None,
+            phases: vec![PartialPhase {
+                phase: PhaseKind::Sync,
+                segment: 1,
+                duration_nanos: 1,
+                status: PhaseStatus::Ok,
+            }],
+            reason: String::from("the probe could not be read"),
+            cleanup_verified: true,
+        })),
+    })]));
+    let mut sink = MemorySink::default();
+    let error =
+        run_campaign(&plan(1), Some("1"), &driver, &mut sink).expect_err("the attempt failed");
+    assert!(matches!(error, CampaignError::AttemptFailed(_)), "{error}");
+    assert!(
+        sink.records
+            .iter()
+            .any(|record| record.kind() == RecordKind::AttemptFailure),
+        "the measurements must be persisted"
+    );
+}

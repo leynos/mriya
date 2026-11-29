@@ -14,9 +14,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+mod partial;
 mod pins;
 mod run;
 
+pub use partial::{PartialFailureRecord, PartialPhase};
 pub use pins::{
     Allocation,
     CacheObservation,
@@ -60,6 +62,8 @@ pub enum RecordKind {
     Run,
     /// One phase of one attempt, recorded separately from the run summary.
     Phase,
+    /// A failed attempt with the measurements that were available.
+    AttemptFailure,
     /// A resource that could not be verified gone; ends the campaign.
     ResidualResource,
 }
@@ -72,6 +76,7 @@ impl RecordKind {
             Self::CampaignHeader => "campaign-header",
             Self::Run => "run",
             Self::Phase => "phase",
+            Self::AttemptFailure => "attempt-failure",
             Self::ResidualResource => "residual-resource",
         }
     }
@@ -167,6 +172,8 @@ pub enum Record {
     Run(Box<RunRecord>),
     /// One phase of one attempt.
     Phase(Box<PhaseRecord>),
+    /// A failed attempt with its available measurements.
+    AttemptFailure(Box<PartialFailureRecord>),
     /// A resource that could not be verified gone.
     Residual(Box<ResidualRecord>),
 }
@@ -179,6 +186,7 @@ impl Record {
             Self::Header(_) => RecordKind::CampaignHeader,
             Self::Run(_) => RecordKind::Run,
             Self::Phase(_) => RecordKind::Phase,
+            Self::AttemptFailure(_) => RecordKind::AttemptFailure,
             Self::Residual(_) => RecordKind::ResidualResource,
         }
     }
@@ -190,6 +198,7 @@ impl Record {
             Self::Header(record) => record.schema,
             Self::Run(record) => record.schema,
             Self::Phase(record) => record.schema,
+            Self::AttemptFailure(record) => record.schema,
             Self::Residual(record) => record.schema,
         }
     }
@@ -240,6 +249,7 @@ pub fn to_line(record: &Record) -> Result<String, LineError> {
         Record::Header(inner) => inner.kind,
         Record::Run(inner) => inner.kind,
         Record::Phase(inner) => inner.kind,
+        Record::AttemptFailure(inner) => inner.kind,
         Record::Residual(inner) => inner.kind,
     };
     if inner != expected {
@@ -257,6 +267,7 @@ fn serialize(record: &Record) -> Result<String, LineError> {
         Record::Header(inner) => serde_json::to_string(inner),
         Record::Run(inner) => serde_json::to_string(inner),
         Record::Phase(inner) => serde_json::to_string(inner),
+        Record::AttemptFailure(inner) => serde_json::to_string(inner),
         Record::Residual(inner) => serde_json::to_string(inner),
     };
     serialized.map_err(|err| LineError::Malformed(err.to_string()))
@@ -316,6 +327,9 @@ pub fn parse_line(line: &str) -> Result<Record, LineError> {
             .map_err(malformed),
         RecordKind::Phase => serde_json::from_value(value)
             .map(|record| Record::Phase(Box::new(record)))
+            .map_err(malformed),
+        RecordKind::AttemptFailure => serde_json::from_value(value)
+            .map(|record| Record::AttemptFailure(Box::new(record)))
             .map_err(malformed),
         RecordKind::ResidualResource => serde_json::from_value(value)
             .map(|record| Record::Residual(Box::new(record)))

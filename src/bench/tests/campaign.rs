@@ -334,6 +334,7 @@ fn an_attempt_that_fails_writes_a_residual_record_before_stopping() {
         reason: String::from("the teardown did not confirm the instance is gone"),
         resource_ids: vec![String::from("srv-1")],
         allocation_uncertain: false,
+        partial: None,
     })]));
     let mut sink = MemorySink::default();
     let error = run_campaign(&plan(2), Some("1"), &driver, &mut sink)

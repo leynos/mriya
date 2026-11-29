@@ -55,6 +55,10 @@ pub fn merge_campaigns(campaigns: &[Campaign]) -> Result<Campaign, ReportError> 
         header: merged_header(campaigns, first),
         runs: records.runs,
         phases: records.phases,
+        partial_failures: campaigns
+            .iter()
+            .flat_map(|campaign| campaign.partial_failures.iter().cloned())
+            .collect(),
     })
 }
 

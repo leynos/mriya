@@ -212,6 +212,7 @@ impl PreparedAttempt {
                 ),
                 resource_ids: seams.lifecycle.created_ids(),
                 allocation_uncertain: seams.lifecycle.allocation_uncertain(),
+                partial: None,
             });
         }
         Ok(Measurement {
@@ -318,6 +319,7 @@ fn attempt_failure(
         reason: reason.into(),
         resource_ids: lifecycle.created_ids(),
         allocation_uncertain: lifecycle.allocation_uncertain(),
+        partial: None,
     }
 }
 
@@ -358,6 +360,7 @@ impl ScalewayDriver {
                 resource_ids: lifecycle.created_ids(),
                 // A create cancelled by the deadline may still reach the provider.
                 allocation_uncertain: true,
+                partial: None,
             },
             Ok(report) => super::ports::AttemptFailure {
                 reason: String::from(
@@ -366,6 +369,7 @@ impl ScalewayDriver {
                 ),
                 resource_ids: report.residual_ids,
                 allocation_uncertain: true,
+                partial: None,
             },
             Err(reason) => super::ports::AttemptFailure {
                 reason: format!(
@@ -374,6 +378,7 @@ impl ScalewayDriver {
                 ),
                 resource_ids: lifecycle.created_ids(),
                 allocation_uncertain: true,
+                partial: None,
             },
         }
     }

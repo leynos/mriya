@@ -119,6 +119,7 @@ fn every_record_kind_formats_as_its_persisted_tag() {
     assert_eq!(RecordKind::CampaignHeader.to_string(), "campaign-header");
     assert_eq!(RecordKind::Run.to_string(), "run");
     assert_eq!(RecordKind::Phase.to_string(), "phase");
+    assert_eq!(RecordKind::AttemptFailure.to_string(), "attempt-failure");
     assert_eq!(
         RecordKind::ResidualResource.to_string(),
         "residual-resource"
