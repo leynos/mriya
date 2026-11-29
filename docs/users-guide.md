@@ -120,10 +120,11 @@ To override the Scaleway instance type or image for a single run, pass
 mriya run --instance-type DEV1-M --image "Ubuntu 24.04 Noble Numbat" -- cargo test
 ```
 
-The Scaleway backend validates that the instance type exists in the selected
-zone from the provider's response to the create-server request; there is no
-preflight availability check before the request is sent. Image labels are
-resolved for the selected architecture and zone:
+The Scaleway backend reads the zone's product catalogue and validates the
+requested instance type and its architecture before the create request. It then
+resolves the image and validates the boot-volume plan against both, so an
+impossible combination is refused before any billable resource exists. Image
+labels are resolved for the selected architecture and zone:
 
 1. Mriya queries project-scoped images with the requested label and
    architecture as provider-side filters. Any result from that query is used.
@@ -649,8 +650,8 @@ From the moment the create-server request is accepted, a run can involve:
   [Billing minima and granularity](#billing-minima-and-granularity). The sync
   and cloud-init waits that follow power-on are always inside the billed
   interval.
-- A root (boot) volume whose type and size Mriya does not choose. See
-  [Root storage is implicit](#root-storage-is-implicit).
+- A root (boot) volume whose type and size Mriya resolves explicitly. See
+  [Root storage is explicit](#root-storage-is-explicit).
 - A public IP address. Mriya requests a dynamic, routed address, but it does
   not select the billing class the provider allocates, so the applicable rule
   is whatever applies to that allocation.
@@ -690,27 +691,32 @@ current terms before relying on either for a specific product, and do not
 assume another provider uses the same minimum, the same granularity, or the
 same start event.
 
-### Root storage is implicit
+### Root storage is explicit
 
-The create-server request carries no boot-volume type or size, so the provider
-decides both. This has two cost consequences:
+The create-server request carries an explicit `volumes["0"]` entry, so the
+boot-volume type and size are the resolved plan rather than provider defaults.
+This has two cost consequences:
 
-- The billed capacity is not a capacity the operator selected, because neither
-  setting is expressed in configuration.
-- The storage tier is not necessarily the one the instance type suggests. A live
-  inspection recorded in
-  [issue #155](https://github.com/leynos/mriya/issues/155), made on
-  7 November 2026 with scratch patches for #176 and #177 so that a server could
-  be created, found a 10 GB SBS root volume, with 5.9 GB free after boot, on an
-  instance type that also offers local storage.
+- The billed capacity is the plan's size. When the profile names neither
+  setting, Mriya prints the compatibility default it chose and why, so a run
+  never silently buys an unstated capacity.
+- The storage tier is the plan's type (`l_ssd` or `sbs_volume`), not a tier
+  inferred from the image label.
+
+A historical live inspection recorded in
+[issue #155](https://github.com/leynos/mriya/issues/155), made on
+7 November 2026 with scratch patches for #176 and #177 so that a server could
+be created, found the provider's implicit 10 GB SBS root volume, with 5.9 GB
+free after boot, on an instance type that also offers local storage. That
+observation motivated this change; the explicit plan is what this revision
+sends.
 
 Root volumes are billed as storage for as long as they exist. The investigation
 recorded in [issue #154](https://github.com/leynos/mriya/issues/154), also made
 with the #176/#177 scratch patches, observed an SBS root volume surviving
 server deletion and remaining billable. The unmodified revision does not reach
-that path. Making boot storage explicit is tracked in
-[issue #155](https://github.com/leynos/mriya/issues/155); ownership-aware
-deletion is tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
+that path. Explicit boot storage is implemented here; ownership-aware deletion
+is tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
 
 ### Cache storage is retained and billed
 
@@ -835,20 +841,25 @@ listing it. That is the extent of the guarantee:
   does not handle `SIGINT` or `SIGTERM` either, so an interrupted process —
   including Ctrl+C during a run — exits without sending the delete at all. The
   roadmap lists that handling as unfinished.
-- Mriya does not detach the cache volume before deleting the server.
-  Scaleway's
+- Ordinary teardown does not detach the cache volume before deleting the
+  server. Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
   warns that an API deletion can delete attached volumes and advises detaching
   first, so cache survival through teardown is unverified; Mriya may destroy
-  the cache, and the tests cannot observe it either way.
+  the cache, and the tests cannot observe it either way. The failed-create path
+  is different: it detaches the cache before the server may be deleted, and
+  keeps the server running when it cannot prove the detach.
 - Verification covers server disappearance only. Attached storage and public IP
   addresses are not inventoried, so a residual volume or address will not be
   reported by Mriya. See
   [issue #154](https://github.com/leynos/mriya/issues/154).
-- If provisioning fails after the create request succeeded but before a handle
-  was returned — volume validation, attachment, or power-on — no handle exists
-  to delete, and the server is left behind. It is normally still stopped, but a
-  power-on whose response times out can leave it running.
+- If provisioning fails after the create request succeeded, the backend
+  attempts to delete the server before returning the error, including a
+  root-volume verification failure. It deliberately keeps the server, and names
+  it in the error, when the cache volume may still be attached: an ambiguous
+  attachment failure (5xx or a transport error) or a failed detach. A 2xx
+  response whose body cannot be decoded and whose identifier cannot be
+  recovered can still leave a server behind.
 - A failed `mriya init` leaves its created volume unrecorded; see
   [Cache storage is retained and billed](#cache-storage-is-retained-and-billed).
 - The janitor used by the live test suite is tag-scoped to a single test run

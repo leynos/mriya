@@ -388,20 +388,21 @@ Unverified values, recorded rather than assumed:
   expects a `volume_type` for an existing `sbs_volume`, so attaching one is
   expected to be rejected until that field is added. Migration is tracked in
   [issue #153](https://github.com/leynos/mriya/issues/153).
-- **Boot storage is implicit:** the create-server body carries no `volumes`
-  object, so the boot-volume type and size are provider defaults that Mriya
-  neither chooses nor reports. A live inspection on 7 November 2026, made with
-  scratch patches for #176 and #177 so that a server could be created, reported
-  a 10 GB SBS root volume with 5.9 GB free after boot. Making the choice
-  explicit is tracked in
+- **Boot storage is explicit:** Mriya resolves a boot-volume plan against the
+  zone catalogue and the image, sends it as `volumes["0"]`, reads the created
+  root back, and reports it. A historical live inspection on 7 November 2026,
+  made with scratch patches for #176 and #177 so that a server could be
+  created, found the provider's implicit 10 GB SBS root volume with 5.9 GB free
+  after boot; that observation motivated the change recorded in
   [issue #155](https://github.com/leynos/mriya/issues/155).
 - **Teardown is server disappearance only:** `destroy` sends the delete request
   and polls until the instance stops being listed. It does not inventory
-  attached storage or public IP addresses, and a failure after the create
-  request succeeds but before `create` returns a handle — volume validation,
-  attachment, or power-on — leaves a server that nothing tracked. That server
-  is normally still stopped, but a power-on whose response times out can leave
-  it running. Both gaps are tracked in
+  attached storage or public IP addresses. A post-POST failure inside `create`
+  is different: the backend attempts to delete the server before returning the
+  error, including a root-verification failure. It keeps the server, and names
+  it in the error, when the cache may still be attached (an ambiguous
+  attachment failure or a failed detach); a 2xx body whose identifier cannot be
+  recovered can also leave one behind. The remaining gaps are tracked in
   [issue #154](https://github.com/leynos/mriya/issues/154).
 - **Volume size is binary:** `[init].volume_size_gb` is multiplied by 1024³ in
   `src/init/helpers.rs`, so the configured number counts gibibytes (GiB), not

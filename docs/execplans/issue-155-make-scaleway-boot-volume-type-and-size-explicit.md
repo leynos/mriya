@@ -309,11 +309,6 @@ Update `docs/users-guide.md` and `docs/mriya-technical-design.md`, add
   already refuses to delete a server whose cache attachment could not be
   undone, and a cleanup that ignored that decision would delete the cache
   anyway.
-- Decision: settle an ambiguous attachment failure (a transport error, where the
-  provider may have applied the PATCH) by reading the instance back. Rationale:
-  deleting a server with the cache attached destroys the cache; an unreadable
-  instance is treated as attached, because an unproven detachment must not be
-  followed by a delete.
 - Decision: treat a catalogue `l_ssd` range with no positive capacity as absent
   local storage. Rationale: selecting it by default would fail a request that
   could have fallen back to Block Storage.
@@ -482,3 +477,10 @@ document-example loader the style guide describes.
   and the decomposition reassessment recorded in the Decision Log. The
   `[scaleway]` file-loader gap remains issue #195's scope, as the plan already
   recorded.
+- 29 November 2026, documentation reconciliation after the rebase: main's
+  #279 documentation described boot storage as implicit and a pre-handle
+  failure as always leaving a server behind. Those sections now describe the
+  explicit plan and the failed-create cleanup, including the retention cases.
+  The stale decision to settle an ambiguous attachment by reading the instance
+  back was removed; the implementation classifies by HTTP status and keeps the
+  server for anything that is not a client error.
