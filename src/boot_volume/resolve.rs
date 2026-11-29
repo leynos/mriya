@@ -108,6 +108,7 @@ pub fn ensure_architecture(offered: &str, requested: &str) -> Result<(), BootVol
 ///     block_storage: true,
 ///     block_storage_bounds: SizeRange::new(5_000_000_000, 15_000_000_000_000),
 ///     default_block_storage_floor: 10_000_000_000,
+///     alignment_bytes: 512,
 ///     volumes: SizeRange::new(5_000_000_000, 100_000_000_000),
 ///     architecture: String::from("x86_64"),
 /// };
