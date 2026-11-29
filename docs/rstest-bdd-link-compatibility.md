@@ -23,13 +23,15 @@ exact revision the import describes.
 
 Two boundaries are worth stating next to these links:
 
-- **Version boundary.** The tag `v0.6.0` text also describes some v0.6.1-beta
-  and v0.7.0 interfaces, including guard-based `StepContext` borrowing
+- **Version boundary.** The tag `v0.6.0` text mentions interfaces 0.6.0 does
+  not provide (`HarnessResult`, `RustStepIndexResult`) and material from the
+  separate `rstest-bdd-harness-gpui` crate (the stateful GPUI playbook and its
+  "published GPUI 0.2.2 stateful step variants"). Mriya adopts nothing beyond
+  0.6.0 and uses no GPUI harness. Guard-based `StepContext` borrowing
   (`try_borrow`, `try_borrow_mut`, `FixtureRef`, `FixtureRefMut`, and
-  concurrent mutable guards) and the GPUI stateful-step variants. Mriya adopts
-  nothing beyond 0.6.0, so those APIs are unavailable here.
-  [`rstest-bdd-doc-provenance.md`](rstest-bdd-doc-provenance.md) records the
-  same boundary.
+  concurrent mutable guards for distinct fixtures) exists in 0.6.0 but is
+  unused here. [`rstest-bdd-doc-provenance.md`](rstest-bdd-doc-provenance.md)
+  records the same boundary.
 - **Truncated example.** The "Debugging data table errors" section ends with an
   import-only snippet upstream; the example body is missing from the imported
   text. [`developers-guide.md`](developers-guide.md#bdd-testing-with-rstest-bdd)

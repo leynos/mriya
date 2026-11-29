@@ -24,11 +24,15 @@ unchanged. The users' guide replaces the stale copy that described 0.2.
 
 ## Version boundary
 
-The v0.6.0 text describes some v0.6.1-beta and v0.7.0 interfaces: guard-based
-`StepContext` borrowing (`try_borrow`, `try_borrow_mut`, `FixtureRef`,
-`FixtureRefMut`, and concurrent mutable guards) and the GPUI stateful-step
-variants. Mriya adopts nothing beyond 0.6.0, and the upstream `main` v0.7.0
-guide is not imported.
+The v0.6.0 text also mentions interfaces that 0.6.0 does not provide
+(`HarnessResult` and `RustStepIndexResult`), and material from the separate
+`rstest-bdd-harness-gpui` crate (the stateful GPUI playbook and its "published
+GPUI 0.2.2 stateful step variants"). Mriya adopts nothing beyond 0.6.0 and uses
+no GPUI harness. Guard-based `StepContext` borrowing (`try_borrow`,
+`try_borrow_mut`, `FixtureRef`, `FixtureRefMut`, and concurrent mutable guards
+for distinct fixtures) is present in 0.6.0 but unused here, because Mriya has
+no custom step-execution plumbing. The upstream `main` v0.7.0 guide is not
+imported.
 
 ## Repository-local handling
 

@@ -776,12 +776,15 @@ and
 [`rstest-bdd-v0-5-0-migration-guide.md`](rstest-bdd-v0-5-0-migration-guide.md).
 [`rstest-bdd-doc-provenance.md`](rstest-bdd-doc-provenance.md)
 records where they came from and the disposition of every breaking change from
-0.3 to 0.6. Do not use 0.6.1 or 0.7 APIs, although the imported 0.6.0 text
-mentions some. In particular it describes v0.7.0 guard-based `StepContext`
+0.3 to 0.6. Do not adopt anything beyond 0.6.0. The imported text also mentions
+interfaces that 0.6.0 does not provide (`HarnessResult` and
+`RustStepIndexResult`) and material from the separate `rstest-bdd-harness-gpui`
+crate, including the stateful GPUI playbook and its "published GPUI 0.2.2
+stateful step variants"; Mriya uses no GPUI harness. Guard-based `StepContext`
 borrowing (`try_borrow`, `try_borrow_mut`, `FixtureRef`, `FixtureRefMut`, and
-concurrent mutable guards) and the GPUI stateful-step variants; none of those
-APIs exists in 0.6.0. Relative links in the imports that name upstream
-documents are mapped by
+concurrent mutable guards for distinct fixtures) does exist in 0.6.0, but Mriya
+has no custom step-execution plumbing and does not use it. Relative links in
+the imports that name upstream documents are mapped by
 [`rstest-bdd-link-compatibility.md`](rstest-bdd-link-compatibility.md).
 
 - **Fallible fixtures need a fallible scenario.** The scenario prelude unwraps
@@ -822,9 +825,10 @@ documents are mapped by
 ### Data table errors
 
 The imported users' guide's "Debugging data table errors" section ends with an
-import-only snippet; upstream omits the example body. `DataTableError` carries
-the row number and, where the failure has one, the column, so a handler can
-report both. The enum is `#[non_exhaustive]`, so keep a catch-all arm:
+import-only snippet; upstream omits the example body. Row-specific
+`DataTableError` variants carry the row number, and the parse variants also
+carry the column; `MissingHeader` and `CacheLockFailure` carry neither. The
+enum is `#[non_exhaustive]`, so keep a catch-all arm:
 
 ```rust,no_run
 use rstest_bdd::datatable::DataTableError;
@@ -838,9 +842,10 @@ fn describe(error: &DataTableError) -> String {
         } => format!("row {row_number}: {actual} cells, expected {expected}"),
         DataTableError::CellParse {
             row_number,
+            column_index,
             column_label,
-            ..
-        } => format!("row {row_number}, column {column_label}"),
+            source,
+        } => format!("row {row_number}, column {column_index}{column_label}: {source}"),
         other => other.to_string(),
     }
 }
