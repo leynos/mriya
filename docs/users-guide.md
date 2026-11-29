@@ -215,8 +215,10 @@ A fully explicit plan prints `[configured]` instead.
 
 ### Validation before allocation
 
-Everything below is checked before the create POST, so an impossible
-combination costs nothing:
+Everything below is checked before the create POST. For `mriya run` that means
+no billable resource exists yet; `mriya init` checks before creating the cache,
+but `create` re-reads the catalogue and image, so a provider change between the
+reads can still fail after the cache exists:
 
 - the instance type's published architecture matches the requested one;
 - the instance type offers the requested storage type;
@@ -374,9 +376,10 @@ on this volume to persist compiled dependencies across runs.
 > Important: no live run of this revision can currently reach the cache path.
 > Server creation itself is rejected because the create request still sends
 > `stopped` and `cloud_init`
-> ([issue #176](https://github.com/leynos/mriya/issues/176)), and responses for
-> SBS-rooted servers fail to parse
-> ([issue #177](https://github.com/leynos/mriya/issues/177)).
+> ([issue #176](https://github.com/leynos/mriya/issues/176)), and that earlier
+> revision's responses for SBS-rooted servers failed to parse
+> ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
+> model accepts the shape but has not been verified live.
 > Beyond that, attachment sends only the volume ID and boot flag, but the
 > Instances API expects a `volume_type` alongside the ID for an existing
 > `sbs_volume`. Mriya does not send one, so attaching an `sbs_volume` is

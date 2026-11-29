@@ -18,11 +18,13 @@ much workspace the remote command gets.
 
 After this change a profile can state the boot volume type and capacity
 explicitly, Mriya validates that combination against the zone's product
-catalogue and the chosen image *before* it creates anything billable, sends the
-resolved plan as an explicit `volumes["0"]` entry, reads the actual root volume
-back, records it on the handle, and prints the boot and cache allocations on
-separate lines. When a profile omits the settings, Mriya picks a documented
-deterministic default and says on stderr that it did so.
+catalogue and the chosen image *before* a run creates anything billable — and
+before `mriya init` creates the cache, though `create` re-reads the catalogue
+and image afterwards — sends the resolved plan as an explicit `volumes["0"]`
+entry, reads the actual root volume back, records it on the handle, and prints
+the boot and cache allocations on separate lines. When a profile omits the
+settings, Mriya picks a documented deterministic default and says on stderr
+that it did so.
 
 Observable success:
 
@@ -497,3 +499,7 @@ document-example loader the style guide describes.
 - 29 November 2026, SBS wording qualified: statements that the general range
   would refuse "valid" or provider-accepted SBS disks now say the first-party
   CLI would send them, because the API's SBS contract remains unverified.
+- 29 November 2026, documentation consistency: the design now classifies
+  attachment failures by HTTP status, the validation-before-billing claims
+  carry the init/create re-read exception, and the cache section treats the
+  #177 parse failure as historical with live verification outstanding.
