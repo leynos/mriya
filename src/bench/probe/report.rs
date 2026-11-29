@@ -89,7 +89,7 @@ pub(crate) const CACHE_DIGEST_SCRIPT: &str = concat!(
     "if ! LC_ALL=C sort -z \"$tmp/files\" > \"$tmp/sorted\"; then exit 1; fi; ",
     "if ! xargs -0 -r sha256sum < \"$tmp/sorted\" > \"$tmp/hashes\"; then exit 1; fi; ",
     "if ! find . -type l -print0 > \"$tmp/links-list\"; then exit 1; fi; ",
-    "if ! xargs -0 -r -n1 sh -c 'target=$(readlink \"$1\") || exit 1; pair=$(printf \"%s\\0%s\\0\" \"$1\" \"$target\" | sha256sum) || exit 1; printf \"%s\\n\" \"${pair%% *}\"' sh < \"$tmp/links-list\" > \"$tmp/links-raw\"; then exit 1; fi; ",
+    "if ! TMP_HASH=\"$tmp\" xargs -0 -r -n1 sh -c 'if ! readlink -n \"$1\" > \"$TMP_HASH/target\"; then exit 1; fi; if ! printf \"%s\\0\" \"$1\" > \"$TMP_HASH/pair\"; then exit 1; fi; if ! cat \"$TMP_HASH/target\" >> \"$TMP_HASH/pair\"; then exit 1; fi; if ! printf \"\\0\" >> \"$TMP_HASH/pair\"; then exit 1; fi; if ! sha256sum \"$TMP_HASH/pair\"; then exit 1; fi' sh < \"$tmp/links-list\" > \"$tmp/links-raw\"; then exit 1; fi; ",
     "if ! LC_ALL=C sort \"$tmp/links-raw\" > \"$tmp/links\"; then exit 1; fi; ",
     "if ! cat \"$tmp/hashes\" \"$tmp/links\" > \"$tmp/all\"; then exit 1; fi; ",
     "if ! sha256sum < \"$tmp/all\" > \"$tmp/digest\"; then exit 1; fi; ",
@@ -345,14 +345,28 @@ mod tests {
 
         // Swapping two targets must change the identity: sorting paths and
         // targets separately would lose which target belongs to which path.
+        // Both fixtures hold the same two link paths and differ only in their
+        // targets.
+        let paired = TempDir::new().expect("paired temp dir");
         let swapped = TempDir::new().expect("swapped temp dir");
-        symlink(&split, "left", "x").expect("first paired link");
-        symlink(&split, "right", "y").expect("second paired link");
+        symlink(&paired, "left", "x").expect("first paired link");
+        symlink(&paired, "right", "y").expect("second paired link");
         symlink(&swapped, "right", "x").expect("first swapped link");
         symlink(&swapped, "left", "y").expect("second swapped link");
         assert_ne!(
-            digest(split.path(), None).expect("paired digest"),
+            digest(paired.path(), None).expect("paired digest"),
             digest(swapped.path(), None).expect("swapped digest")
+        );
+
+        // A trailing newline in a target is part of its bytes and must not be
+        // stripped by command substitution.
+        let plain = TempDir::new().expect("plain temp dir");
+        let newline = TempDir::new().expect("newline temp dir");
+        symlink(&plain, "dest", "link").expect("plain link");
+        symlink(&newline, "dest\n", "link").expect("newline link");
+        assert_ne!(
+            digest(plain.path(), None).expect("plain digest"),
+            digest(newline.path(), None).expect("newline digest")
         );
     }
 
