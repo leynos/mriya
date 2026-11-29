@@ -6,9 +6,16 @@ use super::*;
 use crate::boot_volume::{
     BootVolumeAllocation,
     BootVolumePlan,
+    BootVolumeRequest,
     BootVolumeType,
     CompatibilityDefault,
+    ImageFacts,
+    ImageStorage,
+    InstanceStorageOffer,
+    Resolution,
     RootVolume,
+    SizeRange,
+    resolve_boot_volume,
 };
 
 /// A plan with the given settings.
@@ -71,7 +78,7 @@ fn plan_line_marks_a_configured_plan() {
 #[case::sbs_type_only(
     BootVolumeType::Sbs,
     CompatibilityDefault { volume_type: true, size: false },
-    "compatibility default: type (no local image)"
+    "compatibility default: type (no usable local storage)"
 )]
 #[case::sbs_size_only(
     BootVolumeType::Sbs,
@@ -81,7 +88,7 @@ fn plan_line_marks_a_configured_plan() {
 #[case::sbs_both(
     BootVolumeType::Sbs,
     CompatibilityDefault { volume_type: true, size: true },
-    "compatibility default: type, size (no local image; image root or 10 GB)"
+    "compatibility default: type, size (no usable local storage; image root or 10 GB)"
 )]
 fn plan_line_names_the_defaulted_settings(
     #[case] volume_type: BootVolumeType,
@@ -177,4 +184,54 @@ fn stderr_reporter_writes_both_facts() {
     let text = String::from_utf8(guard.clone()).expect("utf8");
     assert!(text.contains("boot volume: l_ssd"), "{text}");
     assert!(text.contains("cache volume: vol-cache"), "{text}");
+}
+
+/// A Block Storage type default names the shared cause, whether the instance
+/// type or the image is the one without usable local storage.
+#[test]
+fn block_storage_type_default_covers_both_conditions() {
+    let request = BootVolumeRequest::default();
+    let unified = ImageFacts {
+        size_bytes: 10_000_000_000,
+        storage: ImageStorage::new(true, true),
+        volume_type: "unified",
+    };
+    let no_local_type = InstanceStorageOffer {
+        local: None,
+        block_storage: true,
+        volumes: SizeRange::new(1, 100_000_000_000),
+        architecture: String::from("x86_64"),
+    };
+    let plan = resolve_boot_volume(Resolution {
+        request: &request,
+        offer: &no_local_type,
+        image: unified,
+        requested_architecture: "x86_64",
+    })
+    .expect("Block Storage is available");
+    assert!(
+        render_plan_line(&plan).contains("no usable local storage"),
+        "the instance type's lack of local storage must be reported"
+    );
+
+    let local_type = InstanceStorageOffer {
+        local: Some(SizeRange::new(10_000_000_000, 40_000_000_000)),
+        ..no_local_type
+    };
+    let sbs_image = ImageFacts {
+        size_bytes: 10_000_000_000,
+        storage: ImageStorage::new(false, true),
+        volume_type: "sbs_snapshot",
+    };
+    let sbs_plan = resolve_boot_volume(Resolution {
+        request: &request,
+        offer: &local_type,
+        image: sbs_image,
+        requested_architecture: "x86_64",
+    })
+    .expect("Block Storage is available");
+    assert!(
+        render_plan_line(&sbs_plan).contains("no usable local storage"),
+        "the image's lack of local support must be reported"
+    );
 }

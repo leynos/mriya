@@ -36,7 +36,7 @@ pub(in crate::scaleway) struct ConstraintSizes {
 /// Volume constraints broken down by storage type.
 ///
 /// The provider documents only `l_ssd` here; Block Storage is bounded by the
-/// general `volumes_constraint` range instead.
+/// provider-wide Block Storage range instead.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 pub(in crate::scaleway) struct ConstraintsByType {
     /// Constraint for local SSD volumes, when the type offers them.

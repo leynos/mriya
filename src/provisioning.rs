@@ -141,22 +141,36 @@ fn source_label(plan: &BootVolumePlan) -> String {
     }
     let mut reasons = Vec::with_capacity(2);
     if defaulted.volume_type {
-        reasons.push(match plan.volume_type {
-            BootVolumeType::Local => "local available",
-            BootVolumeType::Sbs => "no local image",
-        });
+        reasons.push(type_default_reason(plan.volume_type));
     }
     if defaulted.size {
-        reasons.push(match plan.volume_type {
-            BootVolumeType::Local => "type maximum",
-            BootVolumeType::Sbs => "image root or 10 GB",
-        });
+        reasons.push(size_default_reason(plan.volume_type));
     }
     format!(
         "compatibility default: {} ({})",
         defaulted.describe(),
         reasons.join("; ")
     )
+}
+
+/// Why the compatibility default chose `volume_type`.
+///
+/// Block Storage is the default when either the instance type or the image
+/// cannot use local storage, so the wording covers both conditions rather
+/// than claiming one.
+const fn type_default_reason(volume_type: BootVolumeType) -> &'static str {
+    match volume_type {
+        BootVolumeType::Local => "local available",
+        BootVolumeType::Sbs => "no usable local storage",
+    }
+}
+
+/// How the compatibility default derived a capacity for `volume_type`.
+const fn size_default_reason(volume_type: BootVolumeType) -> &'static str {
+    match volume_type {
+        BootVolumeType::Local => "type maximum",
+        BootVolumeType::Sbs => "image root or 10 GB",
+    }
 }
 
 /// Writes each reported fact to a stream, one line per fact.

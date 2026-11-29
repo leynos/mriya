@@ -298,8 +298,8 @@ impl Resolution<'_> {
 
     /// Returns the type's bounds, or the refusal that says it publishes none.
     ///
-    /// An empty intersection — a general range that does not overlap the
-    /// provider's Block Storage range — is refused here rather than passed on,
+    /// An empty intersection — a local per-volume range that does not overlap
+    /// the general total-local range — is refused here rather than passed on,
     /// because selecting a default inside an empty range would have to panic.
     fn bounds_or_unavailable(
         &self,
