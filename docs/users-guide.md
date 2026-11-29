@@ -383,8 +383,10 @@ on this volume to persist compiled dependencies across runs.
 > Beyond that, attachment sends only the volume ID and boot flag, but the
 > Instances API expects a `volume_type` alongside the ID for an existing
 > `sbs_volume`. Mriya does not send one, so attaching an `sbs_volume` is
-> expected to be rejected, and the rejection happens after the server already
-> exists, leaving it behind. The procedure below is therefore usable only for
+> expected to be rejected after the server already exists. A classified 4xx
+> rejection has cleanup attempted; an ambiguous failure retains the server
+> because the cache may be attached, and cleanup can itself fail. The
+> procedure below is therefore usable only for
 > storage whose type the current payload already matches. Follow
 > [issue #153](https://github.com/leynos/mriya/issues/153) for the migration
 > that adds the field, and read
