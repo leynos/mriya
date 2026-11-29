@@ -135,10 +135,13 @@ Invariants:
    nothing is deleted first. The live-suite target fails when either sweep
    fails, preserves a test failure in preference to a sweep failure, stops the
    whole test process group (bounded `SIGTERM` then `SIGKILL`, signalling only
-   the group and never waiting on an unkillable leader) before sweeping,
-   retries an interrupted sweep once, and fails closed with manual-cleanup
-   instructions when the group cannot be confirmed gone or the replacement
-   sweep is interrupted or fails.
+   the group, never waiting on an unkillable leader, and keeping the leader
+   unreaped until the signal is sent so its group identity cannot be reused)
+   before sweeping. An interrupted sweep is retried once against a fresh
+   interruption snapshot, and a failed final sweep is reported even when the
+   test already failed or was interrupted. The target fails closed with
+   manual-cleanup instructions when the group cannot be confirmed gone or a
+   replacement sweep is interrupted or fails.
 
 Methods and artefacts:
 
@@ -165,8 +168,10 @@ Methods and artefacts:
   keeps the standard `RUSTFLAGS`, a test child process (including one that
   ignores `SIGTERM`) is gone before the final sweep, a SIGTERM during the
   pre-sweep or tests still runs a final sweep, a SIGTERM during the final sweep
-  retries it once, a failed or re-interrupted replacement sweep reports manual
-  cleanup, the same statuses hold under `/bin/sh` as under `/bin/bash`, and
+  retries it once and a successful retry emits no warning, a failed or
+  re-interrupted replacement sweep reports manual cleanup, a failed final sweep
+  is reported after a failed or interrupted test while the earlier status is
+  preserved, the same statuses hold under `/bin/sh` as under `/bin/bash`, and
   each interruption exits 143.
 - Live persistence: opt-in `tests/scaleway_cache_volume.rs` writes sentinel A
   on VM 1, reads it and writes B on VM 2, and reads B on VM 3.
@@ -397,6 +402,14 @@ updates.
   re-interrupted replacement sweep reports the manual janitor command before
   exiting with the interruption status. Contract tests cover a failed
   replacement, a second interruption, and `/bin/sh` parity with `/bin/bash`.
+- [x] 2026-11-29: A tenth assessment round found three more recipe edges, all
+  fixed: the phase leader stays unreaped until its group has been signalled, so
+  the group identity cannot be reused; the replacement sweep compares against a
+  snapshot taken immediately before it, so a successful retry emits no false
+  warning; and a failed final sweep is reported with the manual recovery
+  command even when the test failed or was interrupted, while the earlier
+  status is preserved. Contract tests cover a successful retry with no warning
+  and a failed final sweep after both a failed and an interrupted test.
 
 ## Surprises & discoveries
 
@@ -637,3 +650,7 @@ replacement sweeps after an interrupted phase.
 Revision 14 (29 November 2026) records the ninth assessment round: the
 group-only signalling without an unbounded wait, the replacement-sweep failure
 reporting, and the shell-parity coverage.
+
+Revision 15 (29 November 2026) records the tenth assessment round: the
+identity-pinning stop, the fresh replacement snapshot, and the failed
+final-sweep reporting after a failed or interrupted test.

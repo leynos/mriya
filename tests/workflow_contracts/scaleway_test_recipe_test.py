@@ -37,6 +37,8 @@ case "$*" in
     if [ "$FAKE_MODE" = "retry-fail" ] && [ "$count" -eq 2 ]; then exec sleep 30; fi
     if [ "$FAKE_MODE" = "retry-fail" ] && [ "$count" -eq 3 ]; then exit 5; fi
     if [ "$FAKE_MODE" = "retry-interrupt" ] && [ "$count" -ge 2 ]; then exec sleep 30; fi
+    if [ "$FAKE_MODE" = "test-fail-post-fail" ] && [ "$count" -eq 2 ]; then exit 4; fi
+    if [ "$FAKE_MODE" = "interrupt-post-fail" ] && [ "$count" -eq 2 ]; then exit 4; fi
     if [ "$FAKE_MODE" = "resistant-child" ] && [ "$count" -ge 2 ]; then
       child=$(cat "${FAKE_CHILD_PID:?}")
       if kill -0 "$child" 2>/dev/null; then : > "${FAKE_CHILD_ALIVE:?}"; fi
@@ -45,6 +47,8 @@ case "$*" in
     ;;
   *test*)
     if [ "$FAKE_MODE" = "test-fail" ]; then exit 7; fi
+    if [ "$FAKE_MODE" = "test-fail-post-fail" ]; then exit 7; fi
+    if [ "$FAKE_MODE" = "interrupt-post-fail" ]; then exec sleep 30; fi
     if [ "$FAKE_MODE" = "interrupt-test" ]; then exec sleep 30; fi
     if [ "$FAKE_MODE" = "child-test" ]; then
       sleep 30 &
@@ -184,61 +188,64 @@ def wait_for_calls(
     return recorded
 
 
-def stop_recipe(process: subprocess.Popen[str]) -> int:
-    """Terminate the recipe's process group and return its exit status."""
+def stop_recipe(process: subprocess.Popen[str]) -> tuple[int, str]:
+    """Terminate the recipe's process group and return status and stderr."""
     import os
     import signal
 
     os.killpg(process.pid, signal.SIGTERM)
-    process.communicate(timeout=15)
-    return process.returncode or 0
+    _stdout, stderr = process.communicate(timeout=15)
+    return process.returncode or 0, stderr
 
 
 def interrupt_recipe(
     tmp_path: Path,
     mode: str,
     wait: Callable[[list[str]], bool],
-) -> tuple[int, list[str]]:
+) -> tuple[int, list[str], str]:
     """Run the recipe, wait for ``wait``, then SIGTERM its process group."""
     process, calls = start_recipe(mode, tmp_path)
     try:
         wait_for_calls(calls, wait)
-        status = stop_recipe(process)
+        status, stderr = stop_recipe(process)
     finally:
         if process.poll() is None:
             process.kill()
             process.communicate()
-    return status, calls.read_text(encoding="utf-8").splitlines()
+    return status, calls.read_text(encoding="utf-8").splitlines(), stderr
 
 
 def test_interrupt_runs_the_final_sweep(tmp_path: Path) -> None:
     """SIGTERM stops the test process and still sweeps before exiting."""
-    status, recorded = interrupt_recipe(
+    status, recorded, stderr = interrupt_recipe(
         tmp_path,
         "interrupt-test",
         lambda lines: any(" test " in f" {line} " for line in lines),
     )
     assert status == 143, recorded
     assert sum("--bin mriya-janitor" in line for line in recorded) == 2, recorded
+    assert "cleanup remains incomplete" not in stderr, stderr
 
 
 def test_interrupt_during_the_pre_sweep_skips_the_tests(tmp_path: Path) -> None:
     """SIGTERM during the pre-sweep prevents the test command from starting."""
-    status, recorded = interrupt_recipe(tmp_path, "pre-slow", bool)
+    status, recorded, stderr = interrupt_recipe(tmp_path, "pre-slow", bool)
     assert status == 143, recorded
     assert not any(" test " in f" {line} " for line in recorded), recorded
     assert sum("--bin mriya-janitor" in line for line in recorded) == 2, recorded
+    assert "cleanup remains incomplete" not in stderr, stderr
 
 
 def test_interrupt_during_the_final_sweep_is_reported(tmp_path: Path) -> None:
     """SIGTERM during the final sweep is not masked by an earlier success."""
-    status, recorded = interrupt_recipe(
+    status, recorded, stderr = interrupt_recipe(
         tmp_path,
         "post-slow",
         lambda lines: sum("--bin mriya-janitor" in line for line in lines) == 2,
     )
     assert status == 143, recorded
     assert sum("--bin mriya-janitor" in line for line in recorded) == 3, recorded
+    assert "cleanup remains incomplete" not in stderr, stderr
 
 
 def finished_recipe(tmp_path: Path, mode: str) -> tuple[int, list[str], str]:
@@ -322,3 +329,40 @@ def test_second_interrupt_reports_manual_cleanup(tmp_path: Path) -> None:
     assert status == 143, recorded
     assert "cleanup remains incomplete" in stderr, stderr
     assert janitor_count(recorded) == 3, recorded
+
+
+def test_failed_final_sweep_after_a_failed_test_reports_cleanup(tmp_path: Path) -> None:
+    """The test failure is preserved, but the failed sweep is still reported."""
+    process, calls = start_recipe("test-fail-post-fail", tmp_path)
+    try:
+        _stdout, stderr = process.communicate(timeout=20)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    recorded = calls.read_text(encoding="utf-8").splitlines()
+    assert process.returncode == 7, recorded
+    assert "post-test janitor sweep failed" in stderr, stderr
+    assert "cleanup remains incomplete" in stderr, stderr
+
+
+def test_failed_final_sweep_after_an_interrupted_test_reports_cleanup(
+    tmp_path: Path,
+) -> None:
+    """The interruption status is preserved, but the failed sweep is reported."""
+    process, calls = start_recipe("interrupt-post-fail", tmp_path)
+    try:
+        wait_for_calls(calls, lambda lines: any(" test " in f" {line} " for line in lines))
+        import os
+        import signal
+
+        os.killpg(process.pid, signal.SIGTERM)
+        _stdout, stderr = process.communicate(timeout=20)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    recorded = calls.read_text(encoding="utf-8").splitlines()
+    assert process.returncode == 143, recorded
+    assert "post-test janitor sweep failed" in stderr, stderr
+    assert "cleanup remains incomplete" in stderr, stderr
