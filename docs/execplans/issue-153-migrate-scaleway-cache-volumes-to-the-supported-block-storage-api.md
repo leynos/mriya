@@ -130,10 +130,12 @@ Invariants:
 7. A legacy volume is refused before any server POST.
 8. The test janitor checks the attachment state of every volume before it
    deletes a server or a volume, including untagged volumes attached to tagged
-   servers. An attachment, or a response with no attachment state, fails the
-   sweep and names the volume; nothing is deleted first. The live-suite target
-   fails when either sweep fails, preserves a test failure in preference to a
-   sweep failure, and runs the final sweep after a catchable interruption.
+   servers. An attachment with a known resource, a reference without an ID, or
+   a response with no attachment state fails the sweep and names the volume;
+   nothing is deleted first. The live-suite target fails when either sweep
+   fails, preserves a test failure in preference to a sweep failure, stops the
+   whole test process group before sweeping, and runs the final sweep after a
+   catchable interruption in any phase.
 
 Methods and artefacts:
 
@@ -151,13 +153,15 @@ Methods and artefacts:
   a layered device in the chain are refused before either destructive command.
 - Invariant 8: janitor BDD scenarios script an attached tagged volume (with
   and without a tagged server), a tagged server with an attached untagged
-  volume, and a volume missing its `references` field, and assert that no
-  server or volume delete is issued. A workflow-contract test extracts the
-  `scaleway-test` recipe and runs it against fake `uuidgen`, `scw` and `cargo`
-  executables; it asserts that a failed pre-test sweep stops before the tests,
-  a failed test still runs the final sweep, each failure's status is the one
-  reported, every cargo call keeps the standard `RUSTFLAGS`, and a SIGTERM
-  during the test stops it and still runs the final sweep with status 143.
+  volume, a volume missing its `references` field, and a reference without a
+  resource ID, and assert that no server or volume delete is issued. A
+  workflow-contract test extracts the `scaleway-test` recipe and runs it
+  against fake `uuidgen`, `scw` and `cargo` executables; it asserts that a
+  failed pre-test sweep stops before the tests, a failed test still runs the
+  final sweep, each failure's status is the one reported, every cargo call
+  keeps the standard `RUSTFLAGS`, a test child process is gone before the final
+  sweep, and a SIGTERM during the pre-sweep, tests or final sweep exits 143
+  while running the cleanup it can.
 - Live persistence: opt-in `tests/scaleway_cache_volume.rs` writes sentinel A
   on VM 1, reads it and writes B on VM 2, and reads B on VM 3.
 
@@ -363,6 +367,13 @@ updates.
   traps `INT` and `TERM`, stops the test process, runs the final sweep, and
   exits with the interruption status, covered by a SIGTERM workflow-contract
   test.
+- [x] 2026-11-29: A seventh assessment round found three more cleanup gaps,
+  all fixed: each live-suite phase runs in its own process group and the recipe
+  kills and reaps the group (including children cargo left behind) before
+  sweeping; interruption is checked after every phase so a signal during the
+  pre-sweep skips the tests and a signal during the final sweep is reported;
+  and a volume reference without a resource ID is treated as unknown, with a
+  unit test asserting that no delete follows.
 
 ## Surprises & discoveries
 
@@ -591,3 +602,7 @@ handling, and the live-target wrapper that preserves test and sweep failures.
 Revision 11 (29 November 2026) records the sixth assessment round: the live
 backend suite's cache-free request, the janitor's untagged-attachment check,
 and the interruption-aware live-suite recipe.
+
+Revision 12 (29 November 2026) records the seventh assessment round: the phase
+process groups and child reaping, the per-phase interruption checks, and the
+fail-closed incomplete reference.

@@ -134,16 +134,23 @@ scaleway-test: check-build-tools ## Run Scaleway integration tests with janitor 
 	@MRIYA_TEST_RUN_ID="$$(uuidgen | tr '[:upper:]' '[:lower:]')" ; \
 	echo "MRIYA_TEST_RUN_ID=$$MRIYA_TEST_RUN_ID" ; \
 	sweep() { MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor; } ; \
-	test_status=0 ; interrupt_status=0 ; test_pid='' ; \
-	on_signal() { interrupt_status=$$1; if [ -n "$$test_pid" ]; then kill "$$test_pid" 2>/dev/null || true; wait "$$test_pid" 2>/dev/null || true; fi; } ; \
+	interrupt_status=0 ; phase_status=0 ; phase_pid='' ; \
+	on_signal() { interrupt_status=$$1; if [ -n "$$phase_pid" ]; then kill -- -"$$phase_pid" 2>/dev/null || kill "$$phase_pid" 2>/dev/null || true; wait "$$phase_pid" 2>/dev/null || true; fi; } ; \
 	trap 'on_signal 130' INT ; trap 'on_signal 143' TERM ; \
-	pre_status=0; sweep || pre_status=$$? ; \
-	if [ "$$pre_status" -ne 0 ]; then echo "pre-test janitor sweep failed with status $$pre_status" >&2; exit "$$pre_status"; fi ; \
-	MRIYA_RUN_SCALEWAY_TESTS=1 MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_backend --test scaleway_cloud_init --test scaleway_cache_volume -- --test-threads=1 & test_pid=$$! ; \
-	if wait "$$test_pid"; then test_status=0; else test_status=$$?; fi ; \
-	test_pid='' ; \
+	finish_phase() { kill -- -"$$phase_pid" 2>/dev/null || kill "$$phase_pid" 2>/dev/null || true ; wait_until_gone=0 ; while kill -0 -"$$phase_pid" 2>/dev/null && [ "$$wait_until_gone" -lt 20 ]; do wait_until_gone=$$((wait_until_gone + 1)); sleep 0.1; done ; phase_pid='' ; } ; \
+	wait_phase() { if wait "$$phase_pid"; then phase_status=0; else phase_status=$$?; fi ; finish_phase ; } ; \
+	run_phase() { "$$@" & phase_pid=$$! ; wait_phase ; } ; \
+	set -m ; \
+	run_phase sweep ; \
+	if [ "$$interrupt_status" -ne 0 ]; then exit "$$interrupt_status"; fi ; \
+	if [ "$$phase_status" -ne 0 ]; then echo "pre-test janitor sweep failed with status $$phase_status" >&2; exit "$$phase_status"; fi ; \
+	MRIYA_RUN_SCALEWAY_TESTS=1 MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_backend --test scaleway_cloud_init --test scaleway_cache_volume -- --test-threads=1 & phase_pid=$$! ; \
+	wait_phase ; \
+	test_status="$$phase_status" ; \
 	if [ "$$interrupt_status" -ne 0 ]; then test_status="$$interrupt_status"; fi ; \
-	final_status=0; sweep || final_status=$$? ; \
+	run_phase sweep ; \
+	if [ "$$interrupt_status" -ne 0 ]; then exit "$$interrupt_status"; fi ; \
+	final_status="$$phase_status" ; \
 	if [ "$$test_status" -ne 0 ]; then exit "$$test_status"; fi ; \
 	if [ "$$final_status" -ne 0 ]; then echo "post-test janitor sweep failed with status $$final_status" >&2; fi ; \
 	exit "$$final_status"

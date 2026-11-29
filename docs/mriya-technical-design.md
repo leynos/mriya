@@ -217,9 +217,10 @@ provisioning) that will guide subsequent optimizations.
   `mriya-test-run-<id>`.
 - The janitor uses the Scaleway CLI (`scw`) to list candidate servers and
   volumes (scoped to the configured project and test run tag). It checks every
-  tagged volume's provider `references` before deleting anything: an attached
-  volume, or one whose attachment state is absent, stops the sweep with the
-  attachment named. Only then does it delete tagged servers with
+  volume's provider `references` before deleting anything, including untagged
+  volumes attached to tagged servers: an attached volume with a known resource,
+  a reference without an ID, or a volume whose attachment state is absent stops
+  the sweep with the volume named. Only then does it delete tagged servers with
   `with-volumes=none`, followed by the now-detached tagged volumes.
 - The Makefile target `make scaleway-test` runs a pre-sweep, executes the
   Scaleway integration suite, and ensures a post-sweep runs via a shell `trap`

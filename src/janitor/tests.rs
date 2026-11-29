@@ -3,7 +3,12 @@
 use rstest::rstest;
 
 use super::*;
-use crate::test_support::{ScriptedRunner, json_servers, json_volumes};
+use crate::test_support::{
+    ScriptedRunner,
+    json_servers,
+    json_volume_reference_without_id,
+    json_volumes,
+};
 
 #[rstest]
 fn janitor_config_builds_test_run_tag() {
@@ -201,4 +206,39 @@ fn sweep_surfaces_runner_failures() {
     let janitor = Janitor::new(cfg, runner);
     let err = janitor.sweep().expect_err("sweep should fail");
     assert!(matches!(err, JanitorError::Runner(_)));
+}
+
+#[test]
+fn sweep_refuses_a_reference_without_an_id() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-a",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-test-run-run-1"],
+        )]),
+        "",
+    );
+    runner.push_output(
+        Some(0),
+        json_volume_reference_without_id(("vol-a", "fr-par-1")),
+        "",
+    );
+
+    let err = Janitor::new(cfg, runner.clone())
+        .sweep()
+        .expect_err("an incomplete reference must stop the sweep");
+    assert!(
+        matches!(err, JanitorError::AttachmentUnknown { .. }),
+        "{err:?}"
+    );
+    assert!(
+        !runner
+            .invocations()
+            .iter()
+            .any(|call| call.args.iter().any(|arg| arg == "delete")),
+        "no delete should follow an unknown attachment"
+    );
 }

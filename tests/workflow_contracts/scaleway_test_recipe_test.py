@@ -11,6 +11,7 @@ Run via ``make test-workflow-contracts``.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -31,11 +32,18 @@ case "$*" in
   *--bin\\ mriya-janitor*)
     if [ "$FAKE_MODE" = "pre-fail" ] && [ "$count" -eq 0 ]; then exit 3; fi
     if [ "$FAKE_MODE" = "post-fail" ] && [ "$count" -ge 2 ]; then exit 4; fi
+    if [ "$FAKE_MODE" = "pre-slow" ] && [ "$count" -eq 0 ]; then exec sleep 30; fi
+    if [ "$FAKE_MODE" = "post-slow" ] && [ "$count" -ge 2 ]; then exec sleep 30; fi
     exit 0
     ;;
   *test*)
     if [ "$FAKE_MODE" = "test-fail" ]; then exit 7; fi
     if [ "$FAKE_MODE" = "interrupt-test" ]; then exec sleep 30; fi
+    if [ "$FAKE_MODE" = "child-test" ]; then
+      sleep 30 &
+      printf '%s\\n' "$!" > "${FAKE_CHILD_PID:?}"
+      exit 0
+    fi
     exit 0
     ;;
 esac
@@ -81,6 +89,7 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
         "PATH": f"{fake_dir}:/usr/bin:/bin",
         "FAKE_MODE": mode,
         "FAKE_CALLS": str(calls),
+        "FAKE_CHILD_PID": str(tmp_path / "child-pid"),
     }
     return script, env, calls
 
@@ -122,33 +131,110 @@ def test_live_suite_recipe_statuses(
     if mode == "pre-fail":
         assert not any(" test " in f" {call} " for call in calls), calls
 
-def test_interrupt_runs_the_final_sweep(tmp_path: Path) -> None:
-    """SIGTERM stops the test process and still sweeps before exiting."""
-    import signal
-    import time
-
-    script, env, calls = prepare_recipe(tmp_path, "interrupt-test")
+def start_recipe(mode: str, tmp_path: Path) -> tuple[subprocess.Popen[str], Path]:
+    """Start the recipe in its own session and return it with the calls file."""
+    script, env, calls = prepare_recipe(tmp_path, mode)
     process = subprocess.Popen(
         ["/bin/bash", str(script)],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
+    return process, calls
+
+
+def wait_for_calls(
+    calls: Path,
+    predicate: Callable[[list[str]], bool],
+    timeout: float = 10,
+) -> list[str]:
+    """Poll the calls file until ``predicate`` accepts it, then return its lines."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    recorded: list[str] = []
+    while time.monotonic() < deadline:
+        recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+        if predicate(recorded):
+            return recorded
+        time.sleep(0.05)
+    return recorded
+
+
+def stop_recipe(process: subprocess.Popen[str]) -> int:
+    """Terminate the recipe's process group and return its exit status."""
+    import os
+    import signal
+
+    os.killpg(process.pid, signal.SIGTERM)
+    process.communicate(timeout=15)
+    return process.returncode or 0
+
+
+def interrupt_recipe(
+    tmp_path: Path,
+    mode: str,
+    wait: Callable[[list[str]], bool],
+) -> tuple[int, list[str]]:
+    """Run the recipe, wait for ``wait``, then SIGTERM its process group."""
+    process, calls = start_recipe(mode, tmp_path)
     try:
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            recorded = calls.read_text(encoding="utf-8") if calls.exists() else ""
-            if "test" in recorded:
-                break
-            time.sleep(0.05)
-        process.send_signal(signal.SIGTERM)
-        _stdout, _stderr = process.communicate(timeout=15)
+        wait_for_calls(calls, wait)
+        status = stop_recipe(process)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    return status, calls.read_text(encoding="utf-8").splitlines()
+
+
+def test_interrupt_runs_the_final_sweep(tmp_path: Path) -> None:
+    """SIGTERM stops the test process and still sweeps before exiting."""
+    status, recorded = interrupt_recipe(
+        tmp_path,
+        "interrupt-test",
+        lambda lines: any(" test " in f" {line} " for line in lines),
+    )
+    assert status == 143, recorded
+    assert sum("--bin mriya-janitor" in line for line in recorded) == 2, recorded
+
+
+def test_interrupt_during_the_pre_sweep_skips_the_tests(tmp_path: Path) -> None:
+    """SIGTERM during the pre-sweep prevents the test command from starting."""
+    status, recorded = interrupt_recipe(tmp_path, "pre-slow", bool)
+    assert status == 143, recorded
+    assert not any(" test " in f" {line} " for line in recorded), recorded
+
+
+def test_interrupt_during_the_final_sweep_is_reported(tmp_path: Path) -> None:
+    """SIGTERM during the final sweep is not masked by an earlier success."""
+    status, recorded = interrupt_recipe(
+        tmp_path,
+        "post-slow",
+        lambda lines: sum("--bin mriya-janitor" in line for line in lines) == 2,
+    )
+    assert status == 143, recorded
+    assert sum("--bin mriya-janitor" in line for line in recorded) == 2, recorded
+
+
+def test_child_process_tree_is_stopped_before_the_sweep(tmp_path: Path) -> None:
+    """A test executable left behind by cargo is killed before the final sweep."""
+    import os
+
+    process, calls = start_recipe("child-test", tmp_path)
+    try:
+        _stdout, _stderr = process.communicate(timeout=20)
     finally:
         if process.poll() is None:
             process.kill()
             process.communicate()
     recorded = calls.read_text(encoding="utf-8").splitlines()
-    assert process.returncode == 143, recorded
-    assert sum("--bin mriya-janitor" in line for line in recorded) == 2, recorded
-    assert any(" test " in f" {line} " for line in recorded), recorded
+    assert process.returncode == 0, recorded
+    child_pid = int((tmp_path / "child-pid").read_text(encoding="utf-8"))
+    try:
+        os.kill(child_pid, 0)
+    except ProcessLookupError:
+        return
+    raise AssertionError(f"test child {child_pid} survived the final sweep")

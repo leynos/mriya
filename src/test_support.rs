@@ -325,6 +325,24 @@ pub fn json_volume_attached_untagged(volume: (&str, &str, &str)) -> String {
     json_volume_with_reference((id, zone, None, resource_id))
 }
 
+/// Produces a listing whose one untagged volume has a reference with no ID.
+///
+/// The tuple is `(id, zone)`.
+#[must_use]
+pub fn json_volume_reference_without_id(volume: (&str, &str)) -> String {
+    let (id, zone) = volume;
+    format!(
+        concat!(
+            "{{\"volumes\":[{{\"id\":\"{id}\",\"zone\":\"{zone}\",",
+            "\"tags\":[],\"references\":[{{\"id\":\"ref-1\",",
+            "\"product_resource_type\":\"instance_server\",",
+            "\"status\":\"attached\"}}]}}],\"total_count\":1}}"
+        ),
+        id = id,
+        zone = zone,
+    )
+}
+
 /// Produces a volume listing that omits the attachment state.
 #[must_use]
 pub fn json_volume_without_references(id: &str, zone: &str, tag: &str) -> String {

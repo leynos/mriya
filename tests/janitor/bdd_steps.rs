@@ -2,13 +2,7 @@
 
 use mriya::{
     janitor::{Janitor, JanitorError},
-    test_support::{
-        json_servers,
-        json_volume_attached,
-        json_volume_attached_untagged,
-        json_volume_without_references,
-        json_volumes,
-    },
+    test_support::{json_servers, json_volume_attached, json_volumes},
 };
 use rstest_bdd_macros::{given, then, when};
 
@@ -177,29 +171,6 @@ fn assert_failure_contains(
     }
 }
 
-#[given("scw lists a tagged server with an untagged attached volume")]
-fn scw_lists_tagged_server_with_untagged_volume(
-    janitor_context: JanitorContext,
-) -> Result<JanitorContext, StepError> {
-    let Some(config) = janitor_context.config.as_ref() else {
-        return Err(StepError::Assertion(String::from(
-            "test setup requires configured janitor",
-        )));
-    };
-    let tag = config.test_run_tag();
-    janitor_context.runner.push_output(
-        Some(0),
-        json_servers(&[("srv-a", "fr-par-1", &[tag.as_str()])]),
-        "",
-    );
-    janitor_context.runner.push_output(
-        Some(0),
-        json_volume_attached_untagged(("vol-a", "fr-par-1", "srv-a")),
-        "",
-    );
-    Ok(janitor_context)
-}
-
 #[then("the janitor reports an attached-volume error")]
 fn reports_attached_volume(janitor_context: &JanitorContext) -> Result<(), StepError> {
     assert_failure_contains(janitor_context, "is still attached to")
@@ -263,27 +234,6 @@ fn scw_lists_server_with_attached_volume(
     janitor_context: JanitorContext,
 ) -> Result<JanitorContext, StepError> {
     push_attached_volume(janitor_context, true)
-}
-
-#[given("scw lists a tagged volume without attachment state")]
-fn scw_lists_volume_without_state(
-    janitor_context: JanitorContext,
-) -> Result<JanitorContext, StepError> {
-    let Some(config) = janitor_context.config.as_ref() else {
-        return Err(StepError::Assertion(String::from(
-            "test setup requires configured janitor",
-        )));
-    };
-    let tag = config.test_run_tag();
-    janitor_context
-        .runner
-        .push_output(Some(0), json_servers(&[]), "");
-    janitor_context.runner.push_output(
-        Some(0),
-        json_volume_without_references("vol-a", "fr-par-1", tag.as_str()),
-        "",
-    );
-    Ok(janitor_context)
 }
 
 #[then("the janitor reports an attachment-unknown error")]

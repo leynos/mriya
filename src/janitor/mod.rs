@@ -11,6 +11,7 @@ use crate::sync::{CommandRunner, ProcessCommandRunner, SyncError};
 
 mod scw;
 pub mod types;
+use types::reference_ids;
 pub use types::{ScwServer, ScwVolume};
 
 /// Environment variable used by test harnesses to identify a test run.
@@ -238,25 +239,36 @@ impl<R: CommandRunner> Janitor<R> {
             .map(|server| server.id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
         for volume in volumes {
-            let Some(references) = &volume.references else {
-                return Err(JanitorError::AttachmentUnknown {
-                    volume_id: volume.id.clone(),
-                });
-            };
-            let attached = references.iter().find_map(|reference| {
-                reference
-                    .product_resource_id
-                    .as_deref()
-                    .filter(|id| server_ids.contains(id))
-            });
-            if let Some(id) = attached {
+            let attached = Self::volume_attachment(volume)?
+                .into_iter()
+                .filter(|id| server_ids.contains(id.as_str()))
+                .collect::<Vec<_>>();
+            if !attached.is_empty() {
                 return Err(JanitorError::VolumeAttached {
                     volume_id: volume.id.clone(),
-                    references: vec![id.to_owned()],
+                    references: attached,
                 });
             }
         }
         Ok(())
+    }
+
+    /// Returns every attached resource identifier, or an unknown-state error.
+    fn volume_attachment(volume: &ScwVolume) -> Result<Vec<String>, JanitorError> {
+        volume.references.as_ref().map_or_else(
+            || {
+                Err(JanitorError::AttachmentUnknown {
+                    volume_id: volume.id.clone(),
+                })
+            },
+            |references| {
+                reference_ids(references)
+                    .map(|ids| ids.into_iter().map(str::to_owned).collect())
+                    .ok_or_else(|| JanitorError::AttachmentUnknown {
+                        volume_id: volume.id.clone(),
+                    })
+            },
+        )
     }
 
     /// Fails unless every listed volume is known to be detached.
@@ -266,23 +278,12 @@ impl<R: CommandRunner> Janitor<R> {
     /// volume with it. A missing attachment list is unknown, not detached.
     fn ensure_volumes_detached(volumes: &[ScwVolume]) -> Result<(), JanitorError> {
         for volume in volumes {
-            match &volume.references {
-                Some(references) if references.is_empty() => {}
-                Some(references) => {
-                    let attached = references
-                        .iter()
-                        .filter_map(|reference| reference.product_resource_id.clone())
-                        .collect();
-                    return Err(JanitorError::VolumeAttached {
-                        volume_id: volume.id.clone(),
-                        references: attached,
-                    });
-                }
-                None => {
-                    return Err(JanitorError::AttachmentUnknown {
-                        volume_id: volume.id.clone(),
-                    });
-                }
+            let attached = Self::volume_attachment(volume)?;
+            if !attached.is_empty() {
+                return Err(JanitorError::VolumeAttached {
+                    volume_id: volume.id.clone(),
+                    references: attached,
+                });
             }
         }
         Ok(())

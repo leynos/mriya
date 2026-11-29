@@ -36,3 +36,25 @@ pub(super) struct ScwVolumeReference {
     #[serde(default)]
     pub(super) product_resource_id: Option<String>,
 }
+
+impl ScwVolumeReference {
+    /// Returns the resource identifier when it is present and non-blank.
+    ///
+    /// A reference without an identifier cannot prove which server owns the
+    /// volume, so callers treat it as unknown rather than skipping it.
+    pub(super) fn resource_id(&self) -> Option<&str> {
+        self.product_resource_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    }
+}
+
+/// Returns every reference's resource identifier, or `None` when any is
+/// missing or blank.
+pub(super) fn reference_ids(references: &[ScwVolumeReference]) -> Option<Vec<&str>> {
+    references
+        .iter()
+        .map(ScwVolumeReference::resource_id)
+        .collect()
+}

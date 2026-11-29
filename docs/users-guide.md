@@ -550,12 +550,12 @@ within that one invocation. It is not a lock: nothing prevents a second
 from running at the same time.
 
 The janitor sweeps only resources whose tag matches the current test run. It
-checks every tagged volume's attachment state first and refuses to delete
-anything while a volume is attached or its state is missing; the sweep fails
-and names the attachment. It then deletes tagged servers with
-`with-volumes=none`, deletes the now-detached tagged Block Storage volumes, and
-re-lists both to confirm the sweep is clean; IP addresses are not listed or
-checked.
+checks every volume's attachment state first, including untagged volumes
+attached to tagged servers, and refuses to delete anything while a volume is
+attached with a known resource or its state is missing; the sweep fails and
+names the volume. It then deletes tagged servers with `with-volumes=none`,
+deletes the now-detached tagged Block Storage volumes, and re-lists both to
+confirm the sweep is clean; IP addresses are not listed or checked.
 
 ## Cost and resource lifetime
 
