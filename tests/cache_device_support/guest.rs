@@ -100,6 +100,8 @@ pub(super) enum StateFile<'a> {
     PknameVgRoot(&'a str),
     /// The parent kernel name reported for the `dm-0` mapper device.
     PknameDm0(&'a str),
+    /// The device type reported for `sda`, such as `disk` or `raid1`.
+    TypeSda(&'a str),
     /// The `lsblk --scsi` output listing candidate disks.
     Scsi(&'a str),
     /// The exit status the `mkfs.ext4` fake returns.
@@ -150,6 +152,7 @@ impl<'a> StateFile<'a> {
             "pkname-sda" => Self::PknameSda(value),
             "pkname-vg-root" => Self::PknameVgRoot(value),
             "pkname-dm-0" => Self::PknameDm0(value),
+            "type-sda" => Self::TypeSda(value),
             "scsi" => Self::Scsi(value),
             "mkfs-exit" => Self::MkfsExit(value),
             "umount-exit" => Self::UmountExit(value),
@@ -180,6 +183,7 @@ impl<'a> StateFile<'a> {
             Self::PknameSda(_) => "pkname-sda",
             Self::PknameVgRoot(_) => "pkname-vg-root",
             Self::PknameDm0(_) => "pkname-dm-0",
+            Self::TypeSda(_) => "type-sda",
             Self::Scsi(_) => "scsi",
             Self::MkfsExit(_) => "mkfs-exit",
             Self::UmountExit(_) => "umount-exit",
@@ -209,6 +213,7 @@ impl<'a> StateFile<'a> {
             | Self::PknameSda(value)
             | Self::PknameVgRoot(value)
             | Self::PknameDm0(value)
+            | Self::TypeSda(value)
             | Self::Scsi(value)
             | Self::MkfsExit(value)
             | Self::UmountExit(value)

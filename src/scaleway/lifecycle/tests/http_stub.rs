@@ -116,25 +116,31 @@ async fn next_stream(
     }
 }
 
-/// Replaces a `{{name}}` placeholder with the request's `name` filter.
+/// Replaces `{{name}}` and `{{tag}}` with the request's query values.
 ///
 /// A reply that has to echo a value the test cannot know in advance, such as a
-/// generated server name, uses the placeholder instead of a copied fixture.
+/// generated server name or an attempt tag, uses the placeholder instead of a
+/// copied fixture.
 fn substitute_request(body: &str, request: &str) -> String {
-    if !body.contains("{{name}}") {
+    if !body.contains("{{name}}") && !body.contains("{{tag}}") {
         return body.to_owned();
     }
-    let name = request
+    let url = request
         .split_whitespace()
         .nth(1)
-        .and_then(|target| reqwest::Url::parse(&format!("http://localhost{target}")).ok())
-        .and_then(|url| {
-            url.query_pairs()
-                .find(|(key, _)| key == "name")
-                .map(|(_, value)| value.into_owned())
-        })
-        .unwrap_or_default();
-    body.replace("{{name}}", &name)
+        .and_then(|target| reqwest::Url::parse(&format!("http://localhost{target}")).ok());
+    let query = |key: &str| {
+        url.as_ref()
+            .and_then(|parsed| {
+                parsed
+                    .query_pairs()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.into_owned())
+            })
+            .unwrap_or_default()
+    };
+    body.replace("{{name}}", &query("name"))
+        .replace("{{tag}}", &query("tags"))
 }
 
 /// Writes one scripted response and closes the connection.

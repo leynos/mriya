@@ -290,6 +290,18 @@ updates.
   doc-example suite is split into three modules. The remaining assessment
   points are evidential limits: no live provider run exists, the opt-in
   three-VM suite was not run, and #176/#177 still block live server creation.
+- [x] 2026-11-29: A second assessment round found four remaining gaps, all
+  fixed: an empty `PKNAME` ends the root walk only when the device is a whole
+  disk, so a RAID or mapper device with hidden backing devices is refused; a
+  tag-filtered listing is not trusted as proof of ownership, so a volume is
+  deleted only when its tags, project and zone match the attempt; an empty or
+  incomplete reconciliation listing is reported as uncertain with the attempt
+  tag and recovery instructions rather than as proof that nothing was created;
+  and a root-level `default_volume_id` no longer shadows the `[scaleway]` value
+  written by `mriya init --force`, because the section wins unless the
+  environment sets the variable. The code-health findings introduced by the
+  fixes were resolved by extracting the per-volume reconciliation and the root
+  walk, and by deduplicating the reconciliation tests.
 
 ## Surprises & discoveries
 
@@ -495,3 +507,8 @@ Revision 6 (29 November 2026) records the assessment findings and their fixes:
 the configuration round trip, the ancestry refusal, cache-directory ownership
 and failure reporting, unverified-unmount reporting, ambiguous-create
 reconciliation, the cost-unit correction and the doc-example module split.
+
+Revision 7 (29 November 2026) records the second assessment round: the
+untraceable-root refusal, ownership verification before reconciliation deletes
+a volume, the uncertain empty listing, the forced-init precedence fix and the
+code-health refactors that followed.

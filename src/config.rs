@@ -12,6 +12,8 @@ use crate::{
 
 /// TOML section name for Scaleway configuration.
 const SCALEWAY_SECTION: &str = "scaleway";
+/// Environment variable that overrides the cache volume ID.
+const VOLUME_ID_ENV_VAR: &str = "SCW_DEFAULT_VOLUME_ID";
 
 /// Scaleway specific configuration derived from environment variables,
 /// configuration files, and CLI flags.
@@ -143,7 +145,7 @@ impl ScalewayConfig {
     /// Returns [`ConfigError::Parse`] when the loader fails to merge sources.
     pub fn load_from_sources() -> Result<Self, ConfigError> {
         let config = Self::load().map_err(|err| ConfigError::Parse(err.to_string()))?;
-        config.with_file_volume_id(&ConfigStore::new())
+        config.with_file_volume_id(&ConfigStore::new(), &mockable::DefaultEnv)
     }
 
     /// Loads configuration without attempting to parse CLI arguments. Values
@@ -155,26 +157,36 @@ impl ScalewayConfig {
     pub fn load_without_cli_args() -> Result<Self, ConfigError> {
         let config = Self::load_from_iter([std::ffi::OsString::from("mriya")])
             .map_err(|err| ConfigError::Parse(err.to_string()))?;
-        config.with_file_volume_id(&ConfigStore::new())
+        config.with_file_volume_id(&ConfigStore::new(), &mockable::DefaultEnv)
     }
 
-    /// Fills the volume ID from the configuration file when no source set it.
+    /// Applies the volume ID from the documented `[scaleway]` table.
     ///
-    /// The derived loader merges the file at its root and does not read the
-    /// documented `[scaleway]` table (issue #195). Without this step a volume
-    /// recorded by `mriya init` would be invisible to the next run. An
-    /// environment or CLI value already present is left unchanged, so the
-    /// documented precedence holds.
+    /// The derived loader merges the file at its root and does not read TOML
+    /// sections (issue #195). A root-level `default_volume_id` is therefore
+    /// visible to the loader while the value written by `mriya init` under
+    /// `[scaleway]` is not, and a forced init could report success while the
+    /// next run kept the root-level value. The section is the documented
+    /// location, so it wins over a root-level value. An environment value
+    /// keeps the loader's precedence over both.
     ///
     /// # Errors
     ///
     /// Returns [`ConfigError::Parse`] when the configuration file cannot be
     /// read or parsed.
-    pub fn with_file_volume_id(mut self, store: &ConfigStore) -> Result<Self, ConfigError> {
-        if self.default_volume_id.is_none() {
-            self.default_volume_id = store
-                .current_volume_id()
-                .map_err(|err| ConfigError::Parse(err.to_string()))?;
+    pub fn with_file_volume_id(
+        mut self,
+        store: &ConfigStore,
+        env: &impl mockable::Env,
+    ) -> Result<Self, ConfigError> {
+        if env.raw(VOLUME_ID_ENV_VAR).is_ok() {
+            return Ok(self);
+        }
+        if let Some(volume_id) = store
+            .current_volume_id()
+            .map_err(|err| ConfigError::Parse(err.to_string()))?
+        {
+            self.default_volume_id = Some(volume_id);
         }
         Ok(self)
     }

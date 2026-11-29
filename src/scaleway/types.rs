@@ -94,8 +94,10 @@ pub(crate) struct SbsVolume {
     /// Provider status string, kept as text so unknown values survive.
     pub(crate) status: String,
     /// Tags assigned to the volume.
+    ///
+    /// Creation reconciliation checks this list before deleting a volume that
+    /// a tag-filtered listing returned.
     #[serde(default)]
-    #[expect(dead_code, reason = "provider contract field kept for completeness")]
     pub(crate) tags: Vec<String>,
     /// Resources that currently reference the volume.
     #[serde(default)]

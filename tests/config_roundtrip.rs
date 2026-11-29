@@ -61,6 +61,14 @@ fn write_config(dir: &TempDir, contents: &str) -> std::io::Result<()> {
     handle.write(CONFIG_FILE_NAME, contents)
 }
 
+/// Builds an environment with no variables set.
+fn empty_env() -> mockable::MockEnv {
+    let mut env = mockable::MockEnv::new();
+    env.expect_raw()
+        .returning(|_| Err(std::env::VarError::NotPresent));
+    env
+}
+
 #[test]
 fn volume_id_written_by_init_loads_for_run() {
     let dir = TempDir::new().expect("tempdir");
@@ -71,26 +79,64 @@ fn volume_id_written_by_init_loads_for_run() {
         .write_volume_id(volume_id, true)
         .expect("write volume id");
 
+    let env = empty_env();
     let loaded = config_without_volume()
-        .with_file_volume_id(&store)
+        .with_file_volume_id(&store, &env)
         .expect("load config");
     assert_eq!(loaded.default_volume_id.as_deref(), Some(volume_id));
 }
 
 #[test]
-fn an_explicit_volume_id_wins_over_the_file() {
+fn an_environment_volume_id_wins_over_the_file() {
     let dir = TempDir::new().expect("tempdir");
     let store = store_for(&dir).expect("store");
     store
         .write_volume_id("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", true)
         .expect("write volume id");
 
+    let mut env = mockable::MockEnv::new();
+    env.expect_raw().returning(|key| match key {
+        "SCW_DEFAULT_VOLUME_ID" => Ok(String::from("ffffffff-1111-2222-3333-444444444444")),
+        _ => Err(std::env::VarError::NotPresent),
+    });
     let mut config = config_without_volume();
     config.default_volume_id = Some(String::from("ffffffff-1111-2222-3333-444444444444"));
-    let loaded = config.with_file_volume_id(&store).expect("load config");
+    let loaded = config
+        .with_file_volume_id(&store, &env)
+        .expect("load config");
     assert_eq!(
         loaded.default_volume_id.as_deref(),
         Some("ffffffff-1111-2222-3333-444444444444")
+    );
+}
+
+#[test]
+fn a_forced_init_replaces_a_root_level_volume_id() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = store_for(&dir).expect("store");
+    // The derived loader can read a root-level key, so a user may already have
+    // one there. `mriya init` writes the documented section instead.
+    write_config(&dir, "default_volume_id = \"old-root-value\"\n").expect("write config");
+    // This is the value the derived loader produces from the root-level key.
+    let mut root_config = config_without_volume();
+    root_config.default_volume_id = Some(String::from("old-root-value"));
+    let root_loaded = root_config
+        .with_file_volume_id(&store, &empty_env())
+        .expect("load config");
+    assert_eq!(
+        root_loaded.default_volume_id.as_deref(),
+        Some("old-root-value")
+    );
+
+    store
+        .write_volume_id("new-section-value", true)
+        .expect("write volume id");
+    let updated = config_without_volume()
+        .with_file_volume_id(&store, &empty_env())
+        .expect("load config");
+    assert_eq!(
+        updated.default_volume_id.as_deref(),
+        Some("new-section-value")
     );
 }
 
@@ -108,9 +154,7 @@ fn init_settings_load_from_the_documented_section() {
     )
     .expect("write config");
 
-    let mut env = mockable::MockEnv::new();
-    env.expect_raw()
-        .returning(|_| Err(std::env::VarError::NotPresent));
+    let env = empty_env();
     let loaded = InitConfig {
         volume_size_gb: 20,
         volume_tier: String::from("sbs_5k"),

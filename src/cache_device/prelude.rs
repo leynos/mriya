@@ -71,8 +71,16 @@ pub(super) fn resolver_prelude(volume_id: &str) -> String {
 /// its parents; a source that cannot be resolved is refused rather than
 /// guessed. The candidate is refused when it is that disk, the root device, or
 /// an ancestor of either. A parent chain longer than the walk limit is also
-/// refused, because an unexamined ancestor could be the candidate.
-pub(super) fn root_guard() -> String {
+/// refused, because an unexamined ancestor could be the candidate. When a
+/// device reports no parent, the walk continues only if the device is a whole
+/// disk; a layered device such as RAID or device-mapper can hide its backing
+/// devices from `PKNAME`, so the guard treats that end as unknown.
+pub(super) fn root_guard() -> String { format!("{}{}", root_resolution_guard(), root_walk_guard()) }
+
+/// Resolves the root mount source to the disk or partition that backs it.
+///
+/// Refuses a source that cannot be resolved rather than guessing.
+fn root_resolution_guard() -> String {
     format!(
         concat!(
             "mriya_root_source=$(findmnt -no SOURCE / 2>/dev/null || true)\n",
@@ -105,6 +113,15 @@ pub(super) fn root_guard() -> String {
             "      ;;\n",
             "  esac\n",
             "fi\n",
+        ),
+        prefix = STATUS_PREFIX,
+    )
+}
+
+/// Walks the root disk's parent chain and refuses a candidate that backs it.
+fn root_walk_guard() -> String {
+    format!(
+        concat!(
             "mriya_candidate=${{mriya_device##*/}}\n",
             "mriya_walk=\"$mriya_root_disk\"\n",
             "mriya_depth=0\n",
@@ -113,6 +130,7 @@ pub(super) fn root_guard() -> String {
             "    echo \"{prefix}root-disk DEVICE=$mriya_device\"\n",
             "    exit 0\n",
             "  fi\n",
+            "  mriya_checked=\"$mriya_walk\"\n",
             "  mriya_walk=$(lsblk --nodeps -no PKNAME \"/dev/$mriya_walk\" 2>/dev/null)\n",
             "  mriya_walk_status=$?\n",
             "  if [ \"$mriya_walk_status\" -ne 0 ]; then\n",
@@ -125,6 +143,17 @@ pub(super) fn root_guard() -> String {
             "    exit 0\n",
             "  fi\n",
             "  mriya_walk=$(printf '%s\\n' \"$mriya_walk\" | awk 'NF {{ print; exit }}')\n",
+            // An empty parent query does not prove the chain ended: a layered
+            // device such as a RAID or mapper volume can report no PKNAME while
+            // other devices still back the root filesystem. Only a whole disk
+            // is a trustworthy end.
+            "  if [ -z \"$mriya_walk\" ]; then\n",
+            "    mriya_walk_type=$(lsblk --nodeps -no TYPE \"/dev/$mriya_checked\" 2>/dev/null)\n",
+            "    if [ \"$mriya_walk_type\" != \"disk\" ]; then\n",
+            "      echo \"{prefix}root-unknown DEVICE=$mriya_device\"\n",
+            "      exit 0\n",
+            "    fi\n",
+            "  fi\n",
             "  mriya_depth=$((mriya_depth + 1))\n",
             "done\n",
             // A chain deeper than the limit leaves a parent unexamined, so the

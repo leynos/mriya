@@ -17,9 +17,8 @@ use crate::volume::{VolumeHandle, VolumeState, VolumeStatus};
 /// Response wrapper for a Block Storage volume listing.
 #[derive(Deserialize)]
 struct VolumeListResponse {
-    /// Volumes returned by the listing.
-    #[serde(default)]
-    volumes: Vec<SbsVolume>,
+    /// Volumes returned by the listing; absent in an incomplete response.
+    volumes: Option<Vec<SbsVolume>>,
 }
 
 impl ScalewayBackend {
@@ -63,7 +62,13 @@ impl ScalewayBackend {
                 .map_err(|err| ScalewayBackendError::Provider {
                     message: err.to_string(),
                 })?;
-        Ok(listing.volumes)
+        // A missing field is not an empty listing: treating it as one would
+        // let reconciliation claim that no volume exists.
+        listing
+            .volumes
+            .ok_or_else(|| ScalewayBackendError::Provider {
+                message: String::from("volume listing has no volumes field"),
+            })
     }
     /// Reads one Block Storage volume from `zone`.
     ///

@@ -195,30 +195,24 @@ impl ScalewayBackend {
         let zone = &request.zone;
         let message = match self.list_volumes_with_tag(zone, attempt_tag).await {
             Ok(volumes) if volumes.is_empty() => format!(
-                "{cause}; no volume carrying attempt tag {attempt_tag} was found, so nothing was created"
+                concat!(
+                    "{cause}; no volume carrying attempt tag {tag} was visible in zone ",
+                    "{zone}, but a create whose response timed out can still be in flight; ",
+                    "list volumes tagged {tag} and delete any volume named {name} if it ",
+                    "appears"
+                ),
+                cause = cause,
+                tag = attempt_tag,
+                zone = zone,
+                name = request.name,
             ),
             Ok(volumes) => {
                 let mut notes = Vec::new();
                 for volume in volumes {
-                    let handle = VolumeHandle {
-                        id: volume.id.clone(),
-                        zone: zone.clone(),
-                    };
-                    match self.delete_volume(&handle).await {
-                        Ok(()) => notes.push(format!(
-                            "deleted volume {} created before the response was lost",
-                            volume.id
-                        )),
-                        Err(delete_error) => notes.push(format!(
-                            concat!(
-                                "could not delete volume {id}: {error}; ",
-                                "delete it with `scw block volume delete {id} zone={zone}`"
-                            ),
-                            id = volume.id,
-                            error = delete_error,
-                            zone = zone,
-                        )),
-                    }
+                    notes.push(
+                        self.reconcile_listed_volume(request, attempt_tag, volume)
+                            .await,
+                    );
                 }
                 format!("{cause}; reconciliation: {}", notes.join("; "))
             }
@@ -239,6 +233,56 @@ impl ScalewayBackend {
             name: request.name.clone(),
             zone: zone.clone(),
             message,
+        }
+    }
+
+    /// Deletes one listed volume if the response proves this attempt owns it.
+    ///
+    /// Returns a note describing the deletion, the refusal, or the failed
+    /// deletion. The provider filter is the primary guard, but a reply that
+    /// does not carry the tag, project and zone this request used is not proof
+    /// of ownership, so such a volume is never deleted.
+    async fn reconcile_listed_volume(
+        &self,
+        request: &VolumeRequest,
+        attempt_tag: &str,
+        volume: SbsVolume,
+    ) -> String {
+        let zone = &request.zone;
+        let owned = volume.tags.iter().any(|tag| tag == attempt_tag)
+            && volume.project_id.trim() == request.project_id.trim()
+            && volume.zone == *zone;
+        if !owned {
+            return format!(
+                concat!(
+                    "refusing to delete volume {id}: it does not carry attempt tag ",
+                    "{tag} in project {project} and zone {zone}; verify it in the ",
+                    "provider console before removing it"
+                ),
+                id = volume.id,
+                tag = attempt_tag,
+                project = request.project_id,
+                zone = zone,
+            );
+        }
+        let handle = VolumeHandle {
+            id: volume.id.clone(),
+            zone: zone.clone(),
+        };
+        match self.delete_volume(&handle).await {
+            Ok(()) => format!(
+                "deleted volume {} created before the response was lost",
+                volume.id
+            ),
+            Err(delete_error) => format!(
+                concat!(
+                    "could not delete volume {id}: {error}; ",
+                    "delete it with `scw block volume delete {id} zone={zone}`"
+                ),
+                id = volume.id,
+                error = delete_error,
+                zone = zone,
+            ),
         }
     }
 
