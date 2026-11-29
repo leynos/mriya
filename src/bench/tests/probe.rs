@@ -323,5 +323,5 @@ fn a_cache_whose_listing_failed_is_a_probe_error() {
 fn the_probe_uses_the_configured_mount_path_and_ignores_empty_entries() {
     let command = probe_command("/custom cache");
     assert!(command.contains("cache='/custom cache'"), "{command}");
-    assert!(command.contains("! -empty"), "{command}");
+    assert!(command.contains("-type f"), "{command}");
 }

@@ -154,9 +154,11 @@ impl CampaignPlan {
     ///
     /// The harness enforces its budget against declared estimates, so an
     /// estimate below what the provider's own rules charge for the attempt
-    /// would make the budget unenforceable. The check uses the product's
-    /// minimum period and start charge, which are the smallest bill it can
-    /// produce for one attempt.
+    /// would make the budget unenforceable. The check prices the attempt's
+    /// planned lifetime at the product's granularity and minimum, which is a
+    /// conservative bound for the chargeable compute. Storage, unpriced extras
+    /// and account commitments remain outside the estimate, so even a
+    /// sheet-backed budget is an estimate rather than a verified spending cap.
     ///
     /// # Errors
     ///
@@ -165,7 +167,11 @@ impl CampaignPlan {
     /// provider or product.
     pub fn check_estimates(&self, sheet: &PriceSheet) -> Result<(), CampaignError> {
         for attempt in &self.attempts {
-            let usage = Usage::new(attempt.provider.clone(), attempt.product.clone(), 0);
+            let usage = Usage::new(
+                attempt.provider.clone(),
+                attempt.product.clone(),
+                attempt.planned_lifetime_nanos,
+            );
             let breakdown = charge(sheet, &usage).map_err(|err| {
                 CampaignError::InvalidPlan(format!(
                     "attempt for {} cannot be priced: {err}",

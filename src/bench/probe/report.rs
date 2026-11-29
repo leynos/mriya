@@ -60,7 +60,7 @@ pub fn probe_command(mount_path: &str) -> String {
             "printf 'cache_mounted=1\\n'; ",
             "printf 'cache_bytes=%s\\n' \"$(du -sb \"$cache\" | cut -f1)\"; ",
             "printf 'cache_total_bytes=%s\\n' \"$(df -B1 --output=size \"$cache\" | tail -n 1)\"; ",
-            "if entries=$(find \"$cache\" -mindepth 1 -maxdepth 1 ! -name lost+found ! -empty); then ",
+            "if entries=$(find \"$cache\" -type f); then ",
             "printf 'cache_entries=%s\\n' \"$(printf '%s\\n' \"$entries\" | grep -c .)\"; ",
             "else printf 'cache_entries=unreadable\\n'; fi; ",
             "else printf 'cache_mounted=0\\ncache_bytes=0\\ncache_total_bytes=0\\ncache_entries=0\\n'; fi; ",

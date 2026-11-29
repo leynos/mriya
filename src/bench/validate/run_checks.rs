@@ -126,7 +126,29 @@ fn remote_has_credentials(remote: &str) -> bool {
         return false;
     }
     let authority = rest.split('/').next().unwrap_or(rest);
-    authority.contains('@')
+    authority.contains('@') || has_credential_query(rest)
+}
+
+/// Returns whether an HTTP(S) remote's query names a credential.
+fn has_credential_query(rest: &str) -> bool {
+    let Some((_, query)) = rest.split_once('?') else {
+        return false;
+    };
+    query.split(['&', '#']).any(|pair| {
+        let key = pair.split('=').next().unwrap_or(pair).to_ascii_lowercase();
+        [
+            "token",
+            "access_token",
+            "key",
+            "secret",
+            "password",
+            "signature",
+            "sig",
+            "credential",
+        ]
+        .iter()
+        .any(|needle| key.contains(needle))
+    })
 }
 
 /// Reports the repetition and lifetime contradictions.

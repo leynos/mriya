@@ -93,7 +93,7 @@ impl ScalewayDriver {
             .with_observer(Box::new(SharedObserver(observer.clone())))
             .with_pre_workload_command(probe.clone())
             .with_post_workload_command(probe);
-        let attempt_output = self.bounded_output(
+        let attempt_output = match self.bounded_output(
             campaign_id,
             run_bounded(
                 &prepared.runtime,
@@ -106,7 +106,17 @@ impl ScalewayDriver {
                 },
             ),
             &lifecycle,
-        )?;
+        ) {
+            Ok(output) => output,
+            Err(mut failure) => {
+                failure.reason.push_str("; ");
+                failure.reason.push_str(&measurement_summary(
+                    started.elapsed(),
+                    &observer.observations(),
+                ));
+                return Err(failure);
+            }
+        };
         let total_nanos = elapsed_nanos(started.elapsed());
         prepared.finish(
             attempt_output,
@@ -206,6 +216,22 @@ impl PreparedAttempt {
             resource_ids: seams.lifecycle.created_ids(),
         })
     }
+}
+
+/// Summarizes what an attempt measured when it failed.
+fn measurement_summary(
+    elapsed: std::time::Duration,
+    observations: &[RecordedObservation],
+) -> String {
+    let phases = observations
+        .iter()
+        .filter(|observation| observation.duration_nanos().is_some())
+        .count();
+    format!(
+        "measured {} ns over {} completed phase observations before the failure",
+        elapsed_nanos(elapsed),
+        phases
+    )
 }
 
 /// Returns the absolute deadline an attempt must finish its work by.
@@ -317,11 +343,13 @@ impl ScalewayDriver {
             Ok(report) if report.residual_ids.is_empty() => super::ports::AttemptFailure {
                 reason: String::from(
                     "the attempt exceeded its declared lifetime before teardown completed; a \
-                     reconciliation sweep then removed every campaign-tagged resource and \
-                     confirmed none remained",
+                     reconciliation sweep removed every resource it could see, but a cancelled \
+                     create request may still complete after the sweep, so the zone must be \
+                     reconciled for late arrivals",
                 ),
                 resource_ids: lifecycle.created_ids(),
-                allocation_uncertain: false,
+                // A create cancelled by the deadline may still reach the provider.
+                allocation_uncertain: true,
             },
             Ok(report) => super::ports::AttemptFailure {
                 reason: String::from(

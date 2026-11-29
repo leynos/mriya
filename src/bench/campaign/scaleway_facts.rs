@@ -60,7 +60,11 @@ pub(crate) fn workload_command(workload_id: &WorkloadId<'_>) -> DriverResult<Vec
             "cargo build --workspace --all-targets --all-features"
         ),
         "warm-incremental" => concat!(
-            "touch src/lib.rs && ",
+            // Alternate a marker line so every attempt changes file content and
+            // forces rustc work, rather than only touching the modification time.
+            "if grep -q 'mriya-benchmark-warm-edit-A' src/lib.rs; then ",
+            "sed -i 's/mriya-benchmark-warm-edit-A/mriya-benchmark-warm-edit-B/' src/lib.rs; ",
+            "else printf '\n// mriya-benchmark-warm-edit-A\n' >> src/lib.rs; fi && ",
             "cargo build --workspace --all-targets --all-features"
         ),
         // Touching the library forces the test binaries to be relinked, so this
@@ -71,7 +75,7 @@ pub(crate) fn workload_command(workload_id: &WorkloadId<'_>) -> DriverResult<Vec
         ),
         "test-execution" => concat!(
             "cargo nextest run --workspace --all-targets --all-features ",
-            "--test-threads=8"
+            "--test-threads=8 && cargo test --doc --workspace --all-features"
         ),
         other => {
             return Err(format!(
@@ -185,11 +189,12 @@ pub(crate) fn tree_size(listing: &str) -> (u64, u64) {
     (count, bytes)
 }
 
-/// Removes any userinfo from a repository URL before it is persisted.
+/// Removes any userinfo or query from an HTTP(S) repository URL before it is persisted.
 ///
-/// A remote configured as `https://user:token@host/path` would otherwise write
-/// the token into every record. The host and path are kept, because they are
-/// what identifies the repository; everything before the `@` is dropped.
+/// A remote configured as `https://user:token@host/path?access_token=secret`
+/// would otherwise write a credential into every record. The host and path are
+/// kept, because they identify the repository; userinfo and the query are
+/// dropped.
 pub(crate) fn redact_remote(remote: &RemoteUrl<'_>) -> String {
     let trimmed = remote.0.trim();
     let Some((scheme, rest)) = trimmed.split_once("://") else {
@@ -203,15 +208,17 @@ pub(crate) fn redact_remote(remote: &RemoteUrl<'_>) -> String {
     }
     // Split at the authority's last `@`, not its first: a password may contain
     // one, and splitting at the first would leave the password's tail in the
-    // recorded URL. The authority ends at the first `/`.
+    // recorded URL. The authority ends at the first `/`. A query is dropped
+    // because it can carry an access token even when the userinfo is empty.
     let (authority, path) = match rest.split_once('/') {
         Some((authority, path)) => (authority, Some(path)),
         None => (rest, None),
     };
-    let Some((_credentials, host)) = authority.rsplit_once('@') else {
-        return trimmed.to_owned();
-    };
-    path.map_or_else(
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_credentials, host)| host);
+    let stripped_path = path.map(|suffix| suffix.split(['?', '#']).next().unwrap_or(suffix));
+    stripped_path.map_or_else(
         || format!("{scheme}://{host}"),
         |suffix| format!("{scheme}://{host}/{suffix}"),
     )
@@ -312,7 +319,7 @@ pub(crate) fn phase_records(
 ) -> Vec<PhaseRecord> {
     let mut segments: std::collections::BTreeMap<crate::bench::record::PhaseKind, u32> =
         std::collections::BTreeMap::new();
-    observations
+    let mut records: Vec<PhaseRecord> = observations
         .iter()
         .filter_map(|observation| {
             let (phase, duration_nanos, status) = match observation {
@@ -350,5 +357,26 @@ pub(crate) fn phase_records(
                 status,
             })
         })
-        .collect()
+        .collect();
+    // The protocol requires a cache-save phase even when the backend cannot
+    // save this cache; the zero-duration unverified record says so rather than
+    // leaving the phase absent.
+    if !records
+        .iter()
+        .any(|record| record.phase == crate::bench::record::PhaseKind::CacheSave)
+    {
+        records.push(PhaseRecord {
+            schema: SCHEMA_VERSION,
+            kind: RecordKind::Phase,
+            campaign_id: scope.campaign_id.to_owned(),
+            run_id: scope.run_id.to_owned(),
+            workload_id: attempt.workload_id.clone(),
+            repetition: attempt.repetition,
+            phase: crate::bench::record::PhaseKind::CacheSave,
+            segment: 1,
+            duration_nanos: 0,
+            status: PhaseStatus::Unverified,
+        });
+    }
+    records
 }

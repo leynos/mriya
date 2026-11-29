@@ -101,3 +101,17 @@ fn an_estimate_covering_the_sheets_minimum_is_accepted() {
     plan.check_estimates(&sheet)
         .expect("the example estimates cover the minimum charge");
 }
+
+#[test]
+fn an_estimate_is_checked_against_the_planned_lifetime() {
+    let sheet = super::support::example_sheet().expect("the example sheet parses");
+    let mut plan = CampaignPlan::from_toml(EXAMPLE_CAMPAIGN).expect("the example plan loads");
+    if let Some(attempt) = plan.attempts.first_mut() {
+        // Two hours of an hourly product costs two hourly units, not one.
+        attempt.planned_lifetime_nanos = 7_200_000_000_000;
+    }
+    let error = plan
+        .check_estimates(&sheet)
+        .expect_err("the estimate covers only one hour");
+    assert!(error.to_string().contains("minimum charge"), "{error}");
+}

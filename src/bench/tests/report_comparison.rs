@@ -132,20 +132,37 @@ fn two_campaigns_can_be_compared_from_one_report() {
     assert_eq!(results.len(), 2, "each provider keeps its own group");
 }
 
+/// Asserts that two campaigns cannot be merged, naming `needle`.
+fn assert_merge_refused(
+    first: super::super::validate::Campaign,
+    second: super::super::validate::Campaign,
+    needle: &str,
+) {
+    let error = merge_campaigns(&[first, second]).expect_err("the merge is ambiguous");
+    assert!(error.to_string().contains(needle), "{error}");
+}
+
 #[test]
-fn merging_campaigns_with_the_same_run_identifier_is_refused() {
+fn an_ambiguous_merge_is_refused() {
     let first = campaign_with(vec![run_with(|run| {
-        run.run_id = String::from("same/1");
+        run.run_id = String::from("same/attempt");
     })])
     .expect("a valid campaign");
     let second = campaign_with(vec![run_with(|run| {
-        run.run_id = String::from("same/1");
+        run.run_id = String::from("same/attempt");
+        run.provider.provider = String::from("hetzner");
+        run.provider.product = String::from("CX23");
     })])
     .expect("a valid campaign");
-    let error =
-        merge_campaigns(&[first, second]).expect_err("a run identifier must identify one attempt");
-    assert!(
-        error.to_string().contains("more than one campaign"),
-        "{error}"
-    );
+    assert_merge_refused(first, second, "more than one campaign");
+
+    let provider_first = campaign_with(vec![run_with(|run| {
+        run.run_id = String::from("first/attempt");
+    })])
+    .expect("a valid campaign");
+    let provider_second = campaign_with(vec![run_with(|run| {
+        run.run_id = String::from("second/attempt");
+    })])
+    .expect("a valid campaign");
+    assert_merge_refused(provider_first, provider_second, "more than one campaign");
 }

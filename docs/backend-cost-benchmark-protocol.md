@@ -50,7 +50,11 @@ cargo build --workspace --all-targets --all-features
 ```sh
 # warm-incremental
 export CARGO_BUILD_JOBS=8
-touch src/lib.rs
+if grep -q 'mriya-benchmark-warm-edit-A' src/lib.rs; then
+  sed -i 's/mriya-benchmark-warm-edit-A/mriya-benchmark-warm-edit-B/' src/lib.rs
+else
+  printf '\n// mriya-benchmark-warm-edit-A\n' >> src/lib.rs
+fi
 cargo build --workspace --all-targets --all-features
 ```
 
@@ -64,7 +68,8 @@ cargo test --workspace --all-features --no-run
 ```sh
 # test-execution
 export CARGO_BUILD_JOBS=8
-cargo nextest run --workspace --all-targets --all-features
+cargo nextest run --workspace --all-targets --all-features --test-threads=8
+cargo test --doc --workspace --all-features
 ```
 
 Each command runs under
@@ -101,9 +106,12 @@ Each attempt declares the cache state it started from:
 - `seed` — the cache location was populated from a declared seed artefact.
 - `absent` — the backend cannot persist a cache at all.
 
-The record carries the cache class, the measured cache size in bytes, and the
-cache mount status. A comparison between two backends must state their cache
-capability difference when the classes are not identical.
+The probe counts regular files under the configured mount path, not
+directories, so a freshly created tree of empty cache subdirectories is `empty`
+rather than `warm`. The record carries the cache class, the measured cache size
+in bytes, the file count, and the cache mount status. A comparison between two
+backends must state their cache capability difference when the classes are not
+identical.
 
 ## 3. Pinned facts
 
@@ -149,8 +157,10 @@ resource. A delete call that returns without a confirmation produces an
 `unverified` teardown, which section 10 treats as a cleanup doubt.
 
 A backend that persists its cache by leaving a volume attached needs no save
-step. Such a backend records no `cache-save` phase, and the report says the
-phase was not observed rather than inventing a zero-length one.
+step. Such a backend records a zero-length `cache-save` phase with status
+`unverified`, which says the phase was not measured rather than leaving it
+absent. An adapter that attaches storage inside its create call records that
+work under `allocate` and names the overlap in its conformance claim.
 
 ## 5. Repetition
 
@@ -252,7 +262,8 @@ Two results may be compared only when all of the following hold:
 
 - The workload identifier and command vector are identical.
 - The repository commit and tree digest are identical, and neither attempt ran
-  on a dirty tree.
+  on a dirty tree. A remote's HTTP(S) userinfo or credential-bearing query is
+  neither persisted nor accepted by the validator.
 - The cache class is identical, or the difference is stated.
 - Both attempts completed, or both failed in the same declared way.
 - The target architecture is identical.
@@ -260,7 +271,10 @@ Two results may be compared only when all of the following hold:
 A failed attempt is reported with its cost and is never averaged into a
 success. A campaign that cannot complete a workload on one backend reports the
 failure rather than substituting a different workload. Both the marginal and
-the total-account cost are reported per completed gate.
+the total-account cost are reported per completed gate. Separately validated
+campaign files may be priced together when their providers are disjoint; two
+campaigns for one provider are refused, because its plan and allowance cannot
+be attributed unambiguously.
 
 ## 8. Capability differences
 

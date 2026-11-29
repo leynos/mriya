@@ -131,12 +131,15 @@ impl ScalewayDriver {
 
     /// Runs the janitor under the campaign's own tag.
     pub(super) fn sweep(&self, campaign_id: &str) -> DriverResult<SweepReport> {
-        let config = JanitorConfig::new(
+        let mut config = JanitorConfig::new(
             self.config.default_project_id.clone(),
             campaign_id,
             self.scw_bin.clone(),
         )
         .map_err(|err| format!("janitor configuration: {err}"))?;
+        if let Some(volume_id) = self.config.default_volume_id.clone() {
+            config = config.with_excluded_volume(volume_id);
+        }
         let deadline = Instant::now()
             .checked_add(SWEEP_LIMIT)
             .unwrap_or_else(Instant::now);
@@ -147,9 +150,9 @@ impl ScalewayDriver {
             // A delete that failed names the resource it could not remove, so
             // the harness can write an actionable residual instead of only a
             // message.
-            Err(crate::janitor::JanitorError::DeleteFailed { resource_id, .. }) => {
+            Err(crate::janitor::JanitorError::DeleteFailed { resource_ids, .. }) => {
                 Ok(SweepReport {
-                    residual_ids: vec![resource_id],
+                    residual_ids: resource_ids,
                 })
             }
             Err(err) => Err(err.to_string()),

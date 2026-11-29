@@ -320,6 +320,19 @@ from `make test` or CI.
   `missing-docs-in-private-items` lint names. `make check-fmt`,
   `make typecheck`, `make test` (783 tests plus doctests) and `make lint` pass
   on the rebased result.
+- [x] 2026-11-29: The refreshed ExecPlan and original-issue assessments
+  produced further findings. Addressed: the configured cache volume is excluded
+  from every sweep; a failed delete names every known residual; a cancelled
+  create stays allocation-uncertain after reconciliation; estimates are priced
+  over the planned lifetime; failure records carry a measurement summary; cache
+  warmth counts regular files; HTTP(S) query credentials are redacted and
+  rejected; a cache-save phase is recorded as unverified when absent; the warm
+  workload alternates a content edit and the test workload includes doctests;
+  and merged campaigns must have disjoint providers. The remaining limits are
+  stated rather than claimed: flexible-IP and retained-volume inventory checks,
+  storage attach inside `allocate`, and unpriced snapshot/IP charges are
+  recorded as qualifications, and adapter conformance stays unproven until an
+  authorised paid run verifies them.
 
 ## Surprises & Discoveries
 

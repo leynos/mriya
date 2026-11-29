@@ -178,10 +178,23 @@ pub fn example_campaign_records() -> Result<Campaign, String> {
 
 /// Builds a campaign from a header and the runs given.
 pub fn campaign_with(runs: Vec<RunRecord>) -> Result<Campaign, String> {
-    let Some(header_line) = VALID_CAMPAIGN.lines().next().map(str::to_owned) else {
+    let Some(header_line) = VALID_CAMPAIGN.lines().next() else {
         return Err(String::from("the fixture has no header"));
     };
-    let mut text = header_line;
+    let header = match parse_line(header_line).map_err(|err| err.to_string())? {
+        Record::Header(mut header) => {
+            header.providers = runs
+                .iter()
+                .map(|run| run.provider.provider.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            header
+        }
+        _ => return Err(String::from("the fixture's first line is not a header")),
+    };
+    let mut text =
+        super::super::record::to_line(&Record::Header(header)).map_err(|err| err.to_string())?;
     text.push('\n');
     for (index, mut run) in runs.into_iter().enumerate() {
         // Each attempt needs its own identity, or the validator reports the

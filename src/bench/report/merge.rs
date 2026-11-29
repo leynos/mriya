@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use super::ReportError;
 use crate::bench::{
-    record::{CampaignHeader, RecordKind, SCHEMA_VERSION},
+    record::{CampaignHeader, PhaseRecord, RecordKind, RunRecord, SCHEMA_VERSION},
     validate::Campaign,
 };
 
@@ -49,6 +49,33 @@ pub fn merge_campaigns(campaigns: &[Campaign]) -> Result<Campaign, ReportError> 
     if let [only] = campaigns {
         return Ok(only.clone());
     }
+    check_disjoint_providers(campaigns)?;
+    let records = collect_records(campaigns)?;
+    Ok(Campaign {
+        header: merged_header(campaigns, first),
+        runs: records.runs,
+        phases: records.phases,
+    })
+}
+
+/// Refuses a merge in which one provider appears in more than one campaign.
+fn check_disjoint_providers(campaigns: &[Campaign]) -> Result<(), ReportError> {
+    let mut seen = BTreeSet::new();
+    for campaign in campaigns {
+        for provider in &campaign.header.providers {
+            if !seen.insert(provider.as_str()) {
+                return Err(ReportError::Billing(format!(
+                    "provider {provider:?} appears in more than one campaign, so its plan and \
+                     allowance cannot be attributed unambiguously"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Concatenates the runs and phases, refusing a reused run identifier.
+fn collect_records(campaigns: &[Campaign]) -> Result<MergedRecords, ReportError> {
     let mut runs = Vec::new();
     let mut phases = Vec::new();
     let mut seen = BTreeSet::new();
@@ -62,26 +89,33 @@ pub fn merge_campaigns(campaigns: &[Campaign]) -> Result<Campaign, ReportError> 
             }
             runs.push((*line, run.clone()));
         }
-        for (line, phase) in &campaign.phases {
-            phases.push((*line, phase.clone()));
-        }
+        phases.extend(campaign.phases.iter().cloned());
     }
+    Ok(MergedRecords { runs, phases })
+}
+
+/// The runs and phases taken from every merged campaign.
+struct MergedRecords {
+    /// Run records with their source lines.
+    runs: Vec<(usize, RunRecord)>,
+    /// Phase records with their source lines.
+    phases: Vec<(usize, PhaseRecord)>,
+}
+
+/// Builds the header that governs a merged comparison.
+fn merged_header(campaigns: &[Campaign], first: &Campaign) -> CampaignHeader {
     let providers = campaigns
         .iter()
         .flat_map(|campaign| campaign.header.providers.iter().cloned())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    Ok(Campaign {
-        header: CampaignHeader {
-            schema: SCHEMA_VERSION,
-            kind: RecordKind::CampaignHeader,
-            campaign_id: String::from("merged"),
-            limits: None,
-            price_sheet: first.header.price_sheet.clone(),
-            providers,
-        },
-        runs,
-        phases,
-    })
+    CampaignHeader {
+        schema: SCHEMA_VERSION,
+        kind: RecordKind::CampaignHeader,
+        campaign_id: String::from("merged"),
+        limits: None,
+        price_sheet: first.header.price_sheet.clone(),
+        providers,
+    }
 }

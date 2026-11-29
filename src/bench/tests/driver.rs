@@ -95,7 +95,10 @@ fn a_command_vector_is_escaped_argument_by_argument(
 )]
 #[case(
     "warm-incremental",
-    "touch src/lib.rs && cargo build --workspace --all-targets --all-features"
+    "if grep -q 'mriya-benchmark-warm-edit-A' src/lib.rs; then \
+     sed -i 's/mriya-benchmark-warm-edit-A/mriya-benchmark-warm-edit-B/' src/lib.rs; \
+     else printf '\n// mriya-benchmark-warm-edit-A\n' >> src/lib.rs; fi && \
+     cargo build --workspace --all-targets --all-features"
 )]
 #[case(
     "link-heavy",
@@ -103,7 +106,8 @@ fn a_command_vector_is_escaped_argument_by_argument(
 )]
 #[case(
     "test-execution",
-    "cargo nextest run --workspace --all-targets --all-features --test-threads=8"
+    "cargo nextest run --workspace --all-targets --all-features --test-threads=8 && \
+     cargo test --doc --workspace --all-features"
 )]
 fn every_workload_is_one_pinned_shell_command(
     #[case] workload_id: &str,
@@ -255,8 +259,8 @@ fn phase_observations_become_numbered_records() {
         attempt,
         &observations,
     );
-    let [first, second, third, fourth] = records.as_slice() else {
-        panic!("expected four records, got {}", records.len());
+    let [first, second, third, fourth, fifth] = records.as_slice() else {
+        panic!("expected five records, got {}", records.len());
     };
     assert_eq!(
         (
@@ -291,6 +295,15 @@ fn phase_observations_become_numbered_records() {
             (PhaseKind::Bootstrap, 1, "run-1", "campaign"),
         )
     );
+    assert_eq!(
+        (
+            fifth.phase,
+            fifth.segment,
+            fifth.status,
+            fifth.duration_nanos
+        ),
+        (PhaseKind::CacheSave, 1, PhaseStatus::Unverified, 0)
+    );
 }
 
 /// Returns the observations one attempt reports, including a repeated phase.
@@ -317,4 +330,14 @@ fn phase_observations() -> Vec<RecordedObservation> {
             succeeded: true,
         },
     ]
+}
+
+#[test]
+fn an_http_remote_query_is_redacted_with_the_userinfo() {
+    assert_eq!(
+        redact_remote(&RemoteUrl(
+            "https://example.com/repo.git?access_token=secret#fragment"
+        )),
+        "https://example.com/repo.git"
+    );
 }
