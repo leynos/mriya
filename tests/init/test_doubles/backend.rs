@@ -21,11 +21,22 @@ impl Backend for ScriptedVolumeBackend {
         &'a self,
         _request: &'a InstanceRequest,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
+        let (failure_mode, error) = if self.has_failure(FailureMode::ProvisionRetained) {
+            (
+                FailureMode::ProvisionRetained,
+                ScriptedVolumeBackendError::ProvisionRetained,
+            )
+        } else {
+            (
+                FailureMode::Provision,
+                ScriptedVolumeBackendError::Provision,
+            )
+        };
         self.run_operation(
             OperationSpec {
                 context: "create",
-                failure_mode: FailureMode::Provision,
-                error: ScriptedVolumeBackendError::Provision,
+                failure_mode,
+                error,
             },
             OperationHooks {
                 on_attempt: |_: &mut State| {},
@@ -59,6 +70,10 @@ impl Backend for ScriptedVolumeBackend {
                 ssh_port: 22,
             },
         )
+    }
+
+    fn cache_may_be_attached(error: &Self::Error) -> bool {
+        *error == ScriptedVolumeBackendError::ProvisionRetained
     }
 
     fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {

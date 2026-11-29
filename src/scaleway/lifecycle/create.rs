@@ -340,6 +340,7 @@ impl ScalewayBackend {
             Err(cleanup) => Err(ScalewayBackendError::RollbackFailed {
                 original: Box::new(error),
                 cleanup: format!("the create outcome was unknown and cleanup failed: {cleanup}"),
+                cache_may_be_attached: true,
             }),
         }
     }

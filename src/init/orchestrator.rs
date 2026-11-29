@@ -7,6 +7,7 @@ use super::{
     format::{FormatFailure, format_error, format_spawn_failure},
     recovery::recovery_steps,
     request::{InitOutcome, InitRequest},
+    rollback::RollbackTarget,
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
@@ -30,6 +31,11 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     syncer: Syncer<R>,
     /// Records the new volume ID in the configuration file.
     config_writer: W,
+}
+
+impl<B, R: CommandRunner, W> InitOrchestrator<B, R, W> {
+    /// Returns the backend that owns the volume and formatter lifecycle.
+    pub(super) const fn backend(&self) -> &B { &self.backend }
 }
 
 impl<B, R, W> InitOrchestrator<B, R, W>
@@ -87,14 +93,20 @@ where
 
         let handle = match self.backend.create(&instance_request).await {
             Ok(handle) => handle,
-            Err(source) => {
-                let error = InitError::Provision(Box::new(source));
-                return Err(self.rollback(&volume, None, error).await);
-            }
+            Err(source) => return Err(self.rollback_provision_failure(&volume, source).await),
         };
 
         if let Err(error) = self.prepare_volume(&handle, &volume).await {
-            return Err(self.rollback(&volume, Some(&handle), error).await);
+            return Err(self
+                .rollback(
+                    &volume,
+                    RollbackTarget {
+                        handle: Some(&handle),
+                        cache_may_be_attached: false,
+                    },
+                    error,
+                )
+                .await);
         }
 
         self.teardown_formatter(&handle, &volume).await?;
@@ -114,7 +126,16 @@ where
                 ) {
                     return Err(init_error);
                 }
-                return Err(self.rollback(&volume, None, init_error).await);
+                return Err(self
+                    .rollback(
+                        &volume,
+                        RollbackTarget {
+                            handle: None,
+                            cache_may_be_attached: false,
+                        },
+                        init_error,
+                    )
+                    .await);
             }
         };
 
@@ -246,7 +267,16 @@ where
                 message,
                 source: Box::new(source),
             };
-            return Err(self.rollback(&volume, None, error).await);
+            return Err(self
+                .rollback(
+                    &volume,
+                    RollbackTarget {
+                        handle: None,
+                        cache_may_be_attached: false,
+                    },
+                    error,
+                )
+                .await);
         }
 
         Ok(volume)
@@ -303,56 +333,6 @@ where
         }
 
         Ok(())
-    }
-
-    /// Removes the owned volume and any formatter server after a failure.
-    ///
-    /// Only the handle created by this call is touched. A teardown failure
-    /// before the destroy stage leaves the volume possibly attached, so the
-    /// volume is not deleted then: the cleanup text names both resources and
-    /// the stop-and-detach steps instead.
-    async fn rollback(
-        &self,
-        volume: &VolumeHandle,
-        handle: Option<&InstanceHandle>,
-        original: InitError<B::Error>,
-    ) -> InitError<B::Error> {
-        let mut cleanup = Vec::new();
-
-        if let Some(formatter) = handle
-            && let Err(failure) = self.backend.teardown(formatter, Some(&volume.id)).await
-        {
-            let stage = failure.stage;
-            cleanup.push(format!(
-                "tearing down formatter {} failed ({}): {}",
-                formatter.id,
-                stage.as_str(),
-                failure.source
-            ));
-            cleanup.push(recovery_steps(stage, formatter, volume));
-            if stage != crate::volume::TeardownStage::Destroying {
-                return InitError::Rollback {
-                    original: Box::new(original),
-                    cleanup: cleanup.join("; "),
-                };
-            }
-        }
-
-        if let Err(error) = self.backend.delete_volume(volume).await {
-            cleanup.push(format!(
-                "deleting volume {} in zone {} failed: {error}; delete it with `scw block volume delete {} zone={}`",
-                volume.id, volume.zone, volume.id, volume.zone
-            ));
-        }
-
-        if cleanup.is_empty() {
-            original
-        } else {
-            InitError::Rollback {
-                original: Box::new(original),
-                cleanup: cleanup.join("; "),
-            }
-        }
     }
 
     /// Formats the new volume through the guarded cache-device script.

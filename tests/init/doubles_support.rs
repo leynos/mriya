@@ -11,6 +11,8 @@ pub(super) enum FailureMode {
     Detach,
     Destroy,
     DeleteVolume,
+    /// Provisioning fails after the backend may have retained the cache.
+    ProvisionRetained,
 }
 
 impl FailureMode {
@@ -23,6 +25,7 @@ impl FailureMode {
             Self::Detach => 0b0001_0000,
             Self::Destroy => 0b0010_0000,
             Self::DeleteVolume => 0b0100_0000,
+            Self::ProvisionRetained => 0b1000_0000,
         }
     }
 }

@@ -235,6 +235,7 @@ impl ScalewayBackend {
                         "could not stop server {} before detaching volume {id}: {error}; the server was retained",
                         handle.id
                     ),
+                    cache_may_be_attached: true,
                 };
             }
             if let Err(error) = self.detach_volume(handle, id).await {
@@ -244,6 +245,7 @@ impl ScalewayBackend {
                         "could not detach volume {id} from server {}: {error}; the server was retained to protect the cache",
                         handle.id
                     ),
+                    cache_may_be_attached: true,
                 };
             }
         }
@@ -253,6 +255,8 @@ impl ScalewayBackend {
             Err(error) => ScalewayBackendError::RollbackFailed {
                 original: Box::new(original),
                 cleanup: format!("could not destroy server {}: {error}", handle.id),
+                // The cache was detached before this stage.
+                cache_may_be_attached: false,
             },
         }
     }

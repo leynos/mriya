@@ -117,8 +117,11 @@ Invariants:
    `perf_iops` plus decimal `from_empty.size`.
 3. Attach and detach target the dedicated Instances endpoints, send
    `sbs_volume` on attach, and leave the root map entry intact.
-4. No server is destroyed while the cache is attached, and no volume created by
-   a failed init survives.
+4. No server is destroyed while the cache is attached. A failed init attempts
+   to delete only the volume it created, and keeps that volume whenever a
+   detach cannot be confirmed: a backend rollback that retained the server, an
+   ambiguous create, or a configuration update that may already be durable. The
+   reported recovery steps name the retained resource.
 5. The formatting script cannot run `mkfs.ext4` unless the serial matched
    exactly one `SCW`/`sbs` disk, the disk is not the root disk or its ancestor,
    and `blkid` reports no existing signature.
@@ -302,6 +305,17 @@ updates.
   environment sets the variable. The code-health findings introduced by the
   fixes were resolved by extracting the per-volume reconciliation and the root
   walk, and by deduplicating the reconciliation tests.
+- [x] 2026-11-29: A third assessment round found three more defects, all
+  fixed: a backend rollback that retains a server can no longer be followed by
+  a volume deletion, because `RollbackFailed` carries an attachment flag that
+  the init rollback and the live suite honour; the format flush uses
+  `blockdev --flushbufs` and the unmount flush uses `sync -f`, both checked and
+  covered by fake-tool cases; and the root walk refuses any device that is
+  neither a whole disk nor a partition, including a layered device that reports
+  a parent. The forced-init round trip also has a child-process test through
+  the complete CLI loader with both file locations present. The plan's "no
+  volume survives" invariant now names the exceptions where the volume is
+  deliberately retained and reported.
 
 ## Surprises & discoveries
 
@@ -512,3 +526,8 @@ Revision 7 (29 November 2026) records the second assessment round: the
 untraceable-root refusal, ownership verification before reconciliation deletes
 a volume, the uncertain empty listing, the forced-init precedence fix and the
 code-health refactors that followed.
+
+Revision 8 (29 November 2026) records the third assessment round: volume
+retention when a detach cannot be confirmed, error-reporting flush commands,
+the layered-device root refusal, the complete-loader round-trip test and the
+exceptions to the failed-init cleanup invariant.

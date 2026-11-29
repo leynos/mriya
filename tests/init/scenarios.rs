@@ -72,6 +72,14 @@ fn scenario_provision_failure(init_context_result: InitContextResult) { drop(ini
 
 #[scenario(
     path = "tests/features/init.feature",
+    name = "Retain the volume when provisioning cannot confirm detachment"
+)]
+fn scenario_retained_on_provision_failure(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
     name = "Surface readiness failures and still teardown"
 )]
 fn scenario_wait_failure(init_context_result: InitContextResult) { drop(init_context_result); }

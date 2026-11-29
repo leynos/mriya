@@ -67,6 +67,18 @@ impl ScriptedVolumeBackend {
 
     pub fn fail_provision(&self) { self.set_failure(FailureMode::Provision); }
 
+    /// Fails provisioning in a way that may have retained the cache attached.
+    pub fn fail_provision_retained(&self) { self.set_failure(FailureMode::ProvisionRetained); }
+
+    /// Reports whether a failure mode is active.
+    pub fn has_failure(&self, mode: FailureMode) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failures
+            .contains(mode)
+    }
+
     pub fn fail_wait(&self) { self.set_failure(FailureMode::Wait); }
 
     pub fn fail_detach(&self) { self.set_failure(FailureMode::Detach); }
@@ -194,6 +206,8 @@ pub enum ScriptedVolumeBackendError {
     DeleteVolume,
     #[error("provision failure")]
     Provision,
+    #[error("provision failure with a possibly attached cache")]
+    ProvisionRetained,
     #[error("wait failure")]
     Wait,
     #[error("detach failure")]

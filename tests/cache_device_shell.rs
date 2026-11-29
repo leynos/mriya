@@ -97,7 +97,7 @@ fn format_refuses_unsafe_devices(
         );
     }
     if case.succeeds() {
-        ensure!(log.contains("sync"), "{log}");
+        ensure!(log.contains("blockdev --flushbufs"), "{log}");
     }
     Ok(())
 }
@@ -177,30 +177,50 @@ fn mount_refuses_a_root_chain_deeper_than_the_walk_limit() -> Result<()> {
     Ok(())
 }
 
+/// Runs the unmount script and returns the status it reported.
+fn unmount_status(guest: &Guest) -> Result<String> {
+    status_of(&unmount_script(VOLUME_ID, MOUNT_PATH), guest)
+}
+
 #[test]
-fn mount_refuses_a_root_parent_that_cannot_be_traced() -> Result<()> {
-    let guest = Guest::new()?;
-    // A layered device can report no parent while other devices still back
-    // the root filesystem, so an empty PKNAME alone must not end the walk.
-    guest.set(StateFile::PknameSda(""))?;
-    guest.set(StateFile::TypeSda("raid1"))?;
-    ensure!(mount_case(&guest)? == "root-unknown");
-    ensure!(
-        !guest.log()?.contains("mount -o defaults"),
-        "{}",
-        guest.log()?
-    );
+fn mount_refuses_an_untraceable_root_chain() -> Result<()> {
+    // A RAID device can report a parent while still hiding other backing
+    // devices, and it can report no parent while other devices back the root
+    // filesystem. Neither shape is a trustworthy end or link in the chain.
+    for (parent, label) in [
+        ("sdc", "layered device with a parent"),
+        ("", "device with no parent"),
+    ] {
+        let guest = Guest::new()?;
+        guest.set(StateFile::PknameSda(parent))?;
+        guest.set(StateFile::TypeSda("raid1"))?;
+        ensure!(
+            mount_case(&guest)? == "root-unknown",
+            "{label} should be refused"
+        );
+        ensure!(
+            !guest.log()?.contains("mount -o defaults"),
+            "{label}: {}",
+            guest.log()?
+        );
+    }
     Ok(())
 }
 
 #[test]
-fn unmount_flushes_and_unmounts() -> Result<()> {
-    let guest = Guest::new()?;
-    guest.set(StateFile::MountSource("/dev/sdb"))?;
-    ensure!(status_of(&unmount_script(VOLUME_ID, MOUNT_PATH), &guest)? == "unmounted");
-    let log = guest.log()?;
-    ensure!(log.contains("sync"), "{log}");
-    ensure!(log.contains("umount /mriya"), "{log}");
+fn unmount_reports_flush_and_command_outcomes() -> Result<()> {
+    for (sync_exit, expected) in [("0", "unmounted"), ("1", "unmount-failed")] {
+        let guest = Guest::new()?;
+        guest.set(StateFile::MountSource("/dev/sdb"))?;
+        guest.set(StateFile::SyncExit(sync_exit))?;
+        ensure!(
+            unmount_status(&guest)? == expected,
+            "sync exit {sync_exit} should report {expected}"
+        );
+        let log = guest.log()?;
+        ensure!(log.contains("sync -f /mriya"), "{log}");
+        ensure!(log.contains("umount /mriya"), "{log}");
+    }
     Ok(())
 }
 

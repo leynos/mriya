@@ -75,15 +75,6 @@ fn volume_deletion_fails(
     Ok(Ok(init_context))
 }
 
-#[given("instance provisioning fails")]
-fn instance_provisioning_fails(
-    init_context_result: InitContextResult,
-) -> Result<InitContextResult, StepError> {
-    let init_context = init_context_result?;
-    init_context.backend.fail_provision();
-    Ok(Ok(init_context))
-}
-
 #[given("instance readiness fails")]
 fn instance_readiness_fails(
     init_context_result: InitContextResult,

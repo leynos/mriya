@@ -224,15 +224,18 @@ pub(super) async fn run_flow(harness: &CacheHarness) -> Result<CacheEvidence> {
     match run_with_volume(harness, &volume).await {
         Ok(evidence) => Ok(evidence),
         Err(error) => {
-            // A failed run must not leave a billed volume behind. The volume
-            // is detached by the lifetime's teardown before this point.
-            match harness.backend.delete_volume(&volume).await {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(anyhow::anyhow!(
-                    "{error}; deleting the test volume {} after the failure also failed: {cleanup}",
-                    volume.id
-                )),
-            }
+            // A failure can leave the volume attached to a retained server, so
+            // it is not deleted here: the tagged volume is left for the
+            // janitor and named in the error instead.
+            Err(anyhow::anyhow!(
+                concat!(
+                    "{error}; test volume {id} was retained because the failure may ",
+                    "have left it attached; its test-run tag lets the janitor sweep ",
+                    "it once the server is gone"
+                ),
+                error = error,
+                id = volume.id
+            ))
         }
     }
 }

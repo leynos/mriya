@@ -126,6 +126,10 @@ pub(super) enum StateFile<'a> {
     WipefsOutput(&'a str),
     /// The exit status the `blockdev` fake returns.
     BlockdevExit(&'a str),
+    /// The exit status a `blockdev --flushbufs` call returns.
+    BlockdevFlushExit(&'a str),
+    /// The exit status the `sync` fake returns.
+    SyncExit(&'a str),
     /// The size the `blockdev` fake reports, in bytes.
     BlockdevSize(&'a str),
     /// The source the `mount` fake substitutes after mounting.
@@ -165,6 +169,8 @@ impl<'a> StateFile<'a> {
             "wipefs-exit" => Self::WipefsExit(value),
             "wipefs-output" => Self::WipefsOutput(value),
             "blockdev-exit" => Self::BlockdevExit(value),
+            "blockdev-flush-exit" => Self::BlockdevFlushExit(value),
+            "sync-exit" => Self::SyncExit(value),
             "blockdev-size" => Self::BlockdevSize(value),
             "mount-source-override" => Self::MountSourceOverride(value),
             "signature-TYPE" => Self::SignatureType(value),
@@ -196,6 +202,8 @@ impl<'a> StateFile<'a> {
             Self::WipefsExit(_) => "wipefs-exit",
             Self::WipefsOutput(_) => "wipefs-output",
             Self::BlockdevExit(_) => "blockdev-exit",
+            Self::BlockdevFlushExit(_) => "blockdev-flush-exit",
+            Self::SyncExit(_) => "sync-exit",
             Self::BlockdevSize(_) => "blockdev-size",
             Self::MountSourceOverride(_) => "mount-source-override",
             Self::SignatureType(_) => "signature-TYPE",
@@ -226,6 +234,8 @@ impl<'a> StateFile<'a> {
             | Self::WipefsExit(value)
             | Self::WipefsOutput(value)
             | Self::BlockdevExit(value)
+            | Self::BlockdevFlushExit(value)
+            | Self::SyncExit(value)
             | Self::BlockdevSize(value)
             | Self::MountSourceOverride(value)
             | Self::SignatureType(value)

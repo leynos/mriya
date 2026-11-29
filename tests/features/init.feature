@@ -81,6 +81,14 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "provision"
 
+  Scenario: Retain the volume when provisioning cannot confirm detachment
+    Given a ready init workflow
+    And instance provisioning fails with a possibly attached cache
+    When I prepare the cache volume
+    Then the init error kind is "provision"
+    And no volume is deleted
+    And the init error names the retained volume
+
   Scenario: Surface readiness failures and still teardown
     Given a ready init workflow
     And instance readiness fails

@@ -41,7 +41,7 @@ impl Fakes<'_> {
             ("dd", self.dd()),
             ("udevadm", self.logger("udevadm")),
             ("sleep", self.logger("sleep")),
-            ("sync", self.logger("sync")),
+            ("sync", self.exit_status("sync", "sync-exit")),
             ("mkdir", self.logger("mkdir")),
             ("chown", self.exit_status("chown", "chown-exit")),
             ("sudo", self.sudo()),
@@ -208,6 +208,14 @@ impl Fakes<'_> {
         format!(
             concat!(
                 "printf 'blockdev %s\\n' \"$*\" >> '{root}/tools.log'\n",
+                "case \"$*\" in\n",
+                "  *flushbufs*)\n",
+                "    flush=0\n",
+                "    if [ -f '{root}/blockdev-flush-exit' ]; then ",
+                "read -r flush < '{root}/blockdev-flush-exit'; fi\n",
+                "    exit \"${{flush:-0}}\"\n",
+                "    ;;\n",
+                "esac\n",
                 "code=0\n",
                 "if [ -f '{root}/blockdev-exit' ]; then ",
                 "read -r code < '{root}/blockdev-exit'; fi\n",

@@ -305,4 +305,11 @@ pub trait Backend {
     /// from the provider's listing, while a provider rejection returns its
     /// error so the caller can report a possible leak.
     fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error>;
+
+    /// Reports whether a create failure may have left the cache attached.
+    ///
+    /// A backend whose rollback could not confirm a detach returns `true`, so
+    /// a caller must not delete the cache volume. The default is `false`, for
+    /// backends that do not attach a cache.
+    fn cache_may_be_attached(_error: &Self::Error) -> bool { false }
 }

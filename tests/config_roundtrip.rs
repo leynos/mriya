@@ -184,3 +184,54 @@ fn an_environment_size_wins_over_the_file() {
     .expect("load init config");
     assert_eq!(loaded.volume_size_gb, 7);
 }
+
+/// Marker that turns the child process into the complete-loader probe.
+const CHILD_MARKER: &str = "MRIYA_CONFIG_ROUNDTRIP_CHILD";
+
+/// Scenario: the complete loader reads a file with both volume locations.
+///
+/// Invariant: the documented `[scaleway]` value wins over a root-level key, so
+/// the loader the CLI uses selects what `mriya init` wrote. The probe runs in
+/// a child process because the loader reads the process environment.
+#[test]
+fn the_complete_loader_prefers_the_section_over_a_root_value() {
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        let loaded = ScalewayConfig::load_without_cli_args().expect("child config loads");
+        assert_eq!(loaded.default_volume_id.as_deref(), Some("section-value"));
+        return;
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    write_config(
+        &dir,
+        concat!(
+            "default_volume_id = \"root-value\"\n",
+            "[scaleway]\n",
+            "default_volume_id = \"section-value\"\n",
+        ),
+    )
+    .expect("write config");
+    let exe = std::env::current_exe().expect("current test binary");
+    let output = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "the_complete_loader_prefers_the_section_over_a_root_value",
+            "--nocapture",
+        ])
+        .env(CHILD_MARKER, "1")
+        .env("MRIYA_CONFIG_PATH", dir.path().join(CONFIG_FILE_NAME))
+        .env("SCW_SECRET_KEY", "dummy")
+        .env(
+            "SCW_DEFAULT_PROJECT_ID",
+            "11111111-2222-3333-4444-555555555555",
+        )
+        .env_remove("SCW_DEFAULT_VOLUME_ID")
+        .output()
+        .expect("spawn the loader child");
+    assert!(
+        output.status.success(),
+        "the loader child failed: {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

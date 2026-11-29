@@ -67,6 +67,7 @@ pub(super) fn quoted(value: &str) -> String { escape(value.into()).into_owned() 
 /// assert!(script.contains("mkfs.ext4 -F -L mriya-cache"));
 /// assert!(script.contains("wipefs --no-act"));
 /// assert!(script.contains("blockdev --getsize64"));
+/// assert!(script.contains("blockdev --flushbufs"));
 /// ```
 #[must_use]
 pub fn format_script(volume_id: &str) -> String {
@@ -78,7 +79,12 @@ pub fn format_script(volume_id: &str) -> String {
             "  echo \"{prefix}format-failed DEVICE=$mriya_device\"\n",
             "  exit 0\n",
             "fi\n",
-            "sync\n",
+            // `sync` with no operands reports no per-filesystem write error, so
+            // the flush asks the block layer directly and fails loudly.
+            "if ! sudo blockdev --flushbufs \"$mriya_device\" >/dev/null 2>&1; then\n",
+            "  echo \"{prefix}format-failed DEVICE=$mriya_device FLUSH=1\"\n",
+            "  exit 0\n",
+            "fi\n",
             "echo \"{prefix}formatted DEVICE=$mriya_device\"\n",
         ),
         prelude = prelude,
@@ -210,6 +216,7 @@ pub fn mount_script(volume_id: &str, mount_path: &str, owner: &str) -> String {
 /// use mriya::cache_device::unmount_script;
 ///
 /// let script = unmount_script("11111111-1111-1111-1111-111111111111", "/mriya");
+/// assert!(script.contains("sync -f"));
 /// assert!(script.contains("umount"));
 /// assert!(script.contains("EXPECTED=$mriya_device"));
 /// ```
@@ -248,9 +255,17 @@ pub fn unmount_script(volume_id: &str, mount_path: &str) -> String {
             "  echo \"{prefix}wrong-source PATH=$mriya_path EXPECTED=$mriya_device ACTUAL=$mriya_source\"\n",
             "  exit 0\n",
             "fi\n",
-            "sync\n",
+            // A bare `sync` cannot report per-filesystem write errors, so the
+            // filesystem is flushed explicitly and a failure is not hidden by a
+            // later successful unmount.
+            "mriya_flush_failed=0\n",
+            "if ! sudo sync -f \"$mriya_path\" >/dev/null 2>&1; then mriya_flush_failed=1; fi\n",
             "if sudo umount \"$mriya_path\" >/dev/null 2>&1; then\n",
-            "  echo \"{prefix}unmounted PATH=$mriya_path\"\n",
+            "  if [ \"$mriya_flush_failed\" -eq 1 ]; then\n",
+            "    echo \"{prefix}unmount-failed PATH=$mriya_path FLUSH=1\"\n",
+            "  else\n",
+            "    echo \"{prefix}unmounted PATH=$mriya_path\"\n",
+            "  fi\n",
             "else\n",
             "  echo \"{prefix}unmount-failed PATH=$mriya_path SOURCE=$mriya_source\"\n",
             "fi\n",

@@ -258,6 +258,8 @@ impl Backend for ScalewayBackend {
             self.wait_until_gone(&handle).await
         })
     }
+
+    fn cache_may_be_attached(error: &Self::Error) -> bool { error.cache_may_be_attached() }
 }
 
 impl VolumeBackend for ScalewayBackend {

@@ -223,7 +223,10 @@ async fn rollback_retains_the_server_when_detachment_fails(
     .await?;
 
     let error = result.expect_err("a failed rollback must fail");
-    let ScalewayBackendError::RollbackFailed { original, cleanup } = &error else {
+    let ScalewayBackendError::RollbackFailed {
+        original, cleanup, ..
+    } = &error
+    else {
         return Err(anyhow::anyhow!("expected RollbackFailed, got {error:?}"));
     };
     assert!(
