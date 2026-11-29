@@ -236,11 +236,7 @@ where
     ///
     /// The handle is billing from this point, and the cache setting comes from
     /// the request rather than the boot record.
-    pub(super) fn report_created(
-        &self,
-        handle: &InstanceHandle,
-        request: &InstanceRequest,
-    ) {
+    pub(super) fn report_created(&self, handle: &InstanceHandle, request: &InstanceRequest) {
         if let Some(reporter) = self.reporter.as_deref() {
             reporter.instance_created(handle, request.volume_id.as_deref());
         }

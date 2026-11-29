@@ -263,6 +263,7 @@ mod wait;
 
 mod http_stub;
 mod instances;
+mod instances_observation;
 mod network;
 mod preflight;
 mod products;
