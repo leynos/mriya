@@ -128,13 +128,24 @@ pub(in crate::scaleway) fn classify_unrecorded(server: &ServerModel, ledger: &Re
     record_unrecorded_ips(server, ledger);
 }
 
-/// Records every volume the ledger has not seen as borrowed.
+/// Records every volume the ledger has not seen.
+///
+/// Index `"0"` is the boot volume created with the server, so a journal that
+/// lost the root entry — for example a crash between recording the server and
+/// its root — still treats it as owned and deletes it. Any other unrecorded
+/// volume stays borrowed: it may have been attached by the user after Mriya
+/// read the server.
 fn record_unrecorded_volumes(server: &ServerModel, ledger: &ResourceLedger) {
     let zone = ledger.scope().zone;
-    for volume in server.volumes.values() {
+    for (index, volume) in &server.volumes {
         let resource = volume_ref(volume, &zone);
         if ledger.find(resource.kind(), resource.id()).is_none() {
-            ledger.record(resource, Disposition::Borrowed);
+            let disposition = if index == "0" {
+                Disposition::Owned
+            } else {
+                Disposition::Borrowed
+            };
+            ledger.record(resource, disposition);
         }
     }
 }

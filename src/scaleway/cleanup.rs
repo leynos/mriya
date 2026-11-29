@@ -75,8 +75,18 @@ impl ScalewayBackend {
             return;
         }
         let scope = ledger.scope();
-        match self.find_server_by_tag(&ledger.tag(), &scope).await {
+        let found = if ledger.has_unknown_outcome() {
+            // An unknown create may still be settling, so use the bounded
+            // polling reconciliation rather than one listing.
+            self.reconcile_server(&ledger.tag(), &scope).await
+        } else {
+            self.find_server_by_tag(&ledger.tag(), &scope).await
+        };
+        match found {
             Ok(Some(server)) => record_server_creation(&server, ledger),
+            // An unresolved outcome is reported by the volume reconciliation:
+            // `init` may have created a volume but no server yet, so a missing
+            // server is not by itself a failure.
             Ok(None) => {}
             Err(error) => acc.add_cause(format!("server reconciliation failed: {error}")),
         }
@@ -93,9 +103,13 @@ impl ScalewayBackend {
         ledger: &ResourceLedger,
         acc: &mut CleanupAccumulator,
     ) {
-        // A create that succeeded can still have failed to write its volume
-        // to the journal; the tag is then the only durable way back to it, so
-        // the lookup runs whenever no volume was recorded.
+        // Only an unresolved create can have produced a volume without a
+        // record. A normal run with an SBS root holds that root as a Block
+        // volume and must not spend the reconciliation budget here.
+        let unresolved = ledger.has_unknown_outcome();
+        if !unresolved || !ledger.entries_of(ResourceKind::Server).is_empty() {
+            return;
+        }
         if !ledger.entries_of(ResourceKind::InstanceVolume).is_empty() {
             return;
         }
@@ -112,7 +126,10 @@ impl ScalewayBackend {
                     crate::ownership::Disposition::Owned,
                 );
             }
-            Ok(None) => {}
+            Ok(None) => acc.add_cause(format!(
+                "allocation outcome unknown: no server or volume matched tag {tag}",
+                tag = ledger.tag()
+            )),
             Err(error) => acc.add_cause(format!("volume reconciliation failed: {error}")),
         }
     }

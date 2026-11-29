@@ -58,14 +58,19 @@ fn create_root_volume(
     if state.knobs.omit_root_volume {
         return BTreeMap::new();
     }
+    let is_sbs = state.knobs.sbs_root_volume;
     let root_id = state.next_id("vol");
     let root = FakeVolume {
         id: root_id.clone(),
         zone: zone.to_owned(),
-        volume_type: String::from("b_ssd"),
+        volume_type: String::from(if is_sbs { "sbs_volume" } else { "b_ssd" }),
         attached_to: Some(server_id.to_owned()),
     };
-    state.instance_volumes.insert(root_id, root.clone());
+    if is_sbs {
+        state.block_volumes.insert(root_id, root.clone());
+    } else {
+        state.instance_volumes.insert(root_id, root.clone());
+    }
     BTreeMap::from([(String::from("0"), root)])
 }
 
@@ -142,14 +147,30 @@ pub(super) fn delete_server(state: &mut FakeState, id: &str) -> Response {
     }
     match state.servers.remove(id) {
         Some(server) => {
-            for ip in server.ips {
+            for ip in &server.ips {
                 if ip.dynamic {
                     state.ips.remove(&ip.id);
                 }
             }
+            release_attachments(state, &server);
             Response::empty(204)
         }
         None => Response::error(404, "no such server"),
+    }
+}
+
+/// Releases every volume the deleted server held.
+///
+/// The provider detaches attachments when the server is deleted, so an SBS
+/// root becomes available rather than staying in use.
+fn release_attachments(state: &mut FakeState, server: &FakeServer) {
+    for volume in server.volumes.values() {
+        if let Some(instance) = state.instance_volumes.get_mut(&volume.id) {
+            instance.attached_to = None;
+        }
+        if let Some(block) = state.block_volumes.get_mut(&volume.id) {
+            block.attached_to = None;
+        }
     }
 }
 

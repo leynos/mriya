@@ -106,6 +106,11 @@ impl FakeApi {
         self.lock().instance_volumes.keys().cloned().collect()
     }
 
+    /// Returns the recorded Block Storage volume identifiers.
+    pub(super) fn block_volume_ids(&self) -> Vec<String> {
+        self.lock().block_volumes.keys().cloned().collect()
+    }
+
     /// Returns the recorded IP identifiers.
     pub(super) fn ip_ids(&self) -> Vec<String> { self.lock().ips.keys().cloned().collect() }
 

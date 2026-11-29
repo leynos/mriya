@@ -22,16 +22,16 @@ use crate::{
 };
 
 /// A fake provider and a backend pointed at it.
-struct Harness {
+pub(super) struct Harness {
     /// The fake provider.
-    api: FakeApi,
+    pub(super) api: FakeApi,
     /// The backend under test.
-    backend: ScalewayBackend,
+    pub(super) backend: ScalewayBackend,
 }
 
 impl Harness {
     /// Starts the fake and rewires the backend.
-    async fn new() -> Result<Self> {
+    pub(super) async fn new() -> Result<Self> {
         let api = FakeApi::start().await?;
         let mut backend = backend_fixture();
         backend.instance_api_base = String::from(api.instance_base());
@@ -54,7 +54,7 @@ impl Harness {
 }
 
 /// Creates an instance and leaves it running with its dynamic IP attached.
-async fn create_running(harness: &Harness, request: &InstanceRequest) -> ResourceLedger {
+pub(super) async fn create_running(harness: &Harness, request: &InstanceRequest) -> ResourceLedger {
     let ledger = super::ledger();
     harness
         .backend

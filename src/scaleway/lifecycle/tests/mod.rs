@@ -173,6 +173,7 @@ fn default_request_uses_the_backend_configuration() {
 
 mod block_volumes;
 mod cleanup;
+mod cleanup_extra;
 mod fake_api;
 mod image;
 mod wait;
