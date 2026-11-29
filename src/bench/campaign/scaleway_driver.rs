@@ -264,7 +264,13 @@ impl CampaignDriver for ScalewayDriver {
         // covers any volume or other resource the attempt created, so a sweep
         // re-lists every campaign-tagged resource and verifies none remains.
         match self.sweep(campaign_id) {
-            Ok(report) if report.residual_ids.is_empty() => Ok(TeardownReport::verified()),
+            Ok(report) if report.residual_ids.is_empty() => Ok(TeardownReport {
+                residual_ids: Vec::new(),
+                reason: String::from(
+                    "the sweep verifies servers and Block Storage volumes, but flexible IPs, a \
+                     consistency window and retained-volume persistence are not inventoried",
+                ),
+            }),
             Ok(report) => Ok(TeardownReport {
                 residual_ids: report.residual_ids,
                 reason: String::from(

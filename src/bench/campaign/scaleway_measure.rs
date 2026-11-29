@@ -202,34 +202,29 @@ impl PreparedAttempt {
                 "the pre-workload probe produced no output",
             )
         })?;
-        // If the checkout moved while the attempt ran, the record's pin no
-        // longer describes what was synchronized, so the attempt fails, but the
-        // measurements it did take are still persisted.
-        let after = tree_pin(&self.source, &self.rsync_bin)
-            .map_err(super::ports::AttemptFailure::without_resources)?;
-        if after != self.tree {
-            let observations = seams.observer.observations();
-            return Err(super::partial::measured_failure(
-                super::partial::PartialInputs {
-                    campaign_id: seams.campaign_id,
-                    run_id: &super::scaleway_facts::run_identifier(
-                        &super::ids::CampaignId(seams.campaign_id),
-                        seams.attempt,
-                    ),
-                    attempt: seams.attempt,
-                    location: &seams.request.zone,
-                    total_nanos,
-                    outcome: super::scaleway_facts::outcome_of(&attempt_output.output),
-                    observations: &observations,
-                    reason: String::from(
-                        "the working tree changed while the attempt ran, so its record could not \
-                         name the code that was measured",
-                    ),
-                },
-                seams.lifecycle.created_ids(),
-                seams.lifecycle.allocation_uncertain(),
-            ));
-        }
+        super::partial::verify_tree(
+            super::partial::PartialInputs {
+                campaign_id: seams.campaign_id,
+                run_id: &super::scaleway_facts::run_identifier(
+                    &super::ids::CampaignId(seams.campaign_id),
+                    seams.attempt,
+                ),
+                attempt: seams.attempt,
+                location: &seams.request.zone,
+                total_nanos,
+                outcome: super::scaleway_facts::outcome_of(&attempt_output.output),
+                observations: &seams.observer.observations(),
+                reason: String::from(
+                    "the working tree changed while the attempt ran, so its record could not name \
+                     the code that was measured",
+                ),
+                source: &self.source,
+                rsync_bin: &self.rsync_bin,
+                tree: &self.tree,
+            },
+            seams.lifecycle.created_ids(),
+            seams.lifecycle.allocation_uncertain(),
+        )?;
         Ok(Measurement {
             tree: self.tree,
             command: self.command,

@@ -187,12 +187,8 @@ fn parse_line_into(
 /// Judges the collected records and returns the campaign when clean.
 fn finish(buckets: Buckets, mut complaints: Vec<Complaint>) -> Result<Campaign, Vec<Complaint>> {
     let header = judge_headers(&buckets.headers, &mut complaints);
-    check_campaign_identity(
-        header.as_ref(),
-        &buckets.runs,
-        &buckets.phases,
-        &mut complaints,
-    );
+    check_campaign_identity(header.as_ref(), &buckets, &mut complaints);
+    check_partial_cleanup(&buckets.partial_failures, &mut complaints);
     check_runs(&buckets.runs, &mut complaints);
     check_phase_references(&buckets.runs, &buckets.phases, &mut complaints);
 
@@ -309,14 +305,18 @@ fn check_phase_references(
 /// Requires every record to name the campaign the header declares.
 fn check_campaign_identity(
     header: Option<&CampaignHeader>,
-    runs: &[(usize, RunRecord)],
-    phases: &[(usize, super::record::PhaseRecord)],
+    buckets: &Buckets,
     complaints: &mut Vec<Complaint>,
 ) {
     let Some(expected) = header else {
         return;
     };
-    let foreign = foreign_campaigns(runs, phases, &expected.campaign_id);
+    let foreign = foreign_campaigns(
+        &buckets.runs,
+        &buckets.phases,
+        &buckets.partial_failures,
+        &expected.campaign_id,
+    );
     if !foreign.is_empty() {
         complaints.push(Complaint::MixedCampaigns {
             expected: expected.campaign_id.clone(),
@@ -329,15 +329,35 @@ fn check_campaign_identity(
 fn foreign_campaigns(
     runs: &[(usize, RunRecord)],
     phases: &[(usize, super::record::PhaseRecord)],
+    partial_failures: &[(usize, super::record::PartialFailureRecord)],
     expected: &str,
 ) -> BTreeSet<String> {
     let run_campaigns = runs.iter().map(|(_, run)| &run.campaign_id);
     let phase_campaigns = phases.iter().map(|(_, phase)| &phase.campaign_id);
+    let partial_campaigns = partial_failures
+        .iter()
+        .map(|(_, failure)| &failure.campaign_id);
     run_campaigns
         .chain(phase_campaigns)
+        .chain(partial_campaigns)
         .filter(|campaign_id| campaign_id.as_str() != expected)
         .cloned()
         .collect()
+}
+
+/// Reports a partial failure whose cleanup was not verified.
+fn check_partial_cleanup(
+    failures: &[(usize, super::record::PartialFailureRecord)],
+    complaints: &mut Vec<Complaint>,
+) {
+    for (line, failure) in failures {
+        if !failure.cleanup_verified {
+            complaints.push(Complaint::CleanupDoubt {
+                line: *line,
+                resource_ids: vec![failure.run_id.clone()],
+            });
+        }
+    }
 }
 
 /// Formats a complaint list for an operator, one complaint per line.

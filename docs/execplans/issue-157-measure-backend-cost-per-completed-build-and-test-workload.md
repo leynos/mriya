@@ -455,9 +455,10 @@ developer, design, and roadmap documentation.
 
 Deferred: no live campaign was run, because it spends money and the operator's
 opt-in is deliberately not something an agent can give itself. The Scaleway
-adapter therefore satisfies the protocol in code, and its conformance claim
-stays unproven until an operator runs the example campaign with a real price
-sheet. The storage-dependent parts of the checklist also wait on #153–#155.
+adapter implements the protocol in code but does not claim conformance: the
+provider inventory, attach timing, cache-hit and snapshot/IP limits listed above
+remain unverified until an authorized operator runs a paid campaign after the
+#153–#155 work lands. The storage-dependent parts of the checklist also wait on #153–#155.
 
 Assumptions that survived: a provider states its granularity and minimum period
 independently; a plan's monthly price is a campaign-level cost; and a benchmark

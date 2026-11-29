@@ -28,6 +28,12 @@ pub(super) struct PartialInputs<'a> {
     pub(super) observations: &'a [RecordedObservation],
     /// Why no complete record could be written.
     pub(super) reason: String,
+    /// The workspace whose pin is verified after the workload.
+    pub(super) source: &'a camino::Utf8PathBuf,
+    /// The rsync binary used to re-pin.
+    pub(super) rsync_bin: &'a str,
+    /// The pin taken before the workload.
+    pub(super) tree: &'a crate::bench::record::TreePin,
 }
 
 /// Returns a failure carrying the partial record and any known identifiers.
@@ -56,7 +62,31 @@ pub(super) fn measured_failure(
             outcome: Some(inputs.outcome),
             phases: super::scaleway_facts::partial_phases(inputs.observations),
             reason: inputs.reason,
-            cleanup_verified: !allocation_uncertain,
+            cleanup_verified: false,
         })),
     }
+}
+
+/// Re-pins the workspace and returns a failure with a partial record on error.
+pub(super) fn verify_tree(
+    inputs: PartialInputs<'_>,
+    resource_ids: Vec<String>,
+    allocation_uncertain: bool,
+) -> Result<(), AttemptFailure> {
+    let after = match super::tree_pin::tree_pin(inputs.source, inputs.rsync_bin) {
+        Ok(after) => after,
+        Err(err) => {
+            let reason =
+                format!("the working tree could not be re-pinned after the workload: {err}");
+            return Err(measured_failure(
+                PartialInputs { reason, ..inputs },
+                resource_ids,
+                true,
+            ));
+        }
+    };
+    if after != *inputs.tree {
+        return Err(measured_failure(inputs, resource_ids, allocation_uncertain));
+    }
+    Ok(())
 }
