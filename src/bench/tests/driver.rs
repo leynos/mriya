@@ -16,7 +16,6 @@ use super::{
             CommandVector,
             RecordScope,
             RemoteUrl,
-            StatusText,
             VersionBanner,
             WorkloadId,
             banner_parts,
@@ -28,9 +27,7 @@ use super::{
             redact_remote,
             run_identifier,
             shell_escape,
-            status_signature,
             toolchain_pin,
-            tree_size,
             workload_command,
         },
         observe::RecordedObservation,
@@ -60,18 +57,6 @@ fn a_remote_url_is_redacted_only_where_it_holds_credentials(
     #[case] expected: &str,
 ) {
     assert_eq!(redact_remote(&RemoteUrl(remote)), expected);
-}
-
-#[test]
-fn a_tree_listing_gives_the_file_count_and_total_size() {
-    let listing = concat!(
-        "100644 blob aaaa 12\tREADME.md\n",
-        "100644 blob bbbb 4096\tsrc/lib.rs\n",
-        "040000 tree cccc -\tsrc\n",
-    );
-    let (count, bytes) = tree_size(listing);
-    assert_eq!(count, 3);
-    assert_eq!(bytes, 12 + 4096);
 }
 
 #[rstest]
@@ -200,15 +185,6 @@ fn the_toolchain_pin_reads_both_banners() {
 #[test]
 fn the_intended_worker_count_is_the_protocol_value() {
     assert_eq!(intended_workers(), 8);
-}
-
-#[test]
-fn the_status_signature_changes_with_the_status_text() {
-    let clean = status_signature(&StatusText(""));
-    let modified = status_signature(&StatusText(" M src/lib.rs\n"));
-    assert!(clean.starts_with("status-fnv64:"));
-    assert_eq!(clean, status_signature(&StatusText("")));
-    assert_ne!(clean, modified);
 }
 
 #[test]

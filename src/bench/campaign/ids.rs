@@ -12,10 +12,6 @@ pub(crate) struct WorkloadId<'a>(pub(crate) &'a str);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CampaignId<'a>(pub(crate) &'a str);
 
-/// A working-tree status listing.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StatusText<'a>(pub(crate) &'a str);
-
 /// A version banner a tool printed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct VersionBanner<'a>(pub(crate) &'a str);

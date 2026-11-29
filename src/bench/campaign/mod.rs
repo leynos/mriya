@@ -24,6 +24,7 @@ mod runner;
 mod scaleway_driver;
 mod scaleway_facts;
 mod scaleway_measure;
+mod tree_pin;
 
 #[cfg(test)]
 pub(crate) use ids::{
@@ -31,7 +32,6 @@ pub(crate) use ids::{
     CommandVector,
     RecordScope,
     RemoteUrl,
-    StatusText,
     VersionBanner,
     WorkloadId,
 };
@@ -63,11 +63,10 @@ pub(crate) use scaleway_facts::{
     redact_remote,
     run_identifier,
     shell_escape,
-    status_signature,
     toolchain_pin,
-    tree_pin,
-    tree_size,
     workload_command,
 };
 #[cfg(test)]
 pub(crate) use scaleway_measure::{SharedObserver, attempt_deadline, current_directory};
+#[cfg(test)]
+pub(crate) use tree_pin::tree_pin;

@@ -333,6 +333,13 @@ from `make test` or CI.
   storage attach inside `allocate`, and unpriced snapshot/IP charges are
   recorded as qualifications, and adapter conformance stays unproven until an
   authorised paid run verifies them.
+- [x] 2026-11-29: Follow-up to the refreshed findings: the tree pin now lists
+  the files rsync would transfer with the same `.gitignore` filter, hashes
+  their paths and contents, and derives the file count and byte size from that
+  listing. The protocol records the adapter's remaining limits separately:
+  flexible-IP inventory, attach inside `allocate`, retained-storage hold time,
+  unpriced snapshot/IP charges, linker pinning, `CARGO_HOME` and fetch timing,
+  and unpersisted Cargo freshness counts.
 
 ## Surprises & Discoveries
 

@@ -19,7 +19,8 @@ use super::{
     PlannedAttempt,
     ids::{CommandVector, WorkloadId},
     scaleway_driver::{DriverResult, ScalewayDriver},
-    scaleway_facts::{bounded_command, elapsed_nanos, shell_escape, tree_pin, workload_command},
+    scaleway_facts::{bounded_command, elapsed_nanos, shell_escape, workload_command},
+    tree_pin::tree_pin,
 };
 use crate::{
     RunOrchestrator,
@@ -75,7 +76,7 @@ impl ScalewayDriver {
         let backend = self
             .backend(campaign_id, Some(lifecycle.clone()))
             .map_err(super::ports::AttemptFailure::without_resources)?;
-        let prepared = PreparedAttempt::new(attempt)?;
+        let prepared = PreparedAttempt::new(attempt, &self.sync_config.rsync_bin)?;
         // One absolute deadline covers provisioning, probes, synchronization
         // and the workload: every remote command is killed once it passes, so
         // preparation cannot buy the workload extra time. Only teardown gets
@@ -141,6 +142,8 @@ struct PreparedAttempt {
     rendered: String,
     /// The runtime that drives the asynchronous phases.
     runtime: tokio::runtime::Runtime,
+    /// The rsync binary used to list the transferred content.
+    rsync_bin: String,
 }
 
 /// The observation seams one finished attempt reports through.
@@ -153,12 +156,16 @@ struct MeasurementSeams<'a> {
 
 impl PreparedAttempt {
     /// Reads the local workspace facts and builds the runtime.
-    fn new(attempt: &PlannedAttempt) -> Result<Self, super::ports::AttemptFailure> {
+    fn new(
+        attempt: &PlannedAttempt,
+        rsync_bin: &str,
+    ) -> Result<Self, super::ports::AttemptFailure> {
         let source =
             current_directory().map_err(super::ports::AttemptFailure::without_resources)?;
         // The pin is taken before the workload runs, so a checkout that moves
         // during the attempt cannot be recorded as the code that ran.
-        let tree = tree_pin(&source).map_err(super::ports::AttemptFailure::without_resources)?;
+        let tree = tree_pin(&source, rsync_bin)
+            .map_err(super::ports::AttemptFailure::without_resources)?;
         let workload = workload_command(&WorkloadId(&attempt.workload_id))
             .map_err(super::ports::AttemptFailure::without_resources)?;
         // The declared lifetime is enforced on the guest, so an overrunning
@@ -175,6 +182,7 @@ impl PreparedAttempt {
             command,
             rendered,
             runtime,
+            rsync_bin: rsync_bin.to_owned(),
         })
     }
 
@@ -194,8 +202,8 @@ impl PreparedAttempt {
         })?;
         // If the checkout moved while the attempt ran, the record's pin no
         // longer describes what was synchronized, so the attempt fails.
-        let after =
-            tree_pin(&self.source).map_err(super::ports::AttemptFailure::without_resources)?;
+        let after = tree_pin(&self.source, &self.rsync_bin)
+            .map_err(super::ports::AttemptFailure::without_resources)?;
         if after != self.tree {
             return Err(super::ports::AttemptFailure {
                 reason: String::from(

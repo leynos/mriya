@@ -4,20 +4,9 @@
 //! what each workload runs. They are separate from measurement so a reader can
 //! check what a record will say without following the provider calls.
 
-use camino::Utf8PathBuf;
-
 use super::{
     PlannedAttempt,
-    ids::{
-        CampaignId,
-        CommandVector,
-        GitArguments,
-        RecordScope,
-        RemoteUrl,
-        StatusText,
-        VersionBanner,
-        WorkloadId,
-    },
+    ids::{CampaignId, CommandVector, RecordScope, RemoteUrl, VersionBanner, WorkloadId},
     scaleway_driver::DriverResult,
 };
 
@@ -31,7 +20,7 @@ pub(crate) const INTENDED_WORKERS: u32 = 8;
 use crate::bench::{
     observe::RecordedObservation,
     probe::ProbeReport,
-    record::{PhaseRecord, PhaseStatus, RecordKind, RunOutcome, SCHEMA_VERSION, TreePin},
+    record::{PhaseRecord, PhaseStatus, RecordKind, RunOutcome, SCHEMA_VERSION},
 };
 
 /// Returns the workload command the protocol pins for `workload_id`, as the
@@ -134,61 +123,6 @@ pub(crate) fn banner_parts(banner: &VersionBanner<'_>) -> (String, String) {
 /// Returns the worker count every workload was asked to use.
 pub(crate) const fn intended_workers() -> u32 { INTENDED_WORKERS }
 
-/// Builds the tree pin from the repository the campaign runs in.
-///
-/// # Errors
-///
-/// Returns a message when the repository state cannot be read, because a record
-/// that guessed its revision would be evidence of nothing.
-pub(crate) fn tree_pin(source: &Utf8PathBuf) -> DriverResult<TreePin> {
-    let commit = git_output(source, &GitArguments(&["rev-parse", "HEAD"]))?;
-    let remote = git_output(
-        source,
-        &GitArguments(&["config", "--get", "remote.origin.url"]),
-    )
-    .unwrap_or_default();
-    // A status that could not be read is not an empty status: an empty one
-    // would claim a clean tree the harness never established.
-    // `--untracked-files=all` is passed explicitly: git can be configured to
-    // omit untracked files from `status`, and an omitted untracked file would
-    // be recorded as a clean tree even though rsync transferred it.
-    let status = git_output(
-        source,
-        &GitArguments(&["status", "--porcelain", "--untracked-files=all"]),
-    )?;
-    let files = git_output(source, &GitArguments(&["ls-tree", "-r", "-l", "HEAD"]))?;
-    let (file_count, size_bytes) = tree_size(&files);
-    Ok(TreePin {
-        remote: redact_remote(&RemoteUrl(&remote)),
-        commit,
-        tree_digest: status_signature(&StatusText(&status)),
-        dirty: !status.trim().is_empty(),
-        size_bytes,
-        file_count,
-    })
-}
-
-/// Returns the file count and total byte size of a `git ls-tree -r -l` listing.
-///
-/// The listing's size column is the fourth whitespace-separated field, so a
-/// path containing spaces does not disturb the sum: only the leading fields are
-/// read.
-pub(crate) fn tree_size(listing: &str) -> (u64, u64) {
-    let mut count = 0_u64;
-    let mut bytes = 0_u64;
-    for line in listing.lines().filter(|line| !line.trim().is_empty()) {
-        count = count.saturating_add(1);
-        if let Some(size) = line
-            .split_whitespace()
-            .nth(3)
-            .and_then(|size| size.parse::<u64>().ok())
-        {
-            bytes = bytes.saturating_add(size);
-        }
-    }
-    (count, bytes)
-}
-
 /// Removes any userinfo or query from an HTTP(S) repository URL before it is persisted.
 ///
 /// A remote configured as `https://user:token@host/path?access_token=secret`
@@ -222,37 +156,6 @@ pub(crate) fn redact_remote(remote: &RemoteUrl<'_>) -> String {
         || format!("{scheme}://{host}"),
         |suffix| format!("{scheme}://{host}/{suffix}"),
     )
-}
-
-/// Returns one `git` invocation's trimmed standard output.
-pub(super) fn git_output(source: &Utf8PathBuf, args: &GitArguments<'_>) -> DriverResult<String> {
-    let output = std::process::Command::new("git")
-        .args(args.0)
-        .current_dir(source.as_std_path())
-        .output()
-        .map_err(|err| format!("git {}: {err}", args.0.join(" ")))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git {} failed: {}",
-            args.0.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
-/// Returns a short digest of the working-tree status.
-///
-/// A status listing is not a content hash, and the record says so by carrying
-/// the status text's digest rather than pretending to a tree hash: two dirty
-/// trees with the same file names but different content would collide, which is
-/// why the `dirty` flag is also recorded and a dirty comparison is refused.
-pub(crate) fn status_signature(status: &StatusText<'_>) -> String {
-    let mut hash = 0_u64;
-    for byte in status.0.bytes() {
-        hash = hash.wrapping_mul(31).wrapping_add(u64::from(byte));
-    }
-    format!("status-fnv64:{hash:016x}")
 }
 
 /// Converts a `Duration` into nanoseconds without a lossy cast.

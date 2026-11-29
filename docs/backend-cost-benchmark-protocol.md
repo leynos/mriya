@@ -321,6 +321,30 @@ every identifier it could not verify gone and stops. A retained cache volume is
 never deleted by a campaign teardown, and it is tagged outside the campaign tag
 so it cannot be swept.
 
+### 10.1 Known limits of the in-repo Scaleway adapter
+
+The in-repo adapter records what it can measure and states the rest as limits;
+it does not claim conformance until an authorised paid run verifies them.
+
+- Teardown verification lists and deletes campaign-tagged servers and Block
+  Storage volumes. It does not inventory flexible IP addresses, so an IP that
+  outlives its server is not covered by the residual record.
+- Cache-volume attachment happens inside the backend's create call and is
+  therefore timed under `allocate`; the overlap is named here rather than split
+  into a separate phase.
+- Retained storage is priced for each attempt's lifetime; time between
+  attempts and after teardown is outside the total.
+- Snapshot and public-IP charges are not modelled as priced resources. The
+  price sheet names them in `unpriced_extras`, and the report labels its totals
+  incomplete rather than claiming a complete account cost.
+- The toolchain pin records the compiler and package-manager banners. Linker
+  identity and target triple are not separate pins.
+- The cold build clears the routed target directory but not `CARGO_HOME`, and
+  dependency fetch is not timed as its own phase.
+- Cargo freshness counts are parsed by the probe module but the paid record
+  does not persist them; a backend that cannot save a cache records
+  `cache-save` as unverified.
+
 ## 11. Adapter conformance checklist
 
 A backend adapter passes conformance when every item holds:
