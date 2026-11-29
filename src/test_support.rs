@@ -165,6 +165,31 @@ impl ScriptedRunner {
             });
     }
 
+    /// Replaces the most recently queued output.
+    ///
+    /// A scenario whose call order is fixed by the production workflow can
+    /// change one outcome without rebuilding the whole queue. For example, the
+    /// unmount that follows the remote command keeps its position and only its
+    /// exit status changes.
+    pub fn replace_last_output(
+        &self,
+        code: Option<i32>,
+        stdout: impl Into<String>,
+        stderr: impl Into<String>,
+    ) {
+        let output = crate::sync::CommandOutput {
+            code,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        };
+        let mut responses = self.responses.borrow_mut();
+        if let Some(last) = responses.back_mut() {
+            *last = output;
+        } else {
+            responses.push_back(output);
+        }
+    }
+
     /// Forces the next invocation of `program` to return the provided error.
     pub fn fail_next_for(&self, program: &str, error: crate::sync::SyncError) {
         *self.next_error.borrow_mut() = Some(ScopedError {

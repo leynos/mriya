@@ -48,6 +48,7 @@ pub enum RunFailureKind {
     Sync,
     CacheMount,
     Remote,
+    Unmount,
     Teardown,
 }
 

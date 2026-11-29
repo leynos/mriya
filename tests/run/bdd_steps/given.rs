@@ -37,6 +37,17 @@ fn scripted_exit(
     Ok(Ok(run_context))
 }
 
+#[given("the unmount command fails")]
+fn unmount_fails(run_context_result: RunContextResult) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    // The unmount follows the remote command when a cache is configured, so
+    // the output queued for it is the last one.
+    run_context
+        .runner
+        .replace_last_output(Some(1), "", "umount: /mriya: target is busy");
+    Ok(Ok(run_context))
+}
+
 #[given("sync fails with status \"{code}\"")]
 fn scripted_sync_failure(
     run_context_result: RunContextResult,

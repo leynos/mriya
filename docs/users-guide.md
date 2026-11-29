@@ -406,8 +406,10 @@ rather than letting a toolchain write outside the cache.
 Every teardown flushes and unmounts the cache, stops the VM, detaches the
 volume, waits for the volume to become `available`, and only then deletes the
 server. Scaleway deletes every volume still attached when a server is deleted,
-so the detach is what preserves the cache. If the detach fails, Mriya keeps the
-server and reports both IDs with a recovery command:
+so the detach is what preserves the cache. If the unmount cannot be verified,
+Mriya reports the uncertain flush as a run failure even when the server is
+gone. If the detach fails, Mriya keeps the server and reports both IDs with a
+recovery command:
 
 <!-- tested-example: users-guide-detach-recovery -->
 ```text

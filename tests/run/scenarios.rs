@@ -50,6 +50,14 @@ fn scenario_unmount_before_teardown(run_context_result: RunContextResult) {
 
 #[scenario(
     path = "tests/features/run.feature",
+    name = "Report an unverified unmount after teardown succeeds"
+)]
+fn scenario_report_unverified_unmount(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
     name = "Route Cargo caches to the mounted cache volume"
 )]
 fn scenario_route_cargo_caches(run_context_result: RunContextResult) { drop(run_context_result); }

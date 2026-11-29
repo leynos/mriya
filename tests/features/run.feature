@@ -49,6 +49,16 @@ Feature: Remote execution via mriya run
     And the teardown detaches the configured cache
     And the instance is destroyed
 
+  Scenario: Report an unverified unmount after teardown succeeds
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command succeeds
+    And the scripted runner returns exit code "0"
+    And the unmount command fails
+    When I orchestrate a remote run for "cargo build"
+    Then the run error kind is "unmount"
+    And the instance is destroyed
+
   Scenario: Route Cargo caches to the mounted cache volume
     Given a ready backend and sync pipeline
     And a volume ID "vol-12345" is configured

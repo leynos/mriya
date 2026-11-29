@@ -64,6 +64,16 @@ where
         #[source]
         source: Option<SyncError>,
     },
+    /// Raised when the cache could not be verified as unmounted.
+    ///
+    /// The server may still have been destroyed by the power-off fallback, but
+    /// the guest's writes are not proven flushed, so the run does not report
+    /// success.
+    #[error("the cache may not have been unmounted cleanly: {message}")]
+    Unmount {
+        /// Description of the unmount failure.
+        message: String,
+    },
     /// Raised when teardown fails after the primary operation succeeded.
     #[error("failed to destroy instance: {message}")]
     Teardown {

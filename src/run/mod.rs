@@ -180,6 +180,13 @@ where
             });
         }
 
+        // Teardown succeeded, but the guest may have kept unflushed writes or
+        // a live mount. The fallback power-off is not evidence of a clean
+        // unmount, so report the uncertainty instead of a bare success.
+        if let Some(message) = unmount_note {
+            return Err(RunError::Unmount { message });
+        }
+
         Ok(output)
     }
 

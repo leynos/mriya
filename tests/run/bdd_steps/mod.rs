@@ -50,6 +50,7 @@ fn failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKind {
         mriya::RunError::Sync { .. } => RunFailureKind::Sync,
         mriya::RunError::CacheMount { .. } => RunFailureKind::CacheMount,
         mriya::RunError::Remote { .. } => RunFailureKind::Remote,
+        mriya::RunError::Unmount { .. } => RunFailureKind::Unmount,
         mriya::RunError::Teardown { .. } => RunFailureKind::Teardown,
     }
 }
@@ -246,6 +247,7 @@ fn run_error_kind(run_context_result: &RunContextResult, kind: String) -> Result
         "wait" => RunFailureKind::Wait,
         "sync" => RunFailureKind::Sync,
         "remote" => RunFailureKind::Remote,
+        "unmount" => RunFailureKind::Unmount,
         "teardown" => RunFailureKind::Teardown,
         other => {
             return Err(StepError::Assertion(format!(
