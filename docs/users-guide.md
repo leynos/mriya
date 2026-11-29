@@ -892,10 +892,10 @@ to every client, not just Mriya.
 
 Mriya enforces nothing on top of it. There is no lock, queue, or retry around
 the attachment. Two runs sharing a cache volume can contend. An attachment
-rejected with a 4xx response after its server exists is cleaned up, while an
-ambiguous failure (5xx or a transport error) deliberately retains the server
-because the cache may be attached. Serialize runs that share a volume. When
-runs must overlap, give each its own volume: the volume has to be in the
+rejected with a 4xx response after its server exists has cleanup attempted,
+while an ambiguous failure (5xx or a transport error) deliberately retains the
+server because the cache may be attached. Serialize runs that share a volume.
+When runs must overlap, give each its own volume: the volume has to be in the
 instance's zone, so moving one run to another zone requires a separate volume
 there rather than making the shared one attachable.
 
