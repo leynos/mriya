@@ -249,7 +249,7 @@ updates.
   a distinct cache-refusal exit status, and an explicit `timeout` prerequisite
   check.
 - [x] 2026-11-29: Branch rebased onto `origin/main` (`6e6f036`) from the
-  exclusive boundary `06e1802`: 22 commits replayed with `zdiff3` and the Weave
+  exclusive boundary `06e1802`: 21 commits replayed with `zdiff3` and the Weave
   driver bypassed, because the managed user-wide attributes select it only
   ambiently. Conflicts were confined to conflict-resolution documentation
   comments in `src/sync/mod.rs`, `src/sync/ssh.rs` and
@@ -259,6 +259,26 @@ updates.
   `make check-fmt`, `make lint`, `make test` (630 nextest tests and 18
   doctests), `make markdownlint`, `make spelling` and `make nixie`, with
   CodeScene's local delta reporting no issues.
+- [x] 2026-11-29: A second rebase onto the advanced `origin/main` (`8cf28d5`,
+  the #156 documentation rework) replayed 25 commits from `6e6f036`. The first
+  attempt used `06e1802` as the boundary and tried to replay already-landed
+  commits; it was aborted without reaching a commit boundary and redone from
+  the correct base. Conflicts were in `README.md`, `docs/roadmap.md`,
+  `docs/users-guide.md` and, on a later replayed commit, `docs/users-guide.md`
+  again. Each was resolved by keeping the target's structure and evidence
+  framing and folding in this branch's Block Storage facts: the volume is
+  created through the Block Storage API, attached and detached with
+  `sbs_volume`, verified before routing, detached before the server is deleted,
+  and legacy IDs are refused. The target's stale claims that `mriya init`
+  fails, that attachment omits `volume_type`, and that the cache is never
+  detached were replaced with the current behaviour, and its binary-GiB size
+  note was corrected to the implementation's decimal gigabytes. Evidence notes
+  state plainly that no live run of the revision is recorded. All gates pass on
+  the rebased candidate.
+- [x] 2026-11-29: Windows release build fixed: the `LOCK_FILE` constant and the
+  non-Linux, non-macOS `preserve_access_controls` fallback were dead code under
+  `-D warnings`, so they are now gated on `unix` and on the platforms that can
+  reach them.
 
 ## Surprises & discoveries
 
@@ -316,6 +336,17 @@ updates.
   comments to files the branch rewrote. Both sides are load-bearing: the
   conflict resolutions keep the target's documentation and add the fields'
   docs, rather than taking one side wholesale.
+- The #156 documentation rework landed on `main` while this branch was in
+  review and rewrote the same user guide with dated evidence notes. Several of
+  its statements were accurate for `main` and made false by this branch: that
+  `mriya init` fails, that attachment omits `volume_type`, that the cache is
+  never detached, and that sizes are binary gibibytes. The rebase resolution
+  keeps the target's structure and replaces only those claims, so the merged
+  document does not read as two layers of contradictory evidence.
+- The hosted release workflow cross-builds every target with `-D warnings`,
+  which a Linux-only local gate cannot reproduce. Two helpers that are
+  unreachable on Windows were therefore dead code there while the Linux gates
+  stayed green; the release build is the gate that catches this class.
 
 ## Decision log
 
@@ -443,3 +474,8 @@ deferred hardening follow-ups, and the rebase onto `origin/main` at `6e6f036`
 with its conflict decisions and post-rebase gate evidence. The implementation
 is complete; remaining work is publication of the rebased branch and the hosted
 review.
+
+Revision 5 (29 November 2026) records the second rebase, onto `origin/main` at
+`8cf28d5` and its #156 documentation rework, the reconciliation of that rework
+with the migrated behaviour, and the Windows dead-code fix. All deterministic
+gates pass on the resulting candidate.
