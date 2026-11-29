@@ -2,7 +2,7 @@
 
 use mriya::{InitConfig, ScalewayConfig, volume::MIN_VOLUME_SIZE_GB};
 
-use crate::loader::Fence;
+use crate::Fence;
 
 /// Checks one documented `[init]` example against the real config type.
 ///

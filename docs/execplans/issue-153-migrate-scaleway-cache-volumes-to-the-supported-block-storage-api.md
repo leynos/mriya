@@ -279,6 +279,17 @@ updates.
   non-Linux, non-macOS `preserve_access_controls` fallback were dead code under
   `-D warnings`, so they are now gated on `unix` and on the platforms that can
   reach them.
+- [x] 2026-11-29: The ExecPlan and original-issue assessments returned
+  substantive findings. Fixed: the loader now reads the documented
+  `[scaleway] default_volume_id` and `[init]` values, so the ID written by
+  `mriya init` reaches `mriya run`; the root-ancestry walk refuses an
+  unfinished chain; cache subdirectories are chowned to the SSH user and a
+  creation failure is no longer masked; an unverified unmount is reported as a
+  `RunError::Unmount`; an ambiguous volume create is reconciled through a
+  unique attempt tag; the worked example uses `capacity_GB`; and the 403-line
+  doc-example suite is split into three modules. The remaining assessment
+  points are evidential limits: no live provider run exists, the opt-in
+  three-VM suite was not run, and #176/#177 still block live server creation.
 
 ## Surprises & discoveries
 
@@ -479,3 +490,8 @@ Revision 5 (29 November 2026) records the second rebase, onto `origin/main` at
 `8cf28d5` and its #156 documentation rework, the reconciliation of that rework
 with the migrated behaviour, and the Windows dead-code fix. All deterministic
 gates pass on the resulting candidate.
+
+Revision 6 (29 November 2026) records the assessment findings and their fixes:
+the configuration round trip, the ancestry refusal, cache-directory ownership
+and failure reporting, unverified-unmount reporting, ambiguous-create
+reconciliation, the cost-unit correction and the doc-example module split.

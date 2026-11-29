@@ -389,9 +389,8 @@ When the volume is mounted, Mriya:
    only: it runs under the mount-point guard, discards errors, and tolerates a
    read-only or full filesystem, so a toolchain must still cope with a missing
    directory. The directories are created with `sudo mkdir -p` and given to the
-   configured `ssh_user`. Creation must succeed: a read-only or full
-   filesystem fails the cache step rather than leaving a toolchain to write
-   somewhere else.
+   configured `ssh_user`. Creation must succeed: a read-only or full filesystem
+   fails the cache step rather than leaving a toolchain to write somewhere else.
 2. Exports environment variables in the remote session to route common language
    caches to the volume. These include `CARGO_HOME`, `RUSTUP_HOME`, and
    `CARGO_TARGET_DIR` (Rust/Cargo); `GOMODCACHE` and `GOCACHE` (Go);

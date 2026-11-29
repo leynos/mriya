@@ -55,7 +55,10 @@ fn config_without_volume() -> ScalewayConfig {
 
 /// Writes `contents` to the project configuration file.
 fn write_config(dir: &TempDir, contents: &str) -> std::io::Result<()> {
-    std::fs::write(dir.path().join(CONFIG_FILE_NAME), contents)
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+        .map_err(|path| std::io::Error::other(format!("non-UTF-8 path: {}", path.display())))?;
+    let handle = cap_std::fs_utf8::Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
+    handle.write(CONFIG_FILE_NAME, contents)
 }
 
 #[test]

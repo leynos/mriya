@@ -54,6 +54,14 @@ struct FromEmpty {
     size: u64,
 }
 
+/// Status and body of a create response that may have created a volume.
+struct CreateOutcome {
+    /// HTTP status the provider returned.
+    status: reqwest::StatusCode,
+    /// Response body text.
+    body: String,
+}
+
 impl ScalewayBackend {
     /// Creates a new Block Storage volume.
     ///
@@ -127,6 +135,22 @@ impl ScalewayBackend {
             }
         };
 
+        self.interpret_create_response(request, &attempt_tag, CreateOutcome { status, body })
+            .await
+    }
+
+    /// Turns the create response into a handle or an error.
+    ///
+    /// A success body that cannot be parsed and a server error both take the
+    /// reconciliation route, because the provider may have created the
+    /// volume. A client-error status is a definite refusal.
+    async fn interpret_create_response(
+        &self,
+        request: &VolumeRequest,
+        attempt_tag: &str,
+        outcome: CreateOutcome,
+    ) -> Result<VolumeHandle, ScalewayBackendError> {
+        let CreateOutcome { status, body } = outcome;
         if status.is_success() {
             return match serde_json::from_str::<SbsVolume>(&body) {
                 Ok(volume) => Ok(VolumeHandle {
@@ -134,18 +158,16 @@ impl ScalewayBackend {
                     zone: volume.zone,
                 }),
                 Err(error) => Err(self
-                    .reconcile_ambiguous_create(request, &attempt_tag, error.to_string())
+                    .reconcile_ambiguous_create(request, attempt_tag, error.to_string())
                     .await),
             };
         }
 
-        // A server error may still have created the volume, unlike a rejected
-        // request with a client-error status.
         if status.is_server_error() {
             return Err(self
                 .reconcile_ambiguous_create(
                     request,
-                    &attempt_tag,
+                    attempt_tag,
                     format!("provider returned {status}: {body}"),
                 )
                 .await);
