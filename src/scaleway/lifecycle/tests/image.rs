@@ -131,3 +131,86 @@ async fn resolve_image_id_propagates_errors() {
 
     assert!(matches!(err, ScalewayBackendError::Provider { message } if message == "boom"));
 }
+
+#[test]
+fn filter_images_drops_wrong_arch_and_unavailable_states() {
+    let request = super::base_request();
+    let mut booting = super::image(super::ImageSpec {
+        id: "booting",
+        arch: "x86_64",
+        state: "starting",
+        creation_date: "2025-01-01T00:00:00Z",
+    });
+    booting.state = String::from("starting");
+    let mut other_arch = super::image(super::ImageSpec {
+        id: "arm",
+        arch: "arm64",
+        state: "available",
+        creation_date: "2025-01-01T00:00:00Z",
+    });
+    other_arch.arch = String::from("arm64");
+    let available = super::image(super::ImageSpec {
+        id: "ok",
+        arch: "x86_64",
+        state: "available",
+        creation_date: "2025-01-01T00:00:00Z",
+    });
+
+    let kept = ScalewayBackend::filter_images(vec![booting, other_arch, available], &request);
+
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept.first().map(|image| image.id.as_str()), Some("ok"));
+}
+
+#[test]
+fn selecting_from_no_sources_is_an_image_not_found() {
+    let request = super::base_request();
+
+    let error = ScalewayBackend::select_image_from_sources(Vec::new(), Vec::new(), &request)
+        .expect_err("no candidates must fail");
+    assert!(matches!(error, ScalewayBackendError::ImageNotFound { .. }));
+}
+
+#[test]
+fn a_project_image_wins_over_a_public_one() {
+    let request = super::base_request();
+    let project = super::image(super::ImageSpec {
+        id: "project-img",
+        arch: "x86_64",
+        state: "available",
+        creation_date: "2025-01-01T00:00:00Z",
+    });
+    let public = super::image(super::ImageSpec {
+        id: "public-img",
+        arch: "x86_64",
+        state: "available",
+        creation_date: "2025-06-01T00:00:00Z",
+    });
+
+    let id = ScalewayBackend::select_image_from_sources(vec![project], vec![public], &request)
+        .expect("the project image must be selected");
+    assert_eq!(id, "project-img");
+}
+
+#[tokio::test]
+async fn a_public_lookup_failure_is_propagated() {
+    let request = super::base_request();
+    let backend = super::backend_fixture();
+    let error = backend
+        .resolve_image_id_with(
+            &request,
+            || async { Ok(Vec::new()) },
+            || async {
+                Err(ScalewayBackendError::Provider {
+                    message: String::from("public lookup failed"),
+                })
+            },
+        )
+        .await
+        .expect_err("the public lookup failure must surface");
+
+    assert!(
+        matches!(error, ScalewayBackendError::Provider { ref message } if message == "public lookup failed"),
+        "{error:?}"
+    );
+}

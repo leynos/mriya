@@ -8,9 +8,14 @@ use rstest::rstest;
 use super::{
     InitConfig,
     InitConfigError,
+    InitRequest,
+    InitRequestError,
     format::{FormatFailure, format_failure_message, format_spawn_failure},
 };
-use crate::sync::{RemoteCommandOutput, SyncError};
+use crate::{
+    ScalewayConfig,
+    sync::{RemoteCommandOutput, SyncError},
+};
 
 /// Checks that zero-sized volumes return `InvalidVolumeSize`.
 #[test]
@@ -84,4 +89,75 @@ fn format_failure_names_the_unusable_home() {
             "`{expected}` should appear in the diagnostic: {rendered}"
         );
     }
+}
+
+/// Returns a valid Scaleway configuration for request construction.
+fn scaleway_config() -> ScalewayConfig {
+    ScalewayConfig {
+        access_key: None,
+        secret_key: String::from("secret"),
+        default_organization_id: None,
+        default_project_id: String::from("project"),
+        default_zone: String::from("fr-par-1"),
+        default_instance_type: String::from("DEV1-S"),
+        default_image: String::from("ubuntu"),
+        default_architecture: String::from("x86_64"),
+        default_volume_id: None,
+        cloud_init_user_data: None,
+        cloud_init_user_data_file: None,
+    }
+}
+
+#[test]
+fn from_config_builds_a_volume_and_instance_request() {
+    let scaleway = scaleway_config();
+    let init = InitConfig { volume_size_gb: 20 };
+
+    let request = InitRequest::from_config(&scaleway, &init, "work", true)
+        .expect("a valid configuration must build a request");
+
+    assert_eq!(request.volume.zone, "fr-par-1");
+    assert_eq!(request.volume.project_id, "project");
+    assert!(request.volume.name.contains("work"));
+    assert!(request.overwrite_existing_volume_id);
+}
+
+#[test]
+fn from_config_rejects_an_invalid_volume_size() {
+    let scaleway = scaleway_config();
+    let init = InitConfig { volume_size_gb: 0 };
+
+    let error = InitRequest::from_config(&scaleway, &init, "work", false)
+        .expect_err("a zero size must be rejected");
+    assert!(
+        matches!(
+            error,
+            InitRequestError::InitConfig(InitConfigError::InvalidVolumeSize)
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn from_config_falls_back_to_a_default_name_for_a_blank_project() {
+    let scaleway = scaleway_config();
+    let init = InitConfig { volume_size_gb: 20 };
+
+    let request = InitRequest::from_config(&scaleway, &init, "  ", false)
+        .expect("a blank project name uses the default volume name");
+
+    assert_eq!(request.volume.name, "mriya-cache");
+}
+
+#[test]
+fn from_config_accepts_the_largest_representable_size() {
+    let scaleway = scaleway_config();
+    let init = InitConfig {
+        volume_size_gb: u32::MAX,
+    };
+
+    let request = InitRequest::from_config(&scaleway, &init, "work", false)
+        .expect("every u32 size is representable in bytes");
+
+    assert!(request.volume.size_bytes > 0);
 }
