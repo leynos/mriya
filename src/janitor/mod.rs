@@ -127,6 +127,14 @@ pub enum JanitorError {
         /// Stderr captured from the command.
         stderr: String,
     },
+    /// Raised when a tagged volume is still attached to another resource.
+    #[error("volume {volume_id} is still attached to {references:?}; detach it before sweeping")]
+    VolumeAttached {
+        /// Volume that was not deleted.
+        volume_id: String,
+        /// Resources the provider reports as attached.
+        references: Vec<String>,
+    },
     /// Raised when JSON output from the CLI cannot be parsed.
     #[error("failed to parse {resource} output: {message}")]
     Parse {

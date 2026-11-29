@@ -13,11 +13,6 @@ pub(super) struct FormatCase {
     pub(super) formats: bool,
 }
 
-impl FormatCase {
-    /// Reports whether this case formats successfully.
-    pub(super) fn succeeds(&self) -> bool { self.status == "formatted" }
-}
-
 /// Format scenarios covering every refusal and the formatting path.
 pub(super) const FORMAT_CASES: &[FormatCase] = &[
     FormatCase {

@@ -96,9 +96,6 @@ fn format_refuses_unsafe_devices(
             "{log}"
         );
     }
-    if case.succeeds() {
-        ensure!(log.contains("blockdev --flushbufs"), "{log}");
-    }
     Ok(())
 }
 
@@ -180,6 +177,25 @@ fn mount_refuses_a_root_chain_deeper_than_the_walk_limit() -> Result<()> {
 /// Runs the unmount script and returns the status it reported.
 fn unmount_status(guest: &Guest) -> Result<String> {
     status_of(&unmount_script(VOLUME_ID, MOUNT_PATH), guest)
+}
+
+#[test]
+fn a_layered_root_source_is_refused() -> Result<()> {
+    // A layered source can report one parent while other backing devices are
+    // omitted, so the source itself must be a disk or partition.
+    for (label, run) in [
+        ("format", format_case as fn(&Guest) -> Result<String>),
+        ("mount", mount_case as fn(&Guest) -> Result<String>),
+    ] {
+        let guest = Guest::new()?;
+        guest.set(StateFile::TypeRootSource("raid1"))?;
+        guest.set(StateFile::PknameSda1("sda"))?;
+        ensure!(run(&guest)? == "root-unknown", "{label}");
+        let log = guest.log()?;
+        ensure!(!log.contains("mkfs.ext4"), "{label}: {log}");
+        ensure!(!log.contains("mount -o defaults"), "{label}: {log}");
+    }
+    Ok(())
 }
 
 #[test]

@@ -93,6 +93,16 @@ fn root_resolution_guard() -> String {
             "    exit 0\n",
             "    ;;\n",
             "esac\n",
+            // The root source itself must be a disk or partition: a layered
+            // source can report one parent while other devices back the root.
+            "mriya_root_type=$(lsblk --nodeps -no TYPE \"$mriya_root_source\" 2>/dev/null)\n",
+            "case \"$mriya_root_type\" in\n",
+            "  disk|part) ;;\n",
+            "  *)\n",
+            "    echo \"{prefix}root-unknown DEVICE=$mriya_device\"\n",
+            "    exit 0\n",
+            "    ;;\n",
+            "esac\n",
             "mriya_root_disk=$(lsblk -no PKNAME \"$mriya_root_source\" 2>/dev/null)\n",
             "mriya_root_status=$?\n",
             "if [ \"$mriya_root_status\" -ne 0 ]; then\n",

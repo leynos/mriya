@@ -142,6 +142,20 @@ impl<R: CommandRunner> Janitor<R> {
     /// Sending the volume's own zone is what lets a sweep remove a volume that
     /// was attached to an instance before the instance was destroyed.
     pub(super) fn delete_volume(&self, volume: &ScwVolume) -> Result<CommandOutput, JanitorError> {
+        // Deleting an attached volume risks the cache it holds, and the CLI's
+        // `with-volumes=none` server delete does not detach first. Refuse and
+        // name the attachment so the operator can take the ordered steps.
+        if !volume.references.is_empty() {
+            let references = volume
+                .references
+                .iter()
+                .filter_map(|reference| reference.product_resource_id.clone())
+                .collect();
+            return Err(JanitorError::VolumeAttached {
+                volume_id: volume.id.clone(),
+                references,
+            });
+        }
         let zone_arg = format!("zone={}", volume.zone);
         let args = [
             "block",

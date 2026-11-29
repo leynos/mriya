@@ -102,6 +102,8 @@ pub(super) enum StateFile<'a> {
     PknameDm0(&'a str),
     /// The device type reported for `sda`, such as `disk` or `raid1`.
     TypeSda(&'a str),
+    /// The device type reported for the root source `/dev/sda1`.
+    TypeRootSource(&'a str),
     /// The `lsblk --scsi` output listing candidate disks.
     Scsi(&'a str),
     /// The exit status the `mkfs.ext4` fake returns.
@@ -126,8 +128,6 @@ pub(super) enum StateFile<'a> {
     WipefsOutput(&'a str),
     /// The exit status the `blockdev` fake returns.
     BlockdevExit(&'a str),
-    /// The exit status a `blockdev --flushbufs` call returns.
-    BlockdevFlushExit(&'a str),
     /// The exit status the `sync` fake returns.
     SyncExit(&'a str),
     /// The size the `blockdev` fake reports, in bytes.
@@ -157,6 +157,7 @@ impl<'a> StateFile<'a> {
             "pkname-vg-root" => Self::PknameVgRoot(value),
             "pkname-dm-0" => Self::PknameDm0(value),
             "type-sda" => Self::TypeSda(value),
+            "type-sda1" => Self::TypeRootSource(value),
             "scsi" => Self::Scsi(value),
             "mkfs-exit" => Self::MkfsExit(value),
             "umount-exit" => Self::UmountExit(value),
@@ -169,7 +170,6 @@ impl<'a> StateFile<'a> {
             "wipefs-exit" => Self::WipefsExit(value),
             "wipefs-output" => Self::WipefsOutput(value),
             "blockdev-exit" => Self::BlockdevExit(value),
-            "blockdev-flush-exit" => Self::BlockdevFlushExit(value),
             "sync-exit" => Self::SyncExit(value),
             "blockdev-size" => Self::BlockdevSize(value),
             "mount-source-override" => Self::MountSourceOverride(value),
@@ -190,6 +190,7 @@ impl<'a> StateFile<'a> {
             Self::PknameVgRoot(_) => "pkname-vg-root",
             Self::PknameDm0(_) => "pkname-dm-0",
             Self::TypeSda(_) => "type-sda",
+            Self::TypeRootSource(_) => "type-sda1",
             Self::Scsi(_) => "scsi",
             Self::MkfsExit(_) => "mkfs-exit",
             Self::UmountExit(_) => "umount-exit",
@@ -202,7 +203,6 @@ impl<'a> StateFile<'a> {
             Self::WipefsExit(_) => "wipefs-exit",
             Self::WipefsOutput(_) => "wipefs-output",
             Self::BlockdevExit(_) => "blockdev-exit",
-            Self::BlockdevFlushExit(_) => "blockdev-flush-exit",
             Self::SyncExit(_) => "sync-exit",
             Self::BlockdevSize(_) => "blockdev-size",
             Self::MountSourceOverride(_) => "mount-source-override",
@@ -222,6 +222,7 @@ impl<'a> StateFile<'a> {
             | Self::PknameVgRoot(value)
             | Self::PknameDm0(value)
             | Self::TypeSda(value)
+            | Self::TypeRootSource(value)
             | Self::Scsi(value)
             | Self::MkfsExit(value)
             | Self::UmountExit(value)
@@ -234,7 +235,6 @@ impl<'a> StateFile<'a> {
             | Self::WipefsExit(value)
             | Self::WipefsOutput(value)
             | Self::BlockdevExit(value)
-            | Self::BlockdevFlushExit(value)
             | Self::SyncExit(value)
             | Self::BlockdevSize(value)
             | Self::MountSourceOverride(value)

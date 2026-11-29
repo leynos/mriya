@@ -18,6 +18,12 @@ fn scenario_fail_when_not_clean(janitor_context: JanitorContext) { let _ = janit
 
 #[scenario(
     path = "tests/features/janitor.feature",
+    name = "Refuse to delete a tagged volume that is still attached"
+)]
+fn scenario_refuse_attached_volume(janitor_context: JanitorContext) { let _ = janitor_context; }
+
+#[scenario(
+    path = "tests/features/janitor.feature",
     name = "Reject configuration with a blank project"
 )]
 fn scenario_reject_blank_project(janitor_context: JanitorContext) { let _ = janitor_context; }

@@ -128,6 +128,8 @@ Invariants:
 6. A configured cache is reported usable only when `findmnt` confirms the mount
    source is the resolved device.
 7. A legacy volume is refused before any server POST.
+8. The test janitor never deletes a tagged volume that the provider reports as
+   attached; it fails the sweep and names the attachment instead.
 
 Methods and artefacts:
 
@@ -141,7 +143,10 @@ Methods and artefacts:
 - Invariants 5-6: `tests/cache_device_shell.rs` executes the generated scripts
   under a restricted fake-tool `PATH` and inspects call logs. Negative control:
   root-disk, duplicate-serial, existing-signature and wrong-source fixtures
-  must show no `mkfs.ext4` call or a refusal status.
+  must show no `mkfs.ext4` call or a refusal status; a layered root source and
+  a layered device in the chain are refused before either destructive command.
+- Invariant 8: janitor BDD scenarios script a volume listing with a reference
+  and assert that no `block volume delete` is issued.
 - Live persistence: opt-in `tests/scaleway_cache_volume.rs` writes sentinel A
   on VM 1, reads it and writes B on VM 2, and reads B on VM 3.
 
@@ -149,7 +154,12 @@ Axioms: Scaleway's documented request/response shapes and device attributes are
 treated as external contracts; tests exercise the repository-owned request
 construction against them. The fake utilities implement the documented output
 shapes (`lsblk -P`, `findmnt -no SOURCE`), and the live suite is the only proof
-against the real provider.
+against the real provider. `mkfs.ext4` is assumed to flush its own writes and
+report writeback errors through its exit status (the e2fsprogs `unix_io`
+contract), so the format script relies on that status instead of a bare `sync`;
+a guest with a formatter that does not report such errors is outside the
+supported set. The janitor trusts the provider's volume `references` list to
+decide whether a volume is attached.
 
 ## Context and orientation
 
@@ -316,6 +326,16 @@ updates.
   the complete CLI loader with both file locations present. The plan's "no
   volume survives" invariant now names the exceptions where the volume is
   deliberately retained and reported.
+- [x] 2026-11-29: A fourth assessment round found two safety gaps and one
+  unverified contract, all addressed: the root source itself is type-checked
+  before any parent is followed, so a layered root with a partial parent is
+  refused for both format and mount; the janitor refuses to delete a tagged
+  volume that the provider reports as attached and fails the sweep with the
+  attachment named; and the ineffective `blockdev --flushbufs` check was
+  removed in favour of `mkfs.ext4`'s documented flush-and-report contract,
+  recorded as an axiom. The real loopback rollback error is now asserted to
+  reach the trait decision that keeps init from deleting a possibly attached
+  volume.
 
 ## Surprises & discoveries
 
@@ -531,3 +551,8 @@ Revision 8 (29 November 2026) records the third assessment round: volume
 retention when a detach cannot be confirmed, error-reporting flush commands,
 the layered-device root refusal, the complete-loader round-trip test and the
 exceptions to the failed-init cleanup invariant.
+
+Revision 9 (29 November 2026) records the fourth assessment round: the
+type-checked root source, the janitor's attached-volume refusal, the formatter
+flush contract as an axiom, and the loopback-to-trait assertion for a retained
+rollback.

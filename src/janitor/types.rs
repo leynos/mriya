@@ -24,4 +24,15 @@ pub struct ScwVolume {
     /// Tags on the volume; absent in the JSON means none.
     #[serde(default)]
     pub(super) tags: Vec<String>,
+    /// Resources the volume is attached to; empty means detached.
+    #[serde(default)]
+    pub(super) references: Vec<ScwVolumeReference>,
+}
+
+/// One resource attached to a Block Storage volume.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+pub(super) struct ScwVolumeReference {
+    /// Identifier of the referencing resource, when the CLI reports one.
+    #[serde(default)]
+    pub(super) product_resource_id: Option<String>,
 }

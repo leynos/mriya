@@ -208,14 +208,6 @@ impl Fakes<'_> {
         format!(
             concat!(
                 "printf 'blockdev %s\\n' \"$*\" >> '{root}/tools.log'\n",
-                "case \"$*\" in\n",
-                "  *flushbufs*)\n",
-                "    flush=0\n",
-                "    if [ -f '{root}/blockdev-flush-exit' ]; then ",
-                "read -r flush < '{root}/blockdev-flush-exit'; fi\n",
-                "    exit \"${{flush:-0}}\"\n",
-                "    ;;\n",
-                "esac\n",
                 "code=0\n",
                 "if [ -f '{root}/blockdev-exit' ]; then ",
                 "read -r code < '{root}/blockdev-exit'; fi\n",

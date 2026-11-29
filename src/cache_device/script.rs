@@ -67,7 +67,6 @@ pub(super) fn quoted(value: &str) -> String { escape(value.into()).into_owned() 
 /// assert!(script.contains("mkfs.ext4 -F -L mriya-cache"));
 /// assert!(script.contains("wipefs --no-act"));
 /// assert!(script.contains("blockdev --getsize64"));
-/// assert!(script.contains("blockdev --flushbufs"));
 /// ```
 #[must_use]
 pub fn format_script(volume_id: &str) -> String {
@@ -79,12 +78,9 @@ pub fn format_script(volume_id: &str) -> String {
             "  echo \"{prefix}format-failed DEVICE=$mriya_device\"\n",
             "  exit 0\n",
             "fi\n",
-            // `sync` with no operands reports no per-filesystem write error, so
-            // the flush asks the block layer directly and fails loudly.
-            "if ! sudo blockdev --flushbufs \"$mriya_device\" >/dev/null 2>&1; then\n",
-            "  echo \"{prefix}format-failed DEVICE=$mriya_device FLUSH=1\"\n",
-            "  exit 0\n",
-            "fi\n",
+            // `mkfs.ext4` flushes its own writes and reports writeback errors
+            // through its exit status (e2fsprogs `unix_io`), so success here
+            // means the filesystem was written, not merely queued.
             "echo \"{prefix}formatted DEVICE=$mriya_device\"\n",
         ),
         prelude = prelude,

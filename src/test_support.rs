@@ -285,6 +285,24 @@ pub fn json_servers(servers: &[(&str, &str, &[&str])]) -> String {
     )
 }
 
+/// Produces a volume listing whose one volume is attached to `resource_id`.
+#[must_use]
+pub fn json_volume_attached(id: &str, zone: &str, tag: &str, resource_id: &str) -> String {
+    format!(
+        concat!(
+            "{{\"volumes\":[{{\"id\":\"{id}\",\"zone\":\"{zone}\",",
+            "\"tags\":[\"{tag}\"],\"references\":[{{\"id\":\"ref-1\",",
+            "\"product_resource_type\":\"instance_server\",",
+            "\"product_resource_id\":\"{resource_id}\",",
+            "\"status\":\"attached\"}}]}}],\"total_count\":1}}"
+        ),
+        id = id,
+        zone = zone,
+        tag = tag,
+        resource_id = resource_id,
+    )
+}
+
 /// Produces a minimal JSON payload matching `scw block volume list -o json`.
 #[must_use]
 pub fn json_volumes(volumes: &[(&str, &str, &[&str])]) -> String {

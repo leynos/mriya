@@ -13,6 +13,13 @@ Feature: Scaleway test-run janitor
     When I run the janitor sweep
     Then the janitor reports a not-clean error
 
+  Scenario: Refuse to delete a tagged volume that is still attached
+    Given a configured janitor for project "project" and test run "run-1"
+    And scw lists a tagged volume that is still attached
+    When I run the janitor sweep
+    Then the janitor reports an attached-volume error
+    And no volume delete is issued
+
   Scenario: Reject configuration with a blank project
     Given a janitor configured for project "   " and test run "run-1"
     Then the janitor rejects the configuration because project_id is blank

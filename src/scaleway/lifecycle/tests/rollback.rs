@@ -31,7 +31,7 @@ use super::{
     },
 };
 use crate::{
-    backend::InstanceRequest,
+    backend::{Backend, InstanceRequest},
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -234,6 +234,12 @@ async fn rollback_retains_the_server_when_detachment_fails(
         "{original:?}"
     );
     assert!(cleanup.contains("retained"), "{cleanup}");
+    // The real backend error must reach the trait decision that stops init
+    // from deleting a volume it cannot prove is detached.
+    assert!(
+        ScalewayBackend::cache_may_be_attached(&error),
+        "a retained rollback must report the cache as possibly attached"
+    );
     assert_eq!(requests.len(), 9);
     assert!(
         requests
