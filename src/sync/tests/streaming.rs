@@ -121,7 +121,7 @@ fn assert_bounded_termination<R: CommandRunner>(runner: &R) {
     let output = runner
         .run_bounded(
             "sh",
-            &[OsString::from("-c"), OsString::from("sleep 30")],
+            &[OsString::from("-c"), OsString::from("sleep 30 & wait")],
             std::time::Duration::from_millis(100),
         )
         .expect("a terminated command still reports its captured output");

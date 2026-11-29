@@ -77,6 +77,23 @@ pub(super) fn run_with_deadline(
     scope: Option<u64>,
 ) -> Result<CommandOutput, SyncError> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // A bound has to end everything the command started, not only the
+    // launcher: a shell that forks a descendant leaves it holding the output
+    // pipes after the launcher is reaped. Isolate the command into its own
+    // process group so termination reaches the descendants. A command that
+    // inherits a terminal keeps the foreground group, because moving it would
+    // stop the command on `SIGTTIN` at its first read from standard input.
+    #[cfg(unix)]
+    let isolated = {
+        use std::os::unix::process::CommandExt as _;
+        let isolate = super::registry::should_isolate_group();
+        if isolate {
+            command.process_group(0);
+        }
+        isolate
+    };
+    #[cfg(not(unix))]
+    let isolated = false;
     let deadline = Instant::now() + bound;
     let mut child = command.spawn().map_err(|err| SyncError::Spawn {
         program: program.to_owned(),
@@ -90,7 +107,7 @@ pub(super) fn run_with_deadline(
         .stderr
         .take()
         .map(|stderr| forward_stream(stderr, true, program));
-    let (id, already_cancelled) = register_child(scope, child, false);
+    let (id, already_cancelled) = register_child(scope, child, isolated);
     let _registration = Registration { id };
     if already_cancelled {
         terminate_registered_child(id);
