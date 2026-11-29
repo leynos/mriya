@@ -170,4 +170,5 @@ mod instances;
 mod inventory;
 mod network;
 mod properties;
+mod reconcile;
 mod volumes;
