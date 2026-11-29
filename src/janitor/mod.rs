@@ -158,6 +158,8 @@ pub enum JanitorError {
     /// Raised when resources remain after the sweep.
     #[error("resources remain after janitor sweep: {message}")]
     NotClean {
+        /// Every identifier that remains.
+        resource_ids: Vec<String>,
         /// Human-readable description of what remains.
         message: String,
     },
@@ -257,7 +259,10 @@ impl<R: CommandRunner> Janitor<R> {
             if let Err(err) = (operations.delete)(self, item) {
                 // List again so every item that deletion did not reach is named,
                 // not only the one whose delete call failed.
-                let mut resource_ids = vec![(operations.identifier)(item)];
+                // Start from the whole listing: a failed re-list must not lose
+                // the items after the failed deletion.
+                let mut resource_ids: Vec<String> =
+                    items.iter().map(operations.identifier).collect();
                 resource_ids.extend(self.remaining_ids(tag, operations));
                 resource_ids.sort();
                 resource_ids.dedup();
@@ -297,6 +302,15 @@ impl<R: CommandRunner> Janitor<R> {
             .collect::<Vec<_>>()
             .join(", ");
 
+        let resource_ids = remaining_servers
+            .iter()
+            .map(|server| format!("{}@{}", server.id, server.zone))
+            .chain(
+                remaining_volumes
+                    .iter()
+                    .map(|volume| format!("{}@{}", volume.id, volume.zone)),
+            )
+            .collect();
         let message = format!(
             "servers remaining: {} [{}], volumes remaining: {} [{}] (showing up to {} of each)",
             remaining_servers.len(),
@@ -305,7 +319,10 @@ impl<R: CommandRunner> Janitor<R> {
             remaining_volume_ids,
             MAX_ITEMS_TO_SHOW
         );
-        Err(JanitorError::NotClean { message })
+        Err(JanitorError::NotClean {
+            resource_ids,
+            message,
+        })
     }
 
     /// Reports whether `tags` contains `tag` exactly.

@@ -83,7 +83,9 @@ struct RawProvider {
     #[serde(default)]
     plan: Option<RawPlan>,
     /// Charges the provider bills that this sheet does not price.
-    #[serde(default)]
+    ///
+    /// The field is required so a sheet author has to state explicitly that a
+    /// provider has no unpriced charges, rather than omitting the declaration.
     unpriced_extras: Vec<String>,
     /// Components the rules can only overstate, and why.
     #[serde(default)]
@@ -178,6 +180,7 @@ const fn default_month_seconds() -> u64 { DEFAULT_MONTH_SECONDS }
 ///
 /// [providers.example]
 /// source = "https://example.test/pricing"
+/// unpriced_extras = []
 ///
 /// [providers.example.products.small]
 /// price_per_hour_micros = 36000

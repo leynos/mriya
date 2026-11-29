@@ -233,16 +233,23 @@ impl CampaignDriver for ScalewayDriver {
 
     fn verify_teardown(
         &self,
-        _campaign_id: &str,
+        campaign_id: &str,
         _attempt: &PlannedAttempt,
         _run: &RunRecord,
     ) -> DriverResult<TeardownReport> {
-        // `run_attempt` returns `Ok` only after the orchestrator's teardown
-        // phase has resolved, and that phase resolves only when the backend has
-        // listed the instance and found it gone. A run that exists therefore
-        // has a verified teardown; a run that failed never reaches here and is
-        // recorded as a residual by the harness instead.
-        Ok(TeardownReport::verified())
+        // The backend's own check covers the instance. The campaign tag also
+        // covers any volume or other resource the attempt created, so a sweep
+        // re-lists every campaign-tagged resource and verifies none remains.
+        match self.sweep(campaign_id) {
+            Ok(report) if report.residual_ids.is_empty() => Ok(TeardownReport::verified()),
+            Ok(report) => Ok(TeardownReport {
+                residual_ids: report.residual_ids,
+                reason: String::from(
+                    "campaign-tagged resources remain after the attempt's instance was deleted",
+                ),
+            }),
+            Err(reason) => Err(reason),
+        }
     }
 }
 
@@ -271,7 +278,6 @@ mod tests {
     //! Tests for the driver's record-building half that need no provider.
 
     use super::*;
-    use crate::bench::record::{Record, parse_line};
 
     /// Returns a driver built from fixed configuration.
     fn test_driver() -> ScalewayDriver {
@@ -319,18 +325,6 @@ mod tests {
         }
     }
 
-    /// Returns the run record embedded in the valid campaign fixture.
-    fn fixture_run() -> RunRecord {
-        let line = include_str!("../fixtures/valid-campaign.jsonl")
-            .lines()
-            .nth(1)
-            .expect("the fixture has a run line");
-        match parse_line(line).expect("the run line parses") {
-            Record::Run(run) => *run,
-            other => panic!("expected a run record, got {:?}", other.kind()),
-        }
-    }
-
     #[test]
     fn the_driver_serves_scaleway() {
         assert_eq!(test_driver().provider(), "scaleway");
@@ -345,15 +339,6 @@ mod tests {
         assert_eq!(request.instance_type, "DEV1-S");
         assert_eq!(request.zone, "fr-par-1");
         assert_eq!(request.project_id, "proj");
-    }
-
-    #[test]
-    fn an_in_repo_attempt_has_a_verified_teardown() {
-        let driver = test_driver();
-        let report = driver
-            .verify_teardown("campaign", &test_attempt(), &fixture_run())
-            .expect("the in-repo driver verifies its own teardown");
-        assert!(report.is_verified());
     }
 
     #[test]

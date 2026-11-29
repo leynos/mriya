@@ -36,7 +36,7 @@ pub(crate) fn tree_pin(source: &Utf8PathBuf, rsync_bin: &str) -> DriverResult<Tr
     let file_count = u64::try_from(transferred.len()).unwrap_or(u64::MAX);
     let size_bytes = transferred
         .iter()
-        .fold(0_u64, |total, (_, size)| total.saturating_add(*size));
+        .fold(0_u64, |total, (_, size, _)| total.saturating_add(*size));
     Ok(TreePin {
         remote: redact_remote(&RemoteUrl(&remote)),
         commit,
@@ -52,12 +52,15 @@ pub(crate) fn tree_pin(source: &Utf8PathBuf, rsync_bin: &str) -> DriverResult<Tr
 /// The rsync filter is the same `.gitignore` filter the real transfer uses, so
 /// a file excluded only by Git's global or repository excludes is still
 /// counted and hashed here.
-fn transfer_listing(source: &Utf8PathBuf, rsync_bin: &str) -> DriverResult<Vec<(String, u64)>> {
+fn transfer_listing(
+    source: &Utf8PathBuf,
+    rsync_bin: &str,
+) -> DriverResult<Vec<(String, u64, String)>> {
     let destination = format!("{source}/.mriya-bench-transfer-list/");
     let output = std::process::Command::new(rsync_bin)
         .args([
             "-an",
-            "--out-format=%n %l",
+            "--out-format=%n\t%l\t%L",
             "--filter=:- .gitignore",
             "--exclude",
             ".git/",
@@ -79,11 +82,14 @@ fn transfer_listing(source: &Utf8PathBuf, rsync_bin: &str) -> DriverResult<Vec<(
 }
 
 /// Reads one rsync listing line, ignoring directories and unparseable lines.
-fn parse_transfer_line(line: &str) -> Option<(String, u64)> {
-    let (raw_name, raw_size) = line.rsplit_once(' ')?;
+fn parse_transfer_line(line: &str) -> Option<(String, u64, String)> {
+    let mut fields = line.split('\t');
+    let raw_name = fields.next()?;
+    let raw_size = fields.next()?;
+    let link_target = fields.next().unwrap_or_default();
     let name = raw_name.strip_prefix("./").unwrap_or(raw_name);
     let size = raw_size.parse::<u64>().ok()?;
-    is_transferable(name).then(|| (name.to_owned(), size))
+    is_transferable(name).then(|| (name.to_owned(), size, link_target.to_owned()))
 }
 
 /// Returns whether a listed path is a transferred file rather than metadata.
@@ -92,10 +98,10 @@ fn is_transferable(name: &str) -> bool {
 }
 
 /// Hashes the paths and contents of the files a transfer would send.
-fn content_digest(source: &Utf8PathBuf, files: &[(String, u64)]) -> DriverResult<String> {
+fn content_digest(source: &Utf8PathBuf, files: &[(String, u64, String)]) -> DriverResult<String> {
     let paths = files
         .iter()
-        .map(|(name, _)| name.as_str())
+        .map(|(name, ..)| name.as_str())
         .collect::<Vec<_>>()
         .join("\n");
     let hashes = git_output_with_input(
@@ -104,8 +110,14 @@ fn content_digest(source: &Utf8PathBuf, files: &[(String, u64)]) -> DriverResult
         &paths,
     )?;
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for ((name, _), blob) in files.iter().zip(hashes.lines()) {
-        for byte in name.bytes().chain(std::iter::once(0)).chain(blob.bytes()) {
+    for ((name, _, link), blob) in files.iter().zip(hashes.lines()) {
+        for byte in name
+            .bytes()
+            .chain(std::iter::once(0))
+            .chain(link.bytes())
+            .chain(std::iter::once(0))
+            .chain(blob.bytes())
+        {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }

@@ -203,10 +203,11 @@ A price sheet declares, per provider and product:
 
 The campaign budget is enforced against the operator's per-attempt
 `estimated_micros`. A zero estimate is rejected, and when the plan names a
-price sheet every estimate must cover that product's minimum charge on the
-sheet, because an estimate below the minimum would make the budget
-unenforceable. Without a named sheet the budget is an operator declaration
-rather than a sheet-verified cap, and the protocol says so.
+price sheet every estimate must cover that product's planned-lifetime charge on
+the sheet, because an estimate below it would make the budget unenforceable.
+Both sheet-backed and sheet-free budgets remain operator estimates, not
+verified spending caps: storage, account commitments, unpriced extras and
+teardown time can exceed them.
 
 Retained storage is priced for each attempt's declared lifetime. Time between
 attempts, and time after teardown while a retained volume still exists, is not

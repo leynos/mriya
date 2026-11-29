@@ -340,6 +340,16 @@ from `make test` or CI.
   flexible-IP inventory, attach inside `allocate`, retained-storage hold time,
   unpriced snapshot/IP charges, linker pinning, `CARGO_HOME` and fetch timing,
   and unpersisted Cargo freshness counts.
+- [x] 2026-11-29: Third assessment round addressed: per-attempt teardown now
+  sweeps campaign-tagged resources; delete failures keep the whole initial
+  listing and `NotClean` carries every identifier; host-only URL queries are
+  redacted; the transfer pin includes symlink targets; and a price sheet must
+  declare `unpriced_extras` explicitly. The protocol now says both sheet-backed
+  and sheet-free budgets are estimates, not verified caps.
+- [ ] Blocked: the assessment requires a new persisted partial-failure record
+  kind and provider inventory/pricing for flexible IPs and snapshots. Both are
+  persistent-format and adapter-conformance design decisions outside the
+  current schema; they need approval before implementation.
 
 ## Surprises & Discoveries
 

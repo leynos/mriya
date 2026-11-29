@@ -29,6 +29,7 @@ micros_per_unit = 0
 source = "https://example.test/fx"
 
 [providers.x]
+unpriced_extras = []
 currency = "USD"
 source = "https://example.test/x"
 
@@ -57,6 +58,7 @@ currency = "EUR"
 retrieved = "2026-11-26"
 
 [providers.x]
+unpriced_extras = []
 currency = "USD"
 source = "https://example.test/x"
 
@@ -82,6 +84,7 @@ micros_per_unit = 920000
 source = "https://example.test/fx"
 
 [providers.x]
+unpriced_extras = []
 currency = "USD"
 source = "https://example.test/x"
 
@@ -180,6 +183,7 @@ currency = "EUR"
 retrieved = "2026-11-26"
 
 [providers.x]
+unpriced_extras = []
 source = "https://example.test/x"
 
 [providers.x.products.p]
@@ -206,6 +210,7 @@ currency = "EUR"
 retrieved = "2026-11-26"
 
 [providers.x]
+unpriced_extras = []
 source = "https://example.test/x"
 
 [providers.x.products.p]
@@ -260,6 +265,7 @@ currency = "EUR"
 retrieved = "2026-11-26"
 
 [providers.x]
+unpriced_extras = []
 
 [providers.x.products.p]
 price_per_hour_micros = 1

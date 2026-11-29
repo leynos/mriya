@@ -144,9 +144,10 @@ pub(crate) fn redact_remote(remote: &RemoteUrl<'_>) -> String {
     // one, and splitting at the first would leave the password's tail in the
     // recorded URL. The authority ends at the first `/`. A query is dropped
     // because it can carry an access token even when the userinfo is empty.
-    let (authority, path) = match rest.split_once('/') {
+    let rest_without_query = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (authority, path) = match rest_without_query.split_once('/') {
         Some((authority, path)) => (authority, Some(path)),
-        None => (rest, None),
+        None => (rest_without_query, None),
     };
     let host = authority
         .rsplit_once('@')

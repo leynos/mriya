@@ -131,7 +131,7 @@ fn sweep_errors_when_tagged_resources_remain() {
 
     let janitor = Janitor::new(cfg, runner);
     let err = janitor.sweep().expect_err("sweep should fail");
-    let JanitorError::NotClean { message } = err else {
+    let JanitorError::NotClean { message, .. } = err else {
         panic!("expected NotClean, got {err:?}");
     };
     assert!(

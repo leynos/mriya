@@ -249,6 +249,7 @@ pub struct CostBreakdown {
 ///
 /// [providers.scaleway]
 /// source = "https://www.scaleway.com/en/docs/billing/faq/"
+/// unpriced_extras = []
 ///
 /// [providers.scaleway.products.DEV1-S]
 /// price_per_hour_micros = 24000

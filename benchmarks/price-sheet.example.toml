@@ -128,6 +128,7 @@ minimum_seconds = 3600
 display_name = "Boat"
 source = "https://docs.boat.dev/pricing"
 currency = "USD"
+unpriced_extras = []
 # The plan's start allowance is a rate limit (12 per minute, 60 per hour, 200
 # per day), which a single `included_starts` total cannot express, so every
 # start is charged and the report labels the resulting total an upper bound.
