@@ -20,6 +20,7 @@ mod wait;
 #[cfg(test)]
 pub(super) use boot_capture::CreateFailure;
 pub(super) use boot_capture::CreatedInstance;
+pub(super) use create::CreatedServer;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
 

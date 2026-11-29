@@ -33,6 +33,9 @@ pub struct ScalewayBackend {
     /// Base URL for the Instances API calls made by direct HTTP request.
     /// Overridable within the crate so tests can target a loopback server.
     instance_api_base: String,
+    /// Base URL for the Block Storage API, used to read an SBS root volume's
+    /// size. Overridable within the crate for the same reason.
+    block_api_base: String,
     /// Validated configuration; supplies the secret key and default request
     /// values.
     config: ScalewayConfig,
@@ -114,6 +117,7 @@ impl ScalewayBackend {
         config.validate()?;
         Ok(Self {
             instance_api_base: lifecycle::SCALEWAY_INSTANCE_API_BASE.to_owned(),
+            block_api_base: lifecycle::SCALEWAY_BLOCK_API_BASE.to_owned(),
             config,
             test_run_id,
             ssh_port: DEFAULT_SSH_PORT,
@@ -298,7 +302,7 @@ impl ScalewayBackend {
         request: &InstanceRequest,
         image_id: &str,
         plan: &crate::boot_volume::BootVolumePlan,
-    ) -> Result<super::lifecycle::create::CreatedServer, ScalewayBackendError> {
+    ) -> Result<lifecycle::CreatedServer, ScalewayBackendError> {
         use crate::bench::lifecycle::LifecycleEvent;
 
         match self.create_instance_stopped(request, image_id, plan).await {

@@ -362,6 +362,9 @@ async fn a_verified_teardown_reports_both_events(backend_fixture: ScalewayBacken
             },
         ]
     );
+    Ok(())
+}
+
 /// Scenario: the provider answers a create with a Block Storage root volume.
 ///
 /// Invariant: the response decodes even though the volume reports

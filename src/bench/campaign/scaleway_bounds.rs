@@ -317,6 +317,7 @@ mod tests {
             organisation_id: None,
             architecture: String::from("x86_64"),
             volume_id: None,
+            boot_volume: crate::boot_volume::BootVolumeRequest::default(),
             cloud_init_user_data: None,
         }
     }
