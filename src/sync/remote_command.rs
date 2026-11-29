@@ -149,25 +149,26 @@ fn cache_exports(config: &SyncConfig) -> String {
 }
 
 /// Builds a shell command that creates all cache subdirectories under the
-/// given mount path.
+/// given mount path and gives them to `owner`.
 ///
-/// The command uses `sudo mkdir -p` to create the directory tree idempotently.
-/// Sudo is required because the mount point is typically root-owned after
-/// mounting, while the SSH user may be non-root (e.g., "ubuntu").
-/// Fails silently if the directories cannot be created (the volume may be
-/// read-only or the mount may have failed).
+/// The command uses `sudo mkdir -p` to create the directory tree idempotently,
+/// then `sudo chown` because a directory created by root is not writable by a
+/// non-root SSH user. Sudo is required for the same reason. The command does
+/// not mask failures: a read-only or full filesystem must fail the cache step
+/// rather than let a toolchain write somewhere else.
 ///
 /// # Example
 ///
 /// ```
 /// use mriya::sync::create_cache_directories_command;
 ///
-/// let cmd = create_cache_directories_command("/mriya");
+/// let cmd = create_cache_directories_command("/mriya", "ubuntu");
 /// assert!(cmd.contains("sudo mkdir -p"));
+/// assert!(cmd.contains("sudo chown ubuntu"));
 /// assert!(cmd.contains("/mriya/cargo"));
 /// ```
 #[must_use]
-pub fn create_cache_directories_command(mount_path: &str) -> String {
+pub fn create_cache_directories_command(mount_path: &str, owner: &str) -> String {
     let paths: Vec<String> = CACHE_SUBDIRECTORIES
         .iter()
         .map(|sub| {
@@ -175,5 +176,7 @@ pub fn create_cache_directories_command(mount_path: &str) -> String {
             escape(full_path.into()).into_owned()
         })
         .collect();
-    format!("sudo mkdir -p {} 2>/dev/null || true", paths.join(" "))
+    let escaped_owner = escape(owner.into());
+    let joined = paths.join(" ");
+    format!("sudo mkdir -p {joined} && sudo chown {escaped_owner} {joined}")
 }

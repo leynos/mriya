@@ -227,7 +227,7 @@ where
             ),
             path = escape(path.into()),
             device = escape(device.into()),
-            create = create_cache_directories_command(path)
+            create = create_cache_directories_command(path, self.syncer.config().ssh_user.as_str())
         );
         let output = match self.syncer.run_remote_raw(context.networking, &command) {
             Ok(output) => output,

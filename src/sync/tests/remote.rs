@@ -318,7 +318,7 @@ fn run_remote_raw_avoids_wrapping(base_config: SyncConfig, networking: InstanceN
 fn create_cache_directories_command_includes_all_subdirectories() {
     use super::super::CACHE_SUBDIRECTORIES;
 
-    let cmd = create_cache_directories_command("/mriya");
+    let cmd = create_cache_directories_command("/mriya", "ubuntu");
 
     // Verify all expected subdirectories are present using the production constant
     for subdir in CACHE_SUBDIRECTORIES {
@@ -336,16 +336,21 @@ fn create_cache_directories_command_includes_all_subdirectories() {
         "expected sudo mkdir -p prefix, got: {cmd}"
     );
 
-    // Verify graceful failure
+    // Verify the directories are handed to the SSH user and that a failure
+    // is not masked.
     assert!(
-        cmd.ends_with("2>/dev/null || true"),
-        "expected graceful failure suffix, got: {cmd}"
+        cmd.contains("&& sudo chown ubuntu "),
+        "expected the directories to be given to the SSH user, got: {cmd}"
+    );
+    assert!(
+        !cmd.contains("|| true"),
+        "a failed directory creation must not be masked, got: {cmd}"
     );
 }
 
 #[test]
 fn create_cache_directories_command_escapes_special_characters() {
-    let cmd = create_cache_directories_command("/mnt/mriya cache");
+    let cmd = create_cache_directories_command("/mnt/mriya cache", "ubuntu");
 
     // Verify the full path is properly escaped (each complete path is escaped,
     // so the result is `'/mnt/mriya cache/cargo'` not `'/mnt/mriya cache'/cargo`)

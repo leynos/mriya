@@ -164,6 +164,14 @@ fn mount_command_creates_cache_subdirectories(
         }
     }
 
+    // A directory created by root must be handed to the SSH user, or a
+    // non-root build cannot write to it.
+    if !mount_command.contains("sudo chown ubuntu ") {
+        return Err(StepError::Assertion(format!(
+            "expected the cache directories to be given to the SSH user, got: {mount_command}"
+        )));
+    }
+
     // A verified cache is required: directory creation must fail unless the
     // mount path is still backed by the verified device.
     if !cache_step_checks_device(&mount_command) {

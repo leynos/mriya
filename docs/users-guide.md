@@ -388,22 +388,20 @@ When the volume is mounted, Mriya:
    `pip/cache`, `npm/cache`, `yarn/cache`, `pnpm/store`). Creation is attempted
    only: it runs under the mount-point guard, discards errors, and tolerates a
    read-only or full filesystem, so a toolchain must still cope with a missing
-   directory. The directories are created with `sudo mkdir -p`, and Mriya does
-   not change their ownership, so they belong to `root`.
+   directory. The directories are created with `sudo mkdir -p` and given to the
+   configured `ssh_user`. Creation must succeed: a read-only or full
+   filesystem fails the cache step rather than leaving a toolchain to write
+   somewhere else.
 2. Exports environment variables in the remote session to route common language
    caches to the volume. These include `CARGO_HOME`, `RUSTUP_HOME`, and
    `CARGO_TARGET_DIR` (Rust/Cargo); `GOMODCACHE` and `GOCACHE` (Go);
    `PIP_CACHE_DIR` (Python/pip); `npm_config_cache`, `YARN_CACHE_FOLDER`, and
    `PNPM_STORE_PATH` (Node tooling).
 
-The mount point itself is given to the configured `ssh_user` by the mount
-script, but the cache subdirectories are created separately and keep root
-ownership. The default `ssh_user` is `root`, where this does not arise, but the
-example configuration above sets `ubuntu`; with that setting a cache-routed
-build can fail with a permission error. Either keep the SSH user as `root`,
-give the chosen user write access to each cache subdirectory, or set
-`MRIYA_SYNC_ROUTE_BUILD_CACHES=false` and place caches manually. Making only
-the mount point writable is not enough.
+The mount point and every cache subdirectory are given to the configured
+`ssh_user`, so the guide's non-root `ubuntu` example can write to them. A
+failure to create or chown a subdirectory fails the run and tears the VM down
+rather than letting a toolchain write outside the cache.
 
 Every teardown flushes and unmounts the cache, stops the VM, detaches the
 volume, waits for the volume to become `available`, and only then deletes the
