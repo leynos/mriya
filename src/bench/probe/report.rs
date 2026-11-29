@@ -88,9 +88,11 @@ pub(crate) const CACHE_DIGEST_SCRIPT: &str = concat!(
     "if ! find . -type f -print0 > \"$tmp/files\"; then exit 1; fi; ",
     "if ! LC_ALL=C sort -z \"$tmp/files\" > \"$tmp/sorted\"; then exit 1; fi; ",
     "if ! xargs -0 -r sha256sum < \"$tmp/sorted\" > \"$tmp/hashes\"; then exit 1; fi; ",
-    "if ! find . -type l -printf 'link %P -> %l\\n' > \"$tmp/links-raw\"; then exit 1; fi; ",
-    "if ! LC_ALL=C sort \"$tmp/links-raw\" > \"$tmp/links\"; then exit 1; fi; ",
-    "cat \"$tmp/hashes\" \"$tmp/links\" | sha256sum | cut -d' ' -f1); then ",
+    "if ! find . -type l -printf 'link %P\\0%l\\0' > \"$tmp/links-raw\"; then exit 1; fi; ",
+    "if ! LC_ALL=C sort -z \"$tmp/links-raw\" > \"$tmp/links\"; then exit 1; fi; ",
+    "if ! cat \"$tmp/hashes\" \"$tmp/links\" > \"$tmp/all\"; then exit 1; fi; ",
+    "if ! sha256sum < \"$tmp/all\" > \"$tmp/digest\"; then exit 1; fi; ",
+    "cut -d' ' -f1 \"$tmp/digest\"); then ",
     "printf 'cache_digest=%s\\n' \"$digest\"; else printf 'cache_digest=unavailable\\n'; fi; ",
     "else printf 'cache_digest=unavailable\\n'; fi; "
 );
@@ -301,6 +303,15 @@ mod tests {
         dir.write(relative, contents).map_err(|err| err.to_string())
     }
 
+    /// Creates a symlink `link` with `target` under `root`.
+    fn symlink(root: &TempDir, target: &str, link: &str) -> Result<(), String> {
+        let path = camino::Utf8Path::from_path(root.path())
+            .ok_or_else(|| String::from("temp path is not UTF-8"))?;
+        let dir =
+            Dir::open_ambient_dir(path, ambient_authority()).map_err(|err| err.to_string())?;
+        dir.symlink(target, link).map_err(|err| err.to_string())
+    }
+
     #[test]
     fn the_cache_identity_depends_on_contents_not_the_mount_path() {
         let first = TempDir::new().expect("first temp dir");
@@ -316,6 +327,19 @@ mod tests {
         assert_ne!(
             left,
             digest(second.path(), None).expect("changed second digest")
+        );
+
+        // A newline inside a symlink target must not be able to imitate a
+        // second record: one link to `b\nlink c -> d` is not the pair
+        // `a -> b` and `c -> d`.
+        let nested = TempDir::new().expect("nested temp dir");
+        let split = TempDir::new().expect("split temp dir");
+        symlink(&nested, "b\nlink c -> d", "a").expect("nested link");
+        symlink(&split, "b", "a").expect("first split link");
+        symlink(&split, "d", "c").expect("second split link");
+        assert_ne!(
+            digest(nested.path(), None).expect("nested digest"),
+            digest(split.path(), None).expect("split digest")
         );
     }
 

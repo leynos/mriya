@@ -101,6 +101,20 @@ fn a_cache_observation_round_trips_every_state() {
 }
 
 #[test]
+fn a_legacy_cache_without_a_digest_uses_the_mount_status() {
+    let mounted: CacheObservation =
+        serde_json::from_str(r#"{"state":"warm","size_bytes":7,"mounted":true,"saved_bytes":0}"#)
+            .expect("a legacy mounted observation parses");
+    assert_eq!(mounted.content_digest, CacheDigest::Unavailable);
+
+    let unmounted: CacheObservation = serde_json::from_str(
+        r#"{"state":"absent","size_bytes":0,"mounted":false,"saved_bytes":0}"#,
+    )
+    .expect("a legacy unmounted observation parses");
+    assert_eq!(unmounted.content_digest, CacheDigest::Absent);
+}
+
+#[test]
 fn guest_architectures_map_from_the_strings_a_guest_reports() {
     assert_eq!(
         GuestArchitecture::from_report(" x86_64 "),

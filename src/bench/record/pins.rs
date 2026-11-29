@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The source tree a workload ran against.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -155,8 +155,7 @@ pub enum CacheDigest {
 }
 
 /// What the attempt observed about its cache.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CacheObservation {
     /// The cache class the attempt started from.
     pub state: CacheState,
@@ -167,12 +166,50 @@ pub struct CacheObservation {
     /// Bytes written back to the cache when the attempt finished.
     pub saved_bytes: u64,
     /// Reproducible identity of the cache contents before the workload ran.
-    ///
-    /// A record written before this pin existed parses as
-    /// [`CacheDigest::Unavailable`], so it cannot be mistaken for a verified
-    /// cache.
-    #[serde(default)]
     pub content_digest: CacheDigest,
+}
+
+/// The fields a serialized cache observation carries, with the digest optional.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CacheObservationWire {
+    /// The cache class the attempt started from.
+    state: CacheState,
+    /// Bytes the cache held when the attempt started.
+    size_bytes: u64,
+    /// Whether the cache location was confirmed mounted for this attempt.
+    mounted: bool,
+    /// Bytes written back to the cache when the attempt finished.
+    saved_bytes: u64,
+    /// Reproducible identity of the cache's contents, absent before the pin
+    /// existed.
+    #[serde(default)]
+    content_digest: Option<CacheDigest>,
+}
+
+impl<'de> Deserialize<'de> for CacheObservation {
+    /// Reads a cache observation, deriving a missing identity from the mount
+    /// status.
+    ///
+    /// A pre-pin record cannot say whether its contents were read. A mounted
+    /// cache is therefore `unavailable` and an unmounted one is `absent`, so
+    /// the missing fact is never mistaken for a verified identity and an old
+    /// unmounted record still validates.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = CacheObservationWire::deserialize(deserializer)?;
+        let content_digest = wire.content_digest.unwrap_or(if wire.mounted {
+            CacheDigest::Unavailable
+        } else {
+            CacheDigest::Absent
+        });
+        Ok(Self {
+            state: wire.state,
+            size_bytes: wire.size_bytes,
+            mounted: wire.mounted,
+            saved_bytes: wire.saved_bytes,
+            content_digest,
+        })
+    }
 }
 
 /// The provider and product a run used.
