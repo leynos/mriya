@@ -17,6 +17,10 @@ use super::{
     },
 };
 
+mod pending;
+
+use super::pending::PendingCreate;
+
 /// Mutable ledger contents guarded by the ledger's mutex.
 #[derive(Debug)]
 struct LedgerState {
@@ -30,6 +34,10 @@ struct LedgerState {
     warnings: Vec<String>,
     /// Whether a provider allocation may exist without a recorded identifier.
     outcome_unknown: bool,
+    /// The create request currently in flight, if any.
+    pending_create: Option<PendingCreate>,
+    /// Whether formatting the init volume may have started.
+    format_pending: bool,
 }
 
 impl LedgerState {
@@ -54,6 +62,8 @@ impl LedgerState {
             scope: self.scope.clone(),
             entries: self.entries.clone(),
             outcome_unknown: self.outcome_unknown,
+            pending_create: self.pending_create,
+            format_pending: self.format_pending,
         }
     }
 }
@@ -107,6 +117,8 @@ impl ResourceLedger {
                 entries: Vec::new(),
                 warnings: Vec::new(),
                 outcome_unknown: false,
+                pending_create: None,
+                format_pending: false,
             })),
             sink,
         }
@@ -244,16 +256,17 @@ impl ResourceLedger {
     ///
     /// # Parameters
     ///
-    /// - `entries`: resources recorded by the journal.
-    /// - `outcome_unknown`: whether the journal recorded an unresolved create.
+    /// - `restored`: the snapshot read from the journal.
     ///
     /// # Returns
     ///
     /// Nothing; a persistence failure is kept in [`ResourceLedger::warnings`].
-    pub fn restore(&self, entries: Vec<LedgerEntry>, outcome_unknown: bool) {
+    pub fn restore_snapshot(&self, restored: LedgerSnapshot) {
         let mut state = self.lock();
-        state.entries = entries;
-        state.outcome_unknown = outcome_unknown;
+        state.entries = restored.entries;
+        state.outcome_unknown = restored.outcome_unknown;
+        state.pending_create = restored.pending_create;
+        state.format_pending = restored.format_pending;
         let snapshot = state.snapshot();
         if let Err(err) = self.persist(&snapshot) {
             state.warnings.push(err.message);

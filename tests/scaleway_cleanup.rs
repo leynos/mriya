@@ -41,6 +41,12 @@ use tokio::runtime::Runtime;
 
 static RUNTIME: LazyLock<Result<Runtime, std::io::Error>> = LazyLock::new(Runtime::new);
 
+/// Result of one live orchestrator run.
+type LiveRunResult = Result<RunOutcome, mriya::RunError<ScalewayBackendError>>;
+
+/// A live run result and the cleanup failure it reported, if any.
+type CapturedRun = (LiveRunResult, Option<CleanupFailure>);
+
 /// Reports why a live scenario did not run and returns from the test.
 macro_rules! skip_live {
     ($($arg:tt)*) => {{
@@ -537,11 +543,7 @@ fn run_with_cache(
     syncer: &Syncer<ProcessCommandRunner>,
     request: &InstanceRequest,
     command: &str,
-) -> (
-    Result<RunOutcome, mriya::RunError<ScalewayBackendError>>,
-    Option<CleanupFailure>,
-    LiveOutcome,
-) {
+) -> Result<CapturedRun, LiveOutcome> {
     let scope = AllocationScope::new(request.zone.clone(), request.project_id.clone());
     let ledger = ResourceLedger::in_memory(scope.clone());
     let orchestrator: RunOrchestrator<ScalewayBackend, ProcessCommandRunner> =
@@ -561,21 +563,26 @@ fn run_with_cache(
         captured = Some((result, cleanup));
         Ok(())
     });
-    let (result, cleanup) = captured.expect("the inventory always runs the scenario");
-    (result, cleanup, inventory)
+    match (captured, inventory) {
+        (Some(pair), LiveOutcome::Passed) => Ok(pair),
+        (_, outcome) => Err(outcome),
+    }
 }
 
-#[test]
-fn a_retained_cache_keeps_its_marker_across_runs() {
-    let backend = require_live!(backend());
-    let syncer = require_live!(live_syncer());
-    let request = require_live!(default_request(&backend));
+/// Removes the scenario cache, failing the test when removal itself fails.
+fn remove_cache_or_fail(
+    backend: &ScalewayBackend,
+    cache: &VolumeHandle,
+    cache_ledger: &ResourceLedger,
+    label: &str,
+) {
+    if let Err(reason) = always_remove_cache(backend, cache, cache_ledger) {
+        LiveOutcome::Failed(reason).enforce(label);
+    }
+}
 
-    let (cache, cache_ledger) =
-        require_cache_live!(create_cache(&backend, "mriya-live-marker-cache", &request));
-
-    // `mriya init` formats the volume; this scenario does it inside the first
-    // run so it can also write the marker.
+/// Returns the commands that format the cache, write its marker, and read it.
+fn marker_commands(cache: &VolumeHandle) -> (String, String) {
     let device = format!("/dev/disk/by-id/scsi-0SCW_BSSD_{id}", id = cache.id);
     let write_command = format!(
         "sudo mkfs.ext4 -F {device} && sudo mount {device} /mriya && \
@@ -583,47 +590,47 @@ fn a_retained_cache_keeps_its_marker_across_runs() {
     );
     let read_command =
         String::from("cat /mriya/mriya-marker | grep -q mriya-cache-marker && echo survived");
+    (write_command, read_command)
+}
 
-    let mut request_with_cache = request;
-    request_with_cache.volume_id = Some(cache.id.clone());
+/// Inputs for one cache-marker run.
+#[derive(Clone, Copy)]
+struct MarkerRun<'a> {
+    /// Live backend.
+    backend: &'a ScalewayBackend,
+    /// SSH syncer used by the orchestrator.
+    syncer: &'a Syncer<ProcessCommandRunner>,
+    /// Instance request with the cache attached.
+    request: &'a InstanceRequest,
+    /// Remote command to execute.
+    command: &'a str,
+    /// Cache created for the scenario.
+    cache: &'a VolumeHandle,
+    /// Ledger that owns the cache.
+    cache_ledger: &'a ResourceLedger,
+    /// Scenario label used in a failure report.
+    label: &'a str,
+}
 
-    let (first, first_cleanup, first_inventory) =
-        run_with_cache(&backend, &syncer, &request_with_cache, &write_command);
-    if let Some(outcome) = run_permission_reason(&first) {
-        let removal = always_remove_cache(&backend, &cache, &cache_ledger);
-        // A cache this test created must be removed even when the scenario
-        // cannot run; a failed removal is a real residue, not a skip.
-        match removal {
-            Ok(()) => {
-                first_inventory.enforce("marker write");
-                outcome.enforce("marker write");
-            }
-            Err(reason) => LiveOutcome::Failed(reason).enforce("marker write"),
+/// Runs one marker case and removes the cache if inventory setup fails.
+fn run_marker_case(case: MarkerRun<'_>) -> Option<CapturedRun> {
+    match run_with_cache(case.backend, case.syncer, case.request, case.command) {
+        Ok(pair) => Some(pair),
+        Err(outcome) => {
+            remove_cache_or_fail(case.backend, case.cache, case.cache_ledger, case.label);
+            outcome.enforce(case.label);
+            None
         }
-        return;
     }
+}
 
-    // Both runs are captured before anything panics: an assertion failure must
-    // not strand the cache this test created.
-    // A failed first run is not retried; the assertions below report it.
-    let first_wrote = first
-        .as_ref()
-        .is_ok_and(|written| written.output.exit_code == Some(0));
-    let (second, second_cleanup, second_inventory) = if first_wrote {
-        run_with_cache(&backend, &syncer, &request_with_cache, &read_command)
-    } else {
-        (
-            Err(mriya::RunError::Provision(ScalewayBackendError::Provider {
-                message: String::from("the first run did not complete"),
-            })),
-            None,
-            LiveOutcome::Passed,
-        )
-    };
-    let removal = always_remove_cache(&backend, &cache, &cache_ledger);
-
-    first_inventory.enforce("first marker run");
-    second_inventory.enforce("second marker run");
+/// Asserts both marker runs succeeded and left no cleanup failure.
+fn assert_marker_survived(
+    first: LiveRunResult,
+    first_cleanup: Option<&CleanupFailure>,
+    second: LiveRunResult,
+    second_cleanup: Option<&CleanupFailure>,
+) {
     let written = first.expect("the first run must write the marker");
     assert_eq!(
         written.output.exit_code,
@@ -641,8 +648,79 @@ fn a_retained_cache_keeps_its_marker_across_runs() {
         read.output.stdout
     );
     assert!(second_cleanup.is_none(), "{second_cleanup:?}");
+}
+
+#[test]
+fn a_retained_cache_keeps_its_marker_across_runs() {
+    let backend = require_live!(backend());
+    let syncer = require_live!(live_syncer());
+    let request = require_live!(default_request(&backend));
+
+    let (cache, cache_ledger) =
+        require_cache_live!(create_cache(&backend, "mriya-live-marker-cache", &request));
+
+    // `mriya init` formats the volume; this scenario does it inside the first
+    // run so it can also write the marker.
+    let (write_command, read_command) = marker_commands(&cache);
+
+    let mut request_with_cache = request;
+    request_with_cache.volume_id = Some(cache.id.clone());
+
+    let Some((first, first_cleanup)) = run_marker_case(MarkerRun {
+        backend: &backend,
+        syncer: &syncer,
+        request: &request_with_cache,
+        command: &write_command,
+        cache: &cache,
+        cache_ledger: &cache_ledger,
+        label: "first marker run",
+    }) else {
+        return;
+    };
+    if let Some(outcome) = run_permission_reason(&first) {
+        // A cache this test created must be removed even when the scenario
+        // cannot run; a failed removal is a real residue, not a skip.
+        remove_cache_or_fail(&backend, &cache, &cache_ledger, "marker write");
+        outcome.enforce("marker write");
+        return;
+    }
+
+    // Both runs are captured before anything panics: an assertion failure must
+    // not strand the cache this test created.
+    // A failed first run is not retried; the assertions below report it.
+    let first_wrote = first
+        .as_ref()
+        .is_ok_and(|written| written.output.exit_code == Some(0));
+    let second = if first_wrote {
+        run_marker_case(MarkerRun {
+            backend: &backend,
+            syncer: &syncer,
+            request: &request_with_cache,
+            command: &read_command,
+            cache: &cache,
+            cache_ledger: &cache_ledger,
+            label: "second marker run",
+        })
+    } else {
+        Some((
+            Err(mriya::RunError::Provision(ScalewayBackendError::Provider {
+                message: String::from("the first run did not complete"),
+            })),
+            None,
+        ))
+    };
+    let Some((second_result, second_cleanup)) = second else {
+        return;
+    };
+    let removal = always_remove_cache(&backend, &cache, &cache_ledger);
 
     if let Err(reason) = removal {
         LiveOutcome::Failed(reason).enforce("marker cache removal");
     }
+    assert_marker_survived(
+        first,
+        first_cleanup.as_ref(),
+        second_result,
+        second_cleanup.as_ref(),
+    );
 }

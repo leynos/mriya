@@ -26,8 +26,8 @@ use crate::{
     cleanup::{CleanupFailure, CleanupReport},
     config::ScalewayConfig,
     janitor::TEST_RUN_ID_ENV,
-    ownership::{Disposition, ResourceLedger, ResourceRef},
-    scaleway::lifecycle::{CacheAttachment, records::record_server_creation},
+    ownership::{Disposition, PendingCreate, ResourceLedger, ResourceRef},
+    scaleway::lifecycle::{CacheAttachment, models::ServerModel, records::record_server_creation},
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
@@ -201,6 +201,99 @@ struct CacheTarget<'a> {
     server: &'a crate::scaleway::lifecycle::models::ServerModel,
 }
 
+/// Clears an in-flight create, keeping the journal unresolved on failure.
+fn settle_failed_create(ledger: &ResourceLedger) {
+    if ledger.clear_pending_create().is_err() {
+        ledger.mark_outcome_unknown();
+    }
+}
+
+impl ScalewayBackend {
+    /// Validates a create and durably records its in-flight intent.
+    async fn begin_server_create(
+        &self,
+        request: &InstanceRequest,
+        ledger: &ResourceLedger,
+    ) -> Result<String, ScalewayBackendError> {
+        request.validate()?;
+        ledger
+            .persist_initial()
+            .map_err(|error| ScalewayBackendError::Journal {
+                message: error.message,
+            })?;
+        // The POST may be applied even if this process dies before the
+        // response is recorded, so the in-flight request is durable first.
+        ledger
+            .mark_pending_create(PendingCreate::Server)
+            .map_err(|error| ScalewayBackendError::Journal {
+                message: error.message,
+            })?;
+        let image_id = self.resolve_image_for_create(request).await?;
+        ledger.record(
+            ResourceRef::image(&image_id, &request.zone),
+            Disposition::Borrowed,
+        );
+        Ok(image_id)
+    }
+
+    /// Records a created server, attaches its cache, and powers it on.
+    async fn finish_server_create(
+        &self,
+        request: &InstanceRequest,
+        ledger: &ResourceLedger,
+        server: ServerModel,
+    ) -> Result<InstanceHandle, ScalewayBackendError> {
+        record_server_creation(&server, ledger);
+        // Drop the in-flight marker; if the journal cannot record that, keep
+        // reconciling rather than treat the create as settled.
+        settle_failed_create(ledger);
+
+        let handle = InstanceHandle {
+            id: server.id.clone(),
+            zone: request.zone.clone(),
+        };
+
+        // A create response may omit the root volume. Refresh before the cache
+        // is attached so the root is recorded as owned, rather than being
+        // classified as borrowed at cleanup and preserved.
+        let root_refresh = if request.volume_id.is_some() && server.root_volume().is_none() {
+            Some(
+                self.get_server(&ResourceRef::server(&handle.id, &request.zone))
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let current = root_refresh.as_ref().unwrap_or(&server);
+        self.attach_cache_if_configured(
+            request,
+            CacheTarget {
+                handle: &handle,
+                server: current,
+            },
+            ledger,
+        )
+        .await?;
+
+        let snapshot = current.snapshot();
+        self.power_on_if_needed(&Zone::from(request.zone.as_str()), &snapshot)
+            .await?;
+
+        // Powering on is when a routed public IP is attached. Recording it now
+        // keeps it owned rather than letting cleanup classify it as a borrowed
+        // address it must preserve. A refresh failure is not fatal: the server
+        // and root volume are already recorded, and the run can continue.
+        if let Ok(powered_on) = self
+            .get_server(&ResourceRef::server(&handle.id, &request.zone))
+            .await
+        {
+            record_server_creation(&powered_on, ledger);
+        }
+
+        Ok(handle)
+    }
+}
+
 impl Backend for ScalewayBackend {
     type Error = ScalewayBackendError;
 
@@ -210,19 +303,7 @@ impl Backend for ScalewayBackend {
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
-            request.validate()?;
-            ledger
-                .persist_initial()
-                .map_err(|error| ScalewayBackendError::Journal {
-                    message: error.message,
-                })?;
-
-            let image_id = self.resolve_image_for_create(request).await?;
-            ledger.record(
-                ResourceRef::image(&image_id, &request.zone),
-                Disposition::Borrowed,
-            );
-
+            let image_id = self.begin_server_create(request, ledger).await?;
             let server = match self
                 .create_instance_stopped(request, &image_id, ledger)
                 .await
@@ -232,54 +313,12 @@ impl Backend for ScalewayBackend {
                     ledger.mark_outcome_unknown();
                     return Err(error);
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    settle_failed_create(ledger);
+                    return Err(error);
+                }
             };
-            record_server_creation(&server, ledger);
-
-            let handle = InstanceHandle {
-                id: server.id.clone(),
-                zone: request.zone.clone(),
-            };
-
-            // A create response may omit the root volume. Refresh before the
-            // cache is attached so the root is recorded as owned, rather than
-            // being classified as borrowed at cleanup and preserved.
-            let root_refresh = if request.volume_id.is_some() && server.root_volume().is_none() {
-                Some(
-                    self.get_server(&ResourceRef::server(&handle.id, &request.zone))
-                        .await?,
-                )
-            } else {
-                None
-            };
-            let current = root_refresh.as_ref().unwrap_or(&server);
-            self.attach_cache_if_configured(
-                request,
-                CacheTarget {
-                    handle: &handle,
-                    server: current,
-                },
-                ledger,
-            )
-            .await?;
-
-            let snapshot = current.snapshot();
-            self.power_on_if_needed(&Zone::from(request.zone.as_str()), &snapshot)
-                .await?;
-
-            // Powering on is when a routed public IP is attached. Recording it
-            // now keeps it owned rather than letting cleanup classify it as a
-            // borrowed address it must preserve. A refresh failure is not
-            // fatal: the server and root volume are already recorded, and the
-            // run can continue.
-            if let Ok(powered_on) = self
-                .get_server(&ResourceRef::server(&handle.id, &request.zone))
-                .await
-            {
-                record_server_creation(&powered_on, ledger);
-            }
-
-            Ok(handle)
+            self.finish_server_create(request, ledger, server).await
         })
     }
 

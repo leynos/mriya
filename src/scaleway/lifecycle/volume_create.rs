@@ -16,6 +16,7 @@ use crate::{
         AllocationScope,
         AllocationTag,
         Disposition,
+        PendingCreate,
         ResourceKind,
         ResourceLedger,
         ResourceRef,
@@ -149,6 +150,13 @@ impl ScalewayBackend {
             .map_err(|error| ScalewayBackendError::Journal {
                 message: error.message,
             })?;
+        // A crash during the POST must leave a record that the request was in
+        // flight, so recovery does not treat an empty listing as settled.
+        ledger
+            .mark_pending_create(PendingCreate::Volume)
+            .map_err(|error| ScalewayBackendError::Journal {
+                message: error.message,
+            })?;
 
         let handle = match self.create_or_reconcile_volume(request, ledger).await {
             Ok(handle) => handle,
@@ -156,7 +164,12 @@ impl ScalewayBackend {
                 ledger.mark_outcome_unknown();
                 return Err(error);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if ledger.clear_pending_create().is_err() {
+                    ledger.mark_outcome_unknown();
+                }
+                return Err(error);
+            }
         };
         if let Err(error) = ledger.record_durable(
             ResourceRef::instance_volume(&handle.id, &handle.zone),
@@ -168,6 +181,9 @@ impl ScalewayBackend {
             return Err(ScalewayBackendError::Journal {
                 message: error.to_string(),
             });
+        }
+        if ledger.clear_pending_create().is_err() {
+            ledger.mark_outcome_unknown();
         }
         Ok(handle)
     }

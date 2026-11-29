@@ -226,6 +226,26 @@ fn retain_configured_volume(ledger: &ResourceLedger, configured: Option<&str>) {
     }
 }
 
+/// Preserves an init volume whose formatting may have completed.
+///
+/// A crash after mkfs but before the promotion was written leaves the journal
+/// with `format_pending` set and the volume marked owned. Recovery must treat
+/// that volume as retained: it may already hold the user's cache data.
+fn preserve_formatted_volume(ledger: &ResourceLedger) {
+    if !ledger.has_format_pending() {
+        return;
+    }
+    for entry in ledger.entries_with(Disposition::Owned) {
+        if entry.resource.kind() == ResourceKind::InstanceVolume {
+            let _promotion = ledger.promote(
+                ResourceKind::InstanceVolume,
+                entry.resource.id(),
+                Disposition::Retained,
+            );
+        }
+    }
+}
+
 /// Result of replaying one journal.
 enum ReplayOutcome {
     /// Cleanup verified every postcondition and the journal is removed.
@@ -265,6 +285,7 @@ impl Recovery<'_> {
                 .or_else(|| self.configured.map(str::to_owned))
                 .as_deref(),
         );
+        preserve_formatted_volume(&ledger);
         // The first signal is handled between journals; only a second signal
         // stops cleanup that has already started, so a replay is not abandoned
         // half-way through.

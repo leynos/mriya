@@ -22,6 +22,8 @@ pub(crate) struct Knobs {
     pub(crate) fail_power_on: bool,
     /// Create servers without a root volume.
     pub(crate) omit_root_volume: bool,
+    /// Allocate the root volume but omit it from the create response.
+    pub(crate) omit_root_from_response: bool,
     /// Create the root volume through the Block Storage API (`sbs_volume`)
     /// instead of the Instances API (`b_ssd`).
     pub(crate) sbs_root_volume: bool,

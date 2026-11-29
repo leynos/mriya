@@ -1,12 +1,13 @@
 //! Provider resource references, dispositions, and allocation scope types.
 //!
-//! These types are the vocabulary the ownership ledger and its recovery
-//! journal share. They name *what* mriya allocated, *where* it lives, and
-//! *how* mriya came to hold it, without depending on any provider client.
+//! These types name what mriya allocated, where it lives, and how mriya came
+//! to hold it, without depending on any provider client.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+use crate::ownership::pending::PendingCreate;
 
 /// Prefix applied to the tag that correlates every resource of one run.
 pub const ALLOCATION_TAG_PREFIX: &str = "mriya-alloc-";
@@ -387,4 +388,11 @@ pub struct LedgerSnapshot {
     /// Whether an allocation may exist without a recorded identifier.
     #[serde(default)]
     pub outcome_unknown: bool,
+    /// The create request currently in flight, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_create: Option<PendingCreate>,
+    /// Whether formatting the init volume may have started. Recovery preserves
+    /// the volume while this is set, because it may already hold user data.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub format_pending: bool,
 }

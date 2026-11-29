@@ -16,9 +16,11 @@
 //! cannot be persisted.
 
 mod ledger;
+mod pending;
 mod sink;
 
 pub use ledger::ResourceLedger;
+pub use pending::PendingCreate;
 pub use sink::{LedgerError, LedgerPersistError, LedgerSink};
 pub use types::{
     ALLOCATION_TAG_PREFIX,

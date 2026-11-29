@@ -8,7 +8,14 @@
 
 use super::models::{ServerModel, VolumeModel};
 use crate::{
-    ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef, StorageFamily},
+    ownership::{
+        Disposition,
+        LedgerPersistError,
+        ResourceKind,
+        ResourceLedger,
+        ResourceRef,
+        StorageFamily,
+    },
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -123,9 +130,12 @@ pub(in crate::scaleway) fn record_server_creation(server: &ServerModel, ledger: 
 /// creation does not establish ownership of every address attached later.
 /// An unrecorded *volume* stays `Borrowed`: it may be a user's, attached after
 /// mriya read the server.
-pub(in crate::scaleway) fn classify_unrecorded(server: &ServerModel, ledger: &ResourceLedger) {
-    record_unrecorded_volumes(server, ledger);
-    record_unrecorded_ips(server, ledger);
+pub(in crate::scaleway) fn classify_unrecorded(
+    server: &ServerModel,
+    ledger: &ResourceLedger,
+) -> Result<(), LedgerPersistError> {
+    record_unrecorded_volumes(server, ledger)?;
+    record_unrecorded_ips(server, ledger)
 }
 
 /// Records every volume the ledger has not seen.
@@ -135,23 +145,43 @@ pub(in crate::scaleway) fn classify_unrecorded(server: &ServerModel, ledger: &Re
 /// its root — still treats it as owned and deletes it. Any other unrecorded
 /// volume stays borrowed: it may have been attached by the user after Mriya
 /// read the server.
-fn record_unrecorded_volumes(server: &ServerModel, ledger: &ResourceLedger) {
+fn record_unrecorded_volumes(
+    server: &ServerModel,
+    ledger: &ResourceLedger,
+) -> Result<(), LedgerPersistError> {
     let zone = ledger.scope().zone;
     for (index, volume) in &server.volumes {
-        let resource = volume_ref(volume, &zone);
-        if ledger.find(resource.kind(), resource.id()).is_none() {
-            let disposition = if index == "0" {
-                Disposition::Owned
-            } else {
-                Disposition::Borrowed
-            };
-            ledger.record(resource, disposition);
-        }
+        record_unrecorded_volume(ledger, volume, &zone, index)?;
     }
+    Ok(())
+}
+
+/// Records one unrecorded volume with the disposition its index implies.
+fn record_unrecorded_volume(
+    ledger: &ResourceLedger,
+    volume: &VolumeModel,
+    zone: &str,
+    index: &str,
+) -> Result<(), LedgerPersistError> {
+    let resource = volume_ref(volume, zone);
+    if ledger.find(resource.kind(), resource.id()).is_some() {
+        return Ok(());
+    }
+    let disposition = if index == "0" {
+        Disposition::Owned
+    } else {
+        Disposition::Borrowed
+    };
+    ledger
+        .record_durable(resource, disposition)
+        .map_err(|error| LedgerPersistError::new(error.to_string()))
 }
 
 /// Records every public IP the ledger has not seen, by allocation ownership.
-fn record_unrecorded_ips(server: &ServerModel, ledger: &ResourceLedger) {
+fn record_unrecorded_ips(
+    server: &ServerModel,
+    ledger: &ResourceLedger,
+) -> Result<(), LedgerPersistError> {
     let zone = ledger.scope().zone;
     for ip in server.ip_allocations() {
         if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
@@ -164,11 +194,14 @@ fn record_unrecorded_ips(server: &ServerModel, ledger: &ResourceLedger) {
         } else {
             Disposition::Borrowed
         };
-        ledger.record(
-            ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
-            disposition,
-        );
+        ledger
+            .record_durable(
+                ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
+                disposition,
+            )
+            .map_err(|error| LedgerPersistError::new(error.to_string()))?;
     }
+    Ok(())
 }
 
 /// Returns the disposition recorded for an attached volume.

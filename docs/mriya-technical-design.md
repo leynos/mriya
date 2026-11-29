@@ -42,7 +42,8 @@ clustered hermetic test system like Maelstrom, `mriya` is intentionally
 constrained:
 
 - exactly **one VM per run**,
-- **ephemeral by default** (VMs never persist across runs),
+- **ephemeral by default** (VMs never persist across runs; a cache volume can
+  persist by design),
 - a **Git-aware rsync** of the current working tree,
 - a single remote command whose exit status becomes `mriya`’s exit status when
   cleanup succeeds; a cleanup failure exits 1 and keeps the remote status in

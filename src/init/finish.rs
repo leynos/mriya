@@ -56,6 +56,10 @@ where
                 .finish_unrecorded_retention(context, volume, error)
                 .await);
         }
+        // The retained disposition is the durable safety marker now; a
+        // leftover format flag is harmless because recovery only uses it to
+        // preserve an owned volume.
+        let _cleared = ledger.clear_format_pending();
         let warnings = self.cleanup_retained(context, volume).await?;
         self.write_retained(context, volume, warnings)
     }

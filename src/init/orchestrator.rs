@@ -187,12 +187,29 @@ where
             return Err(StepFailure::Cancelled);
         }
 
+        // Persist the formatting transition before mkfs starts: a crash after
+        // this point must make recovery preserve the volume, because it may
+        // already hold the user's data.
+        if let Err(error) = ledger.mark_format_pending() {
+            return Err(StepFailure::Error(InitError::Ledger(format!(
+                "the format transition could not be recorded: {message}",
+                message = error.message
+            ))));
+        }
+
         match self.format_volume(&networking, &volume.id) {
             Ok(()) => Ok(()),
             // A signal kills the format child, so a non-zero status is an
             // interruption rather than a formatting defect.
             Err(_) if cancellation.is_cancelled() => Err(StepFailure::Cancelled),
-            Err(error) => Err(StepFailure::Error(error)),
+            Err(error) => {
+                // A failed format leaves the volume unformatted; clearing the
+                // marker lets failure cleanup delete it. If the clear cannot
+                // be written the journal keeps the marker and recovery
+                // preserves the volume instead, which is the safe direction.
+                let _cleared = ledger.clear_format_pending();
+                Err(StepFailure::Error(error))
+            }
         }
     }
 

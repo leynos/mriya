@@ -98,6 +98,27 @@ fn an_unconfigured_retained_volume_keeps_the_journal() {
 }
 
 #[test]
+fn recovery_preserves_a_volume_whose_formatting_started() {
+    let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
+    ledger.record(
+        ResourceRef::instance_volume("vol-1", "fr-par-1"),
+        Disposition::Owned,
+    );
+    ledger
+        .mark_format_pending()
+        .expect("the in-memory journal accepts the marker");
+
+    preserve_formatted_volume(&ledger);
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-1")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Retained)
+    );
+}
+
+#[test]
 fn recovery_retains_only_the_configured_owned_volume() {
     let configured = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
     configured.record(

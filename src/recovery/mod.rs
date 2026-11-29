@@ -94,6 +94,12 @@ pub struct JournalRecord {
     /// reconciled the tag, because the allocation may still appear.
     #[serde(default)]
     pub outcome_unknown: bool,
+    /// The create request currently in flight, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_create: Option<crate::ownership::PendingCreate>,
+    /// Whether formatting the init volume may have started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub format_pending: bool,
     /// Process that owns this journal, when it could be identified.
     ///
     /// Recovery refuses to clean a journal whose owner is still running: a live
@@ -113,6 +119,8 @@ impl JournalRecord {
             scope: snapshot.scope.clone(),
             entries: snapshot.entries.clone(),
             outcome_unknown: snapshot.outcome_unknown,
+            pending_create: snapshot.pending_create,
+            format_pending: snapshot.format_pending,
             owner: None,
         }
     }
@@ -130,8 +138,25 @@ impl JournalRecord {
     /// flag, so replaying cleanup acts on exactly what the journal recorded.
     #[must_use]
     pub fn into_ledger(self, journal: Arc<dyn LedgerSink>) -> ResourceLedger {
-        let ledger = ResourceLedger::with_tag(self.scope, self.allocation, Some(journal));
-        ledger.restore(self.entries, self.outcome_unknown);
+        let Self {
+            allocation,
+            scope,
+            entries,
+            outcome_unknown,
+            pending_create,
+            format_pending,
+            ..
+        } = self;
+        let restored = crate::ownership::LedgerSnapshot {
+            allocation: allocation.clone(),
+            scope: scope.clone(),
+            entries,
+            outcome_unknown,
+            pending_create,
+            format_pending,
+        };
+        let ledger = ResourceLedger::with_tag(scope, allocation, Some(journal));
+        ledger.restore_snapshot(restored);
         ledger
     }
 }

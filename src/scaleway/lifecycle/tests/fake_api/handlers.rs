@@ -46,7 +46,14 @@ pub(super) fn create_server(state: &mut FakeState, zone: &str, request: &Request
         // The create is applied; the caller will see a closed connection.
         return Response::empty(0);
     }
-    Response::json(201, &json!({ "server": server_json(&server) }))
+    let response_server = if state.knobs.omit_root_from_response {
+        let mut rendered = server.clone();
+        rendered.volumes.clear();
+        rendered
+    } else {
+        server
+    };
+    Response::json(201, &json!({ "server": server_json(&response_server) }))
 }
 
 /// Creates the server's root volume unless the scenario omits it.

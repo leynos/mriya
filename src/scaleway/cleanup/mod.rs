@@ -11,6 +11,8 @@
 //! confirmed absence is success, and an authentication or authorization
 //! failure is a failure, never a silent pass.
 
+mod reconcile;
+
 use crate::{
     backend::InstanceHandle,
     cleanup::{CleanupFailure, CleanupReport},
@@ -21,7 +23,7 @@ use crate::{
         cleanup_support::{CleanupAccumulator, DetachOutcome, DetachSet, VolumeState, owned_ids},
         lifecycle::{
             models::{Presence, ServerModel},
-            records::{classify_unrecorded, record_server_creation, volume_ref},
+            records::{classify_unrecorded, volume_ref},
         },
     },
 };
@@ -62,78 +64,6 @@ impl ScalewayBackend {
         Err(failure)
     }
 
-    /// Records a server found by tag when the ledger has no server identifier.
-    ///
-    /// This is the recovery path for an interrupted allocation: the tag was
-    /// persisted before the create request, and the server it found is ours.
-    async fn reconcile_missing_server(
-        &self,
-        ledger: &ResourceLedger,
-        acc: &mut CleanupAccumulator,
-    ) {
-        if !ledger.entries_of(ResourceKind::Server).is_empty() {
-            return;
-        }
-        let scope = ledger.scope();
-        let found = if ledger.has_unknown_outcome() {
-            // An unknown create may still be settling, so use the bounded
-            // polling reconciliation rather than one listing.
-            self.reconcile_server(&ledger.tag(), &scope).await
-        } else {
-            self.find_server_by_tag(&ledger.tag(), &scope).await
-        };
-        match found {
-            Ok(Some(server)) => record_server_creation(&server, ledger),
-            // An unresolved outcome is reported by the volume reconciliation:
-            // `init` may have created a volume but no server yet, so a missing
-            // server is not by itself a failure.
-            Ok(None) => {}
-            Err(error) => acc.add_cause(format!("server reconciliation failed: {error}")),
-        }
-    }
-
-    /// Records a volume found by tag when an interrupted create recorded none.
-    ///
-    /// Without this lookup the outcome could be resolved and the journal
-    /// removed while a volume the provider accepted stayed allocated. A lookup
-    /// failure leaves the unknown-outcome flag set, so the journal survives
-    /// until a later recovery can reconcile it.
-    async fn reconcile_missing_volume(
-        &self,
-        ledger: &ResourceLedger,
-        acc: &mut CleanupAccumulator,
-    ) {
-        // Only an unresolved create can have produced a volume without a
-        // record. A normal run with an SBS root holds that root as a Block
-        // volume and must not spend the reconciliation budget here.
-        let unresolved = ledger.has_unknown_outcome();
-        if !unresolved || !ledger.entries_of(ResourceKind::Server).is_empty() {
-            return;
-        }
-        if !ledger.entries_of(ResourceKind::InstanceVolume).is_empty() {
-            return;
-        }
-        let scope = ledger.scope();
-        match self.reconcile_volume(&ledger.tag(), &scope).await {
-            Ok(Some(volume)) => {
-                let zone = if volume.zone.trim().is_empty() {
-                    scope.zone.clone()
-                } else {
-                    volume.zone.clone()
-                };
-                ledger.record(
-                    ResourceRef::instance_volume(&volume.id, &zone),
-                    crate::ownership::Disposition::Owned,
-                );
-            }
-            Ok(None) => acc.add_cause(format!(
-                "allocation outcome unknown: no server or volume matched tag {tag}",
-                tag = ledger.tag()
-            )),
-            Err(error) => acc.add_cause(format!("volume reconciliation failed: {error}")),
-        }
-    }
-
     /// Cleans one owned server, if the provider still has it.
     async fn clean_owned_server(
         &self,
@@ -157,7 +87,14 @@ impl ScalewayBackend {
         match self.server_presence(server_ref, &acc.project_id).await {
             Ok(Presence::ConfirmedAbsent) => acc.removed(server_ref.clone()),
             Ok(Presence::Present(server)) => {
-                classify_unrecorded(&server, ledger);
+                if let Err(error) = classify_unrecorded(&server, ledger) {
+                    // Deleting the server before its unrecorded root and IPs
+                    // are durable would lose the only way to rediscover them.
+                    acc.add_cause(format!(
+                        "unrecorded resources could not be recorded before deletion: {error}"
+                    ));
+                    return;
+                }
                 self.clean_present_server(&server, ledger, acc).await;
             }
             Err(error) => acc.add(server_ref.clone(), error.to_string()),
