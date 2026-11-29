@@ -14,7 +14,11 @@ use super::{
     base_request,
     http_stub::{Reply, request_body, request_url, with_stub},
 };
-use crate::{backend::InstanceRequest, scaleway::ScalewayBackend};
+use crate::{
+    backend::InstanceRequest,
+    boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault},
+    scaleway::ScalewayBackend,
+};
 
 /// Cache volume identifier used by the creation cases.
 pub(super) const CACHE_ID: &str = "11111111-1111-1111-1111-111111111111";
@@ -24,25 +28,6 @@ pub(super) fn created_server() -> Reply {
     Reply {
         status: 201,
         body: include_str!("fixtures/create-instance.json").to_owned(),
-    }
-}
-
-/// A create response whose body cannot be parsed, leaving the outcome unknown.
-pub(super) fn malformed_create() -> Reply {
-    Reply {
-        status: 201,
-        body: String::from("not a server"),
-    }
-}
-
-/// A server listing carrying the server the ambiguous create may have made.
-///
-/// The name echoes the request's generated name through the stub's `{{name}}`
-/// placeholder, so the exact-name filter accepts it.
-pub(super) fn listed_server() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/listed-mriya-server.json").to_owned(),
     }
 }
 
@@ -59,6 +44,22 @@ pub(super) fn in_use_volume() -> Reply {
     Reply {
         status: 200,
         body: include_str!("fixtures/block-volume-in-use.json").to_owned(),
+    }
+}
+
+/// The single-server instance fixture with root and cache volumes attached.
+pub(super) fn attached_instance() -> Reply {
+    Reply {
+        status: 200,
+        body: include_str!("fixtures/detach-instance.json").to_owned(),
+    }
+}
+
+/// A successful server deletion.
+pub(super) fn deleted() -> Reply {
+    Reply {
+        status: 204,
+        body: String::new(),
     }
 }
 
@@ -110,36 +111,13 @@ pub(super) fn detach_rejected() -> Reply {
     }
 }
 
-/// A stopped server, as seen while tear down powers it off.
-/// The single-server instance fixture with root and cache volumes attached.
-pub(super) fn attached_instance() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/detach-instance.json").to_owned(),
-    }
-}
-
-pub(super) fn stopped_server() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/listed-stopped-instance.json").to_owned(),
-    }
-}
-
-/// A successful server deletion.
-pub(super) fn deleted() -> Reply {
-    Reply {
-        status: 204,
-        body: String::new(),
-    }
-}
-
-/// An empty server listing, ending the disappearance poll.
-pub(super) fn gone() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"servers":[]}"#),
-    }
+/// A local root matching the create fixture.
+pub(super) fn local_plan() -> BootVolumePlan {
+    BootVolumePlan::new(
+        BootVolumeType::Local,
+        10_000_000_000,
+        CompatibilityDefault::default(),
+    )
 }
 
 /// Returns the base request with the cache volume configured.
@@ -193,7 +171,11 @@ async fn create_with_image_id_attaches_before_power_on(
             in_use_volume(),
             action_ok(),
         ],
-        async |backend| backend.create_with_image_id(&request, "img-test").await,
+        async |backend| {
+            backend
+                .create_with_plan_and_image(&request, "img-test", &local_plan())
+                .await
+        },
     )
     .await?;
 
@@ -242,7 +224,7 @@ async fn create_with_image_id_without_a_volume_skips_the_block_api(
         vec![created_server(), action_ok()],
         async |backend| {
             backend
-                .create_with_image_id(&base_request, "img-test")
+                .create_with_plan_and_image(&base_request, "img-test", &local_plan())
                 .await
         },
     )

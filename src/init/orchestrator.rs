@@ -1,20 +1,19 @@
 //! Init orchestration: guarded creation, formatting and ownership-safe cleanup.
 
-use std::fmt::Display;
+use std::{fmt::Display, sync::Arc};
 
 use super::{
     error::InitError,
-    format::{FormatFailure, format_error, format_spawn_failure},
-    recovery::recovery_steps,
+    format::{FormatFailure, format_spawn_failure},
     request::{InitOutcome, InitRequest},
-    rollback::RollbackTarget,
 };
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking},
+    backend::{Backend, InstanceNetworking},
     cache_device,
     config_store::{ConfigStoreError, ConfigWriter},
+    provisioning::ProvisioningReporter,
     sync::{CommandRunner, Syncer},
-    volume::{VolumeBackend, VolumeHandle, VolumeStatus},
+    volume::VolumeBackend,
 };
 
 /// Coordinates volume creation, formatting, and configuration updates.
@@ -26,11 +25,13 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     /// tears the formatter down and deletes that volume, never a previously
     /// configured ID. If deletion fails, the error names the volume and the
     /// `scw block volume delete` command for manual recovery.
-    backend: B,
+    pub(super) backend: B,
     /// Runs the format command on the helper instance over SSH.
-    syncer: Syncer<R>,
+    pub(super) syncer: Syncer<R>,
     /// Records the new volume ID in the configuration file.
-    config_writer: W,
+    pub(super) config_writer: W,
+    /// Optional sink for the boot plan and the created allocation.
+    pub(super) reporter: Option<Arc<dyn ProvisioningReporter>>,
 }
 
 impl<B, R: CommandRunner, W> InitOrchestrator<B, R, W> {
@@ -62,7 +63,20 @@ where
             backend,
             syncer,
             config_writer,
+            reporter: None,
         }
+    }
+
+    /// Installs a reporter for the boot plan and the created allocation.
+    ///
+    /// The reported boot disk is the helper instance's, not the cache volume
+    /// this command formats. For example, wiring a
+    /// [`crate::provisioning::StderrReporter`] makes `mriya init` state the
+    /// helper's boot disk before it creates the cache volume.
+    #[must_use]
+    pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
+        self.reporter = Some(reporter);
+        self
     }
 
     /// Executes the cache volume preparation workflow.
@@ -85,201 +99,21 @@ where
         let file_volume_id = self.config_writer.current_volume_id()?;
         Self::ensure_configurable(request, file_volume_id.as_deref())?;
 
+        self.report_boot_plan(request).await?;
+
         let volume = self.create_ready_volume(request).await?;
 
-        let mut instance_request = request.instance_request.clone();
-        instance_request.volume_id = Some(volume.id.clone());
-        instance_request.cloud_init_user_data = None;
-
-        let handle = match self.backend.create(&instance_request).await {
-            Ok(handle) => handle,
-            Err(source) => return Err(self.rollback_provision_failure(&volume, source).await),
-        };
-
-        if let Err(error) = self.prepare_volume(&handle, &volume).await {
-            return Err(self
-                .rollback(
-                    &volume,
-                    RollbackTarget {
-                        handle: Some(&handle),
-                        cache_may_be_attached: false,
-                    },
-                    error,
-                )
-                .await);
-        }
-
+        let handle = self.provision_formatter(request, &volume).await?;
         self.teardown_formatter(&handle, &volume).await?;
 
-        let config_path = match self
-            .config_writer
-            .write_volume_id(&volume.id, request.overwrite_existing_volume_id)
-        {
-            Ok(path) => path,
-            Err(error) => {
-                let init_error = InitError::Config(error);
-                // A configuration that was renamed but not flushed may already
-                // name the new volume, so deleting it would leave a stale ID.
-                if matches!(
-                    init_error,
-                    InitError::Config(ConfigStoreError::NotDurable { .. })
-                ) {
-                    return Err(init_error);
-                }
-                return Err(self
-                    .rollback(
-                        &volume,
-                        RollbackTarget {
-                            handle: None,
-                            cache_may_be_attached: false,
-                        },
-                        init_error,
-                    )
-                    .await);
-            }
-        };
-
-        let warning = request
-            .environment_volume_id
-            .as_deref()
-            .filter(|effective| *effective != volume.id)
-            .map(|effective| {
-                format!(
-                    "SCW_DEFAULT_VOLUME_ID={effective} still overrides the new default_volume_id={}; unset it to use the new cache volume",
-                    volume.id
-                )
-            });
+        let config_path = self.write_volume_id(&volume, request).await?;
+        let warning = Self::environment_override_warning(&volume, request);
 
         Ok(InitOutcome {
             volume_id: volume.id,
             config_path,
             warning,
         })
-    }
-
-    /// Waits for the formatter, then formats the new volume.
-    ///
-    /// Both steps share one rollback boundary in [`Self::execute`], so a new
-    /// preparation step cannot bypass cleanup by returning early.
-    async fn prepare_volume(
-        &self,
-        handle: &InstanceHandle,
-        volume: &VolumeHandle,
-    ) -> Result<(), InitError<B::Error>> {
-        let networking = self
-            .backend
-            .wait_for_ready(handle)
-            .await
-            .map_err(|source| InitError::Wait {
-                message: source.to_string(),
-                source: Box::new(source),
-            })?;
-        self.format_volume(&networking, &volume.id)
-            .map_err(|failure| format_error(&volume.id, failure))
-    }
-
-    /// Tears the formatter down and deletes the detached volume if needed.
-    ///
-    /// Only a destroy failure proves the cache was detached, so only that
-    /// stage deletes the volume this run created. A stop or detach failure
-    /// leaves the server and volume in an unknown state, so the error is
-    /// reported without touching the volume.
-    async fn teardown_formatter(
-        &self,
-        handle: &InstanceHandle,
-        volume: &VolumeHandle,
-    ) -> Result<(), InitError<B::Error>> {
-        match self.backend.teardown(handle, Some(&volume.id)).await {
-            Ok(()) => Ok(()),
-            Err(failure) if failure.stage == crate::volume::TeardownStage::Destroying => {
-                self.delete_detached_volume(handle, volume, failure).await
-            }
-            Err(failure) => {
-                let recovery = recovery_steps(failure.stage, handle, volume);
-                Err(InitError::FormatterTeardown {
-                    message: format!(
-                        "formatter {} ({}) failed: {}; cache volume {} in zone {}: {recovery}",
-                        handle.id,
-                        failure.stage.as_str(),
-                        failure.source,
-                        volume.id,
-                        volume.zone
-                    ),
-                    source: Box::new(failure.source),
-                })
-            }
-        }
-    }
-
-    /// Deletes the owned volume after the formatter's destroy failed.
-    ///
-    /// The formatter is detached at this stage, so the volume can be removed.
-    /// The destroy failure is reported either way; the manual recovery command
-    /// appears only when this deletion also fails.
-    async fn delete_detached_volume(
-        &self,
-        handle: &InstanceHandle,
-        volume: &VolumeHandle,
-        failure: crate::volume::TeardownFailure<B::Error>,
-    ) -> Result<(), InitError<B::Error>> {
-        let destroy_message = failure.source.to_string();
-        Err(match self.backend.delete_volume(volume).await {
-            Ok(()) => InitError::FormatterTeardown {
-                message: format!(
-                    "{destroy_message}; the detached cache volume {} was deleted; remove formatter {} with `scw instance server delete {} zone={}`",
-                    volume.id, handle.id, handle.id, volume.zone
-                ),
-                source: Box::new(failure.source),
-            },
-            Err(error) => InitError::TeardownAfterDetach {
-                volume_id: volume.id.clone(),
-                zone: volume.zone.clone(),
-                message: format!(
-                    "{destroy_message}; deleting the detached volume {} in zone {} failed: {error}; remove formatter {} with `scw instance server delete {} zone={}`",
-                    volume.id, volume.zone, handle.id, handle.id, volume.zone
-                ),
-                source: Box::new(failure.source),
-            },
-        })
-    }
-
-    /// Creates the cache volume and waits for its documented ready state.
-    ///
-    /// A failure after creation rolls the owned volume back, so a volume that
-    /// never becomes available does not outlive the command that made it.
-    async fn create_ready_volume(
-        &self,
-        request: &InitRequest,
-    ) -> Result<VolumeHandle, InitError<B::Error>> {
-        let volume = self
-            .backend
-            .create_volume(&request.volume)
-            .await
-            .map_err(|source| InitError::Volume(Box::new(source)))?;
-
-        if let Err(source) = self
-            .backend
-            .wait_for_volume_status(&volume.zone, &volume.id, VolumeStatus::Available)
-            .await
-        {
-            let message = source.to_string();
-            let error = InitError::VolumeReady {
-                message,
-                source: Box::new(source),
-            };
-            return Err(self
-                .rollback(
-                    &volume,
-                    RollbackTarget {
-                        handle: None,
-                        cache_may_be_attached: false,
-                    },
-                    error,
-                )
-                .await);
-        }
-
-        Ok(volume)
     }
 
     /// Fails before creating anything when an effective volume ID is already
@@ -341,7 +175,7 @@ where
     /// the root disk and any ancestor, refuses a device that already carries a
     /// filesystem signature, labels the new ext4 filesystem and flushes it.
     /// The single status line is parsed rather than trusting the exit code.
-    fn format_volume(
+    pub(super) fn format_volume(
         &self,
         networking: &InstanceNetworking,
         volume_id: &str,

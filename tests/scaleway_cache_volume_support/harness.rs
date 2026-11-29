@@ -45,7 +45,44 @@ pub(super) struct CacheHarness {
 /// Returns a setup message when the suite is enabled with credentials but the
 /// configuration, backend or sync settings cannot be loaded.
 #[fixture]
-pub(super) fn cache_harness() -> Result<Option<CacheHarness>, String> {
+pub(super) fn cache_harness() -> CacheHarnessGate {
+    match load_cache_harness() {
+        Ok(harness) => CacheHarnessGate::Ready(Box::new(harness)),
+        Err(message) => CacheHarnessGate::Failed(message),
+    }
+}
+
+/// A live dependency that is ready, switched off, or misconfigured.
+///
+/// rstest-bdd 0.6 unwraps `Result` fixtures in the scenario prelude, so an
+/// `Err` would fail the scenario before any step could call `skip!`. The three
+/// outcomes therefore travel in this infallible wrapper, and the steps decide
+/// whether to skip or fail.
+#[derive(Clone)]
+pub(super) enum CacheHarnessGate {
+    /// The suite is enabled and configured; `None` means it is switched off.
+    Ready(Box<Option<CacheHarness>>),
+    /// The suite is enabled but its configuration is broken.
+    Failed(String),
+}
+
+impl CacheHarnessGate {
+    /// Returns the harness, `None` when switched off, or the setup failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns the setup message when the suite is enabled with credentials
+    /// but the configuration, backend or sync settings cannot be loaded.
+    pub(super) fn resolve(self) -> Result<Option<CacheHarness>, String> {
+        match self {
+            Self::Ready(harness) => Ok(*harness),
+            Self::Failed(message) => Err(message),
+        }
+    }
+}
+
+/// Loads the live harness, distinguishing a disabled suite from a broken one.
+fn load_cache_harness() -> Result<Option<CacheHarness>, String> {
     if !integration_enabled() {
         return Ok(None);
     }

@@ -5,27 +5,21 @@
 //! read, polled and deleted through the Block Storage v1 API, because Scaleway
 //! retired new Block Storage creation through the Instances API in April 2025.
 
+mod backend_impl;
 mod error;
 mod lifecycle;
 mod types;
 mod volume;
+mod volume_type;
 
 use std::time::Duration;
 
-use scaleway_rs::ScalewayApi;
+use backend_impl::{PROVIDER_NAME, may_have_created};
 
 use crate::{
-    backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::InstanceRequest,
     config::ScalewayConfig,
     janitor::{TEST_RUN_ID_ENV, TEST_RUN_TAG_PREFIX},
-    volume::{
-        TeardownFailure,
-        VolumeBackend,
-        VolumeHandle,
-        VolumeRequest,
-        VolumeState,
-        VolumeStatus,
-    },
 };
 
 /// Port assumed for SSH readiness probes and the returned networking details.
@@ -35,14 +29,13 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Overall budget for each readiness or teardown wait (five minutes).
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub use error::ScalewayBackendError;
+pub use error::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails, ScalewayBackendError};
+pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider_id};
 
 /// Backend that provisions instances through the Scaleway Instances API and
 /// manages cache volumes through the Block Storage API.
 #[derive(Clone)]
 pub struct ScalewayBackend {
-    /// SDK client used for image lookups; every other call is direct HTTP.
-    api: ScalewayApi,
     /// Base URL for the Instances API calls made by direct HTTP request.
     /// Overridable within the crate so tests can target a loopback server.
     instance_api_base: String,
@@ -61,6 +54,14 @@ pub struct ScalewayBackend {
     poll_interval: Duration,
     /// Deadline applied to each wait before a timeout error is returned.
     wait_timeout: Duration,
+    /// Optional benchmark sink that receives the identifiers of the resources
+    /// this backend creates and tears down.
+    ///
+    /// `None` on every ordinary run. The sink is constructor-injected rather
+    /// than added to the `Backend` port because only a benchmark needs it, and
+    /// a port that returned provider identifiers would force every future
+    /// adapter to invent them.
+    lifecycle_sink: Option<crate::bench::lifecycle::SharedLifecycleSink>,
 }
 
 impl ScalewayBackend {
@@ -121,7 +122,6 @@ impl ScalewayBackend {
     ) -> Result<Self, ScalewayBackendError> {
         config.validate()?;
         Ok(Self {
-            api: ScalewayApi::new(&config.secret_key),
             instance_api_base: lifecycle::SCALEWAY_INSTANCE_API_BASE.to_owned(),
             block_api_base: lifecycle::SCALEWAY_BLOCK_API_BASE.to_owned(),
             config,
@@ -129,7 +129,43 @@ impl ScalewayBackend {
             ssh_port: DEFAULT_SSH_PORT,
             poll_interval: POLL_INTERVAL,
             wait_timeout: WAIT_TIMEOUT,
+            lifecycle_sink: None,
         })
+    }
+
+    /// Attaches a benchmark lifecycle sink.
+    ///
+    /// The sink receives the identifier of every resource this backend creates
+    /// and the outcome of every teardown. Nothing reads back from it, so an
+    /// attached sink cannot change what the backend does.
+    ///
+    /// # Parameters
+    ///
+    /// - `sink`: the shared sink to notify. Cloned backends share it, so every clone reports to the
+    ///   same collector.
+    ///
+    /// # Returns
+    ///
+    /// This backend with the sink attached.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let sink = Arc::new(RecordingSink::default());
+    /// let backend = ScalewayBackend::new(config)?.with_lifecycle_sink(sink);
+    /// ```
+    #[must_use]
+    pub fn with_lifecycle_sink(
+        mut self,
+        sink: crate::bench::lifecycle::SharedLifecycleSink,
+    ) -> Self {
+        self.lifecycle_sink = Some(sink);
+        self
+    }
+
+    /// Reports an event to the configured sink, if any.
+    fn notify_lifecycle(&self, event: &crate::bench::lifecycle::LifecycleEvent) {
+        crate::bench::lifecycle::notify(self.lifecycle_sink.as_ref(), event);
     }
 
     /// Builds an instance request using the backend's defaults.
@@ -225,98 +261,43 @@ impl ScalewayBackend {
             test_run_id,
         )
     }
-}
 
-impl Backend for ScalewayBackend {
-    type Error = ScalewayBackendError;
+    /// Creates a stopped instance and reports the outcome to the sink.
+    ///
+    /// The provider's create call is the point at which a resource may begin
+    /// to bill. A response that cannot be read or parsed therefore reports an
+    /// uncertain allocation even though the call returned an error, because
+    /// the request may well have been applied.
+    async fn create_instance_stopped_observed(
+        &self,
+        request: &InstanceRequest,
+        image_id: &str,
+        plan: &crate::boot_volume::BootVolumePlan,
+    ) -> Result<lifecycle::CreatedServer, ScalewayBackendError> {
+        use crate::bench::lifecycle::LifecycleEvent;
 
-    fn create<'a>(
-        &'a self,
-        request: &'a InstanceRequest,
-    ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
-        Box::pin(async move {
-            request.validate()?;
-            let image_id = self.resolve_image_id(request).await?;
-            self.create_with_image_id(request, &image_id).await
-        })
-    }
-
-    fn wait_for_ready<'a>(
-        &'a self,
-        handle: &'a InstanceHandle,
-    ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
-        Box::pin(async move {
-            let networking = self.wait_for_public_ip(handle).await?;
-            self.wait_for_ssh_ready(handle, &networking).await?;
-            Ok(networking)
-        })
-    }
-
-    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
-        Box::pin(async move {
-            self.delete_instance(&handle).await?;
-            self.wait_until_gone(&handle).await
-        })
-    }
-
-    fn cache_may_be_attached(error: &Self::Error) -> bool { error.cache_may_be_attached() }
-}
-
-impl VolumeBackend for ScalewayBackend {
-    fn create_volume<'a>(
-        &'a self,
-        request: &'a VolumeRequest,
-    ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
-        Box::pin(async move { Self::create_volume(self, request).await })
-    }
-
-    fn get_volume<'a>(
-        &'a self,
-        zone: &'a str,
-        volume_id: &'a str,
-    ) -> BackendFuture<'a, VolumeState, Self::Error> {
-        Box::pin(async move { Self::get_volume(self, zone, volume_id).await })
-    }
-
-    fn wait_for_volume_status<'a>(
-        &'a self,
-        zone: &'a str,
-        volume_id: &'a str,
-        status: VolumeStatus,
-    ) -> BackendFuture<'a, VolumeState, Self::Error> {
-        Box::pin(async move { Self::wait_for_volume_status(self, zone, volume_id, status).await })
-    }
-
-    fn delete_volume<'a>(&'a self, handle: &'a VolumeHandle) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async move { Self::delete_volume(self, handle).await })
-    }
-
-    fn attach_volume<'a>(
-        &'a self,
-        handle: &'a InstanceHandle,
-        volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async move {
-            let instance = self.get_instance(handle).await?;
-            let expected = volume::expected_map(&instance.volumes.volumes);
-            Self::attach_volume(self, handle, volume_id, &expected).await
-        })
-    }
-
-    fn detach_volume<'a>(
-        &'a self,
-        handle: &'a InstanceHandle,
-        volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async move { Self::detach_volume(self, handle, volume_id).await })
-    }
-
-    fn teardown<'a>(
-        &'a self,
-        handle: &'a InstanceHandle,
-        volume_id: Option<&'a str>,
-    ) -> BackendFuture<'a, (), TeardownFailure<Self::Error>> {
-        Box::pin(async move { Self::teardown_instance(self, handle, volume_id).await })
+        match self.create_instance_stopped(request, image_id, plan).await {
+            Ok(server) => {
+                self.notify_lifecycle(&LifecycleEvent::ResourceCreated {
+                    provider: String::from(PROVIDER_NAME),
+                    resource_id: server.id.clone(),
+                    location: request.zone.clone(),
+                    product: request.instance_type.clone(),
+                });
+                Ok(server)
+            }
+            Err(err) => {
+                if may_have_created(&err) {
+                    self.notify_lifecycle(&LifecycleEvent::AllocationUncertain {
+                        provider: String::from(PROVIDER_NAME),
+                        location: request.zone.clone(),
+                        reason: err.to_string(),
+                        resource_id: None,
+                    });
+                }
+                Err(err)
+            }
+        }
     }
 }
 

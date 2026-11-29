@@ -7,11 +7,11 @@
 
 use thiserror::Error;
 
-use crate::sync::{CommandRunner, ProcessCommandRunner, SyncError};
+use crate::sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError};
 
 mod scw;
 pub mod types;
-use types::reference_ids;
+mod volume_steps;
 pub use types::{ScwServer, ScwVolume};
 
 /// Environment variable used by test harnesses to identify a test run.
@@ -51,6 +51,9 @@ pub struct JanitorConfig {
     pub test_run_id: String,
     /// Path to the `scw` CLI binary.
     pub scw_bin: String,
+    /// A retained volume the sweep must never delete, such as the cache volume
+    /// the campaign reuses across attempts.
+    pub excluded_volume_id: Option<String>,
 }
 
 impl JanitorConfig {
@@ -90,7 +93,16 @@ impl JanitorConfig {
             project_id: trimmed_project_id,
             test_run_id: trimmed_test_run_id,
             scw_bin: trimmed_scw_bin,
+            excluded_volume_id: None,
         })
+    }
+
+    /// Protects `volume_id` from every sweep.
+    #[must_use]
+    pub fn with_excluded_volume(mut self, volume_id: impl Into<String>) -> Self {
+        let trimmed = volume_id.into().trim().to_owned();
+        self.excluded_volume_id = (!trimmed.is_empty()).then_some(trimmed);
+        self
     }
 
     /// Returns the full tag used for this test run.
@@ -152,15 +164,35 @@ pub enum JanitorError {
         /// Parser error message.
         message: String,
     },
+    /// Raised when a known resource could not be deleted.
+    #[error("failed to delete resources {resource_ids:?}: {message}")]
+    DeleteFailed {
+        /// Every known identifier that could not be verified gone.
+        resource_ids: Vec<String>,
+        /// Why the deletion failed.
+        message: String,
+    },
     /// Raised when resources remain after the sweep.
     #[error("resources remain after janitor sweep: {message}")]
     NotClean {
+        /// Every identifier that remains.
+        resource_ids: Vec<String>,
         /// Human-readable description of what remains.
         message: String,
     },
     /// Raised when command execution fails.
     #[error(transparent)]
     Runner(#[from] SyncError),
+}
+
+/// The list, delete and identifier operations for one resource kind.
+struct TaggedOperations<T, R: CommandRunner> {
+    /// Lists resources carrying the tag.
+    list: fn(&Janitor<R>, &str) -> Result<Vec<T>, JanitorError>,
+    /// Deletes one resource.
+    delete: fn(&Janitor<R>, &T) -> Result<CommandOutput, JanitorError>,
+    /// Returns the identifier an operator can act on.
+    identifier: fn(&T) -> String,
 }
 
 /// Deletes test-run-tagged Scaleway resources by shelling out to `scw`.
@@ -203,19 +235,31 @@ impl<R: CommandRunner> Janitor<R> {
         let volumes = self.list_volumes()?;
         let tagged_volumes = volumes
             .iter()
-            .filter(|volume| volume.tags.iter().any(|candidate| candidate == &tag))
+            .filter(|volume| Self::has_tag(&volume.tags, &tag))
+            .filter(|volume| !self.is_excluded(volume))
             .cloned()
             .collect::<Vec<_>>();
-        Self::ensure_volumes_detached(&tagged_volumes)?;
-        Self::ensure_no_tagged_server_attachments(&servers, &volumes)?;
-        for server in &servers {
-            self.delete_server(server)?;
-        }
-        for volume in &tagged_volumes {
-            self.delete_volume(volume)?;
-        }
-        let deleted_servers = servers.len();
-        let deleted_volumes = tagged_volumes.len();
+        volume_steps::ensure_volumes_detached(&tagged_volumes)?;
+        volume_steps::ensure_no_tagged_server_attachments(&servers, &volumes)?;
+
+        let deleted_servers = self.delete_each(
+            &tag,
+            &servers,
+            &TaggedOperations {
+                list: Self::list_tagged_servers,
+                delete: Self::delete_server,
+                identifier: |server| format!("{}@{}", server.id, server.zone),
+            },
+        )?;
+        let deleted_volumes = self.delete_each(
+            &tag,
+            &tagged_volumes,
+            &TaggedOperations {
+                list: Self::list_tagged_volumes,
+                delete: Self::delete_volume,
+                identifier: |volume| format!("{}@{}", volume.id, volume.zone),
+            },
+        )?;
         self.ensure_no_remaining(&tag)?;
 
         Ok(SweepSummary {
@@ -224,69 +268,41 @@ impl<R: CommandRunner> Janitor<R> {
         })
     }
 
-    /// Fails unless no volume is attached to a tagged server.
-    ///
-    /// The check covers untagged volumes too: a tagged test server may use an
-    /// existing configured cache that has no test-run tag. A missing
-    /// attachment list is unknown, so the sweep refuses rather than deleting
-    /// the server.
-    fn ensure_no_tagged_server_attachments(
-        servers: &[ScwServer],
-        volumes: &[ScwVolume],
-    ) -> Result<(), JanitorError> {
-        let server_ids = servers
-            .iter()
-            .map(|server| server.id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        for volume in volumes {
-            let attached = Self::volume_attachment(volume)?
-                .into_iter()
-                .filter(|id| server_ids.contains(id.as_str()))
-                .collect::<Vec<_>>();
-            if !attached.is_empty() {
-                return Err(JanitorError::VolumeAttached {
-                    volume_id: volume.id.clone(),
-                    references: attached,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Returns every attached resource identifier, or an unknown-state error.
-    fn volume_attachment(volume: &ScwVolume) -> Result<Vec<String>, JanitorError> {
-        volume.references.as_ref().map_or_else(
-            || {
-                Err(JanitorError::AttachmentUnknown {
-                    volume_id: volume.id.clone(),
-                })
-            },
-            |references| {
-                reference_ids(references)
-                    .map(|ids| ids.into_iter().map(str::to_owned).collect())
-                    .ok_or_else(|| JanitorError::AttachmentUnknown {
-                        volume_id: volume.id.clone(),
-                    })
-            },
+    /// Returns every identifier a fresh listing still reports.
+    fn remaining_ids<T>(&self, tag: &str, operations: &TaggedOperations<T, R>) -> Vec<String> {
+        (operations.list)(self, tag).map_or_else(
+            |_| Vec::new(),
+            |items| items.iter().map(operations.identifier).collect(),
         )
     }
 
-    /// Fails unless every listed volume is known to be detached.
+    /// Deletes every item in `items`, returning how many were listed.
     ///
-    /// The check runs before any server deletion: the CLI's server delete does
-    /// not detach the cache first, so destroying the server could take the
-    /// volume with it. A missing attachment list is unknown, not detached.
-    fn ensure_volumes_detached(volumes: &[ScwVolume]) -> Result<(), JanitorError> {
-        for volume in volumes {
-            let attached = Self::volume_attachment(volume)?;
-            if !attached.is_empty() {
-                return Err(JanitorError::VolumeAttached {
-                    volume_id: volume.id.clone(),
-                    references: attached,
+    /// The first failure aborts the sweep, leaving later items undeleted.
+    fn delete_each<T>(
+        &self,
+        tag: &str,
+        items: &[T],
+        operations: &TaggedOperations<T, R>,
+    ) -> Result<usize, JanitorError> {
+        for item in items {
+            if let Err(err) = (operations.delete)(self, item) {
+                // List again so every item that deletion did not reach is named,
+                // not only the one whose delete call failed. Start from the
+                // whole listing: a failed re-list must not lose the items after
+                // the failed deletion.
+                let mut resource_ids: Vec<String> =
+                    items.iter().map(operations.identifier).collect();
+                resource_ids.extend(self.remaining_ids(tag, operations));
+                resource_ids.sort();
+                resource_ids.dedup();
+                return Err(JanitorError::DeleteFailed {
+                    resource_ids,
+                    message: err.to_string(),
                 });
             }
         }
-        Ok(())
+        Ok(items.len())
     }
 
     /// Re-lists tagged servers and volumes and fails with `NotClean` if any
@@ -316,6 +332,15 @@ impl<R: CommandRunner> Janitor<R> {
             .collect::<Vec<_>>()
             .join(", ");
 
+        let resource_ids = remaining_servers
+            .iter()
+            .map(|server| format!("{}@{}", server.id, server.zone))
+            .chain(
+                remaining_volumes
+                    .iter()
+                    .map(|volume| format!("{}@{}", volume.id, volume.zone)),
+            )
+            .collect();
         let message = format!(
             "servers remaining: {} [{}], volumes remaining: {} [{}] (showing up to {} of each)",
             remaining_servers.len(),
@@ -324,7 +349,10 @@ impl<R: CommandRunner> Janitor<R> {
             remaining_volume_ids,
             MAX_ITEMS_TO_SHOW
         );
-        Err(JanitorError::NotClean { message })
+        Err(JanitorError::NotClean {
+            resource_ids,
+            message,
+        })
     }
 
     /// Reports whether `tags` contains `tag` exactly.
@@ -339,12 +367,18 @@ impl<R: CommandRunner> Janitor<R> {
             .collect())
     }
 
+    /// Reports whether the configured retained volume protects `volume`.
+    fn is_excluded(&self, volume: &ScwVolume) -> bool {
+        self.config.excluded_volume_id.as_deref() == Some(volume.id.as_str())
+    }
+
     /// Lists all volumes in the project, keeping those carrying `tag`.
     fn list_tagged_volumes(&self, tag: &str) -> Result<Vec<ScwVolume>, JanitorError> {
         Ok(self
             .list_volumes()?
             .into_iter()
             .filter(|vol| Self::has_tag(&vol.tags, tag))
+            .filter(|vol| !self.is_excluded(vol))
             .collect())
     }
 }

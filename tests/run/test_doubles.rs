@@ -14,9 +14,14 @@ use std::{
 
 use mriya::{
     Backend,
+    BootVolumeAllocation,
+    BootVolumePlan,
+    BootVolumeType,
+    CompatibilityDefault,
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    RootVolume,
     TeardownFailure,
     TeardownStage,
     VolumeBackend,
@@ -41,8 +46,10 @@ pub struct ScriptedBackend {
 #[derive(Debug, Default)]
 struct State {
     fail_on_destroy: bool,
+    preflight_calls: u32,
     destroy_calls: u32,
     teardown_volume_id: Option<String>,
+    record_boot_volume: bool,
 }
 
 impl ScriptedBackend {
@@ -79,6 +86,12 @@ impl ScriptedBackend {
 
     pub fn fail_on_destroy(&self) { self.lock_state().fail_on_destroy = true; }
 
+    /// Makes `create` record a boot allocation, so a test can prove the report
+    /// carries a populated record rather than only its absence.
+    pub fn record_boot_volume(&self) { self.lock_state().record_boot_volume = true; }
+
+    pub fn preflight_calls(&self) -> u32 { self.lock_state().preflight_calls }
+
     pub fn destroy_calls(&self) -> u32 { self.lock_state().destroy_calls }
 
     pub fn teardown_volume_id(&self) -> Option<String> {
@@ -103,13 +116,38 @@ fn immediate<'a, T: Send + 'a>(value: T) -> BackendFuture<'a, T, ScriptedBackend
 impl Backend for ScriptedBackend {
     type Error = ScriptedBackendError;
 
+    /// Reports a fixed local plan, which is enough for the run scenarios: none
+    /// of them constrain storage, and the plan's exact values are asserted by
+    /// the backend's own tests.
+    fn preflight<'a>(
+        &'a self,
+        _request: &'a InstanceRequest,
+    ) -> BackendFuture<'a, BootVolumePlan, Self::Error> {
+        Box::pin(async move {
+            self.lock_state().preflight_calls += 1;
+            Ok(scripted_plan())
+        })
+    }
+
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
-        immediate(InstanceHandle {
-            id: String::from("scripted-id"),
-            zone: String::from("test-zone"),
+        Box::pin(async move {
+            let record = self.lock_state().record_boot_volume;
+            let plan = scripted_plan();
+            Ok(InstanceHandle {
+                id: String::from("scripted-id"),
+                zone: String::from("test-zone"),
+                boot_volume: record.then(|| BootVolumeAllocation {
+                    plan,
+                    root: RootVolume {
+                        id: String::from("vol-root"),
+                        volume_type: plan.volume_type,
+                        size_bytes: plan.size_bytes,
+                    },
+                }),
+            })
         })
     }
 
@@ -125,10 +163,7 @@ impl Backend for ScriptedBackend {
 
     fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         Box::pin(async move {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.lock_state();
             state.destroy_calls += 1;
             if state.fail_on_destroy {
                 return Err(ScriptedBackendError::Destroy);
@@ -222,4 +257,13 @@ fn volume_state() -> VolumeState {
         size_bytes: 10_000_000_000,
         references: Vec::new(),
     }
+}
+
+/// The plan the run double reports and records.
+pub fn scripted_plan() -> BootVolumePlan {
+    BootVolumePlan::new(
+        BootVolumeType::Local,
+        20_000_000_000,
+        CompatibilityDefault::default(),
+    )
 }

@@ -13,10 +13,12 @@ pub(super) enum FailureMode {
     DeleteVolume,
     /// Provisioning fails after the backend may have retained the cache.
     ProvisionRetained,
+    /// Boot-plan preflight fails before anything is allocated.
+    Preflight,
 }
 
 impl FailureMode {
-    pub(super) const fn flag(self) -> u8 {
+    pub(super) const fn flag(self) -> u16 {
         match self {
             Self::CreateVolume => 0b0000_0001,
             Self::VolumeReady => 0b0000_0010,
@@ -26,12 +28,13 @@ impl FailureMode {
             Self::Destroy => 0b0010_0000,
             Self::DeleteVolume => 0b0100_0000,
             Self::ProvisionRetained => 0b1000_0000,
+            Self::Preflight => 0b1_0000_0000,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Failures(u8);
+pub(super) struct Failures(u16);
 
 impl Failures {
     pub(super) const fn set(&mut self, mode: FailureMode) { self.0 |= mode.flag(); }

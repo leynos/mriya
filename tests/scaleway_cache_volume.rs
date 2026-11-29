@@ -22,7 +22,7 @@ use flow::run_flow;
 use harness::{
     CacheEvidence,
     CacheEvidenceSlot,
-    CacheHarness,
+    CacheHarnessGate,
     StepError,
     block_on,
     cache_evidence_slot,
@@ -32,20 +32,19 @@ use rstest_bdd::skip;
 use rstest_bdd_macros::{given, scenario, then, when};
 
 #[given("live Scaleway credentials and a test run id")]
-fn live_credentials(cache_harness: Result<Option<CacheHarness>, String>) -> Result<(), String> {
-    match cache_harness {
-        Err(error) => Err(error),
-        Ok(None) => skip!("live Scaleway cache suite not enabled"),
-        Ok(Some(_)) => Ok(()),
+fn live_credentials(cache_harness: CacheHarnessGate) -> Result<(), String> {
+    match cache_harness.resolve()? {
+        None => skip!("live Scaleway cache suite not enabled"),
+        Some(_) => Ok(()),
     }
 }
 
 #[when("I run the three-VM cache persistence check")]
 fn run_persistence(
-    cache_harness: Result<Option<CacheHarness>, String>,
+    cache_harness: CacheHarnessGate,
     cache_evidence_slot: CacheEvidenceSlot,
 ) -> Result<(), StepError> {
-    let harness = match cache_harness {
+    let harness = match cache_harness.resolve() {
         Ok(Some(harness)) => harness,
         Ok(None) => {
             return Err(StepError::Message(String::from(
@@ -118,7 +117,7 @@ fn volume_gone(cache_evidence_slot: CacheEvidenceSlot) -> Result<(), StepError> 
     name = "A cache volume survives three successive VMs"
 )]
 fn scenario_cache_persistence(
-    cache_harness: Result<Option<CacheHarness>, String>,
+    cache_harness: CacheHarnessGate,
     cache_evidence_slot: CacheEvidenceSlot,
 ) {
     drop((cache_harness, cache_evidence_slot));

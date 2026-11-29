@@ -98,6 +98,8 @@ fn live_test_requests_never_attach_a_configured_cache() {
         default_image: String::from("Ubuntu 24.04 Noble Numbat"),
         default_architecture: String::from("x86_64"),
         default_volume_id: Some(String::from("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")),
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
     };

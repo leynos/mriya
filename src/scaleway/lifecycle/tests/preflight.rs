@@ -1,120 +1,151 @@
-//! Loopback tests for cache preflight refusals.
+//! Preflight is a read-only query against the catalogue and image list.
 //!
-//! Every refusal must be typed and must stop before the server POST, so an
-//! invalid volume cannot allocate a paid server.
+//! The loopback stub proves the query path sends only reads: a preflight that
+//! wrote anything could change the account before a plan was accepted, and a
+//! request the backend already rejects locally must send nothing at all.
 
 use anyhow::Result;
 use rstest::rstest;
 
 use super::{
     backend_fixture,
-    base_request,
-    http_stub::{Reply, with_stub},
-    provision::{CACHE_ID, at, in_use_volume, request_with_volume, with_project},
+    http_stub::{Reply, request_url, with_stub},
 };
 use crate::{
-    backend::InstanceRequest,
-    scaleway::{ScalewayBackend, ScalewayBackendError},
+    backend::{Backend, InstanceRequest},
+    boot_volume::{BootVolumeRequest, BootVolumeType},
+    scaleway::ScalewayBackend,
 };
 
-/// One preflight refusal and the reply that provokes it.
-#[derive(Clone, Copy)]
-enum PreflightCase {
-    MissingZone,
-    ProjectMismatch,
-    BlankProject,
-    Legacy,
-    Attached,
-    Creating,
+/// A request whose image, type, and boot size all resolve.
+fn request() -> InstanceRequest {
+    InstanceRequest::builder()
+        .image_label("label")
+        .instance_type("DEV1-S")
+        .zone("zone")
+        .project_id("proj")
+        .architecture("x86_64")
+        .boot_volume(BootVolumeRequest::new(BootVolumeType::Local, 20))
+        .build()
+        .expect("a complete request should build")
 }
 
-impl PreflightCase {
-    /// The single reply the preflight lookup receives.
-    fn reply(self) -> Reply {
-        match self {
-            Self::MissingZone => Reply {
-                status: 404,
-                body: String::from(r#"{"type":"not_found","message":"no such volume"}"#),
-            },
-            Self::ProjectMismatch => with_project("other-project"),
-            Self::BlankProject => with_project(""),
-            Self::Legacy => Reply {
-                status: 200,
-                body: include_str!("fixtures/block-volume-legacy.json").to_owned(),
-            },
-            Self::Attached => in_use_volume(),
-            Self::Creating => Reply {
-                status: 200,
-                body: include_str!("fixtures/block-volume-creating.json").to_owned(),
-            },
-        }
-    }
-
-    /// The typed error the preflight must report.
-    fn expected(self) -> ScalewayBackendError {
-        match self {
-            Self::MissingZone => ScalewayBackendError::VolumeNotInZone {
-                volume_id: String::from(CACHE_ID),
-                zone: String::from("zone"),
-            },
-            Self::ProjectMismatch => ScalewayBackendError::VolumeProjectMismatch {
-                volume_id: String::from(CACHE_ID),
-                expected_project_id: String::from("proj"),
-                actual_project_id: String::from("other-project"),
-            },
-            Self::BlankProject => ScalewayBackendError::VolumeProjectMismatch {
-                volume_id: String::from(CACHE_ID),
-                expected_project_id: String::from("proj"),
-                actual_project_id: String::new(),
-            },
-            Self::Legacy => ScalewayBackendError::VolumeLegacy {
-                volume_id: String::from(CACHE_ID),
-            },
-            Self::Attached => ScalewayBackendError::VolumeAlreadyAttached {
-                volume_id: String::from(CACHE_ID),
-                references: String::from("instance_server:server-id (attached)"),
-                recovery: format!(
-                    "detach it with `scw instance server detach-volume server-id=server-id volume-id={CACHE_ID} zone=zone`"
-                ),
-            },
-            Self::Creating => ScalewayBackendError::VolumeUnavailable {
-                volume_id: String::from(CACHE_ID),
-                status: String::from("creating"),
-                guidance: String::from("wait until it is 'available' before using it as a cache"),
-            },
-        }
+/// A catalogue page returning `DEV1-S` with both storage kinds.
+fn catalogue_reply() -> Reply {
+    Reply {
+        status: 200,
+        body: serde_json::json!({
+            "servers": {
+                "DEV1-S": {
+                    "volumes_constraint": {
+                        "min_size": 10_000_000_000_u64,
+                        "max_size": 100_000_000_000_u64,
+                    },
+                    "per_volume_constraint": {
+                        "l_ssd": {
+                            "min_size": 10_000_000_000_u64,
+                            "max_size": 100_000_000_000_u64,
+                        }
+                    },
+                    "arch": "x86_64",
+                    "capabilities": {"block_storage": true},
+                }
+            }
+        })
+        .to_string(),
     }
 }
 
-/// Scenario: the configured volume fails preflight.
+/// One available local image matching the request.
+fn images_reply() -> Reply {
+    Reply {
+        status: 200,
+        body: serde_json::json!({
+            "images": [{
+                "id": "img-1",
+                "arch": "x86_64",
+                "state": "available",
+                "creation_date": "2026-01-01T00:00:00Z",
+                "root_volume": {
+                    "size": 10_000_000_000_u64,
+                    "volume_type": "l_ssd",
+                }
+            }]
+        })
+        .to_string(),
+    }
+}
+
+/// The end of the image list.
+fn empty_images() -> Reply {
+    Reply {
+        status: 200,
+        body: String::from(r#"{"images":[]}"#),
+    }
+}
+
+/// Scenario: a successful preflight.
 ///
-/// Invariant: every refusal is typed and no server POST follows, so an invalid
-/// volume cannot allocate a paid server.
+/// Invariant: the catalogue and image list are read with GET requests only,
+/// and the resolved plan is the requested local disk.
 #[rstest]
-#[case::missing_zone(PreflightCase::MissingZone)]
-#[case::project_mismatch(PreflightCase::ProjectMismatch)]
-#[case::blank_project(PreflightCase::BlankProject)]
-#[case::legacy(PreflightCase::Legacy)]
-#[case::attached(PreflightCase::Attached)]
-#[case::creating(PreflightCase::Creating)]
 #[tokio::test]
-async fn create_with_image_id_rejects_before_the_server_post(
+async fn preflight_reads_only_the_catalogue_and_images(
     backend_fixture: ScalewayBackend,
-    base_request: InstanceRequest,
-    #[case] case: PreflightCase,
 ) -> Result<()> {
-    let request = request_with_volume(&base_request);
-    let (result, requests) = with_stub(backend_fixture, vec![case.reply()], async |backend| {
-        backend.create_with_image_id(&request, "img-test").await
+    let replies = vec![catalogue_reply(), images_reply(), empty_images()];
+
+    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
+        let request = request();
+        backend.preflight(&request).await
     })
     .await?;
 
-    assert_eq!(result.expect_err("preflight must fail"), case.expected());
-    assert_eq!(requests.len(), 1);
-    assert!(
-        at(&requests, 0).starts_with("GET /block/v1/"),
-        "{}",
-        at(&requests, 0)
+    let plan = result.expect("preflight should resolve");
+    assert_eq!(plan.volume_type, BootVolumeType::Local);
+    assert_eq!(plan.size_bytes, 20_000_000_000);
+
+    let [catalogue, images, end] = requests.as_slice() else {
+        panic!("expected three requests, got {}", requests.len());
+    };
+    for request in &requests {
+        assert!(
+            request.starts_with("GET "),
+            "preflight must not write: {request}"
+        );
+    }
+    assert_eq!(
+        request_url(catalogue)?.path(),
+        "/instance/v1/zones/zone/products/servers"
     );
+    let _ = end;
+    let images_url = request_url(images)?;
+    assert_eq!(images_url.path(), "/instance/v1/zones/zone/images");
+    let query: std::collections::HashMap<_, _> = images_url
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    assert_eq!(query.get("project").map(String::as_str), Some("proj"));
+    assert_eq!(query.get("name").map(String::as_str), Some("label"));
+    assert_eq!(query.get("arch").map(String::as_str), Some("x86_64"));
+    assert_eq!(query.get("page").map(String::as_str), Some("1"));
+    Ok(())
+}
+
+/// Scenario: a request the backend rejects locally.
+///
+/// Invariant: no provider request is sent at all.
+#[rstest]
+#[tokio::test]
+async fn a_rejected_request_makes_no_call(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
+        let mut request = request();
+        request.boot_volume.size_gb = Some(0);
+        backend.preflight(&request).await
+    })
+    .await?;
+
+    assert!(result.is_err(), "a zero size must be refused");
+    assert!(requests.is_empty(), "{requests:?}");
     Ok(())
 }

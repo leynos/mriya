@@ -16,6 +16,7 @@ pub struct ScriptedVolumeBackend {
 #[derive(Debug, Default)]
 struct State {
     failures: Failures,
+    preflight_calls: u32,
     create_volume_calls: u32,
     delete_volume_calls: u32,
     teardown_calls: u32,
@@ -59,6 +60,9 @@ impl ScriptedVolumeBackend {
             .set(mode);
     }
 
+    /// Makes the boot-plan preflight fail before any volume is created.
+    pub fn fail_preflight(&self) { self.set_failure(FailureMode::Preflight); }
+
     pub fn fail_create_volume(&self) { self.set_failure(FailureMode::CreateVolume); }
 
     pub fn fail_volume_ready(&self) { self.set_failure(FailureMode::VolumeReady); }
@@ -84,6 +88,13 @@ impl ScriptedVolumeBackend {
     pub fn fail_detach(&self) { self.set_failure(FailureMode::Detach); }
 
     pub fn fail_destroy(&self) { self.set_failure(FailureMode::Destroy); }
+
+    pub fn preflight_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .preflight_calls
+    }
 
     pub fn create_volume_calls(&self) -> u32 {
         self.state
@@ -198,6 +209,8 @@ impl ScriptedVolumeBackend {
 /// Errors raised by the scripted backend to model failure points.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum ScriptedVolumeBackendError {
+    #[error("preflight failure")]
+    Preflight,
     #[error("volume create failure")]
     VolumeCreate,
     #[error("volume readiness failure")]

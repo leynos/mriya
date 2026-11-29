@@ -6,10 +6,13 @@
 //! before the caller deletes the server; otherwise the provider would delete
 //! the still-attached cache volume with the server.
 
-use super::super::{
-    ScalewayBackend,
-    ScalewayBackendError,
-    volume::{DetachServerVolumeRequest, ServerVolumesResponse, expected_map, verify_detached},
+use super::{
+    super::{
+        ScalewayBackend,
+        ScalewayBackendError,
+        volume::{DetachServerVolumeRequest, ServerVolumesResponse, verify_detached},
+    },
+    boot_capture::expected_map,
 };
 use crate::{backend::InstanceHandle, volume::VolumeStatus};
 
@@ -37,7 +40,7 @@ impl ScalewayBackend {
         volume_id: &str,
     ) -> Result<(), ScalewayBackendError> {
         let instance = self.get_instance(handle).await?;
-        let mut expected = expected_map(&instance.volumes.volumes);
+        let mut expected = expected_map(&instance);
         expected.retain(|_, entry| entry.id != volume_id);
 
         let url = format!(
@@ -66,6 +69,7 @@ impl ScalewayBackend {
             return Err(ScalewayBackendError::VolumeDetachFailed {
                 volume_id: volume_id.to_owned(),
                 instance_id: handle.id.clone(),
+                status: status.as_u16(),
                 message: body,
             });
         }
@@ -78,6 +82,7 @@ impl ScalewayBackend {
             ScalewayBackendError::VolumeDetachFailed {
                 volume_id: volume_id.to_owned(),
                 instance_id: handle.id.clone(),
+                status: status.as_u16(),
                 message,
             }
         })?;

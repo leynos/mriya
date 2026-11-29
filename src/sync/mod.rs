@@ -27,6 +27,7 @@ pub use remote_command::{CACHE_SUBDIRECTORIES, CacheRouting, create_cache_direct
 pub use types::{
     CommandOutput,
     CommandRunner,
+    DeadlineCommandRunner,
     ProcessCommandRunner,
     RemoteCommandOutput,
     StreamingCommandRunner,

@@ -145,7 +145,7 @@ impl<R: CommandRunner> Janitor<R> {
         // Deleting an attached volume risks the cache it holds, and the CLI's
         // `with-volumes=none` server delete does not detach first. Refuse and
         // name the attachment so the operator can take the ordered steps.
-        let attached = Self::volume_attachment(volume)?;
+        let attached = super::volume_steps::volume_attachment(volume)?;
         if !attached.is_empty() {
             return Err(JanitorError::VolumeAttached {
                 volume_id: volume.id.clone(),

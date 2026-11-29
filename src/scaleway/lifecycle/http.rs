@@ -11,9 +11,10 @@
 //! pure selection cases instead.
 
 use reqwest::{RequestBuilder, Response};
-use scaleway_rs::{ScalewayApiError, ScalewayError, ScalewayInstance};
+use scaleway_rs::{ScalewayApiError, ScalewayError};
 use serde::Deserialize;
 
+use super::create::CreatedServer;
 use crate::{
     backend::InstanceHandle,
     scaleway::{ScalewayBackend, ScalewayBackendError, types::Zone},
@@ -21,47 +22,29 @@ use crate::{
 
 /// Response page from the list-servers call.
 ///
+/// Servers are decoded with the same minimal model creation uses, because the
+/// SDK's `ScalewayInstance` requires a non-optional size on every volume entry
+/// and the provider reports a null size for an attached Block Storage volume.
+///
 /// # Examples
 ///
 /// ```ignore
-/// // Schematic: page 1 carries one server and page 2 is empty, which ends
-/// // pagination. A real `ScalewayInstance` has about thirty required fields
-/// // with no serde defaults, so abbreviated JSON is not decodable; the tests
-/// // use `src/scaleway/lifecycle/tests/fixtures/detach-instance.json` as a
-/// // complete server.
-/// {"servers": [{ ... }]}   // page 1: one server
-/// {"servers": []}          // page 2: empty, so polling stops
+/// // Page 1 carries one server and page 2 is empty, which ends pagination.
+/// {"servers": [{"id": "srv-1", "state": "running"}]}
+/// {"servers": []}
 /// ```
 #[derive(Deserialize)]
 struct ListInstancesResponse {
     /// Instances on this page; an empty list marks the end of pagination.
-    servers: Vec<ScalewayInstance>,
-}
-
-/// Identity-only server projection used for create reconciliation.
-///
-/// The full SDK type requires every unrelated field to decode, so a single
-/// unexpected value could hide a server that must be removed.
-#[derive(Deserialize)]
-struct ServerIdentity {
-    /// Provider server identifier.
-    id: String,
-    /// Generated server name, used for an exact-match check.
-    name: String,
-}
-
-/// Page of identity-only server records.
-#[derive(Deserialize)]
-struct ListServerIdentities {
-    /// Servers on this page.
-    servers: Vec<ServerIdentity>,
+    servers: Vec<CreatedServer>,
 }
 
 /// Wrapper for the server object returned by a single-instance read.
 #[derive(Deserialize)]
 struct GetInstanceResponse {
-    /// The instance as the provider reports it.
-    server: ScalewayInstance,
+    /// The instance as the provider reports it, in the minimal model the
+    /// lifecycle reads.
+    server: CreatedServer,
 }
 
 /// Adds request context when a transport or response-body operation fails.
@@ -121,7 +104,7 @@ impl ScalewayBackend {
     pub(in crate::scaleway) async fn get_instance(
         &self,
         handle: &InstanceHandle,
-    ) -> Result<ScalewayInstance, ScalewayBackendError> {
+    ) -> Result<CreatedServer, ScalewayBackendError> {
         let url = format!(
             "{}/zones/{}/servers/{}",
             self.instance_api_base, handle.zone, handle.id,
@@ -146,7 +129,7 @@ impl ScalewayBackend {
     pub(in crate::scaleway) async fn list_instance(
         &self,
         handle: &InstanceHandle,
-    ) -> Result<Option<ScalewayInstance>, ScalewayBackendError> {
+    ) -> Result<Option<CreatedServer>, ScalewayBackendError> {
         let url = format!("{}/zones/{}/servers", self.instance_api_base, handle.zone);
         let mut page = 1_u64;
         let mut last_server = None;
@@ -167,50 +150,6 @@ impl ScalewayBackend {
                 return Ok(last_server);
             }
             last_server = result.servers.pop();
-            page += 1;
-        }
-    }
-
-    /// Lists servers whose name matches `name` exactly.
-    ///
-    /// Scaleway filters by `name` and `project` server-side. The caller uses
-    /// this only to reconcile a create whose outcome is unknown, so every
-    /// returned server is one the provider says carries the generated name.
-    pub(in crate::scaleway) async fn find_instances_named(
-        &self,
-        zone: &str,
-        project_id: &str,
-        name: &str,
-    ) -> Result<Vec<String>, ScalewayBackendError> {
-        let url = format!("{}/zones/{zone}/servers", self.instance_api_base);
-        let mut found = Vec::new();
-        let mut page = 1_u64;
-        loop {
-            let response = checked_response(
-                super::HTTP_CLIENT
-                    .get(&url)
-                    .header("X-Auth-Token", &self.config.secret_key)
-                    .query(&[("name", name), ("project", project_id), ("per_page", "50")])
-                    .query(&[("page", page)]),
-            )
-            .await?;
-            let result = response
-                .json::<ListServerIdentities>()
-                .await
-                .map_err(|error| request_error(&error))?;
-            if result.servers.is_empty() {
-                return Ok(found);
-            }
-            // Scaleway's name filter is a partial match (`server1` also matches
-            // `server100`), and these servers are deleted, so only an exact
-            // name is a candidate.
-            found.extend(
-                result
-                    .servers
-                    .into_iter()
-                    .filter(|server| server.name == name)
-                    .map(|server| server.id),
-            );
             page += 1;
         }
     }

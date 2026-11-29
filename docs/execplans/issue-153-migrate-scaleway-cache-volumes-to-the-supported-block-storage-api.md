@@ -582,6 +582,26 @@ Residual risk: the live suite needs Scaleway credentials and a test-run id, so
 it is not part of the default gate. The loopback suite is the deterministic
 substitute and covers every HTTP path named in the acceptance criteria.
 
+- [x] 2026-11-29: Merged `origin/main` at `c58f45e` (the #155 explicit
+  boot-volume work, the rstest-bdd 0.6.0 migration, the benchmark campaign and
+  the sync changes). The merge kept the Block Storage cache path intact while
+  adopting the target's boot-plan resolution and root verification: create now
+  resolves and sends an explicit `volumes["0"]`, reads the root back, and only
+  then attaches the cache. The dedicated `attach-volume` and `detach-volume`
+  endpoints, map verification and `in_use`/`available` waits remain this
+  branch's implementation, and the target's PATCH-based volume tests were
+  removed with the PATCH helpers they exercised. An ambiguous attachment
+  failure or a failed detach retains the server, matching the target's
+  separately reviewed cleanup rule, so the earlier `RollbackFailed` assertions
+  became `CreateCleanupFailed` assertions. `mriya init` now preflights the boot
+  plan and reports it before allocating the cache; `mriya run` keeps the
+  verified mount, cache routing and unmount reporting on the target's phase and
+  observer structure. The janitor keeps its attachment checks and reuses one
+  listing instead of re-listing for each delete. Module splits were needed to
+  satisfy Whitaker's 400-line budget: `backend/`, `config/`, `scaleway/error/`,
+  `test_support/`, `init/steps.rs`, and `tests/init/bdd_teardown_steps.rs`. All
+  deterministic gates pass on the merged candidate.
+
 ## Revision note
 
 Initial draft created 26 November 2026 from issue #153 and its Coding Plan,
@@ -654,3 +674,13 @@ reporting, and the shell-parity coverage.
 Revision 15 (29 November 2026) records the tenth assessment round: the
 identity-pinning stop, the fresh replacement snapshot, and the failed
 final-sweep reporting after a failed or interrupted test.
+
+Revision 16 (29 November 2026) records the merge of `origin/main` at `c58f45e`:
+the #155 boot-volume plan and root verification, rstest-bdd 0.6.0 fixtures,
+benchmark observers and hooks, and the sync changes are integrated with the
+Block Storage cache path. The merge resolved 30 conflicts, kept the dedicated
+attachment endpoints and map verification, adopted the target's
+retain-on-uncertainty cleanup rule (so the rollback tests now assert
+`CreateCleanupFailed`), and split six modules that the combined code pushed
+past Whitaker's 400-line budget. The full test suite (1111 nextest tests and 73
+doctests), `make lint` and the documentation gates pass on the merged tree.

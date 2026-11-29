@@ -7,19 +7,41 @@
 //! `volume_type: sbs_volume`. Creation then waits for the Block Storage status
 //! `in_use` so the caller never assumes a successful attach too early.
 
-use super::super::{
-    ScalewayBackend,
-    ScalewayBackendError,
-    volume::{
-        AttachServerVolumeRequest,
-        ExpectedVolumeMap,
-        ServerVolumesResponse,
-        verify_attached,
+use super::{
+    super::{
+        ScalewayBackend,
+        ScalewayBackendError,
+        volume::{
+            AttachServerVolumeRequest,
+            ExpectedVolumeMap,
+            ServerVolumesResponse,
+            verify_attached,
+        },
     },
+    boot_capture::expected_map,
 };
 use crate::{backend::InstanceHandle, volume::VolumeStatus};
 
 impl ScalewayBackend {
+    /// Attaches a volume to the server's current volume map.
+    ///
+    /// The map is read from the instance immediately before the attachment,
+    /// so an entry added since create time is preserved and verified too.
+    ///
+    /// # Errors
+    ///
+    /// Returns the instance lookup error, or the same failures as
+    /// [`ScalewayBackend::attach_volume`].
+    pub(in crate::scaleway) async fn attach_volume_to_current_map(
+        &self,
+        handle: &InstanceHandle,
+        volume_id: &str,
+    ) -> Result<(), ScalewayBackendError> {
+        let instance = self.get_instance(handle).await?;
+        let expected = expected_map(&instance);
+        self.attach_volume(handle, volume_id, &expected).await
+    }
+
     /// Attaches a volume to a stopped instance and waits for `in_use`.
     ///
     /// # Errors
@@ -35,7 +57,7 @@ impl ScalewayBackend {
     /// # Examples
     ///
     /// ```ignore
-    /// let expected = expected_map(&server.volumes.volumes);
+    /// let expected = expected_map(&server);
     /// backend.attach_volume(&handle, "vol-cache", &expected).await?;
     /// ```
     pub(in crate::scaleway) async fn attach_volume(
@@ -75,6 +97,7 @@ impl ScalewayBackend {
                 ScalewayBackendError::VolumeAttachmentFailed {
                     volume_id: volume_id.to_owned(),
                     instance_id: handle.id.clone(),
+                    status: status.as_u16(),
                     message: body,
                 }
             } else {

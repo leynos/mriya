@@ -1,10 +1,7 @@
-//! Backend abstraction for provisioning disposable compute instances.
+//! Instance request parameters, validation and builder.
 
-use std::{future::Future, net::IpAddr, pin::Pin};
-
-use thiserror::Error;
-
-use crate::cloud_init;
+use super::BackendError;
+use crate::{boot_volume::BootVolumeRequest, cloud_init};
 
 /// Parameters required to create a new instance.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -23,7 +20,15 @@ pub struct InstanceRequest {
     /// CPU architecture requested for the instance.
     pub architecture: String,
     /// Optional volume ID to attach for persistent storage.
+    ///
+    /// This is the retained cache volume. It is never the boot volume: the
+    /// boot disk is described by [`InstanceRequest::boot_volume`].
     pub volume_id: Option<String>,
+    /// Boot-storage settings for the instance's root volume.
+    ///
+    /// Unset settings follow the backend's documented compatibility default,
+    /// which the resolved [`crate::boot_volume::BootVolumePlan`] records.
+    pub boot_volume: BootVolumeRequest,
     /// Optional cloud-init user-data payload (cloud-config YAML or script).
     ///
     /// When provided, the backend passes the blob through to the provider so
@@ -40,13 +45,19 @@ impl InstanceRequest {
     /// Validates the request, returning a descriptive error when a required
     /// field is missing.
     ///
+    /// The required fields are checked in a fixed order, so a request with
+    /// several problems reports the first one by name rather than an
+    /// arbitrary one. For example, an empty image label and an empty zone
+    /// report `image_label`.
+    ///
     /// # Errors
     ///
     /// Returns [`BackendError::Validation`] when a required string field is
-    /// empty or `cloud_init_user_data` is not valid, and
-    /// [`BackendError::VolumeIdNotUuid`] when `volume_id` is present but is not
-    /// a canonical hyphenated UUID. Match the UUID variant when the distinction
-    /// matters to the caller; both are rejected before any provider request.
+    /// empty, when the boot size is zero, or when `cloud_init_user_data` is
+    /// not valid, and [`BackendError::VolumeIdNotUuid`] when `volume_id` is
+    /// present but is not a canonical hyphenated UUID. Match the UUID variant
+    /// when the distinction matters to the caller; both are rejected before
+    /// any provider request.
     ///
     /// # Examples
     ///
@@ -74,6 +85,19 @@ impl InstanceRequest {
                 value: volume_id.to_owned(),
             });
         }
+        self.validate_optional_fields()
+    }
+
+    /// Validates the settings that are allowed to be absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Validation`] when a supplied boot size is zero,
+    /// or when a supplied cloud-init payload is not valid user-data.
+    fn validate_optional_fields(&self) -> Result<(), BackendError> {
+        self.boot_volume
+            .validate()
+            .map_err(|_| BackendError::Validation(String::from("boot_volume_size_gb")))?;
         if let Some(payload) = self.cloud_init_user_data.as_deref()
             && cloud_init::validate_payload(payload).is_err()
         {
@@ -151,6 +175,8 @@ pub struct InstanceRequestBuilder {
     architecture: String,
     /// Optional cache volume ID; trimmed on build when present.
     volume_id: Option<String>,
+    /// Boot-storage settings; carried through unchanged.
+    boot_volume: BootVolumeRequest,
     /// Optional cloud-init payload; kept verbatim, with no trimming.
     cloud_init_user_data: Option<String>,
 }
@@ -209,6 +235,17 @@ impl InstanceRequestBuilder {
         self
     }
 
+    /// Sets the boot-storage settings for the instance's root volume.
+    ///
+    /// For example, a builder given a 20 GB local request sends that plan,
+    /// while one given [`BootVolumeRequest::default`] accepts the backend's
+    /// compatibility default.
+    #[must_use]
+    pub const fn boot_volume(mut self, value: BootVolumeRequest) -> Self {
+        self.boot_volume = value;
+        self
+    }
+
     /// Sets optional cloud-init user-data content.
     #[must_use]
     pub fn cloud_init_user_data(mut self, value: Option<String>) -> Self {
@@ -230,86 +267,10 @@ impl InstanceRequestBuilder {
             organisation_id: self.organisation_id.map(|value| value.trim().to_owned()),
             architecture: self.architecture.trim().to_owned(),
             volume_id: self.volume_id.map(|value| value.trim().to_owned()),
+            boot_volume: self.boot_volume,
             cloud_init_user_data: self.cloud_init_user_data,
         };
         request.validate()?;
         Ok(request)
     }
-}
-
-/// Handle returned by a backend once an instance has been created.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InstanceHandle {
-    /// Provider specific identifier for the instance.
-    pub id: String,
-    /// Zone in which the instance was created.
-    pub zone: String,
-}
-
-/// Connection details for reaching an instance once it is ready.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InstanceNetworking {
-    /// Public IPv4 address assigned by the provider.
-    pub public_ip: IpAddr,
-    /// TCP port for SSH (defaults to 22 on Scaleway).
-    pub ssh_port: u16,
-}
-
-/// Errors raised by backends.
-#[derive(Debug, Error, Eq, PartialEq)]
-pub enum BackendError {
-    /// Raised when a request is missing a required field.
-    #[error("missing or empty field: {0}")]
-    Validation(String),
-    /// Raised when a volume identifier is not a canonical UUID.
-    #[error(
-        "volume_id '{value}' is not a canonical UUID; use the hyphenated identifier returned by `mriya init` or listed by `scw block volume list`"
-    )]
-    VolumeIdNotUuid {
-        /// Identifier that failed validation.
-        value: String,
-    },
-}
-
-/// Future returned by backend operations.
-pub type BackendFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
-
-/// Minimal interface implemented by cloud backends.
-pub trait Backend {
-    /// Provider specific error type returned by the backend.
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Creates a new instance and returns a handle used for subsequent calls.
-    ///
-    /// For example, a valid request yields a handle whose identifier and zone
-    /// are then passed to every later call, while an unavailable instance type
-    /// returns the backend's error instead of a handle.
-    fn create<'a>(
-        &'a self,
-        request: &'a InstanceRequest,
-    ) -> BackendFuture<'a, InstanceHandle, Self::Error>;
-
-    /// Blocks until the instance is ready for SSH and returns networking info.
-    ///
-    /// For example, an instance that becomes reachable yields its public IP
-    /// and SSH port, while one that never does returns the backend's timeout
-    /// error.
-    fn wait_for_ready<'a>(
-        &'a self,
-        handle: &'a InstanceHandle,
-    ) -> BackendFuture<'a, InstanceNetworking, Self::Error>;
-
-    /// Destroys the instance and ensures no provider resources remain.
-    ///
-    /// For example, a successful teardown resolves once the instance is gone
-    /// from the provider's listing, while a provider rejection returns its
-    /// error so the caller can report a possible leak.
-    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error>;
-
-    /// Reports whether a create failure may have left the cache attached.
-    ///
-    /// A backend whose rollback could not confirm a detach returns `true`, so
-    /// a caller must not delete the cache volume. The default is `false`, for
-    /// backends that do not attach a cache.
-    fn cache_may_be_attached(_error: &Self::Error) -> bool { false }
 }

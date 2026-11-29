@@ -1,27 +1,18 @@
-//! Post-provisioning steps for the run workflow.
+//! Cache mount steps for the run workflow.
 //!
-//! Mounting, synchronization, remote execution and ordered teardown all need
-//! the instance handle plus, once SSH is reachable, its networking details.
-//! They live here to keep the orchestration module readable.
+//! A configured cache is resolved by its `volume-<uuid>` serial, verified as
+//! ext4, mounted, and confirmed with `findmnt` before the user command runs.
+//! Teardown also flushes and unmounts it before the server is deleted.
 
-use std::{fmt::Display, time::Instant};
+use std::fmt::Display;
 
-use camino::Utf8Path;
 use shell_escape::unix::escape;
-use tokio::time::sleep;
 
-use super::{ProvisionedInstance, RunError, RunOrchestrator, StepContext, VerifiedCache};
+use super::{RunError, RunOrchestrator, StepContext, VerifiedCache};
 use crate::{
-    backend::{InstanceNetworking, InstanceRequest},
+    backend::InstanceNetworking,
     cache_device::{self, CacheDeviceStatus},
-    sync::{
-        CacheRouting,
-        CommandRunner,
-        RemoteCommandOutput,
-        SyncDestination,
-        create_cache_directories_command,
-    },
-    teardown::append_teardown_note,
+    sync::{CommandRunner, create_cache_directories_command},
     volume::VolumeBackend,
 };
 
@@ -46,10 +37,13 @@ where
     /// request must agree with it, so mount and teardown can never read
     /// different values. A request without an attached volume is the unchanged
     /// no-cache path.
+    ///
+    /// For example, a verified ext4 mount returns its device path, while a
+    /// volume that did not appear fails the run and tears the instance down.
     pub(super) async fn mount_volume_if_needed(
         &self,
         context: StepContext<'_>,
-        request: &InstanceRequest,
+        request: &crate::backend::InstanceRequest,
     ) -> Result<Option<VerifiedCache>, RunError<B::Error>> {
         let Some(volume_id) = context.instance.volume_id else {
             return Ok(None);
@@ -62,67 +56,31 @@ where
                 source: None,
             });
         }
-        self.mount_cache_volume(context.instance, context.networking, volume_id)
-            .await
-            .map(|device| Some(VerifiedCache { device }))
+        self.observe_sync_mount(context, volume_id).await
     }
 
-    /// Syncs the workspace to `dest`, tearing the instance down if that fails.
+    /// Mounts and verifies the configured cache as the cache-restore phase.
     ///
-    /// For example, a failed rsync returns the sync error with the teardown
-    /// outcome appended, so a leaked instance is never reported as a plain
-    /// sync failure.
-    pub(super) async fn sync_or_destroy(
+    /// The observation ends before failure cleanup starts, so teardown is not
+    /// attributed to the cache-restore phase.
+    async fn observe_sync_mount(
         &self,
         context: StepContext<'_>,
-        source: &Utf8Path,
-        dest: &SyncDestination,
-    ) -> Result<(), RunError<B::Error>> {
-        if let Err(err) = self.syncer.sync(source, dest) {
-            let message = self
-                .teardown_with_note(context.instance, Some(context.networking), &err)
-                .await;
-            return Err(RunError::Sync {
-                message,
-                source: err,
+        volume_id: &str,
+    ) -> Result<Option<VerifiedCache>, RunError<B::Error>> {
+        self.observer
+            .observe(crate::bench::observe::Observation::PhaseStarted(
+                crate::bench::record::PhaseKind::CacheRestore,
+            ));
+        let started = std::time::Instant::now();
+        let result = self.mount_cache_volume(context, volume_id).await;
+        self.observer
+            .observe(crate::bench::observe::Observation::PhaseFinished {
+                phase: crate::bench::record::PhaseKind::CacheRestore,
+                duration: started.elapsed(),
+                succeeded: result.is_ok(),
             });
-        }
-        Ok(())
-    }
-
-    /// Runs `remote_command`, tearing the instance down only if it could not be
-    /// started.
-    ///
-    /// A non-zero exit code from the command is a successful result here.
-    ///
-    /// Cache routing is always allowed at this point: a configured cache that
-    /// did not verify has already failed the run, and a run without one keeps
-    /// the guarded preamble.
-    ///
-    /// For example, a command exiting 7 returns that status in
-    /// [`RemoteCommandOutput`], while a failure to start the command destroys
-    /// the instance and returns the error text.
-    pub(super) async fn run_remote_or_destroy(
-        &self,
-        context: StepContext<'_>,
-        remote_command: &str,
-        routing: &CacheRouting,
-    ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        match self
-            .syncer
-            .run_remote_with_cache(context.networking, remote_command, routing)
-        {
-            Ok(result) => Ok(result),
-            Err(err) => {
-                let message = self
-                    .teardown_with_note(context.instance, Some(context.networking), &err)
-                    .await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-        }
+        result.map(|device| Some(VerifiedCache { device }))
     }
 
     /// Mounts the configured cache volume and verifies the mount source.
@@ -140,21 +98,16 @@ where
     ///
     /// Returns the guest device path reported by the verified mount, which the
     /// remote-command preamble re-checks immediately before the user command.
-    pub(super) async fn mount_cache_volume(
+    async fn mount_cache_volume(
         &self,
-        instance: ProvisionedInstance<'_>,
-        networking: &InstanceNetworking,
+        context: StepContext<'_>,
         volume_id: &str,
     ) -> Result<String, RunError<B::Error>> {
-        let context = StepContext {
-            instance,
-            networking,
-        };
         let config = self.syncer.config();
         let mount_path = config.volume_mount_path.clone();
         let script = cache_device::mount_script(volume_id, &mount_path, &config.ssh_user);
 
-        let output = match self.syncer.run_remote_raw(networking, &script) {
+        let output = match self.syncer.run_remote_raw(context.networking, &script) {
             Ok(output) => output,
             Err(err) => {
                 let message = err.to_string();
@@ -248,69 +201,6 @@ where
         Err(self.cache_failure(context, failure, None).await)
     }
 
-    /// Polls for cloud-init's `boot-finished` marker until it appears or the
-    /// timeout elapses.
-    ///
-    /// Each check runs under `timeout` with the remaining budget, so a remote
-    /// command that hangs while the SSH session stays responsive cannot
-    /// overrun the deadline. A failure to run the check, or a timeout,
-    /// destroys the instance.
-    ///
-    /// For example, the marker `/var/lib/cloud/instance/boot-finished`
-    /// appearing ends the wait successfully, while the deadline passing
-    /// destroys the instance and reports the timeout.
-    pub(super) async fn wait_for_cloud_init(
-        &self,
-        context: StepContext<'_>,
-    ) -> Result<(), RunError<B::Error>> {
-        let deadline = Instant::now() + self.cloud_init_wait_timeout;
-        let cloud_init_finished_marker = "/var/lib/cloud/instance/boot-finished";
-
-        while Instant::now() <= deadline {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let budget_seconds = remaining.as_secs().max(1);
-            let command =
-                format!("timeout {budget_seconds} sudo test -f {cloud_init_finished_marker}");
-            let finished =
-                match self
-                    .syncer
-                    .run_remote_with_timeout(context.networking, &command, remaining)
-                {
-                    Ok(output) => matches!(output.exit_code, Some(0)),
-                    Err(err) => {
-                        let message = self
-                            .teardown_with_note(context.instance, Some(context.networking), &err)
-                            .await;
-                        return Err(RunError::Provisioning {
-                            message,
-                            source: err,
-                        });
-                    }
-                };
-
-            if finished {
-                return Ok(());
-            }
-
-            let sleep_budget = deadline.saturating_duration_since(Instant::now());
-            if sleep_budget.is_zero() {
-                break;
-            }
-            sleep(self.cloud_init_poll_interval.min(sleep_budget)).await;
-        }
-
-        let timeout_message = format!(
-            "cloud-init did not finish within {} seconds",
-            self.cloud_init_wait_timeout.as_secs()
-        );
-        let message_with_teardown = self
-            .teardown_with_note(context.instance, Some(context.networking), &timeout_message)
-            .await;
-        Err(RunError::ProvisioningTimeout {
-            message: message_with_teardown,
-        })
-    }
-
     /// Unmounts the cache path when a volume was configured.
     ///
     /// Returns a description of the failure, if any. The caller still requests
@@ -340,35 +230,5 @@ where
                 "unmount request for {mount_path} (volume {id}) failed: {error}"
             )),
         }
-    }
-
-    /// Tears the instance down and returns `err` as text, with a note appended
-    /// when the teardown also fails.
-    ///
-    /// A configured cache is flushed and unmounted first; teardown then stops
-    /// the server, detaches the volume, waits for it to become `available`, and
-    /// only then deletes the server.
-    ///
-    /// For example, `teardown` failing yields `"<err> (teardown also failed:
-    /// ...)"` rather than discarding the original error.
-    pub(super) async fn teardown_with_note<E: Display>(
-        &self,
-        instance: ProvisionedInstance<'_>,
-        networking: Option<&InstanceNetworking>,
-        err: &E,
-    ) -> String {
-        let mut message = err.to_string();
-        if let Some(reachable) = networking
-            && let Some(note) = self.unmount_cache(reachable, instance.volume_id)
-        {
-            message = format!("{message} ({note})");
-        }
-
-        let teardown_error = self
-            .backend
-            .teardown(instance.handle, instance.volume_id)
-            .await
-            .err();
-        append_teardown_note(message, teardown_error.as_ref())
     }
 }

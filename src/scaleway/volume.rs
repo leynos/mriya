@@ -7,7 +7,7 @@
 //! entry must survive, and the cache entry must be present with the
 //! `sbs_volume` type. Detachment verifies the inverse.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -78,29 +78,6 @@ pub(crate) struct ServerVolumeEntry {
 /// Snapshot of the volume map taken before an attachment.
 pub(crate) type ExpectedVolumeMap = BTreeMap<String, ServerVolumeEntry>;
 
-/// Builds the expected map from the server returned by the create call.
-///
-/// The SDK does not model the per-volume `boot` flag, so the comparison covers
-/// the keys, identifiers and, whenever the response reports one, the volume
-/// type; that is enough to prove the attachment did not replace or drop an
-/// unrelated volume.
-pub(crate) fn expected_map(
-    volumes: &HashMap<String, scaleway_rs::ScalewayImageExtraVolume>,
-) -> ExpectedVolumeMap {
-    volumes
-        .iter()
-        .map(|(index, volume)| {
-            (
-                index.clone(),
-                ServerVolumeEntry {
-                    id: volume.id.clone(),
-                    volume_type: Some(volume.volume_type.clone()),
-                },
-            )
-        })
-        .collect()
-}
-
 /// Verifies that an attachment added the cache without disturbing the map.
 ///
 /// # Errors
@@ -112,7 +89,7 @@ pub(crate) fn expected_map(
 /// # Examples
 ///
 /// ```ignore
-/// let expected = expected_map(&server.volumes.volumes);
+/// let expected = expected_map(&server);
 /// let returned = response.server.volumes;
 /// verify_attached(&returned, "vol-cache", &expected)?;
 /// ```
@@ -202,7 +179,7 @@ fn verify_cache_entry(returned: &ServerVolumeMap, volume_id: &str) -> Result<(),
 /// # Examples
 ///
 /// ```ignore
-/// let expected = expected_map(&instance.volumes.volumes);
+/// let expected = expected_map(&instance);
 /// verify_detached(&response.server.volumes, "vol-cache", &expected)?;
 /// ```
 pub(crate) fn verify_detached(

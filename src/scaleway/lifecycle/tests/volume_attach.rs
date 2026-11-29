@@ -33,7 +33,7 @@ pub(super) fn expected_map() -> ExpectedVolumeMap {
         String::from("0"),
         ServerVolumeEntry {
             id: String::from("root-id"),
-            volume_type: Some(String::from("sbs_volume")),
+            volume_type: Some(String::from("l_ssd")),
         },
     )])
 }
@@ -151,6 +151,7 @@ async fn attach_volume_reports_a_provider_rejection(
         ScalewayBackendError::VolumeAttachmentFailed {
             volume_id: String::from(CACHE_ID),
             instance_id: String::from("id"),
+            status: 400,
             message: rejected().body,
         }
     );
@@ -177,16 +178,16 @@ struct UnverifiedCase {
     marker: "changed",
 })]
 #[case::missing_cache(UnverifiedCase {
-    volumes: r#"{"0": {"id": "root-id", "volume_type": "sbs_volume"}}"#,
+    volumes: r#"{"0": {"id": "root-id", "volume_type": "l_ssd"}}"#,
     marker: "absent",
 })]
 #[case::changed_root_type(UnverifiedCase {
-    volumes: r#"{"0": {"id": "root-id", "volume_type": "l_ssd"}}"#,
+    volumes: r#"{"0": {"id": "root-id", "volume_type": "sbs_volume"}}"#,
     marker: "changed type",
 })]
 #[case::wrong_type(UnverifiedCase {
     volumes: r#"{
-        "0": {"id": "root-id", "volume_type": "sbs_volume"},
+        "0": {"id": "root-id", "volume_type": "l_ssd"},
         "1": {"id": "11111111-1111-1111-1111-111111111111", "volume_type": "l_ssd"}
     }"#,
     marker: "l_ssd",
@@ -237,6 +238,7 @@ async fn attach_volume_rejects_the_root_index(backend_fixture: ScalewayBackend) 
     let handle = InstanceHandle {
         id: String::from("id"),
         zone: String::from("zone"),
+        boot_volume: None,
     };
     let reply = server_with(&serde_json::json!({
         "0": {"id": CACHE_ID, "volume_type": "sbs_volume"},

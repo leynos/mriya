@@ -123,10 +123,14 @@ To override the Scaleway instance type or image for a single run, pass
 mriya run --instance-type DEV1-M --image "Ubuntu 24.04 Noble Numbat" -- cargo test
 ```
 
-The Scaleway backend validates that the instance type exists in the selected
-zone from the provider's response to the create-server request; there is no
-preflight availability check before the request is sent. Image labels are
-resolved for the selected architecture and zone:
+The Scaleway backend reads the zone's product catalogue and validates the
+requested instance type and its architecture before the create request. It then
+resolves the image and validates the boot-volume plan against both, so an
+impossible combination is refused before any billable resource exists. For
+`mriya init`, the preflight runs before the cache volume is created, but
+`create` reads the catalogue and image again afterwards; a provider change
+between the two reads can still fail the create after the cache exists. Image
+labels are resolved for the selected architecture and zone:
 
 1. Mriya queries project-scoped images with the requested label and
    architecture as provider-side filters. Any result from that query is used.
@@ -139,6 +143,133 @@ resolved for the selected architecture and zone:
 
 Unsupported values yield provider-specific errors (for example, unknown
 instance types).
+
+## Boot volume
+
+Choosing an instance type chooses CPU and RAM. It does not, on its own, choose
+the disk the instance starts from: Scaleway picks a default that depends on how
+the image was named, whether the instance type offers local storage, and the
+marketplace image's own type. Mriya therefore resolves the boot volume
+explicitly and sends it in the create request.
+
+Set the boot volume through the environment:
+
+- `SCW_BOOT_VOLUME_TYPE` — `l_ssd` (local SSD) or `sbs_volume` (Block Storage).
+- `SCW_BOOT_VOLUME_SIZE_GB` — capacity in **decimal gigabytes** (10^9 bytes).
+
+The matching keys in `[scaleway]` are accepted by the schema but not yet read
+by the loader (issue #195); use the environment variables until that gap closes:
+
+<!-- tested-example: users-guide-boot-volume-settings -->
+```toml
+boot_volume_type = "l_ssd"
+boot_volume_size_gb = 20
+```
+
+Only those two storage types are accepted. The deprecated `b_ssd`, `scratch`,
+`unified`, and snapshot identifiers are refused by name rather than silently
+mapped onto something else.
+
+### Size units
+
+Three different units appear on this path, and they are not interchangeable:
+
+- `boot_volume_size_gb` and `SCW_BOOT_VOLUME_SIZE_GB` are decimal gigabytes
+  (10^9 bytes), matching Scaleway's published examples.
+- The provider payload and every API response use plain bytes.
+- Mriya's reports state both: `20 GB (20000000000 bytes)`.
+
+The persistent cache volume's `MRIYA_INIT_VOLUME_SIZE_GB` / `volume_size_gb`
+setting is a *different* setting and still uses binary gibibytes (1024^3
+bytes). Keep the two apart: the boot disk belongs to one instance and is not
+retained across runs, while `default_volume_id` names a retained cache volume.
+Instance teardown is attempted after every run, but removal of the boot volume
+is not yet guaranteed: Scaleway's documentation disagrees about whether a Block
+Storage root survives a server delete, and ownership-aware cleanup is tracked
+in issue #154.
+
+### Compatibility default
+
+When a profile names neither setting, Mriya applies a documented, deterministic
+default rather than guessing per run:
+
+1. If the instance type offers local storage and the image can be booted from
+   local storage, use `l_ssd` at the largest capacity both the type's local
+   range and its total-local range allow. This mirrors Scaleway's own behaviour
+   for a marketplace image ID.
+2. Otherwise use `sbs_volume` at the larger of the image's own root size and
+   10 GB, rounded up to a whole gigabyte. The 10 GB floor mirrors the
+   provider's documented default OS size. The result stays inside Scaleway's
+   provider-wide Block Storage range; if the image's own root cannot fit there,
+   the request is refused rather than given a disk that cannot boot.
+
+When the type is named but the size is not, local storage still defaults to
+that largest allowed capacity and Block Storage still defaults to the larger of
+the image root and 10 GB. A named type is never replaced by the other type.
+
+Each defaulted setting is recorded and printed with its own reason, so a
+profile that meant to be explicit can see that it was not and why:
+
+<!-- tested-example: users-guide-example-1 -->
+```text
+boot volume: l_ssd 40 GB (40000000000 bytes) [compatibility default: type, size (local available; type maximum)]
+cache volume: none
+```
+
+A fully explicit plan prints `[configured]` instead.
+
+### Validation before allocation
+
+Everything below is checked before the create POST. For `mriya run` that means
+no billable resource exists yet; `mriya init` checks before creating the cache,
+but `create` re-reads the catalogue and image, so a provider change between the
+reads can still fail after the cache exists:
+
+- the instance type's published architecture matches the requested one;
+- the instance type offers the requested storage type;
+- the image's own root volume can back the requested storage type;
+- the requested size covers the image's root volume;
+- a local size sits inside both the instance type's per-volume local range
+  and the range that type applies to the total size of its local volumes, and a
+  Block Storage size sits inside Scaleway's provider-wide Block Storage range;
+- the size is a multiple of the provider's 512-byte increment.
+
+The total-local range is the instance type's `volumes_constraint`. Scaleway's
+own CLI sums only local volumes against it; a Block Storage boot disk is not
+counted there, so Mriya applies it to local storage alone.
+
+A request that names a size and type is never silently adjusted. A refusal
+names the setting to change, for example:
+
+<!-- tested-example: users-guide-example-2 -->
+```text
+boot volume of 41000000000 bytes is outside the 20000000000..=40000000000
+byte range instance type 'DEV1-S' accepts for l_ssd; set
+SCW_BOOT_VOLUME_SIZE_GB inside that range
+```
+
+### What a run reports
+
+After the instance exists and before readiness checks begin, both `mriya run`
+and `mriya init` print two separate lines to standard error:
+
+<!-- tested-example: users-guide-example-3 -->
+```text
+boot volume: vol-root l_ssd 20 GB (20000000000 bytes) [configured]
+cache volume: vol-cache
+```
+
+The boot line comes from the root volume the provider reported, and the cache
+line from the configured `default_volume_id`; neither is derived from the
+other. A request with no cache prints `cache volume: none`, and a handle with
+no recorded root prints `boot volume: unknown` rather than omitting the line.
+
+Mriya also compares the reported root volume with the resolved plan. A provider
+substitution in type or size fails the create, and a post-create failure
+destroys the server best-effort before reporting the original reason.
+
+`mriya init` resolves this plan before it creates the cache volume, so an
+impossible boot configuration leaves no volume behind.
 
 ## Cloud-init provisioning
 
@@ -310,7 +441,15 @@ different. If teardown fails before the formatter is destroyed, the volume may
 still be attached, so it is kept and the report names the stop-and-detach steps
 instead of deleting it. A teardown failure leaves the formatter's final state
 unknown: the delete may have succeeded before the poll failed, or the server
-may still exist and be billable, so check the provider console.
+may still exist and be billable, so check the provider console. A failure
+during instance creation itself, after the server request succeeds but before a
+handle is returned, is attempted as a cleanup when the response still names the
+server. The server is deliberately retained when the cache may still be
+attached or a detach fails, and the cleanup itself can fail; a response whose
+identifier cannot be recovered can also leave one behind. A failed `mriya init`
+rolls back the formatter and deletes the volume it created; when the formatter
+may still hold that volume, it keeps the volume and names the stop-and-detach
+steps instead.
 
 ### Storage tier and location
 
@@ -433,30 +572,36 @@ compatibility and storage cost, are documented in
 > Important: the code below exists, but live provisioning is currently blocked.
 > The create request still sends `stopped` and, when configured, `cloud_init`,
 > and the Instances API rejects both
-> ([issue #176](https://github.com/leynos/mriya/issues/176)). Responses for
-> SBS-rooted servers also fail to parse after the server exists
-> ([issue #177](https://github.com/leynos/mriya/issues/177)). The reports are
-> from 7 November 2026 against an earlier revision; no live run of this
-> revision has been recorded.
+> ([issue #176](https://github.com/leynos/mriya/issues/176)). The reports are
+> from 7 November 2026 against an earlier revision. That revision also failed
+> to parse SBS-rooted server responses
+> ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
+> model no longer requires the missing field and accepts a null size, but no
+> live run of this revision has confirmed it.
 
-- Resolves an image by label, architecture, and zone using the order described
-  under [Run a command remotely](#run-a-command-remotely): the project-scoped
-  query applies the label and architecture as provider filters, and the public
-  query runs only when that query returns nothing, whether the project has no
-  images or none match; among the candidates, the newest available match wins.
-- Creates an instance with a routed public IPv4 address and tags `mriya` and
-  `ephemeral`. The instance type is validated from the provider's create-server
-  response rather than by a preflight check.
+- Reads the zone's product catalogue, then resolves an image by label,
+  architecture, and zone using the order described under
+  [Run a command remotely](#run-a-command-remotely): the project-scoped query
+  applies the label and architecture as provider filters, and the public query
+  runs only when that query returns nothing, whether the project has no images
+  or none match; every image-list page is read, and the newest available match
+  wins.
+- Validates the boot-volume plan against the catalogue entry and the image.
 - Validates a configured cache volume before the create request: same zone
   and project, not the legacy `b_ssd` class, not attached elsewhere, and
   `available`. A refusal happens before any server exists.
+- Creates an instance with a routed public IPv4 address, an explicit
+  `volumes["0"]` boot entry, and tags `mriya` and `ephemeral`.
+- Reads the root volume back — the size of a Block Storage root comes from the
+  Block Storage API — and compares it with the plan.
 - Creates the server first and, when `SCW_DEFAULT_VOLUME_ID` is configured,
   attaches the cache volume to that stopped server with
   `volume_type: sbs_volume`, waits for it to report `in_use`, and powers the
-  server on. A post-create attach or power-on failure rolls back through a
-  detach and server deletion; when either cleanup step fails, the server is
-  retained and reported. After boot, the volume is mounted to `/mriya` and the
-  mount is verified against the volume's device before cache routing; see
+  server on. A 4xx attach rejection is cleaned up by deleting the server; an
+  ambiguous attachment failure or a failed detach retains it, and a power-on
+  failure detaches the cache before the server is deleted. After boot, the
+  volume is mounted to `/mriya` and the mount is verified against the volume's
+  device before cache routing; see
   [Persistent cache volume](#persistent-cache-volume).
 - Polls every five seconds until the instance is running with a public IP, then
   probes TCP port 22. Each of those two waits has its own 300-second budget, so
@@ -575,8 +720,8 @@ From the moment the create-server request is accepted, a run can involve:
   [Billing minima and granularity](#billing-minima-and-granularity). The sync
   and cloud-init waits that follow power-on are always inside the billed
   interval.
-- A root (boot) volume whose type and size Mriya does not choose. See
-  [Root storage is implicit](#root-storage-is-implicit).
+- A root (boot) volume whose type and size Mriya resolves explicitly. See
+  [Root storage is explicit](#root-storage-is-explicit).
 - A public IP address. Mriya requests a dynamic, routed address, but it does
   not select the billing class the provider allocates, so the applicable rule
   is whatever applies to that allocation.
@@ -616,27 +761,32 @@ current terms before relying on either for a specific product, and do not
 assume another provider uses the same minimum, the same granularity, or the
 same start event.
 
-### Root storage is implicit
+### Root storage is explicit
 
-The create-server request carries no boot-volume type or size, so the provider
-decides both. This has two cost consequences:
+The create-server request carries an explicit `volumes["0"]` entry, so the
+boot-volume type and size are the resolved plan rather than provider defaults.
+This has two cost consequences:
 
-- The billed capacity is not a capacity the operator selected, because neither
-  setting is expressed in configuration.
-- The storage tier is not necessarily the one the instance type suggests. A live
-  inspection recorded in
-  [issue #155](https://github.com/leynos/mriya/issues/155), made on
-  7 November 2026 with scratch patches for #176 and #177 so that a server could
-  be created, found a 10 GB SBS root volume, with 5.9 GB free after boot, on an
-  instance type that also offers local storage.
+- The billed capacity is the plan's size. When the profile names neither
+  setting, Mriya prints the compatibility default it chose and why, so a run
+  never silently buys an unstated capacity.
+- The storage tier is the plan's type (`l_ssd` or `sbs_volume`), not a tier
+  inferred from the image label.
+
+A historical live inspection recorded in
+[issue #155](https://github.com/leynos/mriya/issues/155), made on
+7 November 2026 with scratch patches for #176 and #177 so that a server could
+be created, found the provider's implicit 10 GB SBS root volume, with 5.9 GB
+free after boot, on an instance type that also offers local storage. That
+observation motivated this change; the explicit plan is what this revision
+sends.
 
 Root volumes are billed as storage for as long as they exist. The investigation
 recorded in [issue #154](https://github.com/leynos/mriya/issues/154), also made
 with the #176/#177 scratch patches, observed an SBS root volume surviving
 server deletion and remaining billable. The unmodified revision does not reach
-that path. Making boot storage explicit is tracked in
-[issue #155](https://github.com/leynos/mriya/issues/155); ownership-aware
-deletion is tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
+that path. Explicit boot storage is implemented here; ownership-aware deletion
+is tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
 
 ### Cache storage is retained and billed
 
@@ -770,18 +920,24 @@ listing it. That is the extent of the guarantee:
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
   warns that an API deletion can delete attached volumes. The scripted tests
   assert the order and the recovery message; no live run of this revision has
-  observed the cache surviving a teardown.
+  observed the cache surviving a teardown. The failed-create path differs: a
+  4xx attachment rejection deletes the server, while an ambiguous attachment
+  failure or a failed detach retains it.
 - Verification covers server disappearance only. Attached storage and public IP
   addresses are not inventoried, so a residual volume or address will not be
   reported by Mriya. See
   [issue #154](https://github.com/leynos/mriya/issues/154).
-- If the create request succeeds but its response is lost or times out, no
-  handle is returned and the server is left behind. It is normally still
-  stopped. Attachment and power-on failures after creation do have a handle:
-  the rollback detaches the cache and destroys the server, retaining and
-  reporting it only when one of those cleanup steps fails.
+- If provisioning fails after the create request succeeded, the backend
+  attempts to delete the server before returning the error, including a
+  root-volume verification failure. It deliberately keeps the server, and names
+  it in the error, when the cache volume may still be attached: an ambiguous
+  attachment failure (5xx or a transport error) or a failed detach. A 2xx
+  response whose body cannot be decoded and whose identifier cannot be
+  recovered can still leave a server behind.
 - A failed `mriya init` rolls back the formatter and the volume it created,
-  but a rollback failure can leave either behind; see
+  deleting the volume once the formatter is confirmed gone and keeping it with
+  the manual stop-and-detach steps otherwise; a rollback failure can leave
+  either behind; see
   [Cache storage is retained and billed](#cache-storage-is-retained-and-billed).
 - The janitor used by the live test suite is tag-scoped to a single test run
   and does not cover resources created outside it.
@@ -803,13 +959,13 @@ to every client, not just Mriya.
 
 Mriya enforces nothing on top of it. There is no lock, queue, or retry around
 the attachment. Two runs sharing a cache volume can contend: both may pass the
-preflight before either attaches, and the later attachment is rejected. That
-failure happens with a server handle, so the rollback detaches the cache and
-destroys the loser's server, retaining it and reporting both IDs only when the
-cleanup itself fails. Serialize runs that share a volume. When runs must
-overlap, give each its own volume: the volume has to be in the instance's zone,
-so moving one run to another zone requires a separate volume there rather than
-making the shared one attachable.
+preflight before either attaches. An attachment rejected with a 4xx response
+after its server exists has cleanup attempted, while an ambiguous failure (5xx
+or a transport error) or a failed detach deliberately retains the server
+because the cache may be attached. Serialize runs that share a volume. When
+runs must overlap, give each its own volume: the volume has to be in the
+instance's zone, so moving one run to another zone requires a separate volume
+there rather than making the shared one attachable.
 
 ## Building from source
 

@@ -284,12 +284,37 @@ scenario requested, carried on `RunContext::requested_command`, so its ordering
 assertions fail when the remote command is skipped instead of passing on any
 trailing SSH call.
 
-Mutation exclusions in `.cargo/mutants.toml` remain limited to the test-only
-fake-run functions and the equivalent instance-request builder mutant. Scoped
-mutation counts recorded before these lifecycle tests are historical results;
-rerun mutation testing against the current candidate before using counts as
-evidence. The loopback tests exercise the network-boundary survivors reported
-by the earlier run.
+Mutation exclusions in `.cargo/mutants.toml` remain limited to three recorded
+categories: the test-only fake-run functions, the equivalent instance-request
+builder mutant, and the hang-inducing `forward_stream` end-of-file boundary
+mutant. The first is noise because no production path reaches it, and the
+second cannot change behaviour because the builder is `Self::default()`. The
+third is a blocking boundary: flipping `read == 0` to `read != 0` stops the
+forwarder breaking at end of file, so a pipe that stays at end of file answers
+zero for ever and the spawned thread spins while holding the process stdout
+lock. Its join is unbounded, and the real-subprocess tests in
+`src/sync/tests/streaming.rs` legitimately reach end of file, so the run hangs
+until cargo-mutants records `TIMEOUT` rather than `CAUGHT`. A bounded wait
+cannot turn that into `CAUGHT`, because the spinning thread holds the lock the
+wait would need to report through. The intended behaviour is covered directly
+instead, by the controlled-reader tests in `src/sync/types/tests.rs`: their
+read after end of file fails, so a flipped check reports a `Spawn` error when
+end of file is immediate, or breaks on the first non-zero read and returns an
+empty capture for a payload. Both assertions fail promptly instead of hanging.
+Production keeps the plain zero-byte break and adds no read guard, because a
+zero-byte read is legitimate end of file, not a fault to bound.
+
+An exclusion for a blocking boundary is accepted only with both halves: a hang
+that no bounded wait can convert into a catch, and direct non-hanging coverage
+of the same behaviour elsewhere. A single-mutant exclusion must also record a
+before-and-after `cargo mutants --list --json` comparison showing that the
+entry removes exactly the intended mutant and nothing else. The end-of-file
+entry is pinned in both directions by `tests/mutants_config_contract.rs`.
+
+Scoped mutation counts recorded before these lifecycle tests are historical
+results; rerun mutation testing against the current candidate before using
+counts as evidence. The loopback tests exercise the network-boundary survivors
+reported by the earlier run.
 
 ### The environment boundary
 
@@ -421,6 +446,45 @@ without changing behaviour, and each publishes only what its parent needs:
   these functions therefore means editing that list too, or its mutants start
   surviving as unrecorded gaps rather than recorded exceptions.
 
+### Boot-volume domain and adapter boundary
+
+`src/boot_volume/` holds the provider-neutral boot-storage model and the policy
+that chooses a disk. `resolve.rs` is the rule table: it takes a
+`BootVolumeRequest`, an `InstanceStorageOffer`, and `ImageFacts`, and returns a
+`BootVolumePlan` or a `BootVolumeRefusal`. It performs no I/O, parses no
+provider identifier, and carries no presentation or configuration text; the
+offer supplies the provider's local and Block Storage bounds, its default
+floor, and its architecture. The rule order, defaults, bounds, and alignment
+checks are tested directly and by feasible and property tests.
+`src/scaleway/lifecycle/boot_plan.rs` is the adapter: it translates one zone
+catalogue entry and one image's root facts into the domain inputs, maps the
+provider's `l_ssd`/`sbs_volume` identifiers, and maps a refusal into
+`ScalewayBackendError`, adding the commercial type an operator needs. A new
+backend implements the same translation rather than copying the policy.
+
+`Backend::preflight` is proven read-only at the adapter boundary:
+`preflight_reads_only_the_catalogue_and_images` runs it against the loopback
+stub and asserts that only the catalogue and image-list GETs are sent, while a
+locally rejected request sends nothing.
+
+`Backend::preflight` is a required port method. `ScalewayBackend` applies the
+same resolution rules `create` will apply; both read the catalogue and image
+separately, so a provider change between the reads can still alter the outcome,
+but the policy cannot. `InitOrchestrator` calls the preflight before allocating
+the cache volume. `RunOrchestrator` and `InitOrchestrator` accept an optional
+`ProvisioningReporter` through `with_reporter`; `main.rs` wires
+`StderrReporter`, and `test_support::RecordingReporter` records the plan and
+allocation events in call order for assertions. `NoopReporter` is the default
+when no reporter is supplied.
+
+`make scaleway-boot-test` is the opt-in live check for the provider contract.
+It requires `scw` and `uuidgen`, takes
+`MRIYA_TEST_BOOT_CASES=instance_type:volume_type:size_gb` with cases separated
+by semicolons, tags every resource with a generated `MRIYA_TEST_RUN_ID`, runs
+the janitor before and after, and is not part of `make test`. The final janitor
+sweep propagates its own failure, so a case that leaves a resource behind fails
+the target rather than passing quietly.
+
 ## Lint baseline
 
 The authoritative lint configuration lives in two files; this section does not
@@ -495,6 +559,103 @@ step. `tests/build_standard_support/whitaker_gate.rs` runs the real Make routes
 against fakes at several `-j` values, fails Whitaker on purpose, and reads the
 recipes and the CI step for masking.
 
+## Test helper policy
+
+Fixtures and helper functions are not tests. A test body states the verdict; a
+helper only arranges state, and arrangement can fail. The split below is
+repository policy, and the remedy is to make the helper fallible rather than to
+suppress a lint or to gate the module.
+
+- A helper returns `Result` and propagates with `?`; it does not call
+  `expect`, `expect_err`, `unwrap` or `unwrap_err`. `ssh_option_strings` in
+  `src/sync/tests/ssh.rs` and `run_remote_with_fake_output` in
+  `src/sync/tests/remote.rs` show the shape: each returns `Result` and leaves
+  the unwrap to the calling `#[rstest]`.
+- Only a `#[test]` or `#[rstest]` body unwraps, because a failure there is the
+  verdict and carries the test's own line. `run_streaming_script` in
+  `src/sync/tests/streaming.rs` returns the runner's
+  `Result<CommandOutput, SyncError>` unchanged, and each test body unwraps it.
+- An assertion helper is the exception to the shape above. It returns `()` and
+  reports a wrong outcome with `panic!`, because there is no error to
+  propagate: an unexpected `Ok` is exactly the failure. It still avoids the
+  four unwrapping methods. `assert_ssh_identity_validation_fails` and
+  `assert_validation_rejects_field` in `src/sync/tests/config.rs` are the two
+  examples of an assertion helper, as distinct from a fallible arrangement
+  helper such as `run_remote_with_fake_output`.
+- Keep values that are test data inside a successful result. A non-zero exit
+  status is the runner's report, not a runner error, so a helper returns it as
+  `Ok` and the test asserts on it.
+- A shared query-plus-assertion shape that must still point at the calling test
+  uses a macro rather than a helper, so the panic line numbers stay in the test.
+
+Whitaker's `no_expect_outside_tests` checks one part of this policy: an
+`expect` call on an `Option` or a `Result` outside recognized test code. It
+matches neither `expect_err` nor `unwrap` nor `unwrap_err`, and it treats a
+file-backed `#[cfg(test)]` module's ancestry as test-only, so a helper inside
+the test tree is not always reported even when it panics on fallible
+arrangement. Treat the lint as a backstop, not as the definition: an unreported
+site is still debt, and the next helper added there should propagate.
+
+## The cost benchmark
+
+`src/bench/` implements the protocol in
+`docs/backend-cost-benchmark-protocol.md`. It is split so that the parts which
+must be trustworthy are the parts which are easiest to test:
+
+- `record.rs` and `record/pins.rs` define the persisted JSON Lines records.
+  Every quantity is an integer. Record construction never copies a credential:
+  the only free-text fields are the failure summaries the harness writes from
+  fixed text and the repository URL, whose HTTP(S) userinfo is stripped before
+  it is stored. A field named `remote` is still free text in a hand-authored
+  file, so the validator treats unknown fields as malformed rather than
+  trusting them.
+- `validate.rs` reads a campaign and reports every defect by name. It never
+  stops at the first, because an operator fixing a campaign should see the
+  whole list once.
+- `billing.rs` prices a record with integer ceiling arithmetic. It applies the
+  provider's own granularity and minimum, converts a provider's currency
+  through a declared rate, and never uses a float. A price sheet is a dated,
+  cited observation, not a permanent fact. A sheet that cannot model a charge a
+  provider bills names it in `unpriced_extras`, and the report prints it beside
+  the totals so an incomplete figure is labelled rather than silently
+  understated. A component the rules can only overstate is named in
+  `upper_bound_notes`, and the totals are labelled accordingly.
+- `report.rs` enforces the comparison rules: equal work only, cache and storage
+  capability differences stated rather than assumed away, and CPU results never
+  ranked against GPU ones.
+- `campaign.rs` is the paid harness. It is gated, fail-closed, and driven
+  entirely through injected collaborators. Every remote command of an attempt
+  shares one absolute deadline, enforced by `DeadlineCommandRunner`, which
+  kills a stalled `ssh` or `rsync`; only teardown may use the grace period. An
+  attempt that outlives its deadline is reconciled with a campaign-tagged sweep
+  before the campaign stops.
+
+Three observation seams connect the harness to the existing pipeline, and all
+three default to doing nothing:
+
+- `observe::RunObserver`, set with `RunOrchestrator::with_observer`, receives
+  each phase's start and finish. `mriya run` passes no observer, so its
+  behaviour, return values and phase order are unchanged.
+- `lifecycle::LifecycleSink`, set with `ScalewayBackend::with_lifecycle_sink`,
+  receives the identifier of every resource the adapter creates and the outcome
+  of every teardown. It is constructor-injected rather than added to the
+  `Backend` port, because only a benchmark needs it and a port returning
+  provider identifiers would force every future adapter to invent them.
+- `RunOrchestrator::with_pre_workload_command` and
+  `with_post_workload_command` run optional probe commands around the workload.
+  When neither is set, no extra remote call is made.
+
+The paid path is `ScalewayDriver` plus `mriya-bench run`. It is absent from
+every aggregate Make goal and every CI job. `make bench-validate` and
+`make bench-report` are offline and safe to run anywhere; only
+`make bench-campaign` allocates, and it refuses without the operator's opt-in
+and declared limits.
+
+A driver added for another provider must satisfy section 11 of the protocol
+before claiming a measured advantage. In particular it must expose provider
+resource identifiers, report whether teardown was verified by a listing, and
+carry a cited price-sheet entry for every rate, granularity, minimum, and cap.
+
 ## The build standard
 
 Development, test, lint, and typecheck builds use the parallel `rustc` frontend
@@ -555,13 +716,32 @@ CodeScene's ceiling. `dylint.toml` opts in with
 `[whitaker] experimental = ["macro_aware_cognitive_complexity"]`. Fix a finding
 by extracting named helpers, never by raising the threshold.
 
+### Release identity
+
+The release workflow resolves the Linux package maintainer and the macOS
+package identifier once, in the `metadata` job, and passes the results to the
+packaging steps. Each value follows the same precedence: the optional
+`workflow_call` input (`maintainer` or `macos-identifier`), then the repository
+variable (`RELEASE_MAINTAINER` or `RELEASE_MACOS_IDENTIFIER`), then a default.
+A tag push has no `inputs` context, so it reads the variable or the default.
+
+The defaults reproduce the values the workflow used before these inputs existed:
+`Payton McIntosh <pmcintosh@df12.net>` for the maintainer, and
+`net.df12.<bin_name>` for the identifier, which is `net.df12.mriya` here. The
+identifier names the macOS installer package, and Installer matches upgrades by
+it. Keep it stable across releases: a changed identifier makes Installer treat
+the new package as a different product, so an upgrade no longer replaces the
+installed version. `tests/workflow_contracts/release_identity_test.py` holds
+the wiring and runs the resolver script.
+
 ### Installed tooling and the preflight
 
 On Linux the configuration names `mold`, and rustc reaches it through
 `cc -fuse-ld=mold`. A build without it fails at link time, deep inside Cargo. So
-`build`, `test`, `lint`, `typecheck`, `scaleway-test`, and `scaleway-janitor`
-depend on `check-build-tools`, which runs `scripts/check-build-tools.sh` before
-any compilation. It checks, and reports every gap in one pass:
+`build`, `test`, `lint`, `typecheck`, `scaleway-test`, `scaleway-boot-test`,
+and `scaleway-janitor` depend on `check-build-tools`, which runs
+`scripts/check-build-tools.sh` before any compilation. It checks, and reports
+every gap in one pass:
 
 - `mold` is on `PATH` at the version pinned in `tools/mold/VERSION`;
 - `cc` links a trivial program with `-fuse-ld=mold` (GCC 12.1 or newer, or
@@ -621,6 +801,10 @@ installer produced.
   before the suite. An empty reading is refused.
 - `tests/workflow_contracts/release_flags_test.py` holds the release step's
   explicit `rustflags`.
+- `tests/workflow_contracts/release_identity_test.py` holds the release
+  maintainer and macOS identifier: both inputs, both metadata outputs and both
+  packaging-step inputs. Its rules live in `release_identity_rules.py`, which
+  also runs the resolver script against valid and unusable candidates.
 
 The contract runs `make -n`, so a direct `cargo test` needs GNU make on the
 `PATH`; it fails when `make` is missing instead of skipping. The decision is
@@ -734,13 +918,14 @@ CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift \
 make test TEST_FLAGS="--all-targets --all-features --no-fail-fast"
 ```
 
-Recheck the exception when `rstest-bdd` moves to 0.6: that migration may change
-`skip!`, and whether the four tests still fail then is a question to measure,
-not a conclusion to carry over. Re-measure on every toolchain bump too, and
-adopt the backend when the whole suite passes. Adopting a backend also means
-checking the exclusion routes: the backend is a profile setting, which assigning
-`RUSTFLAGS` need not deselect, so verify the actual `rustc` invocation of the
-coverage and release builds.
+The `rstest-bdd` 0.6.0 migration rechecked the exception on 2026-11-08, with
+the command above and the same pin: the same four tests fail and the other 403
+of 407 pass, so 0.6 changes nothing here. `skip!` still unwinds, and the
+unwinding reliance stays. Re-measure on every toolchain bump too, and adopt the
+backend when the whole suite passes. Adopting a backend also means checking the
+exclusion routes: the backend is a profile setting, which assigning `RUSTFLAGS`
+need not deselect, so verify the actual `rustc` invocation of the coverage and
+release builds.
 
 ## YAML lint
 
@@ -763,3 +948,89 @@ change what the lint reports). CI installs the same pinned versions with the
 `install-yaml-lint` action of `leynos/shared-actions` before it runs
 `make lint`. The `YAMLLINT` and `ACTIONLINT` variables name the commands when
 they are not on `PATH`.
+
+## BDD testing with rstest-bdd
+
+The behavioural suites use `rstest-bdd` and `rstest-bdd-macros` 0.6.0 with
+explicit `#[scenario(path = ..., name = ...)]` functions; `scenarios!` is not
+used. The imported upstream guides are
+[`rstest-bdd-users-guide.md`](rstest-bdd-users-guide.md),
+[`rstest-bdd-v0-6-0-migration-guide.md`](rstest-bdd-v0-6-0-migration-guide.md)
+and
+[`rstest-bdd-v0-5-0-migration-guide.md`](rstest-bdd-v0-5-0-migration-guide.md).
+[`rstest-bdd-doc-provenance.md`](rstest-bdd-doc-provenance.md)
+records where they came from and the disposition of every breaking change from
+0.3 to 0.6. Do not adopt anything beyond 0.6.0. The imported text also mentions
+interfaces that 0.6.0 does not provide (`HarnessResult` and
+`RustStepIndexResult`) and material from the separate `rstest-bdd-harness-gpui`
+crate, including the stateful GPUI playbook and its "published GPUI 0.2.2
+stateful step variants"; Mriya uses no GPUI harness. Guard-based `StepContext`
+borrowing (`try_borrow`, `try_borrow_mut`, `FixtureRef`, `FixtureRefMut`, and
+concurrent mutable guards for distinct fixtures) does exist in 0.6.0, but Mriya
+has no custom step-execution plumbing and does not use it. Relative links in
+the imports that name upstream documents are mapped by
+[`rstest-bdd-link-compatibility.md`](rstest-bdd-link-compatibility.md).
+
+- **Fallible fixtures need a fallible scenario.** The scenario prelude unwraps
+  every `Result<T, E>` fixture with `?` and registers `T`. A scenario that
+  declares such a fixture must return `Result<(), E>` (spelled out, because the
+  return type is not resolved through aliases), or it does not compile. Steps
+  then ask for `T`, not the `Result`. A fixture error fails the scenario before
+  any step runs.
+- **A fixture that is merely switched off is not an error.** The live
+  Scaleway suites need `skip!`, which only runs inside a step. A `Result`
+  fixture that returned `Err` when `MRIYA_RUN_SCALEWAY_TESTS` is unset would
+  fail the scenario instead. Return an `Option` (as `tests/scaleway_backend.rs`
+  does) or the `Gated` wrapper in `tests/scaleway_cloud_init.rs`, and skip in
+  the step.
+- **Step `Result` values propagate.** A step that returns `Result<T, E>`, or a
+  local alias of it, fails the scenario on `Err` and injects `T` from `Ok(T)`.
+  `Ok(())` injects nothing. The error type must implement `Display`. A `Result`
+  wrapped in another type, such as the `Result<InitContextResult, StepError>`
+  the init steps return, is a payload and is injected whole, so a later step
+  still sees the inner `Result` and must check it. Use `#[when(..., value)]`
+  only to carry a `Result` as a payload on purpose, since it suppresses the
+  `Err`.
+- **Fixtures are per scenario.** Each scenario builds its fixtures afresh;
+  `#[once]` is the only opt-in to sharing and nothing here uses it. Do not rely
+  on state surviving into the next scenario.
+- **Underscore names.** One leading underscore on an implicit fixture
+  parameter is dropped, so `_marker` requests the `marker` fixture. Use
+  `#[from(_name)]` for a literal underscore key.
+- **Guard propagation.** `tests/step_return_propagation.rs` pins the rules
+  above. Its feature file is in `tests/regression_features/`, outside
+  `tests/features/`, because its first scenario fails by design and the test is
+  `#[should_panic(expected = ...)]` on the step's error text. To prove it still
+  bites, break one rule and watch it fail: add `, value` to the `Err` step's
+  attribute (the scenario then continues and panics with the "neutralized"
+  message, which no longer matches), or to the `Ok(Marker)` step (the marker
+  keeps its original value). Restore the step afterwards.
+
+### Data table errors
+
+The imported users' guide's "Debugging data table errors" section ends with an
+import-only snippet; upstream omits the example body. Row-specific
+`DataTableError` variants carry the row number, and the parse variants also
+carry the column; `MissingHeader` and `CacheLockFailure` carry neither. The
+enum is `#[non_exhaustive]`, so keep a catch-all arm:
+
+```rust,no_run
+use rstest_bdd::datatable::DataTableError;
+
+fn describe(error: &DataTableError) -> String {
+    match error {
+        DataTableError::UnevenRow {
+            row_number,
+            expected,
+            actual,
+        } => format!("row {row_number}: {actual} cells, expected {expected}"),
+        DataTableError::CellParse {
+            row_number,
+            column_index,
+            column_label,
+            source,
+        } => format!("row {row_number}, column {column_index}{column_label}: {source}"),
+        other => other.to_string(),
+    }
+}
+```

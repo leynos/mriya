@@ -63,6 +63,25 @@ struct CreateOutcome {
 }
 
 impl ScalewayBackend {
+    /// Reports that a volume create may have allocated a resource whose
+    /// identifier could not be learned.
+    ///
+    /// The request reached the provider before the failure, so a volume can
+    /// exist even though its response could not be read.
+    fn note_uncertain_volume(&self, request: &VolumeRequest) {
+        self.notify_lifecycle(
+            &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                provider: String::from(super::super::backend_impl::PROVIDER_NAME),
+                location: request.zone.clone(),
+                reason: format!(
+                    "the create response for volume {:?} could not be read",
+                    request.name
+                ),
+                resource_id: None,
+            },
+        );
+    }
+
     /// Creates a new Block Storage volume.
     ///
     /// # Errors
@@ -84,6 +103,16 @@ impl ScalewayBackend {
     /// let err = backend.create_volume(&request).await.unwrap_err();
     /// assert!(matches!(err, ScalewayBackendError::VolumeCreateFailed { .. }));
     /// ```
+    ///
+    /// Creates a Block Storage volume and returns its handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns a provider error when the create request fails, or a
+    /// [`ScalewayBackendError::Provider`] error when a successful response
+    /// cannot be read or parsed. The lifecycle event emitted for an
+    /// unreadable successful response reports the allocation as uncertain,
+    /// because the volume may exist without an identifier here.
     pub(in crate::scaleway) async fn create_volume(
         &self,
         request: &VolumeRequest,
@@ -129,6 +158,7 @@ impl ScalewayBackend {
         let body = match response.text().await {
             Ok(body) => body,
             Err(error) => {
+                self.note_uncertain_volume(request);
                 return Err(self
                     .reconcile_ambiguous_create(request, &attempt_tag, error.to_string())
                     .await);
@@ -152,18 +182,33 @@ impl ScalewayBackend {
     ) -> Result<VolumeHandle, ScalewayBackendError> {
         let CreateOutcome { status, body } = outcome;
         if status.is_success() {
-            return match serde_json::from_str::<SbsVolume>(&body) {
-                Ok(volume) => Ok(VolumeHandle {
-                    id: volume.id,
-                    zone: volume.zone,
-                }),
-                Err(error) => Err(self
-                    .reconcile_ambiguous_create(request, attempt_tag, error.to_string())
-                    .await),
+            let volume = match serde_json::from_str::<SbsVolume>(&body) {
+                Ok(volume) => volume,
+                Err(error) => {
+                    self.note_uncertain_volume(request);
+                    return Err(self
+                        .reconcile_ambiguous_create(request, attempt_tag, error.to_string())
+                        .await);
+                }
             };
+            let handle = VolumeHandle {
+                id: volume.id,
+                zone: volume.zone,
+            };
+            // A volume is a billed resource like any other, so the benchmark
+            // sink must hear about it; otherwise a retained cache volume is
+            // invisible to a campaign's residual record.
+            self.notify_lifecycle(&crate::bench::lifecycle::LifecycleEvent::ResourceCreated {
+                provider: String::from(super::super::backend_impl::PROVIDER_NAME),
+                resource_id: handle.id.clone(),
+                location: request.zone.clone(),
+                product: String::from("block-storage"),
+            });
+            return Ok(handle);
         }
 
         if status.is_server_error() {
+            self.note_uncertain_volume(request);
             return Err(self
                 .reconcile_ambiguous_create(
                     request,

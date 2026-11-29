@@ -2,7 +2,16 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use mriya::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest, backend::BackendFuture};
+use mriya::{
+    Backend,
+    BootVolumePlan,
+    BootVolumeType,
+    CompatibilityDefault,
+    InstanceHandle,
+    InstanceNetworking,
+    InstanceRequest,
+    backend::BackendFuture,
+};
 
 use super::{
     FailureMode,
@@ -14,8 +23,38 @@ use super::{
     State,
 };
 
+/// A fixed local plan; the init scenarios care about ordering and failure
+/// classification, not storage details.
+fn scripted_plan() -> BootVolumePlan {
+    BootVolumePlan::new(
+        BootVolumeType::Local,
+        10_000_000_000,
+        CompatibilityDefault::default(),
+    )
+}
+
 impl Backend for ScriptedVolumeBackend {
     type Error = ScriptedVolumeBackendError;
+
+    fn preflight<'a>(
+        &'a self,
+        _request: &'a InstanceRequest,
+    ) -> BackendFuture<'a, BootVolumePlan, Self::Error> {
+        self.run_operation(
+            OperationSpec {
+                context: "preflight",
+                failure_mode: FailureMode::Preflight,
+                error: ScriptedVolumeBackendError::Preflight,
+            },
+            OperationHooks {
+                on_attempt: |state: &mut State| {
+                    state.preflight_calls += 1;
+                },
+                on_success: |_: &mut State| {},
+            },
+            scripted_plan,
+        )
+    }
 
     fn create<'a>(
         &'a self,
@@ -47,6 +86,7 @@ impl Backend for ScriptedVolumeBackend {
             || InstanceHandle {
                 id: String::from("instance-123"),
                 zone: String::from("test-zone"),
+                boot_volume: None,
             },
         )
     }

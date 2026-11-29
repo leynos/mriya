@@ -19,6 +19,11 @@ use crate::scaleway::{ScalewayBackend, ScalewayBackendError};
 
 pub(super) struct StubApi {
     pub(super) base_url: String,
+    /// Base URL for the Block Storage API on the same listener.
+    ///
+    /// Scripted replies are consumed in order, so a caller that reads a block
+    /// volume after the create response reaches the same stub without a second
+    /// listener.
     pub(super) block_base_url: String,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<Result<Vec<String>>>,

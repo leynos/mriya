@@ -1,135 +1,86 @@
-//! Orchestrated instance creation with cache preflight and rollback.
+//! Orchestrated instance creation with cache preflight and cleanup.
 //!
 //! A configured cache volume is validated before any server exists: a volume in
 //! another zone, another project, the legacy storage class, an attached volume
 //! or a volume in a transient status fails without a paid server. After the
-//! server POST, any failure detaches an already attached cache and destroys the
-//! server. A failed detach retains the server instead, because deleting a
-//! server through the API also deletes its attached volumes.
+//! server POST, the boot volume is verified, the cache is attached, and the
+//! instance is powered on. Any failure tears down the server, or retains it
+//! when the cache may still be attached.
 
-use super::{
-    super::{
-        ScalewayBackend,
-        ScalewayBackendError,
-        volume::{ExpectedVolumeMap, expected_map},
-    },
-    InstanceSnapshot,
+use super::super::{
+    ScalewayBackend,
+    ScalewayBackendError,
+    backend_impl::PROVIDER_NAME,
+    lifecycle::CreatedInstance,
 };
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceRequest},
-    scaleway::types::{Action, Zone},
+    backend::{InstanceHandle, InstanceRequest},
+    boot_volume::BootVolumePlan,
 };
 
 impl ScalewayBackend {
-    /// Creates an instance from an already resolved image identifier.
+    /// Creates an instance from an already resolved image identifier and plan.
     ///
-    /// This is the seam the loopback tests use: image resolution needs the SDK
-    /// and the production host, while everything after it is ordinary HTTP.
+    /// This is the seam the loopback tests use: image and plan resolution need
+    /// the catalogue, while everything after it is ordinary HTTP.
     ///
     /// # Errors
     ///
-    /// Returns a validation error, a preflight volume error, the provider's
-    /// create or attach error, or a rollback error that wraps the original.
+    /// Returns a validation error, a preflight volume error, a boot-volume
+    /// verification error, the provider's create, attach or power-on error, or
+    /// a cleanup error that wraps the original.
     ///
     /// # Examples
     ///
     /// ```ignore
-    /// let handle = backend.create_with_image_id(&request, "image-1").await?;
+    /// let handle = backend
+    ///     .create_with_plan_and_image(&request, "image-1", &plan)
+    ///     .await?;
     /// assert_eq!(handle.zone, request.zone);
     /// ```
-    pub(in crate::scaleway) async fn create_with_image_id(
+    pub(in crate::scaleway) async fn create_with_plan_and_image(
         &self,
         request: &InstanceRequest,
         image_id: &str,
+        plan: &BootVolumePlan,
     ) -> Result<InstanceHandle, ScalewayBackendError> {
         request.validate()?;
-        let volume_id = request.volume_id.as_deref();
+        self.preflight_configured_cache(request).await?;
 
-        if let Some(id) = volume_id {
-            let target = PreflightTarget {
-                volume_id: id,
-                zone: &request.zone,
-                project_id: &request.project_id,
-            };
-            self.preflight_cache_volume(&target).await?;
-        }
-
-        let server = self.create_instance_stopped(request, image_id).await?;
+        let server = self
+            .create_instance_stopped_observed(request, image_id, plan)
+            .await?;
         let handle = InstanceHandle {
             id: server.id.clone(),
             zone: request.zone.clone(),
+            boot_volume: None,
         };
-        let expected = expected_map(&server.volumes.volumes);
+        let created = CreatedInstance {
+            request,
+            server: &server,
+            plan,
+            handle,
+        };
 
-        let attached_cache = match self
-            .attach_configured_cache(&handle, volume_id, &expected)
-            .await
-        {
-            Ok(cache) => cache,
+        // A server that exists but cannot be finished is still a resource that
+        // will bill. Report the failure as an uncertain allocation so a
+        // benchmark records an identifier to look for, then attempt cleanup
+        // before returning the original reason.
+        match self.finish_created_server(created).await {
+            Ok(finished) => Ok(finished),
             Err(failure) => {
-                return Err(self
-                    .rollback_after_create(&handle, failure.cache, failure.error)
-                    .await);
-            }
-        };
-
-        let snapshot = InstanceSnapshot {
-            id: server.id.into(),
-            state: server.state.into(),
-            allowed_actions: server
-                .allowed_actions
-                .into_iter()
-                .map(Action::from)
-                .collect(),
-            public_ip: server.public_ip.as_ref().map(|ip| ip.address.clone()),
-        };
-
-        let zone = Zone::from(request.zone.as_str());
-        if let Err(error) = self.power_on_if_needed(&zone, &snapshot).await {
-            return Err(self
-                .rollback_after_create(&handle, attached_cache, error)
-                .await);
-        }
-
-        Ok(handle)
-    }
-
-    /// Attaches the configured cache and reports whether it may be attached.
-    ///
-    /// A rejected attach request did not attach anything. Any other failure
-    /// after a successful POST may have attached the volume, so the caller
-    /// must treat the cache as present during rollback and detach it before
-    /// the server is destroyed.
-    async fn attach_configured_cache<'a>(
-        &self,
-        handle: &InstanceHandle,
-        volume_id: Option<&'a str>,
-        expected: &ExpectedVolumeMap,
-    ) -> Result<Option<AttachedCache<'a>>, PartialCreateFailure<'a>> {
-        let Some(id) = volume_id else {
-            return Ok(None);
-        };
-
-        let Some(root) = expected.get("0") else {
-            return Err(PartialCreateFailure {
-                cache: None,
-                error: ScalewayBackendError::VolumeNotFound {
-                    volume_id: String::from("0"),
-                    zone: handle.zone.clone(),
-                },
-            });
-        };
-
-        if let Err(error) = Self::validate_cache_volume_id(id, &root.id, handle) {
-            return Err(PartialCreateFailure { cache: None, error });
-        }
-
-        match self.attach_volume(handle, id, expected).await {
-            Ok(()) => Ok(Some(AttachedCache { volume_id: id })),
-            Err(error) => {
-                let cache = (!matches!(error, ScalewayBackendError::VolumeAttachmentFailed { .. }))
-                    .then_some(AttachedCache { volume_id: id });
-                Err(PartialCreateFailure { cache, error })
+                self.notify_lifecycle(
+                    &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                        provider: String::from(PROVIDER_NAME),
+                        location: failure.handle.zone.clone(),
+                        reason: format!(
+                            "instance {} was created but could not be finished: {}",
+                            failure.handle.id, failure.error
+                        ),
+                        resource_id: Some(failure.handle.id.clone()),
+                    },
+                );
+                Err(self.clean_up_after_failed_create(failure).await)
             }
         }
     }
@@ -143,6 +94,26 @@ impl ScalewayBackend {
     /// [`ScalewayBackendError::VolumeLegacy`],
     /// [`ScalewayBackendError::VolumeAlreadyAttached`] or
     /// [`ScalewayBackendError::VolumeUnavailable`] for the other refusals.
+    async fn preflight_configured_cache(
+        &self,
+        request: &InstanceRequest,
+    ) -> Result<(), ScalewayBackendError> {
+        let Some(volume_id) = request.volume_id.as_deref() else {
+            return Ok(());
+        };
+        let target = PreflightTarget {
+            volume_id,
+            zone: &request.zone,
+            project_id: &request.project_id,
+        };
+        self.preflight_cache_volume(&target).await
+    }
+
+    /// Rejects a configured cache volume before any server is created.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusals described by [`Self::preflight_configured_cache`].
     async fn preflight_cache_volume(
         &self,
         target: &PreflightTarget<'_>,
@@ -206,67 +177,14 @@ impl ScalewayBackend {
             return Err(ScalewayBackendError::VolumeAttachmentFailed {
                 volume_id: cache_volume_id.trim().to_owned(),
                 instance_id: handle.id.clone(),
+                // No request was made: the identifier was refused locally.
+                status: 0,
                 message: String::from("refuse to attach root volume as cache volume"),
             });
         }
 
         Ok(())
     }
-
-    /// Compensates for a failure after the server POST.
-    ///
-    /// When the cache was attached, the server is stopped first and the volume
-    /// detached; a failure in either step retains the server and wraps the
-    /// original error, because destroying it would delete the cache. When no
-    /// cache is attached, the server is destroyed and the original error is
-    /// returned unchanged.
-    async fn rollback_after_create(
-        &self,
-        handle: &InstanceHandle,
-        cache: Option<AttachedCache<'_>>,
-        original: ScalewayBackendError,
-    ) -> ScalewayBackendError {
-        if let Some(attached) = cache {
-            let id = attached.volume_id;
-            if let Err(error) = self.power_off_if_needed(handle).await {
-                return ScalewayBackendError::RollbackFailed {
-                    original: Box::new(original),
-                    cleanup: format!(
-                        "could not stop server {} before detaching volume {id}: {error}; the server was retained",
-                        handle.id
-                    ),
-                    cache_may_be_attached: true,
-                };
-            }
-            if let Err(error) = self.detach_volume(handle, id).await {
-                return ScalewayBackendError::RollbackFailed {
-                    original: Box::new(original),
-                    cleanup: format!(
-                        "could not detach volume {id} from server {}: {error}; the server was retained to protect the cache",
-                        handle.id
-                    ),
-                    cache_may_be_attached: true,
-                };
-            }
-        }
-
-        match Backend::destroy(self, handle.clone()).await {
-            Ok(()) => original,
-            Err(error) => ScalewayBackendError::RollbackFailed {
-                original: Box::new(original),
-                cleanup: format!("could not destroy server {}: {error}", handle.id),
-                // The cache was detached before this stage.
-                cache_may_be_attached: false,
-            },
-        }
-    }
-}
-
-/// Cache volume known to be attached during a failed create.
-#[derive(Clone, Copy)]
-struct AttachedCache<'a> {
-    /// Volume that must be detached before the server can be destroyed.
-    volume_id: &'a str,
 }
 
 /// Cache volume and the location it must match before any server exists.
@@ -277,14 +195,6 @@ struct PreflightTarget<'a> {
     zone: &'a str,
     /// Project the volume must belong to.
     project_id: &'a str,
-}
-
-/// A post-create failure and any cache that rollback must detach first.
-struct PartialCreateFailure<'a> {
-    /// Cache that may be attached, or `None` when the attach never happened.
-    cache: Option<AttachedCache<'a>>,
-    /// Original error to report once cleanup finishes.
-    error: ScalewayBackendError,
 }
 
 /// Rejects a volume that is attached or carries any reference.

@@ -12,6 +12,7 @@ mod orchestrator;
 mod recovery;
 mod request;
 mod rollback;
+mod steps;
 
 pub use config::InitConfig;
 pub use error::{InitConfigError, InitError, InitRequestError};

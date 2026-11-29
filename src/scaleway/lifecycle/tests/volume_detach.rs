@@ -112,6 +112,7 @@ async fn detach_volume_reports_a_provider_rejection(
         ScalewayBackendError::VolumeDetachFailed {
             volume_id: String::from(CACHE_ID),
             instance_id: String::from("id"),
+            status: 400,
             message: rejected().body,
         }
     );

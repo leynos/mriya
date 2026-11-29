@@ -6,13 +6,90 @@
 //! server. If the detach fails, the server is retained: a visible paid server
 //! is safer than silently deleting the cache.
 
-use super::super::{ScalewayBackend, ScalewayBackendError};
+use std::time::Instant;
+
+use tokio::time::sleep;
+
+use super::super::{ScalewayBackend, ScalewayBackendError, types::Zone};
 use crate::{
     backend::{Backend, InstanceHandle},
     volume::{TeardownFailure, TeardownStage},
 };
 
 impl ScalewayBackend {
+    /// Stops a running instance before its cache volume is detached.
+    ///
+    /// Detaching while the guest is running can lose unflushed writes, and the
+    /// provider rejects some detach requests from a running server. A server
+    /// that has already disappeared counts as stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns a provider error when the power-off action is rejected, and
+    /// [`ScalewayBackendError::Timeout`] when the server never reports
+    /// `stopped`.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // The companion instance is running after formatting; this stops it
+    /// // before the cache is detached.
+    /// backend.power_off_if_needed(&handle).await?;
+    /// ```
+    pub(in crate::scaleway) async fn power_off_if_needed(
+        &self,
+        handle: &InstanceHandle,
+    ) -> Result<(), ScalewayBackendError> {
+        let Some(snapshot) = self.fetch_instance(handle).await? else {
+            return Ok(());
+        };
+
+        match snapshot.state.as_str() {
+            "stopped" => return Ok(()),
+            "stopping" => return self.wait_for_stopped(handle).await,
+            _ => {
+                let zone = Zone::from(handle.zone.as_str());
+                self.power_off_instance(&zone, &handle.id).await?;
+            }
+        }
+
+        self.wait_for_stopped(handle).await
+    }
+
+    /// Polls until the instance reports `stopped` or disappears.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScalewayBackendError::Timeout`] when the deadline elapses
+    /// before the server reports `stopped`.
+    pub(in crate::scaleway) async fn wait_for_stopped(
+        &self,
+        handle: &InstanceHandle,
+    ) -> Result<(), ScalewayBackendError> {
+        let deadline = Instant::now() + self.wait_timeout;
+        loop {
+            match self.fetch_instance(handle).await? {
+                None => return Ok(()),
+                Some(snapshot) if snapshot.state.as_str() == "stopped" => return Ok(()),
+                Some(_) => {}
+            }
+
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            sleep(self.poll_interval.min(remaining)).await;
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+
+        Err(ScalewayBackendError::Timeout {
+            action: String::from("wait_for_stopped"),
+            instance_id: handle.id.clone(),
+        })
+    }
+
     /// Stops the instance when needed, detaches the cache, and destroys it.
     ///
     /// # Errors

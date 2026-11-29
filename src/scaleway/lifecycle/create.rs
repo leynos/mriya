@@ -2,12 +2,18 @@
 //!
 //! Scaleway instances must receive cloud-init user-data before first boot.
 //! The creation request sets `stopped: true` so the payload is available when
-//! the instance is powered on.
+//! the instance is powered on, and names the boot volume explicitly so the
+//! disk that gets provisioned is the one the plan chose rather than a
+//! provider default.
+//!
+//! The response is decoded with a local minimal model rather than the SDK's
+//! `ScalewayInstance`. The SDK type drops the `boot` flag on volume entries,
+//! which is exactly the field that identifies the root volume, so it cannot
+//! answer the question this module asks.
 
-use std::time::Instant;
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::{
@@ -15,33 +21,32 @@ use super::{
     InstanceSnapshot,
 };
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceRequest},
-    scaleway::types::Zone,
+    backend::InstanceRequest,
+    boot_volume::{BootVolumePlan, BootVolumeType},
+    scaleway::{
+        provider_id,
+        types::{Action, Zone},
+    },
 };
+
+/// Suffix `boot` carries on the single volume entry the create request sends.
+const BOOT_VOLUME_INDEX: &str = "0";
 
 /// JSON body for the create-server call.
 ///
-/// This mirrors what the code currently sends, including `stopped` and
-/// `cloud_init`; see issue #176 for the provider's response to those keys.
+/// This mirrors what the code sends, including `stopped`, `cloud_init`, and
+/// the explicit boot volume; see issue #176 for the provider's response to
+/// `stopped` and `cloud_init`.
 ///
 /// # Examples
 ///
 /// ```ignore
-/// // An unset cloud-init and organization are omitted from the body.
-/// let body = CreateServerRequest {
-///     name: String::from("mriya-abc"),
-///     commercial_type: String::from("DEV1-S"),
-///     image: String::from("img-1"),
-///     project: String::from("proj-1"),
-///     routed_ip_enabled: true,
-///     dynamic_ip_required: true,
-///     tags: vec![String::from("mriya")],
-///     stopped: true,
-///     cloud_init: None,
-///     organization: None,
-/// };
+/// // An unset cloud-init and organization are omitted from the body, while the
+/// // boot volume is always present at index "0".
+/// let body = CreateServerRequest { .. };
 /// let json = serde_json::to_value(&body)?;
 /// assert!(json.get("cloud_init").is_none());
+/// assert_eq!(json["volumes"]["0"]["boot"], true);
 /// ```
 #[derive(Serialize)]
 struct CreateServerRequest {
@@ -67,24 +72,165 @@ struct CreateServerRequest {
     /// Optional organization identifier, omitted from the body when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     organization: Option<String>,
+    /// The boot volume, always at index `"0"`.
+    volumes: HashMap<String, CreateBootVolume>,
 }
 
-/// Wrapper for the server object returned by a successful create call.
+/// The `volumes["0"]` template for the boot disk.
+///
+/// `name` and `base_snapshot` are omitted: the provider derives the snapshot
+/// from the `image` field, and the documented "create a volume from a snapshot
+/// of an image" case leaves both optional.
 ///
 /// # Examples
 ///
 /// ```ignore
-/// // Schematic: the provider nests the instance under `server`. A real
-/// // `ScalewayInstance` carries about thirty required fields with no serde
-/// // defaults, so abbreviated JSON would fail to deserialize before any
-/// // assertion ran. The decodable fixture used by the tests is
-/// // `src/scaleway/lifecycle/tests/fixtures/detach-instance.json`.
-/// {"server": {"id": "srv-1", "state": "stopped", ...}}
+/// let template = CreateBootVolume {
+///     volume_type: String::from("l_ssd"),
+///     size: 20_000_000_000,
+///     boot: true,
+/// };
+/// let json = serde_json::to_value(&template)?;
+/// assert_eq!(json, serde_json::json!({
+///     "volume_type": "l_ssd", "size": 20_000_000_000u64, "boot": true,
+/// }));
+/// ```
+#[derive(Serialize)]
+struct CreateBootVolume {
+    /// Provider volume type, such as `l_ssd` or `sbs_volume`.
+    volume_type: String,
+    /// Disk size in bytes, aligned to the provider's 512-byte increment.
+    size: u64,
+    /// Marks this entry as the volume the instance boots from.
+    boot: bool,
+}
+
+impl CreateBootVolume {
+    /// Builds the boot entry from a resolved plan.
+    ///
+    /// For example, a 20 GB local plan yields `l_ssd`, `20_000_000_000`, and
+    /// `boot: true`.
+    fn from_plan(plan: &BootVolumePlan) -> Self {
+        Self {
+            volume_type: provider_id(plan.volume_type).to_owned(),
+            size: plan.size_bytes,
+            boot: true,
+        }
+    }
+
+    /// The single index the boot entry occupies.
+    const fn index() -> &'static str { BOOT_VOLUME_INDEX }
+}
+
+/// Wrapper for the server object returned by a successful create call.
+///
+/// Public within the crate so the decoder in `boot_capture` can name it.
+///
+/// # Examples
+///
+/// ```ignore
+/// // Only the fields lifecycle creation reads are required; everything else
+/// // the provider sends is ignored.
+/// let response: CreateServerResponse = serde_json::from_str(
+///     r#"{"server":{"id":"srv-1","state":"stopped"}}"#,
+/// )?;
+/// assert_eq!(response.server.id, "srv-1");
 /// ```
 #[derive(Deserialize)]
-struct CreateServerResponse {
+pub(in crate::scaleway) struct CreateServerResponse {
     /// The created instance as reported by the provider.
-    server: scaleway_rs::ScalewayInstance,
+    pub(in crate::scaleway) server: CreatedServer,
+}
+
+/// The subset of the created server that creation and root capture read.
+#[derive(Debug, Deserialize)]
+pub(in crate::scaleway) struct CreatedServer {
+    /// Provider identifier of the new instance.
+    pub(in crate::scaleway) id: String,
+    /// Provider-reported state, normally `stopped`.
+    pub(in crate::scaleway) state: String,
+    /// Actions the provider currently permits.
+    #[serde(default)]
+    pub(in crate::scaleway) allowed_actions: Vec<String>,
+    /// Public IPv4 address, if one was allocated.
+    #[serde(default)]
+    pub(in crate::scaleway) public_ip: Option<CreatedPublicIp>,
+    /// Attached volumes keyed by index, absent when the provider sent no
+    /// `volumes` object.
+    ///
+    /// The distinction matters: an absent object is not evidence that nothing
+    /// is attached, and a caller that treated it as such could conclude a cache
+    /// volume was detached when it was not.
+    #[serde(default)]
+    pub(in crate::scaleway) volumes: Option<HashMap<String, CreatedVolume>>,
+}
+
+/// The public address object the provider nests under `public_ip`.
+#[derive(Debug, Deserialize)]
+pub(in crate::scaleway) struct CreatedPublicIp {
+    /// Dotted-quad address.
+    pub(in crate::scaleway) address: String,
+}
+
+/// One volume entry on a created server.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub(in crate::scaleway) struct CreatedVolume {
+    /// Provider identifier of the volume.
+    pub(in crate::scaleway) id: String,
+    /// Capacity in bytes, when the provider reports it.
+    #[serde(default)]
+    pub(in crate::scaleway) size: Option<u64>,
+    /// Provider volume type, when the provider reports it.
+    #[serde(default)]
+    pub(in crate::scaleway) volume_type: Option<String>,
+    /// True for the entry the instance boots from.
+    #[serde(default)]
+    pub(in crate::scaleway) boot: bool,
+}
+
+impl CreatedServer {
+    /// Finds the volume the instance boots from.
+    ///
+    /// Prefers the entry the provider marks `boot`, and falls back to index
+    /// `"0"` when no entry carries the flag. That fallback matters because the
+    /// documented create response does not promise the flag on every provider
+    /// version.
+    ///
+    /// For example, a server whose only volume is at `"0"` with `boot: false`
+    /// still yields that volume.
+    pub(in crate::scaleway) fn boot_volume(&self) -> Option<(&str, &CreatedVolume)> {
+        let volumes = self.volumes.as_ref()?;
+        volumes
+            .iter()
+            .find(|(_, volume)| volume.boot)
+            .map(|(index, volume)| (index.as_str(), volume))
+            .or_else(|| {
+                volumes
+                    .get_key_value(CreateBootVolume::index())
+                    .map(|(index, volume)| (index.as_str(), volume))
+            })
+    }
+
+    /// Builds the snapshot `power_on_if_needed` consumes.
+    ///
+    /// Borrows rather than consumes because the volumes map is still needed
+    /// for root capture when the snapshot is used.
+    ///
+    /// For example, a stopped server offering `poweron` yields that state and
+    /// action.
+    pub(in crate::scaleway) fn snapshot_ref(&self) -> InstanceSnapshot {
+        InstanceSnapshot {
+            id: self.id.clone().into(),
+            state: self.state.clone().into(),
+            allowed_actions: self
+                .allowed_actions
+                .iter()
+                .cloned()
+                .map(Action::from)
+                .collect(),
+            public_ip: self.public_ip.as_ref().map(|ip| ip.address.clone()),
+        }
+    }
 }
 
 impl ScalewayBackend {
@@ -130,81 +276,11 @@ impl ScalewayBackend {
         })
     }
 
-    /// Powers the instance off unless it is already stopped, then waits for
-    /// the `stopped` state.
-    ///
-    /// Scaleway only permits volume detachment while the server is stopped, so
-    /// teardown calls this before detaching the cache.
-    ///
-    /// # Errors
-    ///
-    /// Returns a provider error when the power-off action is rejected, and
-    /// [`ScalewayBackendError::Timeout`] when the server never reports
-    /// `stopped`. A server that has already disappeared counts as stopped.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // The companion instance is running after formatting; this stops it
-    /// // before the cache is detached.
-    /// backend.power_off_if_needed(&handle).await?;
-    /// ```
-    pub(in crate::scaleway) async fn power_off_if_needed(
-        &self,
-        handle: &InstanceHandle,
-    ) -> Result<(), ScalewayBackendError> {
-        let Some(snapshot) = self.fetch_instance(handle).await? else {
-            return Ok(());
-        };
-
-        match snapshot.state.as_str() {
-            "stopped" => return Ok(()),
-            "stopping" => return self.wait_for_stopped(handle).await,
-            _ => {
-                let zone = Zone::from(handle.zone.as_str());
-                self.power_off_instance(&zone, &handle.id).await?;
-            }
-        }
-
-        self.wait_for_stopped(handle).await
-    }
-
-    /// Polls until the instance reports `stopped` or disappears.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScalewayBackendError::Timeout`] when the deadline elapses
-    /// before the server reports `stopped`.
-    pub(in crate::scaleway) async fn wait_for_stopped(
-        &self,
-        handle: &InstanceHandle,
-    ) -> Result<(), ScalewayBackendError> {
-        let deadline = Instant::now() + self.wait_timeout;
-        loop {
-            match self.fetch_instance(handle).await? {
-                None => return Ok(()),
-                Some(snapshot) if snapshot.state.as_str() == "stopped" => return Ok(()),
-                Some(_) => {}
-            }
-
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            sleep(self.poll_interval.min(remaining)).await;
-            if Instant::now() >= deadline {
-                break;
-            }
-        }
-
-        Err(ScalewayBackendError::Timeout {
-            action: String::from("wait_for_stopped"),
-            instance_id: handle.id.clone(),
-        })
-    }
-
     /// Creates a Scaleway instance in a stopped state so optional cloud-init
     /// user-data can be supplied before first boot.
+    ///
+    /// The boot volume is sent explicitly at index `"0"`, so the disk size and
+    /// storage type are the resolved plan's rather than a provider default.
     ///
     /// # Errors
     ///
@@ -215,23 +291,34 @@ impl ScalewayBackend {
     ///
     /// ```ignore
     /// // A well-formed request returns the instance as the provider reports it.
-    /// let instance = backend.create_instance_stopped(&request, "img-1").await?;
+    /// let instance = backend
+    ///     .create_instance_stopped(&request, "img-1", &plan)
+    ///     .await?;
     /// assert_eq!(instance.state, "stopped");
     ///
     /// // An instance type the zone does not offer is reported by name.
-    /// let err = backend.create_instance_stopped(&request, "img-1").await.unwrap_err();
+    /// let err = backend
+    ///     .create_instance_stopped(&request, "img-1", &plan)
+    ///     .await
+    ///     .unwrap_err();
     /// assert!(matches!(err, ScalewayBackendError::InstanceTypeUnavailable { .. }));
     /// ```
     pub(in crate::scaleway) async fn create_instance_stopped(
         &self,
         request: &InstanceRequest,
         image_id: &str,
-    ) -> Result<scaleway_rs::ScalewayInstance, ScalewayBackendError> {
+        plan: &BootVolumePlan,
+    ) -> Result<CreatedServer, ScalewayBackendError> {
         let url = format!("{}/zones/{}/servers", self.instance_api_base, request.zone);
         let name = format!("mriya-{}", Uuid::new_v4().simple());
         let tags = Self::instance_tags(self.test_run_id.as_deref());
+        let mut volumes = HashMap::new();
+        volumes.insert(
+            CreateBootVolume::index().to_owned(),
+            CreateBootVolume::from_plan(plan),
+        );
         let payload = CreateServerRequest {
-            name: name.clone(),
+            name,
             commercial_type: request.instance_type.clone(),
             image: image_id.to_owned(),
             project: request.project_id.clone(),
@@ -241,74 +328,38 @@ impl ScalewayBackend {
             stopped: true,
             cloud_init: request.cloud_init_user_data.clone(),
             organization: request.organisation_id.clone(),
+            volumes,
         };
 
-        // A transport error, a failed body read or an unparsable success body
-        // all leave the outcome unknown: the server may exist. Reconcile it
-        // before reporting, so a retry does not leak a server.
-        let response = match super::http::send_raw(
-            super::HTTP_CLIENT
-                .post(&url)
-                .header("X-Auth-Token", &self.config.secret_key)
-                .json(&payload),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(err) => {
-                return self
-                    .fail_ambiguous_create(request, &name, err.to_string())
-                    .await;
-            }
-        };
+        let response = super::HTTP_CLIENT
+            .post(&url)
+            .header("X-Auth-Token", &self.config.secret_key)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| ScalewayBackendError::Provider {
+                message: err.to_string(),
+            })?;
 
         let status = response.status();
-        let body = match response.bytes().await {
-            Ok(body) => body,
-            Err(err) => {
-                return self
-                    .fail_ambiguous_create(request, &name, err.to_string())
-                    .await;
-            }
-        };
+        let body = response.bytes().await.map_err(|err| {
+            let message = if status.is_success() {
+                format!(
+                    "the provider reported {status} but its response body could not be read \
+                     ({err}); a server may exist and was not cleaned up"
+                )
+            } else {
+                err.to_string()
+            };
+            ScalewayBackendError::Provider { message }
+        })?;
 
         if status.is_success() {
-            let parsed: CreateServerResponse = match serde_json::from_slice(&body) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    return self
-                        .fail_ambiguous_create(request, &name, err.to_string())
-                        .await;
-                }
-            };
-            return Ok(parsed.server);
+            return self.finish_create_response(request, &body).await;
         }
 
-        self.create_failure(request, &name, (&status, &body)).await
-    }
-
-    /// Maps a non-success create response to its typed error.
-    async fn create_failure(
-        &self,
-        request: &InstanceRequest,
-        name: &str,
-        response: (&reqwest::StatusCode, &[u8]),
-    ) -> Result<scaleway_rs::ScalewayInstance, ScalewayBackendError> {
-        let (status, body) = response;
-        let message = String::from_utf8_lossy(body).into_owned();
-        // A 5xx can follow a server that was created before the gateway
-        // failed, so it is ambiguous and must be reconciled before any
-        // classification of its body; a 4xx is a definite rejection.
-        if status.is_server_error() {
-            return self
-                .fail_ambiguous_create(
-                    request,
-                    name,
-                    format!("create returned {status}: {message}"),
-                )
-                .await;
-        }
-        if let Ok(api_err) = serde_json::from_slice::<scaleway_rs::ScalewayApiError>(body)
+        let message = String::from_utf8_lossy(&body).into_owned();
+        if let Ok(api_err) = serde_json::from_slice::<scaleway_rs::ScalewayApiError>(&body)
             && Self::is_instance_type_error(&api_err, request)
         {
             return Err(ScalewayBackendError::InstanceTypeUnavailable {
@@ -317,48 +368,17 @@ impl ScalewayBackend {
             });
         }
 
-        Err(ScalewayBackendError::Provider { message })
+        Err(ScalewayBackendError::Rejected { message })
     }
+}
 
-    /// Reconciles a create whose outcome is unknown, then reports the failure.
-    ///
-    /// Every server carrying the generated name in the requested project and
-    /// zone is removed before the error is returned. The name is unique to
-    /// this call, so nothing created by another run can match.
-    async fn fail_ambiguous_create(
-        &self,
-        request: &InstanceRequest,
-        name: &str,
-        message: String,
-    ) -> Result<scaleway_rs::ScalewayInstance, ScalewayBackendError> {
-        let error = ScalewayBackendError::Provider { message };
-        match self
-            .remove_servers_named(&request.zone, &request.project_id, name)
-            .await
-        {
-            Ok(()) => Err(error),
-            Err(cleanup) => Err(ScalewayBackendError::RollbackFailed {
-                original: Box::new(error),
-                cleanup: format!("the create outcome was unknown and cleanup failed: {cleanup}"),
-                cache_may_be_attached: true,
-            }),
-        }
-    }
-
-    /// Deletes every server carrying `name` in `zone` and `project_id`.
-    async fn remove_servers_named(
-        &self,
-        zone: &str,
-        project_id: &str,
-        name: &str,
-    ) -> Result<(), ScalewayBackendError> {
-        for id in self.find_instances_named(zone, project_id, name).await? {
-            let handle = InstanceHandle {
-                id,
-                zone: zone.to_owned(),
-            };
-            Backend::destroy(self, handle).await?;
-        }
-        Ok(())
-    }
+/// Reports the boot entry's storage type when the provider sends one.
+///
+/// Kept here so `create` and the root capture agree on what "the provider
+/// reported a type" means.
+pub(in crate::scaleway) fn reported_volume_type(volume: &CreatedVolume) -> Option<BootVolumeType> {
+    volume
+        .volume_type
+        .as_deref()
+        .and_then(|value| crate::scaleway::parse_volume_type(value).ok())
 }
