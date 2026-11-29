@@ -366,8 +366,12 @@ from `make test` or CI.
   sorted file contents and symlink targets. The probe reports `absent` for an
   unmounted cache and `unavailable` when the contents cannot be read, and the
   report refuses to treat differing identities as equal work or an unavailable
-  identity as verified. An offline regression test covers two warm caches of
-  the same size with different contents.
+  identity as verified. The digest uses cache-relative paths, every listing and
+  hashing step is checked, the validator rejects malformed or
+  mount-inconsistent identities, and a non-digest identity with a known one is
+  unverified rather than treated as different. Offline regression tests cover
+  two warm caches of the same size with different contents, identical contents
+  under two mount paths, a hashing failure, and the validator and report cases.
 - [ ] Open: flexible-IP inventory, attach timing and snapshot/IP pricing remain
   adapter-conformance limits recorded in the protocol; no paid campaign has
   verified them, and the Scaleway driver refuses to start one until they do.

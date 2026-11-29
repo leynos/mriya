@@ -5,6 +5,7 @@ use rstest::rstest;
 use super::{
     super::{
         record::{
+            CacheDigest,
             CampaignHeader,
             PartialFailureRecord,
             ProviderProduct,
@@ -201,6 +202,42 @@ fn partial_failure_line(
         "{}\n",
         to_line(&Record::AttemptFailure(Box::new(record))).expect("partial record serializes")
     )
+}
+
+#[test]
+fn a_malformed_or_inconsistent_cache_identity_is_incoherent() {
+    let mut malformed = valid_run();
+    malformed.cache.content_digest = CacheDigest::Content(String::new());
+    let malformed_complaints =
+        validate_str(&campaign_with_run(&malformed)).expect_err("not a digest");
+    assert!(
+        format_complaints(&malformed_complaints).contains("not a 64-character SHA-256"),
+        "{}",
+        format_complaints(&malformed_complaints)
+    );
+
+    let mut absent_but_mounted = valid_run();
+    absent_but_mounted.cache.content_digest = CacheDigest::Absent;
+    let absent_complaints =
+        validate_str(&campaign_with_run(&absent_but_mounted)).expect_err("absent with a mount");
+    assert!(
+        format_complaints(&absent_complaints).contains("records an absent identity"),
+        "{}",
+        format_complaints(&absent_complaints)
+    );
+
+    let mut content_but_unmounted = valid_run();
+    content_but_unmounted.cache.mounted = false;
+    content_but_unmounted.cache.content_digest = CacheDigest::Content(String::from(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ));
+    let complaints = validate_str(&campaign_with_run(&content_but_unmounted))
+        .expect_err("content without mount");
+    assert!(
+        format_complaints(&complaints).contains("did not mount"),
+        "{}",
+        format_complaints(&complaints)
+    );
 }
 
 #[rstest]

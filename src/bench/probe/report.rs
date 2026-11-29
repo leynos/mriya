@@ -65,17 +65,35 @@ pub fn probe_command(mount_path: &str) -> String {
             "if entries=$(find \"$cache\" -type f); then ",
             "printf 'cache_entries=%s\\n' \"$(printf '%s\\n' \"$entries\" | grep -c .)\"; ",
             "else printf 'cache_entries=unreadable\\n'; fi; ",
-            "if command -v sha256sum >/dev/null 2>&1; then ",
-            "if digest=$({{ find \"$cache\" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; find \"$cache\" -type l -printf 'link %p -> %l\\n' | LC_ALL=C sort; }} | sha256sum | cut -d' ' -f1); then ",
-            "printf 'cache_digest=%s\\n' \"$digest\"; else printf 'cache_digest=unavailable\\n'; fi; ",
-            "else printf 'cache_digest=unavailable\\n'; fi; ",
+            "{digest}",
             "else printf 'cache_mounted=0\\ncache_bytes=0\\ncache_total_bytes=0\\ncache_entries=0\\ncache_digest=absent\\n'; fi; ",
             "printf 'rustc=%s\\n' \"$(rustc --version 2>/dev/null || echo unknown)\"; ",
             "printf 'cargo=%s\\n' \"$(cargo --version 2>/dev/null || echo unknown)\""
         ),
-        cache = cache
+        cache = cache,
+        digest = CACHE_DIGEST_SCRIPT
     )
 }
+
+/// The shell fragment that produces the cache content identity.
+///
+/// Every listing and hashing step is checked, and the paths are relative to
+/// the cache root, so identical contents under two mount paths produce the
+/// same digest. A step that cannot read the cache reports `unavailable`
+/// rather than a digest of whatever it managed to read.
+pub(crate) const CACHE_DIGEST_SCRIPT: &str = concat!(
+    "if command -v sha256sum >/dev/null 2>&1 && command -v mktemp >/dev/null 2>&1; then ",
+    "if digest=$(tmp=$(mktemp -d) || exit 1; trap 'rm -rf \"$tmp\"' EXIT; ",
+    "cd \"$cache\" || exit 1; ",
+    "if ! find . -type f -print0 > \"$tmp/files\"; then exit 1; fi; ",
+    "if ! LC_ALL=C sort -z \"$tmp/files\" > \"$tmp/sorted\"; then exit 1; fi; ",
+    "if ! xargs -0 -r sha256sum < \"$tmp/sorted\" > \"$tmp/hashes\"; then exit 1; fi; ",
+    "if ! find . -type l -printf 'link %P -> %l\\n' > \"$tmp/links-raw\"; then exit 1; fi; ",
+    "if ! LC_ALL=C sort \"$tmp/links-raw\" > \"$tmp/links\"; then exit 1; fi; ",
+    "cat \"$tmp/hashes\" \"$tmp/links\" | sha256sum | cut -d' ' -f1); then ",
+    "printf 'cache_digest=%s\\n' \"$digest\"; else printf 'cache_digest=unavailable\\n'; fi; ",
+    "else printf 'cache_digest=unavailable\\n'; fi; "
+);
 
 /// The guest facts one probe round trip reported.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -240,4 +258,81 @@ fn parse_u32(probe: ProbeName, value: ProbeText<'_>) -> Result<u32, ProbeError> 
             probe: probe.0,
             found: truncate(value),
         })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    //! Regression tests for the cache content identity's failure handling.
+
+    use std::{path::Path, process::Command};
+
+    use cap_std::{ambient_authority, fs::PermissionsExt, fs_utf8::Dir};
+    use tempfile::TempDir;
+
+    use super::CACHE_DIGEST_SCRIPT;
+
+    /// Runs the digest fragment for `cache`, optionally with a different PATH.
+    fn digest(cache: &Path, search_path: Option<&Path>) -> Result<String, String> {
+        let command = format!("cache='{}'; {CACHE_DIGEST_SCRIPT}", cache.display());
+        let mut process = Command::new("sh");
+        process.arg("-c").arg(command);
+        if let Some(directory) = search_path {
+            let existing = std::env::var("PATH").unwrap_or_default();
+            process.env("PATH", format!("{}:{existing}", directory.display()));
+        }
+        let output = process.output().map_err(|err| err.to_string())?;
+        let stdout = String::from_utf8(output.stdout).map_err(|err| err.to_string())?;
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("cache_digest="))
+            .map(str::to_owned)
+            .ok_or_else(|| String::from("the script printed no cache digest"))
+    }
+
+    /// Writes `contents` at `relative` under `root`.
+    fn write(root: &TempDir, relative: &str, contents: &str) -> Result<(), String> {
+        let path = camino::Utf8Path::from_path(root.path())
+            .ok_or_else(|| String::from("temp path is not UTF-8"))?;
+        let dir =
+            Dir::open_ambient_dir(path, ambient_authority()).map_err(|err| err.to_string())?;
+        if let Some((parent, _)) = relative.rsplit_once('/') {
+            dir.create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        dir.write(relative, contents).map_err(|err| err.to_string())
+    }
+
+    #[test]
+    fn the_cache_identity_depends_on_contents_not_the_mount_path() {
+        let first = TempDir::new().expect("first temp dir");
+        let second = TempDir::new().expect("second temp dir");
+        write(&first, "pkg/lib.rs", "same").expect("first file");
+        write(&second, "pkg/lib.rs", "same").expect("second file");
+        let left = digest(first.path(), None).expect("first digest");
+        let right = digest(second.path(), None).expect("second digest");
+        assert_eq!(left, right);
+        assert_eq!(left.len(), 64);
+
+        write(&second, "pkg/lib.rs", "different").expect("changed second file");
+        assert_ne!(
+            left,
+            digest(second.path(), None).expect("changed second digest")
+        );
+    }
+
+    #[test]
+    fn a_hashing_failure_reports_unavailable() {
+        let cache = TempDir::new().expect("cache dir");
+        write(&cache, "file", "data").expect("file");
+        let fake = TempDir::new().expect("fake bin");
+        let fake_path = camino::Utf8Path::from_path(fake.path()).expect("utf8 temp path");
+        let dir = Dir::open_ambient_dir(fake_path, ambient_authority()).expect("fake dir");
+        dir.write("sha256sum", "#!/bin/sh\nexit 1\n")
+            .expect("fake sha256sum");
+        dir.set_permissions("sha256sum", cap_std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        assert_eq!(
+            digest(cache.path(), Some(fake.path())).expect("digest"),
+            "unavailable"
+        );
+    }
 }

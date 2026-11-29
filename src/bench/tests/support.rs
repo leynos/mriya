@@ -216,6 +216,12 @@ pub fn campaign_with(runs: Vec<RunRecord>) -> Result<Campaign, String> {
 pub fn run_with(change: impl FnOnce(&mut RunRecord)) -> RunRecord {
     let mut run = run_record(0);
     change(&mut run);
+    // A run that says it mounted no cache cannot carry a content identity;
+    // tests that set `mounted = false` get the consistent marker without
+    // restating the invariant at every call site.
+    if !run.cache.mounted {
+        run.cache.content_digest = crate::bench::record::CacheDigest::Absent;
+    }
     run
 }
 

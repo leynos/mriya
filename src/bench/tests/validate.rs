@@ -214,6 +214,7 @@ fn a_cpu_run_carrying_accelerator_details_is_incoherent() {
 fn a_run_claiming_a_cache_it_did_not_mount_is_incoherent() {
     let mut run = valid_run();
     run.cache.mounted = false;
+    run.cache.content_digest = super::super::record::CacheDigest::Absent;
     let complaints = validate_str(&campaign_with_run(&run)).expect_err("the cache claim is false");
     assert!(
         messages(&complaints).contains("did not have it mounted"),

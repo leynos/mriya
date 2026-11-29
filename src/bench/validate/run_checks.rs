@@ -7,6 +7,7 @@
 
 use crate::bench::{
     record::{
+        CacheDigest,
         CacheState,
         GpuSpec,
         GuestArchitecture,
@@ -162,7 +163,35 @@ fn report_incoherence(line: usize, run: &RunRecord, complaints: &mut Vec<Complai
     report_class(line, run, complaints);
     report_completed_outcome(line, run, complaints);
     report_cache_and_kind(line, run, complaints);
+    report_cache_identity(line, run, complaints);
     report_remote_credentials(line, run, complaints);
+}
+
+/// Reports a cache identity that is malformed or contradicts the mount status.
+fn report_cache_identity(line: usize, run: &RunRecord, complaints: &mut Vec<Complaint>) {
+    let malformed = match (&run.cache.content_digest, run.cache.mounted) {
+        (CacheDigest::Content(digest), _) if !is_sha256(digest) => {
+            Some("the cache content identity is not a 64-character SHA-256 hex digest")
+        }
+        (CacheDigest::Absent, true) => {
+            Some("the record claims a mounted cache but records an absent identity")
+        }
+        (CacheDigest::Unavailable | CacheDigest::Content(_), false) => {
+            Some("the record records a cache identity for a cache it did not mount")
+        }
+        _ => None,
+    };
+    if let Some(message) = malformed {
+        complaints.push(Complaint::Incoherent {
+            line,
+            message: String::from(message),
+        });
+    }
+}
+
+/// Returns whether `text` is one lower- or upper-case SHA-256 hex digest.
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// Reports a repository remote that still carries HTTP(S) credentials.

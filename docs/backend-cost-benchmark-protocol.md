@@ -111,11 +111,15 @@ directories, so a freshly created tree of empty cache subdirectories is `empty`
 rather than `warm`. The record carries the cache class, the measured cache size
 in bytes, the file count, the cache mount status, and a reproducible content
 identity. The identity is a SHA-256 over the cache's sorted file contents and
-symlink targets, computed on the guest before the workload runs. A cache that
-is mounted but whose contents cannot be read records `unavailable`, and a cache
-that is not mounted records `absent`; an unavailable identity makes the
-comparison unverified rather than equal. A comparison between two backends must
-also state their cache capability difference when the classes are not identical.
+symlink targets, using paths relative to the cache root so the same contents
+under different mount paths agree, and computed on the guest before the
+workload runs. Every listing and hashing step must succeed; if any cannot read
+the cache, the record says `unavailable` rather than a digest of a partial
+read. A cache that is not mounted records `absent`. An unavailable identity
+makes the comparison unverified rather than equal, and the validator rejects a
+malformed digest or one that contradicts the mount status. A comparison between
+two backends must also state their cache capability difference when the classes
+are not identical.
 
 ## 3. Pinned facts
 

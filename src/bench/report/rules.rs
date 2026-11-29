@@ -179,11 +179,12 @@ fn note_comparability(attempts: &[&RunRecord], workload_id: &str, problems: &mut
 /// same size can hold different artefacts. The digest is the pin that makes
 /// the cache an equal experimental input.
 fn note_cache_identity(workload_id: &str, attempts: &[&RunRecord], problems: &mut Vec<String>) {
-    let digests: BTreeSet<&CacheDigest> = attempts
+    let known: BTreeSet<&CacheDigest> = attempts
         .iter()
         .map(|run| &run.cache.content_digest)
+        .filter(|digest| !matches!(digest, CacheDigest::Unavailable))
         .collect();
-    if digests.len() > 1 {
+    if known.len() > 1 {
         problems.push(format!(
             "{workload_id}: attempts started from caches with different content identities, so \
              they are not equal work"

@@ -109,6 +109,43 @@ fn two_warm_caches_with_different_contents_are_not_equal_work() {
 }
 
 #[test]
+fn an_unavailable_cache_identity_is_unverified_not_different() {
+    use super::super::record::CacheDigest;
+
+    let first = run_with(|run| {
+        run.repetition = 1;
+        run.cache.content_digest = CacheDigest::Unavailable;
+    });
+    let second = run_with(|run| {
+        run.repetition = 2;
+        run.cache.content_digest = CacheDigest::Content(String::from(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        ));
+    });
+    let report = build_report(
+        &campaign_with(vec![first, second]).expect("a valid campaign"),
+        &example_sheet().expect("the example sheet parses"),
+    )
+    .expect("priced");
+    assert!(
+        report
+            .comparability_problems
+            .iter()
+            .any(|problem| problem.contains("contents are unverified")),
+        "{:?}",
+        report.comparability_problems
+    );
+    assert!(
+        !report
+            .comparability_problems
+            .iter()
+            .any(|problem| problem.contains("different content identities")),
+        "an unavailable identity cannot establish a difference: {:?}",
+        report.comparability_problems
+    );
+}
+
+#[test]
 fn two_dirty_trees_are_not_treated_as_equal_work() {
     let first = run_with(|run| {
         run.repetition = 1;
