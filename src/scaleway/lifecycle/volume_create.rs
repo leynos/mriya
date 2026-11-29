@@ -7,6 +7,7 @@
 //! zone, so an unsupported tier fails without a provider-side allocation.
 
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::super::{
     ScalewayBackend,
@@ -84,6 +85,12 @@ impl ScalewayBackend {
             .await?;
 
         let url = format!("{}/zones/{}/volumes", self.block_api_base, request.zone);
+        // A per-attempt tag makes a volume created by a request whose response
+        // was lost identifiable, so reconciliation can delete only that
+        // volume.
+        let attempt_tag = format!("mriya-init-{}", Uuid::new_v4().simple());
+        let mut tags = Self::volume_tags(self.test_run_id.as_deref());
+        tags.push(attempt_tag.clone());
         let payload = CreateVolumeRequest {
             name: &request.name,
             project_id: &request.project_id,
@@ -91,34 +98,57 @@ impl ScalewayBackend {
             from_empty: FromEmpty {
                 size: request.size_bytes,
             },
-            tags: Self::volume_tags(self.test_run_id.as_deref()),
+            tags,
         };
 
-        let response = super::http::send_raw(
+        let response = match super::http::send_raw(
             super::HTTP_CLIENT
                 .post(&url)
                 .header("X-Auth-Token", &self.config.secret_key)
                 .json(&payload),
         )
-        .await?;
+        .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                return Err(self
+                    .reconcile_ambiguous_create(request, &attempt_tag, error.to_string())
+                    .await);
+            }
+        };
 
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(error) => {
+                return Err(self
+                    .reconcile_ambiguous_create(request, &attempt_tag, error.to_string())
+                    .await);
+            }
+        };
 
         if status.is_success() {
-            let volume: SbsVolume =
-                serde_json::from_str(&body).map_err(|err| ScalewayBackendError::Provider {
-                    message: err.to_string(),
-                })?;
-            return Ok(VolumeHandle {
-                id: volume.id,
-                zone: volume.zone,
-            });
+            return match serde_json::from_str::<SbsVolume>(&body) {
+                Ok(volume) => Ok(VolumeHandle {
+                    id: volume.id,
+                    zone: volume.zone,
+                }),
+                Err(error) => Err(self
+                    .reconcile_ambiguous_create(request, &attempt_tag, error.to_string())
+                    .await),
+            };
+        }
+
+        // A server error may still have created the volume, unlike a rejected
+        // request with a client-error status.
+        if status.is_server_error() {
+            return Err(self
+                .reconcile_ambiguous_create(
+                    request,
+                    &attempt_tag,
+                    format!("provider returned {status}: {body}"),
+                )
+                .await);
         }
 
         Err(ScalewayBackendError::VolumeCreateFailed {
@@ -126,6 +156,68 @@ impl ScalewayBackend {
             zone: request.zone.clone(),
             message: body,
         })
+    }
+
+    /// Deletes any volume that a create request with a lost response made.
+    ///
+    /// The attempt tag is unique to one request, so a listing match cannot be
+    /// another run's volume. A failed listing or deletion is reported with the
+    /// tag and the volume name, because silently leaving a billable volume is
+    /// worse than a noisy error.
+    async fn reconcile_ambiguous_create(
+        &self,
+        request: &VolumeRequest,
+        attempt_tag: &str,
+        cause: String,
+    ) -> ScalewayBackendError {
+        let zone = &request.zone;
+        let message = match self.list_volumes_with_tag(zone, attempt_tag).await {
+            Ok(volumes) if volumes.is_empty() => format!(
+                "{cause}; no volume carrying attempt tag {attempt_tag} was found, so nothing was created"
+            ),
+            Ok(volumes) => {
+                let mut notes = Vec::new();
+                for volume in volumes {
+                    let handle = VolumeHandle {
+                        id: volume.id.clone(),
+                        zone: zone.clone(),
+                    };
+                    match self.delete_volume(&handle).await {
+                        Ok(()) => notes.push(format!(
+                            "deleted volume {} created before the response was lost",
+                            volume.id
+                        )),
+                        Err(delete_error) => notes.push(format!(
+                            concat!(
+                                "could not delete volume {id}: {error}; ",
+                                "delete it with `scw block volume delete {id} zone={zone}`"
+                            ),
+                            id = volume.id,
+                            error = delete_error,
+                            zone = zone,
+                        )),
+                    }
+                }
+                format!("{cause}; reconciliation: {}", notes.join("; "))
+            }
+            Err(error) => format!(
+                concat!(
+                    "{cause}; could not verify whether the volume was created: {error}; ",
+                    "list volumes tagged {tag} in zone {zone} and delete any volume ",
+                    "named {name} if it exists"
+                ),
+                cause = cause,
+                error = error,
+                tag = attempt_tag,
+                zone = zone,
+                name = request.name,
+            ),
+        };
+        ScalewayBackendError::VolumeCreateFailed {
+            name: request.name.clone(),
+            zone: zone.clone(),
+            message,
+        }
     }
 
     /// Fails unless the zone lists the requested tier.

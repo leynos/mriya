@@ -8,12 +8,63 @@
 
 use std::{future::Future, time::Duration};
 
+use serde::Deserialize;
 use tokio::time::{Instant, sleep};
 
 use super::super::{ScalewayBackend, ScalewayBackendError, types::SbsVolume};
 use crate::volume::{VolumeHandle, VolumeState, VolumeStatus};
 
+/// Response wrapper for a Block Storage volume listing.
+#[derive(Deserialize)]
+struct VolumeListResponse {
+    /// Volumes returned by the listing.
+    #[serde(default)]
+    volumes: Vec<SbsVolume>,
+}
+
 impl ScalewayBackend {
+    /// Lists the volumes in `zone` that carry `tag`.
+    ///
+    /// Used to reconcile a create request whose response was lost: the tag is
+    /// unique to one attempt, so a match can only be a volume that request
+    /// created.
+    ///
+    /// # Errors
+    ///
+    /// Returns a provider error when the listing is rejected or its body
+    /// cannot be parsed.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let volumes = backend.list_volumes_with_tag("fr-par-1", "mriya-init-abc").await?;
+    /// assert!(volumes.is_empty() || volumes.len() == 1);
+    /// ```
+    pub(in crate::scaleway) async fn list_volumes_with_tag(
+        &self,
+        zone: &str,
+        tag: &str,
+    ) -> Result<Vec<SbsVolume>, ScalewayBackendError> {
+        let url = format!("{}/zones/{zone}/volumes", self.block_api_base);
+        let response = super::http::send_raw(
+            super::HTTP_CLIENT
+                .get(&url)
+                .query(&[("tags", tag)])
+                .header("X-Auth-Token", &self.config.secret_key),
+        )
+        .await?;
+        let checked = response
+            .error_for_status()
+            .map_err(|err| super::http::request_error(&err))?;
+        let listing: VolumeListResponse =
+            checked
+                .json()
+                .await
+                .map_err(|err| ScalewayBackendError::Provider {
+                    message: err.to_string(),
+                })?;
+        Ok(listing.volumes)
+    }
     /// Reads one Block Storage volume from `zone`.
     ///
     /// # Errors
