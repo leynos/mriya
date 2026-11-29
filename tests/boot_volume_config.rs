@@ -113,22 +113,70 @@ fn boot_volume_settings_reach_the_request(
     );
 }
 
-/// A boot-volume type the provider no longer accepts is refused by name,
-/// naming both routes a user can change.
+/// A boot-volume setting the provider cannot accept, used to select a case.
+#[derive(Clone, Copy, Debug)]
+enum InvalidSetting {
+    /// The deprecated `b_ssd` storage type.
+    UnsupportedType,
+    /// A zero capacity.
+    ZeroSize,
+}
+
+/// The names a refusal must carry.
+#[derive(Clone, Copy, Debug)]
+struct ExpectedRoutes {
+    /// Value fragment expected in the message; empty to skip.
+    value: &'static str,
+    /// Environment variable expected.
+    env_var: &'static str,
+    /// TOML key expected.
+    toml_key: &'static str,
+}
+
+/// A value the provider cannot accept is refused, naming the environment
+/// variable and the TOML key to change.
 #[rstest]
-fn boot_volume_type_rejects_unsupported_identifiers(valid_config: ScalewayConfig) {
-    let cfg = ScalewayConfig {
-        boot_volume_type: Some(String::from("b_ssd")),
-        ..valid_config
+#[case::unsupported_type(
+    InvalidSetting::UnsupportedType,
+    ExpectedRoutes {
+        value: "b_ssd",
+        env_var: "SCW_BOOT_VOLUME_TYPE",
+        toml_key: "boot_volume_type",
+    }
+)]
+#[case::zero_size(
+    InvalidSetting::ZeroSize,
+    ExpectedRoutes {
+        value: "",
+        env_var: "SCW_BOOT_VOLUME_SIZE_GB",
+        toml_key: "boot_volume_size_gb",
+    }
+)]
+fn invalid_boot_volume_settings_name_both_routes(
+    valid_config: ScalewayConfig,
+    #[case] setting: InvalidSetting,
+    #[case] routes: ExpectedRoutes,
+) {
+    let cfg = match setting {
+        InvalidSetting::UnsupportedType => ScalewayConfig {
+            boot_volume_type: Some(String::from(routes.value)),
+            ..valid_config
+        },
+        InvalidSetting::ZeroSize => ScalewayConfig {
+            boot_volume_size_gb: Some(0),
+            ..valid_config
+        },
     };
 
     let error = cfg
         .resolve_boot_volume()
-        .expect_err("a deprecated volume type must be refused");
+        .expect_err("an invalid setting must be refused");
     let message = error.to_string();
-    assert!(message.contains("b_ssd"), "{message}");
-    assert!(message.contains("SCW_BOOT_VOLUME_TYPE"), "{message}");
-    assert!(message.contains("boot_volume_type"), "{message}");
+    if !routes.value.is_empty() {
+        assert!(message.contains(routes.value), "{message}");
+    }
+    assert!(message.contains(routes.env_var), "{message}");
+    assert!(message.contains(routes.toml_key), "{message}");
 }
 
 /// A blank boot-volume type is treated as unset rather than refused, so an
@@ -146,22 +194,6 @@ fn blank_boot_volume_type_is_unset(valid_config: ScalewayConfig, #[case] value: 
         .resolve_boot_volume()
         .expect("a blank type should be treated as unset");
     assert_eq!(resolved.volume_type, None);
-}
-
-/// A zero boot-volume size is refused, naming the variable and the key.
-#[rstest]
-fn boot_volume_size_rejects_zero(valid_config: ScalewayConfig) {
-    let cfg = ScalewayConfig {
-        boot_volume_size_gb: Some(0),
-        ..valid_config
-    };
-
-    let error = cfg
-        .resolve_boot_volume()
-        .expect_err("a zero size must be refused");
-    let message = error.to_string();
-    assert!(message.contains("SCW_BOOT_VOLUME_SIZE_GB"), "{message}");
-    assert!(message.contains("boot_volume_size_gb"), "{message}");
 }
 
 /// The real loader maps both boot settings from the environment.

@@ -4,6 +4,8 @@
 //! is pinned without a provider. The Scaleway adapter's own tests then only
 //! need to prove the translation.
 
+use rstest::rstest;
+
 use super::{
     BootVolumePlan,
     BootVolumeRefusal,
@@ -129,33 +131,20 @@ fn unset_sbs_size_defaults_to_the_floor() {
     );
 }
 
-/// An unset Block Storage size follows a larger image rather than the floor.
-#[test]
-fn unset_sbs_size_follows_a_larger_image() {
+/// An unset Block Storage size follows a larger image rather than the floor,
+/// and rounds a non-whole-GB image up to the next decimal gigabyte.
+#[rstest]
+#[case::larger_image(30 * GB, 30 * GB)]
+#[case::rounded_up(30 * GB + 1, 31 * GB)]
+fn unset_sbs_size_follows_the_image(#[case] image_size: u64, #[case] expected: u64) {
     let request = BootVolumeRequest {
         volume_type: Some(BootVolumeType::Sbs),
         size_gb: None,
     };
-    let bigger = image(30 * GB, ImageStorage::new(false, true), "sbs_volume");
-    let plan =
-        resolve(request, &dual_offer(), bigger).expect("a 30 GB image needs a 30 GB default");
+    let source = image(image_size, ImageStorage::new(false, true), "sbs_snapshot");
+    let plan = resolve(request, &dual_offer(), source).expect("the default should resolve");
 
-    assert_eq!(plan.size_bytes, 30 * GB);
-}
-
-/// A default Block Storage size rounds a non-whole-GB image up to the next
-/// decimal gigabyte.
-#[test]
-fn unset_sbs_size_rounds_up_to_a_whole_gb() {
-    let request = BootVolumeRequest {
-        volume_type: Some(BootVolumeType::Sbs),
-        size_gb: None,
-    };
-    let odd = image(30 * GB + 1, ImageStorage::new(false, true), "sbs_snapshot");
-    let plan = resolve(request, &dual_offer(), odd)
-        .expect("the rounded size is still inside the general range");
-
-    assert_eq!(plan.size_bytes, 31 * GB);
+    assert_eq!(plan.size_bytes, expected);
 }
 
 /// A Block Storage default ignores the type's general maximum, which bounds
