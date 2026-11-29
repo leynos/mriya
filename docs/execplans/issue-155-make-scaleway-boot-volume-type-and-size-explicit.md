@@ -393,13 +393,18 @@ Delivered: explicit boot-volume selection end to end.
 
 - A profile can name `l_ssd` or `sbs_volume` and a decimal-GB capacity, or
   accept a documented compatibility default that is recorded and printed.
-- The plan is validated against the zone catalogue and the image before any
-  billable resource exists, and the create request sends it explicitly.
+- The plan is validated against the zone catalogue and the image, and the
+  create request sends it explicitly. `mriya run` validates before the create;
+  `mriya init` validates before creating the cache, but `create` re-reads the
+  catalogue and image afterwards, so a provider change between the reads can
+  still fail after the cache exists.
 - The reported root volume is read back and compared with the plan; the handle
   records the real identifier, type, and size.
 - Boot and cache allocations are reported on separate lines.
-- A failed create cleans up the server, keeping it only when the cache might
-  still be attached, and says so.
+- A failed create attempts to delete the server and says so when cleanup also
+  fails. It keeps the server when the cache might still be attached (an
+  ambiguous attachment failure or a failed detach), and a 2xx response whose
+  identifier cannot be recovered can leave one behind.
 - Documentation states the units, the policy, the validation rules, and the
   values that remain unverified.
 - `make scaleway-boot-test` runs the opt-in live check.
@@ -484,3 +489,7 @@ document-example loader the style guide describes.
   The stale decision to settle an ambiguous attachment by reading the instance
   back was removed; the implementation classifies by HTTP status and keeps the
   server for anything that is not a client error.
+- 29 November 2026, outcome qualifications: the outcomes now record the init
+  preflight/create re-read exception and the unreadable-response and
+  cleanup-failure cases that can leave a server behind, matching the qualified
+  user guide and the implementation.
