@@ -441,11 +441,13 @@ teardown also fails. A teardown failure leaves the server's final state
 unknown: the delete may have succeeded before the poll failed, or the server
 may still exist and be billable, so check the provider console. A failure
 during instance creation itself, after the server request succeeds but before a
-handle is returned, is cleaned up when the response still names the server; a
-response whose identifier cannot be recovered can leave one behind.
-`mriya init` never deletes the volume it created either: a failed run can leave
-an unrecorded volume that only manual cleanup removes, because the janitor
-sweeps only resources carrying a `mriya-test-run-<id>` tag.
+handle is returned, is attempted as a cleanup when the response still names the
+server. The server is deliberately retained when the cache may still be
+attached or a detach fails, and the cleanup itself can fail; a response whose
+identifier cannot be recovered can also leave one behind. `mriya init` never
+deletes the volume it created either: a failed run can leave an unrecorded
+volume that only manual cleanup removes, because the janitor sweeps only
+resources carrying a `mriya-test-run-<id>` tag.
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has
@@ -889,12 +891,13 @@ before relying on it. The same-zone requirement is a provider rule and applies
 to every client, not just Mriya.
 
 Mriya enforces nothing on top of it. There is no lock, queue, or retry around
-the attachment. Two runs sharing a cache volume can contend, and an attachment
-that is rejected after its server already exists can leave a stopped server
-that Mriya cannot destroy because it never received a handle. Serialize runs
-that share a volume. When runs must overlap, give each its own volume: the
-volume has to be in the instance's zone, so moving one run to another zone
-requires a separate volume there rather than making the shared one attachable.
+the attachment. Two runs sharing a cache volume can contend. An attachment
+rejected with a 4xx response after its server exists is cleaned up, while an
+ambiguous failure (5xx or a transport error) deliberately retains the server
+because the cache may be attached. Serialize runs that share a volume. When
+runs must overlap, give each its own volume: the volume has to be in the
+instance's zone, so moving one run to another zone requires a separate volume
+there rather than making the shared one attachable.
 
 ## Measuring backend cost per completed gate
 

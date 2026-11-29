@@ -34,8 +34,10 @@ turned into a new unticked task or a reversed tick.
     can still leave one behind. See
     [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
     is itself blocked by the create-request rejection in
-    [issue #176](https://github.com/leynos/mriya/issues/176) and the response
-    parsing failure in [issue #177](https://github.com/leynos/mriya/issues/177).
+    [issue #176](https://github.com/leynos/mriya/issues/176) and the earlier
+    revision's response parsing failure in
+    [issue #177](https://github.com/leynos/mriya/issues/177), whose reported
+    shape the current local model accepts but has not verified live.
   - The boot-volume type and size are now resolved explicitly, sent as
     `volumes["0"]`, captured from the provider, and reported; the opt-in live
     check for them has not been run. See
@@ -109,9 +111,9 @@ turned into a new unticked task or a reversed tick.
     request, which includes the `stopped`-field rejection reported in #176; that
     report used a valid instance type on an earlier revision and does not
     establish which error this scenario receives at this head. A pass is
-    therefore not proof of type-specific validation. The instance type is
-    validated from the create-server response, not by a preflight availability
-    check.
+    therefore not proof of type-specific validation. The instance type and
+    architecture are validated from the zone's product catalogue before the
+    POST; the create-server response is no longer the first check.
 
 ### 3.2. Cloud-init provisioning
 
