@@ -137,9 +137,23 @@ where
                     )
                     .is_ok();
                 let journal_state = if persisted {
-                    "the journal now records the volume as retained"
+                    String::from("the journal now records the volume as retained")
+                } else if !context.ledger.has_unknown_outcome()
+                    && context.ledger.clear_journal().is_ok()
+                {
+                    // The journal cannot be made safe, so remove it rather
+                    // than let recovery replay an `Owned` entry and delete a
+                    // formatted cache.
+                    String::from("the journal was removed so `mriya recover` cannot delete it")
                 } else {
-                    "the journal may still record the volume as owned"
+                    format!(
+                        "the journal {journal} may still record the volume as owned; \
+                         remove it before running `mriya recover`",
+                        journal = context.ledger.journal_path().map_or_else(
+                            || String::from("(unknown path)"),
+                            |path| path.to_string()
+                        )
+                    )
                 };
                 after_volume(
                     error,

@@ -17,8 +17,10 @@ use mriya::{
     Backend,
     Cancellation,
     ConfigWriter,
+    Disposition,
     JournalStore,
     LedgerSink,
+    ResourceKind,
     ResourceLedger,
     ScalewayBackend,
     ScalewayConfig,
@@ -203,6 +205,27 @@ struct Recovery<'a> {
     configured: Option<&'a str>,
 }
 
+/// Marks a volume named in configuration as retained before recovery cleanup.
+///
+/// The journal can still say `Owned` when promoting a formatted `init` volume
+/// failed and cleanup could not persist the retry. Replaying that journal must
+/// not delete a volume the user has configured as a cache, so the in-memory
+/// disposition takes precedence for this replay even if the journal cannot be
+/// updated.
+fn retain_configured_volume(ledger: &ResourceLedger, configured: Option<&str>) {
+    let Some(volume_id) = configured else {
+        return;
+    };
+    for kind in [ResourceKind::InstanceVolume, ResourceKind::BlockVolume] {
+        if ledger
+            .find(kind, volume_id)
+            .is_some_and(|entry| entry.disposition == Disposition::Owned)
+        {
+            let _promotion = ledger.promote(kind, volume_id, Disposition::Retained);
+        }
+    }
+}
+
 /// Result of replaying one journal.
 enum ReplayOutcome {
     /// Cleanup verified every postcondition and the journal is removed.
@@ -231,6 +254,17 @@ impl Recovery<'_> {
         };
         let tag = record.allocation.clone();
         let ledger = record.into_ledger(sink);
+        // A configured cache volume must never be deleted, even when a failed
+        // retention write left the journal describing it as owned.
+        retain_configured_volume(
+            &ledger,
+            mriya::ConfigStore::new()
+                .current_volume_id()
+                .ok()
+                .flatten()
+                .or_else(|| self.configured.map(str::to_owned))
+                .as_deref(),
+        );
         // The first signal is handled between journals; only a second signal
         // stops cleanup that has already started, so a replay is not abandoned
         // half-way through.

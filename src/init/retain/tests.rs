@@ -228,6 +228,8 @@ enum RetentionCase {
     ConfigWriteFailure,
     /// Persisting the retained disposition fails.
     Unpersistable,
+    /// Persisting retention fails and cleanup cannot verify its work.
+    UnpersistableAndFailedCleanup,
     /// A signal arrives before the outcome is written.
     Signalled,
 }
@@ -235,7 +237,10 @@ enum RetentionCase {
 impl RetentionCase {
     /// The cleanup outcome the fake backend reports.
     fn cleanup_mode(self) -> CleanupMode {
-        if matches!(self, Self::FailedCleanup) {
+        if matches!(
+            self,
+            Self::FailedCleanup | Self::UnpersistableAndFailedCleanup
+        ) {
             CleanupMode::Failed
         } else {
             CleanupMode::Completed
@@ -247,7 +252,11 @@ impl RetentionCase {
 
     /// The journal sink this case installs, if any.
     fn sink(self) -> Option<Arc<dyn LedgerSink>> {
-        matches!(self, Self::Unpersistable).then(|| Arc::new(FailingSink) as Arc<dyn LedgerSink>)
+        matches!(
+            self,
+            Self::Unpersistable | Self::UnpersistableAndFailedCleanup
+        )
+        .then(|| Arc::new(FailingSink) as Arc<dyn LedgerSink>)
     }
 
     /// Builds the cancellation view, signalling it for the signal case.
@@ -264,7 +273,7 @@ impl RetentionCase {
     /// The number of configuration write attempts this case expects.
     fn expected_writes(self) -> usize {
         match self {
-            Self::FailedCleanup | Self::Unpersistable => 0,
+            Self::FailedCleanup | Self::Unpersistable | Self::UnpersistableAndFailedCleanup => 0,
             Self::Success | Self::ConfigWriteFailure | Self::Signalled => 1,
         }
     }
@@ -283,6 +292,10 @@ impl RetentionCase {
 #[case::unpersistable(
     RetentionCase::Unpersistable,
     Some(&["retained", "journal was removed"] as &[&str])
+)]
+#[case::unpersistable_and_failed_cleanup(
+    RetentionCase::UnpersistableAndFailedCleanup,
+    Some(&["retained", "cleanup also failed", "journal was removed"] as &[&str])
 )]
 #[case::signalled(
     RetentionCase::Signalled,

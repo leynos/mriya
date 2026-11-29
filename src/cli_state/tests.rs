@@ -1,7 +1,5 @@
 //! Unit tests for ledger creation and recovery reporting.
 
-//! Unit tests for ledger creation and recovery reporting.
-
 use camino::Utf8PathBuf;
 use mriya::{AllocationScope, CleanupReport, ResourceRef};
 
@@ -97,4 +95,33 @@ fn an_unconfigured_retained_volume_keeps_the_journal() {
 
     let rendered = String::from_utf8(output).expect("the report must be UTF-8");
     assert!(rendered.contains("journal is kept"), "{rendered}");
+}
+
+#[test]
+fn recovery_retains_only_the_configured_owned_volume() {
+    let configured = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
+    configured.record(
+        ResourceRef::instance_volume("vol-1", "fr-par-1"),
+        Disposition::Owned,
+    );
+    retain_configured_volume(&configured, Some("vol-1"));
+    assert_eq!(
+        configured
+            .find(ResourceKind::InstanceVolume, "vol-1")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Retained)
+    );
+
+    let other = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
+    other.record(
+        ResourceRef::instance_volume("vol-1", "fr-par-1"),
+        Disposition::Owned,
+    );
+    retain_configured_volume(&other, Some("vol-2"));
+    assert_eq!(
+        other
+            .find(ResourceKind::InstanceVolume, "vol-1")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned)
+    );
 }
