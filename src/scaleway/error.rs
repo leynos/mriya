@@ -181,3 +181,39 @@ impl From<BackendError> for ScalewayBackendError {
 impl From<ConfigError> for ScalewayBackendError {
     fn from(value: ConfigError) -> Self { Self::Config(value.to_string()) }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the backend error conversions.
+
+    use super::*;
+
+    #[test]
+    fn a_scaleway_error_becomes_a_provider_error() {
+        let error = ScalewayBackendError::from(ScalewayError::Json());
+        assert_eq!(
+            error,
+            ScalewayBackendError::Provider {
+                message: String::from("JSON"),
+            }
+        );
+    }
+
+    #[test]
+    fn a_backend_validation_error_keeps_the_field() {
+        let error = ScalewayBackendError::from(BackendError::Validation(String::from("field")));
+        assert_eq!(
+            error,
+            ScalewayBackendError::Validation(String::from("field"))
+        );
+    }
+
+    #[test]
+    fn a_config_error_becomes_a_config_error_message() {
+        let error = ScalewayBackendError::from(ConfigError::MissingField(String::from("field")));
+        assert_eq!(
+            error,
+            ScalewayBackendError::Config(String::from("missing configuration field: field"))
+        );
+    }
+}

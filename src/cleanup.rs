@@ -149,4 +149,21 @@ mod tests {
         assert_eq!(failure.to_string(), "cleanup failed: list servers failed");
         assert!(!failure.is_empty());
     }
+
+    #[rstest]
+    fn display_covers_an_empty_failure_and_one_with_both_parts() {
+        assert_eq!(
+            CleanupFailure::new().to_string(),
+            "cleanup failed without a reported cause"
+        );
+
+        let mut failure = CleanupFailure::new();
+        failure.add(ResourceRef::server("srv-1", "fr-par-1"), "403 denied");
+        failure.add_cause("list volumes failed");
+        assert_eq!(
+            failure.to_string(),
+            "cleanup could not verify: server srv-1@fr-par-1 (403 denied); \
+             list volumes failed"
+        );
+    }
 }

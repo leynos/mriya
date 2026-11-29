@@ -223,6 +223,48 @@ async fn fetch_instance_preserves_provider_errors(
     Ok(())
 }
 
+/// Rejects a direct read that returns a different server identifier.
+#[rstest]
+#[tokio::test]
+async fn fetch_instance_rejects_a_contradicting_server_id(
+    mut backend_fixture: ScalewayBackend,
+    handle: InstanceHandle,
+) -> Result<()> {
+    let mut reply = single_instance();
+    reply.body = reply
+        .body
+        .replacen("\"id\": \"id\"", "\"id\": \"other\"", 1);
+    let stub = StubApi::start(vec![reply]).await?;
+    backend_fixture.instance_api_base.clone_from(&stub.base_url);
+
+    let result = backend_fixture.fetch_instance(&handle).await;
+
+    assert!(
+        matches!(result, Err(ScalewayBackendError::Provider { .. })),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+/// Confirms a 404 server through the identity-checked listing fallback.
+#[rstest]
+#[tokio::test]
+async fn fetch_instance_confirms_a_404_server_from_a_listing(
+    mut backend_fixture: ScalewayBackend,
+    handle: InstanceHandle,
+) -> Result<()> {
+    let stub = StubApi::start(vec![not_found(), listed_instance(), empty_list()]).await?;
+    backend_fixture.instance_api_base.clone_from(&stub.base_url);
+
+    let snapshot = backend_fixture
+        .fetch_instance(&handle)
+        .await?
+        .context("the listing fallback must find the server")?;
+
+    assert_eq!(snapshot.id.as_str(), "id");
+    Ok(())
+}
+
 /// Checks that the power-on wrapper sends the expected action request locally.
 #[rstest]
 #[tokio::test]

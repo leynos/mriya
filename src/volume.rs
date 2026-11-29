@@ -86,3 +86,24 @@ pub trait VolumeBackend: Backend {
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error>;
 }
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for volume ownership recording.
+
+    use super::*;
+    use crate::ownership::AllocationScope;
+
+    #[test]
+    fn record_owned_marks_the_volume_as_owned() {
+        let ledger = ResourceLedger::in_memory(AllocationScope::new("zone", "proj"));
+        VolumeHandle::new("vol-1", "zone").record_owned(&ledger);
+
+        assert_eq!(
+            ledger
+                .find(ResourceKind::InstanceVolume, "vol-1")
+                .map(|entry| entry.disposition),
+            Some(Disposition::Owned)
+        );
+    }
+}

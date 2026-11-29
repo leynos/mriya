@@ -159,6 +159,18 @@ fn handle() -> InstanceHandle {
     }
 }
 
+#[test]
+fn default_request_uses_the_backend_configuration() {
+    let request = backend_fixture()
+        .default_request()
+        .expect("the fixture configuration must build a request");
+
+    assert_eq!(request.zone, "zone");
+    assert_eq!(request.project_id, "proj");
+    assert_eq!(request.instance_type, "type");
+    assert_eq!(request.image_label, "img");
+}
+
 mod block_volumes;
 mod cleanup;
 mod fake_api;
