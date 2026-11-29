@@ -298,10 +298,11 @@ until cargo-mutants records `TIMEOUT` rather than `CAUGHT`. A bounded wait
 cannot turn that into `CAUGHT`, because the spinning thread holds the lock the
 wait would need to report through. The intended behaviour is covered directly
 instead, by the controlled-reader tests in `src/sync/types/tests.rs`: their
-read after end of file fails, so the flipped operator returns a `Spawn` error
-and the assertion fails promptly. Production keeps the plain zero-byte break
-and adds no read guard, because a zero-byte read is legitimate end of file, not
-a fault to bound.
+read after end of file fails, so a flipped check reports a `Spawn` error when
+end of file is immediate, or breaks on the first non-zero read and returns an
+empty capture for a payload. Both assertions fail promptly instead of hanging.
+Production keeps the plain zero-byte break and adds no read guard, because a
+zero-byte read is legitimate end of file, not a fault to bound.
 
 An exclusion for a blocking boundary is accepted only with both halves: a hang
 that no bounded wait can convert into a catch, and direct non-hanging coverage

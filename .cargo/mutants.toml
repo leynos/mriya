@@ -30,9 +30,11 @@ exclude_re = [
     # process stdout lock and cargo-mutants records TIMEOUT, not CAUGHT. A
     # bounded wait cannot turn that into CAUGHT while the thread holds the
     # lock. The behaviour is covered directly instead, by the controlled
-    # readers in src/sync/types/tests.rs, which make the read after EOF fail
-    # so the flipped operator returns a Spawn error rather than spinning. No
-    # read guard belongs in production: a zero-byte read is legitimate EOF.
+    # readers in src/sync/types/tests.rs, whose read after EOF fails: a
+    # flipped check reports a Spawn error when end of file is immediate, or
+    # breaks on the first non-zero read and returns an empty capture for a
+    # payload. Both assertions fail promptly instead of spinning. No read
+    # guard belongs in production: a zero-byte read is legitimate EOF.
     # The pattern is anchored to this file and this function and tolerates
     # only a moved line and column; tests/mutants_config_contract.rs holds it
     # to that scope.
