@@ -16,6 +16,7 @@ use mockable::{DefaultEnv, Env};
 use mriya::{
     AllocationScope,
     Backend,
+    CancelHandle,
     Cancellation,
     CleanupFailure,
     Disposition,
@@ -29,6 +30,7 @@ use mriya::{
     ScalewayBackend,
     ScalewayBackendError,
     ScalewayConfig,
+    Signal,
     VolumeBackend,
     VolumeHandle,
     VolumeRequest,
@@ -176,20 +178,22 @@ fn with_inventory(
         Ok(before) => before,
         Err(error) => return LiveOutcome::Failed(format!("inventory before the run: {error}")),
     };
-    match scenario() {
-        Ok(()) => {}
-        Err(outcome) => return outcome,
-    }
+    let scenario_result = scenario();
+    // The after inventory runs even when the scenario reports a failure: a
+    // failed run is exactly when residue is most likely.
     let after = match block_on(backend.inventory(scope)) {
         Ok(after) => after,
         Err(error) => return LiveOutcome::Failed(format!("inventory after the run: {error}")),
     };
-    if before.all() == after.all() {
-        return LiveOutcome::Passed;
+    if before.all() != after.all() {
+        return LiveOutcome::Failed(format!(
+            "cleanup did not restore the project inventory: before {before:?}, after {after:?}"
+        ));
     }
-    LiveOutcome::Failed(format!(
-        "cleanup did not restore the project inventory: before {before:?}, after {after:?}"
-    ))
+    match scenario_result {
+        Ok(()) => LiveOutcome::Passed,
+        Err(outcome) => outcome,
+    }
 }
 
 /// Returns why `error` means the live scenario cannot run, if it does.
@@ -286,23 +290,148 @@ fn cleanup_after_a_successful_run_leaves_no_residue() {
     let ledger = ResourceLedger::in_memory(scope.clone());
 
     let outcome = with_inventory(&backend, &scope, || {
-        let created = block_on(backend.create(&request, &ledger))
-            .map_err(|error| classify_backend_error(&error));
-        let handle = match created {
-            Ok(handle) => handle,
-            Err(outcome) => return Err(outcome),
-        };
-        // A readiness failure must still be followed by cleanup; propagating
-        // it with `?` would leave the server allocated.
-        let ready = block_on(backend.wait_for_ready(&handle));
+        let created = block_on(backend.create(&request, &ledger));
+        // A create failure that still allocated a server, and a readiness
+        // failure, must both be followed by cleanup.
+        let ready = created
+            .as_ref()
+            .ok()
+            .map(|handle| block_on(backend.wait_for_ready(handle)));
         let cleanup = expect_cleanup(&backend, &ledger, "run");
-        match (ready, cleanup) {
-            (_, Err(outcome)) => Err(outcome),
-            (Err(error), Ok(())) => Err(classify_backend_error(&error)),
-            (Ok(_), Ok(())) => Ok(()),
+        if let Err(error) = created {
+            cleanup?;
+            return Err(classify_backend_error(&error));
+        }
+        cleanup?;
+        match ready.expect("a created handle has a readiness result") {
+            Ok(_) => Ok(()),
+            Err(error) => Err(classify_backend_error(&error)),
         }
     });
     outcome.enforce("successful run");
+}
+
+/// Cancels `handle` after `delay`, returning the cancelling thread.
+fn cancel_after(handle: CancelHandle, delay: std::time::Duration) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        handle.cancel(Signal::Interrupt);
+    })
+}
+
+/// The failing run shape a live scenario exercises.
+#[derive(Clone, Copy)]
+enum FailureCase {
+    /// The remote command exits with status 7.
+    Remote,
+    /// The source path does not exist, so synchronization fails.
+    Sync,
+    /// A signal interrupts the run.
+    Cancelled,
+}
+
+impl FailureCase {
+    /// The source path the run uses.
+    fn source(self) -> camino::Utf8PathBuf {
+        match self {
+            Self::Sync => camino::Utf8PathBuf::from("/nonexistent/mriya-live-sync-source"),
+            Self::Remote | Self::Cancelled => camino::Utf8PathBuf::from("."),
+        }
+    }
+
+    /// The remote command the run executes.
+    fn command(self) -> &'static str {
+        match self {
+            Self::Remote => "exit 7",
+            Self::Sync => "true",
+            Self::Cancelled => "sleep 60",
+        }
+    }
+
+    /// The scenario label used in a failure report.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Remote => "remote failure",
+            Self::Sync => "sync failure",
+            Self::Cancelled => "cancelled run",
+        }
+    }
+
+    /// Requires the run to end in the failure this case induces.
+    fn check(
+        self,
+        result: Result<RunOutcome, mriya::RunError<ScalewayBackendError>>,
+    ) -> Result<(), LiveOutcome> {
+        match (self, result) {
+            (Self::Remote, Ok(outcome)) if outcome.output.exit_code == Some(7) => Ok(()),
+            (Self::Remote, Ok(outcome)) => Err(LiveOutcome::Failed(format!(
+                "expected remote status 7, got {:?}",
+                outcome.output.exit_code
+            ))),
+            (Self::Sync, Err(mriya::RunError::Sync { .. }))
+            | (Self::Cancelled, Err(mriya::RunError::Cancelled(_))) => Ok(()),
+            (Self::Sync, Ok(_)) => Err(LiveOutcome::Failed(String::from(
+                "the run unexpectedly synchronized a missing source",
+            ))),
+            (Self::Cancelled, Ok(_)) => Err(LiveOutcome::Failed(String::from(
+                "the cancellation did not interrupt the run",
+            ))),
+            (_, Err(error)) => Err(LiveOutcome::Failed(format!(
+                "the run failed before the intended outcome: {error}"
+            ))),
+        }
+    }
+}
+
+#[test]
+fn cleanup_after_failing_runs_leaves_no_residue() {
+    let backend = require_live!(backend());
+    let syncer = require_live!(live_syncer());
+    let scope = require_live!(scope_of(&backend));
+    let request = require_live!(default_request(&backend));
+
+    for case in [
+        FailureCase::Remote,
+        FailureCase::Sync,
+        FailureCase::Cancelled,
+    ] {
+        let outcome = with_inventory(&backend, &scope, || {
+            let ledger = ResourceLedger::in_memory(scope.clone());
+            let orchestrator: RunOrchestrator<ScalewayBackend, ProcessCommandRunner> =
+                RunOrchestrator::new(backend.clone(), syncer.clone());
+            let source = case.source();
+            let (result, canceller_thread) = if matches!(case, FailureCase::Cancelled) {
+                let (handle, cancellation) = CancelHandle::channel();
+                let canceller_thread = cancel_after(handle, std::time::Duration::from_secs(10));
+                let result = block_on(orchestrator.execute(mriya::run::RunInputs {
+                    request: &request,
+                    ledger: &ledger,
+                    source: &source,
+                    remote_command: case.command(),
+                    cancellation: &cancellation,
+                }));
+                (result, Some(canceller_thread))
+            } else {
+                let cancellation = Cancellation::never();
+                let result = block_on(orchestrator.execute(mriya::run::RunInputs {
+                    request: &request,
+                    ledger: &ledger,
+                    source: &source,
+                    remote_command: case.command(),
+                    cancellation: &cancellation,
+                }));
+                (result, None)
+            };
+            if let Some(thread) = canceller_thread {
+                thread.join().ok();
+            }
+            if let Some(outcome) = run_permission_reason(&result) {
+                return Err(outcome);
+            }
+            case.check(result)
+        });
+        outcome.enforce(case.label());
+    }
 }
 
 #[test]
@@ -411,24 +540,29 @@ fn run_with_cache(
 ) -> (
     Result<RunOutcome, mriya::RunError<ScalewayBackendError>>,
     Option<CleanupFailure>,
+    LiveOutcome,
 ) {
-    let ledger = ResourceLedger::in_memory(AllocationScope::new(
-        request.zone.clone(),
-        request.project_id.clone(),
-    ));
+    let scope = AllocationScope::new(request.zone.clone(), request.project_id.clone());
+    let ledger = ResourceLedger::in_memory(scope.clone());
     let orchestrator: RunOrchestrator<ScalewayBackend, ProcessCommandRunner> =
         RunOrchestrator::new(backend.clone(), syncer.clone());
     let source = camino::Utf8PathBuf::from(".");
     let cancellation = Cancellation::never();
-    let result = block_on(orchestrator.execute(mriya::run::RunInputs {
-        request,
-        ledger: &ledger,
-        source: &source,
-        remote_command: command,
-        cancellation: &cancellation,
-    }));
-    let cleanup = block_on(backend.cleanup(&ledger)).err();
-    (result, cleanup)
+    let mut captured = None;
+    let inventory = with_inventory(backend, &scope, || {
+        let result = block_on(orchestrator.execute(mriya::run::RunInputs {
+            request,
+            ledger: &ledger,
+            source: &source,
+            remote_command: command,
+            cancellation: &cancellation,
+        }));
+        let cleanup = block_on(backend.cleanup(&ledger)).err();
+        captured = Some((result, cleanup));
+        Ok(())
+    });
+    let (result, cleanup) = captured.expect("the inventory always runs the scenario");
+    (result, cleanup, inventory)
 }
 
 #[test]
@@ -453,14 +587,17 @@ fn a_retained_cache_keeps_its_marker_across_runs() {
     let mut request_with_cache = request;
     request_with_cache.volume_id = Some(cache.id.clone());
 
-    let (first, first_cleanup) =
+    let (first, first_cleanup, first_inventory) =
         run_with_cache(&backend, &syncer, &request_with_cache, &write_command);
     if let Some(outcome) = run_permission_reason(&first) {
         let removal = always_remove_cache(&backend, &cache, &cache_ledger);
         // A cache this test created must be removed even when the scenario
         // cannot run; a failed removal is a real residue, not a skip.
         match removal {
-            Ok(()) => outcome.enforce("marker write"),
+            Ok(()) => {
+                first_inventory.enforce("marker write");
+                outcome.enforce("marker write");
+            }
             Err(reason) => LiveOutcome::Failed(reason).enforce("marker write"),
         }
         return;
@@ -472,7 +609,7 @@ fn a_retained_cache_keeps_its_marker_across_runs() {
     let first_wrote = first
         .as_ref()
         .is_ok_and(|written| written.output.exit_code == Some(0));
-    let (second, second_cleanup) = if first_wrote {
+    let (second, second_cleanup, second_inventory) = if first_wrote {
         run_with_cache(&backend, &syncer, &request_with_cache, &read_command)
     } else {
         (
@@ -480,10 +617,13 @@ fn a_retained_cache_keeps_its_marker_across_runs() {
                 message: String::from("the first run did not complete"),
             })),
             None,
+            LiveOutcome::Passed,
         )
     };
     let removal = always_remove_cache(&backend, &cache, &cache_ledger);
 
+    first_inventory.enforce("first marker run");
+    second_inventory.enforce("second marker run");
     let written = first.expect("the first run must write the marker");
     assert_eq!(
         written.output.exit_code,
