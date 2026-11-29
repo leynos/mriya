@@ -228,6 +228,36 @@ fn sbs_default_rejects_an_image_above_the_provider_maximum() {
     );
 }
 
+/// The resolver uses the alignment the offer supplies, not a fixed 512
+/// bytes.
+#[test]
+fn resolver_uses_the_offer_alignment() {
+    let offer = InstanceStorageOffer {
+        local: Some(SizeRange::new(GB, GB)),
+        block_storage: true,
+        block_storage_bounds: SizeRange::new(SBS_MIN, SBS_MAX),
+        default_block_storage_floor: SBS_FLOOR,
+        alignment_bytes: 1024,
+        volumes: SizeRange::new(GB, GB),
+        architecture: String::from("x86_64"),
+    };
+    let empty = image(0, ImageStorage::new(true, true), "unified");
+
+    let error = resolve(BootVolumeRequest::default(), &offer, empty)
+        .expect_err("one gigabyte is not a multiple of 1024 bytes");
+
+    assert!(
+        matches!(
+            error,
+            BootVolumeRefusal::UnalignedSize {
+                alignment: 1024,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
 /// A different architecture is refused before any storage rule runs.
 #[test]
 fn architecture_mismatch_is_refused() {

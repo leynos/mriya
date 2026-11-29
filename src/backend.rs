@@ -84,9 +84,9 @@ impl InstanceRequest {
     /// Returns [`BackendError::Validation`] when a supplied boot size is zero,
     /// or when a supplied cloud-init payload is not valid user-data.
     fn validate_optional_fields(&self) -> Result<(), BackendError> {
-        if self.boot_volume.size_gb == Some(0) {
-            return Err(BackendError::Validation("boot_volume_size_gb".to_owned()));
-        }
+        self.boot_volume
+            .validate()
+            .map_err(|_| BackendError::Validation(String::from("boot_volume_size_gb")))?;
         if let Some(payload) = self.cloud_init_user_data.as_deref()
             && cloud_init::validate_payload(payload).is_err()
         {
