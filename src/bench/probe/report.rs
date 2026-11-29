@@ -10,6 +10,8 @@ use super::{
     CacheObservation,
     GuestArchitecture,
     ProbeError,
+    ProbeName,
+    ProbeText,
     cache_state,
     parse_unsigned,
     truncate,
@@ -130,14 +132,14 @@ impl ProbeReport {
 /// assert_eq!(report.rustc, "rustc 1.93.0");
 /// # Ok::<(), mriya::bench::probe::ProbeError>(())
 /// ```
-pub fn parse_probe_report(output: &str) -> Result<ProbeReport, ProbeError> {
-    let facts = ProbeFacts::read(output);
+pub fn parse_probe_report<'a>(output: impl Into<ProbeText<'a>>) -> Result<ProbeReport, ProbeError> {
+    let facts = ProbeFacts::read(output.into());
     Ok(ProbeReport {
-        architecture: GuestArchitecture::from_report(facts.required("arch")?),
-        cpu_count: parse_u32("cpu", facts.required("cpu")?)?,
-        memory_bytes: parse_unsigned("mem", facts.required("mem")?)?,
-        disk_bytes: parse_unsigned("disk", facts.required("disk")?)?,
-        cache_mounted: match facts.required("cache_mounted")?.trim() {
+        architecture: GuestArchitecture::from_report(facts.required(ProbeName("arch"))?.as_str()),
+        cpu_count: parse_u32(ProbeName("cpu"), facts.required(ProbeName("cpu"))?)?,
+        memory_bytes: parse_unsigned(ProbeName("mem"), facts.required(ProbeName("mem"))?)?,
+        disk_bytes: parse_unsigned(ProbeName("disk"), facts.required(ProbeName("disk"))?)?,
+        cache_mounted: match facts.required(ProbeName("cache_mounted"))?.as_str().trim() {
             // Only the two documented answers are accepted; anything else is
             // a probe failure rather than an implied "not mounted".
             "0" => false,
@@ -145,18 +147,24 @@ pub fn parse_probe_report(output: &str) -> Result<ProbeReport, ProbeError> {
             found => {
                 return Err(ProbeError::NotANumber {
                     probe: "cache_mounted",
-                    found: truncate(found),
+                    found: truncate(ProbeText(found)),
                 });
             }
         },
-        cache_bytes: parse_unsigned("cache_bytes", facts.required("cache_bytes")?)?,
-        cache_total_bytes: parse_unsigned(
-            "cache_total_bytes",
-            facts.required("cache_total_bytes")?,
+        cache_bytes: parse_unsigned(
+            ProbeName("cache_bytes"),
+            facts.required(ProbeName("cache_bytes"))?,
         )?,
-        cache_entries: parse_unsigned("cache_entries", facts.required("cache_entries")?)?,
-        rustc: facts.required("rustc")?.to_owned(),
-        cargo: facts.required("cargo")?.to_owned(),
+        cache_total_bytes: parse_unsigned(
+            ProbeName("cache_total_bytes"),
+            facts.required(ProbeName("cache_total_bytes"))?,
+        )?,
+        cache_entries: parse_unsigned(
+            ProbeName("cache_entries"),
+            facts.required(ProbeName("cache_entries"))?,
+        )?,
+        rustc: facts.required(ProbeName("rustc"))?.as_str().to_owned(),
+        cargo: facts.required(ProbeName("cargo"))?.as_str().to_owned(),
     })
 }
 
@@ -168,8 +176,9 @@ struct ProbeFacts<'a> {
 
 impl<'a> ProbeFacts<'a> {
     /// Reads the report's pairs, ignoring lines without a key.
-    fn read(output: &'a str) -> Self {
+    fn read(output: ProbeText<'a>) -> Self {
         let pairs = output
+            .as_str()
             .lines()
             .filter_map(|line| line.split_once('='))
             .map(|(key, value)| (key.trim(), value.trim()))
@@ -178,19 +187,22 @@ impl<'a> ProbeFacts<'a> {
     }
 
     /// Returns the value for `key`, or names the missing fact.
-    fn required(&self, key: &'static str) -> Result<&'a str, ProbeError> {
+    fn required(&self, key: ProbeName) -> Result<ProbeText<'a>, ProbeError> {
         self.pairs
             .iter()
-            .find(|(name, _)| *name == key)
-            .map(|(_, value)| *value)
-            .ok_or(ProbeError::MissingKey { key })
+            .find(|(name, _)| *name == key.0)
+            .map(|(_, value)| ProbeText(value))
+            .ok_or(ProbeError::MissingKey { key: key.0 })
     }
 }
 
 /// Reads a `u32` from a probe value, naming the probe and what it printed.
-fn parse_u32(probe: &'static str, value: &str) -> Result<u32, ProbeError> {
-    value.parse::<u32>().map_err(|_| ProbeError::NotANumber {
-        probe,
-        found: truncate(value),
-    })
+fn parse_u32(probe: ProbeName, value: ProbeText<'_>) -> Result<u32, ProbeError> {
+    value
+        .as_str()
+        .parse::<u32>()
+        .map_err(|_| ProbeError::NotANumber {
+            probe: probe.0,
+            found: truncate(value),
+        })
 }

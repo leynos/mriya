@@ -6,7 +6,20 @@
 
 use camino::Utf8PathBuf;
 
-use super::{PlannedAttempt, scaleway_driver::DriverResult};
+use super::{
+    PlannedAttempt,
+    ids::{
+        CampaignId,
+        CommandVector,
+        GitArguments,
+        RecordScope,
+        RemoteUrl,
+        StatusText,
+        VersionBanner,
+        WorkloadId,
+    },
+    scaleway_driver::DriverResult,
+};
 
 /// The worker count every workload is asked to use.
 ///
@@ -38,9 +51,9 @@ use crate::bench::{
 /// Returns a message naming the workload when the identifier is not one the
 /// protocol defines, rather than running a command that does not match the
 /// record.
-pub(crate) fn workload_command(workload_id: &str) -> DriverResult<Vec<String>> {
+pub(crate) fn workload_command(workload_id: &WorkloadId<'_>) -> DriverResult<Vec<String>> {
     let mut cargo = String::from("cargo");
-    let script = match workload_id {
+    let script = match workload_id.0 {
         "cold-build" => concat!(
             "if [ -n \"$CARGO_TARGET_DIR\" ]; then rm -rf \"$CARGO_TARGET_DIR\"; ",
             "else rm -rf target; fi && ",
@@ -95,8 +108,8 @@ pub(crate) fn outcome_of(output: &crate::sync::RemoteCommandOutput) -> RunOutcom
 
 /// Builds the toolchain pin from the probe's version banners.
 pub(crate) fn toolchain_pin(probe: &ProbeReport) -> crate::bench::record::ToolchainPin {
-    let (compiler, compiler_version) = banner_parts(&probe.rustc);
-    let (package_manager, package_manager_version) = banner_parts(&probe.cargo);
+    let (compiler, compiler_version) = banner_parts(&VersionBanner(&probe.rustc));
+    let (package_manager, package_manager_version) = banner_parts(&VersionBanner(&probe.cargo));
     crate::bench::record::ToolchainPin {
         compiler,
         compiler_version,
@@ -107,10 +120,10 @@ pub(crate) fn toolchain_pin(probe: &ProbeReport) -> crate::bench::record::Toolch
 
 /// Splits a banner into name and version, keeping the whole banner as the
 /// version when it does not split cleanly.
-pub(crate) fn banner_parts(banner: &str) -> (String, String) {
-    match banner.split_once(char::is_whitespace) {
+pub(crate) fn banner_parts(banner: &VersionBanner<'_>) -> (String, String) {
+    match banner.0.split_once(char::is_whitespace) {
         Some((tool, version)) if !tool.is_empty() => (tool.to_owned(), version.trim().to_owned()),
-        _ => (String::from("unknown"), banner.trim().to_owned()),
+        _ => (String::from("unknown"), banner.0.trim().to_owned()),
     }
 }
 
@@ -124,20 +137,27 @@ pub(crate) const fn intended_workers() -> u32 { INTENDED_WORKERS }
 /// Returns a message when the repository state cannot be read, because a record
 /// that guessed its revision would be evidence of nothing.
 pub(crate) fn tree_pin(source: &Utf8PathBuf) -> DriverResult<TreePin> {
-    let commit = git_output(source, &["rev-parse", "HEAD"])?;
-    let remote = git_output(source, &["config", "--get", "remote.origin.url"]).unwrap_or_default();
+    let commit = git_output(source, &GitArguments(&["rev-parse", "HEAD"]))?;
+    let remote = git_output(
+        source,
+        &GitArguments(&["config", "--get", "remote.origin.url"]),
+    )
+    .unwrap_or_default();
     // A status that could not be read is not an empty status: an empty one
     // would claim a clean tree the harness never established.
     // `--untracked-files=all` is passed explicitly: git can be configured to
     // omit untracked files from `status`, and an omitted untracked file would
     // be recorded as a clean tree even though rsync transferred it.
-    let status = git_output(source, &["status", "--porcelain", "--untracked-files=all"])?;
-    let files = git_output(source, &["ls-tree", "-r", "-l", "HEAD"])?;
+    let status = git_output(
+        source,
+        &GitArguments(&["status", "--porcelain", "--untracked-files=all"]),
+    )?;
+    let files = git_output(source, &GitArguments(&["ls-tree", "-r", "-l", "HEAD"]))?;
     let (file_count, size_bytes) = tree_size(&files);
     Ok(TreePin {
-        remote: redact_remote(&remote),
+        remote: redact_remote(&RemoteUrl(&remote)),
         commit,
-        tree_digest: status_signature(&status),
+        tree_digest: status_signature(&StatusText(&status)),
         dirty: !status.trim().is_empty(),
         size_bytes,
         file_count,
@@ -170,8 +190,8 @@ pub(crate) fn tree_size(listing: &str) -> (u64, u64) {
 /// A remote configured as `https://user:token@host/path` would otherwise write
 /// the token into every record. The host and path are kept, because they are
 /// what identifies the repository; everything before the `@` is dropped.
-pub(crate) fn redact_remote(remote: &str) -> String {
-    let trimmed = remote.trim();
+pub(crate) fn redact_remote(remote: &RemoteUrl<'_>) -> String {
+    let trimmed = remote.0.trim();
     let Some((scheme, rest)) = trimmed.split_once("://") else {
         return trimmed.to_owned();
     };
@@ -198,16 +218,16 @@ pub(crate) fn redact_remote(remote: &str) -> String {
 }
 
 /// Returns one `git` invocation's trimmed standard output.
-pub(super) fn git_output(source: &Utf8PathBuf, args: &[&str]) -> DriverResult<String> {
+pub(super) fn git_output(source: &Utf8PathBuf, args: &GitArguments<'_>) -> DriverResult<String> {
     let output = std::process::Command::new("git")
-        .args(args)
+        .args(args.0)
         .current_dir(source.as_std_path())
         .output()
-        .map_err(|err| format!("git {}: {err}", args.join(" ")))?;
+        .map_err(|err| format!("git {}: {err}", args.0.join(" ")))?;
     if !output.status.success() {
         return Err(format!(
             "git {} failed: {}",
-            args.join(" "),
+            args.0.join(" "),
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -220,9 +240,9 @@ pub(super) fn git_output(source: &Utf8PathBuf, args: &[&str]) -> DriverResult<St
 /// the status text's digest rather than pretending to a tree hash: two dirty
 /// trees with the same file names but different content would collide, which is
 /// why the `dirty` flag is also recorded and a dirty comparison is refused.
-pub(crate) fn status_signature(status: &str) -> String {
+pub(crate) fn status_signature(status: &StatusText<'_>) -> String {
     let mut hash = 0_u64;
-    for byte in status.bytes() {
+    for byte in status.0.bytes() {
         hash = hash.wrapping_mul(31).wrapping_add(u64::from(byte));
     }
     format!("status-fnv64:{hash:016x}")
@@ -237,8 +257,9 @@ pub(crate) fn elapsed_nanos(elapsed: std::time::Duration) -> u64 {
 ///
 /// The orchestrator takes a string, and each argument is escaped so the remote
 /// shell sees the same words the record pins.
-pub(crate) fn shell_escape(command: &[String]) -> String {
+pub(crate) fn shell_escape(command: &CommandVector<'_>) -> String {
     command
+        .0
         .iter()
         .map(|argument| shell_escape::unix::escape(argument.as_str().into()).into_owned())
         .collect::<Vec<_>>()
@@ -250,10 +271,10 @@ pub(crate) fn shell_escape(command: &[String]) -> String {
 /// It includes the provider and product because a campaign compares backends
 /// with the same workload and repetition, and those attempts must not share
 /// timings.
-pub(crate) fn run_identifier(campaign_id: &str, attempt: &PlannedAttempt) -> String {
+pub(crate) fn run_identifier(campaign_id: &CampaignId<'_>, attempt: &PlannedAttempt) -> String {
     format!(
-        "{campaign_id}/{}/{}/{}/{}",
-        attempt.provider, attempt.product, attempt.workload_id, attempt.repetition
+        "{}/{}/{}/{}/{}",
+        campaign_id.0, attempt.provider, attempt.product, attempt.workload_id, attempt.repetition
     )
 }
 
@@ -262,7 +283,7 @@ pub(crate) fn run_identifier(campaign_id: &str, attempt: &PlannedAttempt) -> Str
 /// `timeout` sends `TERM` at the deadline and `KILL` thirty seconds later, so a
 /// workload that ignores the first signal still stops. The wrapper is part of
 /// the command the record pins, because it is part of what ran.
-pub(crate) fn bounded_command(workload: &[String], limit_nanos: u64) -> Vec<String> {
+pub(crate) fn bounded_command(workload: &CommandVector<'_>, limit_nanos: u64) -> Vec<String> {
     const NANOS_PER_SECOND: u64 = 1_000_000_000;
     let seconds = limit_nanos
         .checked_div(NANOS_PER_SECOND)
@@ -274,7 +295,7 @@ pub(crate) fn bounded_command(workload: &[String], limit_nanos: u64) -> Vec<Stri
         String::from("--kill-after=30"),
         seconds.to_string(),
     ];
-    command.extend(workload.iter().cloned());
+    command.extend(workload.0.iter().cloned());
     command
 }
 
@@ -285,8 +306,7 @@ pub(crate) fn bounded_command(workload: &[String], limit_nanos: u64) -> Vec<Stri
 /// prefix of complete phases and a segment count that matches the observations,
 /// rather than a set of records that cannot be distinguished.
 pub(crate) fn phase_records(
-    campaign_id: &str,
-    run_id: &str,
+    scope: RecordScope<'_>,
     attempt: &PlannedAttempt,
     observations: &[RecordedObservation],
 ) -> Vec<PhaseRecord> {
@@ -320,8 +340,8 @@ pub(crate) fn phase_records(
             Some(PhaseRecord {
                 schema: SCHEMA_VERSION,
                 kind: RecordKind::Phase,
-                campaign_id: campaign_id.to_owned(),
-                run_id: run_id.to_owned(),
+                campaign_id: scope.campaign_id.to_owned(),
+                run_id: scope.run_id.to_owned(),
                 workload_id: attempt.workload_id.clone(),
                 repetition: attempt.repetition,
                 phase,

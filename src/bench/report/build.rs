@@ -11,6 +11,7 @@ use super::{
     BenchmarkReport,
     ReportError,
     WorkloadResult,
+    notes::{note_unpriced_extras, note_upper_bounds, note_workload_differences},
     subscription::{PlanAllowances, attribute_subscription, remote_execution_phases},
 };
 
@@ -252,51 +253,9 @@ pub fn build_report(
 ) -> Result<BenchmarkReport, ReportError> {
     let mut allowance = PlanAllowances::new(sheet, &campaign.runs);
     let mut totals = Totals::default();
-    let mut grouped: BTreeMap<String, BTreeMap<GroupKey, GroupBuilder>> = BTreeMap::new();
-
-    let execution_phases = remote_execution_phases(campaign);
-    for (_, run) in &campaign.runs {
-        let breakdown = price_run(run, sheet, &mut allowance)?;
-        breakdown
-            .accumulate(&mut totals)
-            .map_err(|err| ReportError::Billing(format!("campaign totals overflowed: {err}")))?;
-        grouped
-            .entry(run.workload_id.clone())
-            .or_default()
-            .entry((
-                run.provider.provider.clone(),
-                run.provider.product.clone(),
-                run.cache.state,
-                run.role,
-            ))
-            .or_insert_with(|| GroupBuilder::new(run))
-            .push(run, &breakdown, execution_phases.get(&run.run_id));
-    }
-
-    // A plan is charged once for the campaign, not once per attempt. Adding it
-    // after the per-run loop is what keeps the two figures distinct: the
-    // marginal totals say what the gates cost, and the account total says what
-    // the campaign adds to the bill.
-    let subscriptions = super::provider_subscriptions(campaign, sheet)
-        .map_err(|err| ReportError::Billing(err.to_string()))?;
-    let subscription_micros: u64 = subscriptions.values().copied().sum();
-    totals.subscription_micros = subscription_micros;
-    totals.total_account_micros = totals
-        .total_account_micros
-        .saturating_add(subscription_micros);
-
-    // Attribute the subscriptions once across the whole campaign, then group
-    // the results by workload. Attributing per workload would charge each
-    // provider's plan once for every workload it appears in.
-    let mut flat: Vec<(String, WorkloadResult)> = grouped
-        .into_iter()
-        .flat_map(|(workload_id, groups)| {
-            groups
-                .into_values()
-                .map(move |group| (workload_id.clone(), group.finish()))
-        })
-        .collect();
-    attribute_subscription(&mut flat, &subscriptions);
+    let grouped = price_and_group(campaign, sheet, &mut allowance, &mut totals)?;
+    let (flat, subscription_micros) =
+        group_with_subscriptions(grouped, campaign, sheet, &mut totals)?;
 
     let by_workload = super::rules::attempts_by_workload(campaign);
     let mut workloads: BTreeMap<String, Vec<WorkloadResult>> = BTreeMap::new();
@@ -330,67 +289,65 @@ pub fn build_report(
     })
 }
 
-/// Records each workload's capability differences and comparability problems.
-fn note_workload_differences(
-    workloads: &BTreeMap<String, Vec<WorkloadResult>>,
-    by_workload: &BTreeMap<&str, Vec<&RunRecord>>,
-    capability: &mut Vec<String>,
-    comparability: &mut Vec<String>,
-) {
-    for (workload_id, results) in workloads {
-        let attempts = by_workload
-            .get(workload_id.as_str())
-            .cloned()
-            .unwrap_or_default();
-        let mut notes = super::rules::DifferenceNotes {
-            capability,
-            comparability,
-        };
-        super::rules::note_differences(workload_id, results, &attempts, &mut notes);
-        super::rules::note_repetition_shortfall(results, capability);
+/// Prices every run and groups it by workload, provider, product, cache and role.
+fn price_and_group(
+    campaign: &Campaign,
+    sheet: &PriceSheet,
+    allowance: &mut PlanAllowances,
+    totals: &mut Totals,
+) -> Result<BTreeMap<String, BTreeMap<GroupKey, GroupBuilder>>, ReportError> {
+    let execution_phases = remote_execution_phases(campaign);
+    let mut grouped: BTreeMap<String, BTreeMap<GroupKey, GroupBuilder>> = BTreeMap::new();
+    for (_, run) in &campaign.runs {
+        let breakdown = price_run(run, sheet, allowance)?;
+        breakdown
+            .accumulate(totals)
+            .map_err(|err| ReportError::Billing(format!("campaign totals overflowed: {err}")))?;
+        grouped
+            .entry(run.workload_id.clone())
+            .or_default()
+            .entry((
+                run.provider.provider.clone(),
+                run.provider.product.clone(),
+                run.cache.state,
+                run.role,
+            ))
+            .or_insert_with(|| GroupBuilder::new(run))
+            .push(run, &breakdown, execution_phases.get(&run.run_id));
     }
+    Ok(grouped)
 }
 
-/// States every charge a used provider bills that the sheet does not price.
+/// Charges each provider's plan once and attributes it across the campaign.
 ///
-/// The price path can only charge resources a record names. A provider that
-/// bills something the record format has no unit for — an attached public
-/// address, for example — would otherwise be silently understated, so the
-/// report records why its totals are incomplete.
-fn note_unpriced_extras(campaign: &Campaign, sheet: &PriceSheet, notes: &mut Vec<String>) {
-    let providers: BTreeSet<&str> = campaign
-        .runs
-        .iter()
-        .map(|(_, run)| run.provider.provider.as_str())
-        .collect();
-    for provider in providers {
-        let Some(rules) = sheet.providers.get(provider) else {
-            continue;
-        };
-        if rules.unpriced_extras.is_empty() {
-            continue;
-        }
-        notes.push(format!(
-            "{provider}: every total below excludes {}, which the price sheet does not price",
-            rules.unpriced_extras.join(", ")
-        ));
-    }
-}
+/// A plan is charged for the campaign rather than per attempt, so adding it
+/// after the per-run loop is what keeps the marginal and account figures
+/// distinct.
+fn group_with_subscriptions(
+    grouped: BTreeMap<String, BTreeMap<GroupKey, GroupBuilder>>,
+    campaign: &Campaign,
+    sheet: &PriceSheet,
+    totals: &mut Totals,
+) -> Result<(Vec<(String, WorkloadResult)>, u64), ReportError> {
+    let subscriptions = super::provider_subscriptions(campaign, sheet)
+        .map_err(|err| ReportError::Billing(err.to_string()))?;
+    let subscription_micros: u64 = subscriptions.values().copied().sum();
+    totals.subscription_micros = subscription_micros;
+    totals.total_account_micros = totals
+        .total_account_micros
+        .saturating_add(subscription_micros);
 
-/// States every used provider component whose price the sheet can only
-/// overstate.
-fn note_upper_bounds(campaign: &Campaign, sheet: &PriceSheet, notes: &mut Vec<String>) {
-    let providers: BTreeSet<&str> = campaign
-        .runs
-        .iter()
-        .map(|(_, run)| run.provider.provider.as_str())
+    // Attribute the subscriptions once across the whole campaign, then group
+    // the results by workload. Attributing per workload would charge each
+    // provider's plan once for every workload it appears in.
+    let mut flat: Vec<(String, WorkloadResult)> = grouped
+        .into_iter()
+        .flat_map(|(workload_id, groups)| {
+            groups
+                .into_values()
+                .map(move |group| (workload_id.clone(), group.finish()))
+        })
         .collect();
-    for provider in providers {
-        let Some(rules) = sheet.providers.get(provider) else {
-            continue;
-        };
-        for note in &rules.upper_bound_notes {
-            notes.push(format!("{provider}: {note}"));
-        }
-    }
+    attribute_subscription(&mut flat, &subscriptions);
+    Ok((flat, subscription_micros))
 }

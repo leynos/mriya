@@ -46,14 +46,7 @@ pub(super) fn attribute_subscription(
     // Only groups with timed attempts can carry a share: a plan is bought for
     // the work, and a provider whose campaign held only warm-ups has no timed
     // work to attribute it to.
-    let weights: Vec<u64> = results
-        .iter()
-        .map(|(_, result)| u64::from(result.completed.saturating_add(result.failed)))
-        .collect();
-    let mut provider_weight: BTreeMap<String, u64> = BTreeMap::new();
-    for ((_, result), weight) in results.iter().zip(&weights) {
-        *provider_weight.entry(result.provider.clone()).or_insert(0) += weight;
-    }
+    let (weights, provider_weight) = attribution_weights(results);
     // A per-index copy of the provider and weight, so the loop can borrow the
     // results mutably while still looking ahead.
     let providers: Vec<(String, u64)> = results
@@ -82,37 +75,89 @@ pub(super) fn attribute_subscription(
         let left = remaining.get(&result.provider).copied().unwrap_or(0);
         // The last weighted group of a provider absorbs the rounding
         // remainder, so the shares add back to that provider's total.
-        let is_last_weighted = !providers
-            .iter()
-            .skip(index.saturating_add(1))
-            .any(|(provider, later_weight)| *later_weight > 0 && *provider == result.provider);
-        let share = if is_last_weighted {
-            left
-        } else {
-            let proportional = u128::from(total)
-                .saturating_mul(u128::from(weight))
-                .checked_div(u128::from(whole_provider))
-                .unwrap_or(0);
-            u64::try_from(proportional).unwrap_or(u64::MAX).min(left)
-        };
+        let share = group_share(GroupShare {
+            total,
+            weight,
+            whole_provider,
+            left,
+            is_last: is_last_weighted(&providers, index, &result.provider),
+        });
         remaining.insert(result.provider.clone(), left.saturating_sub(share));
         // Only the completed attempts' share belongs in the completed-gate
         // figures; a group with no completed attempt must not report a
         // completed-gate cost.
-        let weight_total = result.completed.saturating_add(result.failed);
-        let completed_share = if weight_total == 0 {
-            0
-        } else {
-            let proportional = u128::from(share)
-                .saturating_mul(u128::from(result.completed))
-                .checked_div(u128::from(weight_total))
-                .unwrap_or(0);
-            u64::try_from(proportional).unwrap_or(u64::MAX)
-        };
+        let (completed_share, failed_share) = split_share(
+            share,
+            result.completed,
+            u64::from(result.completed.saturating_add(result.failed)),
+        );
         result.subscription_micros = completed_share;
-        result.failed_subscription_micros = share.saturating_sub(completed_share);
+        result.failed_subscription_micros = failed_share;
         result.total_account_micros = result.total_account_micros.saturating_add(completed_share);
     }
+}
+
+/// Returns each group's weight and the summed weight of each provider.
+fn attribution_weights(results: &[(String, WorkloadResult)]) -> (Vec<u64>, BTreeMap<String, u64>) {
+    let weights: Vec<u64> = results
+        .iter()
+        .map(|(_, result)| u64::from(result.completed.saturating_add(result.failed)))
+        .collect();
+    let mut provider_weight: BTreeMap<String, u64> = BTreeMap::new();
+    for ((_, result), weight) in results.iter().zip(&weights) {
+        *provider_weight.entry(result.provider.clone()).or_insert(0) += weight;
+    }
+    (weights, provider_weight)
+}
+
+/// Returns whether no later group of `provider` carries weight.
+fn is_last_weighted(providers: &[(String, u64)], index: usize, provider: &str) -> bool {
+    !providers
+        .iter()
+        .skip(index.saturating_add(1))
+        .any(|(later_provider, later_weight)| *later_weight > 0 && later_provider == provider)
+}
+
+/// The inputs of one group's share calculation.
+#[derive(Clone, Copy)]
+struct GroupShare {
+    /// The provider's whole plan price.
+    total: u64,
+    /// The group's timed attempts.
+    weight: u64,
+    /// The provider's total timed attempts.
+    whole_provider: u64,
+    /// The provider's unallocated share so far.
+    left: u64,
+    /// Whether this group is the provider's last weighted one.
+    is_last: bool,
+}
+
+/// Returns the share of a provider's plan that one group carries.
+fn group_share(share: GroupShare) -> u64 {
+    if share.is_last {
+        return share.left;
+    }
+    let proportional = u128::from(share.total)
+        .saturating_mul(u128::from(share.weight))
+        .checked_div(u128::from(share.whole_provider))
+        .unwrap_or(0);
+    u64::try_from(proportional)
+        .unwrap_or(u64::MAX)
+        .min(share.left)
+}
+
+/// Splits a group's share into its completed and failed parts.
+fn split_share(share: u64, completed: u32, weight_total: u64) -> (u64, u64) {
+    if weight_total == 0 {
+        return (0, share);
+    }
+    let proportional = u128::from(share)
+        .saturating_mul(u128::from(completed))
+        .checked_div(u128::from(weight_total))
+        .unwrap_or(0);
+    let completed_share = u64::try_from(proportional).unwrap_or(u64::MAX);
+    (completed_share, share.saturating_sub(completed_share))
 }
 
 /// Tracks how much of each provider plan's included compute remains.

@@ -6,7 +6,15 @@
 
 use std::fmt;
 
-use super::{ARCHITECTURE_COMMAND, CPU_COUNT_COMMAND, DISK_COMMAND, MEMORY_COMMAND, truncate};
+use super::{
+    ARCHITECTURE_COMMAND,
+    CPU_COUNT_COMMAND,
+    DISK_COMMAND,
+    MEMORY_COMMAND,
+    ProbeName,
+    ProbeText,
+    truncate,
+};
 use crate::bench::record::{Allocation, CacheObservation, CacheState, GuestArchitecture};
 
 /// Prints whether the cache mount path is a mount point, as `0` or `1`.
@@ -108,21 +116,28 @@ impl std::error::Error for ProbeError {}
 /// # Examples
 ///
 /// ```
-/// use mriya::bench::probe::parse_unsigned;
+/// use mriya::bench::probe::{ProbeName, ProbeText, parse_unsigned};
 ///
-/// assert_eq!(parse_unsigned("nproc", "8\n")?, 8);
-/// assert_eq!(parse_unsigned("nproc", "\n  4  \n")?, 4);
+/// assert_eq!(
+///     parse_unsigned(ProbeName::new("nproc"), ProbeText::new("8\n"))?,
+///     8
+/// );
+/// assert_eq!(
+///     parse_unsigned(ProbeName::new("nproc"), ProbeText::new("\n  4  \n"))?,
+///     4
+/// );
 /// # Ok::<(), mriya::bench::probe::ProbeError>(())
 /// ```
-pub fn parse_unsigned(probe: &'static str, output: &str) -> Result<u64, ProbeError> {
+pub fn parse_unsigned(probe: ProbeName, output: ProbeText<'_>) -> Result<u64, ProbeError> {
     let line = output
+        .0
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .ok_or(ProbeError::Empty { probe })?;
+        .ok_or(ProbeError::Empty { probe: probe.0 })?;
     line.parse::<u64>().map_err(|_| ProbeError::NotANumber {
-        probe,
-        found: truncate(line),
+        probe: probe.0,
+        found: truncate(ProbeText(line)),
     })
 }
 
@@ -135,13 +150,20 @@ pub fn parse_unsigned(probe: &'static str, output: &str) -> Result<u64, ProbeErr
 /// # Examples
 ///
 /// ```
-/// use mriya::bench::{probe::parse_architecture, record::GuestArchitecture};
+/// use mriya::bench::{
+///     probe::{ProbeText, parse_architecture},
+///     record::GuestArchitecture,
+/// };
 ///
-/// assert_eq!(parse_architecture("aarch64\n")?, GuestArchitecture::Aarch64);
+/// assert_eq!(
+///     parse_architecture(ProbeText::new("aarch64\n"))?,
+///     GuestArchitecture::Aarch64
+/// );
 /// # Ok::<(), mriya::bench::probe::ProbeError>(())
 /// ```
-pub fn parse_architecture(output: &str) -> Result<GuestArchitecture, ProbeError> {
+pub fn parse_architecture(output: ProbeText<'_>) -> Result<GuestArchitecture, ProbeError> {
     let line = output
+        .0
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty())
@@ -161,14 +183,14 @@ pub fn parse_architecture(output: &str) -> Result<GuestArchitecture, ProbeError>
 /// # Examples
 ///
 /// ```
-/// use mriya::bench::probe::parse_mount_status;
+/// use mriya::bench::probe::{ProbeText, parse_mount_status};
 ///
-/// assert!(!parse_mount_status("1\n")?);
-/// assert!(parse_mount_status("0\n")?);
+/// assert!(!parse_mount_status(ProbeText::new("1\n"))?);
+/// assert!(parse_mount_status(ProbeText::new("0\n"))?);
 /// # Ok::<(), mriya::bench::probe::ProbeError>(())
 /// ```
-pub fn parse_mount_status(output: &str) -> Result<bool, ProbeError> {
-    Ok(parse_unsigned(CACHE_MOUNTED_COMMAND, output)? == 0)
+pub fn parse_mount_status(output: ProbeText<'_>) -> Result<bool, ProbeError> {
+    Ok(parse_unsigned(ProbeName(CACHE_MOUNTED_COMMAND), output)? == 0)
 }
 
 /// Builds the allocation a guest reported.
@@ -194,15 +216,15 @@ pub fn parse_mount_status(output: &str) -> Result<bool, ProbeError> {
 ///
 /// ```
 /// use mriya::bench::{
-///     probe::{ProbeOutputs, allocation_from},
+///     probe::{ProbeOutputs, ProbeText, allocation_from},
 ///     record::GuestArchitecture,
 /// };
 ///
 /// let observed = allocation_from(&ProbeOutputs {
-///     architecture: "x86_64\n",
-///     cpu_count: "2\n",
-///     memory: "2147483648\n",
-///     disk: "21474836480\n",
+///     architecture: ProbeText::new("x86_64\n"),
+///     cpu_count: ProbeText::new("2\n"),
+///     memory: ProbeText::new("2147483648\n"),
+///     disk: ProbeText::new("21474836480\n"),
 /// })?;
 /// assert_eq!(observed.cpu_count, 2);
 /// assert_eq!(observed.guest_architecture, GuestArchitecture::X86_64);
@@ -213,14 +235,16 @@ pub fn allocation_from(outputs: &ProbeOutputs<'_>) -> Result<Allocation, ProbeEr
         // The guest probe cannot know what was requested; the driver fills this
         // from the request it sent.
         requested_architecture: String::new(),
-        cpu_count: u32::try_from(parse_unsigned(CPU_COUNT_COMMAND, outputs.cpu_count)?).map_err(
-            |_| ProbeError::NotANumber {
-                probe: CPU_COUNT_COMMAND,
-                found: truncate(outputs.cpu_count),
-            },
-        )?,
-        memory_bytes: parse_unsigned(MEMORY_COMMAND, outputs.memory)?,
-        disk_bytes: parse_unsigned(DISK_COMMAND, outputs.disk)?,
+        cpu_count: u32::try_from(parse_unsigned(
+            ProbeName(CPU_COUNT_COMMAND),
+            outputs.cpu_count,
+        )?)
+        .map_err(|_| ProbeError::NotANumber {
+            probe: CPU_COUNT_COMMAND,
+            found: truncate(outputs.cpu_count),
+        })?,
+        memory_bytes: parse_unsigned(ProbeName(MEMORY_COMMAND), outputs.memory)?,
+        disk_bytes: parse_unsigned(ProbeName(DISK_COMMAND), outputs.disk)?,
         guest_architecture: parse_architecture(outputs.architecture)?,
     })
 }
@@ -229,13 +253,13 @@ pub fn allocation_from(outputs: &ProbeOutputs<'_>) -> Result<Allocation, ProbeEr
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProbeOutputs<'a> {
     /// Output of [`ARCHITECTURE_COMMAND`].
-    pub architecture: &'a str,
+    pub architecture: ProbeText<'a>,
     /// Output of [`CPU_COUNT_COMMAND`].
-    pub cpu_count: &'a str,
+    pub cpu_count: ProbeText<'a>,
     /// Output of [`MEMORY_COMMAND`].
-    pub memory: &'a str,
+    pub memory: ProbeText<'a>,
     /// Output of [`DISK_COMMAND`].
-    pub disk: &'a str,
+    pub disk: ProbeText<'a>,
 }
 
 /// Builds a cache observation from the mount and size probes.
@@ -251,21 +275,28 @@ pub struct ProbeOutputs<'a> {
 /// # Examples
 ///
 /// ```
-/// use mriya::bench::{probe::cache_from, record::CacheState};
+/// use mriya::bench::{
+///     probe::{ProbeText, cache_from},
+///     record::CacheState,
+/// };
 ///
-/// let absent = cache_from("1\n", "0\n", "0\n")?;
+/// let absent = cache_from(
+///     ProbeText::new("1\n"),
+///     ProbeText::new("0\n"),
+///     ProbeText::new("0\n"),
+/// )?;
 /// assert_eq!(absent.state, CacheState::Absent);
 /// assert!(!absent.mounted);
 /// # Ok::<(), mriya::bench::probe::ProbeError>(())
 /// ```
 pub fn cache_from(
-    mount_output: &str,
-    size_output: &str,
-    entries_output: &str,
+    mount_output: ProbeText<'_>,
+    size_output: ProbeText<'_>,
+    entries_output: ProbeText<'_>,
 ) -> Result<CacheObservation, ProbeError> {
     let mounted = parse_mount_status(mount_output)?;
     let size_bytes = if mounted {
-        parse_unsigned(CACHE_SIZE_COMMAND, size_output)?
+        parse_unsigned(ProbeName(CACHE_SIZE_COMMAND), size_output)?
     } else {
         0
     };
@@ -273,7 +304,7 @@ pub fn cache_from(
     // blocks; neither means a previous workload left anything behind. The entry
     // count is what distinguishes an empty cache from a warm one.
     let entries = if mounted {
-        parse_unsigned(CACHE_ENTRIES_COMMAND, entries_output)?
+        parse_unsigned(ProbeName(CACHE_ENTRIES_COMMAND), entries_output)?
     } else {
         0
     };

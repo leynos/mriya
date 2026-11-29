@@ -17,6 +17,7 @@ use camino::Utf8PathBuf;
 
 use super::{
     PlannedAttempt,
+    ids::{CommandVector, WorkloadId},
     scaleway_driver::{DriverResult, ScalewayDriver},
     scaleway_facts::{bounded_command, elapsed_nanos, shell_escape, tree_pin, workload_command},
 };
@@ -74,21 +75,7 @@ impl ScalewayDriver {
         let backend = self
             .backend(campaign_id, Some(lifecycle.clone()))
             .map_err(super::ports::AttemptFailure::without_resources)?;
-        let source =
-            current_directory().map_err(super::ports::AttemptFailure::without_resources)?;
-        // The pin is taken before the workload runs, so a checkout that moves
-        // during the attempt cannot be recorded as the code that ran.
-        let tree = tree_pin(&source).map_err(super::ports::AttemptFailure::without_resources)?;
-        let workload = workload_command(&attempt.workload_id)
-            .map_err(super::ports::AttemptFailure::without_resources)?;
-        // The declared lifetime is enforced on the guest, so an overrunning
-        // workload is stopped and torn down rather than billed indefinitely.
-        // The wrapper is part of the recorded command vector.
-        let command = bounded_command(&workload, attempt.planned_lifetime_nanos);
-        let rendered = shell_escape(&command);
-        let runtime = tokio::runtime::Runtime::new().map_err(|err| {
-            super::ports::AttemptFailure::without_resources(format!("async runtime: {err}"))
-        })?;
+        let prepared = PreparedAttempt::new(attempt)?;
         // One absolute deadline covers provisioning, probes, synchronization
         // and the workload: every remote command is killed once it passes, so
         // preparation cannot buy the workload extra time. Only teardown gets
@@ -108,18 +95,85 @@ impl ScalewayDriver {
         let attempt_output = self.bounded_output(
             campaign_id,
             run_bounded(
-                &runtime,
+                &prepared.runtime,
                 &AttemptCall {
                     orchestrator: &orchestrator,
                     request,
-                    source: &source,
-                    rendered: &rendered,
+                    source: &prepared.source,
+                    rendered: &prepared.rendered,
                     deadline,
                 },
             ),
             &lifecycle,
         )?;
         let total_nanos = elapsed_nanos(started.elapsed());
+        prepared.finish(
+            attempt_output,
+            total_nanos,
+            &MeasurementSeams {
+                observer: &observer,
+                lifecycle: &lifecycle,
+            },
+        )
+    }
+}
+
+/// The local facts and runtime an attempt needs before it allocates.
+struct PreparedAttempt {
+    /// The workspace to synchronize.
+    source: Utf8PathBuf,
+    /// The pin taken before the workload runs.
+    tree: TreePin,
+    /// The command vector the record carries.
+    command: Vec<String>,
+    /// The command line the remote shell runs.
+    rendered: String,
+    /// The runtime that drives the asynchronous phases.
+    runtime: tokio::runtime::Runtime,
+}
+
+/// The observation seams one finished attempt reports through.
+struct MeasurementSeams<'a> {
+    /// Records the phase timings.
+    observer: &'a RecordingObserver,
+    /// Records the resources the attempt created.
+    lifecycle: &'a Arc<RecordingSink>,
+}
+
+impl PreparedAttempt {
+    /// Reads the local workspace facts and builds the runtime.
+    fn new(attempt: &PlannedAttempt) -> Result<Self, super::ports::AttemptFailure> {
+        let source =
+            current_directory().map_err(super::ports::AttemptFailure::without_resources)?;
+        // The pin is taken before the workload runs, so a checkout that moves
+        // during the attempt cannot be recorded as the code that ran.
+        let tree = tree_pin(&source).map_err(super::ports::AttemptFailure::without_resources)?;
+        let workload = workload_command(&WorkloadId(&attempt.workload_id))
+            .map_err(super::ports::AttemptFailure::without_resources)?;
+        // The declared lifetime is enforced on the guest, so an overrunning
+        // workload is stopped and torn down rather than billed indefinitely.
+        // The wrapper is part of the recorded command vector.
+        let command = bounded_command(&CommandVector(&workload), attempt.planned_lifetime_nanos);
+        let rendered = shell_escape(&CommandVector(&command));
+        let runtime = tokio::runtime::Runtime::new().map_err(|err| {
+            super::ports::AttemptFailure::without_resources(format!("async runtime: {err}"))
+        })?;
+        Ok(Self {
+            source,
+            tree,
+            command,
+            rendered,
+            runtime,
+        })
+    }
+
+    /// Turns the attempt's output into a measurement, or names what is missing.
+    fn finish(
+        self,
+        attempt_output: crate::ObservedRun,
+        total_nanos: u64,
+        seams: &MeasurementSeams<'_>,
+    ) -> Result<Measurement, super::ports::AttemptFailure> {
         // The run completed and its teardown was verified, so a later failure
         // leaves nothing behind and is reported without resource identifiers.
         let probe_stdout = attempt_output.pre_stdout.ok_or_else(|| {
@@ -129,25 +183,26 @@ impl ScalewayDriver {
         })?;
         // If the checkout moved while the attempt ran, the record's pin no
         // longer describes what was synchronized, so the attempt fails.
-        let after = tree_pin(&source).map_err(super::ports::AttemptFailure::without_resources)?;
-        if after != tree {
+        let after =
+            tree_pin(&self.source).map_err(super::ports::AttemptFailure::without_resources)?;
+        if after != self.tree {
             return Err(super::ports::AttemptFailure {
                 reason: String::from(
                     "the working tree changed while the attempt ran, so its record could not name \
                      the code that was measured",
                 ),
-                resource_ids: lifecycle.created_ids(),
-                allocation_uncertain: lifecycle.allocation_uncertain(),
+                resource_ids: seams.lifecycle.created_ids(),
+                allocation_uncertain: seams.lifecycle.allocation_uncertain(),
             });
         }
         Ok(Measurement {
-            tree,
-            command,
+            tree: self.tree,
+            command: self.command,
             total_nanos,
             probe_stdout,
             output: attempt_output.output,
-            observations: observer.observations(),
-            resource_ids: lifecycle.created_ids(),
+            observations: seams.observer.observations(),
+            resource_ids: seams.lifecycle.created_ids(),
         })
     }
 }

@@ -97,6 +97,14 @@ fn report_missing_pins(line: usize, run: &RunRecord, complaints: &mut Vec<Compla
 /// but cannot be compared: a repetition zero, a chargeable lifetime shorter
 /// than the attempt, or a GPU class without accelerator details.
 fn report_incoherence(line: usize, run: &RunRecord, complaints: &mut Vec<Complaint>) {
+    report_lifetime(line, run, complaints);
+    report_class(line, run, complaints);
+    report_completed_outcome(line, run, complaints);
+    report_cache_and_kind(line, run, complaints);
+}
+
+/// Reports the repetition and lifetime contradictions.
+fn report_lifetime(line: usize, run: &RunRecord, complaints: &mut Vec<Complaint>) {
     if run.repetition == 0 {
         complaints.push(Complaint::Incoherent {
             line,
@@ -123,6 +131,10 @@ fn report_incoherence(line: usize, run: &RunRecord, complaints: &mut Vec<Complai
             message: String::from("a completed attempt has a non-zero lifetime"),
         });
     }
+}
+
+/// Reports a CPU/GPU class that disagrees with its accelerator details.
+fn report_class(line: usize, run: &RunRecord, complaints: &mut Vec<Complaint>) {
     match (run.class, run.gpu.as_ref()) {
         (WorkloadClass::Gpu, None) => complaints.push(Complaint::Incoherent {
             line,
@@ -149,7 +161,10 @@ fn report_incoherence(line: usize, run: &RunRecord, complaints: &mut Vec<Complai
         }
         (WorkloadClass::Cpu, None) => {}
     }
-    report_completed_outcome(line, run, complaints);
+}
+
+/// Reports a cache claim or kind tag the record cannot support.
+fn report_cache_and_kind(line: usize, run: &RunRecord, complaints: &mut Vec<Complaint>) {
     if claims_an_unmounted_cache(run) {
         complaints.push(Complaint::Incoherent {
             line,

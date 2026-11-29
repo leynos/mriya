@@ -20,6 +20,7 @@ use super::{
     PlannedAttempt,
     SweepReport,
     TeardownReport,
+    ids::{CampaignId, RecordScope},
     scaleway_facts::{intended_workers, outcome_of, phase_records, run_identifier, toolchain_pin},
 };
 use crate::{
@@ -162,7 +163,7 @@ impl CampaignDriver for ScalewayDriver {
             .request(campaign_id, attempt)
             .map_err(super::ports::AttemptFailure::without_resources)?;
         let measured = self.measure(campaign_id, attempt, &request)?;
-        let run_id = run_identifier(campaign_id, attempt);
+        let run_id = run_identifier(&CampaignId(campaign_id), attempt);
         // The run completed and its teardown was verified, so a probe that
         // cannot be read leaves nothing behind.
         let probe = parse_probe_report(&measured.probe_stdout).map_err(|err| {
@@ -207,7 +208,14 @@ impl CampaignDriver for ScalewayDriver {
                 repetition: attempt.repetition,
                 retained: retained_storage(&probe, measured.total_nanos),
             },
-            phases: phase_records(campaign_id, &run_id, attempt, &measured.observations),
+            phases: phase_records(
+                RecordScope {
+                    campaign_id,
+                    run_id: &run_id,
+                },
+                attempt,
+                &measured.observations,
+            ),
             resource_ids: measured.resource_ids,
         })
     }

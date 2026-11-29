@@ -151,30 +151,39 @@ impl Campaign {
 pub fn validate_str(text: &str) -> Result<Campaign, Vec<Complaint>> {
     let mut complaints = Vec::new();
     let mut buckets = Buckets::default();
-
     for (index, line) in text.lines().enumerate() {
-        let line_number = index.saturating_add(1);
-        if line.trim().is_empty() {
-            continue;
-        }
-        match parse_line(line) {
-            Ok(record) => {
-                if record.schema() != SCHEMA_VERSION {
-                    complaints.push(Complaint::SchemaMismatch {
-                        line: line_number,
-                        found: record.schema(),
-                    });
-                    continue;
-                }
-                collect(record, line_number, &mut buckets, &mut complaints);
-            }
-            Err(err) => complaints.push(Complaint::Unreadable {
-                line: line_number,
-                message: err.to_string(),
-            }),
-        }
+        parse_line_into(line, index.saturating_add(1), &mut buckets, &mut complaints);
     }
+    finish(buckets, complaints)
+}
 
+/// Parses one line into the buckets, or records why it could not be read.
+fn parse_line_into(
+    line: &str,
+    line_number: usize,
+    buckets: &mut Buckets,
+    complaints: &mut Vec<Complaint>,
+) {
+    if line.trim().is_empty() {
+        return;
+    }
+    match parse_line(line) {
+        Ok(record) if record.schema() == SCHEMA_VERSION => {
+            collect(record, line_number, buckets, complaints);
+        }
+        Ok(record) => complaints.push(Complaint::SchemaMismatch {
+            line: line_number,
+            found: record.schema(),
+        }),
+        Err(err) => complaints.push(Complaint::Unreadable {
+            line: line_number,
+            message: err.to_string(),
+        }),
+    }
+}
+
+/// Judges the collected records and returns the campaign when clean.
+fn finish(buckets: Buckets, mut complaints: Vec<Complaint>) -> Result<Campaign, Vec<Complaint>> {
     let header = judge_headers(&buckets.headers, &mut complaints);
     check_campaign_identity(
         header.as_ref(),
@@ -301,23 +310,28 @@ fn check_campaign_identity(
     let Some(expected) = header else {
         return;
     };
-    let mut foreign = BTreeSet::new();
-    for (_, run) in runs {
-        if run.campaign_id != expected.campaign_id {
-            foreign.insert(run.campaign_id.clone());
-        }
-    }
-    for (_, phase) in phases {
-        if phase.campaign_id != expected.campaign_id {
-            foreign.insert(phase.campaign_id.clone());
-        }
-    }
+    let foreign = foreign_campaigns(runs, phases, &expected.campaign_id);
     if !foreign.is_empty() {
         complaints.push(Complaint::MixedCampaigns {
             expected: expected.campaign_id.clone(),
             found: foreign.into_iter().collect(),
         });
     }
+}
+
+/// Returns every campaign identifier that disagrees with `expected`.
+fn foreign_campaigns(
+    runs: &[(usize, RunRecord)],
+    phases: &[(usize, super::record::PhaseRecord)],
+    expected: &str,
+) -> BTreeSet<String> {
+    let run_campaigns = runs.iter().map(|(_, run)| &run.campaign_id);
+    let phase_campaigns = phases.iter().map(|(_, phase)| &phase.campaign_id);
+    run_campaigns
+        .chain(phase_campaigns)
+        .filter(|campaign_id| campaign_id.as_str() != expected)
+        .cloned()
+        .collect()
 }
 
 /// Formats a complaint list for an operator, one complaint per line.

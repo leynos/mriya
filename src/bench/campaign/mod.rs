@@ -15,6 +15,7 @@
 //! provider, a credential, or a spend. The production implementations live in
 //! the `mriya-bench` binary and in [`ScalewayDriver`].
 
+mod ids;
 mod lock;
 mod plan;
 mod ports;
@@ -24,6 +25,16 @@ mod scaleway_driver;
 mod scaleway_facts;
 mod scaleway_measure;
 
+#[cfg(test)]
+pub(crate) use ids::{
+    CampaignId,
+    CommandVector,
+    RecordScope,
+    RemoteUrl,
+    StatusText,
+    VersionBanner,
+    WorkloadId,
+};
 pub use lock::CampaignLock;
 pub use plan::{CampaignPlan, PlannedAttempt};
 pub use ports::{

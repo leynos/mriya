@@ -191,7 +191,21 @@ const fn default_month_seconds() -> u64 { DEFAULT_MONTH_SECONDS }
 pub fn load_price_sheet(text: &str) -> Result<PriceSheet, PriceSheetError> {
     let raw: RawDocument =
         toml::from_str(text).map_err(|err| PriceSheetError::Parse(err.to_string()))?;
-    let sheet = raw.sheet;
+    let (currency, retrieved) = metadata(&raw.sheet)?;
+    validate_sources(&raw)?;
+    let providers = convert_providers(raw.providers, &currency)?;
+    let fx = convert_fx(raw.fx);
+    Ok(PriceSheet {
+        currency,
+        retrieved,
+        month_seconds: raw.sheet.month_seconds,
+        providers,
+        fx,
+    })
+}
+
+/// Returns the sheet's currency and retrieval date, rejecting either if absent.
+fn metadata(sheet: &RawSheet) -> Result<(String, String), PriceSheetError> {
     let currency = sheet
         .currency
         .as_deref()
@@ -199,31 +213,48 @@ pub fn load_price_sheet(text: &str) -> Result<PriceSheet, PriceSheetError> {
         .filter(|value| !value.is_empty())
         .ok_or(PriceSheetError::MissingCurrency)?
         .to_owned();
-
-    let trimmed_retrieved = sheet.retrieved.trim();
-    if trimmed_retrieved.is_empty() {
+    let retrieved = sheet.retrieved.trim();
+    if retrieved.is_empty() {
         return Err(PriceSheetError::MissingRetrievalDate);
     }
-    let retrieved = trimmed_retrieved.to_owned();
-    for (name, provider) in &raw.providers {
-        if provider.source.trim().is_empty() {
-            return Err(PriceSheetError::MissingSource(format!("provider {name:?}")));
-        }
-    }
-    for (code, rate) in &raw.fx {
-        if rate.source.trim().is_empty() {
-            return Err(PriceSheetError::MissingSource(format!("[fx.{code}]")));
-        }
-    }
-    let providers: BTreeMap<String, ProviderRules> = raw
+    Ok((currency, retrieved.to_owned()))
+}
+
+/// Requires every provider and conversion rate to cite where it came from.
+fn validate_sources(raw: &RawDocument) -> Result<(), PriceSheetError> {
+    if let Some((name, _)) = raw
         .providers
-        .into_iter()
-        .map(|(name, provider)| (name, provider.into_rules(&currency)))
-        .collect();
-    check_plan_baselines(&providers)?;
-    let fx = raw
+        .iter()
+        .find(|(_, provider)| provider.source.trim().is_empty())
+    {
+        return Err(PriceSheetError::MissingSource(format!("provider {name:?}")));
+    }
+    if let Some((code, _)) = raw
         .fx
+        .iter()
+        .find(|(_, rate)| rate.source.trim().is_empty())
+    {
+        return Err(PriceSheetError::MissingSource(format!("[fx.{code}]")));
+    }
+    Ok(())
+}
+
+/// Converts providers and rejects a plan whose baseline product is unknown.
+fn convert_providers(
+    providers: BTreeMap<String, RawProvider>,
+    currency: &str,
+) -> Result<BTreeMap<String, ProviderRules>, PriceSheetError> {
+    let converted: BTreeMap<String, ProviderRules> = providers
         .into_iter()
+        .map(|(name, provider)| (name, provider.into_rules(currency)))
+        .collect();
+    check_plan_baselines(&converted)?;
+    Ok(converted)
+}
+
+/// Converts the declared conversion rates into their rules.
+fn convert_fx(fx: BTreeMap<String, RawFx>) -> BTreeMap<String, FxRule> {
+    fx.into_iter()
         .map(|(code, rule)| {
             (
                 code,
@@ -233,15 +264,7 @@ pub fn load_price_sheet(text: &str) -> Result<PriceSheet, PriceSheetError> {
                 },
             )
         })
-        .collect();
-
-    Ok(PriceSheet {
-        currency,
-        retrieved,
-        month_seconds: sheet.month_seconds,
-        providers,
-        fx,
-    })
+        .collect()
 }
 
 /// Requires every plan to measure its allowance in a product that exists.

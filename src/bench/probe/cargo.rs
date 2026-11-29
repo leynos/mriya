@@ -119,7 +119,7 @@ fn compiler_artefact_reason(line: &str) -> Result<Option<bool>, ProbeError> {
     }
     let value: serde_json::Value =
         serde_json::from_str(line).map_err(|_| ProbeError::MalformedMessage {
-            found: truncate(line),
+            found: truncate(super::ProbeText::new(line)),
         })?;
     if value.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
         return Ok(None);

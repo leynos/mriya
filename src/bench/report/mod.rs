@@ -20,6 +20,7 @@ use std::{
 };
 
 mod build;
+mod notes;
 mod render;
 mod rules;
 mod subscription;

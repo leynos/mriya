@@ -92,26 +92,26 @@ fn main() {
 /// Running it against a valid campaign prints one line and exits zero, while a
 /// defective one prints one line per defect and exits one.
 fn exec_validate(args: &ValidateArgs) -> i32 {
-    let records_text = match read_text(&args.records) {
+    let records_text = match read_text(OutputPath(&args.records)) {
         Ok(contents) => contents,
         Err(message) => {
-            report(&message);
+            report(Message(&message));
             return 1;
         }
     };
     match validate_str(&records_text) {
         Ok(campaign) => {
-            say(&format!(
+            say(Message(&format!(
                 "{}: {} runs, {} phases, {} campaign header",
                 campaign.id(),
                 campaign.runs.len(),
                 campaign.phases.len(),
                 1
-            ));
+            )));
             0
         }
         Err(complaints) => {
-            report(&format_complaints(&complaints));
+            report(Message(&format_complaints(&complaints)));
             1
         }
     }
@@ -119,41 +119,41 @@ fn exec_validate(args: &ValidateArgs) -> i32 {
 
 /// Runs `report`, printing the priced comparison.
 fn exec_report(args: &ReportArgs) -> i32 {
-    let records_text = match read_text(&args.records) {
+    let records_text = match read_text(OutputPath(&args.records)) {
         Ok(contents) => contents,
         Err(message) => {
-            report(&message);
+            report(Message(&message));
             return 1;
         }
     };
     let campaign = match validate_str(&records_text) {
         Ok(campaign) => campaign,
         Err(complaints) => {
-            report(&format_complaints(&complaints));
+            report(Message(&format_complaints(&complaints)));
             return 1;
         }
     };
-    let sheet_text = match read_text(&args.price_sheet) {
+    let sheet_text = match read_text(OutputPath(&args.price_sheet)) {
         Ok(contents) => contents,
         Err(message) => {
-            report(&message);
+            report(Message(&message));
             return 1;
         }
     };
     let sheet = match load_price_sheet(&sheet_text) {
         Ok(sheet) => sheet,
         Err(err) => {
-            report(&err.to_string());
+            report(Message(&err.to_string()));
             return 1;
         }
     };
     match build_report(&campaign, &sheet) {
         Ok(report) => {
-            say(&render(&report));
+            say(Message(&render(&report)));
             i32::from(!report.comparability_problems.is_empty())
         }
         Err(err) => {
-            report(&err.to_string());
+            report(Message(&err.to_string()));
             1
         }
     }
@@ -171,76 +171,48 @@ fn exec_run(args: &RunArgs) -> i32 { exec_run_with(args, &mockable::DefaultEnv) 
 /// mutating the process environment. Every refusal below happens before a
 /// driver is built, so the test never needs provider credentials.
 fn exec_run_with(args: &RunArgs, env: &impl mockable::Env) -> i32 {
-    let plan_text = match read_text(&args.campaign) {
-        Ok(contents) => contents,
-        Err(message) => {
-            report(&message);
-            return 1;
+    match execute_paid_run(args, env) {
+        Ok(message) => {
+            say(Message(&message));
+            0
         }
-    };
-    let plan = match CampaignPlan::from_toml(&plan_text) {
-        Ok(plan) => plan,
         Err(message) => {
-            report(&message);
-            return 1;
+            report(Message(&message));
+            1
         }
-    };
+    }
+}
+
+/// Runs the paid path, returning the success message or the refusal.
+///
+/// Every refusal before the driver is built happens before any credential is
+/// read, so a misconfigured campaign is reported without provider access.
+fn execute_paid_run(args: &RunArgs, env: &impl mockable::Env) -> Result<String, String> {
+    let plan = CampaignPlan::from_toml(&read_text(OutputPath(&args.campaign))?)?;
     // The opt-in is checked before the driver is built, so a refusal never
     // depends on credentials being present. An operator who has not enabled
     // paid runs should not have to configure a provider to be told so.
     let opt_in = paid_run_opt_in(env);
-    if let Err(err) = mriya::bench::campaign::require_opt_in(opt_in.as_deref()) {
-        report(&err.to_string());
-        return 1;
-    }
+    mriya::bench::campaign::require_opt_in(opt_in.as_deref()).map_err(|err| err.to_string())?;
     // Checking the destination before the driver means an operator with a
     // stale output file is told so without needing provider credentials.
     //
     // The claim is taken before the check and held through the final flush, so
     // two campaigns with different identifiers cannot both pass the check and
     // write a header each.
-    let _claim = match OutputClaim::acquire(&args.out) {
-        Ok(claim) => claim,
-        Err(message) => {
-            report(&message);
-            return 1;
-        }
-    };
-    if let Err(message) = require_empty(&args.out) {
-        report(&message);
-        return 1;
-    }
-    let driver = match ScalewayDriver::from_env() {
-        Ok(driver) => driver,
-        Err(message) => {
-            report(&message);
-            return 1;
-        }
-    };
+    let _claim = OutputClaim::acquire(OutputPath(&args.out))?;
+    require_empty(OutputPath(&args.out))?;
+    let driver = ScalewayDriver::from_env()?;
     // A campaign file begins with exactly one header, so appending a second
     // campaign would produce a file the validator rejects. Never truncate an
     // existing record set.
-    let file = match open_append(&args.out) {
-        Ok(file) => file,
-        Err(err) => {
-            report(&format!("cannot open {}: {err}", args.out));
-            return 1;
-        }
-    };
+    let file = open_append(OutputPath(&args.out))?;
     let mut sink = JsonLinesSink::new(io::BufWriter::new(file));
-    match run_campaign(&plan, opt_in.as_deref(), &driver, &mut sink) {
-        Ok(()) => {
-            say(&format!(
-                "campaign {} completed; records appended to {}",
-                plan.campaign_id, args.out
-            ));
-            0
-        }
-        Err(err) => {
-            report(&err.to_string());
-            1
-        }
-    }
+    run_campaign(&plan, opt_in.as_deref(), &driver, &mut sink).map_err(|err| err.to_string())?;
+    Ok(format!(
+        "campaign {} completed; records appended to {}",
+        plan.campaign_id, args.out
+    ))
 }
 
 /// Returns the paid-run opt-in as the operator set it.
@@ -250,24 +222,34 @@ fn exec_run_with(args: &RunArgs, env: &impl mockable::Env) -> i32 {
 /// [`mockable::DefaultEnv`].
 fn paid_run_opt_in(env: &impl mockable::Env) -> Option<String> { env.string(OPT_IN_ENV) }
 
+/// A filesystem path supplied by the operator.
+#[derive(Clone, Copy, Debug)]
+struct OutputPath<'a>(&'a str);
+
+/// One line of operator-facing output.
+#[derive(Clone, Copy, Debug)]
+struct Message<'a>(&'a str);
+
 /// Reads a UTF-8 file through a capability handle on its parent directory.
 ///
 /// The binary must be able to read a path the operator names, but it should not
 /// reach the rest of the filesystem through the ambient working directory, so
 /// the handle is rooted at the file's own parent.
-fn read_text(path: &str) -> Result<String, String> {
+fn read_text(path: OutputPath<'_>) -> Result<String, String> {
+    let rendered = path.0;
     let (directory, name) =
-        parent_handle(path).map_err(|err| format!("cannot read {path}: {err}"))?;
+        parent_handle(path).map_err(|err| format!("cannot read {rendered}: {err}"))?;
     directory
         .read_to_string(name)
-        .map_err(|err| format!("cannot read {path}: {err}"))
+        .map_err(|err| format!("cannot read {rendered}: {err}"))
 }
 
 /// Rejects an output path that already holds records.
 ///
 /// An absent file is fine, and so is an empty one; anything else would mix two
 /// campaigns under two headers in one file.
-fn require_empty(path: &str) -> Result<(), String> {
+fn require_empty(path: OutputPath<'_>) -> Result<(), String> {
+    let rendered = path.0;
     // A missing parent is reported by the open, which has a better message.
     let Ok((directory, name)) = parent_handle(path) else {
         return Ok(());
@@ -280,7 +262,7 @@ fn require_empty(path: &str) -> Result<(), String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => {
             return Err(format!(
-                "cannot inspect {path}: {err}; pass a new path rather than appending to a file \
+                "cannot inspect {rendered}: {err}; pass a new path rather than appending to a file \
                  that cannot be read"
             ));
         }
@@ -289,13 +271,14 @@ fn require_empty(path: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{path} already holds records; pass a new path or move the existing file, because a \
+        "{rendered} already holds records; pass a new path or move the existing file, because a \
          campaign file must begin with exactly one header"
     ))
 }
 
 /// Opens a file for appending, creating it when absent.
-fn open_append(path: &str) -> Result<File, String> {
+fn open_append(path: OutputPath<'_>) -> Result<File, String> {
+    let rendered = path.0;
     let (directory, name) = parent_handle(path)?;
     let options = {
         let mut options = OpenOptions::new();
@@ -305,15 +288,16 @@ fn open_append(path: &str) -> Result<File, String> {
     directory
         .as_ref()
         .open_with(&name, &options)
-        .map_err(|err| format!("cannot open {path}: {err}"))
+        .map_err(|err| format!("cannot open {rendered}: {err}"))
 }
 
 /// Returns a capability handle on `path`'s parent and the file's own name.
-fn parent_handle(path: &str) -> Result<(Dir, String), String> {
-    let parsed = Utf8Path::new(path);
+fn parent_handle(path: OutputPath<'_>) -> Result<(Dir, String), String> {
+    let rendered = path.0;
+    let parsed = Utf8Path::new(rendered);
     let name = parsed
         .file_name()
-        .ok_or_else(|| format!("{path} names no file"))?
+        .ok_or_else(|| format!("{rendered} names no file"))?
         .to_owned();
     let parent = parsed
         .parent()
@@ -325,10 +309,10 @@ fn parent_handle(path: &str) -> Result<(Dir, String), String> {
 }
 
 /// Writes one line to standard output, ignoring a closed stream.
-fn say(message: &str) { writeln!(io::stdout(), "{message}").ok(); }
+fn say(message: Message<'_>) { writeln!(io::stdout(), "{}", message.0).ok(); }
 
 /// Writes one line to standard error, ignoring a closed stream.
-fn report(message: &str) { writeln!(io::stderr(), "{message}").ok(); }
+fn report(message: Message<'_>) { writeln!(io::stderr(), "{}", message.0).ok(); }
 
 /// An exclusive claim on one output path, held for the life of a paid run.
 #[derive(Debug)]
@@ -350,18 +334,19 @@ impl OutputClaim {
     ///
     /// Returns a message when another run holds the claim, or when the claim
     /// file cannot be created.
-    fn acquire(output: &str) -> Result<Self, String> {
-        let claim_path = format!("{output}.lock");
-        let (directory, name) = parent_handle(&claim_path)?;
+    fn acquire(output: OutputPath<'_>) -> Result<Self, String> {
+        let output_path = output.0;
+        let claim_path = format!("{output_path}.lock");
+        let (directory, name) = parent_handle(OutputPath(&claim_path))?;
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);
         match directory.as_ref().open_with(&name, &options) {
             Ok(_) => Ok(Self { directory, name }),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
-                "{output} is claimed by a run that did not finish; move {claim_path} aside and \
-                 retry"
+                "{output_path} is claimed by a run that did not finish; move {claim_path} aside \
+                 and retry"
             )),
-            Err(err) => Err(format!("cannot claim {output}: {err}")),
+            Err(err) => Err(format!("cannot claim {output_path}: {err}")),
         }
     }
 }

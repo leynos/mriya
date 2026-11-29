@@ -95,18 +95,20 @@ fn a_tree_pin_records_the_commit_and_detects_a_dirty_tree() {
     git(&directory, &["commit", "-q", "-m", "initial"]);
 
     let clean = tree_pin(&directory).expect("the clean tree pins");
-    assert_eq!(clean.commit.len(), 40);
-    assert_eq!(clean.file_count, 1);
-    assert_eq!(clean.size_bytes, 5);
-    assert!(!clean.dirty);
-    assert!(clean.tree_digest.starts_with("status-fnv64:"));
-    assert_eq!(clean.remote, "");
+    assert_eq!(
+        (
+            clean.commit.len(),
+            clean.file_count,
+            clean.size_bytes,
+            clean.dirty
+        ),
+        (40, 1, 5, false)
+    );
+    assert!(clean.tree_digest.starts_with("status-fnv64:") && clean.remote.is_empty());
 
     handle
         .write("README.md", "hello again")
         .expect("the file rewrites");
     let dirty = tree_pin(&directory).expect("the dirty tree pins");
-    assert!(dirty.dirty);
-    assert_eq!(dirty.commit, clean.commit);
-    assert_ne!(dirty.tree_digest, clean.tree_digest);
+    assert!(dirty.dirty && dirty.commit == clean.commit && dirty.tree_digest != clean.tree_digest);
 }

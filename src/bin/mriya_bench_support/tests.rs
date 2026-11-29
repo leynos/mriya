@@ -14,6 +14,7 @@ use tempfile::TempDir;
 use super::{
     OPT_IN_ENV,
     OutputClaim,
+    OutputPath,
     ReportArgs,
     ValidateArgs,
     exec_report,
@@ -54,7 +55,7 @@ fn a_file_is_read_through_its_parent_handle() {
     let (directory, handle) = temp_dir();
     write(&handle, "campaign.txt", "hello");
     assert_eq!(
-        read_text(&path_of(&directory, "campaign.txt")).expect("the file reads"),
+        read_text(OutputPath(&path_of(&directory, "campaign.txt"))).expect("the file reads"),
         "hello"
     );
 }
@@ -63,14 +64,15 @@ fn a_file_is_read_through_its_parent_handle() {
 fn a_missing_file_is_reported_with_the_path() {
     let (directory, _handle) = temp_dir();
     let path = path_of(&directory, "missing.txt");
-    let error = read_text(&path).expect_err("the file is absent");
+    let error = read_text(OutputPath(&path)).expect_err("the file is absent");
     assert!(error.contains(&path), "{error}");
 }
 
 #[test]
 fn an_absent_output_file_is_empty() {
     let (directory, _handle) = temp_dir();
-    require_empty(&path_of(&directory, "out.jsonl")).expect("an absent file is acceptable");
+    require_empty(OutputPath(&path_of(&directory, "out.jsonl")))
+        .expect("an absent file is acceptable");
 }
 
 #[test]
@@ -78,15 +80,17 @@ fn an_empty_or_blank_output_file_is_empty() {
     let (directory, handle) = temp_dir();
     write(&handle, "empty.jsonl", "");
     write(&handle, "blank.jsonl", " \n\t\n");
-    require_empty(&path_of(&directory, "empty.jsonl")).expect("an empty file is acceptable");
-    require_empty(&path_of(&directory, "blank.jsonl")).expect("a blank file is acceptable");
+    require_empty(OutputPath(&path_of(&directory, "empty.jsonl")))
+        .expect("an empty file is acceptable");
+    require_empty(OutputPath(&path_of(&directory, "blank.jsonl")))
+        .expect("a blank file is acceptable");
 }
 
 #[test]
 fn an_output_file_holding_records_is_refused() {
     let (directory, handle) = temp_dir();
     write(&handle, "out.jsonl", "{}\n");
-    let error = require_empty(&path_of(&directory, "out.jsonl"))
+    let error = require_empty(OutputPath(&path_of(&directory, "out.jsonl")))
         .expect_err("an existing record set must not be mixed");
     assert!(error.contains("already holds records"), "{error}");
 }
@@ -100,7 +104,7 @@ fn an_output_that_cannot_be_inspected_is_refused() {
     parent
         .create_dir("out.jsonl")
         .expect("the directory is created");
-    let error = require_empty(&path_of(&directory, "out.jsonl"))
+    let error = require_empty(OutputPath(&path_of(&directory, "out.jsonl")))
         .expect_err("an unreadable output must not be appended to");
     assert!(error.contains("cannot inspect"), "{error}");
 }
@@ -110,11 +114,11 @@ fn opening_for_append_creates_and_preserves_existing_content() {
     let (directory, handle) = temp_dir();
     let path = path_of(&directory, "out.jsonl");
     {
-        let mut file = open_append(&path).expect("the file opens");
+        let mut file = open_append(OutputPath(&path)).expect("the file opens");
         file.write_all(b"one\n").expect("the first write succeeds");
     }
     {
-        let mut file = open_append(&path).expect("the file reopens");
+        let mut file = open_append(OutputPath(&path)).expect("the file reopens");
         file.write_all(b"two\n").expect("the second write succeeds");
     }
     let contents = handle.read_to_string("out.jsonl").expect("the file reads");
@@ -123,7 +127,7 @@ fn opening_for_append_creates_and_preserves_existing_content() {
 
 #[test]
 fn a_path_without_a_file_name_is_refused() {
-    let error = parent_handle("/").expect_err("the root names no file");
+    let error = parent_handle(OutputPath("/")).expect_err("the root names no file");
     assert!(error.contains("names no file"), "{error}");
 }
 
@@ -131,11 +135,12 @@ fn a_path_without_a_file_name_is_refused() {
 fn an_output_claim_excludes_a_second_claim_until_it_is_dropped() {
     let (directory, _handle) = temp_dir();
     let output = path_of(&directory, "out.jsonl");
-    let first = OutputClaim::acquire(&output).expect("the first claim succeeds");
-    let error = OutputClaim::acquire(&output).expect_err("the second claim must fail");
+    let first = OutputClaim::acquire(OutputPath(&output)).expect("the first claim succeeds");
+    let error = OutputClaim::acquire(OutputPath(&output)).expect_err("the second claim must fail");
     assert!(error.contains("claimed by a run"), "{error}");
     drop(first);
-    let third = OutputClaim::acquire(&output).expect("the claim is released with its guard");
+    let third =
+        OutputClaim::acquire(OutputPath(&output)).expect("the claim is released with its guard");
     drop(third);
 }
 
