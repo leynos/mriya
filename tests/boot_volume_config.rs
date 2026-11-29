@@ -10,6 +10,7 @@ mod test_constants;
 
 use mockable::MockEnv;
 use mriya::{BootVolumeType, ScalewayConfig};
+use ortho_config::OrthoConfig;
 use rstest::*;
 use test_constants::DEFAULT_INSTANCE_TYPE;
 
@@ -161,4 +162,30 @@ fn boot_volume_size_rejects_zero(valid_config: ScalewayConfig) {
     let message = error.to_string();
     assert!(message.contains("SCW_BOOT_VOLUME_SIZE_GB"), "{message}");
     assert!(message.contains("boot_volume_size_gb"), "{message}");
+}
+
+/// The real loader maps both boot settings from the environment.
+///
+/// The other cases construct `ScalewayConfig` directly; this one exercises the
+/// `ortho_config` loader and its `SCW` prefix, which is the route the user
+/// guide documents while issue #195 keeps the file keys unread. The injected
+/// `MapEnv` keeps the load hermetic, so no process environment is mutated.
+#[test]
+fn the_loader_reads_both_boot_settings_from_the_environment() {
+    let env = std::sync::Arc::new(
+        ortho_config::MapEnv::new()
+            .with_current_dir("/nonexistent/mriya-loader-test")
+            .with_var("SCW_SECRET_KEY", "SCWSECRETKEYEXAMPLE")
+            .with_var(
+                "SCW_DEFAULT_PROJECT_ID",
+                "11111111-2222-3333-4444-555555555555",
+            )
+            .with_var("SCW_BOOT_VOLUME_TYPE", "sbs_volume")
+            .with_var("SCW_BOOT_VOLUME_SIZE_GB", "25"),
+    );
+    let config = ScalewayConfig::load_from_iter_with_env(["mriya"], env)
+        .expect("the injected environment should load");
+
+    assert_eq!(config.boot_volume_type.as_deref(), Some("sbs_volume"));
+    assert_eq!(config.boot_volume_size_gb, Some(25));
 }
