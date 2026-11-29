@@ -95,18 +95,16 @@ PACKAGING_INPUTS = (
 )
 
 
-def normalized(value: Any) -> str:
-    """Return the value as text with runs of whitespace collapsed.
-
-    A folded YAML scalar joins its lines with spaces, so an expression split
-    across lines must compare equal to its single-line spelling.
-    """
-    return " ".join(str(value).split())
-
-
 def _workflow_call(workflow: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``workflow_call`` trigger, tolerating a YAML 1.1 ``True`` key."""
+    """Return the ``workflow_call`` trigger, tolerating a YAML 1.1 ``True`` key.
+
+    A shorthand ``on: push`` or ``on: [push, pull_request]`` has no
+    ``workflow_call``; treating the scalar or sequence as a mapping would raise
+    instead of reporting the missing reusable-workflow inputs.
+    """
     trigger = workflow.get("on", workflow.get(True, {})) or {}
+    if not isinstance(trigger, dict):
+        return {}
     return trigger.get("workflow_call", {})
 
 
@@ -157,10 +155,10 @@ def _output_problems(workflow: dict[str, Any], file: str) -> list[str]:
         if name not in outputs
     ]
     problems.extend(
-        f"{file}: the metadata output {name!r} is {normalized(outputs[name])!r},"
+        f"{file}: the metadata output {name!r} is {outputs[name]!r},"
         f" not {expected!r}"
         for name, expected in EXPECTED_OUTPUTS
-        if name in outputs and normalized(outputs[name]) != expected
+        if name in outputs and outputs[name] != expected
     )
     return problems
 
@@ -177,10 +175,9 @@ def _fallback_problems(workflow: dict[str, Any], file: str) -> list[str]:
         return [f"{file}: no {IDENTITY_STEP!r} step resolves the release identity"]
     env = step.get("env", {})
     return [
-        f"{file}: {variable} is {normalized(env.get(variable, ''))!r},"
-        f" not {expected!r}"
+        f"{file}: {variable} is {env.get(variable, '')!r}, not {expected!r}"
         for variable, expected in EXPECTED_CANDIDATES
-        if normalized(env.get(variable, "")) != normalized(expected)
+        if env.get(variable, "") != expected
     ]
 
 
@@ -198,10 +195,20 @@ def _expression_problems(
 def _step_problems(
     workflow: dict[str, Any], file: str, contract: PackagingInput
 ) -> list[str]:
-    """Return the complaints about one kind of packaging step's input."""
+    """Return the complaints about one kind of packaging step's input.
+
+    GitHub's ``needs`` context holds only direct dependencies, so a packaging
+    job that reaches ``metadata`` through ``build`` cannot read its outputs.
+    """
     problems: list[str] = []
+    jobs = workflow.get("jobs", {})
     for job_id, index, step in packaging_steps(workflow, contract.action):
         where = f"{file}:{job_id}:step {index}"
+        needs = jobs.get(job_id, {}).get("needs", [])
+        if isinstance(needs, str):
+            needs = [needs]
+        if "metadata" not in needs:
+            problems.append(f"{where}: the job does not depend directly on metadata")
         value = str(step.get("with", {}).get(contract.field, "")).strip()
         problems.extend(
             _expression_problems(where, value, contract.expected, contract.noun)

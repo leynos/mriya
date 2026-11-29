@@ -13,11 +13,14 @@ Run via ``make test-workflow-contracts``.
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 import release_identity_rules as rules
 
@@ -92,6 +95,11 @@ def _synthetic(options: dict[str, Any] | None = None) -> dict[str, Any]:
                 ],
             },
             "packaging": {
+                "needs": (
+                    ["build"]
+                    if chosen.get("drop_metadata_need")
+                    else ["metadata", "build"]
+                ),
                 "steps": [
                     {
                         "uses": f"org/shared/.github/actions/{action}abc",
@@ -148,6 +156,16 @@ def _synthetic(options: dict[str, Any] | None = None) -> dict[str, Any]:
             {"identifier_candidate": rules.IDENTIFIER_CANDIDATE.removesuffix("}")},
             "MACOS_IDENTIFIER_CANDIDATE",
         ),
+        (
+            {
+                "maintainer_candidate": (
+                    "${{ inputs.maintainer || vars.RELEASE_MAINTAINER || "
+                    "'Payton  McIntosh <pmcintosh@df12.net>' }}"
+                )
+            },
+            "MAINTAINER_CANDIDATE",
+        ),
+        ({"drop_metadata_need": True}, "depend directly on metadata"),
     ],
     ids=[
         "configured",
@@ -163,6 +181,8 @@ def _synthetic(options: dict[str, Any] | None = None) -> dict[str, Any]:
         "identifier_variable_lost",
         "identifier_bin_name_lost",
         "identifier_candidate_malformed",
+        "maintainer_default_double_space",
+        "missing_metadata_dependency",
     ],
 )
 def test_release_identity_cases(overrides: dict[str, Any], fragment: str) -> None:
@@ -173,6 +193,22 @@ def test_release_identity_cases(overrides: dict[str, Any], fragment: str) -> Non
         assert any(fragment in problem for problem in problems), problems
     else:
         assert not problems, problems
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    ["push", ["push", "pull_request"]],
+    ids=["scalar", "sequence"],
+)
+def test_a_shorthand_trigger_reports_missing_inputs(trigger: str | list[str]) -> None:
+    """An ``on`` scalar or sequence has no workflow_call, and must not raise."""
+    workflow = _synthetic()
+    workflow["on"] = trigger
+    problems, judged = rules.identity_problems(workflow, "w.yml")
+    assert judged == 2
+    assert any("must be an optional string" in problem for problem in problems), (
+        problems
+    )
 
 
 def test_the_repository_release_identity_is_configured() -> None:
@@ -265,3 +301,54 @@ def test_the_resolver_refuses_unusable_identities(
     assert result.returncode != 0, result.stdout + result.stderr
     assert output.read_text(encoding="utf-8") == ""
     assert "::error::" in result.stdout
+
+
+#: Every character Python's Unicode tables treat as a line boundary.
+LINE_SEPARATORS = frozenset("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
+
+
+def _resolver_accepts(maintainer: str, identifier: str) -> tuple[str, str] | None:
+    """Return the trimmed identities the resolver should publish, or ``None``."""
+    trimmed_maintainer = maintainer.strip()
+    trimmed_identifier = identifier.strip()
+    if not trimmed_maintainer:
+        return None
+    if any(character in LINE_SEPARATORS for character in trimmed_maintainer):
+        return None
+    if not trimmed_identifier:
+        return None
+    if any(character.isspace() for character in trimmed_identifier):
+        return None
+    return trimmed_maintainer, trimmed_identifier
+
+
+@given(
+    st.text(
+        alphabet=st.characters(exclude_categories=["Cs"], exclude_characters="\x00")
+    ),
+    st.text(
+        alphabet=st.characters(exclude_categories=["Cs"], exclude_characters="\x00")
+    ),
+)
+@settings(max_examples=50, deadline=None)
+def test_the_resolver_accepts_exactly_the_usable_identities(
+    maintainer: str, identifier: str
+) -> None:
+    """The resolver's verdict and outputs match an independent Unicode oracle."""
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "output"
+        output.write_text("", encoding="utf-8")
+        result = rules.run_resolver(maintainer, identifier, output)
+        published = output.read_text(encoding="utf-8")
+    expected = _resolver_accepts(maintainer, identifier)
+    if expected is None:
+        assert result.returncode != 0, (maintainer, identifier)
+        assert published == ""
+        assert "::error::" in result.stdout
+    else:
+        assert result.returncode == 0, (maintainer, identifier, result.stdout)
+        trimmed_maintainer, trimmed_identifier = expected
+        assert published == (
+            f"maintainer={trimmed_maintainer}\n"
+            f"macos_identifier={trimmed_identifier}\n"
+        )
