@@ -248,17 +248,17 @@ async fn a_recoverable_unreadable_create_reports_its_id(
     let [event] = events.as_slice() else {
         panic!("expected one event, got {events:?}");
     };
-    assert!(
-        matches!(
-            event,
-            crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
-                provider,
-                location,
-                reason,
-            } if provider == "scaleway" && location == "zone" && reason.contains("srv-9")
-        ),
-        "{events:?}"
-    );
+    let crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+        provider,
+        location,
+        reason,
+    } = event
+    else {
+        panic!("expected an uncertain allocation, got {event:?}");
+    };
+    assert_eq!(provider, "scaleway");
+    assert_eq!(location, "zone");
+    assert!(reason.contains("srv-9"), "{reason}");
     Ok(())
 }
 
@@ -281,16 +281,13 @@ async fn a_failed_cleanup_still_reports_the_recovered_id(
     let [event] = events.as_slice() else {
         panic!("expected one event, got {events:?}");
     };
-    assert!(
-        matches!(
-            event,
-            crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
-                provider,
-                reason,
-                ..
-            } if provider == "scaleway" && reason.contains("srv-9")
-        ),
-        "{events:?}"
-    );
+    let crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+        provider, reason, ..
+    } = event
+    else {
+        panic!("expected an uncertain allocation, got {event:?}");
+    };
+    assert_eq!(provider, "scaleway");
+    assert!(reason.contains("srv-9"), "{reason}");
     Ok(())
 }
