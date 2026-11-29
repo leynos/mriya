@@ -220,7 +220,8 @@ provisioning) that will guide subsequent optimizations.
   rounded up to a whole gigabyte and kept inside the provider-wide Block
   Storage range. Block Storage is bounded by that range alone: the first-party
   CLI does not count SBS disks against `volumes_constraint`, so applying the
-  type's general range to SBS would refuse valid disks. Each defaulted setting
+  type's general range to SBS could refuse disks that client would otherwise
+  send. The API's own SBS contract remains unverified. Each defaulted setting
   is recorded on the plan and printed with its own reason.
 - Named constants and their sources:
   - `SBS_MIN_SIZE_BYTES = 5 GB` and `SBS_MAX_SIZE_BYTES = 15 TB`: Scaleway

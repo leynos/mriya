@@ -192,7 +192,8 @@ impl Resolution<'_> {
     /// the range the provider applies to the total local volume size, so the
     /// two are intersected. Block Storage is bounded by the provider-wide
     /// range instead: the first-party CLI counts only local volumes against
-    /// the general range, so applying it to SBS would refuse valid disks.
+    /// the general range, so applying it to SBS could refuse disks that client
+    /// would otherwise send. The API's own SBS contract remains unverified.
     fn bounds(&self, volume_type: BootVolumeType) -> Option<SizeRange> {
         match volume_type {
             BootVolumeType::Local => self.offer.local.map(|local| SizeRange {

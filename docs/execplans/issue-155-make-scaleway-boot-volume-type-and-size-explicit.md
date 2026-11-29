@@ -354,10 +354,11 @@ Update `docs/users-guide.md` and `docs/mriya-technical-design.md`, add
   roots by the provider-wide 5 GB–15 TB range alone. Rationale: Scaleway's
   first-party CLI sums only `l_ssd` volumes against `volumes_constraint` and
   treats SBS independently, so applying the general range to SBS would refuse
-  disks the provider accepts, while omitting it from local roots would accept a
-  local disk above the type's total-local maximum. The published API schema
-  calls this the server type's volume range without spelling out the SBS case;
-  the CLI is the first-party evidence, and that uncertainty is recorded here.
+  disks that client would otherwise send, while omitting it from local roots
+  would accept a local disk above the type's total-local maximum. The published
+  API schema calls this the server type's volume range without spelling out the
+  SBS case; the CLI is the first-party evidence, and that uncertainty is
+  recorded here.
 - Decision: page the image list to its empty end marker instead of selecting
   from one SDK response. Rationale: the Instances API paginates, so a
   compatible image on a later page could otherwise be missed and preflight
@@ -493,3 +494,6 @@ document-example loader the style guide describes.
   preflight/create re-read exception and the unreadable-response and
   cleanup-failure cases that can leave a server behind, matching the qualified
   user guide and the implementation.
+- 29 November 2026, SBS wording qualified: statements that the general range
+  would refuse "valid" or provider-accepted SBS disks now say the first-party
+  CLI would send them, because the API's SBS contract remains unverified.
