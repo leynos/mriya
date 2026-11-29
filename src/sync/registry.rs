@@ -241,14 +241,12 @@ pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -
         None
     };
     #[cfg(not(unix))]
-    let pgid = {
-        let _ = isolated;
-        None
-    };
+    let _ = isolated;
     registry.children.push(RegisteredChild {
         id,
         scope,
         child,
+        #[cfg(unix)]
         pgid,
         reaped: false,
         terminated_at: None,
