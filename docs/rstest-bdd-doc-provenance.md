@@ -72,6 +72,13 @@ regression test) and 87 step definitions, all synchronous.
 
 ### v0.6.0
 
+Two rows below describe `HarnessAdapter`/`HarnessResult` and the
+language-server API changes (`RustStepIndexResult`). Those entries come from
+the v0.6.0 development branch as the guide documents it; the released 0.6.0
+crate provides neither, as the Version boundary above records. They stay in the
+table because the guide's disposition covers every listed change, and both are
+"No" for Mriya either way.
+
 | Change                                                                                | Applies?              | Evidence and action                                                                                                                                                                                                                                                                |
 | ------------------------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | One leading underscore on implicit fixture names is dropped                           | Not before; used once | No `#[from(_...)]` and no underscore fixture parameters existed. The new `tests/scaleway_cloud_init.rs` scenario uses `_scaleway_backend`, `_syncer` and `_temp_source_dir` deliberately, and the suite passes.                                                                    |
