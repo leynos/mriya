@@ -46,7 +46,8 @@ pub(super) fn quoted(value: &str) -> String { escape(value.into()).into_owned() 
 ///
 /// The script resolves the serial, guards the root disk, refuses a device with
 /// an existing filesystem or partition-table signature, formats ext4 with the
-/// `mriya-cache` label, flushes with `sync`, and reports `formatted`.
+/// `mriya-cache` label, relies on `mkfs.ext4` to flush and report write errors,
+/// and reports `formatted`.
 ///
 /// # Parameters
 ///

@@ -1,0 +1,116 @@
+"""Contract tests for the live-suite janitor sweeps in the Makefile.
+
+The ``scaleway-test`` recipe runs a pre-test sweep, the live suite and a final
+sweep. These tests extract that recipe, run it against fake ``uuidgen``,
+``scw`` and ``cargo`` executables, and assert that a failed sweep or test is
+reported without hiding the other.
+
+Run via ``make test-workflow-contracts``.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+MAKEFILE = ROOT / "Makefile"
+TARGET = "scaleway-test"
+STANDARD_RUSTFLAGS = "-Zthreads=8 -Clink-arg=-fuse-ld=mold"
+
+#: A fake ``cargo`` that records its environment and fails on request.
+FAKE_CARGO = """#!/usr/bin/env bash
+set -u
+calls="${FAKE_CALLS:?}"
+count=0
+if [ -f "$calls" ]; then count=$(wc -l < "$calls"); fi
+printf '%s | %s\\n' "${RUSTFLAGS:-}" "$*" >> "$calls"
+case "$*" in
+  *--bin\\ mriya-janitor*)
+    if [ "$FAKE_MODE" = "pre-fail" ] && [ "$count" -eq 0 ]; then exit 3; fi
+    if [ "$FAKE_MODE" = "post-fail" ] && [ "$count" -ge 2 ]; then exit 4; fi
+    exit 0
+    ;;
+  *test*)
+    if [ "$FAKE_MODE" = "test-fail" ]; then exit 7; fi
+    exit 0
+    ;;
+esac
+exit 0
+"""
+
+
+def recipe_lines() -> list[str]:
+    """Return the recipe body for the live-suite target."""
+    lines = MAKEFILE.read_text(encoding="utf-8").splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith(f"{TARGET}:"))
+    recipe: list[str] = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("\t"):
+            break
+        recipe.append(line)
+    assert recipe, f"{TARGET} has no recipe"
+    return recipe
+
+
+def run_recipe(tmp_path: Path, mode: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the extracted recipe with fake tools in ``mode``."""
+    fake_dir = tmp_path / "bin"
+    fake_dir.mkdir()
+    cargo = fake_dir / "cargo"
+    cargo.write_text(FAKE_CARGO, encoding="utf-8")
+    uuidgen = fake_dir / "uuidgen"
+    uuidgen.write_text("#!/bin/sh\nprintf 'uuid-1\\n'\n", encoding="utf-8")
+    scw = fake_dir / "scw"
+    scw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for tool in (cargo, uuidgen, scw):
+        tool.chmod(0o755)
+
+    script = tmp_path / "recipe.sh"
+    body = "\n".join(recipe_lines())
+    body = body.replace("$$", "$")
+    body = body.replace("$(STANDARD_RUSTFLAGS)", STANDARD_RUSTFLAGS)
+    body = body.replace("$(CARGO)", "cargo")
+    body = "\n".join(line.removeprefix("\t").removeprefix("@") for line in body.splitlines())
+    script.write_text(body + "\n", encoding="utf-8")
+    calls = tmp_path / "calls"
+    env = {
+        "PATH": f"{fake_dir}:/usr/bin:/bin",
+        "FAKE_MODE": mode,
+        "FAKE_CALLS": str(calls),
+    }
+    result = subprocess.run(
+        ["/bin/bash", str(script)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    return result, recorded
+
+
+@pytest.mark.parametrize(
+    ("mode", "status", "expected_calls"),
+    [
+        ("success", 0, 3),
+        ("pre-fail", 3, 1),
+        ("test-fail", 7, 3),
+        ("post-fail", 4, 3),
+    ],
+)
+def test_live_suite_recipe_statuses(
+    tmp_path: Path,
+    mode: str,
+    status: int,
+    expected_calls: int,
+) -> None:
+    """A failing sweep or test decides the status without hiding the other."""
+    result, calls = run_recipe(tmp_path, mode)
+    assert result.returncode == status, result.stderr
+    assert len(calls) == expected_calls, calls
+    assert all(call.startswith(f"{STANDARD_RUSTFLAGS} | ") for call in calls), calls
+    if mode == "pre-fail":
+        assert not any(" test " in f" {call} " for call in calls), calls

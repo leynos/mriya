@@ -24,6 +24,18 @@ fn scenario_refuse_attached_volume(janitor_context: JanitorContext) { let _ = ja
 
 #[scenario(
     path = "tests/features/janitor.feature",
+    name = "Check attachments before deleting a tagged server"
+)]
+fn scenario_check_attachments_first(janitor_context: JanitorContext) { let _ = janitor_context; }
+
+#[scenario(
+    path = "tests/features/janitor.feature",
+    name = "Refuse a volume whose attachment state is missing"
+)]
+fn scenario_refuse_unknown_attachment(janitor_context: JanitorContext) { let _ = janitor_context; }
+
+#[scenario(
+    path = "tests/features/janitor.feature",
     name = "Reject configuration with a blank project"
 )]
 fn scenario_reject_blank_project(janitor_context: JanitorContext) { let _ = janitor_context; }

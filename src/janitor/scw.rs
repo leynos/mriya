@@ -145,16 +145,23 @@ impl<R: CommandRunner> Janitor<R> {
         // Deleting an attached volume risks the cache it holds, and the CLI's
         // `with-volumes=none` server delete does not detach first. Refuse and
         // name the attachment so the operator can take the ordered steps.
-        if !volume.references.is_empty() {
-            let references = volume
-                .references
-                .iter()
-                .filter_map(|reference| reference.product_resource_id.clone())
-                .collect();
-            return Err(JanitorError::VolumeAttached {
-                volume_id: volume.id.clone(),
-                references,
-            });
+        match &volume.references {
+            Some(references) if references.is_empty() => {}
+            Some(references) => {
+                let attached = references
+                    .iter()
+                    .filter_map(|reference| reference.product_resource_id.clone())
+                    .collect();
+                return Err(JanitorError::VolumeAttached {
+                    volume_id: volume.id.clone(),
+                    references: attached,
+                });
+            }
+            None => {
+                return Err(JanitorError::AttachmentUnknown {
+                    volume_id: volume.id.clone(),
+                });
+            }
         }
         let zone_arg = format!("zone={}", volume.zone);
         let args = [

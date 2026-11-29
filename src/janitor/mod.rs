@@ -135,6 +135,14 @@ pub enum JanitorError {
         /// Resources the provider reports as attached.
         references: Vec<String>,
     },
+    /// Raised when the provider response omits a volume's attachment state.
+    #[error(
+        "volume {volume_id} has no attachment state in the provider response; refusing to sweep"
+    )]
+    AttachmentUnknown {
+        /// Volume whose state is unknown.
+        volume_id: String,
+    },
     /// Raised when JSON output from the CLI cannot be parsed.
     #[error("failed to parse {resource} output: {message}")]
     Parse {
@@ -178,9 +186,10 @@ impl<R: CommandRunner> Janitor<R> {
 
     /// Performs a sweep and returns how many resources were deleted.
     ///
-    /// The sweep is ordered: servers are deleted first (waiting for deletion),
-    /// then tagged volumes are deleted. The command fails if any tagged
-    /// resources remain at the end.
+    /// The sweep checks every tagged volume's attachment state before deleting
+    /// anything, so a cache on a tagged server is never destroyed with it. It
+    /// then deletes tagged servers (waiting for deletion), deletes the
+    /// now-detached volumes, and fails if any tagged resource remains.
     ///
     /// # Errors
     ///
@@ -189,8 +198,13 @@ impl<R: CommandRunner> Janitor<R> {
     pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
         let tag = self.config.test_run_tag();
 
+        let volumes = self.list_tagged_volumes(&tag)?;
+        Self::ensure_volumes_detached(&volumes)?;
         let deleted_servers = self.delete_tagged_servers(&tag)?;
-        let deleted_volumes = self.delete_tagged_volumes(&tag)?;
+        for volume in &volumes {
+            self.delete_volume(volume)?;
+        }
+        let deleted_volumes = volumes.len();
         self.ensure_no_remaining(&tag)?;
 
         Ok(SweepSummary {
@@ -221,9 +235,33 @@ impl<R: CommandRunner> Janitor<R> {
         self.delete_tagged(tag, Self::list_tagged_servers, Self::delete_server)
     }
 
-    /// Deletes every volume carrying `tag`.
-    fn delete_tagged_volumes(&self, tag: &str) -> Result<usize, JanitorError> {
-        self.delete_tagged(tag, Self::list_tagged_volumes, Self::delete_volume)
+    /// Fails unless every listed volume is known to be detached.
+    ///
+    /// The check runs before any server deletion: the CLI's server delete does
+    /// not detach the cache first, so destroying the server could take the
+    /// volume with it. A missing attachment list is unknown, not detached.
+    fn ensure_volumes_detached(volumes: &[ScwVolume]) -> Result<(), JanitorError> {
+        for volume in volumes {
+            match &volume.references {
+                Some(references) if references.is_empty() => {}
+                Some(references) => {
+                    let attached = references
+                        .iter()
+                        .filter_map(|reference| reference.product_resource_id.clone())
+                        .collect();
+                    return Err(JanitorError::VolumeAttached {
+                        volume_id: volume.id.clone(),
+                        references: attached,
+                    });
+                }
+                None => {
+                    return Err(JanitorError::AttachmentUnknown {
+                        volume_id: volume.id.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Re-lists tagged servers and volumes and fails with `NotClean` if any

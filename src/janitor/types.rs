@@ -24,9 +24,9 @@ pub struct ScwVolume {
     /// Tags on the volume; absent in the JSON means none.
     #[serde(default)]
     pub(super) tags: Vec<String>,
-    /// Resources the volume is attached to; empty means detached.
-    #[serde(default)]
-    pub(super) references: Vec<ScwVolumeReference>,
+    /// Resources the volume is attached to; absent means attachment is
+    /// unknown and the volume is not deleted.
+    pub(super) references: Option<Vec<ScwVolumeReference>>,
 }
 
 /// One resource attached to a Block Storage volume.

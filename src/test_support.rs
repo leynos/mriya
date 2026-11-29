@@ -269,7 +269,9 @@ fn json_tagged_resources(items: &[(&str, &str, &[&str])]) -> String {
                 .map(|tag| format!("\"{tag}\""))
                 .collect::<Vec<_>>()
                 .join(",");
-            format!("{{\"id\":\"{id}\",\"zone\":\"{zone}\",\"tags\":[{tags_json}]}}")
+            format!(
+                "{{\"id\":\"{id}\",\"zone\":\"{zone}\",\"tags\":[{tags_json}],\"references\":[]}}"
+            )
         })
         .collect::<Vec<_>>()
         .join(",")
@@ -300,6 +302,20 @@ pub fn json_volume_attached(id: &str, zone: &str, tag: &str, resource_id: &str) 
         zone = zone,
         tag = tag,
         resource_id = resource_id,
+    )
+}
+
+/// Produces a volume listing that omits the attachment state.
+#[must_use]
+pub fn json_volume_without_references(id: &str, zone: &str, tag: &str) -> String {
+    format!(
+        concat!(
+            "{{\"volumes\":[{{\"id\":\"{id}\",\"zone\":\"{zone}\",",
+            "\"tags\":[\"{tag}\"]}}],\"total_count\":1}}"
+        ),
+        id = id,
+        zone = zone,
+        tag = tag,
     )
 }
 

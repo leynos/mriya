@@ -128,8 +128,11 @@ Invariants:
 6. A configured cache is reported usable only when `findmnt` confirms the mount
    source is the resolved device.
 7. A legacy volume is refused before any server POST.
-8. The test janitor never deletes a tagged volume that the provider reports as
-   attached; it fails the sweep and names the attachment instead.
+8. The test janitor checks every tagged volume's attachment state before it
+   deletes a server or a volume. An attached volume, or a response with no
+   attachment state, fails the sweep and names the volume; nothing is deleted
+   first. The live-suite target fails when either sweep fails and preserves a
+   test failure in preference to a sweep failure.
 
 Methods and artefacts:
 
@@ -145,8 +148,13 @@ Methods and artefacts:
   root-disk, duplicate-serial, existing-signature and wrong-source fixtures
   must show no `mkfs.ext4` call or a refusal status; a layered root source and
   a layered device in the chain are refused before either destructive command.
-- Invariant 8: janitor BDD scenarios script a volume listing with a reference
-  and assert that no `block volume delete` is issued.
+- Invariant 8: janitor BDD scenarios script an attached volume (with and
+  without a tagged server) and a volume missing its `references` field, and
+  assert that no server or volume delete is issued. A workflow-contract test
+  extracts the `scaleway-test` recipe and runs it against fake `uuidgen`, `scw`
+  and `cargo` executables; it asserts that a failed pre-test sweep stops before
+  the tests, a failed test still runs the final sweep, each failure's status is
+  the one reported, and every cargo call keeps the standard `RUSTFLAGS`.
 - Live persistence: opt-in `tests/scaleway_cache_volume.rs` writes sentinel A
   on VM 1, reads it and writes B on VM 2, and reads B on VM 3.
 
@@ -336,6 +344,14 @@ updates.
   recorded as an axiom. The real loopback rollback error is now asserted to
   reach the trait decision that keeps init from deleting a possibly attached
   volume.
+- [x] 2026-11-29: A fifth assessment round found three janitor and live-target
+  gaps, all fixed: the sweep now lists tagged volumes and verifies their
+  attachment state before deleting any server, so a cache on a tagged server
+  cannot be destroyed with it; a missing `references` field is treated as
+  unknown and fails closed; and the `scaleway-test` recipe runs the pre-sweep,
+  tests and final sweep with each status preserved, covered by a
+  workflow-contract test that executes the extracted recipe. The stale `sync`
+  description in the format script was also corrected.
 
 ## Surprises & discoveries
 
@@ -556,3 +572,7 @@ Revision 9 (29 November 2026) records the fourth assessment round: the
 type-checked root source, the janitor's attached-volume refusal, the formatter
 flush contract as an axiom, and the loopback-to-trait assertion for a retained
 rollback.
+
+Revision 10 (29 November 2026) records the fifth assessment round: the
+janitor's attachment check before any deletion, the fail-closed missing-state
+handling, and the live-target wrapper that preserves test and sweep failures.

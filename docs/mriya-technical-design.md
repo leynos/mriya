@@ -215,11 +215,12 @@ provisioning) that will guide subsequent optimizations.
 - The test harness generates a unique run ID via `uuidgen` and exports it as
   `MRIYA_TEST_RUN_ID`. Instances created during the run are tagged with
   `mriya-test-run-<id>`.
-- The janitor uses the Scaleway CLI (`scw`) to list candidate servers (scoped
-  to the configured project) and deletes only those that include the test run
-  tag. Server deletion is performed with `with-volumes=none` to avoid deleting
-  user-managed persistent cache volumes; tagged volumes (if any are created in
-  future phases) are deleted separately.
+- The janitor uses the Scaleway CLI (`scw`) to list candidate servers and
+  volumes (scoped to the configured project and test run tag). It checks every
+  tagged volume's provider `references` before deleting anything: an attached
+  volume, or one whose attachment state is absent, stops the sweep with the
+  attachment named. Only then does it delete tagged servers with
+  `with-volumes=none`, followed by the now-detached tagged volumes.
 - The Makefile target `make scaleway-test` runs a pre-sweep, executes the
   Scaleway integration suite, and ensures a post-sweep runs via a shell `trap`
   so cleanup executes even when tests fail.
