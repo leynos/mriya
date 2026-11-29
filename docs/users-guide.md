@@ -123,7 +123,10 @@ mriya run --instance-type DEV1-M --image "Ubuntu 24.04 Noble Numbat" -- cargo te
 The Scaleway backend reads the zone's product catalogue and validates the
 requested instance type and its architecture before the create request. It then
 resolves the image and validates the boot-volume plan against both, so an
-impossible combination is refused before any billable resource exists. Image
+impossible combination is refused before any billable resource exists. For
+`mriya init`, the preflight runs before the cache volume is created, but
+`create` reads the catalogue and image again afterwards; a provider change
+between the two reads can still fail the create after the cache exists. Image
 labels are resolved for the selected architecture and zone:
 
 1. Mriya queries project-scoped images with the requested label and
@@ -517,11 +520,12 @@ they are part of the configuration surface users already have on disk.
 > Important: the code below exists, but live provisioning is currently blocked.
 > The create request still sends `stopped` and, when configured, `cloud_init`,
 > and the Instances API rejects both
-> ([issue #176](https://github.com/leynos/mriya/issues/176)). Responses for
-> SBS-rooted servers also fail to parse after the server exists
-> ([issue #177](https://github.com/leynos/mriya/issues/177)). The reports are
-> from 7 November 2026 against an earlier revision; no live run of this
-> revision has been recorded.
+> ([issue #176](https://github.com/leynos/mriya/issues/176)). The reports are
+> from 7 November 2026 against an earlier revision. That revision also failed
+> to parse SBS-rooted server responses
+> ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
+> model no longer requires the missing field and accepts a null size, but no
+> live run of this revision has confirmed it.
 
 - Reads the zone's product catalogue, then resolves an image by label,
   architecture, and zone using the order described under

@@ -360,9 +360,11 @@ Unverified values, recorded rather than assumed:
   still sends `stopped` and, when configured, `cloud_init`. A live report on
   7 November 2026 found the Instances API rejecting both fields, so every run
   and every `mriya init` that reaches creation fails
-  ([issue #176](https://github.com/leynos/mriya/issues/176)). Responses for
-  SBS-rooted servers also fail to parse after the server exists
-  ([issue #177](https://github.com/leynos/mriya/issues/177)). The same report
+  ([issue #176](https://github.com/leynos/mriya/issues/176)). The earlier
+  revision also failed to parse SBS-rooted server responses after creation
+  ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
+  local model does not require the previously missing field and accepts a null
+  size, but live verification of this revision is outstanding. The same report
   notes that removing `stopped` still produced a stopped server, so
   attach-before-boot remained possible in the probe.
 - **The reported probe could not delete a running server:** the live report in
