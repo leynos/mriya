@@ -67,6 +67,7 @@ impl Backend for ScalewayBackend {
                                 "instance {} was created but could not be finished: {}",
                                 failure.handle.id, failure.error
                             ),
+                            resource_id: Some(failure.handle.id.clone()),
                         },
                     );
                     Err(self.clean_up_after_failed_create(failure).await)

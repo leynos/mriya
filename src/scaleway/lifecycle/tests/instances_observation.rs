@@ -228,19 +228,35 @@ async fn recoverable_create(
     Ok((error, sink.events()))
 }
 
-/// Scenario: an unreadable create response that still names its server, and a
-/// successful delete.
+/// Whether the best-effort delete after an unreadable create succeeds.
+#[derive(Clone, Copy, Debug)]
+enum CleanupOutcome {
+    /// The provider accepted the delete.
+    Deleted,
+    /// The provider rejected the delete.
+    Rejected,
+}
+
+/// Scenario: an unreadable create response that still names its server,
+/// whichever way the cleanup delete goes.
 ///
-/// Invariant: the recovered identifier reaches the lifecycle sink as an
-/// uncertain allocation, so a benchmark residual record can name it even
-/// though the create failed.
+/// Invariant: the recovered identifier reaches the lifecycle sink structurally
+/// as an uncertain allocation, so a benchmark residual record can name it even
+/// when the create fails and the delete does not confirm disappearance.
 #[rstest]
+#[case::successful_delete(CleanupOutcome::Deleted)]
+#[case::failed_delete(CleanupOutcome::Rejected)]
 #[tokio::test]
 async fn a_recoverable_unreadable_create_reports_its_id(
     backend_fixture: ScalewayBackend,
     base_request: InstanceRequest,
+    #[case] outcome: CleanupOutcome,
 ) -> Result<()> {
-    let (error, events) = recoverable_create(backend_fixture, deleted(), base_request).await?;
+    let delete = match outcome {
+        CleanupOutcome::Deleted => deleted(),
+        CleanupOutcome::Rejected => delete_rejected(),
+    };
+    let (error, events) = recoverable_create(backend_fixture, delete, base_request).await?;
     assert!(
         matches!(error, ScalewayBackendError::CreateCleanupFailed { .. }),
         "{error:?}"
@@ -252,6 +268,7 @@ async fn a_recoverable_unreadable_create_reports_its_id(
         provider,
         location,
         reason,
+        resource_id,
     } = event
     else {
         panic!("expected an uncertain allocation, got {event:?}");
@@ -259,35 +276,6 @@ async fn a_recoverable_unreadable_create_reports_its_id(
     assert_eq!(provider, "scaleway");
     assert_eq!(location, "zone");
     assert!(reason.contains("srv-9"), "{reason}");
-    Ok(())
-}
-
-/// Scenario: the delete after an unreadable create is rejected.
-///
-/// Invariant: the same uncertain-allocation event is still reported, because
-/// the server may still exist and only a residual record can find it.
-#[rstest]
-#[tokio::test]
-async fn a_failed_cleanup_still_reports_the_recovered_id(
-    backend_fixture: ScalewayBackend,
-    base_request: InstanceRequest,
-) -> Result<()> {
-    let (error, events) =
-        recoverable_create(backend_fixture, delete_rejected(), base_request).await?;
-    assert!(
-        matches!(error, ScalewayBackendError::CreateCleanupFailed { .. }),
-        "{error:?}"
-    );
-    let [event] = events.as_slice() else {
-        panic!("expected one event, got {events:?}");
-    };
-    let crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
-        provider, reason, ..
-    } = event
-    else {
-        panic!("expected an uncertain allocation, got {event:?}");
-    };
-    assert_eq!(provider, "scaleway");
-    assert!(reason.contains("srv-9"), "{reason}");
+    assert_eq!(resource_id.as_deref(), Some("srv-9"));
     Ok(())
 }

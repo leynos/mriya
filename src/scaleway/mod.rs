@@ -321,6 +321,7 @@ impl ScalewayBackend {
                         provider: String::from(PROVIDER_NAME),
                         location: request.zone.clone(),
                         reason: err.to_string(),
+                        resource_id: None,
                     });
                 }
                 Err(err)

@@ -119,6 +119,7 @@ impl ScalewayBackend {
                     "the create response for volume {:?} could not be read",
                     request.name
                 ),
+                resource_id: None,
             },
         );
     }

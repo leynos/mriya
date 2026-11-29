@@ -115,6 +115,7 @@ impl ScalewayBackend {
                         reason: format!(
                             "instance {id} was created but its response could not be read: {message}"
                         ),
+                        resource_id: Some(id.clone()),
                     },
                 );
                 Err(self
