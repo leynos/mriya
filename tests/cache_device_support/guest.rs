@@ -65,6 +65,19 @@ impl Guest {
             .map_err(anyhow::Error::msg)
     }
 
+    /// Writes an arbitrary state file, for a chain of parent devices longer
+    /// than the named variants cover.
+    pub(super) fn set_state(&self, name: &str, value: &str) -> Result<()> {
+        let contents = if value.ends_with('\n') {
+            value.to_owned()
+        } else {
+            format!("{value}\n")
+        };
+        self.sandbox
+            .write_file(name, contents.as_bytes())
+            .map_err(anyhow::Error::msg)
+    }
+
     /// Runs `script` through `sh` under the restricted `PATH`.
     pub(super) fn run(&self, script: &str) -> Result<(String, Option<i32>)> {
         let mut command = self.sandbox.command().map_err(anyhow::Error::msg)?;

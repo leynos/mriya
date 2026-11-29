@@ -159,6 +159,28 @@ fn mount_refuses_the_root_disk_without_mounting() -> Result<()> {
 }
 
 #[test]
+fn mount_refuses_a_root_chain_deeper_than_the_walk_limit() -> Result<()> {
+    let guest = Guest::new()?;
+    guest.set(StateFile::SignatureType("ext4"))?;
+    // The root resolves to `sda`; every parent is another device, so the walk
+    // cannot finish within its limit.
+    guest.set_state("pkname-sda", "chain0")?;
+    for depth in 0..9 {
+        guest.set_state(
+            &format!("pkname-chain{depth}"),
+            &format!("chain{}", depth + 1),
+        )?;
+    }
+    ensure!(mount_case(&guest)? == "root-unknown");
+    ensure!(
+        !guest.log()?.contains("mount -o defaults"),
+        "{}",
+        guest.log()?
+    );
+    Ok(())
+}
+
+#[test]
 fn unmount_flushes_and_unmounts() -> Result<()> {
     let guest = Guest::new()?;
     guest.set(StateFile::MountSource("/dev/sdb"))?;

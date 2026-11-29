@@ -70,7 +70,8 @@ pub(super) fn resolver_prelude(volume_id: &str) -> String {
 /// full source path to `lsblk`, so a device-mapper source is resolved through
 /// its parents; a source that cannot be resolved is refused rather than
 /// guessed. The candidate is refused when it is that disk, the root device, or
-/// an ancestor of either.
+/// an ancestor of either. A parent chain longer than the walk limit is also
+/// refused, because an unexamined ancestor could be the candidate.
 pub(super) fn root_guard() -> String {
     format!(
         concat!(
@@ -126,6 +127,12 @@ pub(super) fn root_guard() -> String {
             "  mriya_walk=$(printf '%s\\n' \"$mriya_walk\" | awk 'NF {{ print; exit }}')\n",
             "  mriya_depth=$((mriya_depth + 1))\n",
             "done\n",
+            // A chain deeper than the limit leaves a parent unexamined, so the
+            // guard refuses rather than assuming the candidate is unrelated.
+            "if [ -n \"$mriya_walk\" ]; then\n",
+            "  echo \"{prefix}root-unknown DEVICE=$mriya_device\"\n",
+            "  exit 0\n",
+            "fi\n",
         ),
         prefix = STATUS_PREFIX,
     )
