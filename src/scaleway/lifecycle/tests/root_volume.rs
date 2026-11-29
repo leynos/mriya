@@ -14,14 +14,13 @@ use super::{
     is_differing_mismatch,
 };
 use crate::{
-    boot_volume::{
-        BootVolumeMismatch,
-        BootVolumePlan,
-        BootVolumeType,
-        CompatibilityDefault,
-        RootVolume,
+    boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault, RootVolume},
+    scaleway::{
+        BootVolumeMismatchDetails,
+        ScalewayBackend,
+        ScalewayBackendError,
+        lifecycle::create::CreatedServer,
     },
-    scaleway::{ScalewayBackend, ScalewayBackendError, lifecycle::create::CreatedServer},
 };
 
 /// A 20 GB local plan, matching `local_server`.
@@ -233,7 +232,7 @@ async fn a_missing_root_is_reported(backend_fixture: ScalewayBackend) -> Result<
         matches!(
             error,
             ScalewayBackendError::BootVolumeMismatch(ref mismatch)
-                if matches!(**mismatch, BootVolumeMismatch::Missing { ref instance_id } if instance_id == "srv-1")
+                if matches!(**mismatch, BootVolumeMismatchDetails::Missing { ref instance_id } if instance_id == "srv-1")
         ),
         "{error:?}"
     );

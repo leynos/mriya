@@ -10,15 +10,9 @@
 
 use serde::Deserialize;
 
-use super::super::{ScalewayBackend, ScalewayBackendError};
+use super::super::{BootVolumeMismatchDetails, ScalewayBackend, ScalewayBackendError};
 use crate::{
-    boot_volume::{
-        BootVolumeAllocation,
-        BootVolumeMismatch,
-        BootVolumePlan,
-        BootVolumeType,
-        RootVolume,
-    },
+    boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeType, RootVolume},
     scaleway::lifecycle::create::CreatedServer,
 };
 
@@ -66,7 +60,7 @@ impl ScalewayBackend {
     ) -> Result<RootVolume, ScalewayBackendError> {
         let instance_id = server.id.as_str();
         let (_, volume) = server.boot_volume().ok_or_else(|| {
-            ScalewayBackendError::BootVolumeMismatch(Box::new(BootVolumeMismatch::Missing {
+            ScalewayBackendError::BootVolumeMismatch(Box::new(BootVolumeMismatchDetails::Missing {
                 instance_id: instance_id.to_owned(),
             }))
         })?;

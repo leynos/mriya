@@ -9,11 +9,11 @@ use super::{
     image::{Image, ImageRootVolume},
 };
 use crate::{
-    BootVolumeMismatch,
     ScalewayConfig,
     backend::{InstanceHandle, InstanceRequest},
     boot_volume::{BootVolumePlan, BootVolumeRequest, ImageStorage},
     scaleway::{
+        BootVolumeMismatchDetails,
         DEFAULT_SSH_PORT,
         ScalewayBackend,
         ScalewayBackendError,
@@ -161,7 +161,7 @@ fn handle() -> InstanceHandle {
 fn is_differing_mismatch(error: &ScalewayBackendError) -> bool {
     match error {
         ScalewayBackendError::BootVolumeMismatch(mismatch) => {
-            matches!(**mismatch, BootVolumeMismatch::Differs { .. })
+            matches!(**mismatch, BootVolumeMismatchDetails::Differs { .. })
         }
         _ => false,
     }

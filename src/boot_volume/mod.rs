@@ -17,7 +17,7 @@
 //! and the two are deliberately not interchangeable.
 //!
 //! The module is provider-neutral: it names storage kinds and carries typed
-//! facts, but it does not parse provider identifiers, serialise a wire format,
+//! facts, but it does not parse provider identifiers, serialize a wire format,
 //! or know a provider's bounds. An adapter supplies those through
 //! [`InstanceStorageOffer`], [`ImageFacts`], and [`Resolution`], and converts a
 //! [`BootVolumeRefusal`] into its own error text.
