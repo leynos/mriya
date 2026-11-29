@@ -188,3 +188,40 @@ async fn waiting_for_an_idle_volume_returns_immediately(
         .await?;
     Ok(())
 }
+
+#[rstest]
+#[tokio::test]
+async fn a_contradicting_zone_is_rejected() -> Result<()> {
+    let harness = Harness::new().await?;
+    harness.insert("sbs-1", None);
+    let resource = ResourceRef::block_volume("sbs-1", "other-zone");
+
+    let error = harness
+        .backend
+        .block_volume_presence(&resource, "proj")
+        .await
+        .expect_err("a contradicting zone must be an error");
+    assert!(
+        matches!(error, ScalewayBackendError::Provider { .. }),
+        "{error:?}"
+    );
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
+async fn deleting_a_missing_block_volume_is_not_found() -> Result<()> {
+    let harness = Harness::new().await?;
+    let resource = ResourceRef::block_volume("absent", "zone");
+
+    let error = harness
+        .backend
+        .delete_block_volume(&resource)
+        .await
+        .expect_err("a missing volume cannot be deleted");
+    assert!(
+        matches!(error, ScalewayBackendError::NotFound { .. }),
+        "{error:?}"
+    );
+    Ok(())
+}

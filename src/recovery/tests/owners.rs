@@ -101,3 +101,42 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
     let owner = loaded.owner.expect("the owner must round-trip");
     assert!(!owner.is_alive(), "a stale owner must not count as alive");
 }
+
+#[rstest]
+fn an_abandoned_claim_is_reclaimed(
+    journal_dir: JournalDir,
+    scope: AllocationScope,
+) -> Result<(), String> {
+    let tag = AllocationTag::generate();
+    let journal = journal_dir.store.handle(&tag);
+    let ledger = crate::ownership::ResourceLedger::with_tag(
+        scope,
+        tag,
+        Some(Arc::new(journal.clone()) as Arc<dyn LedgerSink>),
+    );
+    ledger
+        .persist_initial()
+        .map_err(|error| error.message.clone())?;
+    let lock = journal
+        .path()
+        .parent()
+        .ok_or_else(|| String::from("the journal has a parent"))?
+        .join(format!(
+            ".{name}.lock",
+            name = journal
+                .path()
+                .file_name()
+                .ok_or_else(|| String::from("the journal has a name"))?
+        ));
+    write_file(&lock, r#"{"owner":{"pid":4294967295,"start_time":0}}"#);
+
+    let claim = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?;
+
+    if claim.is_none() {
+        return Err(String::from("a dead owner's claim must be reclaimable"));
+    }
+    Ok(())
+}
