@@ -13,7 +13,7 @@ use crate::{CancelHandle, Signal};
 /// than raising it: the calling test body unwraps, where a failure is the
 /// verdict and carries the test's own line.
 fn run_streaming_script(script: &str) -> Result<CommandOutput, SyncError> {
-    StreamingCommandRunner.run("sh", &[OsString::from("-c"), OsString::from(script)])
+    StreamingCommandRunner::default().run("sh", &[OsString::from("-c"), OsString::from(script)])
 }
 
 #[rstest]
@@ -40,7 +40,7 @@ fn streaming_runner_captures_output_on_failure() {
 
 #[rstest]
 fn streaming_runner_propagates_non_zero_exit_code() {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let output = runner
         .run("sh", &[OsString::from("-c"), OsString::from("exit 7")])
         .expect("command should execute successfully");
@@ -52,7 +52,7 @@ fn streaming_runner_propagates_non_zero_exit_code() {
 
 #[rstest]
 fn streaming_runner_handles_no_output() {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let output = runner
         .run("sh", &[OsString::from("-c"), OsString::from("")])
         .expect("command should execute successfully");
@@ -64,7 +64,7 @@ fn streaming_runner_handles_no_output() {
 
 #[rstest]
 fn streaming_runner_captures_large_interleaved_output() {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let output = runner
         .run(
             "sh",
@@ -91,7 +91,7 @@ fn streaming_runner_captures_large_interleaved_output() {
 
 #[rstest]
 fn streaming_runner_failed_spawn_returns_spawn_error() {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let result = runner.run("definitely-not-a-real-binary-xyz", &[]);
 
     match result {
