@@ -36,15 +36,6 @@ fn sweep_deletes_only_tagged_resources() {
     let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
     let runner = ScriptedRunner::new();
 
-    // list volumes (pre): checked before any deletion
-    runner.push_output(
-        Some(0),
-        json_volumes(&[
-            ("vol-a", "fr-par-1", &["mriya-test-run-run-1"]),
-            ("vol-b", "fr-par-1", &[]),
-        ]),
-        "",
-    );
     // list servers (pre)
     runner.push_output(
         Some(0),
@@ -55,6 +46,15 @@ fn sweep_deletes_only_tagged_resources() {
                 &["mriya", "ephemeral", "mriya-test-run-run-1"],
             ),
             ("srv-b", "fr-par-1", &["mriya", "ephemeral"]),
+        ]),
+        "",
+    );
+    // list all volumes (pre): checked before any deletion
+    runner.push_output(
+        Some(0),
+        json_volumes(&[
+            ("vol-a", "fr-par-1", &["mriya-test-run-run-1"]),
+            ("vol-b", "fr-par-1", &[]),
         ]),
         "",
     );
@@ -102,8 +102,6 @@ fn sweep_errors_when_tagged_resources_remain() {
     let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
     let runner = ScriptedRunner::new();
 
-    // list volumes (pre): no attached volumes
-    runner.push_output(Some(0), json_volumes(&[]), "");
     // list servers (pre): has one tagged server
     runner.push_output(
         Some(0),
@@ -114,6 +112,8 @@ fn sweep_errors_when_tagged_resources_remain() {
         )]),
         "",
     );
+    // list all volumes (pre): no attached volumes
+    runner.push_output(Some(0), json_volumes(&[]), "");
     // delete server srv-a fails to remove (but command succeeds)
     runner.push_success();
     // list servers (post): still present
@@ -155,9 +155,9 @@ fn sweep_surfaces_scw_command_failures() {
 #[rstest]
 #[case("malformed JSON", "not-json", None)]
 #[case(
-    "missing volume resource field",
+    "missing resource field",
     "{\"total_count\":0}",
-    Some("missing 'volumes' field")
+    Some("missing 'servers' field")
 )]
 #[case(
     "item deserialization error",

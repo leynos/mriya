@@ -30,6 +30,12 @@ fn scenario_check_attachments_first(janitor_context: JanitorContext) { let _ = j
 
 #[scenario(
     path = "tests/features/janitor.feature",
+    name = "Refuse to delete a tagged server with an untagged cache"
+)]
+fn scenario_refuse_untagged_cache(janitor_context: JanitorContext) { let _ = janitor_context; }
+
+#[scenario(
+    path = "tests/features/janitor.feature",
     name = "Refuse a volume whose attachment state is missing"
 )]
 fn scenario_refuse_unknown_attachment(janitor_context: JanitorContext) { let _ = janitor_context; }

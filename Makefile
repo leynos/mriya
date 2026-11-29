@@ -133,13 +133,17 @@ scaleway-test: check-build-tools ## Run Scaleway integration tests with janitor 
 	@command -v scw >/dev/null 2>&1 || (echo "scw is required" && exit 1)
 	@MRIYA_TEST_RUN_ID="$$(uuidgen | tr '[:upper:]' '[:lower:]')" ; \
 	echo "MRIYA_TEST_RUN_ID=$$MRIYA_TEST_RUN_ID" ; \
-	pre_status=0 ; \
-	MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor || pre_status=$$? ; \
+	sweep() { MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor; } ; \
+	test_status=0 ; interrupt_status=0 ; test_pid='' ; \
+	on_signal() { interrupt_status=$$1; if [ -n "$$test_pid" ]; then kill "$$test_pid" 2>/dev/null || true; wait "$$test_pid" 2>/dev/null || true; fi; } ; \
+	trap 'on_signal 130' INT ; trap 'on_signal 143' TERM ; \
+	pre_status=0; sweep || pre_status=$$? ; \
 	if [ "$$pre_status" -ne 0 ]; then echo "pre-test janitor sweep failed with status $$pre_status" >&2; exit "$$pre_status"; fi ; \
-	test_status=0 ; \
-	MRIYA_RUN_SCALEWAY_TESTS=1 MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_backend --test scaleway_cloud_init --test scaleway_cache_volume -- --test-threads=1 || test_status=$$? ; \
-	final_status=0 ; \
-	MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor || final_status=$$? ; \
+	MRIYA_RUN_SCALEWAY_TESTS=1 MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_backend --test scaleway_cloud_init --test scaleway_cache_volume -- --test-threads=1 & test_pid=$$! ; \
+	if wait "$$test_pid"; then test_status=0; else test_status=$$?; fi ; \
+	test_pid='' ; \
+	if [ "$$interrupt_status" -ne 0 ]; then test_status="$$interrupt_status"; fi ; \
+	final_status=0; sweep || final_status=$$? ; \
 	if [ "$$test_status" -ne 0 ]; then exit "$$test_status"; fi ; \
 	if [ "$$final_status" -ne 0 ]; then echo "post-test janitor sweep failed with status $$final_status" >&2; fi ; \
 	exit "$$final_status"

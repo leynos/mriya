@@ -7,7 +7,7 @@
 
 use thiserror::Error;
 
-use crate::sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError};
+use crate::sync::{CommandRunner, ProcessCommandRunner, SyncError};
 
 mod scw;
 pub mod types;
@@ -198,13 +198,23 @@ impl<R: CommandRunner> Janitor<R> {
     pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
         let tag = self.config.test_run_tag();
 
-        let volumes = self.list_tagged_volumes(&tag)?;
-        Self::ensure_volumes_detached(&volumes)?;
-        let deleted_servers = self.delete_tagged_servers(&tag)?;
-        for volume in &volumes {
+        let servers = self.list_tagged_servers(&tag)?;
+        let volumes = self.list_volumes()?;
+        let tagged_volumes = volumes
+            .iter()
+            .filter(|volume| volume.tags.iter().any(|candidate| candidate == &tag))
+            .cloned()
+            .collect::<Vec<_>>();
+        Self::ensure_volumes_detached(&tagged_volumes)?;
+        Self::ensure_no_tagged_server_attachments(&servers, &volumes)?;
+        for server in &servers {
+            self.delete_server(server)?;
+        }
+        for volume in &tagged_volumes {
             self.delete_volume(volume)?;
         }
-        let deleted_volumes = volumes.len();
+        let deleted_servers = servers.len();
+        let deleted_volumes = tagged_volumes.len();
         self.ensure_no_remaining(&tag)?;
 
         Ok(SweepSummary {
@@ -213,26 +223,40 @@ impl<R: CommandRunner> Janitor<R> {
         })
     }
 
-    /// Lists items with `list` and deletes each with `delete`, returning how many
-    /// were found.
+    /// Fails unless no volume is attached to a tagged server.
     ///
-    /// The first failure aborts the sweep, leaving later items undeleted.
-    fn delete_tagged<T>(
-        &self,
-        tag: &str,
-        list: fn(&Self, &str) -> Result<Vec<T>, JanitorError>,
-        delete: fn(&Self, &T) -> Result<CommandOutput, JanitorError>,
-    ) -> Result<usize, JanitorError> {
-        let items = list(self, tag)?;
-        for item in &items {
-            delete(self, item)?;
+    /// The check covers untagged volumes too: a tagged test server may use an
+    /// existing configured cache that has no test-run tag. A missing
+    /// attachment list is unknown, so the sweep refuses rather than deleting
+    /// the server.
+    fn ensure_no_tagged_server_attachments(
+        servers: &[ScwServer],
+        volumes: &[ScwVolume],
+    ) -> Result<(), JanitorError> {
+        let server_ids = servers
+            .iter()
+            .map(|server| server.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        for volume in volumes {
+            let Some(references) = &volume.references else {
+                return Err(JanitorError::AttachmentUnknown {
+                    volume_id: volume.id.clone(),
+                });
+            };
+            let attached = references.iter().find_map(|reference| {
+                reference
+                    .product_resource_id
+                    .as_deref()
+                    .filter(|id| server_ids.contains(id))
+            });
+            if let Some(id) = attached {
+                return Err(JanitorError::VolumeAttached {
+                    volume_id: volume.id.clone(),
+                    references: vec![id.to_owned()],
+                });
+            }
         }
-        Ok(items.len())
-    }
-
-    /// Deletes every server carrying `tag`.
-    fn delete_tagged_servers(&self, tag: &str) -> Result<usize, JanitorError> {
-        self.delete_tagged(tag, Self::list_tagged_servers, Self::delete_server)
+        Ok(())
     }
 
     /// Fails unless every listed volume is known to be detached.

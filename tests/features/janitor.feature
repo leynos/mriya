@@ -27,6 +27,13 @@ Feature: Scaleway test-run janitor
     Then the janitor reports an attached-volume error
     And no server or volume delete is issued
 
+  Scenario: Refuse to delete a tagged server with an untagged cache
+    Given a configured janitor for project "project" and test run "run-1"
+    And scw lists a tagged server with an untagged attached volume
+    When I run the janitor sweep
+    Then the janitor reports an attached-volume error
+    And no server or volume delete is issued
+
   Scenario: Refuse a volume whose attachment state is missing
     Given a configured janitor for project "project" and test run "run-1"
     And scw lists a tagged volume without attachment state

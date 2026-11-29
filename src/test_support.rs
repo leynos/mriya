@@ -288,21 +288,41 @@ pub fn json_servers(servers: &[(&str, &str, &[&str])]) -> String {
 }
 
 /// Produces a volume listing whose one volume is attached to `resource_id`.
+///
+/// The tuple is `(id, zone, optional tag, resource_id)`.
 #[must_use]
-pub fn json_volume_attached(id: &str, zone: &str, tag: &str, resource_id: &str) -> String {
+fn json_volume_with_reference(volume: (&str, &str, Option<&str>, &str)) -> String {
+    let (id, zone, tag, resource_id) = volume;
+    let tags = tag.map_or_else(String::new, |value| format!("\"{value}\""));
     format!(
         concat!(
             "{{\"volumes\":[{{\"id\":\"{id}\",\"zone\":\"{zone}\",",
-            "\"tags\":[\"{tag}\"],\"references\":[{{\"id\":\"ref-1\",",
+            "\"tags\":[{tags}],\"references\":[{{\"id\":\"ref-1\",",
             "\"product_resource_type\":\"instance_server\",",
             "\"product_resource_id\":\"{resource_id}\",",
             "\"status\":\"attached\"}}]}}],\"total_count\":1}}"
         ),
         id = id,
         zone = zone,
-        tag = tag,
+        tags = tags,
         resource_id = resource_id,
     )
+}
+
+/// Produces a volume listing whose one tagged volume is attached to
+/// `resource_id`.
+#[must_use]
+pub fn json_volume_attached(id: &str, zone: &str, tag: &str, resource_id: &str) -> String {
+    json_volume_with_reference((id, zone, Some(tag), resource_id))
+}
+
+/// Produces a listing whose one untagged volume is attached to `resource_id`.
+///
+/// The tuple is `(id, zone, resource_id)`.
+#[must_use]
+pub fn json_volume_attached_untagged(volume: (&str, &str, &str)) -> String {
+    let (id, zone, resource_id) = volume;
+    json_volume_with_reference((id, zone, None, resource_id))
 }
 
 /// Produces a volume listing that omits the attachment state.

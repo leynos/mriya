@@ -35,6 +35,7 @@ case "$*" in
     ;;
   *test*)
     if [ "$FAKE_MODE" = "test-fail" ]; then exit 7; fi
+    if [ "$FAKE_MODE" = "interrupt-test" ]; then exec sleep 30; fi
     exit 0
     ;;
 esac
@@ -55,8 +56,8 @@ def recipe_lines() -> list[str]:
     return recipe
 
 
-def run_recipe(tmp_path: Path, mode: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
-    """Run the extracted recipe with fake tools in ``mode``."""
+def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Path]:
+    """Write the fake tools and the extracted recipe, and return its paths."""
     fake_dir = tmp_path / "bin"
     fake_dir.mkdir()
     cargo = fake_dir / "cargo"
@@ -81,6 +82,12 @@ def run_recipe(tmp_path: Path, mode: str) -> tuple[subprocess.CompletedProcess[s
         "FAKE_MODE": mode,
         "FAKE_CALLS": str(calls),
     }
+    return script, env, calls
+
+
+def run_recipe(tmp_path: Path, mode: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the extracted recipe with fake tools in ``mode``."""
+    script, env, calls = prepare_recipe(tmp_path, mode)
     result = subprocess.run(
         ["/bin/bash", str(script)],
         env=env,
@@ -114,3 +121,34 @@ def test_live_suite_recipe_statuses(
     assert all(call.startswith(f"{STANDARD_RUSTFLAGS} | ") for call in calls), calls
     if mode == "pre-fail":
         assert not any(" test " in f" {call} " for call in calls), calls
+
+def test_interrupt_runs_the_final_sweep(tmp_path: Path) -> None:
+    """SIGTERM stops the test process and still sweeps before exiting."""
+    import signal
+    import time
+
+    script, env, calls = prepare_recipe(tmp_path, "interrupt-test")
+    process = subprocess.Popen(
+        ["/bin/bash", str(script)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            recorded = calls.read_text(encoding="utf-8") if calls.exists() else ""
+            if "test" in recorded:
+                break
+            time.sleep(0.05)
+        process.send_signal(signal.SIGTERM)
+        _stdout, _stderr = process.communicate(timeout=15)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    recorded = calls.read_text(encoding="utf-8").splitlines()
+    assert process.returncode == 143, recorded
+    assert sum("--bin mriya-janitor" in line for line in recorded) == 2, recorded
+    assert any(" test " in f" {line} " for line in recorded), recorded

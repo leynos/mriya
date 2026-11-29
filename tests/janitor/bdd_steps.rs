@@ -5,6 +5,7 @@ use mriya::{
     test_support::{
         json_servers,
         json_volume_attached,
+        json_volume_attached_untagged,
         json_volume_without_references,
         json_volumes,
     },
@@ -102,20 +103,20 @@ fn scw_lists_tagged_resources(
     };
     let tag = config.test_run_tag();
 
-    // The sweep checks volume attachments before it deletes anything.
-    janitor_context.runner.push_output(
-        Some(0),
-        json_volumes(&[
-            ("vol-a", "fr-par-1", &[tag.as_str()]),
-            ("vol-b", "fr-par-1", &[]),
-        ]),
-        "",
-    );
+    // The sweep lists servers, then every volume, before deleting anything.
     janitor_context.runner.push_output(
         Some(0),
         json_servers(&[
             ("srv-a", "fr-par-1", &["mriya", "ephemeral", tag.as_str()]),
             ("srv-b", "fr-par-1", &["mriya", "ephemeral"]),
+        ]),
+        "",
+    );
+    janitor_context.runner.push_output(
+        Some(0),
+        json_volumes(&[
+            ("vol-a", "fr-par-1", &[tag.as_str()]),
+            ("vol-b", "fr-par-1", &[]),
         ]),
         "",
     );
@@ -142,19 +143,17 @@ fn push_attached_volume(
         )));
     };
     let tag = config.test_run_tag();
+    let servers = if with_server {
+        json_servers(&[("srv-a", "fr-par-1", &[tag.as_str()])])
+    } else {
+        json_servers(&[])
+    };
+    janitor_context.runner.push_output(Some(0), servers, "");
     janitor_context.runner.push_output(
         Some(0),
         json_volume_attached("vol-a", "fr-par-1", tag.as_str(), "srv-a"),
         "",
     );
-    if with_server {
-        // A server listing must not be reached before the attachment check.
-        janitor_context.runner.push_output(
-            Some(0),
-            json_servers(&[("srv-a", "fr-par-1", &[tag.as_str()])]),
-            "",
-        );
-    }
     Ok(janitor_context)
 }
 
@@ -176,6 +175,29 @@ fn assert_failure_contains(
             "expected an error containing {needle:?}, got: {message}"
         )))
     }
+}
+
+#[given("scw lists a tagged server with an untagged attached volume")]
+fn scw_lists_tagged_server_with_untagged_volume(
+    janitor_context: JanitorContext,
+) -> Result<JanitorContext, StepError> {
+    let Some(config) = janitor_context.config.as_ref() else {
+        return Err(StepError::Assertion(String::from(
+            "test setup requires configured janitor",
+        )));
+    };
+    let tag = config.test_run_tag();
+    janitor_context.runner.push_output(
+        Some(0),
+        json_servers(&[("srv-a", "fr-par-1", &[tag.as_str()])]),
+        "",
+    );
+    janitor_context.runner.push_output(
+        Some(0),
+        json_volume_attached_untagged(("vol-a", "fr-par-1", "srv-a")),
+        "",
+    );
+    Ok(janitor_context)
 }
 
 #[then("the janitor reports an attached-volume error")]
@@ -214,14 +236,14 @@ fn scw_lists_remaining_server(
     };
     let tag = config.test_run_tag();
 
-    janitor_context
-        .runner
-        .push_output(Some(0), json_volumes(&[]), "");
     janitor_context.runner.push_output(
         Some(0),
         json_servers(&[("srv-a", "fr-par-1", &[tag.as_str()])]),
         "",
     );
+    janitor_context
+        .runner
+        .push_output(Some(0), json_volumes(&[]), "");
     janitor_context.runner.push_success(); // delete server
     // post: server still present
     janitor_context.runner.push_output(
@@ -253,6 +275,9 @@ fn scw_lists_volume_without_state(
         )));
     };
     let tag = config.test_run_tag();
+    janitor_context
+        .runner
+        .push_output(Some(0), json_servers(&[]), "");
     janitor_context.runner.push_output(
         Some(0),
         json_volume_without_references("vol-a", "fr-par-1", tag.as_str()),
