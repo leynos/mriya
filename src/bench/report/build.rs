@@ -274,6 +274,7 @@ pub fn build_report(
     let mut upper_bounds = Vec::new();
     note_upper_bounds(campaign, sheet, &mut upper_bounds);
     note_retained_scope(campaign, &mut incomplete_totals);
+    super::notes::note_partial_failures(campaign, &mut incomplete_totals);
     let mut comparability_problems = Vec::new();
     for (workload_id, result) in flat {
         workloads.entry(workload_id).or_default().push(result);

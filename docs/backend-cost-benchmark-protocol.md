@@ -322,6 +322,12 @@ every identifier it could not verify gone and stops. A retained cache volume is
 never deleted by a campaign teardown, and it is tagged outside the campaign tag
 so it cannot be swept.
 
+A failed attempt that still has measurements is written as an `attempt-failure`
+record carrying its lifetime, outcome, phase observations, provider and cleanup
+status. It is kept out of equal-work comparisons, and a report that omits its
+cost labels its totals incomplete. A partial failure is a cleanup doubt until
+its campaign-tagged resources are re-listed.
+
 ### 10.1 Known limits of the in-repo Scaleway adapter
 
 The in-repo adapter records what it can measure and states the rest as limits;

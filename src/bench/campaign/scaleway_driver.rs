@@ -150,11 +150,12 @@ impl ScalewayDriver {
             // A delete that failed names the resource it could not remove, so
             // the harness can write an actionable residual instead of only a
             // message.
-            Err(crate::janitor::JanitorError::DeleteFailed { resource_ids, .. }) => {
-                Ok(SweepReport {
-                    residual_ids: resource_ids,
-                })
-            }
+            Err(
+                crate::janitor::JanitorError::DeleteFailed { resource_ids, .. }
+                | crate::janitor::JanitorError::NotClean { resource_ids, .. },
+            ) => Ok(SweepReport {
+                residual_ids: resource_ids,
+            }),
             Err(err) => Err(err.to_string()),
         }
     }
@@ -170,7 +171,9 @@ impl ScalewayDriver {
             super::ports::AttemptFailure {
                 reason,
                 resource_ids: context.measured.resource_ids.clone(),
-                allocation_uncertain: false,
+                // The instance is gone, but the tagged resources have not been
+                // re-listed, so cleanup is not yet verified.
+                allocation_uncertain: true,
                 partial: Some(Box::new(partial_failure(context))),
             }
         })
@@ -374,7 +377,7 @@ fn partial_failure(context: PartialContext<'_>) -> crate::bench::record::Partial
         outcome: Some(outcome_of(&measured.output)),
         phases,
         reason: String::from("the pre-workload probe could not be read"),
-        cleanup_verified: true,
+        cleanup_verified: false,
     }
 }
 

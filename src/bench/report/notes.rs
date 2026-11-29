@@ -94,3 +94,15 @@ pub(super) fn note_retained_scope(campaign: &Campaign, notes: &mut Vec<String>) 
         ));
     }
 }
+
+/// States that partial failures are not priced.
+pub(super) fn note_partial_failures(campaign: &Campaign, notes: &mut Vec<String>) {
+    let count = campaign.partial_failures.len();
+    if count == 0 {
+        return;
+    }
+    notes.push(format!(
+        "{count} attempt(s) failed before a complete record could be written; their available \
+         costs are not priced in these totals"
+    ));
+}

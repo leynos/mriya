@@ -346,10 +346,14 @@ from `make test` or CI.
   redacted; the transfer pin includes symlink targets; and a price sheet must
   declare `unpriced_extras` explicitly. The protocol now says both sheet-backed
   and sheet-free budgets are estimates, not verified caps.
-- [ ] Blocked: the assessment requires a new persisted partial-failure record
-  kind and provider inventory/pricing for flexible IPs and snapshots. Both are
-  persistent-format and adapter-conformance design decisions outside the
-  current schema; they need approval before implementation.
+- [x] 2026-11-29: Added the persisted `attempt-failure` record kind with the
+  available lifetime, outcome, phase observations, provider and cleanup status.
+  A partial attempt remains a cleanup doubt until its tagged resources are
+  re-listed, and the report labels totals that omit partial-failure costs as
+  incomplete.
+- [ ] Open: flexible-IP inventory, attach timing and snapshot/IP pricing remain
+  adapter-conformance limits recorded in the protocol; no paid campaign has
+  verified them.
 
 ## Surprises & Discoveries
 
