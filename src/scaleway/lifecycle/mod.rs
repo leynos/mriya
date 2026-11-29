@@ -7,6 +7,7 @@ mod create;
 mod http;
 
 pub(in crate::scaleway) use http::ListQuery;
+pub(in crate::scaleway) use volume_types::CacheAttachment;
 mod image;
 mod instances;
 mod ips;
@@ -16,6 +17,7 @@ mod reconcile;
 pub(in crate::scaleway) mod records;
 mod volume_attach;
 mod volume_create;
+mod volume_types;
 pub(in crate::scaleway) mod volumes;
 mod wait;
 

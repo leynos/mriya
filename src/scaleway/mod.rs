@@ -27,7 +27,7 @@ use crate::{
     config::ScalewayConfig,
     janitor::TEST_RUN_ID_ENV,
     ownership::{Disposition, ResourceLedger, ResourceRef},
-    scaleway::lifecycle::{records::record_server_creation, volumes::CacheAttachment},
+    scaleway::lifecycle::{CacheAttachment, records::record_server_creation},
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 

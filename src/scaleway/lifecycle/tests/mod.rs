@@ -171,4 +171,5 @@ mod inventory;
 mod network;
 mod properties;
 mod reconcile;
+mod volume_create;
 mod volumes;
