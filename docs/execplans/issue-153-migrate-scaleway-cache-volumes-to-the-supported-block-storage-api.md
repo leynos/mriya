@@ -134,8 +134,9 @@ Invariants:
    a response with no attachment state fails the sweep and names the volume;
    nothing is deleted first. The live-suite target fails when either sweep
    fails, preserves a test failure in preference to a sweep failure, stops the
-   whole test process group before sweeping, and runs the final sweep after a
-   catchable interruption in any phase.
+   whole test process group (bounded `SIGTERM` then `SIGKILL`) before sweeping,
+   retries an interrupted sweep once, and fails closed with manual-cleanup
+   instructions when the group cannot be confirmed gone.
 
 Methods and artefacts:
 
@@ -159,9 +160,10 @@ Methods and artefacts:
   against fake `uuidgen`, `scw` and `cargo` executables; it asserts that a
   failed pre-test sweep stops before the tests, a failed test still runs the
   final sweep, each failure's status is the one reported, every cargo call
-  keeps the standard `RUSTFLAGS`, a test child process is gone before the final
-  sweep, and a SIGTERM during the pre-sweep, tests or final sweep exits 143
-  while running the cleanup it can.
+  keeps the standard `RUSTFLAGS`, a test child process (including one that
+  ignores `SIGTERM`) is gone before the final sweep, a SIGTERM during the
+  pre-sweep or tests still runs a final sweep, a SIGTERM during the final sweep
+  retries it once, and each interruption exits 143.
 - Live persistence: opt-in `tests/scaleway_cache_volume.rs` writes sentinel A
   on VM 1, reads it and writes B on VM 2, and reads B on VM 3.
 
@@ -374,6 +376,14 @@ updates.
   pre-sweep skips the tests and a signal during the final sweep is reported;
   and a volume reference without a resource ID is treated as unknown, with a
   unit test asserting that no delete follows.
+- [x] 2026-11-29: An eighth assessment round found two interruption gaps, both
+  fixed: process-group cleanup uses a bounded `SIGTERM`, then `SIGKILL`, then
+  verifies the group is gone; if it cannot be confirmed, the recipe prints the
+  test-run ID and manual janitor command and exits non-zero instead of sweeping
+  under a live process tree. An interrupted pre-sweep or final sweep now runs
+  one replacement sweep, with an interruption counter distinguishing a new
+  signal from one already recorded. Contract tests cover a `SIGTERM`-resistant
+  child and the replacement sweeps.
 
 ## Surprises & discoveries
 
@@ -606,3 +616,7 @@ and the interruption-aware live-suite recipe.
 Revision 12 (29 November 2026) records the seventh assessment round: the phase
 process groups and child reaping, the per-phase interruption checks, and the
 fail-closed incomplete reference.
+
+Revision 13 (29 November 2026) records the eighth assessment round: the bounded
+process-group escalation, the fail-closed manual-cleanup path, and the
+replacement sweeps after an interrupted phase.

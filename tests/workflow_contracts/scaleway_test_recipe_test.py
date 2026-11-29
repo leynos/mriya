@@ -33,7 +33,11 @@ case "$*" in
     if [ "$FAKE_MODE" = "pre-fail" ] && [ "$count" -eq 0 ]; then exit 3; fi
     if [ "$FAKE_MODE" = "post-fail" ] && [ "$count" -ge 2 ]; then exit 4; fi
     if [ "$FAKE_MODE" = "pre-slow" ] && [ "$count" -eq 0 ]; then exec sleep 30; fi
-    if [ "$FAKE_MODE" = "post-slow" ] && [ "$count" -ge 2 ]; then exec sleep 30; fi
+    if [ "$FAKE_MODE" = "post-slow" ] && [ "$count" -eq 2 ]; then exec sleep 30; fi
+    if [ "$FAKE_MODE" = "resistant-child" ] && [ "$count" -ge 2 ]; then
+      child=$(cat "${FAKE_CHILD_PID:?}")
+      if kill -0 "$child" 2>/dev/null; then : > "${FAKE_CHILD_ALIVE:?}"; fi
+    fi
     exit 0
     ;;
   *test*)
@@ -41,6 +45,11 @@ case "$*" in
     if [ "$FAKE_MODE" = "interrupt-test" ]; then exec sleep 30; fi
     if [ "$FAKE_MODE" = "child-test" ]; then
       sleep 30 &
+      printf '%s\\n' "$!" > "${FAKE_CHILD_PID:?}"
+      exit 0
+    fi
+    if [ "$FAKE_MODE" = "resistant-child" ]; then
+      ( trap '' TERM; sleep 30 ) &
       printf '%s\\n' "$!" > "${FAKE_CHILD_PID:?}"
       exit 0
     fi
@@ -90,6 +99,7 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
         "FAKE_MODE": mode,
         "FAKE_CALLS": str(calls),
         "FAKE_CHILD_PID": str(tmp_path / "child-pid"),
+        "FAKE_CHILD_ALIVE": str(tmp_path / "child-alive"),
     }
     return script, env, calls
 
@@ -206,6 +216,7 @@ def test_interrupt_during_the_pre_sweep_skips_the_tests(tmp_path: Path) -> None:
     status, recorded = interrupt_recipe(tmp_path, "pre-slow", bool)
     assert status == 143, recorded
     assert not any(" test " in f" {line} " for line in recorded), recorded
+    assert sum("--bin mriya-janitor" in line for line in recorded) == 2, recorded
 
 
 def test_interrupt_during_the_final_sweep_is_reported(tmp_path: Path) -> None:
@@ -216,14 +227,12 @@ def test_interrupt_during_the_final_sweep_is_reported(tmp_path: Path) -> None:
         lambda lines: sum("--bin mriya-janitor" in line for line in lines) == 2,
     )
     assert status == 143, recorded
-    assert sum("--bin mriya-janitor" in line for line in recorded) == 2, recorded
+    assert sum("--bin mriya-janitor" in line for line in recorded) == 3, recorded
 
 
-def test_child_process_tree_is_stopped_before_the_sweep(tmp_path: Path) -> None:
-    """A test executable left behind by cargo is killed before the final sweep."""
-    import os
-
-    process, calls = start_recipe("child-test", tmp_path)
+def finished_recipe(tmp_path: Path, mode: str) -> tuple[int, list[str], str]:
+    """Run the recipe to completion and return its status, calls and child PID."""
+    process, calls = start_recipe(mode, tmp_path)
     try:
         _stdout, _stderr = process.communicate(timeout=20)
     finally:
@@ -231,10 +240,29 @@ def test_child_process_tree_is_stopped_before_the_sweep(tmp_path: Path) -> None:
             process.kill()
             process.communicate()
     recorded = calls.read_text(encoding="utf-8").splitlines()
-    assert process.returncode == 0, recorded
-    child_pid = int((tmp_path / "child-pid").read_text(encoding="utf-8"))
+    child_pid = (tmp_path / "child-pid").read_text(encoding="utf-8")
+    return process.returncode or 0, recorded, child_pid
+
+
+def assert_child_stopped(tmp_path: Path, mode: str) -> None:
+    """Assert the fake test's child is gone and the sweep saw it gone."""
+    import os
+
+    status, recorded, child_pid = finished_recipe(tmp_path, mode)
+    assert status == 0, recorded
+    assert not (tmp_path / "child-alive").exists(), recorded
     try:
-        os.kill(child_pid, 0)
+        os.kill(int(child_pid), 0)
     except ProcessLookupError:
         return
     raise AssertionError(f"test child {child_pid} survived the final sweep")
+
+
+def test_child_process_tree_is_stopped_before_the_sweep(tmp_path: Path) -> None:
+    """A test executable left behind by cargo is killed before the final sweep."""
+    assert_child_stopped(tmp_path, "child-test")
+
+
+def test_a_sigterm_resistant_child_is_killed_before_the_sweep(tmp_path: Path) -> None:
+    """The post-sweep sees no surviving child, so SIGKILL escalation works."""
+    assert_child_stopped(tmp_path, "resistant-child")
