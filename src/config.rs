@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::{
     backend::InstanceRequest,
     cloud_init::{CloudInitError, resolve_cloud_init_user_data_with_env},
+    config_store::{ConfigStore, ConfigWriter},
 };
 
 /// TOML section name for Scaleway configuration.
@@ -141,7 +142,8 @@ impl ScalewayConfig {
     ///
     /// Returns [`ConfigError::Parse`] when the loader fails to merge sources.
     pub fn load_from_sources() -> Result<Self, ConfigError> {
-        Self::load().map_err(|err| ConfigError::Parse(err.to_string()))
+        let config = Self::load().map_err(|err| ConfigError::Parse(err.to_string()))?;
+        config.with_file_volume_id(&ConfigStore::new())
     }
 
     /// Loads configuration without attempting to parse CLI arguments. Values
@@ -151,8 +153,30 @@ impl ScalewayConfig {
     ///
     /// Returns [`ConfigError::Parse`] when the merge fails.
     pub fn load_without_cli_args() -> Result<Self, ConfigError> {
-        Self::load_from_iter([std::ffi::OsString::from("mriya")])
-            .map_err(|err| ConfigError::Parse(err.to_string()))
+        let config = Self::load_from_iter([std::ffi::OsString::from("mriya")])
+            .map_err(|err| ConfigError::Parse(err.to_string()))?;
+        config.with_file_volume_id(&ConfigStore::new())
+    }
+
+    /// Fills the volume ID from the configuration file when no source set it.
+    ///
+    /// The derived loader merges the file at its root and does not read the
+    /// documented `[scaleway]` table (issue #195). Without this step a volume
+    /// recorded by `mriya init` would be invisible to the next run. An
+    /// environment or CLI value already present is left unchanged, so the
+    /// documented precedence holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Parse`] when the configuration file cannot be
+    /// read or parsed.
+    pub fn with_file_volume_id(mut self, store: &ConfigStore) -> Result<Self, ConfigError> {
+        if self.default_volume_id.is_none() {
+            self.default_volume_id = store
+                .current_volume_id()
+                .map_err(|err| ConfigError::Parse(err.to_string()))?;
+        }
+        Ok(self)
     }
 
     /// Builds an [`InstanceRequest`] using the configured defaults.

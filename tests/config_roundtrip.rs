@@ -1,0 +1,139 @@
+//! Round-trip tests for the documented configuration sections.
+//!
+//! The derived loader merges a configuration file at its root, so the
+//! `[scaleway]` and `[init]` tables need an explicit read (issue #195). These
+//! tests write a real file through [`ConfigStore`] and read it back through
+//! the same overlay the CLI loaders apply.
+
+use camino::Utf8PathBuf;
+use mriya::{ConfigStore, ConfigWriter, InitConfig, ScalewayConfig};
+use ortho_config::ConfigDiscovery;
+use tempfile::TempDir;
+
+/// Application name used by the production discovery settings.
+const APP_NAME: &str = "mriya";
+/// Environment variable that overrides the configuration path.
+const CONFIG_ENV_VAR: &str = "MRIYA_CONFIG_PATH";
+/// File name searched for in the configuration directories.
+const CONFIG_FILE_NAME: &str = "mriya.toml";
+/// Hidden file name searched for in the home directory.
+const DOTFILE_NAME: &str = ".mriya.toml";
+/// File name searched for in the project directory.
+const PROJECT_FILE_NAME: &str = "mriya.toml";
+
+/// Builds a store whose discovery is confined to `dir`.
+fn store_for(dir: &TempDir) -> Result<ConfigStore, String> {
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+        .map_err(|path| format!("temp path is not UTF-8: {}", path.display()))?;
+    let discovery = ConfigDiscovery::builder(APP_NAME)
+        .env_var(CONFIG_ENV_VAR)
+        .config_file_name(CONFIG_FILE_NAME)
+        .dotfile_name(DOTFILE_NAME)
+        .project_file_name(PROJECT_FILE_NAME)
+        .clear_project_roots()
+        .add_project_root(root)
+        .build();
+    Ok(ConfigStore::with_discovery(discovery))
+}
+
+/// Builds a Scaleway configuration with no volume ID.
+fn config_without_volume() -> ScalewayConfig {
+    ScalewayConfig {
+        access_key: None,
+        secret_key: String::from("dummy"),
+        default_organization_id: None,
+        default_project_id: String::from("11111111-2222-3333-4444-555555555555"),
+        default_zone: String::from("fr-par-1"),
+        default_instance_type: String::from("DEV1-S"),
+        default_image: String::from("Ubuntu 24.04 Noble Numbat"),
+        default_architecture: String::from("x86_64"),
+        default_volume_id: None,
+        cloud_init_user_data: None,
+        cloud_init_user_data_file: None,
+    }
+}
+
+/// Writes `contents` to the project configuration file.
+fn write_config(dir: &TempDir, contents: &str) -> std::io::Result<()> {
+    std::fs::write(dir.path().join(CONFIG_FILE_NAME), contents)
+}
+
+#[test]
+fn volume_id_written_by_init_loads_for_run() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = store_for(&dir).expect("store");
+    let volume_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    store
+        .write_volume_id(volume_id, true)
+        .expect("write volume id");
+
+    let loaded = config_without_volume()
+        .with_file_volume_id(&store)
+        .expect("load config");
+    assert_eq!(loaded.default_volume_id.as_deref(), Some(volume_id));
+}
+
+#[test]
+fn an_explicit_volume_id_wins_over_the_file() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = store_for(&dir).expect("store");
+    store
+        .write_volume_id("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", true)
+        .expect("write volume id");
+
+    let mut config = config_without_volume();
+    config.default_volume_id = Some(String::from("ffffffff-1111-2222-3333-444444444444"));
+    let loaded = config.with_file_volume_id(&store).expect("load config");
+    assert_eq!(
+        loaded.default_volume_id.as_deref(),
+        Some("ffffffff-1111-2222-3333-444444444444")
+    );
+}
+
+#[test]
+fn init_settings_load_from_the_documented_section() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = store_for(&dir).expect("store");
+    write_config(
+        &dir,
+        concat!(
+            "[init]\n",
+            "volume_size_gb = 42\n",
+            "volume_tier = \"sbs_15k\"\n",
+        ),
+    )
+    .expect("write config");
+
+    let mut env = mockable::MockEnv::new();
+    env.expect_raw()
+        .returning(|_| Err(std::env::VarError::NotPresent));
+    let loaded = InitConfig {
+        volume_size_gb: 20,
+        volume_tier: String::from("sbs_5k"),
+    }
+    .with_file_settings(&store, &env)
+    .expect("load init config");
+    assert_eq!(loaded.volume_size_gb, 42);
+    assert_eq!(loaded.volume_tier, "sbs_15k");
+}
+
+#[test]
+fn an_environment_size_wins_over_the_file() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = store_for(&dir).expect("store");
+    write_config(&dir, "[init]\nvolume_size_gb = 42\n").expect("write config");
+
+    let mut env = mockable::MockEnv::new();
+    env.expect_raw().returning(|key| match key {
+        "MRIYA_INIT_VOLUME_SIZE_GB" => Ok(String::from("7")),
+        _ => Err(std::env::VarError::NotPresent),
+    });
+    let loaded = InitConfig {
+        volume_size_gb: 7,
+        volume_tier: String::from("sbs_5k"),
+    }
+    .with_file_settings(&store, &env)
+    .expect("load init config");
+    assert_eq!(loaded.volume_size_gb, 7);
+}

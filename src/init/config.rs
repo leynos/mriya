@@ -6,7 +6,15 @@ use ortho_config::OrthoConfig;
 use serde::Deserialize;
 
 use super::error::InitConfigError;
-use crate::volume::{MIN_VOLUME_SIZE_GB, VolumeTier};
+use crate::{
+    config_store::ConfigStore,
+    volume::{MIN_VOLUME_SIZE_GB, VolumeTier},
+};
+
+/// Environment variable that overrides the volume size.
+const SIZE_ENV_VAR: &str = "MRIYA_INIT_VOLUME_SIZE_GB";
+/// Environment variable that overrides the storage tier.
+const TIER_ENV_VAR: &str = "MRIYA_INIT_VOLUME_TIER";
 
 /// Init-specific configuration values layered via `OrthoConfig`.
 #[derive(Clone, Debug, Deserialize, OrthoConfig, PartialEq, Eq)]
@@ -40,8 +48,44 @@ impl InitConfig {
     ///
     /// Returns [`InitConfigError::Parse`] when merging sources fails.
     pub fn load_without_cli_args() -> Result<Self, InitConfigError> {
-        Self::load_from_iter([OsString::from("mriya")])
-            .map_err(|err| InitConfigError::Parse(err.to_string()))
+        let config = Self::load_from_iter([OsString::from("mriya")])
+            .map_err(|err| InitConfigError::Parse(err.to_string()))?;
+        config.with_file_settings(&ConfigStore::new(), &mockable::DefaultEnv)
+    }
+
+    /// Applies `[init]` values from the configuration file.
+    ///
+    /// The derived loader merges the file at its root and does not read the
+    /// documented `[init]` table (issue #195). A field whose environment
+    /// variable is set keeps the value the loader gave it, so the documented
+    /// precedence holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InitConfigError::Parse`] when the configuration file cannot be
+    /// read or parsed.
+    pub fn with_file_settings(
+        mut self,
+        store: &ConfigStore,
+        env: &impl mockable::Env,
+    ) -> Result<Self, InitConfigError> {
+        let Some(settings) = store
+            .init_settings()
+            .map_err(|err| InitConfigError::Parse(err.to_string()))?
+        else {
+            return Ok(self);
+        };
+        if env.raw(SIZE_ENV_VAR).is_err()
+            && let Some(size) = settings.volume_size_gb
+        {
+            self.volume_size_gb = size;
+        }
+        if env.raw(TIER_ENV_VAR).is_err()
+            && let Some(tier) = settings.volume_tier
+        {
+            self.volume_tier = tier;
+        }
+        Ok(self)
     }
 
     /// Validates init configuration.

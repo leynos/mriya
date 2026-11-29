@@ -26,6 +26,12 @@ const PROJECT_FILE_NAME: &str = "mriya.toml";
 const SCALEWAY_SECTION: &str = "scaleway";
 /// Key within the table that records the cache volume ID.
 const VOLUME_KEY: &str = "default_volume_id";
+/// TOML table that holds the initialisation settings.
+const INIT_SECTION: &str = "init";
+/// Key within the init table that records the volume size.
+const INIT_SIZE_KEY: &str = "volume_size_gb";
+/// Key within the init table that records the storage tier.
+const INIT_TIER_KEY: &str = "volume_tier";
 /// Lock file that serializes the read-check-publish sequence.
 ///
 /// The lock is taken with `flock`, so the name is only used where advisory
@@ -151,6 +157,19 @@ pub trait ConfigWriter {
     ) -> Result<Utf8PathBuf, ConfigStoreError>;
 }
 
+/// Documented `[init]` settings read from the configuration file.
+///
+/// The derived configuration loader merges the file at its root and does not
+/// read TOML sections (issue #195), so the init command reads these keys
+/// directly and applies them when the environment does not override them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct InitSettings {
+    /// `init.volume_size_gb`, when the file provides it.
+    pub volume_size_gb: Option<u32>,
+    /// `init.volume_tier`, when the file provides it.
+    pub volume_tier: Option<String>,
+}
+
 /// Updates `mriya.toml` using `OrthoConfig`'s discovery search order.
 #[derive(Clone, Debug)]
 pub struct ConfigStore {
@@ -175,6 +194,46 @@ impl ConfigStore {
     /// Builds a config store using an explicit discovery configuration.
     #[must_use]
     pub const fn with_discovery(discovery: ConfigDiscovery) -> Self { Self { discovery } }
+
+    /// Reads the documented `[init]` settings from the discovered file.
+    ///
+    /// Returns `None` when no candidate file exists or the file has no
+    /// `[init]` table. For example, a file holding
+    /// `[init]\nvolume_size_gb = 42\nvolume_tier = "sbs_15k"` yields both
+    /// values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigStoreError`] when the file cannot be read or parsed, or
+    /// when a key has the wrong type or an out-of-range size.
+    pub fn init_settings(&self) -> Result<Option<InitSettings>, ConfigStoreError> {
+        let target = self.resolve_target()?;
+        if !target.exists {
+            return Ok(None);
+        }
+        let contents = read_config(&target.path)?;
+        let value = parse_toml(&target.path, &contents)?;
+        let table = value
+            .as_table()
+            .ok_or_else(|| ConfigStoreError::InvalidStructure {
+                path: target.path.clone(),
+                message: String::from("configuration root is not a table"),
+            })?;
+        let Some(raw_section) = table.get(INIT_SECTION) else {
+            return Ok(None);
+        };
+        let init_table =
+            raw_section
+                .as_table()
+                .ok_or_else(|| ConfigStoreError::InvalidStructure {
+                    path: target.path.clone(),
+                    message: format!("[{INIT_SECTION}] must be a table"),
+                })?;
+        Ok(Some(InitSettings {
+            volume_size_gb: read_init_size(&target.path, init_table)?,
+            volume_tier: read_init_tier(&target.path, init_table)?,
+        }))
+    }
 
     /// Picks the first discovered candidate that exists, or the last candidate
     /// (marked as not existing) when none do.
@@ -336,6 +395,53 @@ fn write_volume_id_value(
         toml::Value::String(volume_id.trim().to_owned()),
     );
     Ok(())
+}
+
+/// Reads `init.volume_size_gb` as a non-negative integer that fits `u32`.
+///
+/// # Errors
+///
+/// Returns `InvalidStructure` when the value is not an integer or exceeds the
+/// type's range.
+fn read_init_size(
+    path: &Utf8Path,
+    section: &toml::value::Table,
+) -> Result<Option<u32>, ConfigStoreError> {
+    let Some(raw) = section.get(INIT_SIZE_KEY) else {
+        return Ok(None);
+    };
+    let number = raw
+        .as_integer()
+        .ok_or_else(|| ConfigStoreError::InvalidStructure {
+            path: path.to_path_buf(),
+            message: format!("{INIT_SECTION}.{INIT_SIZE_KEY} must be an integer"),
+        })?;
+    u32::try_from(number)
+        .map(Some)
+        .map_err(|_| ConfigStoreError::InvalidStructure {
+            path: path.to_path_buf(),
+            message: format!("{INIT_SECTION}.{INIT_SIZE_KEY} is out of range"),
+        })
+}
+
+/// Reads `init.volume_tier` as text.
+///
+/// # Errors
+///
+/// Returns `InvalidStructure` when the value is not a string.
+fn read_init_tier(
+    path: &Utf8Path,
+    section: &toml::value::Table,
+) -> Result<Option<String>, ConfigStoreError> {
+    let Some(raw) = section.get(INIT_TIER_KEY) else {
+        return Ok(None);
+    };
+    raw.as_str()
+        .map(|tier| Some(tier.to_owned()))
+        .ok_or_else(|| ConfigStoreError::InvalidStructure {
+            path: path.to_path_buf(),
+            message: format!("{INIT_SECTION}.{INIT_TIER_KEY} must be a string"),
+        })
 }
 
 #[cfg(test)]
