@@ -135,10 +135,12 @@ See the [roadmap](docs/roadmap.md) for the phased plan behind each item, and the
 ### Cleanup: what is and is not verified
 
 Cleanup works from an ownership ledger rather than a single server handle.
-Every allocation is recorded as soon as the provider confirms it, and the
-ledger is persisted to a recovery journal before the first create request. On
-success, remote failure, readiness or sync failure, cancellation, and partial
-provisioning, cleanup:
+Every allocation the provider reports is recorded as soon as it is confirmed,
+and the ledger is persisted to a recovery journal before the first create
+request. Cleanup also recovers an unrecorded boot volume from the server's own
+volume map, so a crash between recording the server and its root cannot leave
+the root behind. On success, remote failure, readiness or sync failure,
+cancellation, and partial provisioning, cleanup:
 
 1. powers the server off and waits until the provider reports `stopped`;
 2. detaches retained and borrowed volumes and verifies the detachment;

@@ -44,7 +44,9 @@ constrained:
 - exactly **one VM per run**,
 - **ephemeral by default** (VMs never persist across runs),
 - a **Git-aware rsync** of the current working tree,
-- a single remote command whose exit status becomes `mriya`’s exit status.
+- a single remote command whose exit status becomes `mriya`’s exit status when
+  cleanup succeeds; a cleanup failure exits 1 and keeps the remote status in
+  the diagnostic with the residual resource identifiers.
 
 Everything else is layered on top of that core:
 
