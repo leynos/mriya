@@ -325,7 +325,7 @@ so it cannot be swept.
 ### 10.1 Known limits of the in-repo Scaleway adapter
 
 The in-repo adapter records what it can measure and states the rest as limits;
-it does not claim conformance until an authorised paid run verifies them.
+it does not claim conformance until an authorized paid run verifies them.
 
 - Teardown verification lists and deletes campaign-tagged servers and Block
   Storage volumes. It does not inventory flexible IP addresses, so an IP that

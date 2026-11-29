@@ -81,7 +81,7 @@ fn transfer_listing(
         .collect())
 }
 
-/// Reads one rsync listing line, ignoring directories and unparseable lines.
+/// Reads one rsync listing line, ignoring directories and unparsable lines.
 fn parse_transfer_line(line: &str) -> Option<(String, u64, String)> {
     let mut fields = line.split('\t');
     let raw_name = fields.next()?;

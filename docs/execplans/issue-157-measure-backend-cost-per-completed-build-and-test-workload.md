@@ -332,7 +332,7 @@ from `make test` or CI.
   stated rather than claimed: flexible-IP and retained-volume inventory checks,
   storage attach inside `allocate`, and unpriced snapshot/IP charges are
   recorded as qualifications, and adapter conformance stays unproven until an
-  authorised paid run verifies them.
+  authorized paid run verifies them.
 - [x] 2026-11-29: Follow-up to the refreshed findings: the tree pin now lists
   the files rsync would transfer with the same `.gitignore` filter, hashes
   their paths and contents, and derives the file count and byte size from that
