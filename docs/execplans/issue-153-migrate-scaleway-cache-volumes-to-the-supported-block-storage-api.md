@@ -134,9 +134,11 @@ Invariants:
    a response with no attachment state fails the sweep and names the volume;
    nothing is deleted first. The live-suite target fails when either sweep
    fails, preserves a test failure in preference to a sweep failure, stops the
-   whole test process group (bounded `SIGTERM` then `SIGKILL`) before sweeping,
+   whole test process group (bounded `SIGTERM` then `SIGKILL`, signalling only
+   the group and never waiting on an unkillable leader) before sweeping,
    retries an interrupted sweep once, and fails closed with manual-cleanup
-   instructions when the group cannot be confirmed gone.
+   instructions when the group cannot be confirmed gone or the replacement
+   sweep is interrupted or fails.
 
 Methods and artefacts:
 
@@ -163,7 +165,9 @@ Methods and artefacts:
   keeps the standard `RUSTFLAGS`, a test child process (including one that
   ignores `SIGTERM`) is gone before the final sweep, a SIGTERM during the
   pre-sweep or tests still runs a final sweep, a SIGTERM during the final sweep
-  retries it once, and each interruption exits 143.
+  retries it once, a failed or re-interrupted replacement sweep reports manual
+  cleanup, the same statuses hold under `/bin/sh` as under `/bin/bash`, and
+  each interruption exits 143.
 - Live persistence: opt-in `tests/scaleway_cache_volume.rs` writes sentinel A
   on VM 1, reads it and writes B on VM 2, and reads B on VM 3.
 
@@ -176,7 +180,9 @@ report writeback errors through its exit status (the e2fsprogs `unix_io`
 contract), so the format script relies on that status instead of a bare `sync`;
 a guest with a formatter that does not report such errors is outside the
 supported set. The janitor trusts the provider's volume `references` list to
-decide whether a volume is attached.
+decide whether a volume is attached, and assumes `scw block volume list`
+returns every volume in every zone without pagination gaps; the installed CLI
+version's pagination contract is not verified here.
 
 ## Context and orientation
 
@@ -384,6 +390,13 @@ updates.
   one replacement sweep, with an interruption counter distinguishing a new
   signal from one already recorded. Contract tests cover a `SIGTERM`-resistant
   child and the replacement sweeps.
+- [x] 2026-11-29: A ninth assessment round found three more recipe edges, all
+  fixed: `stop_phase` no longer waits on an unkillable leader (it signals only
+  the group and fails closed on a surviving group); the non-group PID fallback
+  was removed so a reused identifier cannot be signalled; and a failed or
+  re-interrupted replacement sweep reports the manual janitor command before
+  exiting with the interruption status. Contract tests cover a failed
+  replacement, a second interruption, and `/bin/sh` parity with `/bin/bash`.
 
 ## Surprises & discoveries
 
@@ -620,3 +633,7 @@ fail-closed incomplete reference.
 Revision 13 (29 November 2026) records the eighth assessment round: the bounded
 process-group escalation, the fail-closed manual-cleanup path, and the
 replacement sweeps after an interrupted phase.
+
+Revision 14 (29 November 2026) records the ninth assessment round: the
+group-only signalling without an unbounded wait, the replacement-sweep failure
+reporting, and the shell-parity coverage.

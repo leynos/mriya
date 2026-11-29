@@ -34,6 +34,9 @@ case "$*" in
     if [ "$FAKE_MODE" = "post-fail" ] && [ "$count" -ge 2 ]; then exit 4; fi
     if [ "$FAKE_MODE" = "pre-slow" ] && [ "$count" -eq 0 ]; then exec sleep 30; fi
     if [ "$FAKE_MODE" = "post-slow" ] && [ "$count" -eq 2 ]; then exec sleep 30; fi
+    if [ "$FAKE_MODE" = "retry-fail" ] && [ "$count" -eq 2 ]; then exec sleep 30; fi
+    if [ "$FAKE_MODE" = "retry-fail" ] && [ "$count" -eq 3 ]; then exit 5; fi
+    if [ "$FAKE_MODE" = "retry-interrupt" ] && [ "$count" -ge 2 ]; then exec sleep 30; fi
     if [ "$FAKE_MODE" = "resistant-child" ] && [ "$count" -ge 2 ]; then
       child=$(cat "${FAKE_CHILD_PID:?}")
       if kill -0 "$child" 2>/dev/null; then : > "${FAKE_CHILD_ALIVE:?}"; fi
@@ -76,7 +79,7 @@ def recipe_lines() -> list[str]:
 def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Path]:
     """Write the fake tools and the extracted recipe, and return its paths."""
     fake_dir = tmp_path / "bin"
-    fake_dir.mkdir()
+    fake_dir.mkdir(parents=True)
     cargo = fake_dir / "cargo"
     cargo.write_text(FAKE_CARGO, encoding="utf-8")
     uuidgen = fake_dir / "uuidgen"
@@ -104,11 +107,15 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
     return script, env, calls
 
 
-def run_recipe(tmp_path: Path, mode: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+def run_recipe(
+    tmp_path: Path,
+    mode: str,
+    shell: str = "/bin/bash",
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run the extracted recipe with fake tools in ``mode``."""
     script, env, calls = prepare_recipe(tmp_path, mode)
     result = subprocess.run(
-        ["/bin/bash", str(script)],
+        [shell, str(script)],
         env=env,
         capture_output=True,
         text=True,
@@ -140,6 +147,10 @@ def test_live_suite_recipe_statuses(
     assert all(call.startswith(f"{STANDARD_RUSTFLAGS} | ") for call in calls), calls
     if mode == "pre-fail":
         assert not any(" test " in f" {call} " for call in calls), calls
+    # The Makefile runs recipes with its shell; exercise /bin/sh as well.
+    sh_result, sh_calls = run_recipe(tmp_path / "sh", mode, "/bin/sh")
+    assert sh_result.returncode == status, sh_result.stderr
+    assert len(sh_calls) == expected_calls, sh_calls
 
 def start_recipe(mode: str, tmp_path: Path) -> tuple[subprocess.Popen[str], Path]:
     """Start the recipe in its own session and return it with the calls file."""
@@ -266,3 +277,48 @@ def test_child_process_tree_is_stopped_before_the_sweep(tmp_path: Path) -> None:
 def test_a_sigterm_resistant_child_is_killed_before_the_sweep(tmp_path: Path) -> None:
     """The post-sweep sees no surviving child, so SIGKILL escalation works."""
     assert_child_stopped(tmp_path, "resistant-child")
+
+
+def janitor_count(lines: list[str]) -> int:
+    """Return how many janitor invocations the calls file records."""
+    return sum("--bin mriya-janitor" in line for line in lines)
+
+
+def replacement_recipe(
+    tmp_path: Path,
+    mode: str,
+    second_signal: bool,
+) -> tuple[int, list[str], str]:
+    """Interrupt the final sweep, optionally signal the replacement, and report."""
+    import os
+    import signal
+
+    process, calls = start_recipe(mode, tmp_path)
+    try:
+        wait_for_calls(calls, lambda lines: janitor_count(lines) == 2)
+        os.killpg(process.pid, signal.SIGTERM)
+        wait_for_calls(calls, lambda lines: janitor_count(lines) == 3)
+        if second_signal:
+            os.killpg(process.pid, signal.SIGTERM)
+        _stdout, stderr = process.communicate(timeout=20)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    return process.returncode or 0, calls.read_text(encoding="utf-8").splitlines(), stderr
+
+
+def test_failed_replacement_sweep_reports_manual_cleanup(tmp_path: Path) -> None:
+    """An interrupted final sweep whose replacement fails still reports cleanup."""
+    status, recorded, stderr = replacement_recipe(tmp_path, "retry-fail", False)
+    assert status == 143, recorded
+    assert "cleanup remains incomplete" in stderr, stderr
+    assert janitor_count(recorded) == 3, recorded
+
+
+def test_second_interrupt_reports_manual_cleanup(tmp_path: Path) -> None:
+    """A second signal during the replacement sweep leaves cleanup incomplete."""
+    status, recorded, stderr = replacement_recipe(tmp_path, "retry-interrupt", True)
+    assert status == 143, recorded
+    assert "cleanup remains incomplete" in stderr, stderr
+    assert janitor_count(recorded) == 3, recorded
