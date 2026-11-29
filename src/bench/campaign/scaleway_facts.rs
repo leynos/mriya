@@ -210,6 +210,51 @@ pub(crate) fn bounded_command(workload: &CommandVector<'_>, limit_nanos: u64) ->
     command
 }
 
+/// Converts observations into the embedded phases of a partial-failure record.
+pub(crate) fn partial_phases(
+    observations: &[crate::bench::observe::RecordedObservation],
+) -> Vec<crate::bench::record::PartialPhase> {
+    let mut segments: std::collections::BTreeMap<crate::bench::record::PhaseKind, u32> =
+        std::collections::BTreeMap::new();
+    observations
+        .iter()
+        .filter_map(|observation| {
+            let (phase, duration_nanos, status) = match observation {
+                crate::bench::observe::RecordedObservation::Started(_) => return None,
+                crate::bench::observe::RecordedObservation::Finished {
+                    phase,
+                    duration_nanos,
+                    succeeded,
+                } => (
+                    *phase,
+                    *duration_nanos,
+                    if *succeeded {
+                        crate::bench::record::PhaseStatus::Ok
+                    } else {
+                        crate::bench::record::PhaseStatus::Failed
+                    },
+                ),
+                crate::bench::observe::RecordedObservation::Unverified {
+                    phase,
+                    duration_nanos,
+                } => (
+                    *phase,
+                    *duration_nanos,
+                    crate::bench::record::PhaseStatus::Unverified,
+                ),
+            };
+            let segment = segments.entry(phase).or_insert(0);
+            *segment = segment.saturating_add(1);
+            Some(crate::bench::record::PartialPhase {
+                phase,
+                segment: *segment,
+                duration_nanos,
+                status,
+            })
+        })
+        .collect()
+}
+
 /// Converts an attempt's observations into persisted phase records.
 ///
 /// A phase may be observed more than once in one attempt, so each observation
@@ -283,4 +328,20 @@ pub(crate) fn phase_records(
         });
     }
     records
+}
+
+/// Summarizes what an attempt measured when it failed.
+pub(crate) fn measurement_summary(
+    elapsed: std::time::Duration,
+    observations: &[crate::bench::observe::RecordedObservation],
+) -> String {
+    let phases = observations
+        .iter()
+        .filter(|observation| observation.duration_nanos().is_some())
+        .count();
+    format!(
+        "measured {} ns over {} completed phase observations before the failure",
+        elapsed_nanos(elapsed),
+        phases
+    )
 }

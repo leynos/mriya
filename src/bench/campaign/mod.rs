@@ -17,6 +17,7 @@
 
 mod ids;
 mod lock;
+mod partial;
 mod plan;
 mod ports;
 mod residual;

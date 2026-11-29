@@ -1,9 +1,4 @@
 //! The measurement half of the Scaleway driver.
-//!
-//! This module runs one attempt and reports what it measured. It deliberately
-//! does not build a record: turning a measurement into a record is a separate
-//! job with separate rules, and keeping them apart makes each testable on its
-//! own.
 
 use std::{
     sync::Arc,
@@ -62,10 +57,6 @@ pub(crate) fn current_directory() -> DriverResult<Utf8PathBuf> {
 
 impl ScalewayDriver {
     /// Executes one attempt and returns everything it measured.
-    ///
-    /// Kept separate from record construction so each half reads as one job:
-    /// this half runs the workload, and `run_attempt` turns the result into a
-    /// record.
     pub(super) fn measure(
         &self,
         campaign_id: &str,
@@ -111,10 +102,12 @@ impl ScalewayDriver {
             Ok(output) => output,
             Err(mut failure) => {
                 failure.reason.push_str("; ");
-                failure.reason.push_str(&measurement_summary(
-                    started.elapsed(),
-                    &observer.observations(),
-                ));
+                failure
+                    .reason
+                    .push_str(&super::scaleway_facts::measurement_summary(
+                        started.elapsed(),
+                        &observer.observations(),
+                    ));
                 return Err(failure);
             }
         };
@@ -125,6 +118,9 @@ impl ScalewayDriver {
             &MeasurementSeams {
                 observer: &observer,
                 lifecycle: &lifecycle,
+                campaign_id,
+                attempt,
+                request,
             },
         )
     }
@@ -152,6 +148,12 @@ struct MeasurementSeams<'a> {
     observer: &'a RecordingObserver,
     /// Records the resources the attempt created.
     lifecycle: &'a Arc<RecordingSink>,
+    /// Campaign the attempt belongs to.
+    campaign_id: &'a str,
+    /// The planned attempt.
+    attempt: &'a PlannedAttempt,
+    /// The provider request.
+    request: &'a InstanceRequest,
 }
 
 impl PreparedAttempt {
@@ -201,19 +203,32 @@ impl PreparedAttempt {
             )
         })?;
         // If the checkout moved while the attempt ran, the record's pin no
-        // longer describes what was synchronized, so the attempt fails.
+        // longer describes what was synchronized, so the attempt fails, but the
+        // measurements it did take are still persisted.
         let after = tree_pin(&self.source, &self.rsync_bin)
             .map_err(super::ports::AttemptFailure::without_resources)?;
         if after != self.tree {
-            return Err(super::ports::AttemptFailure {
-                reason: String::from(
-                    "the working tree changed while the attempt ran, so its record could not name \
-                     the code that was measured",
-                ),
-                resource_ids: seams.lifecycle.created_ids(),
-                allocation_uncertain: seams.lifecycle.allocation_uncertain(),
-                partial: None,
-            });
+            let observations = seams.observer.observations();
+            return Err(super::partial::measured_failure(
+                super::partial::PartialInputs {
+                    campaign_id: seams.campaign_id,
+                    run_id: &super::scaleway_facts::run_identifier(
+                        &super::ids::CampaignId(seams.campaign_id),
+                        seams.attempt,
+                    ),
+                    attempt: seams.attempt,
+                    location: &seams.request.zone,
+                    total_nanos,
+                    outcome: super::scaleway_facts::outcome_of(&attempt_output.output),
+                    observations: &observations,
+                    reason: String::from(
+                        "the working tree changed while the attempt ran, so its record could not \
+                         name the code that was measured",
+                    ),
+                },
+                seams.lifecycle.created_ids(),
+                seams.lifecycle.allocation_uncertain(),
+            ));
         }
         Ok(Measurement {
             tree: self.tree,
@@ -225,22 +240,6 @@ impl PreparedAttempt {
             resource_ids: seams.lifecycle.created_ids(),
         })
     }
-}
-
-/// Summarizes what an attempt measured when it failed.
-fn measurement_summary(
-    elapsed: std::time::Duration,
-    observations: &[RecordedObservation],
-) -> String {
-    let phases = observations
-        .iter()
-        .filter(|observation| observation.duration_nanos().is_some())
-        .count();
-    format!(
-        "measured {} ns over {} completed phase observations before the failure",
-        elapsed_nanos(elapsed),
-        phases
-    )
 }
 
 /// Returns the absolute deadline an attempt must finish its work by.
