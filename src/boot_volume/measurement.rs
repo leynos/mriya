@@ -1,0 +1,34 @@
+//! Decimal-gigabyte arithmetic for boot-volume sizes.
+//!
+//! Boot sizes are decimal gigabytes (10^9 bytes), the unit Scaleway's
+//! published examples use. The cache volume's own size keeps its binary GiB
+//! conversion; the two are deliberately not interchangeable, so these
+//! conversions live together rather than in a shared "size" helper.
+//!
+//! Rendering lives with the reporting layer, not here: the domain carries the
+//! byte value and leaves display text to the edge.
+
+use super::BootVolumeError;
+
+/// Bytes in one decimal gigabyte (10^9), the unit used for boot-volume sizes.
+pub const BYTES_PER_DECIMAL_GB: u64 = 1_000_000_000;
+
+/// Converts a capacity in decimal gigabytes to bytes, checked for overflow.
+///
+/// # Errors
+///
+/// Returns [`BootVolumeError::SizeOverflow`] when the product exceeds `u64`.
+///
+/// # Examples
+///
+/// ```ignore
+/// // Ten decimal gigabytes is ten thousand million bytes.
+/// assert_eq!(decimal_gb_to_bytes(10)?, 10_000_000_000);
+/// // No u32 value overflows a u64, so the check documents the contract.
+/// assert_eq!(decimal_gb_to_bytes(u32::MAX)?.to_string(), "4294967295000000000");
+/// ```
+pub fn decimal_gb_to_bytes(size_gb: u32) -> Result<u64, BootVolumeError> {
+    u64::from(size_gb)
+        .checked_mul(BYTES_PER_DECIMAL_GB)
+        .ok_or(BootVolumeError::SizeOverflow { size_gb })
+}

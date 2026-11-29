@@ -446,6 +446,45 @@ without changing behaviour, and each publishes only what its parent needs:
   these functions therefore means editing that list too, or its mutants start
   surviving as unrecorded gaps rather than recorded exceptions.
 
+### Boot-volume domain and adapter boundary
+
+`src/boot_volume/` holds the provider-neutral boot-storage model and the policy
+that chooses a disk. `resolve.rs` is the rule table: it takes a
+`BootVolumeRequest`, an `InstanceStorageOffer`, and `ImageFacts`, and returns a
+`BootVolumePlan` or a `BootVolumeRefusal`. It performs no I/O, parses no
+provider identifier, and carries no presentation or configuration text; the
+offer supplies the provider's local and Block Storage bounds, its default
+floor, and its architecture. The rule order, defaults, bounds, and alignment
+checks are tested directly and by feasible and property tests.
+`src/scaleway/lifecycle/boot_plan.rs` is the adapter: it translates one zone
+catalogue entry and one image's root facts into the domain inputs, maps the
+provider's `l_ssd`/`sbs_volume` identifiers, and maps a refusal into
+`ScalewayBackendError`, adding the commercial type an operator needs. A new
+backend implements the same translation rather than copying the policy.
+
+`Backend::preflight` is proven read-only at the adapter boundary:
+`preflight_reads_only_the_catalogue_and_images` runs it against the loopback
+stub and asserts that only the catalogue and image-list GETs are sent, while a
+locally rejected request sends nothing.
+
+`Backend::preflight` is a required port method. `ScalewayBackend` applies the
+same resolution rules `create` will apply; both read the catalogue and image
+separately, so a provider change between the reads can still alter the outcome,
+but the policy cannot. `InitOrchestrator` calls the preflight before allocating
+the cache volume. `RunOrchestrator` and `InitOrchestrator` accept an optional
+`ProvisioningReporter` through `with_reporter`; `main.rs` wires
+`StderrReporter`, and `test_support::RecordingReporter` records the plan and
+allocation events in call order for assertions. `NoopReporter` is the default
+when no reporter is supplied.
+
+`make scaleway-boot-test` is the opt-in live check for the provider contract.
+It requires `scw` and `uuidgen`, takes
+`MRIYA_TEST_BOOT_CASES=instance_type:volume_type:size_gb` with cases separated
+by semicolons, tags every resource with a generated `MRIYA_TEST_RUN_ID`, runs
+the janitor before and after, and is not part of `make test`. The final janitor
+sweep propagates its own failure, so a case that leaves a resource behind fails
+the target rather than passing quietly.
+
 ## Lint baseline
 
 The authoritative lint configuration lives in two files; this section does not
@@ -699,9 +738,10 @@ the wiring and runs the resolver script.
 
 On Linux the configuration names `mold`, and rustc reaches it through
 `cc -fuse-ld=mold`. A build without it fails at link time, deep inside Cargo. So
-`build`, `test`, `lint`, `typecheck`, `scaleway-test`, and `scaleway-janitor`
-depend on `check-build-tools`, which runs `scripts/check-build-tools.sh` before
-any compilation. It checks, and reports every gap in one pass:
+`build`, `test`, `lint`, `typecheck`, `scaleway-test`, `scaleway-boot-test`,
+and `scaleway-janitor` depend on `check-build-tools`, which runs
+`scripts/check-build-tools.sh` before any compilation. It checks, and reports
+every gap in one pass:
 
 - `mold` is on `PATH` at the version pinned in `tools/mold/VERSION`;
 - `cc` links a trivial program with `-fuse-ld=mold` (GCC 12.1 or newer, or

@@ -28,15 +28,20 @@ turned into a new unticked task or a reversed tick.
     and IP addresses are not inventoried. A live report on 7 November 2026
     found the raw `DELETE` rejected while the server was running, so the
     teardown scenario cannot currently pass unmodified; that probe used scratch
-    patches for #176 and #177. Partial provisioning can leave a server when
-    attachment or power-on fails before a handle is returned, stopped unless a
-    timed-out power-on left it running. See
+    patches for #176 and #177. Partial provisioning now attempts to delete the
+    server before returning the error; it deliberately keeps one when the cache
+    may still be attached, and a response whose identifier cannot be recovered
+    can still leave one behind. See
     [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
     is itself blocked by the create-request rejection in
-    [issue #176](https://github.com/leynos/mriya/issues/176) and the response
-    parsing failure in [issue #177](https://github.com/leynos/mriya/issues/177).
-  - The boot-volume type and size are left to provider defaults and are not
-    recorded. See [issue #155](https://github.com/leynos/mriya/issues/155).
+    [issue #176](https://github.com/leynos/mriya/issues/176) and the earlier
+    revision's response parsing failure in
+    [issue #177](https://github.com/leynos/mriya/issues/177), whose reported
+    shape the current local model accepts but has not verified live.
+  - The boot-volume type and size are now resolved explicitly, sent as
+    `volumes["0"]`, captured from the provider, and reported; the opt-in live
+    check for them has not been run. See
+    [issue #155](https://github.com/leynos/mriya/issues/155).
 - [x] Ship git-aware file sync that uses rsync with `.gitignore` filters and
   avoids deleting ignored cache paths, proven by an end-to-end run where a
   pre-created `target/` on the remote is preserved and the local exit code
@@ -106,9 +111,9 @@ turned into a new unticked task or a reversed tick.
     request, which includes the `stopped`-field rejection reported in #176; that
     report used a valid instance type on an earlier revision and does not
     establish which error this scenario receives at this head. A pass is
-    therefore not proof of type-specific validation. The instance type is
-    validated from the create-server response, not by a preflight availability
-    check.
+    therefore not proof of type-specific validation. The instance type and
+    architecture are validated from the zone's product catalogue before the
+    POST; the create-server response is no longer the first check.
 
 ### 3.2. Cloud-init provisioning
 

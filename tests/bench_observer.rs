@@ -52,6 +52,19 @@ struct ScriptedBackend {
 impl Backend for ScriptedBackend {
     type Error = ScriptedError;
 
+    fn preflight<'a>(
+        &'a self,
+        _request: &'a InstanceRequest,
+    ) -> BackendFuture<'a, mriya::BootVolumePlan, Self::Error> {
+        Box::pin(async {
+            Ok(mriya::BootVolumePlan::new(
+                mriya::BootVolumeType::Local,
+                20_000_000_000,
+                mriya::CompatibilityDefault::default(),
+            ))
+        })
+    }
+
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
@@ -60,6 +73,7 @@ impl Backend for ScriptedBackend {
             Ok(InstanceHandle {
                 id: String::from("srv-1"),
                 zone: String::from("zone"),
+                boot_volume: None,
             })
         })
     }

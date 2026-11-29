@@ -143,38 +143,49 @@ impl ScalewayDriver {
         campaign_id: &str,
         lifecycle: &Arc<RecordingSink>,
     ) -> super::ports::AttemptFailure {
-        match self.sweep(campaign_id) {
-            Ok(report) if report.residual_ids.is_empty() => super::ports::AttemptFailure {
-                reason: String::from(
-                    "the attempt exceeded its declared lifetime before teardown completed; a \
-                     reconciliation sweep removed every resource it could see, but a cancelled \
-                     create request may still complete after the sweep, so the zone must be \
-                     reconciled for late arrivals",
-                ),
-                resource_ids: lifecycle.created_ids(),
-                // A create cancelled by the deadline may still reach the provider.
-                allocation_uncertain: true,
-                partial: None,
-            },
-            Ok(report) => super::ports::AttemptFailure {
-                reason: String::from(
-                    "the attempt exceeded its declared lifetime before teardown completed, and \
-                     the reconciliation sweep could not delete every campaign-tagged resource",
-                ),
-                resource_ids: report.residual_ids,
-                allocation_uncertain: true,
-                partial: None,
-            },
-            Err(reason) => super::ports::AttemptFailure {
-                reason: format!(
-                    "the attempt exceeded its declared lifetime before teardown completed, and \
-                     the reconciliation sweep failed: {reason}"
-                ),
-                resource_ids: lifecycle.created_ids(),
-                allocation_uncertain: true,
-                partial: None,
-            },
-        }
+        expired_failure(self.sweep(campaign_id), lifecycle.created_ids())
+    }
+}
+
+/// Builds the failure an expired attempt reports after reconciliation.
+///
+/// The recovered `created_ids` are the only way a server named in an
+/// unreadable create response can reach the residual record when the sweep
+/// cannot prove it gone.
+fn expired_failure(
+    sweep: Result<super::ports::SweepReport, String>,
+    created_ids: Vec<String>,
+) -> super::ports::AttemptFailure {
+    match sweep {
+        Ok(report) if report.residual_ids.is_empty() => super::ports::AttemptFailure {
+            reason: String::from(
+                "the attempt exceeded its declared lifetime before teardown completed; a \
+                 reconciliation sweep removed every resource it could see, but a cancelled \
+                 create request may still complete after the sweep, so the zone must be \
+                 reconciled for late arrivals",
+            ),
+            resource_ids: created_ids,
+            allocation_uncertain: true,
+            partial: None,
+        },
+        Ok(report) => super::ports::AttemptFailure {
+            reason: String::from(
+                "the attempt exceeded its declared lifetime before teardown completed, and \
+                 the reconciliation sweep could not delete every campaign-tagged resource",
+            ),
+            resource_ids: report.residual_ids,
+            allocation_uncertain: true,
+            partial: None,
+        },
+        Err(reason) => super::ports::AttemptFailure {
+            reason: format!(
+                "the attempt exceeded its declared lifetime before teardown completed, and \
+                 the reconciliation sweep failed: {reason}"
+            ),
+            resource_ids: created_ids,
+            allocation_uncertain: true,
+            partial: None,
+        },
     }
 }
 
@@ -272,97 +283,5 @@ pub(super) struct AttemptCall<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Regression tests for failures that must not discard paid work.
-
-    use super::*;
-    use crate::{
-        backend::InstanceRequest,
-        bench::record::{RunOutcome, RunRole, TreePin},
-        sync::RemoteCommandOutput,
-    };
-
-    /// Returns a placeholder tree pin; no workspace is read.
-    fn tree_pin() -> TreePin {
-        TreePin {
-            remote: String::from("git@github.com:leynos/mriya.git"),
-            commit: String::from("abc"),
-            tree_digest: String::from("def"),
-            dirty: false,
-            size_bytes: 1,
-            file_count: 1,
-        }
-    }
-
-    /// Returns the attempt whose teardown failed.
-    fn attempt() -> PlannedAttempt {
-        PlannedAttempt {
-            workload_id: String::from("cold-build"),
-            repetition: 2,
-            role: RunRole::Timed,
-            provider: String::from("scaleway"),
-            product: String::from("DEV1-S"),
-            planned_lifetime_nanos: 1,
-            estimated_micros: 1,
-        }
-    }
-
-    /// Returns a request for the attempt; no provider is contacted.
-    fn request() -> InstanceRequest {
-        InstanceRequest {
-            image_label: String::from("ubuntu"),
-            instance_type: String::from("DEV1-S"),
-            zone: String::from("fr-par-1"),
-            project_id: String::from("project"),
-            organisation_id: None,
-            architecture: String::from("x86_64"),
-            volume_id: None,
-            cloud_init_user_data: None,
-        }
-    }
-
-    #[test]
-    fn a_teardown_failure_keeps_the_completed_workload() {
-        let tree = tree_pin();
-        let source = Utf8PathBuf::from("/tmp/bench-source");
-        let attempt = attempt();
-        let request = request();
-        let observer = RecordingObserver::default();
-        let context = FailureContext {
-            campaign_id: "c",
-            attempt: &attempt,
-            request: &request,
-            source: &source,
-            rsync_bin: "rsync",
-            tree: &tree,
-            observer: &observer,
-            started: Instant::now(),
-        };
-        let finished = ObservedRun {
-            output: RemoteCommandOutput {
-                exit_code: Some(0),
-                stdout: String::new(),
-                stderr: String::new(),
-            },
-            pre_stdout: None,
-            post_stdout: None,
-        };
-        let lifecycle = Arc::new(RecordingSink::default());
-        let failure = attach_partial(
-            attempt_failure(String::from("teardown failed"), &lifecycle),
-            &context,
-            &finished,
-        );
-        let partial = failure.partial.expect("the workload measurements survive");
-        assert_eq!(partial.run_id, "c/scaleway/DEV1-S/cold-build/2");
-        assert_eq!(
-            partial.outcome,
-            Some(RunOutcome::Completed {
-                exit_code: 0,
-                correctness_passed: true,
-            })
-        );
-        assert!(!partial.cleanup_verified, "a failed teardown is a doubt");
-        assert_eq!(partial.reason, "teardown failed");
-    }
-}
+#[path = "scaleway_bounds_tests.rs"]
+mod tests;

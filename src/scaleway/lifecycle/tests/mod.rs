@@ -1,18 +1,31 @@
 //! Unit tests for Scaleway lifecycle helpers.
 
-use std::{collections::HashMap, time::Duration};
+use std::time::Duration;
 
 use rstest::{fixture, rstest};
-use scaleway_rs::{ScalewayApi, ScalewayImage};
 
-use super::InstanceSnapshot;
+use super::{
+    InstanceSnapshot,
+    image_model::{Image, ImageRootVolume},
+};
 use crate::{
     ScalewayConfig,
     backend::{InstanceHandle, InstanceRequest},
+    boot_volume::{BootVolumePlan, BootVolumeRequest, ImageStorage},
     scaleway::{
+        BootVolumeMismatchDetails,
         DEFAULT_SSH_PORT,
         ScalewayBackend,
         ScalewayBackendError,
+        lifecycle::{
+            boot_plan::{ImageFacts, Resolution, resolve_boot_volume},
+            products::{
+                ConstraintSizes,
+                ConstraintsByType,
+                ProductCapabilities,
+                ProductServerType,
+            },
+        },
         types::{Action, InstanceId, InstanceState, Zone},
     },
 };
@@ -39,29 +52,15 @@ struct ImageSpec {
     creation_date: &'static str,
 }
 
-fn image(spec: ImageSpec) -> ScalewayImage {
-    ScalewayImage {
+fn image(spec: ImageSpec) -> Image {
+    Image {
         id: spec.id.to_owned(),
-        name: String::new(),
         arch: spec.arch.to_owned(),
-        creation_date: spec.creation_date.to_owned(),
-        modification_date: String::new(),
-        from_server: None,
-        organization: String::new(),
-        public: true,
         state: spec.state.to_owned(),
-        project: String::new(),
-        tags: vec![],
-        zone: String::new(),
-        root_volume: scaleway_rs::ScalewayImageRootVolume {
-            id: String::new(),
-            name: String::new(),
-            size: 0,
-            volume_type: String::new(),
-        },
-        default_bootscript: None,
-        extra_volumes: scaleway_rs::ScalewayImageExtraVolumes {
-            volumes: HashMap::new(),
+        creation_date: spec.creation_date.to_owned(),
+        root_volume: ImageRootVolume {
+            size: 10_000_000_000,
+            volume_type: String::from("l_ssd"),
         },
     }
 }
@@ -78,6 +77,8 @@ fn dummy_config() -> ScalewayConfig {
         default_image: String::from("img"),
         default_architecture: String::from("x86_64"),
         default_volume_id: None,
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
     }
@@ -93,6 +94,7 @@ fn base_request() -> InstanceRequest {
         organisation_id: None,
         architecture: "x86_64".to_owned(),
         volume_id: None,
+        boot_volume: crate::boot_volume::BootVolumeRequest::default(),
         cloud_init_user_data: None,
     }
 }
@@ -102,8 +104,8 @@ fn base_request() -> InstanceRequest {
 #[fixture]
 fn backend_fixture() -> ScalewayBackend {
     ScalewayBackend {
-        api: ScalewayApi::new("dummy"),
         instance_api_base: String::from("http://127.0.0.1:9/instance/v1"),
+        block_api_base: String::from("http://127.0.0.1:9/block/v1"),
         config: dummy_config(),
         test_run_id: None,
         ssh_port: DEFAULT_SSH_PORT,
@@ -151,14 +153,121 @@ fn handle() -> InstanceHandle {
     InstanceHandle {
         id: String::from("id"),
         zone: String::from("zone"),
+        boot_volume: None,
     }
 }
 
+/// Reports whether `error` is a root-volume mismatch of the `Differs` kind.
+fn is_differing_mismatch(error: &ScalewayBackendError) -> bool {
+    match error {
+        ScalewayBackendError::BootVolumeMismatch(mismatch) => {
+            matches!(**mismatch, BootVolumeMismatchDetails::Differs { .. })
+        }
+        _ => false,
+    }
+}
+
+/// A 20–40 GB local range, for types that offer local storage.
+fn local_range() -> ConstraintSizes {
+    ConstraintSizes {
+        min_size: 20_000_000_000,
+        max_size: 40_000_000_000,
+    }
+}
+
+/// A general 10–100 GB range, applied to every volume on the type.
+fn general_range() -> ConstraintSizes {
+    ConstraintSizes {
+        min_size: 10_000_000_000,
+        max_size: 100_000_000_000,
+    }
+}
+
+/// Builds a catalogue entry with the chosen storage support.
+fn product(
+    arch: &str,
+    general: ConstraintSizes,
+    local: Option<ConstraintSizes>,
+    block_storage: Option<bool>,
+) -> ProductServerType {
+    ProductServerType {
+        volumes_constraint: general,
+        per_volume_constraint: local.map(|sizes| ConstraintsByType { l_ssd: Some(sizes) }),
+        arch: arch.to_owned(),
+        end_of_service: false,
+        capabilities: ProductCapabilities { block_storage },
+    }
+}
+
+/// A type offering both local and Block Storage, with the standard ranges.
+fn dual_product() -> ProductServerType {
+    product("x86_64", general_range(), Some(local_range()), Some(true))
+}
+
+/// Image facts for an image whose root is `size_bytes` and reports
+/// `volume_type`.
+fn root_image(
+    size_bytes: u64,
+    storage: ImageStorage,
+    volume_type: &'static str,
+) -> ImageFacts<'static> {
+    ImageFacts {
+        size_bytes,
+        storage,
+        volume_type,
+    }
+}
+
+/// A 10 GB local-only image.
+fn local_image() -> ImageFacts<'static> {
+    root_image(10_000_000_000, ImageStorage::new(true, false), "l_ssd")
+}
+
+/// A 10 GB Block-Storage-only image.
+fn sbs_image() -> ImageFacts<'static> {
+    root_image(
+        10_000_000_000,
+        ImageStorage::new(false, true),
+        "sbs_snapshot",
+    )
+}
+
+/// A 10 GB image that can back either storage type.
+fn dual_image() -> ImageFacts<'static> {
+    root_image(10_000_000_000, ImageStorage::new(true, true), "unified")
+}
+
+/// Resolves with the common architecture and a named instance type.
+fn resolve(
+    request: BootVolumeRequest,
+    product: &ProductServerType,
+    image: ImageFacts<'_>,
+) -> Result<BootVolumePlan, ScalewayBackendError> {
+    resolve_boot_volume(Resolution {
+        instance_type: "DEV1-S",
+        request: &request,
+        product,
+        image,
+        requested_architecture: "x86_64",
+    })
+}
+
+mod boot_plan;
+mod boot_plan_defaults;
+mod create_cleanup;
+mod create_from_image;
+mod create_power;
+mod decode;
 mod image;
 mod wait;
 
 mod http_stub;
 mod instances;
+mod instances_observation;
 mod network;
+mod preflight;
+mod products;
 mod properties;
+mod root_volume;
+mod volume_sbs;
 mod volumes;
