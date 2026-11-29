@@ -164,6 +164,7 @@ impl RecordingSink {
     /// read as a list of resources that still exist.
     #[must_use]
     pub fn created_ids(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
         self.events()
             .into_iter()
             .filter_map(|event| match event {
@@ -174,6 +175,7 @@ impl RecordingSink {
                 } => Some(resource_id),
                 _ => None,
             })
+            .filter(|id| seen.insert(id.clone()))
             .collect()
     }
 }
@@ -249,6 +251,36 @@ mod tests {
 
         assert_eq!(sink.created_ids(), vec![String::from("srv-9")]);
         assert!(sink.allocation_uncertain());
+    }
+
+    /// A server reported first as created and later as an uncertain
+    /// allocation is named once, in creation order.
+    #[test]
+    fn created_ids_deduplicates_while_preserving_order() {
+        let sink = RecordingSink::default();
+        sink.record(&LifecycleEvent::ResourceCreated {
+            provider: String::from("scaleway"),
+            resource_id: String::from("srv-1"),
+            location: String::from("fr-par-1"),
+            product: String::from("DEV1-S"),
+        });
+        sink.record(&LifecycleEvent::AllocationUncertain {
+            provider: String::from("scaleway"),
+            location: String::from("fr-par-1"),
+            reason: String::from("could not be finished"),
+            resource_id: Some(String::from("srv-1")),
+        });
+        sink.record(&LifecycleEvent::ResourceCreated {
+            provider: String::from("scaleway"),
+            resource_id: String::from("srv-2"),
+            location: String::from("fr-par-1"),
+            product: String::from("DEV1-S"),
+        });
+
+        assert_eq!(
+            sink.created_ids(),
+            vec![String::from("srv-1"), String::from("srv-2")]
+        );
     }
 
     /// An uncertain allocation with no identifier remains uncertainty only.
