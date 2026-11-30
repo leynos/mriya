@@ -5,6 +5,8 @@
 
 mod bdd_steps;
 mod config_validation;
+#[cfg(unix)]
+mod rsh_transport;
 mod rsync_operands;
 mod rsync_simulator;
 mod scenarios;
