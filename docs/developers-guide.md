@@ -273,6 +273,14 @@ item only one suite needs belongs in that suite.
   `instance_overrides` suites both need beyond that: the step-parameter
   newtypes and `check_run_failed_with`, whose failure message reports both
   streams so a run that fails before writing to stderr still explains itself.
+- `tests/common/operand_source.rs` supplies the option-shaped source fixture
+  (`option_shaped_source`, `OptionShapedSource`) and the operand-terminator
+  assertions (`assert_operands_follow_terminator` and
+  `assert_remote_operands_follow_terminator`) shared by
+  `tests/sync/rsync_operands.rs` and `tests/run/rsync_operands.rs`. It creates a
+  `-e`-prefixed directory in the process working directory with a marker file,
+  and its assertions require `--` immediately before the source and destination
+  operands, including the ordering of the remote `--rsh` option.
 - `tests/sync/rsync_simulator.rs` derives `RsyncFlags` from the real argument
   vector the sync code built. `--delete` and `--filter=:- .gitignore` are
   matched exactly, so a scenario fails when production stops passing either

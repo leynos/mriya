@@ -64,8 +64,9 @@ Required sync settings: `ssh_identity_file`.
 
 Mriya syncs the working tree with
 `rsync -az --delete --filter=":- .gitignore"`, so `.gitignore` patterns act as
-transfer filters. The filter is not a full implementation of Git's ignore
-rules, and five differences matter:
+transfer filters. Both paths are passed as operands after a `--` terminator, so
+a directory whose name begins with `-` is never read as an option. The filter
+is not a full implementation of Git's ignore rules, and five differences matter:
 
 - It reads per-directory `.gitignore` files only, so `.git/info/exclude` and
   `core.excludesFile` have no effect and a path ignored only through them still

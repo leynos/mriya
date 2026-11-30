@@ -79,6 +79,12 @@ impl<R: CommandRunner> Syncer<R> {
 
     /// Runs git-aware rsync from `source` to the chosen destination.
     ///
+    /// Both paths are passed to rsync as operands after a standalone `--`
+    /// terminator, so a directory whose name begins with `-` is treated as a
+    /// path rather than as an option. The terminator does not change how rsync
+    /// interprets a colon in an operand: a local path containing `:` may still
+    /// be read as `host:path`.
+    ///
     /// # Errors
     ///
     /// Returns [`SyncError::MissingSource`] when the source directory is
@@ -166,6 +172,11 @@ impl<R: CommandRunner> Syncer<R> {
             )));
         }
 
+        // `--` must follow every option and option value: an earlier
+        // terminator would make rsync read the remaining flags as operands.
+        // It must also immediately precede the paths, because a source or
+        // destination that begins with `-` would otherwise be parsed as an
+        // option.
         match destination {
             SyncDestination::Remote {
                 user,
@@ -176,10 +187,12 @@ impl<R: CommandRunner> Syncer<R> {
                 let remote_shell = self.build_remote_shell(*port, &DefaultEnv)?;
                 args.push(OsString::from("--rsh"));
                 args.push(OsString::from(remote_shell));
+                args.push(OsString::from("--"));
                 args.push(OsString::from(format!("{source}/")));
                 args.push(OsString::from(format!("{user}@{host}:{path}")));
             }
             SyncDestination::Local { path } => {
+                args.push(OsString::from("--"));
                 args.push(OsString::from(format!("{source}/")));
                 args.push(OsString::from(path));
             }
