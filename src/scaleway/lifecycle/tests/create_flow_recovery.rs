@@ -149,3 +149,29 @@ async fn a_conflicting_create_id_sends_no_delete(backend_fixture: ScalewayBacken
     assert_eq!(resource_id.as_deref(), None);
     Ok(())
 }
+
+/// Scenario: an unreadable response carries a padded identifier.
+///
+/// Invariant: the value is not trimmed into a DELETE target, because the
+/// provider did not name that trimmed server.
+#[rstest]
+#[tokio::test]
+async fn a_padded_create_id_sends_no_delete(backend_fixture: ScalewayBackend) -> Result<()> {
+    let sink = Arc::new(RecordingSink::default());
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        Reply::new(201, r#"{"server":{"id":" srv-a ","state":42}}"#),
+    ];
+
+    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let error = result.expect_err("a padded identifier must fail the create");
+    assert!(error.to_string().contains("not cleaned up"), "{error}");
+    assert_eq!(requests.len(), 4, "no DELETE may target a trimmed id");
+    let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
+        panic!("expected one uncertain allocation, got {events:?}");
+    };
+    assert_eq!(resource_id.as_deref(), None);
+    Ok(())
+}

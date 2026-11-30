@@ -8,17 +8,13 @@ use anyhow::{Context, Result, bail};
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use super::{
-    backend_fixture,
-    http_stub::{Reply, only_request, with_stub},
-};
+use super::{backend_fixture, http_stub::with_stub};
 use crate::{
     backend::InstanceRequest,
     boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault},
     scaleway::{
         ScalewayBackend,
         ScalewayBackendError,
-        UnreadableCreateResponseDetails,
         lifecycle::{
             create::CreatedServer,
             create_response::{DecodedCreate, decode_created_server},
@@ -27,7 +23,7 @@ use crate::{
 };
 
 /// A minimal request naming the zone the cleanup delete must use.
-fn request() -> InstanceRequest {
+pub(super) fn request() -> InstanceRequest {
     InstanceRequest::builder()
         .image_label("image")
         .instance_type("type")
@@ -289,75 +285,6 @@ fn a_body_without_an_id_yields_none() {
     assert_eq!(id, None);
 }
 
-/// Scenario: a 2xx body that cannot be decoded but still names its server.
-///
-/// Invariant: the cleanup issues the DELETE at the request zone, and the
-/// returned variant carries the identifier, the zone, the decoding reason and
-/// the decoding failure as its source, so a caller can still find the server.
-#[rstest]
-#[case::successful_delete(204, None)]
-#[case::failed_delete(500, Some("provider error: Request: "))]
-#[tokio::test]
-async fn cleanup_deletes_the_recoverable_server(
-    backend_fixture: ScalewayBackend,
-    #[case] status: u16,
-    #[case] expected_teardown: Option<&str>,
-) -> Result<()> {
-    let deleted = Reply::new(
-        status,
-        if status == 500 {
-            String::from(r#"{"message":"boom"}"#)
-        } else {
-            String::new()
-        },
-    );
-
-    let (result, requests) = with_stub(backend_fixture, vec![deleted], async |backend| {
-        Ok::<_, ScalewayBackendError>(
-            backend
-                .clean_up_unreadable_create(&request(), "srv-9", "bad field")
-                .await,
-        )
-    })
-    .await?;
-
-    let error = result.expect("cleanup reports the error through its return value");
-    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
-        panic!("expected an unreadable-response failure, got {error:?}");
-    };
-    let UnreadableCreateResponseDetails {
-        server_id,
-        zone,
-        message,
-        teardown_failure,
-        source,
-    } = &**details;
-    assert_eq!(server_id, "srv-9");
-    assert_eq!(zone, "zone");
-    assert_eq!(message, "bad field");
-    assert_eq!(teardown_failure.is_some(), expected_teardown.is_some());
-    if let (Some(prefix), Some(failure)) = (expected_teardown, teardown_failure) {
-        assert!(
-            failure.starts_with(prefix),
-            "unexpected teardown failure: {failure}"
-        );
-    }
-    assert!(
-        matches!(
-            &**source,
-            ScalewayBackendError::Provider { message: detail } if detail == "bad field"
-        ),
-        "the decoding failure must be preserved as the source: {source:?}"
-    );
-
-    let captured = only_request(&requests)?;
-    assert!(
-        captured.starts_with("DELETE /instance/v1/zones/zone/servers/srv-9 "),
-        "{captured}"
-    );
-    Ok(())
-}
-
 /// A decoded server with a blank identifier fails before any handle exists and
 /// sends no DELETE for an addressless server.
 #[rstest]
@@ -379,10 +306,43 @@ async fn a_blank_decoded_id_is_not_turned_into_a_handle(
     assert!(
         matches!(
             error,
-            ScalewayBackendError::Provider { ref message } if message.contains("blank id")
+            ScalewayBackendError::Provider { ref message } if message.contains("blank or unusable")
         ),
         "{error:?}"
     );
     assert!(requests.is_empty(), "no DELETE may follow a blank id");
+    Ok(())
+}
+
+/// A decoded identifier with surrounding whitespace is not the value the
+/// provider named, so it must not be used as a DELETE target.
+#[rstest]
+#[case::leading(" srv-a")]
+#[case::trailing("srv-a ")]
+#[case::path_separator("srv/a")]
+#[tokio::test]
+async fn an_unsafe_decoded_id_is_not_turned_into_a_handle(
+    backend_fixture: ScalewayBackend,
+    #[case] id: &str,
+) -> Result<()> {
+    let body = serde_json::json!({"server": {"id": id, "state": "stopped"}}).to_string();
+    let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
+        backend
+            .finish_create_response(&request(), body.as_bytes())
+            .await
+            .map(drop)
+    })
+    .await?;
+
+    let error = result.expect_err("an unsafe identifier cannot produce a handle");
+    assert!(
+        matches!(
+            error,
+            ScalewayBackendError::Provider { ref message }
+                if message.contains("blank or unusable")
+        ),
+        "{error:?}"
+    );
+    assert!(requests.is_empty(), "no DELETE may follow an unsafe id");
     Ok(())
 }

@@ -11,7 +11,7 @@ use crate::{
     backend::{InstanceHandle, InstanceRequest},
     scaleway::lifecycle::{
         create::{CreateServerResponse, CreatedServer},
-        server_id::created_server_id,
+        server_id::{created_server_id, is_usable_server_id},
     },
 };
 
@@ -150,11 +150,11 @@ impl ScalewayBackend {
             // handle: every later request would address a server that does not
             // exist, and the create would report success for a resource the
             // caller can never destroy. Treat it as unrecoverable instead.
-            DecodedCreate::Server(server) if server.id.trim().is_empty() => {
+            DecodedCreate::Server(server) if !is_usable_server_id(&server.id) => {
                 Err(ScalewayBackendError::Provider {
                     message: String::from(
-                        "created server response carried a blank id, so the server was not \
-                         cleaned up and cannot be addressed",
+                        "created server response carried a blank or unusable id, so the server \
+                         was not cleaned up and cannot be addressed",
                     ),
                 })
             }

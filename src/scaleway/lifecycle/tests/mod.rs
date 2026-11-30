@@ -284,6 +284,7 @@ mod create_shutdown;
 mod create_workflow;
 
 mod decode;
+mod decode_cleanup;
 
 mod image;
 

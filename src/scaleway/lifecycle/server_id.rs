@@ -16,8 +16,10 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 /// Trailing bytes are ignored, which is safe because only a prefix of the
 /// document has been understood at that point.
 ///
-/// A blank identifier is reported as absent, because a cleanup delete aimed at
-/// it would address no server.
+/// A blank, padded or otherwise unsafe identifier is reported as absent,
+/// because a cleanup delete aimed at it could address a different server. The
+/// identifier is never trimmed: only the exact value the provider sent can
+/// name the same server again.
 ///
 /// For example, a body carrying every expected field except one yields the
 /// identifier, a body truncated after the identifier still yields it, and a
@@ -30,6 +32,20 @@ pub(in crate::scaleway) fn created_server_id(body: &[u8]) -> Option<String> {
     let scan = ServerIdSeed { found: &found }.deserialize(&mut deserializer);
     drop(scan);
     found.into_inner().unique()
+}
+
+/// Returns whether `id` can be used verbatim as one DELETE path segment.
+///
+/// A provider identifier is a UUID, so ASCII alphanumerics, `-` and `_` cover
+/// every value that can safely name one server. Surrounding whitespace,
+/// internal whitespace, path separators and any other character are refused
+/// rather than trimmed or encoded: changing the identifier could make the
+/// DELETE target a different server.
+pub(in crate::scaleway) fn is_usable_server_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
 /// What the scan has seen of the create response's server identity.
@@ -56,13 +72,12 @@ impl IdRecord {
     /// Records that one more `id` field was seen, whatever its value.
     const fn observe_id_field(&mut self) { self.id_fields += 1; }
 
-    /// Records a string identifier, ignoring blanks and repeats.
+    /// Records a usable string identifier, ignoring repeats.
     fn observe_id_value(&mut self, id: &str) {
-        let trimmed = id.trim();
-        if trimmed.is_empty() || self.seen.iter().any(|known| known == trimmed) {
+        if !is_usable_server_id(id) || self.seen.iter().any(|known| known == id) {
             return;
         }
-        self.seen.push(trimmed.to_owned());
+        self.seen.push(id.to_owned());
     }
 
     /// Returns the identifier only when the response named one server through
@@ -226,6 +241,19 @@ mod tests {
     #[case::before_key(br#"{"server":{"id"#)]
     #[case::no_server(br#"{"other":"value""#)]
     fn a_body_truncated_before_the_id_yields_none(#[case] body: &[u8]) {
+        assert_eq!(created_server_id(body), None);
+    }
+
+    /// An identifier that is not exactly one safe URL path segment is refused
+    /// rather than trimmed or encoded, because changing it could make the
+    /// DELETE target a different server.
+    #[rstest]
+    #[case::leading(br#"{"server":{"id":" srv-a","state":42}}"#)]
+    #[case::trailing(br#"{"server":{"id":"srv-a ","state":42}}"#)]
+    #[case::internal_space(br#"{"server":{"id":"srv a","state":42}}"#)]
+    #[case::path_separator(br#"{"server":{"id":"srv/a","state":42}}"#)]
+    #[case::percent(br#"{"server":{"id":"srv%2Fa","state":42}}"#)]
+    fn an_unsafe_id_yields_none(#[case] body: &[u8]) {
         assert_eq!(created_server_id(body), None);
     }
 
