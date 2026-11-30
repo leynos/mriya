@@ -17,8 +17,11 @@ old volume is left untouched, and Mriya never reformats it.
   the manifest off the volume:
 
   ```bash
-  state=$(sudo dumpe2fs -h /dev/disk/by-id/<legacy-device> 2>/dev/null \
-    | sed -n 's/^Filesystem state:[[:space:]]*//p')
+  info=$(sudo dumpe2fs -h /dev/disk/by-id/<legacy-device> 2>/dev/null) || {
+    echo "cannot read the legacy filesystem superblock; do not continue" >&2
+    exit 1
+  }
+  state=$(printf '%s\n' "$info" | sed -n 's/^Filesystem state:[[:space:]]*//p')
   case "$state" in
     clean) ;;
     *)
@@ -26,8 +29,11 @@ old volume is left untouched, and Mriya never reformats it.
       exit 1
       ;;
   esac
-  features=$(sudo dumpe2fs -h /dev/disk/by-id/<legacy-device> 2>/dev/null \
-    | sed -n 's/^Filesystem features:[[:space:]]*//p')
+  features=$(printf '%s\n' "$info" | sed -n 's/^Filesystem features:[[:space:]]*//p')
+  test -n "$features" || {
+    echo "the legacy filesystem features are missing; do not continue" >&2
+    exit 1
+  }
   case " $features " in
     *" needs_recovery "*)
       echo "the legacy journal needs recovery; recover it, unmount cleanly and re-snapshot" >&2
@@ -215,8 +221,11 @@ would be mixed with the manifest.
 On that guest, run the same checks and the manifest script:
 
 ```bash
-state=$(sudo dumpe2fs -h /dev/disk/by-id/<replacement-device> 2>/dev/null \
-  | sed -n 's/^Filesystem state:[[:space:]]*//p')
+info=$(sudo dumpe2fs -h /dev/disk/by-id/<replacement-device> 2>/dev/null) || {
+  echo "cannot read the replacement filesystem superblock; do not continue" >&2
+  exit 1
+}
+state=$(printf '%s\n' "$info" | sed -n 's/^Filesystem state:[[:space:]]*//p')
 case "$state" in
   clean) ;;
   *)
@@ -224,8 +233,11 @@ case "$state" in
     exit 1
     ;;
 esac
-features=$(sudo dumpe2fs -h /dev/disk/by-id/<replacement-device> 2>/dev/null \
-  | sed -n 's/^Filesystem features:[[:space:]]*//p')
+features=$(printf '%s\n' "$info" | sed -n 's/^Filesystem features:[[:space:]]*//p')
+test -n "$features" || {
+  echo "the replacement filesystem features are missing; do not continue" >&2
+  exit 1
+}
 case " $features " in
   *" needs_recovery "*)
     echo "the replacement journal needs recovery; recover it and repeat the replacement creation" >&2

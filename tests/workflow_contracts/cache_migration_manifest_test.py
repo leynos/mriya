@@ -27,6 +27,8 @@ class MountCase(NamedTuple):
 
     filesystem_state: str = "clean"
     needs_recovery: bool = False
+    include_features: bool = True
+    dumpe2fs_status: int = 0
     fsck_status: int = 0
     mount_status: int = 0
     findmnt_status: int = 0
@@ -80,11 +82,16 @@ def run_mount_check(
     tools = {
         "dumpe2fs": (
             "#!/bin/sh\n"
+            f"if [ {case.dumpe2fs_status} -ne 0 ]; then exit {case.dumpe2fs_status}; fi\n"
             f"printf 'Filesystem state:         {case.filesystem_state}\\n'\n"
-            "printf 'Filesystem features:      has_journal ext_attr dir_index "
-            "filetype extent 64bit metadata_csum"
-            + (" needs_recovery" if case.needs_recovery else "")
-            + "\\n'\n"
+            + (
+                "printf 'Filesystem features:      has_journal ext_attr dir_index "
+                "filetype extent 64bit metadata_csum"
+                + (" needs_recovery" if case.needs_recovery else "")
+                + "\\n'\n"
+                if case.include_features
+                else ""
+            )
         ),
         "e2fsck": f"#!/bin/sh\nexit {case.fsck_status}\n",
         "mount": f"#!/bin/sh\nexit {case.mount_status}\n",
@@ -118,6 +125,20 @@ def test_an_unclean_superblock_is_refused(tmp_path: Path) -> None:
     result = run_mount_check(tmp_path, MountCase(filesystem_state="not clean"))
     assert result.returncode == 1
     assert "is not clean" in result.stderr, result.stderr
+
+
+def test_a_superblock_read_failure_is_refused(tmp_path: Path) -> None:
+    """A failed dumpe2fs must stop before any feature check or mount."""
+    result = run_mount_check(tmp_path, MountCase(dumpe2fs_status=1))
+    assert result.returncode == 1
+    assert "cannot read" in result.stderr, result.stderr
+
+
+def test_missing_features_are_refused(tmp_path: Path) -> None:
+    """A superblock without a features field must not be accepted."""
+    result = run_mount_check(tmp_path, MountCase(include_features=False))
+    assert result.returncode == 1
+    assert "features are missing" in result.stderr, result.stderr
 
 
 def test_a_pending_journal_is_refused(tmp_path: Path) -> None:
@@ -221,39 +242,65 @@ def test_non_regular_entries_are_compared(tmp_path: Path) -> None:
     assert manifest(tree) != before
 
 
-def test_real_dumpe2fs_output_accepts_clean_and_refuses_recovery(tmp_path: Path) -> None:
-    """Exercise the documented parser against a real ext4 image."""
+def filesystem_check_script(device_placeholder: str) -> str:
+    """Extract one documented superblock check up to, excluding, the mount."""
+    lines = GUIDE.read_text(encoding="utf-8").splitlines()
+    start = next(
+        index
+        for index, line in enumerate(lines)
+        if f"sudo dumpe2fs -h /dev/disk/by-id/{device_placeholder}" in line
+    )
+    end = next(
+        index
+        for index in range(start, len(lines))
+        if "sudo mount -o ro,noload" in lines[index]
+    )
+    block = "\n".join(line.strip() for line in lines[start:end])
+    return block.replace(
+        f"/dev/disk/by-id/{device_placeholder}", '"$1"'
+    ).replace("sudo ", "")
+
+
+def test_real_ext4_images_are_judged_on_both_paths(tmp_path: Path) -> None:
+    """Run each documented superblock check against clean and dirty images."""
     mke2fs = shutil.which("mke2fs") or "/usr/sbin/mke2fs"
     debugfs = shutil.which("debugfs") or "/usr/sbin/debugfs"
-    dumpe2fs = shutil.which("dumpe2fs") or "/usr/sbin/dumpe2fs"
-    if not all(Path(tool).exists() for tool in (mke2fs, debugfs, dumpe2fs)):
+    if not all(Path(tool).exists() for tool in (mke2fs, debugfs)):
         pytest.skip("e2fsprogs is not available")
 
     image = tmp_path / "fs.img"
     image.write_bytes(b"\0" * (16 * 1024 * 1024))
     subprocess.run([mke2fs, "-q", "-t", "ext4", "-F", str(image)], check=True)
+    env = dict(os.environ)
+    env["PATH"] = "/usr/sbin:" + env.get("PATH", "")
 
-    audit = """#!/bin/bash
-set -eu
-state=$(dumpe2fs -h "$1" 2>/dev/null | sed -n 's/^Filesystem state:[[:space:]]*//p')
-case "$state" in clean) ;; *) echo not-clean >&2; exit 1 ;; esac
-features=$(dumpe2fs -h "$1" 2>/dev/null | sed -n 's/^Filesystem features:[[:space:]]*//p')
-case " $features " in *" needs_recovery "*) echo needs-recovery >&2; exit 1 ;; esac
-echo ok
-"""
-    script = tmp_path / "audit.sh"
-    script.write_text(audit, encoding="utf-8")
-    clean = subprocess.run(["bash", str(script), str(image)], capture_output=True, text=True)
-    assert clean.returncode == 0, clean.stderr
+    scripts = {
+        name: filesystem_check_script(name)
+        for name in ("<legacy-device>", "<replacement-device>")
+    }
+    for name, script in scripts.items():
+        clean = subprocess.run(
+            ["bash", "-c", script, "bash", str(image)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert clean.returncode == 0, (name, clean.stderr)
 
     subprocess.run(
         [debugfs, "-w", "-R", "feature needs_recovery", str(image)],
         check=True,
         capture_output=True,
     )
-    dirty = subprocess.run(["bash", str(script), str(image)], capture_output=True, text=True)
-    assert dirty.returncode == 1, dirty.stdout
-    assert "needs-recovery" in dirty.stderr, dirty.stderr
+    for name, script in scripts.items():
+        dirty = subprocess.run(
+            ["bash", "-c", script, "bash", str(image)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert dirty.returncode == 1, (name, dirty.stdout)
+        assert "needs recovery" in dirty.stderr, (name, dirty.stderr)
 
 
 def test_the_manifest_encoding_has_no_separator_collision(tmp_path: Path) -> None:

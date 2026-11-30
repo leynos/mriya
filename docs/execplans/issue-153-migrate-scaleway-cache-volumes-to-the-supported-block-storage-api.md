@@ -778,6 +778,13 @@ substitute and covers every HTTP path named in the acceptance criteria.
   checks the clean image passes the documented parser, marks it
   `needs_recovery` with `debugfs -w -R "feature needs_recovery"`, and checks it
   is refused. `typos.local.toml` now exempts the `mke2fs` tool name.
+- [x] 2026-11-30: The sixteenth round made the superblock read fail closed.
+  Both paths capture `dumpe2fs -h` output once and require it to succeed, then
+  require a non-empty `Filesystem features` field before accepting a clean
+  state. The contract suite covers a failed read and a missing field, and the
+  real ext4 image test now extracts the checks from both the legacy and
+  replacement guide paths and runs each against a clean and a
+  `needs_recovery`-marked image.
 
 ## Revision note
 
@@ -936,3 +943,6 @@ realistic fake.
 
 Revision 32 (30 November 2026) records the separate `needs_recovery` refusal,
 the exact `clean` state, and the real ext4 image contract.
+
+Revision 33 (30 November 2026) records the fail-closed superblock read and the
+both-path real-image contract.
