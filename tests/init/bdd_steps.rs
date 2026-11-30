@@ -299,6 +299,7 @@ const fn map_failure_kind(
         InitError::Config(_)
         | InitError::EnvironmentVolumeIdSource { .. }
         | InitError::BlankVolumeIdSource { .. }
+        | InitError::FileVolumeIdSourceWithoutId
         | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
         InitError::Volume(_) => InitFailureKind::Volume,
         InitError::Provision(_) => InitFailureKind::Provision,

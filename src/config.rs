@@ -55,19 +55,17 @@ pub struct ScalewayConfig {
     /// Boot-volume storage type: `l_ssd` (local SSD) or `sbs_volume` (Block
     /// Storage).
     ///
-    /// Set it through `SCW_BOOT_VOLUME_TYPE`; the matching `boot_volume_type`
-    /// key in `[scaleway]` is accepted by the schema but not yet read by the
-    /// loader (issue #195). When unset, the backend applies its documented
-    /// compatibility default and reports that it did so.
+    /// Set it through `SCW_BOOT_VOLUME_TYPE` or the root-level
+    /// `boot_volume_type` key in `mriya.toml`. When unset, the backend applies
+    /// its documented compatibility default and reports that it did so.
     pub boot_volume_type: Option<String>,
     /// Boot-volume capacity in decimal gigabytes (10^9 bytes).
     ///
-    /// Set it through `SCW_BOOT_VOLUME_SIZE_GB`; the matching
-    /// `boot_volume_size_gb` key in `[scaleway]` is accepted by the schema but
-    /// not yet read by the loader (issue #195). When unset, the backend applies
-    /// its documented compatibility default and reports that it did so. Note
-    /// that this unit differs from the cache volume's `volume_size_gb`, which
-    /// is binary gibibytes.
+    /// Set it through `SCW_BOOT_VOLUME_SIZE_GB` or the root-level
+    /// `boot_volume_size_gb` key in `mriya.toml`. When unset, the backend
+    /// applies its documented compatibility default and reports that it did
+    /// so. Note that this unit differs from the cache volume's
+    /// `volume_size_gb`, which is binary gibibytes.
     pub boot_volume_size_gb: Option<u32>,
     /// Optional cloud-init user-data payload (cloud-config YAML or script).
     pub cloud_init_user_data: Option<String>,
@@ -185,9 +183,8 @@ impl ScalewayConfig {
     /// Resolves the boot-volume settings, refusing values the backend cannot
     /// request.
     ///
-    /// Each failure names the environment variable that currently works. The
-    /// matching `[scaleway]` keys are accepted by the schema but not read by
-    /// the loader until issue #195 closes.
+    /// Each failure names the environment variable that supplies the value,
+    /// and the root-level configuration key maps to the same field.
     ///
     /// For example, `boot_volume_type = "l_ssd"` with a size of 20 yields a
     /// fully explicit request, while `"b_ssd"` is refused by name because the

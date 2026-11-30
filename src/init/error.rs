@@ -75,6 +75,17 @@ where
         /// Identifier recorded in the configuration file.
         volume_id: String,
     },
+    /// Raised when a request claims a file-backed volume-ID source but records
+    /// no configured ID.
+    ///
+    /// Only [`crate::InitRequest::new`] can produce that combination; the
+    /// request is malformed rather than merely unforced, so the guard refuses
+    /// it before anything is created, whatever `--force` says.
+    #[error(
+        "init request records a file-backed volume-ID source but carries no configured \
+         volume ID; build it with InitRequest::from_config or record the environment source"
+    )]
+    FileVolumeIdSourceWithoutId,
     /// Raised when volume creation fails.
     #[error("failed to create volume: {0}")]
     Volume(#[source] BackendError),

@@ -21,11 +21,10 @@ Set the environment variables:
   Storage);
 - `SCW_BOOT_VOLUME_SIZE_GB` — capacity in decimal gigabytes (10^9 bytes).
 
-The matching `boot_volume_type` and `boot_volume_size_gb` keys in `[scaleway]`
-are accepted by the schema but not yet read by the loader (issue #195); use the
-environment variables until that gap closes. The size unit is decimal
-gigabytes, not the binary gibibytes used by the cache volume's `volume_size_gb`
-setting; the two are not interchangeable.
+The matching root-level `boot_volume_type` and `boot_volume_size_gb` keys in
+`mriya.toml` set the same fields. The size unit is decimal gigabytes, not the
+binary gibibytes used by the cache volume's `volume_size_gb` setting; the two
+are not interchangeable.
 
 A profile that names only one setting has the other defaulted, and the run
 output records which settings were defaulted. An impossible combination is
@@ -112,22 +111,34 @@ dotfile, or `mriya.toml`.
 
 ## Library API changes
 
-- `mriya::init::InitRequest` can no longer be built with a struct literal: its
-  `configured_volume_id` and `volume_id_source` fields are private. Build it
-  with `InitRequest::new(volume, instance_request, overwrite, source)` when the
-  parts and source are already known, or with `InitRequest::from_config(...)`,
-  which records the configured file source. The removed public fields are
-  `configured_volume_id` and `environment_volume_id`; read them through
-  `configured_volume_id()` and `volume_id_source()`.
+- `mriya::init::InitRequest` can no longer be built with a struct literal
+  outside the crate: its provenance fields are private, so the earlier public
+  field list is no longer enough. `volume`, `instance_request`, and
+  `overwrite_existing_volume_id` remain public. The private state is
+  `configured_volume_id`, read through `configured_volume_id()`, and
+  `volume_id_source`, read through `volume_id_source()`. That source replaces
+  the request's previous `environment_volume_id` field, which no longer exists.
+  Build the request with
+  `InitRequest::new(volume, instance_request, overwrite, source)` when the
+  parts and source are already known, or with `InitRequest::from_config(...)`.
+  `from_config` records `VolumeIdSource::File` for any usable resolved ID, and
+  it cannot tell a value from the file from one the loader merged out of the
+  environment. Code that needs the environment provenance, so the guard can
+  refuse it, must call `request_from_loaded_config(...)`, which scans the
+  environment and replaces the source; `main.rs` does this.
+- `InitRequest::new` accepts every source. A `File` source with no configured
+  ID is malformed, and the orchestrator refuses it with
+  `InitError::FileVolumeIdSourceWithoutId` before allocating anything, even with
+  `--force`.
 - `VolumeIdSource` is new: `None`, `File`, or
   `Environment { variable, value }`, where an empty `value` means the variable
   was present but blank.
 - `ConfigStoreError` gains `UnsupportedFormat { path, format }`; add a match
   arm to exhaustive matches.
 - `InitError` gains `EnvironmentVolumeIdSource { variable, value }`,
-  `BlankVolumeIdSource { variable }`, and
-  `FileVolumeAlreadyConfigured { volume_id }`; add match arms to exhaustive
-  matches.
+  `BlankVolumeIdSource { variable }`,
+  `FileVolumeAlreadyConfigured { volume_id }`, and
+  `FileVolumeIdSourceWithoutId`; add match arms to exhaustive matches.
 - `InitCompositionError` is new, wraps `InitRequestError`, and adds
   `NonUtf8VolumeId { variable }`; the composition helpers return it.
 - New public re-exports: `VolumeIdSource`, `InitRequestInputs`,

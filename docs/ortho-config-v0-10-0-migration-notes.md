@@ -195,7 +195,7 @@ tests across 18 binaries, all passing. That figure is the baseline commit's own
 scope; the rebased target has since added tests of its own, which is why the
 current whole-workspace total is larger than the baseline plus this branch's
 additions. The branch adds tests in two new binaries, `config_sources` and
-`config_discovery`, and to three existing test modules:
+`config_discovery`, and to four existing test modules:
 
 - `tests/config_sources.rs`: one `rstest` precedence table with fifteen rows
   covering `SyncConfig` and `ScalewayConfig` across default, file,
@@ -213,11 +213,16 @@ additions. The branch adds tests in two new binaries, `config_sources` and
   files, and one proving a non-TOML selection is refused with its format named.
 - `src/init/tests.rs`: tests proving a usable resolved volume ID is refused
   without `--force`, that the request carries the configured ID separately from
-  the environment provenance, and that a blank resolved value records nothing.
+  the environment provenance, that a blank resolved value records nothing, that
+  a `File` source with no recorded ID is refused in both force modes, and that
+  a file source carrying its configured ID still passes with `--force`.
 - `tests/init/bdd_steps.rs`: a connected test that loads real configuration,
   builds the request, and runs the mocked-backend orchestrator, proving a blank
   or environment-supplied ID is refused even with `--force` and no volume is
   created.
+- `tests/init/volume_guard_tests.rs`: connected guard cases for the
+  environment, blank, inherited-file, and malformed-file sources, each
+  asserting the exact refusal and that the backend recorded no volume creation.
 - `src/main_request_tests.rs`: one test proving a real `mriya run` override
   equal to its documented default beats a different configured value.
 
@@ -235,13 +240,16 @@ gates on the rebased candidate rather than from an earlier run. The rebased
 target adds tests of its own, so the whole-workspace total is larger than the
 baseline plus this branch's additions.
 
-```console
-$ make test   # baseline, worktree at 6445bbe
-Summary [  11.731s] 580 tests run: 580 passed, 0 skipped
+The counts below are from the final rebased candidate at this branch's tip.
+Earlier runs during the branch's life reported smaller totals because the
+target added tests while the branch was open; they are not comparable with the
+baseline's 460 figure.
 
-$ make test   # rebased candidate
-Summary [ 422.474s] 576 tests run: 576 passed (2 slow), 0 skipped
-test result: ok. 5 passed; 0 failed; 29 ignored
+```console
+$ make test   # final rebased candidate, this branch's tip
+Summary [ 280.815s] 1064 tests run: 1064 passed (2 slow), 0 skipped
+...
+test result: ok. 60 passed; 0 failed; 50 ignored
 ```
 
 ## Residual transitive versions

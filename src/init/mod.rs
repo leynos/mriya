@@ -76,20 +76,26 @@ where
     })
 }
 
-/// Refuses a file-backed ID when overwriting was not requested.
+/// Refuses a malformed file source, or a file-backed ID when overwriting was
+/// not requested.
+///
+/// A `File` source promises a configured ID. `InitRequest::new` accepts any
+/// source, so a caller can claim one without recording a value; that request is
+/// refused whatever `--force` says, because the inconsistency is not a policy
+/// choice the flag can settle.
 fn refuse_file_source<BackendError>(request: &InitRequest) -> Result<(), InitError<BackendError>>
 where
     BackendError: std::error::Error + 'static,
 {
-    if request.overwrite_existing_volume_id {
-        return Ok(());
-    }
     if request.volume_id_source() != &VolumeIdSource::File {
         return Ok(());
     }
     let Some(volume_id) = request.configured_volume_id() else {
-        return Ok(());
+        return Err(InitError::FileVolumeIdSourceWithoutId);
     };
+    if request.overwrite_existing_volume_id {
+        return Ok(());
+    }
     Err(InitError::FileVolumeAlreadyConfigured {
         volume_id: volume_id.to_owned(),
     })
@@ -196,7 +202,8 @@ where
     /// Only the provenance recorded by the composition root distinguishes the
     /// two. A resolved ID that merely differs from the selected file may be
     /// inherited through `extends`, and forcing a child write does replace an
-    /// inherited value.
+    /// inherited value. A `File` source that records no ID at all is malformed
+    /// and fails in both modes.
     fn ensure_configurable(&self, request: &InitRequest) -> Result<(), InitError<B::Error>> {
         refuse_environment_source(request)?;
         refuse_file_source(request)?;
@@ -360,6 +367,7 @@ mod tests;
 // weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your
 // resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to
 // verify your resolution
-// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your resolution
-// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your resolution
-// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your resolution
+// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your
+// resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to
+// verify your resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave
+// check' to verify your resolution

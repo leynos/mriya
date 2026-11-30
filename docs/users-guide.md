@@ -156,8 +156,7 @@ Set the boot volume through the environment:
 - `SCW_BOOT_VOLUME_TYPE` — `l_ssd` (local SSD) or `sbs_volume` (Block Storage).
 - `SCW_BOOT_VOLUME_SIZE_GB` — capacity in **decimal gigabytes** (10^9 bytes).
 
-The matching keys in `[scaleway]` are accepted by the schema but not yet read
-by the loader (issue #195); use the environment variables until that gap closes:
+The matching root-level keys in `mriya.toml` set the same values:
 
 ```toml
 boot_volume_type = "l_ssd"
@@ -375,22 +374,6 @@ on this volume to persist compiled dependencies across runs.
 
 ### Use an existing volume
 
-`mriya init` edits only TOML configuration files. If discovery selects a YAML
-(`.yaml`, `.yml`) or JSON5 (`.json`, `.json5`) file, the command refuses it
-with an error naming the file and its format; supply a `mriya.toml` instead.
-
-1. Run `mriya init` to create and format a Block Storage volume in the
-   configured zone. The command writes the new volume ID into `mriya.toml`. Use
-   `mriya init --force` to replace an existing configured volume ID. If any
-   step after provisioning fails — including the instance read it performs
-   before detaching the volume — the command destroys the formatter instance
-   before reporting the error, so a failed run does not leave a VM billing. If
-   `SCW_DEFAULT_VOLUME_ID` is set, the environment value overrides the file on
-   every run, so `init` refuses even with `--force`; unset the variable and
-   rerun to replace the recorded volume. A variable that is set but blank is
-   rejected rather than treated as unset.
-2. (Optional) override the volume ID explicitly via configuration:
-
 > Important: no live run of this revision can currently reach the cache path.
 > Server creation itself is rejected because the create request still sends
 > `stopped` and `cloud_init`
@@ -414,9 +397,30 @@ with an error naming the file and its format; supply a `mriya.toml` instead.
 An existing, formatted volume can be configured without running `mriya init`.
 The steps are:
 
-   ```toml
-   default_volume_id = "11111111-2222-3333-4444-555555555555"
-   ```
+1. Start from a Block Storage volume in the same availability zone as the
+   instances. No volume type has verified support for this path: the attachment
+   payload sends no `volume_type`, Mriya's own creation code has only ever
+   asked for `b_ssd`, and an `sbs_volume` is expected to be rejected as the
+   warning above explains. If the volume has no filesystem yet, attach it to a
+   temporary instance and run `sudo mkfs.ext4 -F <device>` there, naming the
+   device; Scaleway's
+   [mount-a-volume guide](https://www.scaleway.com/en/docs/block-storage/how-to/mount-a-volume/)
+   covers identifying it. Formatting erases the volume, so confirm the device
+   name before running the command. `mriya init` would run the same
+   `mkfs.ext4 -F` invocation, but its creation step does not currently succeed.
+   Detach the volume from any other server before recording its ID, because
+   Mriya treats a volume as attachable by only one instance at a time (see
+   [Concurrency](#concurrency)). Then delete the temporary instance, and check
+   that its boot volume and any public IP it held are gone too; a leftover
+   instance, volume, or address stays billable. Mriya does not check the
+   filesystem or the attachment state: an unformatted volume fails to mount
+   silently (the mount discards its error), and cache routing is then skipped,
+   so builds write to the root disk instead.
+2. Record its ID in configuration, either by exporting
+   `SCW_DEFAULT_VOLUME_ID` with the volume's UUID as its value, or by setting
+   root-level `default_volume_id` in `mriya.toml`.
+3. Run the build command on the remote host, for example
+   `mriya run -- cargo build`.
 
 The scripted request tests assert the current attachment payload, so they
 cannot detect the missing field. The rejection itself was observed live on
@@ -429,24 +433,31 @@ the unmodified revision fails earlier, at server creation.
 
 ### Create and format a volume with `mriya init`
 
+`mriya init` edits only TOML configuration files. If discovery selects a YAML
+(`.yaml`, `.yml`) or JSON5 (`.json`, `.json5`) file, the command refuses it
+with an error naming the file and its format; supply a `mriya.toml` instead.
+
 `mriya init` is intended to create and format a volume in the configured zone
 and write the new volume ID into `mriya.toml`, but its creation call does not
 currently succeed against Scaleway, as described above. Use
-`mriya init --force` to replace an existing configured volume ID. Once the
-formatter instance handle exists, any later failure — including the instance
-read it performs before detaching the volume — makes the command attempt to
-destroy that instance before reporting the error, and adds a note when the
-teardown also fails. A teardown failure leaves the server's final state
-unknown: the delete may have succeeded before the poll failed, or the server
-may still exist and be billable, so check the provider console. A failure
-during instance creation itself, after the server request succeeds but before a
-handle is returned, is attempted as a cleanup when the response still names the
-server. The server is deliberately retained when the cache may still be
-attached or a detach fails, and the cleanup itself can fail; a response whose
-identifier cannot be recovered can also leave one behind. `mriya init` never
-deletes the volume it created either: a failed run can leave an unrecorded
-volume that only manual cleanup removes, because the janitor sweeps only
-resources carrying a `mriya-test-run-<id>` tag.
+`mriya init --force` to replace an existing configured volume ID. If
+`SCW_DEFAULT_VOLUME_ID` is set, the environment value overrides the file on
+every run, so `init` refuses even with `--force`; unset the variable and rerun
+to replace the recorded volume. A variable that is set but blank is rejected
+rather than treated as unset. Once the formatter instance handle exists, any
+later failure — including the instance read it performs before detaching the
+volume — makes the command attempt to destroy that instance before reporting
+the error, and adds a note when the teardown also fails. A teardown failure
+leaves the server's final state unknown: the delete may have succeeded before
+the poll failed, or the server may still exist and be billable, so check the
+provider console. A failure during instance creation itself, after the server
+request succeeds but before a handle is returned, is attempted as a cleanup
+when the response still names the server. The server is deliberately retained
+when the cache may still be attached or a detach fails, and the cleanup itself
+can fail; a response whose identifier cannot be recovered can also leave one
+behind. `mriya init` never deletes the volume it created either: a failed run
+can leave an unrecorded volume that only manual cleanup removes, because the
+janitor sweeps only resources carrying a `mriya-test-run-<id>` tag.
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has
@@ -486,10 +497,10 @@ separately and keep root ownership.
 ### Volume size units
 
 `mriya init` uses a temporary formatter instance and runs `mkfs.ext4` against
-the new volume. `MRIYA_INIT_VOLUME_SIZE_GB` and `[init].volume_size_gb` default
-to `20`, and Mriya multiplies that number by 1024³ (1,073,741,824). The default
-is therefore **20 GiB**, or 21,474,836,480 bytes — not 20 decimal gigabytes.
-The configured number is always a count of gibibytes.
+the new volume. `MRIYA_INIT_VOLUME_SIZE_GB` and root-level `volume_size_gb`
+default to `20`, and Mriya multiplies that number by 1024³ (1,073,741,824). The
+default is therefore **20 GiB**, or 21,474,836,480 bytes — not 20 decimal
+gigabytes. The configured number is always a count of gibibytes.
 
 Zero is rejected at validation time. `mriya init` has no size flag, so the size
 comes from configuration or the environment only.

@@ -428,10 +428,15 @@ without changing behaviour, and each publishes only what its parent needs:
 - `src/init/request.rs` holds `InitRequest`, the value that describes a
   volume preparation, and `VolumeIdSource`, the required statement of where the
   volume ID comes from (`None`, `File`, or `Environment(value)`). The module
-  reads no environment: `from_config` records a file source, and a caller that
-  knows the environment supplies `Environment` through the public constructor
-  or setter. The orchestrator matches on the source and applies the overwrite
-  guard before `create_volume`.
+  reads no environment. `from_config` records a file source for any usable
+  resolved ID, including one the loader merged out of the environment, because
+  it cannot see that distinction. A caller that knows the environment supplies
+  `Environment` through the public constructor; the composition adapter uses a
+  crate-private setter, and `request_from_loaded_config` is the public path
+  that scans for it. The orchestrator matches on the source and applies the
+  guards before `create_volume`: an environment value is refused even with
+  `--force`, a file value is refused without it, and a `File` source with no
+  recorded ID is refused as malformed either way.
 
 - `src/init_composition.rs` is the adapter between that domain type and
   `ortho_config`. It scans through `ScanEnvSource`, translates the result into

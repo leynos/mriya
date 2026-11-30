@@ -8,6 +8,9 @@
 
 mod config_support;
 
+#[path = "config_sources/root_level.rs"]
+mod root_level;
+
 use anyhow::{bail, ensure};
 use config_support::{Workspace, shared_env};
 use mriya::{ScalewayConfig, SyncConfig};
@@ -284,49 +287,6 @@ fn layered_configuration_precedence(#[case] scenario: Scenario) -> anyhow::Resul
         value == scenario.expected,
         "expected {}, got {value}",
         scenario.expected
-    );
-    Ok(())
-}
-
-#[test]
-fn scaleway_config_reads_root_level_file_keys() -> anyhow::Result<()> {
-    let workspace = Workspace::new()?;
-    workspace.write(
-        "mriya.toml",
-        concat!(
-            "secret_key = \"secret\"\n",
-            "default_project_id = \"project\"\n",
-            "default_zone = \"nl-ams-1\"\n"
-        ),
-    )?;
-
-    let config = load::<ScalewayConfig>(&workspace, Subject::ScalewayZone, &[], &[])?;
-
-    ensure!(config.secret_key == "secret", "secret key should load");
-    ensure!(
-        config.default_zone == "nl-ams-1",
-        "zone should load, got {}",
-        config.default_zone
-    );
-    Ok(())
-}
-
-#[test]
-fn scaleway_config_ignores_sectioned_file_keys() -> anyhow::Result<()> {
-    let workspace = Workspace::new()?;
-    workspace.write(
-        "mriya.toml",
-        "[scaleway]\nsecret_key = \"secret\"\ndefault_project_id = \"project\"\n",
-    )?;
-
-    let Err(err) = load::<ScalewayConfig>(&workspace, Subject::ScalewayZone, &[], &[]) else {
-        bail!("a sectioned file must not satisfy required credentials");
-    };
-    let message = err.to_string();
-
-    ensure!(
-        message.contains("secret_key"),
-        "error should name the missing root-level key: {message}"
     );
     Ok(())
 }

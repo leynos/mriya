@@ -1,8 +1,8 @@
 //! Connected tests for the volume-ID guard.
 //!
 //! These drive the real loader, the composition-root request builder, and the
-//! mocked-backend orchestrator together, so the blank and case-variant
-//! environment provenance is exercised end to end.
+//! mocked-backend orchestrator together, so the environment provenance and the
+//! malformed file source are exercised end to end.
 
 use mriya::{InitOrchestrator, sync::Syncer};
 use tokio::runtime::Runtime;
@@ -84,7 +84,8 @@ fn init_refuses_an_environment_volume_id(
     use mriya::InitError;
 
     use super::{
-        test_doubles::{MemoryConfigStore, ScriptedVolumeBackend},
+        memory_config_store::MemoryConfigStore,
+        test_doubles::ScriptedVolumeBackend,
         test_helpers::InitTestError,
     };
     use crate::sync_config::sync_config;
@@ -116,29 +117,41 @@ fn init_refuses_an_environment_volume_id(
             "expected {expected:?} refusal, got {result:?}"
         )));
     }
-    if backend.create_volume_calls() != 0 {
+    assert_no_volume_created(&backend)
+}
+
+/// Fails the test when the backend recorded any volume creation, proving the
+/// guard refused before allocating.
+fn assert_no_volume_created(
+    backend: &super::test_doubles::ScriptedVolumeBackend,
+) -> Result<(), StepError> {
+    let calls = backend.create_volume_calls();
+    if calls != 0 {
         return Err(StepError::Assertion(format!(
-            "the guard must refuse before creating a volume, calls={}",
-            backend.create_volume_calls()
+            "the guard must refuse before creating a volume, calls={calls}"
         )));
     }
     Ok(())
 }
 
-/// Builds an orchestrator over the scripted backend and an empty store.
-fn orchestrator_with_empty_store() -> Result<
+/// Builds an orchestrator over the scripted backend and a store holding
+/// `existing`, or an empty store when it is `None`.
+fn orchestrator_with_store(
+    existing: Option<&str>,
+) -> Result<
     (
         InitOrchestrator<
             super::test_doubles::ScriptedVolumeBackend,
             mriya::test_support::ScriptedRunner,
-            super::test_doubles::MemoryConfigStore,
+            super::memory_config_store::MemoryConfigStore,
         >,
         super::test_doubles::ScriptedVolumeBackend,
     ),
     StepError,
 > {
     use super::{
-        test_doubles::{MemoryConfigStore, ScriptedVolumeBackend},
+        memory_config_store::MemoryConfigStore,
+        test_doubles::ScriptedVolumeBackend,
         test_helpers::InitTestError,
     };
     use crate::sync_config::sync_config;
@@ -146,10 +159,52 @@ fn orchestrator_with_empty_store() -> Result<
     let backend = ScriptedVolumeBackend::new();
     let runner = mriya::test_support::ScriptedRunner::new();
     let syncer = Syncer::new(sync_config(), runner).map_err(InitTestError::from)?;
+    let store = existing.map_or_else(MemoryConfigStore::new, MemoryConfigStore::with_existing);
     Ok((
-        InitOrchestrator::new(backend.clone(), syncer, MemoryConfigStore::new()),
+        InitOrchestrator::new(backend.clone(), syncer, store),
         backend,
     ))
+}
+
+/// Executes `request` over a fresh scripted backend and the store holding
+/// `existing`, returning the orchestrator result and the backend for
+/// call-count assertions.
+fn execute_with_store(
+    request: &mriya::InitRequest,
+    existing: Option<&str>,
+) -> Result<
+    (
+        Result<
+            mriya::InitOutcome,
+            mriya::InitError<super::test_doubles::ScriptedVolumeBackendError>,
+        >,
+        super::test_doubles::ScriptedVolumeBackend,
+    ),
+    StepError,
+> {
+    let (orchestrator, backend) = orchestrator_with_store(existing)?;
+    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
+    let result = runtime.block_on(async { orchestrator.execute(request).await });
+    Ok((result, backend))
+}
+
+/// A valid Scaleway configuration that carries `volume_id`, if any.
+fn scaleway_with_volume_id(volume_id: Option<&str>) -> mriya::ScalewayConfig {
+    mriya::ScalewayConfig {
+        access_key: None,
+        secret_key: String::from("secret"),
+        default_organization_id: None,
+        default_project_id: String::from("project"),
+        default_zone: String::from("fr-par-1"),
+        default_instance_type: String::from(crate::test_constants::DEFAULT_INSTANCE_TYPE),
+        default_image: String::from("ubuntu"),
+        default_architecture: String::from("x86_64"),
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
+        default_volume_id: volume_id.map(str::to_owned),
+        cloud_init_user_data: None,
+        cloud_init_user_data_file: None,
+    }
 }
 
 /// The public constructor records a file source; without `--force` the
@@ -157,23 +212,9 @@ fn orchestrator_with_empty_store() -> Result<
 /// when the value is inherited through `extends`.
 #[test]
 fn file_source_refuses_without_force_when_the_store_is_empty() -> Result<(), StepError> {
-    use mriya::{InitConfig, InitRequest, ScalewayConfig, VolumeIdSource};
+    use mriya::{InitConfig, InitRequest, VolumeIdSource};
 
-    use crate::test_constants::DEFAULT_INSTANCE_TYPE;
-
-    let scaleway = ScalewayConfig {
-        access_key: None,
-        secret_key: String::from("secret"),
-        default_organization_id: None,
-        default_project_id: String::from("project"),
-        default_zone: String::from("fr-par-1"),
-        default_instance_type: String::from(DEFAULT_INSTANCE_TYPE),
-        default_image: String::from("ubuntu"),
-        default_architecture: String::from("x86_64"),
-        default_volume_id: Some(String::from("inherited-volume")),
-        cloud_init_user_data: None,
-        cloud_init_user_data_file: None,
-    };
+    let scaleway = scaleway_with_volume_id(Some("inherited-volume"));
     let request = InitRequest::from_config(
         &scaleway,
         &InitConfig { volume_size_gb: 20 },
@@ -186,10 +227,7 @@ fn file_source_refuses_without_force_when_the_store_is_empty() -> Result<(), Ste
             "a configured ID should produce a File source",
         )));
     }
-    let (orchestrator, backend) = orchestrator_with_empty_store()?;
-    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
-
-    let result = runtime.block_on(async { orchestrator.execute(&request).await });
+    let (result, backend) = execute_with_store(&request, None)?;
 
     if !matches!(
         result,
@@ -199,35 +237,16 @@ fn file_source_refuses_without_force_when_the_store_is_empty() -> Result<(), Ste
             "expected a file-backed refusal, got {result:?}"
         )));
     }
-    if backend.create_volume_calls() != 0 {
-        return Err(StepError::Assertion(String::from(
-            "the guard must refuse before creating a volume",
-        )));
-    }
-    Ok(())
+    assert_no_volume_created(&backend)
 }
 
 /// The public constructor plus the source setter refuses an environment value
 /// even with `--force`, with no store entry to compare against.
 #[test]
 fn environment_source_refuses_with_force_through_the_public_constructor() -> Result<(), StepError> {
-    use mriya::{InitConfig, InitRequest, ScalewayConfig, VolumeIdSource};
+    use mriya::{InitConfig, InitRequest, VolumeIdSource};
 
-    use crate::test_constants::DEFAULT_INSTANCE_TYPE;
-
-    let scaleway = ScalewayConfig {
-        access_key: None,
-        secret_key: String::from("secret"),
-        default_organization_id: None,
-        default_project_id: String::from("project"),
-        default_zone: String::from("fr-par-1"),
-        default_instance_type: String::from(DEFAULT_INSTANCE_TYPE),
-        default_image: String::from("ubuntu"),
-        default_architecture: String::from("x86_64"),
-        default_volume_id: None,
-        cloud_init_user_data: None,
-        cloud_init_user_data_file: None,
-    };
+    let scaleway = scaleway_with_volume_id(None);
     let configured = InitRequest::from_config(
         &scaleway,
         &InitConfig { volume_size_gb: 20 },
@@ -244,10 +263,7 @@ fn environment_source_refuses_with_force_through_the_public_constructor() -> Res
             value: String::from("env-volume"),
         },
     );
-    let (orchestrator, backend) = orchestrator_with_empty_store()?;
-    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
-
-    let result = runtime.block_on(async { orchestrator.execute(&request).await });
+    let (result, backend) = execute_with_store(&request, None)?;
 
     if !matches!(
         result,
@@ -257,12 +273,44 @@ fn environment_source_refuses_with_force_through_the_public_constructor() -> Res
             "expected the environment guard, got {result:?}"
         )));
     }
-    if backend.create_volume_calls() != 0 {
-        return Err(StepError::Assertion(String::from(
-            "the guard must refuse before creating a volume",
+    assert_no_volume_created(&backend)
+}
+
+/// The public constructor accepts a file source with no recorded ID, so the
+/// orchestrator must refuse that malformed request before creating a volume,
+/// whatever the store holds. `--force` is set because it would otherwise let a
+/// well-formed file source through, and the stored-ID case must still report
+/// the malformed source rather than the overwrite refusal.
+#[rstest::rstest]
+#[case::empty_store(None)]
+#[case::stored_id(Some("stored-volume"))]
+fn file_source_without_a_configured_id_is_refused_before_creating_anything(
+    #[case] stored: Option<&str>,
+) -> Result<(), StepError> {
+    use mriya::{InitConfig, InitError, InitRequest, VolumeIdSource};
+
+    let scaleway = scaleway_with_volume_id(None);
+    let parts = InitRequest::from_config(
+        &scaleway,
+        &InitConfig { volume_size_gb: 20 },
+        "project",
+        true,
+    )
+    .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let request = InitRequest::new(
+        parts.volume,
+        parts.instance_request,
+        true,
+        VolumeIdSource::File,
+    );
+    let (result, backend) = execute_with_store(&request, stored)?;
+
+    if !matches!(result, Err(InitError::FileVolumeIdSourceWithoutId)) {
+        return Err(StepError::Assertion(format!(
+            "expected the malformed-source refusal with stored={stored:?}, got {result:?}"
         )));
     }
-    Ok(())
+    assert_no_volume_created(&backend)
 }
 
 /// An inherited file ID is refused without `--force` when the selected child
@@ -321,20 +369,12 @@ fn inherited_file_id_is_refused_through_the_composition_path() -> Result<(), Ste
             request.volume_id_source()
         )));
     }
-    let (orchestrator, backend) = orchestrator_with_empty_store()?;
-    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
-
-    let result = runtime.block_on(async { orchestrator.execute(&request).await });
+    let (result, backend) = execute_with_store(&request, None)?;
 
     if !matches!(result, Err(InitError::FileVolumeAlreadyConfigured { .. })) {
         return Err(StepError::Assertion(format!(
             "expected a file-backed refusal, got {result:?}"
         )));
     }
-    if backend.create_volume_calls() != 0 {
-        return Err(StepError::Assertion(String::from(
-            "the guard must refuse before creating a volume",
-        )));
-    }
-    Ok(())
+    assert_no_volume_created(&backend)
 }

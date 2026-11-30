@@ -64,6 +64,12 @@ impl InitRequest {
     /// Prefer [`Self::from_config`] when configuration is available; this
     /// constructor exists for callers that already hold the request parts and
     /// already know the volume-ID source.
+    ///
+    /// A [`VolumeIdSource::File`] source here claims an ID the request does not
+    /// carry. The orchestrator refuses that malformed combination with
+    /// [`crate::InitError::FileVolumeIdSourceWithoutId`] before creating
+    /// anything, so a caller cannot smuggle a file-backed replacement past the
+    /// overwrite guard that way.
     #[must_use]
     pub const fn new(
         volume: VolumeRequest,
@@ -83,10 +89,14 @@ impl InitRequest {
     /// Builds an init request from configuration and the project name.
     ///
     /// A usable volume ID from the resolved configuration is recorded on the
-    /// request with a [`VolumeIdSource::File`] source. This constructor knows
-    /// nothing about the environment; the composition module records
+    /// request with a [`VolumeIdSource::File`] source. This constructor cannot
+    /// tell where the resolved value came from: a configuration loaded through
+    /// `ortho_config` may have merged the ID from the environment, and it is
+    /// still recorded as `File`. This constructor also knows nothing about the
+    /// environment; [`crate::request_from_loaded_config`] scans it, records
     /// [`VolumeIdSource::Environment`] when the environment supplies a value,
-    /// and the orchestrator decides whether either source may be replaced.
+    /// and leaves an absent variable's file provenance intact. The orchestrator
+    /// decides whether either source may be replaced.
     ///
     /// # Parameters
     ///

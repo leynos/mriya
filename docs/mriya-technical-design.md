@@ -409,9 +409,9 @@ Unverified values, recorded rather than assumed:
   attachment failure or a failed detach); a 2xx body whose identifier cannot be
   recovered can also leave one behind. The remaining gaps are tracked in
   [issue #154](https://github.com/leynos/mriya/issues/154).
-- **Volume size is binary:** `[init].volume_size_gb` is multiplied by 1024³ in
-  `src/init/helpers.rs`, so the configured number counts gibibytes (GiB), not
-  decimal gigabytes. The `_gb` and `_GB` identifiers keep their current
+- **Volume size is binary:** root-level `volume_size_gb` is multiplied by 1024³
+  in `src/init/helpers.rs`, so the configured number counts gibibytes (GiB),
+  not decimal gigabytes. The `_gb` and `_GB` identifiers keep their current
   spelling for compatibility.
 
 ### Scaleway HTTP boundary decision (15 October 2026)

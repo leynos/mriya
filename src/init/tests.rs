@@ -23,6 +23,8 @@ fn scaleway_with_volume(volume_id: Option<&str>) -> ScalewayConfig {
         default_instance_type: String::from("DEV1-S"),
         default_image: String::from("Ubuntu 24.04 Noble Numbat"),
         default_architecture: String::from("x86_64"),
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
         default_volume_id: volume_id.map(str::to_owned),
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
@@ -54,6 +56,54 @@ fn from_config_ignores_a_blank_configured_volume_id() {
 
     assert_eq!(request.volume_id_source(), &VolumeIdSource::None);
     assert_eq!(request.configured_volume_id(), None);
+}
+
+/// A file source without a recorded ID is malformed, so the guard refuses it
+/// with and without `--force` rather than letting it past the overwrite check.
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn file_source_without_a_configured_id_is_refused(#[case] overwrite_existing_volume_id: bool) {
+    let scaleway = scaleway_with_volume(None);
+    let init_config = InitConfig { volume_size_gb: 20 };
+    let parts = InitRequest::from_config(
+        &scaleway,
+        &init_config,
+        "project",
+        overwrite_existing_volume_id,
+    )
+    .expect("configuration should build a request");
+    let request = InitRequest::new(
+        parts.volume,
+        parts.instance_request,
+        overwrite_existing_volume_id,
+        VolumeIdSource::File,
+    );
+
+    let result = super::refuse_file_source::<std::io::Error>(&request);
+
+    assert!(
+        matches!(result, Err(super::InitError::FileVolumeIdSourceWithoutId)),
+        "expected the malformed-source refusal with force={overwrite_existing_volume_id}, \
+         got {result:?}"
+    );
+}
+
+/// A file source that carries its configured ID is allowed when overwriting
+/// was requested; this is the positive control for the malformed-source case.
+#[test]
+fn file_source_with_a_configured_id_is_allowed_with_force() {
+    let scaleway = scaleway_with_volume(Some("file-volume"));
+    let init_config = InitConfig { volume_size_gb: 20 };
+    let request = InitRequest::from_config(&scaleway, &init_config, "project", true)
+        .expect("configuration should build a request");
+
+    let result = super::refuse_file_source::<std::io::Error>(&request);
+
+    assert!(
+        result.is_ok(),
+        "a forced file source should pass the guard: {result:?}"
+    );
 }
 
 #[test]
