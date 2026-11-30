@@ -53,6 +53,9 @@ pub(crate) struct ScriptedBackend {
     pub(crate) fail_teardown: bool,
 }
 
+/// Returns a scripted identifier and zone for the inert handles.
+fn scripted_identity(id: &str) -> (String, String) { (id.to_owned(), String::from("zone")) }
+
 impl Backend for ScriptedBackend {
     type Error = ScriptedError;
 
@@ -74,9 +77,10 @@ impl Backend for ScriptedBackend {
         _request: &'a InstanceRequest,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async {
+            let (id, zone) = scripted_identity("srv-1");
             Ok(InstanceHandle {
-                id: String::from("srv-1"),
-                zone: String::from("zone"),
+                id,
+                zone,
                 boot_volume: None,
             })
         })
@@ -112,10 +116,8 @@ impl VolumeBackend for ScriptedBackend {
         _request: &'a VolumeRequest,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
         Box::pin(async {
-            Ok(VolumeHandle {
-                id: String::from("vol-123"),
-                zone: String::from("zone"),
-            })
+            let (id, zone) = scripted_identity("vol-123");
+            Ok(VolumeHandle { id, zone })
         })
     }
 

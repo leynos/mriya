@@ -165,10 +165,13 @@ docs/cache-volume-migration.md
 Nothing is created, formatted, or deleted by that refusal.
 
 `mriya init` refuses a legacy ID differently. Without `--force` it stops at the
-existing configured ID and never looks the volume up. With `--force` it
-creates, formats and records a new empty volume, then replaces the stored ID:
-it does not migrate the legacy data and does not raise the error above. Move
-the data with the steps in this guide before running `mriya init --force`.
+existing configured ID and never looks the volume up. With `--force` it looks
+up the file value, an effective `SCW_DEFAULT_VOLUME_ID` and the merged
+effective ID, and refuses a volume identified as legacy with guidance to this
+guide. A lookup failure is surfaced rather than read as safe to replace,
+because a legacy volume may be invisible through the Block Storage API. Move
+the data with the steps in this guide, then rerun `mriya init --force` to
+record a supported replacement.
 
 ## Compatibility and price are different questions
 

@@ -383,11 +383,12 @@ silently writing build output to the root filesystem.
 
 > Important: no live run of this revision has been recorded. Server creation
 > itself is rejected because the create request still sends `stopped` and
-> `cloud_init` ([issue #176](https://github.com/leynos/mriya/issues/176)), and
-> responses for SBS-rooted servers fail to parse
-> ([issue #177](https://github.com/leynos/mriya/issues/177)). The reports are
-> from 7 November 2026 against an earlier revision. Everything below is
-> exercised by loopback HTTP tests and a fake-tool suite, not by a provider.
+> `cloud_init` ([issue #176](https://github.com/leynos/mriya/issues/176)). The
+> earlier report also failed to parse responses for SBS-rooted servers
+> ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
+> model accepts that shape but has not been verified live. The reports are from
+> 7 November 2026 against an earlier revision. Everything below is exercised by
+> loopback HTTP tests and a fake-tool suite, not by a provider.
 
 ### Use an existing volume
 

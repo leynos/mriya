@@ -201,10 +201,19 @@ where
         request: &InitRequest,
         file_volume_id: Option<&str>,
     ) -> Result<(), InitError<B::Error>> {
-        if let Some(id) = file_volume_id {
-            self.refuse_legacy_volume(request, id).await?;
-        }
-        if let Some(id) = request.environment_volume_id.as_deref() {
+        let mut checked = Vec::new();
+        for id in [
+            file_volume_id,
+            request.environment_volume_id.as_deref(),
+            request.effective_volume_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if checked.contains(&id) {
+                continue;
+            }
+            checked.push(id);
             self.refuse_legacy_volume(request, id).await?;
         }
         Ok(())
@@ -215,8 +224,9 @@ where
     ///
     /// A forced init would otherwise record a new, empty volume while the old
     /// cache's data stayed behind, and later runs would silently start cold.
-    /// A lookup that proves the volume absent is not a legacy replacement; any
-    /// other lookup failure is surfaced rather than guessed.
+    /// A lookup failure is surfaced rather than guessed: a legacy volume may
+    /// be invisible through the Block Storage API, so an absent-looking read
+    /// is not proof that replacing the ID is safe.
     pub(super) async fn refuse_legacy_volume(
         &self,
         request: &InitRequest,
@@ -233,12 +243,11 @@ where
                     guidance: String::from(concat!(
                         "create an sbs_5k or sbs_15k replacement with `mriya init`, copy the ",
                         "cache data from a formatter, then record the new ID; see ",
-                        "docs/migration-0.2.0.md"
+                        "docs/cache-volume-migration.md"
                     )),
                 },
             )),
             Ok(_) => Ok(()),
-            Err(error) if B::is_volume_absent(&error) => Ok(()),
             Err(error) => Err(InitError::Volume(Box::new(error))),
         }
     }

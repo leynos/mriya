@@ -67,6 +67,24 @@ exit 0
 """
 
 
+#: A ``kill`` function that never confirms the group is gone. The real
+#: ``SIGKILL`` still releases the sentinel, so the test leaves no orphan.
+FAKE_KILL = """kill() {
+  case " $* " in
+    *" -0 "*) return 0 ;;
+  esac
+  case " $* " in
+    *" -KILL "*)
+      last=''
+      for arg in "$@"; do last=$arg; done
+      command kill -KILL -- "$last" 2>/dev/null || true
+      ;;
+  esac
+  return 0
+}
+"""
+
+
 def recipe_lines() -> list[str]:
     """Return the recipe body for the live-suite target."""
     lines = MAKEFILE.read_text(encoding="utf-8").splitlines()
@@ -111,6 +129,10 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
         "FAKE_CHILD_PID": str(tmp_path / "child-pid"),
         "FAKE_CHILD_ALIVE": str(tmp_path / "child-alive"),
     }
+    if mode == "unconfirmable-stop":
+        bash_env = tmp_path / "fake-kill.sh"
+        bash_env.write_text(FAKE_KILL, encoding="utf-8")
+        env["BASH_ENV"] = str(bash_env)
     return script, env, calls
 
 
@@ -127,6 +149,7 @@ def run_recipe(
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
     return result, recorded
@@ -173,6 +196,14 @@ def test_the_phase_leader_stays_alive_until_the_group_signal(tmp_path: Path) -> 
     assert "Killed" not in result.stderr, result.stderr
     leftovers = list((tmp_path / "scratch").glob("mriya-phase.*"))
     assert not leftovers, leftovers
+
+
+def test_an_unconfirmed_stop_reports_cleanup_without_waiting(tmp_path: Path) -> None:
+    """An unconfirmed stop must not block the recipe on an unbounded wait."""
+    result, calls = run_recipe(tmp_path, "unconfirmable-stop")
+    assert result.returncode == 1, result.stderr
+    assert "cleanup remains incomplete" in result.stderr, result.stderr
+    assert len(calls) == 1, calls
 
 
 def start_recipe(mode: str, tmp_path: Path) -> tuple[subprocess.Popen[str], Path]:

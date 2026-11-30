@@ -620,6 +620,25 @@ substitute and covers every HTTP path named in the acceptance criteria.
   cover each refusal. All deterministic gates pass: 1117 nextest tests, 73
   doctests, `make lint`, `make check-fmt`, `make markdownlint` (including
   spelling), `make nixie` and `make test-workflow-contracts` (93 tests).
+- [x] 2026-11-30: The second post-merge assessment round found the
+  interruption path could signal the saved group ID twice, could wait forever
+  after an unconfirmed stop, missed a distinct effective volume ID, and treated
+  a 404 as safe to replace. Repaired: `stop_phase` records that group ownership
+  is released and never signals again, `wait_phase` reaps only a confirmed
+  stop, and an unconfirmed stop leaves the phase ID set so `require_cleanup`
+  reports manual recovery. A `BASH_ENV` `kill` override in the workflow
+  contract tests exercises that unconfirmed-stop boundary without orphaning the
+  sentinel. A forced init checks the merged effective ID as well as the file
+  and environment IDs, and any lookup failure is surfaced instead of read as
+  safe. The legacy guidance points at `docs/cache-volume-migration.md`, whose
+  forced-init paragraph now matches the refusal. CodeScene's post-merge
+  findings were cleared by extracting the cache attachment from
+  `finish_created_server`, merging the JSON fixtures back into
+  `src/test_support/mod.rs`, and sharing the volume-reply and scripted-identity
+  helpers. All gates pass: 1119 nextest tests, 73 doctests, `make lint`,
+  `make check-fmt`, `make markdownlint` (including spelling), `make nixie`,
+  `make test-workflow-contracts` (94 tests) and CodeScene's local delta (no
+  issues).
 
 ## Revision note
 
@@ -712,3 +731,10 @@ replacement of a legacy cache with migration guidance (file and environment
 IDs), validates an existing cache's size, and fails closed on a missing
 attachment list. The full suite (1117 nextest tests and 73 doctests), lint and
 the documentation gates pass on the repaired head.
+
+Revision 18 (30 November 2026) records the second post-merge assessment round:
+group-ownership tracking and a bounded unconfirmed-stop path with contract
+tests, effective-ID and fail-closed lookup checks for forced init,
+migration-guide alignment, and the CodeScene refactors. The full suite (1119
+nextest tests and 73 doctests), lint, docs gates and CodeScene's local delta
+are clean on the repaired head.

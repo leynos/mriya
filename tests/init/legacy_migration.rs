@@ -54,7 +54,7 @@ fn assert_legacy_refusal(error: &InitError<ScriptedVolumeBackendError>) {
         panic!("expected a legacy-volume refusal, got {error:?}");
     };
     assert_eq!(volume_id, LEGACY_ID);
-    assert!(guidance.contains("migration-0.2.0.md"), "{guidance}");
+    assert!(guidance.contains("cache-volume-migration.md"), "{guidance}");
 }
 
 #[test]
@@ -101,6 +101,32 @@ fn a_forced_init_refuses_a_legacy_environment_volume() {
         0,
         "no replacement may be created"
     );
+}
+
+#[test]
+fn a_forced_init_refuses_a_legacy_root_level_effective_volume() {
+    let mut context = context();
+    context.request.effective_volume_id = Some(String::from(LEGACY_ID));
+    context.backend.with_legacy_volume();
+    let store = MemoryConfigStore::new();
+
+    let error = run(&context, &store).expect_err("a legacy volume must be refused");
+    assert_legacy_refusal(&error);
+    assert_eq!(context.backend.create_volume_calls(), 0);
+}
+
+#[test]
+fn a_failed_legacy_lookup_is_not_read_as_safe_to_replace() {
+    let context = context();
+    context.backend.fail_volume_ready();
+    let store = MemoryConfigStore::with_existing(LEGACY_ID);
+
+    let error = run(&context, &store).expect_err("an unreadable volume must be refused");
+    assert!(
+        matches!(error, InitError::Volume(_)),
+        "the lookup failure must surface: {error:?}"
+    );
+    assert_eq!(context.backend.create_volume_calls(), 0);
 }
 
 #[test]

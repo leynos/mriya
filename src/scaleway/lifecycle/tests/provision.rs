@@ -134,52 +134,45 @@ pub(super) fn at(requests: &[String], index: usize) -> &String {
         .expect("expected a captured request at this index")
 }
 
-/// Builds a volume reply whose project differs from the configured one.
-pub(super) fn with_project(project: &str) -> Reply {
+/// Builds a volume reply after `mutate` edits the fixture's object.
+fn with_object(mutate: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> Reply {
     let mut value: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/block-volume-available.json"))
             .expect("volume fixture is JSON");
     if let Some(object) = value.as_object_mut() {
+        mutate(object);
+    }
+    Reply {
+        status: 200,
+        body: value.to_string(),
+    }
+}
+
+/// Builds a volume reply whose project differs from the configured one.
+pub(super) fn with_project(project: &str) -> Reply {
+    with_object(|object| {
         object.insert(
             String::from("project_id"),
             serde_json::Value::String(project.to_owned()),
         );
-    }
-    Reply {
-        status: 200,
-        body: value.to_string(),
-    }
+    })
 }
 
 /// Builds a volume reply whose size differs from the fixture.
 pub(super) fn with_size(size_bytes: u64) -> Reply {
-    let mut value: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/block-volume-available.json"))
-            .expect("volume fixture is JSON");
-    if let Some(object) = value.as_object_mut() {
+    with_object(|object| {
         object.insert(
             String::from("size"),
             serde_json::Value::Number(size_bytes.into()),
         );
-    }
-    Reply {
-        status: 200,
-        body: value.to_string(),
-    }
+    })
 }
 
 /// Builds a volume reply with no `references` field at all.
 pub(super) fn without_references() -> Reply {
-    let mut value: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/block-volume-available.json"))
-            .expect("volume fixture is JSON");
-    if let Some(object) = value.as_object_mut() {
+    with_object(|object| {
         object.remove("references");
-    }
-    Reply {
-        status: 200,
-        body: value.to_string(),
-    }
+    })
 }
 
 /// Scenario: creating a server with a cache volume.

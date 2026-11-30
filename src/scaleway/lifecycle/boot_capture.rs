@@ -210,37 +210,8 @@ impl ScalewayBackend {
             .map_err(|error| fail(error, &handle))?;
         handle.boot_volume = Some(allocation);
 
-        if let Some(cache_volume_id) = request.volume_id.as_deref() {
-            let root = handle
-                .boot_volume
-                .as_ref()
-                .map(|record| record.root.clone())
-                .ok_or_else(|| {
-                    fail(
-                        ScalewayBackendError::VolumeNotFound {
-                            volume_id: String::from("0"),
-                            zone: request.zone.clone(),
-                        },
-                        &handle,
-                    )
-                })?;
-            Self::validate_cache_volume_id(cache_volume_id, &root.id, &handle)
-                .map_err(|error| fail(error, &handle))?;
-            // The map the create response reported is the one the attachment
-            // must preserve. The root's own record is still used above for the
-            // root-as-cache refusal.
-            let expected = expected_map(server);
-            if let Err(attach_error) = self
-                .attach_volume(&handle, cache_volume_id, &expected)
-                .await
-            {
-                return Err(Self::classify_attachment_failure(
-                    &handle,
-                    cache_volume_id,
-                    attach_error,
-                ));
-            }
-        }
+        self.attach_cache_before_power_on(&handle, server, request)
+            .await?;
 
         let zone = crate::scaleway::types::Zone::from(request.zone.as_str());
         if let Err(power_error) = self.power_on_if_needed(&zone, &server.snapshot_ref()).await {
@@ -270,6 +241,45 @@ impl ScalewayBackend {
         }
 
         Ok(handle)
+    }
+
+    /// Attaches the configured cache after the root has been verified.
+    ///
+    /// The expected map is the one the create response reported, so the
+    /// attachment is verified against what was actually bought. A 4xx
+    /// rejection leaves the server deletable; any other failure is classified
+    /// by [`Self::classify_attachment_failure`].
+    async fn attach_cache_before_power_on(
+        &self,
+        handle: &InstanceHandle,
+        server: &CreatedServer,
+        request: &InstanceRequest,
+    ) -> Result<(), Box<CreateFailure>> {
+        let Some(cache_volume_id) = request.volume_id.as_deref() else {
+            return Ok(());
+        };
+        let fail = |error: ScalewayBackendError| {
+            Box::new(CreateFailure {
+                error,
+                handle: handle.clone(),
+                keep_server: false,
+            })
+        };
+        let root = handle
+            .boot_volume
+            .as_ref()
+            .map(|record| record.root.clone())
+            .ok_or_else(|| {
+                fail(ScalewayBackendError::VolumeNotFound {
+                    volume_id: String::from("0"),
+                    zone: request.zone.clone(),
+                })
+            })?;
+        Self::validate_cache_volume_id(cache_volume_id, &root.id, handle).map_err(fail)?;
+        let expected = expected_map(server);
+        self.attach_volume(handle, cache_volume_id, &expected)
+            .await
+            .map_err(|error| Self::classify_attachment_failure(handle, cache_volume_id, error))
     }
 
     /// Decides whether the server may be destroyed after an attachment
