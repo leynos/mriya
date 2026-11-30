@@ -129,7 +129,15 @@ impl VolumeBackend for ScriptedVolumeBackend {
         _zone: &'a str,
         _volume_id: &'a str,
     ) -> BackendFuture<'a, VolumeState, Self::Error> {
-        self.volume_call(VolumeCall::Get, volume_state)
+        let legacy = self.is_legacy();
+        self.volume_call(VolumeCall::Get, move || {
+            let mut state = volume_state();
+            if legacy {
+                state.volume_type = String::from("b_ssd");
+                state.storage_class = Some(String::from("bssd"));
+            }
+            state
+        })
     }
 
     fn wait_for_volume_status<'a>(

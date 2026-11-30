@@ -125,3 +125,22 @@ impl From<BackendError> for ScalewayBackendError {
 impl From<ConfigError> for ScalewayBackendError {
     fn from(value: ConfigError) -> Self { Self::Config(value.to_string()) }
 }
+
+impl ScalewayBackendError {
+    /// Reports whether a failure may have left the cache volume attached.
+    ///
+    /// A rollback that failed before a detach was confirmed retains the
+    /// server, so deleting the volume could destroy data that is still in use.
+    #[must_use]
+    pub const fn cache_may_be_attached(&self) -> bool {
+        matches!(
+            self,
+            Self::RollbackFailed {
+                cache_may_be_attached: true,
+                ..
+            } | Self::VolumeAttachmentUnverified { .. }
+                | Self::CreateCleanupFailed { .. }
+                | Self::VolumeDetachRetainsServer { .. }
+        )
+    }
+}

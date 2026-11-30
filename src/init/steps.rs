@@ -191,6 +191,58 @@ where
         Ok(volume)
     }
 
+    /// Refuses a replacement when either configured ID names a legacy volume.
+    ///
+    /// Both the file value and an effective `SCW_DEFAULT_VOLUME_ID` are
+    /// checked, because the environment keeps winning after the file is
+    /// rewritten.
+    pub(super) async fn ensure_replaceable(
+        &self,
+        request: &InitRequest,
+        file_volume_id: Option<&str>,
+    ) -> Result<(), InitError<B::Error>> {
+        if let Some(id) = file_volume_id {
+            self.refuse_legacy_volume(request, id).await?;
+        }
+        if let Some(id) = request.environment_volume_id.as_deref() {
+            self.refuse_legacy_volume(request, id).await?;
+        }
+        Ok(())
+    }
+
+    /// Refuses to replace a configured volume that uses the legacy storage
+    /// class, naming the migration instead.
+    ///
+    /// A forced init would otherwise record a new, empty volume while the old
+    /// cache's data stayed behind, and later runs would silently start cold.
+    /// A lookup that proves the volume absent is not a legacy replacement; any
+    /// other lookup failure is surfaced rather than guessed.
+    pub(super) async fn refuse_legacy_volume(
+        &self,
+        request: &InitRequest,
+        volume_id: &str,
+    ) -> Result<(), InitError<B::Error>> {
+        match self
+            .backend
+            .get_volume(&request.volume.zone, volume_id)
+            .await
+        {
+            Ok(state) if state.is_legacy() => Err(InitError::Config(
+                ConfigStoreError::LegacyVolumeConfigured {
+                    volume_id: volume_id.to_owned(),
+                    guidance: String::from(concat!(
+                        "create an sbs_5k or sbs_15k replacement with `mriya init`, copy the ",
+                        "cache data from a formatter, then record the new ID; see ",
+                        "docs/migration-0.2.0.md"
+                    )),
+                },
+            )),
+            Ok(_) => Ok(()),
+            Err(error) if B::is_volume_absent(&error) => Ok(()),
+            Err(error) => Err(InitError::Volume(Box::new(error))),
+        }
+    }
+
     /// Resolves and reports the formatter's boot plan before any allocation.
     ///
     /// Rejecting an impossible boot-storage combination here means a preflight

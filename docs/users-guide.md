@@ -417,9 +417,13 @@ The steps are:
 `mriya run` looks the configured volume up before creating any server. A volume
 in another zone, in another project, of the legacy `b_ssd` class, already
 attached to another instance, or not in the `available` status is refused
-before anything is created. The mount itself must also be verified: an ext4
-filesystem on the resolved device, and `findmnt` reporting that device as the
-mount path's source.
+before anything is created. The reported size must also sit inside Scaleway's
+Block Storage range (5 GB to 15 TB) and be a whole number of decimal gigabytes;
+a volume outside that range is refused rather than used with a contract it does
+not meet. A provider response that omits the attachment list is refused too,
+because a missing list is not evidence that the volume is detached. The mount
+itself must also be verified: an ext4 filesystem on the resolved device, and
+`findmnt` reporting that device as the mount path's source.
 
 ### Create and format a volume with `mriya init`
 
@@ -428,7 +432,10 @@ new volume ID into `mriya.toml`. The command creates the volume through the
 Block Storage API, waits for the documented `available` state, attaches it to a
 stopped formatter VM, formats it, detaches it, waits for `available`, destroys
 the formatter, and records the new ID. Use `mriya init --force` to replace an
-existing configured volume ID.
+existing configured volume ID. A forced replacement is still refused when the
+existing file value or an effective `SCW_DEFAULT_VOLUME_ID` names a legacy
+`b_ssd` volume: the error directs you to migrate that volume's data first,
+instead of silently recording an empty replacement.
 
 The formatter resolves the guest disk by the new volume's `volume-<uuid>`
 serial, refuses the root disk and any ancestor, and refuses a device that
@@ -670,8 +677,13 @@ The target:
 - Requires `uuidgen` and `scw` on `PATH`, failing early when either is absent.
 - Generates `MRIYA_TEST_RUN_ID` via `uuidgen`, so every created instance and
   volume carries a `mriya-test-run-<id>` tag.
-- Runs `mriya-janitor` before the tests, and again from a shell `EXIT` trap so
-  the sweep still happens when the test command fails.
+- Runs `mriya-janitor` before the tests and again after them. Each phase runs
+  in its own process group under a sentinel that keeps the group identity valid
+  until it is signalled, so a failed or interrupted phase cannot leave its
+  children behind while the janitor sweeps. SIGINT or SIGTERM stops the current
+  group and runs a replacement sweep; a second interrupt, or a sweep that
+  cannot be completed, reports that manual cleanup is still required instead of
+  claiming success.
 - Sets `MRIYA_RUN_SCALEWAY_TESTS=1` to enable the live suite.
 - Runs `tests/scaleway_cache_volume.rs`, which writes a sentinel on the first
   VM, reads it and writes a second sentinel on the second VM, and reads the

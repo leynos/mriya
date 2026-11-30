@@ -64,7 +64,7 @@ pub(super) fn state(status: &str) -> VolumeState {
         volume_type: String::from("sbs_5k"),
         storage_class: Some(String::from("sbs")),
         size_bytes: 20_000_000_000,
-        references: Vec::new(),
+        references: Some(Vec::new()),
     }
 }
 

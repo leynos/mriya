@@ -16,6 +16,7 @@ pub struct ScriptedVolumeBackend {
 #[derive(Debug, Default)]
 struct State {
     failures: Failures,
+    legacy_volume: bool,
     preflight_calls: u32,
     create_volume_calls: u32,
     delete_volume_calls: u32,
@@ -58,6 +59,22 @@ impl ScriptedVolumeBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failures
             .set(mode);
+    }
+
+    /// Reports the configured volume as a legacy `b_ssd` volume.
+    pub fn with_legacy_volume(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .legacy_volume = true;
+    }
+
+    /// Reports whether the double currently models a legacy volume.
+    pub(super) fn is_legacy(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .legacy_volume
     }
 
     /// Makes the boot-plan preflight fail before any volume is created.

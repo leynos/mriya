@@ -100,8 +100,11 @@ pub(crate) struct SbsVolume {
     #[serde(default)]
     pub(crate) tags: Vec<String>,
     /// Resources that currently reference the volume.
+    ///
+    /// `None` means the provider response omitted the list, which is not
+    /// evidence that the volume is detached.
     #[serde(default)]
-    pub(crate) references: Vec<SbsVolumeReference>,
+    pub(crate) references: Option<Vec<SbsVolumeReference>>,
     /// Commercial specifications, including the storage class and IOPS.
     #[serde(default)]
     pub(crate) specs: Option<SbsVolumeSpecs>,
@@ -118,11 +121,12 @@ impl SbsVolume {
             volume_type: self.volume_type,
             storage_class: self.specs.and_then(|specs| specs.class),
             size_bytes: self.size,
-            references: self
-                .references
-                .into_iter()
-                .map(SbsVolumeReference::into_reference)
-                .collect(),
+            references: self.references.map(|references| {
+                references
+                    .into_iter()
+                    .map(SbsVolumeReference::into_reference)
+                    .collect()
+            }),
         }
     }
 }

@@ -19,8 +19,13 @@ pub struct VolumeState {
     pub storage_class: Option<String>,
     /// Size in bytes.
     pub size_bytes: u64,
-    /// Resources currently referencing the volume.
-    pub references: Vec<VolumeReference>,
+    /// Resources currently referencing the volume, or `None` when the provider
+    /// response omitted the list.
+    ///
+    /// A missing list is not evidence that the volume is detached: the
+    /// attachment check refuses such a volume rather than reading absence as
+    /// availability.
+    pub references: Option<Vec<VolumeReference>>,
 }
 
 impl VolumeState {

@@ -601,6 +601,25 @@ substitute and covers every HTTP path named in the acceptance criteria.
   satisfy Whitaker's 400-line budget: `backend/`, `config/`, `scaleway/error/`,
   `test_support/`, `init/steps.rs`, and `tests/init/bdd_teardown_steps.rs`. All
   deterministic gates pass on the merged candidate.
+- [x] 2026-11-30: The first post-merge assessment round raised three
+  ExecPlan findings and two further issue findings. Repaired: each live-suite
+  phase now runs in its own process group under a sentinel subshell that keeps
+  the group identity valid until the group is signalled, exits normally on TERM
+  so job-control notices cannot hide failures, and writes the phase status to a
+  file; a contract test pins the sentinel and checks that no status file
+  remains. `tests/bench_observer.rs` was split into the test file and a
+  `bench_observer/support.rs` module to stay inside the 400-line limit. The
+  README and user guide now describe the explicit boot-volume plan, the merged
+  response model and the current ordered-teardown recipe instead of the earlier
+  EXIT-trap behaviour. A forced init checks both the file and effective
+  environment IDs and refuses a legacy `b_ssd` volume with migration guidance
+  copied from the migration guide; the unforced path keeps its offline refusal.
+  An existing cache's reported size is checked against the provider-wide Block
+  Storage range in whole decimal gigabytes, and a missing `references` list is
+  refused rather than read as detached. New loopback and integration tests
+  cover each refusal. All deterministic gates pass: 1117 nextest tests, 73
+  doctests, `make lint`, `make check-fmt`, `make markdownlint` (including
+  spelling), `make nixie` and `make test-workflow-contracts` (93 tests).
 
 ## Revision note
 
@@ -684,3 +703,12 @@ retain-on-uncertainty cleanup rule (so the rollback tests now assert
 `CreateCleanupFailed`), and split six modules that the combined code pushed
 past Whitaker's 400-line budget. The full test suite (1111 nextest tests and 73
 doctests), `make lint` and the documentation gates pass on the merged tree.
+
+Revision 17 (30 November 2026) records the first post-merge assessment round.
+It repairs the live-suite process-group identity with a sentinel phase wrapper
+and a contract test, splits the oversized benchmark observer test file,
+corrects the stale README and user-guide statements, refuses a forced
+replacement of a legacy cache with migration guidance (file and environment
+IDs), validates an existing cache's size, and fails closed on a missing
+attachment list. The full suite (1117 nextest tests and 73 doctests), lint and
+the documentation gates pass on the repaired head.

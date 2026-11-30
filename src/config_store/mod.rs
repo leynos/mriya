@@ -79,6 +79,16 @@ pub enum ConfigStoreError {
         /// Volume identifier already present in configuration.
         volume_id: String,
     },
+    /// Raised when a configured volume uses the retired `b_ssd` class.
+    #[error(
+        "configured volume {volume_id} uses the legacy b_ssd storage class, which this version cannot reuse; {guidance}"
+    )]
+    LegacyVolumeConfigured {
+        /// Volume identifier already configured.
+        volume_id: String,
+        /// How to migrate the cache without losing its data.
+        guidance: String,
+    },
     /// Raised when replacing the file would change its owner.
     #[error("refusing to replace {path}: the update would change the file's owner")]
     OwnershipChanged {

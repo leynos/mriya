@@ -120,6 +120,10 @@ impl VolumeBackend for ScalewayBackend {
         Box::pin(async move { Self::wait_for_volume_status(self, zone, volume_id, status).await })
     }
 
+    fn is_volume_absent(error: &Self::Error) -> bool {
+        matches!(error, ScalewayBackendError::VolumeNotInZone { .. })
+    }
+
     fn delete_volume<'a>(&'a self, handle: &'a VolumeHandle) -> BackendFuture<'a, (), Self::Error> {
         Box::pin(async move { Self::delete_volume(self, handle).await })
     }

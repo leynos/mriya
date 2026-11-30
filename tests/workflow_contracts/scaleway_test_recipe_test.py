@@ -101,8 +101,11 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
     body = "\n".join(line.removeprefix("\t").removeprefix("@") for line in body.splitlines())
     script.write_text(body + "\n", encoding="utf-8")
     calls = tmp_path / "calls"
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
     env = {
         "PATH": f"{fake_dir}:/usr/bin:/bin",
+        "TMPDIR": str(scratch),
         "FAKE_MODE": mode,
         "FAKE_CALLS": str(calls),
         "FAKE_CHILD_PID": str(tmp_path / "child-pid"),
@@ -155,6 +158,22 @@ def test_live_suite_recipe_statuses(
     sh_result, sh_calls = run_recipe(tmp_path / "sh", mode, "/bin/sh")
     assert sh_result.returncode == status, sh_result.stderr
     assert len(sh_calls) == expected_calls, sh_calls
+
+def test_the_phase_leader_stays_alive_until_the_group_signal(tmp_path: Path) -> None:
+    """The phase subshell is a sentinel, so the saved group ID stays valid.
+
+    A leader that exited before the recipe signalled the group would let the
+    shell reap it and could reuse its numeric group ID. The sentinel exits on
+    the group's TERM, which also means no shell job-control notice is printed.
+    """
+    result, calls = run_recipe(tmp_path, "success")
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 3, calls
+    assert "Terminated" not in result.stderr, result.stderr
+    assert "Killed" not in result.stderr, result.stderr
+    leftovers = list((tmp_path / "scratch").glob("mriya-phase.*"))
+    assert not leftovers, leftovers
+
 
 def start_recipe(mode: str, tmp_path: Path) -> tuple[subprocess.Popen[str], Path]:
     """Start the recipe in its own session and return it with the calls file."""

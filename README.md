@@ -100,11 +100,12 @@ Implemented but **not currently functional against Scaleway**:
   sends `stopped` and, when configured, `cloud_init`;
   [issue #176](https://github.com/leynos/mriya/issues/176) reports the
   Instances API rejecting both fields, so every `mriya run` and `mriya init`
-  that reaches creation fails. Responses for SBS-rooted servers also fail to
-  parse after the server exists
-  ([issue #177](https://github.com/leynos/mriya/issues/177)). Both reports are
-  from 7 November 2026 against an earlier revision, not from a live run of this
-  revision.
+  that reaches creation fails. An earlier revision's responses for SBS-rooted
+  servers also failed to parse
+  ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
+  local response model accepts that shape but has not been verified live. Both
+  reports are from 7 November 2026 against an earlier revision, not from a live
+  run of this revision.
 - **A running server could not be deleted in the reported probe.**
   [Issue #154](https://github.com/leynos/mriya/issues/154) reports that the raw
   `DELETE /servers/{id}` Mriya sends was rejected with `precondition_failed`
@@ -137,12 +138,16 @@ report `available`, and only then deletes the server. The scripted tests assert
 that order and the recovery message; no live run of this revision has observed
 the cache surviving a teardown.
 
-Mriya does not inventory every resource a run can create, and it cannot destroy
-a server when provisioning fails after the create request succeeded but before
-a handle was returned — for example, while attaching a volume or powering the
-instance on. Root storage is chosen by the provider rather than by Mriya, so
-its type and size are implicit. The live reports above used scratch patches for
-issues 176 and 177 so that the later paths could be reached.
+Mriya does not inventory every resource a run can create. A failure after the
+create request succeeds attempts to delete the server before returning the
+error, including a root-volume verification failure. It deliberately keeps the
+server, and names it in the error, when the cache volume may still be attached:
+an ambiguous attachment failure or a failed detach. A response whose server
+identifier cannot be recovered can still leave one behind. Root storage is not
+implicit: Mriya resolves a boot-volume plan from the zone catalogue and the
+image, sends it as `volumes["0"]`, and reads the created root back. The live
+reports above used scratch patches for issues 176 and 177 so that the later
+paths could be reached.
 
 Two open issues track the gap:
 

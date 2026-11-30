@@ -151,6 +151,37 @@ pub(super) fn with_project(project: &str) -> Reply {
     }
 }
 
+/// Builds a volume reply whose size differs from the fixture.
+pub(super) fn with_size(size_bytes: u64) -> Reply {
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/block-volume-available.json"))
+            .expect("volume fixture is JSON");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            String::from("size"),
+            serde_json::Value::Number(size_bytes.into()),
+        );
+    }
+    Reply {
+        status: 200,
+        body: value.to_string(),
+    }
+}
+
+/// Builds a volume reply with no `references` field at all.
+pub(super) fn without_references() -> Reply {
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/block-volume-available.json"))
+            .expect("volume fixture is JSON");
+    if let Some(object) = value.as_object_mut() {
+        object.remove("references");
+    }
+    Reply {
+        status: 200,
+        body: value.to_string(),
+    }
+}
+
 /// Scenario: creating a server with a cache volume.
 ///
 /// Invariant: the lookup precedes the server POST, the attachment precedes the

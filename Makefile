@@ -172,15 +172,14 @@ scaleway-test: check-build-tools ## Run Scaleway integration tests with janitor 
 	@MRIYA_TEST_RUN_ID="$$(uuidgen | tr '[:upper:]' '[:lower:]')" ; \
 	echo "MRIYA_TEST_RUN_ID=$$MRIYA_TEST_RUN_ID" ; \
 	sweep() { MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor; } ; \
-	interrupt_status=0 ; interrupts=0 ; phase_status=0 ; phase_pid='' ; cleanup_unsafe=0 ; \
+	interrupt_status=0 ; interrupts=0 ; phase_status=0 ; phase_pid='' ; phase_status_file='' ; cleanup_unsafe=0 ; \
 	on_signal() { interrupt_status=$$1; interrupts=$$((interrupts + 1)); if [ -n "$$phase_pid" ]; then stop_phase || cleanup_unsafe=1; fi; } ; \
 	group_alive() { kill -0 -"$$phase_pid" 2>/dev/null; } ; \
-	leader_done() { leader_stat=$$(ps -o stat= -p "$$phase_pid" 2>/dev/null) ; case "$$leader_stat" in Z*) return 0 ;; esac ; return 1 ; } ; \
 	wait_group_end() { ticks=0 ; while group_alive && [ "$$ticks" -lt 20 ]; do ticks=$$((ticks + 1)); sleep 0.1; done ; group_alive ; } ; \
 	stop_phase() { if [ -z "$$phase_pid" ]; then return 0; fi ; kill -- -"$$phase_pid" 2>/dev/null || true ; if wait_group_end; then kill -KILL -- -"$$phase_pid" 2>/dev/null || true ; fi ; if wait_group_end; then return 1; fi ; return 0 ; } ; \
-	wait_phase() { while kill -0 "$$phase_pid" 2>/dev/null && ! leader_done; do sleep 0.5; done ; stop_phase || cleanup_unsafe=1 ; if leader_done || ! kill -0 "$$phase_pid" 2>/dev/null; then if wait "$$phase_pid" 2>/dev/null; then phase_status=0; else phase_status=$$?; fi ; else phase_status="$$interrupt_status" ; if [ "$$phase_status" -eq 0 ]; then phase_status=1; fi ; fi ; phase_pid='' ; } ; \
-	run_phase() { "$$@" & phase_pid=$$! ; wait_phase ; } ; \
-	report_incomplete() { echo "cleanup remains incomplete; run the janitor manually with MRIYA_TEST_RUN_ID=$$MRIYA_TEST_RUN_ID" >&2 ; } ; \
+	wait_phase() { while kill -0 "$$phase_pid" 2>/dev/null && [ ! -s "$$phase_status_file" ]; do sleep 0.5; done ; stop_phase || cleanup_unsafe=1 ; if [ -s "$$phase_status_file" ]; then phase_status=$$(cat "$$phase_status_file") ; rm -f "$$phase_status_file" ; else phase_status="$$interrupt_status" ; if [ "$$phase_status" -eq 0 ]; then phase_status=1; fi ; fi ; wait "$$phase_pid" 2>/dev/null || true ; phase_pid='' ; phase_status_file='' ; } ; \
+	run_phase() { phase_status_file=$$(mktemp "$${TMPDIR:-/tmp}/mriya-phase.XXXXXX") ; ( trap 'exit 0' INT TERM ; "$$@" ; phase_status=$$? ; printf "%s" "$$phase_status" > "$$phase_status_file" ; while :; do :; done ) & phase_pid=$$! ; wait_phase ; } ; \
+	report_incomplete() { rm -f "$$phase_status_file" ; echo "cleanup remains incomplete; run the janitor manually with MRIYA_TEST_RUN_ID=$$MRIYA_TEST_RUN_ID" >&2 ; } ; \
 	require_cleanup() { if [ "$$cleanup_unsafe" -ne 0 ] || [ -n "$$phase_pid" ]; then report_incomplete; exit 1; fi ; } ; \
 	trap 'on_signal 130' INT ; trap 'on_signal 143' TERM ; \
 	set -m ; \
@@ -190,8 +189,7 @@ scaleway-test: check-build-tools ## Run Scaleway integration tests with janitor 
 	if [ "$$interrupts" -ne "$$prior_interrupts" ]; then retry_interrupts="$$interrupts" ; run_phase sweep; require_cleanup; if [ "$$interrupts" -ne "$$retry_interrupts" ] || [ "$$phase_status" -ne 0 ]; then report_incomplete; exit "$$interrupt_status"; fi ; fi ; \
 	if [ "$$interrupt_status" -ne 0 ]; then exit "$$interrupt_status"; fi ; \
 	if [ "$$phase_status" -ne 0 ]; then echo "pre-test janitor sweep failed with status $$phase_status" >&2; exit "$$phase_status"; fi ; \
-	MRIYA_RUN_SCALEWAY_TESTS=1 MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_backend --test scaleway_cloud_init --test scaleway_cache_volume -- --test-threads=1 & phase_pid=$$! ; \
-	wait_phase ; \
+	run_phase env MRIYA_RUN_SCALEWAY_TESTS=1 MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_backend --test scaleway_cloud_init --test scaleway_cache_volume -- --test-threads=1 ; \
 	require_cleanup ; \
 	test_status="$$phase_status" ; \
 	if [ "$$interrupt_status" -ne 0 ]; then test_status="$$interrupt_status"; fi ; \

@@ -140,6 +140,7 @@ impl ScalewayBackend {
                 volume_id: target.volume_id.to_owned(),
             });
         }
+        check_size(&state, target)?;
         check_attached(&state, target)?;
         if !state.status.is_available() {
             return Err(ScalewayBackendError::VolumeUnavailable {
@@ -197,19 +198,50 @@ struct PreflightTarget<'a> {
     project_id: &'a str,
 }
 
+/// Rejects an existing volume whose size is outside the supported range.
+///
+/// The contract for an existing cache is the provider-wide Block Storage range
+/// in whole decimal gigabytes, not the creation request's defaults: an
+/// imported volume is judged on the bytes the provider reports.
+fn check_size(
+    state: &crate::volume::VolumeState,
+    target: &PreflightTarget<'_>,
+) -> Result<(), ScalewayBackendError> {
+    let minimum_bytes =
+        crate::volume::MIN_VOLUME_SIZE_GB.saturating_mul(crate::volume::BYTES_PER_GB);
+    let maximum_bytes =
+        crate::volume::MAX_VOLUME_SIZE_GB.saturating_mul(crate::volume::BYTES_PER_GB);
+    let clamped = state.size_bytes.clamp(minimum_bytes, maximum_bytes);
+    let aligned = state.size_bytes.is_multiple_of(crate::volume::BYTES_PER_GB);
+    if clamped != state.size_bytes || !aligned {
+        return Err(ScalewayBackendError::VolumeSizeUnsupported {
+            volume_id: target.volume_id.to_owned(),
+            size_bytes: state.size_bytes,
+            guidance: format!(
+                "the contract is {minimum_bytes}..={maximum_bytes} bytes in whole decimal gigabytes; resize or replace the volume"
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Rejects a volume that is attached or carries any reference.
 fn check_attached(
     state: &crate::volume::VolumeState,
     target: &PreflightTarget<'_>,
 ) -> Result<(), ScalewayBackendError> {
-    if !state.status.is_in_use() && state.references.is_empty() {
+    let Some(references) = state.references.as_deref() else {
+        return Err(ScalewayBackendError::VolumeAttachmentUnknown {
+            volume_id: target.volume_id.to_owned(),
+        });
+    };
+    if !state.status.is_in_use() && references.is_empty() {
         return Ok(());
     }
-    let references = if state.references.is_empty() {
+    let described = if references.is_empty() {
         String::from("provider reports status in_use")
     } else {
-        state
-            .references
+        references
             .iter()
             .map(crate::volume::VolumeReference::describe)
             .collect::<Vec<_>>()
@@ -217,15 +249,17 @@ fn check_attached(
     };
     Err(ScalewayBackendError::VolumeAlreadyAttached {
         volume_id: target.volume_id.to_owned(),
-        references,
-        recovery: detach_hint(state, target),
+        references: described,
+        recovery: detach_hint(references, target),
     })
 }
 
 /// Builds a runnable command, or a lookup instruction, for the attachment.
-fn detach_hint(state: &crate::volume::VolumeState, target: &PreflightTarget<'_>) -> String {
-    if let Some(reference) = state
-        .references
+fn detach_hint(
+    references: &[crate::volume::VolumeReference],
+    target: &PreflightTarget<'_>,
+) -> String {
+    if let Some(reference) = references
         .iter()
         .find(|reference| reference.resource_type.contains("server"))
     {
@@ -234,7 +268,7 @@ fn detach_hint(state: &crate::volume::VolumeState, target: &PreflightTarget<'_>)
             reference.resource_id, target.volume_id, target.zone
         );
     }
-    state.references.first().map_or_else(
+    references.first().map_or_else(
         || {
             format!(
                 "find the attaching resource with `scw block volume get {} zone={}`",

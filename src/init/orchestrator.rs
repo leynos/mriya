@@ -98,6 +98,10 @@ where
     pub async fn execute(&self, request: &InitRequest) -> Result<InitOutcome, InitError<B::Error>> {
         let file_volume_id = self.config_writer.current_volume_id()?;
         Self::ensure_configurable(request, file_volume_id.as_deref())?;
+        if request.overwrite_existing_volume_id {
+            self.ensure_replaceable(request, file_volume_id.as_deref())
+                .await?;
+        }
 
         self.report_boot_plan(request).await?;
 

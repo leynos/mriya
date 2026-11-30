@@ -43,7 +43,7 @@ async fn get_volume_parses_the_unwrapped_object(backend_fixture: ScalewayBackend
     assert_eq!(state.status, VolumeStatus::InUse);
     assert_eq!(state.volume_type, "sbs_5k");
     assert_eq!(state.storage_class.as_deref(), Some("sbs"));
-    assert_eq!(state.references.len(), 1);
+    assert_eq!(state.references.as_deref().map(<[_]>::len), Some(1));
     let request = only_request(&requests)?;
     assert_eq!(
         request_url(request)?.path(),

@@ -10,7 +10,15 @@ use super::{
     backend_fixture,
     base_request,
     http_stub::{Reply, with_stub},
-    provision::{CACHE_ID, at, in_use_volume, request_with_volume, with_project},
+    provision::{
+        CACHE_ID,
+        at,
+        in_use_volume,
+        request_with_volume,
+        with_project,
+        with_size,
+        without_references,
+    },
 };
 use crate::{
     backend::InstanceRequest,
@@ -36,6 +44,8 @@ enum PreflightCase {
     Legacy,
     Attached,
     Creating,
+    TooSmall,
+    ReferencesUnknown,
 }
 
 impl PreflightCase {
@@ -57,6 +67,8 @@ impl PreflightCase {
                 status: 200,
                 body: include_str!("fixtures/block-volume-creating.json").to_owned(),
             },
+            Self::TooSmall => with_size(4_000_000_000),
+            Self::ReferencesUnknown => without_references(),
         }
     }
 
@@ -92,6 +104,16 @@ impl PreflightCase {
                 status: String::from("creating"),
                 guidance: String::from("wait until it is 'available' before using it as a cache"),
             },
+            Self::TooSmall => ScalewayBackendError::VolumeSizeUnsupported {
+                volume_id: String::from(CACHE_ID),
+                size_bytes: 4_000_000_000,
+                guidance: String::from(
+                    "the contract is 5000000000..=15000000000000 bytes in whole decimal gigabytes; resize or replace the volume",
+                ),
+            },
+            Self::ReferencesUnknown => ScalewayBackendError::VolumeAttachmentUnknown {
+                volume_id: String::from(CACHE_ID),
+            },
         }
     }
 }
@@ -107,6 +129,8 @@ impl PreflightCase {
 #[case::legacy(PreflightCase::Legacy)]
 #[case::attached(PreflightCase::Attached)]
 #[case::creating(PreflightCase::Creating)]
+#[case::too_small(PreflightCase::TooSmall)]
+#[case::references_unknown(PreflightCase::ReferencesUnknown)]
 #[tokio::test]
 async fn create_rejects_before_the_server_post(
     backend_fixture: ScalewayBackend,

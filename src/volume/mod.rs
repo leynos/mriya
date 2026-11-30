@@ -288,6 +288,14 @@ pub trait VolumeBackend: Backend {
         status: VolumeStatus,
     ) -> BackendFuture<'a, VolumeState, Self::Error>;
 
+    /// Reports whether a lookup failure means the volume does not exist.
+    ///
+    /// The default treats every failure as unknown, so a caller cannot mistake
+    /// an unreadable volume for an absent one. Backends that can distinguish a
+    /// not-found response override this.
+    #[must_use]
+    fn is_volume_absent(_error: &Self::Error) -> bool { false }
+
     /// Deletes a volume that the current operation owns.
     ///
     /// # Parameters

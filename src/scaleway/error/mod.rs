@@ -339,6 +339,26 @@ pub enum ScalewayBackendError {
         /// Error message from the provider.
         message: String,
     },
+    /// Raised when the provider omits a volume's attachment state.
+    #[error(
+        "volume {volume_id} has no attachment state in the provider response; refusing to attach it as a cache"
+    )]
+    VolumeAttachmentUnknown {
+        /// Volume whose attachment state is unknown.
+        volume_id: String,
+    },
+    /// Raised when an existing cache's size is outside the supported range.
+    #[error(
+        "existing cache volume {volume_id} is {size_bytes} bytes, outside the supported range; {guidance}"
+    )]
+    VolumeSizeUnsupported {
+        /// Volume whose size was refused.
+        volume_id: String,
+        /// Size the provider reported.
+        size_bytes: u64,
+        /// Supported contract and the remedy.
+        guidance: String,
+    },
     /// Raised when an accepted attachment returned an unverifiable map.
     #[error(
         "volume {volume_id} may be attached to instance {instance_id}, but the returned volume map could not be verified: {message}"
@@ -378,22 +398,3 @@ pub enum ScalewayBackendError {
 }
 
 pub use details::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails};
-
-impl ScalewayBackendError {
-    /// Reports whether a failure may have left the cache volume attached.
-    ///
-    /// A rollback that failed before a detach was confirmed retains the
-    /// server, so deleting the volume could destroy data that is still in use.
-    #[must_use]
-    pub const fn cache_may_be_attached(&self) -> bool {
-        matches!(
-            self,
-            Self::RollbackFailed {
-                cache_may_be_attached: true,
-                ..
-            } | Self::VolumeAttachmentUnverified { .. }
-                | Self::CreateCleanupFailed { .. }
-                | Self::VolumeDetachRetainsServer { .. }
-        )
-    }
-}
