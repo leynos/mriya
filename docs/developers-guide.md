@@ -528,6 +528,17 @@ distinct boundary, and each publishes only what its parent needs:
   these functions therefore means editing that list too, or its mutants start
   surviving as unrecorded gaps rather than recorded exceptions.
 
+- `src/sync/util/rsh.rs` owns rsync `--rsh` quoting. `encode_remote_shell`,
+  re-exported `pub(super)` through `sync::util`, is the only sanctioned way to
+  build a remote-shell value; every new `--rsh` construction must use it, so
+  the encoding rules cannot drift back into a space join. The test-only
+  `decode_remote_shell` and `DecodeError` mirror rsync's `main.c` `do_cmd`
+  parser and serve as the reference decoder for the parity checks. The
+  `decoded_remote_shell` fixture in `src/sync/tests/fixtures.rs` panics when
+  `--rsh` is missing or cannot be decoded, because either is a broken test
+  arrangement rather than a production verdict. See
+  [the technical design](mriya-technical-design.md) for the design rationale.
+
 ### Boot-volume domain and adapter boundary
 
 `src/boot_volume/` holds the provider-neutral boot-storage model and the policy
