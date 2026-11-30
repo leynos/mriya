@@ -78,7 +78,7 @@ def run_mount_check(
     tools = {
         "dumpe2fs": (
             "#!/bin/sh\n"
-            f"printf 'Filesystem state: {case.filesystem_state}\\n'\n"
+            f"printf 'Filesystem state:         {case.filesystem_state}\\n'\n"
         ),
         "e2fsck": f"#!/bin/sh\nexit {case.fsck_status}\n",
         "mount": f"#!/bin/sh\nexit {case.mount_status}\n",

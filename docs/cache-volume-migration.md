@@ -18,7 +18,7 @@ old volume is left untouched, and Mriya never reformats it.
 
   ```bash
   state=$(sudo dumpe2fs -h /dev/disk/by-id/<legacy-device> 2>/dev/null \
-    | sed -n 's/^Filesystem state: //p')
+    | sed -n 's/^Filesystem state:[[:space:]]*//p')
   case "$state" in
     clean*) ;;
     *)
@@ -207,7 +207,7 @@ On that guest, run the same checks and the manifest script:
 
 ```bash
 state=$(sudo dumpe2fs -h /dev/disk/by-id/<replacement-device> 2>/dev/null \
-  | sed -n 's/^Filesystem state: //p')
+  | sed -n 's/^Filesystem state:[[:space:]]*//p')
 case "$state" in
   clean*) ;;
   *)

@@ -765,6 +765,11 @@ substitute and covers every HTTP path named in the acceptance criteria.
   `clean` before running `e2fsck -fn` and mounting; the mount contract fakes
   an unclean superblock and asserts the refusal. The guide explains why the
   state check, not the fsck exit status, is the reliable signal.
+- [x] 2026-11-30: The fourteenth round corrected the `dumpe2fs` parser:
+  e2fsprogs prints several spaces after `Filesystem state:`, so the guide now
+  strips all of them with `[[:space:]]*`. The fake `dumpe2fs` emits the real
+  multi-space form, so the contract exercises the parser rather than a
+  single-space simplification.
 
 ## Revision note
 
@@ -917,3 +922,6 @@ merged main #190 reconciliation.
 
 Revision 30 (30 November 2026) records the superblock-state check that precedes
 the read-only mounts and the unclean-state contract test.
+
+Revision 31 (30 November 2026) records the `dumpe2fs` whitespace fix and its
+realistic fake.
