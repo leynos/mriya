@@ -120,3 +120,32 @@ async fn a_duplicate_create_id_sends_no_delete(backend_fixture: ScalewayBackend)
     assert_eq!(resource_id.as_deref(), None);
     Ok(())
 }
+
+/// Scenario: a response repeats `server.id` with a null second value.
+///
+/// Invariant: the conflicting fields do not establish a trustworthy identity,
+/// so no DELETE is aimed at the earlier string.
+#[rstest]
+#[tokio::test]
+async fn a_conflicting_create_id_sends_no_delete(backend_fixture: ScalewayBackend) -> Result<()> {
+    let sink = Arc::new(RecordingSink::default());
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        Reply::new(
+            201,
+            r#"{"server":{"id":"srv-a","id":null,"state":"stopped"}}"#,
+        ),
+    ];
+
+    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let error = result.expect_err("a conflicting id must fail the create");
+    assert!(error.to_string().contains("not cleaned up"), "{error}");
+    assert_eq!(requests.len(), 4, "no DELETE may target an ambiguous id");
+    let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
+        panic!("expected one uncertain allocation, got {events:?}");
+    };
+    assert_eq!(resource_id.as_deref(), None);
+    Ok(())
+}

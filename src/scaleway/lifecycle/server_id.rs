@@ -34,15 +34,17 @@ pub(in crate::scaleway) fn created_server_id(body: &[u8]) -> Option<String> {
 
 /// What the scan has seen of the create response's server identity.
 ///
-/// A response carrying two `server` objects, or two different `server.id`
-/// values, does not establish which server it allocated, so a delete aimed at
-/// either could destroy an unrelated one. The record therefore counts the
-/// objects and keeps every distinct identifier, and lets a caller decide only
-/// when the response names exactly one server.
+/// A response carrying two `server` objects, or more than one `server.id`
+/// field, does not establish which server it allocated, so a delete aimed at
+/// any value could destroy an unrelated one. The record therefore counts both
+/// and lets a caller decide only when the response names exactly one server
+/// through exactly one identifier field.
 #[derive(Default)]
 struct IdRecord {
     /// How many `server` objects the response carried.
     servers: usize,
+    /// How many `id` fields the response's server object carried.
+    id_fields: usize,
     /// Distinct non-blank identifiers, in arrival order.
     seen: Vec<String>,
 }
@@ -51,8 +53,11 @@ impl IdRecord {
     /// Records that one more `server` object was read.
     const fn observe_server(&mut self) { self.servers += 1; }
 
-    /// Records one identifier, ignoring blanks and repeats of the same value.
-    fn observe_id(&mut self, id: &str) {
+    /// Records that one more `id` field was seen, whatever its value.
+    const fn observe_id_field(&mut self) { self.id_fields += 1; }
+
+    /// Records a string identifier, ignoring blanks and repeats.
+    fn observe_id_value(&mut self, id: &str) {
         let trimmed = id.trim();
         if trimmed.is_empty() || self.seen.iter().any(|known| known == trimmed) {
             return;
@@ -60,10 +65,11 @@ impl IdRecord {
         self.seen.push(trimmed.to_owned());
     }
 
-    /// Returns the identifier only when the response named one server once.
+    /// Returns the identifier only when the response named one server through
+    /// one identifier field, and that field held one non-blank string.
     fn unique(self) -> Option<String> {
-        match (self.servers, self.seen.as_slice()) {
-            (1, [only]) => Some(only.clone()),
+        match (self.servers, self.id_fields, self.seen.as_slice()) {
+            (1, 1, [only]) => Some(only.clone()),
             _ => None,
         }
     }
@@ -150,6 +156,11 @@ impl<'de> Visitor<'de> for ServerInnerSeed<'_> {
                 map.next_value::<IgnoredAny>()?;
                 continue;
             }
+            // Count the field before reading it: a duplicate whose value is
+            // null, blank, or truncated still makes the identity ambiguous.
+            let mut record = self.found.take();
+            record.observe_id_field();
+            self.found.set(record);
             let value = map.next_value::<serde_json::Value>();
             self.record(value);
         }
@@ -166,7 +177,7 @@ impl ServerInnerSeed<'_> {
             return;
         };
         let mut record = self.found.take();
-        record.observe_id(&text);
+        record.observe_id_value(&text);
         self.found.set(record);
     }
 }
@@ -252,6 +263,18 @@ mod tests {
             created_server_id(br#"{"server":{"id":"srv-a","id":"srv-b","state":"stopped"}}"#),
             None
         );
+    }
+
+    /// A second `id` field makes the identity ambiguous even when its value
+    /// is null, blank, or truncated rather than a second string.
+    #[rstest]
+    #[case::string_then_null(br#"{"server":{"id":"srv-a","id":null,"state":"stopped"}}"#)]
+    #[case::string_then_blank(br#"{"server":{"id":"srv-a","id":"   ","state":"stopped"}}"#)]
+    #[case::null_then_string(br#"{"server":{"id":null,"id":"srv-a","state":"stopped"}}"#)]
+    #[case::repeated_string(br#"{"server":{"id":"srv-a","id":"srv-a","state":"stopped"}}"#)]
+    #[case::truncated_duplicate(br#"{"server":{"id":"srv-a","id":"srv-"#)]
+    fn a_conflicting_id_field_yields_none(#[case] body: &[u8]) {
+        assert_eq!(created_server_id(body), None);
     }
 
     /// Two `server` objects are equally ambiguous, whichever order they appear
