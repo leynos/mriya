@@ -51,6 +51,27 @@ though `mriya run` ignores the table. If `init` reports an existing volume ID
 that is not at the root, look for that legacy key, move it to the root, or
 rerun with `--force`.
 
+### SSH paths and remote-shell quoting
+
+`ssh_bin` and `ssh_identity_file` may contain spaces and quote characters.
+Mriya passes each value to the SSH client as one argument on both the direct
+SSH path and the rsync `--rsh` path, so a key at `/opt/ssh tools/id_ed25519`
+does not split. `ssh_bin` names one executable path; it is not a command string
+with flags. Use the dedicated settings (`ssh_batch_mode`,
+`ssh_strict_host_key_checking`, and `ssh_known_hosts_file`) for SSH flags.
+
+Mriya passes `ssh_known_hosts_file` verbatim as
+`-o UserKnownHostsFile=<value>`. OpenSSH parses that value as configuration
+text, not as one filename: unquoted whitespace separates filenames, so a path
+containing spaces needs inner double quotes. For example:
+
+```toml
+ssh_known_hosts_file = '"/home/me/known hosts/mriya_known_hosts"'
+```
+
+The TOML literal string keeps the double quotes for OpenSSH. Without them,
+OpenSSH reads two filenames and neither names the intended file.
+
 ## Configuration validation
 
 Mriya validates all required fields at startup. If a required field is missing,

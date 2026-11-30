@@ -969,6 +969,13 @@ supplying the documented defaults so the cases read no process environment.
 - Documentation tests are outside nextest's limits: `make test` runs them
   separately with `cargo test --doc`, and the coverage action does the same.
 
+A real `rsync` is a local test prerequisite. The `sync_behaviour` target's
+`rsh_transport` module runs the installed `rsync` against an argv-capturing
+shell shim to verify the `--rsh` encoding against rsync's parser. The test
+fails with installation guidance rather than skipping when the binary is
+missing, and both CI workflows install `rsync` when the runner image does not
+already provide it.
+
 Property coverage uses `proptest` for 256 generated Cargo message histories of
 0–31 records, varying matching fields, distractors, repeated matches, and
 missing executable paths. An independent record-oriented oracle selects the
