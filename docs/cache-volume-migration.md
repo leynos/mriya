@@ -61,7 +61,8 @@ old volume is left untouched, and Mriya never reformats it.
     echo "the mounted source is not the intended legacy volume; do not continue" >&2
     exit 1
   fi
-  sudo bash /tmp/cache-manifest.sh /mnt/legacy > mriya-cache.manifest || {
+  sudo bash "$HOME/mriya-migration/cache-manifest.sh" /mnt/legacy \
+    > mriya-cache.manifest || {
     rm -f mriya-cache.manifest
     echo "manifest generation failed; do not migrate or delete anything" >&2
     exit 1
@@ -73,33 +74,37 @@ old volume is left untouched, and Mriya never reformats it.
   sudo umount /mnt/legacy
   ```
 
-  Copy `scripts/cache-manifest.sh` to the temporary guest first, for example
-  with `scp scripts/cache-manifest.sh user@<guest>:/tmp/`. Both mounts use
-  `ro,noload`: the legacy volume must be cleanly unmounted before it is
-  snapshotted, so its journal is clean and `ro` alone could still replay a
-  journal and write to the device. `dumpe2fs -h` checks the offline
-  superblock's state and features before each mount: `e2fsck -fn` can skip
-  pending journal recovery and still exit zero, and a `clean` state alone does
-  not prove the journal is clean, so the `needs_recovery` feature is refused
-  separately. A state other than the exact value `clean` stops the procedure.
-  `e2fsck -fn` then checks the clean filesystem for other errors, because a
-  dirty filesystem can mount read-only with `noload` and expose an inconsistent
-  view. If the check or a mount reports that recovery is needed, do not use
-  that copy; recover the filesystem read-write, unmount it cleanly, and repeat
-  the snapshot or the replacement creation. The mount's exit status is checked,
-  and its resolved source is compared with the resolved legacy device before
-  enumeration, so a failed mount that leaves a different filesystem at the path
-  is refused. The script records regular-file checksums and every non-file
-  entry as a NUL-delimited type, path and symlink target, with `xargs -0 -r` so
-  an empty file list cannot hash standard input. NUL delimiters make the
-  records unambiguous even when a path or target contains the characters
-  another field uses. `pipefail` makes a failed `find`, such as one that cannot
-  read a subtree, fail the command instead of writing a partial manifest. Step
-  5 requires this command to succeed and compares the manifest with the
-  migrated volume. A size-only check can pass for an empty or incomplete cache,
-  so it is not sufficient evidence. Keep the manifest on the machine that will
-  run `mriya run`; if it was recorded on a temporary guest, copy it there, for
-  example with `scp user@guest:~/mriya-cache.manifest .`.
+  Copy `scripts/cache-manifest.sh` into a private directory on the temporary
+  guest first, for example with
+  `ssh user@<guest> 'install -d -m 700 "$HOME/mriya-migration"'` followed by
+  `scp scripts/cache-manifest.sh user@<guest>:mriya-migration/`. Do not use a
+  predictable shared path such as `/tmp`, because another local user could
+  replace a file there before `sudo` runs it. Both mounts use `ro,noload`: the
+  legacy volume must be cleanly unmounted before it is snapshotted, so its
+  journal is clean and `ro` alone could still replay a journal and write to the
+  device. `dumpe2fs -h` checks the offline superblock's state and features
+  before each mount: `e2fsck -fn` can skip pending journal recovery and still
+  exit zero, and a `clean` state alone does not prove the journal is clean, so
+  the `needs_recovery` feature is refused separately. A state other than the
+  exact value `clean` stops the procedure. `e2fsck -fn` then checks the clean
+  filesystem for other errors, because a dirty filesystem can mount read-only
+  with `noload` and expose an inconsistent view. If the check or a mount
+  reports that recovery is needed, do not use that copy; recover the filesystem
+  read-write, unmount it cleanly, and repeat the snapshot or the replacement
+  creation. The mount's exit status is checked, and its resolved source is
+  compared with the resolved legacy device before enumeration, so a failed
+  mount that leaves a different filesystem at the path is refused. The script
+  records regular-file checksums and every non-file entry as a NUL-delimited
+  type, path and symlink target, with `xargs -0 -r` so an empty file list
+  cannot hash standard input. NUL delimiters make the records unambiguous even
+  when a path or target contains the characters another field uses. `pipefail`
+  makes a failed `find`, such as one that cannot read a subtree, fail the
+  command instead of writing a partial manifest. Step 5 requires this command
+  to succeed and compares the manifest with the migrated volume. A size-only
+  check can pass for an empty or incomplete cache, so it is not sufficient
+  evidence. Keep the manifest on the machine that will run `mriya run`; if it
+  was recorded on a temporary guest, copy it there, for example with
+  `scp user@guest:~/mriya-cache.manifest .`.
 - The legacy volume must not be attached when it is snapshotted. Unmount the
   filesystem from inside the guest over SSH and verify that the mount point is
   gone before stopping the instance, then detach the volume. Waiting for the
@@ -265,22 +270,29 @@ if [ "$source" != "$expected" ]; then
   echo "the mounted source is not the intended replacement; do not continue" >&2
   exit 1
 fi
-sudo bash /tmp/cache-manifest.sh /mnt/migrated > mriya-migrated.manifest || {
+sudo bash "$HOME/mriya-migration/cache-manifest.sh" /mnt/migrated \
+  > mriya-migrated.manifest || {
   echo "the migrated manifest could not be generated; do not delete the source" >&2
   exit 1
 }
 sudo umount /mnt/migrated
 ```
 
-Copy the migrated manifest back and compare the two byte for byte:
+Copy the migrated manifest back into a private directory and compare the two
+byte for byte:
 
 ```bash
-scp <guest>:/path/to/mriya-migrated.manifest /tmp/mriya-migrated.manifest
-cmp -s mriya-cache.manifest /tmp/mriya-migrated.manifest || {
+install -d -m 700 "$HOME/mriya-migration"
+scp <guest>:/path/to/mriya-migrated.manifest "$HOME/mriya-migration/mriya-migrated.manifest"
+cmp -s mriya-cache.manifest "$HOME/mriya-migration/mriya-migrated.manifest" || {
   echo "the manifests differ; do not delete the source" >&2
   exit 1
 }
 ```
+
+Keep both manifests in a private directory. A predictable shared path such as
+`/tmp/mriya-migrated.manifest` can be replaced by another local user before
+`cmp` reads it, which would let altered data stand in for the migrated manifest.
 
 `cmp -s` compares the NUL-delimited records exactly, so a missing empty
 directory or a different symlink target fails even when file sizes and names

@@ -51,16 +51,18 @@ def run(command: str, *, stdin: str | None = None) -> subprocess.CompletedProces
     )
 
 
-def mount_check_script() -> str:
-    """Extract the documented mount-and-source checks without the manifest run."""
+def mount_check_script(placeholder: str = "<legacy-device>") -> str:
+    """Extract one documented mount-and-source check without the manifest run."""
     lines = GUIDE.read_text(encoding="utf-8").splitlines()
     start = next(
-        index for index, line in enumerate(lines) if "sudo dumpe2fs -h" in line
+        index
+        for index, line in enumerate(lines)
+        if f"sudo dumpe2fs -h /dev/disk/by-id/{placeholder}" in line
     )
     end = next(
         index
         for index in range(start, len(lines))
-        if "bash /tmp/cache-manifest.sh /mnt/legacy" in lines[index]
+        if "cache-manifest.sh" in lines[index]
     )
     block = "\n".join(line.strip() for line in lines[start:end])
     block = (
@@ -68,13 +70,15 @@ def mount_check_script() -> str:
         .replace("sudo e2fsck", "e2fsck")
         .replace("sudo mount", "mount")
     )
-    block = block.replace("/dev/disk/by-id/<legacy-device>", DEVICE)
+    for placeholder in ("<legacy-device>", "<replacement-device>"):
+        block = block.replace(f"/dev/disk/by-id/{placeholder}", DEVICE)
     return block + "\necho mount-check-passed\n"
 
 
 def run_mount_check(
     tmp_path: Path,
     case: MountCase = MountCase(),
+    placeholder: str = "<legacy-device>",
 ) -> subprocess.CompletedProcess[str]:
     """Run the documented checks against fake mount, findmnt and readlink."""
     bin_dir = tmp_path / "bin"
@@ -93,8 +97,16 @@ def run_mount_check(
                 else ""
             )
         ),
-        "e2fsck": f"#!/bin/sh\nexit {case.fsck_status}\n",
-        "mount": f"#!/bin/sh\nexit {case.mount_status}\n",
+        "e2fsck": (
+            "#!/bin/sh\n"
+            "printf 'e2fsck\\n' >> \"$FAKE_TOOL_LOG\"\n"
+            f"exit {case.fsck_status}\n"
+        ),
+        "mount": (
+            "#!/bin/sh\n"
+            "printf 'mount\\n' >> \"$FAKE_TOOL_LOG\"\n"
+            f"exit {case.mount_status}\n"
+        ),
         "findmnt": (
             "#!/bin/sh\n"
             f"printf '%s\\n' '{case.source}'\n"
@@ -111,55 +123,76 @@ def run_mount_check(
         tool = bin_dir / name
         tool.write_text(body, encoding="utf-8")
         tool.chmod(0o755)
+    tool_log = tmp_path / "tool-calls"
     return subprocess.run(
-        ["bash", "-c", mount_check_script()],
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        ["bash", "-c", mount_check_script(placeholder)],
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "FAKE_TOOL_LOG": str(tool_log),
+        },
         capture_output=True,
         text=True,
         check=False,
     )
 
 
+def assert_both_paths_refuse(
+    tmp_path: Path,
+    case: MountCase,
+    needle: str,
+    expected_calls: tuple[str, ...] = (),
+) -> None:
+    """Both documented paths must stop with ``needle`` after ``expected_calls``."""
+    placeholders = ("<legacy-device>", "<replacement-device>")
+    for index, placeholder in enumerate(placeholders):
+        path = tmp_path / f"case-{index}"
+        path.mkdir()
+        result = run_mount_check(path, case, placeholder)
+        assert result.returncode == 1, (placeholder, result.stderr)
+        assert needle in result.stderr, (placeholder, result.stderr)
+        tool_log = path / "tool-calls"
+        calls = tool_log.read_text().splitlines() if tool_log.exists() else []
+        assert calls == list(expected_calls), (placeholder, calls)
+
+
 def test_an_unclean_superblock_is_refused(tmp_path: Path) -> None:
     """A filesystem whose state is not clean must stop before mounting."""
-    result = run_mount_check(tmp_path, MountCase(filesystem_state="not clean"))
-    assert result.returncode == 1
-    assert "is not clean" in result.stderr, result.stderr
+    assert_both_paths_refuse(
+        tmp_path, MountCase(filesystem_state="not clean"), "is not clean"
+    )
 
 
 def test_a_superblock_read_failure_is_refused(tmp_path: Path) -> None:
     """A failed dumpe2fs must stop before any feature check or mount."""
-    result = run_mount_check(tmp_path, MountCase(dumpe2fs_status=1))
-    assert result.returncode == 1
-    assert "cannot read" in result.stderr, result.stderr
+    assert_both_paths_refuse(tmp_path, MountCase(dumpe2fs_status=1), "cannot read")
 
 
 def test_missing_features_are_refused(tmp_path: Path) -> None:
     """A superblock without a features field must not be accepted."""
-    result = run_mount_check(tmp_path, MountCase(include_features=False))
-    assert result.returncode == 1
-    assert "features are missing" in result.stderr, result.stderr
+    assert_both_paths_refuse(
+        tmp_path, MountCase(include_features=False), "features are missing"
+    )
 
 
 def test_a_pending_journal_is_refused(tmp_path: Path) -> None:
     """A clean state with the needs_recovery feature must be refused."""
-    result = run_mount_check(tmp_path, MountCase(needs_recovery=True))
-    assert result.returncode == 1
-    assert "journal needs recovery" in result.stderr, result.stderr
+    assert_both_paths_refuse(
+        tmp_path, MountCase(needs_recovery=True), "journal needs recovery"
+    )
 
 
 def test_clean_with_errors_is_not_accepted(tmp_path: Path) -> None:
     """The exact state must be clean, not a longer string starting with it."""
-    result = run_mount_check(tmp_path, MountCase(filesystem_state="clean with errors"))
-    assert result.returncode == 1
-    assert "is not clean" in result.stderr, result.stderr
+    assert_both_paths_refuse(
+        tmp_path, MountCase(filesystem_state="clean with errors"), "is not clean"
+    )
 
 
 def test_a_dirty_filesystem_is_refused(tmp_path: Path) -> None:
     """A filesystem needing recovery must stop before any manifest read."""
-    result = run_mount_check(tmp_path, MountCase(fsck_status=4))
-    assert result.returncode == 1
-    assert "needs recovery" in result.stderr, result.stderr
+    assert_both_paths_refuse(
+        tmp_path, MountCase(fsck_status=4), "needs recovery", ("e2fsck",)
+    )
 
 
 def test_a_failed_mount_is_refused(tmp_path: Path) -> None:
@@ -206,9 +239,13 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
         "the mounted source is not the intended legacy volume",
         "ro,noload",
         "replay a",
-        "sudo bash /tmp/cache-manifest.sh /mnt/legacy > mriya-cache.manifest",
-        "sudo bash /tmp/cache-manifest.sh /mnt/migrated > mriya-migrated.manifest",
-        "cmp -s mriya-cache.manifest /tmp/mriya-migrated.manifest",
+        'sudo bash "$HOME/mriya-migration/cache-manifest.sh" /mnt/legacy',
+        'sudo bash "$HOME/mriya-migration/cache-manifest.sh" /mnt/migrated',
+        "install -d -m 700",
+        "predictable shared path",
+        'scp <guest>:/path/to/mriya-migrated.manifest '
+        '"$HOME/mriya-migration/mriya-migrated.manifest"',
+        'cmp -s mriya-cache.manifest "$HOME/mriya-migration/mriya-migrated.manifest"',
         "Do not use `mriya run`",
         "test -s mriya-cache.manifest",
     ):

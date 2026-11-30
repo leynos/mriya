@@ -785,6 +785,17 @@ substitute and covers every HTTP path named in the acceptance criteria.
   real ext4 image test now extracts the checks from both the legacy and
   replacement guide paths and runs each against a clean and a
   `needs_recovery`-marked image.
+- [x] 2026-11-30: The seventeenth round moved the privileged manifest script
+  and the compared manifest out of predictable shared paths. The guide now
+  installs `$HOME/mriya-migration` with mode 700 on the temporary guest, copies
+  `scripts/cache-manifest.sh` there, runs it with
+  `sudo bash "$HOME/mriya-migration/cache-manifest.sh"`, and copies the
+  migrated manifest into `$HOME/mriya-migration` on the operator machine before
+  `cmp`. The contract suite extracts both documented paths and asserts every
+  refusal case on each: a failed read, a missing features field, an unclean
+  state, an exact `clean with errors` and a pending journal must all stop before
+  `e2fsck` or `mount`, while a dirty filesystem may reach `e2fsck` and must
+  stop there.
 
 ## Revision note
 
@@ -946,3 +957,8 @@ the exact `clean` state, and the real ext4 image contract.
 
 Revision 33 (30 November 2026) records the fail-closed superblock read and the
 both-path real-image contract.
+
+Revision 34 (30 November 2026) records the private operator-owned manifest
+directory on the guest, the private comparison-manifest directory on the
+operator machine, and the both-path extraction of every mount-check refusal
+case.
