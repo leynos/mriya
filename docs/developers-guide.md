@@ -961,11 +961,13 @@ supplying the documented defaults so the cases read no process environment.
 
 - A test is warned after 60 s and terminated after five warning periods
   (300 s); the whole run is bounded at 30 minutes.
-- The `cli_run`, `cli_smoke`, `cloud_init_behaviour` and
-  `instance_overrides_behaviour` binaries start a child Cargo, which contends
-  for the package-cache lock and for build parallelism, so they run one at a
-  time in the `nested-cargo-builds` group. Each gets ten warning periods (600
-  s), because a cold build looks like a hang.
+- The `cli_run`, `cli_smoke`, `cloud_init_behaviour`,
+  `instance_overrides_behaviour`, `feature_gate_contract` and `ui` binaries
+  start a child Cargo, which contends for the package-cache lock and for build
+  parallelism, so they run one at a time in the `nested-cargo-builds` group.
+  Each gets twenty warning periods (1,200 s), because a cold build looks like a
+  hang and a nested build can wait behind a shared compiler-admission queue
+  before it starts.
 - Documentation tests are outside nextest's limits: `make test` runs them
   separately with `cargo test --doc`, and the coverage action does the same.
 
