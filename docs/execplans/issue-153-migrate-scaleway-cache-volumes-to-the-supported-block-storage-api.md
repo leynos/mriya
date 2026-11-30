@@ -795,7 +795,9 @@ substitute and covers every HTTP path named in the acceptance criteria.
   refusal case on each: a failed read, a missing features field, an unclean
   state, an exact `clean with errors` and a pending journal must all stop before
   `e2fsck` or `mount`, while a dirty filesystem may reach `e2fsck` and must
-  stop there.
+  stop there. The guide explains why a predictable path lets another local user
+  replace either file before root runs the script or before `cmp` reads the
+  manifest.
 
 ## Revision note
 
