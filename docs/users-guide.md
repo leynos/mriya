@@ -141,6 +141,97 @@ labels are resolved for the selected architecture and zone:
 Unsupported values yield provider-specific errors (for example, unknown
 instance types).
 
+### Provenance manifest
+
+Pass `--manifest PATH` to write a machine-readable record of the run:
+
+<!-- tested-example: run-manifest -->
+
+```bash
+mriya run --manifest mriya-run.json -- cargo test
+```
+
+The manifest is JSON, versioned by a `schema` field, and written atomically
+with owner-only permissions after the run finishes, including failure paths. It
+records:
+
+- source identity: the staged tree's SHA-256 digest, file count and size, the
+  top-level lockfile and toolchain pins present, and the Git commit, dirty
+  state, dirty paths and repository root when the source is a repository;
+- the requested image label, instance type, zone, architecture, cache volume,
+  run identifier, expiry and cloud-init digest (never the payload);
+- the created instance's provider identifier and root volume, the image
+  identifier Mriya submitted, and the image and commercial type the provider
+  reported;
+- what the guest reported about its CPU model, CPU count, kernel, architecture
+  and memory;
+- every workload invocation's command vector, start and finish timestamps, and
+  exit code;
+- the outcome and the teardown result.
+
+A dirty tree is visible in `sources[].git.dirty` and
+`sources[].git.dirty_paths`. When Git facts cannot be read, `sources[].git` is
+`null` and `sources[].git_unavailable_reason` explains why; the tree digest is
+still recorded. Secrets, configuration values and command output are
+deliberately excluded.
+
+A recorded run stages the working tree into a private temporary directory,
+transfers exactly that staged tree, and exports three variables into the remote
+shell:
+
+- `MRIYA_SOURCE_COMMIT` — the resolved commit, or empty when unknown.
+- `MRIYA_SOURCE_DIRTY` — `true`, `false`, or `unknown`.
+- `MRIYA_SOURCE_DIGEST` — the staged tree digest.
+
+Staging is a copy, not a point-in-time snapshot: an edit made between staging
+and transfer is not included. Submodule refs are refused for `compare`; the
+ordinary run path is unchanged when `--manifest` is absent.
+
+### Paired comparison on one VM
+
+`mriya compare` runs two named sources alternately on one instance, so hardware
+and provider differences stay constant across the comparison:
+
+<!-- tested-example: compare-five-pairs -->
+
+```bash
+mriya compare \
+  --ref baseline=HEAD~1 \
+  --source candidate=. \
+  --manifest compare.json \
+  -- cargo test --release
+```
+
+Exactly two arms are required. `--ref NAME=REF` materializes a committed tree
+with `git archive`; `--source NAME=PATH` stages a working tree. Ref names must
+not begin with `-`, and arm names may contain only ASCII letters, digits, `-`
+and `_`. `--repo PATH` selects the repository refs resolve against (default
+`.`), `--pairs` defaults to 5 and must be at least 5, and `--manifest` is
+required.
+
+Odd rounds run A then B; even rounds run B then A. With the default five pairs
+the order is A/B, B/A, A/B, B/A, A/B. Each arm is transferred once into
+`<remote_path>/<arm>`, and every invocation is printed with its round, position
+and arm and recorded in the manifest. The first non-zero exit stops the
+comparison, the instance is torn down, and the workload's status is returned.
+When cache routing is active, `CARGO_TARGET_DIR` is scoped per arm while the
+other caches remain shared; the manifest records that cache configuration.
+
+### Bounded lifetimes
+
+`max_lifetime_minutes` (default 120, valid 1–1440) bounds every run and
+comparison. Set it in `[scaleway]` or through `SCW_MAX_LIFETIME_MINUTES`, or
+override it for one invocation with `--max-lifetime-minutes`. Before
+provisioning, Mriya computes an expiry and a run identifier and sends them as
+`mriya-expires-<unix-seconds>` and `mriya-run-<id>` tags.
+
+The local process stops at the next lifecycle step once the lifetime expires or
+`Ctrl-C`/`SIGTERM` arrives, then tears the instance down and records `expired`
+or `interrupted` in the manifest. Each remote invocation is additionally
+bounded in the guest with `timeout` for the remaining lifetime. A process that
+is killed outright cannot run that path, which is why the tags exist: the
+externally scheduled janitor is the backstop.
+
 ## Boot volume
 
 Choosing an instance type chooses CPU and RAM. It does not, on its own, choose
@@ -643,6 +734,25 @@ The janitor sweeps only resources whose tag matches the current test run. It
 deletes tagged servers with `with-volumes=none`, then tagged Block Storage
 volumes, and re-lists both to confirm the sweep is clean; IP addresses are not
 listed or checked.
+
+`mriya-janitor --expired` is the independent backstop for instances whose
+process died. It selects servers tagged `mriya`, `ephemeral` and an expiry tag
+in the past, detaches every non-root volume so retained caches survive, deletes
+the server with `with-ip=true`, `with-volumes=all`, `force-shutdown=true` and
+`--wait`, then re-lists servers and root volumes and exits non-zero if anything
+remains. A server whose cache cannot be detached is skipped and reported rather
+than deleted with the cache. `--dry-run` reports the matched servers without
+deleting anything.
+
+<!-- tested-example: janitor-expired -->
+
+```bash
+mriya-janitor --expired --dry-run
+```
+
+Schedule the real sweep from a systemd timer or cron. It needs only the project
+identifier (`--project-id` or `SCW_DEFAULT_PROJECT_ID`); `--test-run-id` is
+required only in the default test-run mode.
 
 ## Cost and resource lifetime
 

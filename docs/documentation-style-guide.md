@@ -182,6 +182,11 @@ this means operators, end users, or integrators.
   that loader between integration tests and behaviour-driven scenarios, so a
   documented example becomes a contract the implementation must satisfy and
   cannot drift from the behaviour it claims.
+- **Current Mriya examples.** The run-provenance, paired-comparison and
+  expired-janitor examples carry the identifiers `run-manifest`,
+  `compare-five-pairs`, and `janitor-expired`. Their command shapes are pinned
+  by the CLI parsing tests and the behaviour suites; the document loader
+  described above is the eventual source of that contract.
 
 ### Migration guide
 

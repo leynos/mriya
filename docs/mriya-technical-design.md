@@ -414,6 +414,57 @@ Unverified values, recorded rather than assumed:
   decimal gigabytes. The `_gb` and `_GB` identifiers keep their current
   spelling for compatibility.
 
+#### Run provenance and paired comparisons (30 November 2026)
+
+A run cannot ask the guest which commit it is building: `.git` is never
+transferred. Provenance is therefore collected locally, frozen before transfer,
+and recorded in a versioned JSON manifest.
+
+- **Staging.** A recorded run copies the working tree into a private (`0700`)
+  temporary directory through the configured `rsync` with the same `.gitignore`
+  filter and `.git/` exclusion an ordinary sync uses. A ref arm is resolved with
+  `git rev-parse --verify --end-of-options`, materialized with `git archive`
+  and `tar -xf`, and refused when the commit declares submodules. A staged
+  working tree is a copy, not a point-in-time snapshot.
+- **Canonical digest.** The staged tree is walked without following symlinks.
+  Entries are sorted by raw path bytes and encoded as JSON; the digest is
+  SHA-256 over that encoding. Each entry records its kind, Unix mode, size, the
+  SHA-256 of a regular file, and a symlink's target. Present top-level
+  lockfiles and toolchain files are recorded separately as pinned inputs.
+- **Exact transfer.** The staged tree is sent with `rsync -az --delete`,
+  `.git/` excluded, and **no** `.gitignore` filter: the tree is already the
+  filtered result, and re-filtering could drop a committed file that
+  `git archive` legitimately produced. The remote command exports
+  `MRIYA_SOURCE_COMMIT`, `MRIYA_SOURCE_DIRTY` and `MRIYA_SOURCE_DIGEST` before
+  changing directory.
+- **Manifest contract.** `RunManifest` is versioned by `schema` (currently
+  `1`) and consists of a submitted-request section, one source record per arm,
+  and nullable instance, host, cache, cloud-init and teardown sections. It
+  records requested, resolved and provider-reported identity, the guest's CPU
+  model, CPU count, kernel, architecture and memory, every invocation's command
+  vector and timestamps, and the final outcome. Secrets, configuration values
+  and command output are excluded; cloud-init is represented by a digest and
+  length. The writer sets a `0600` temporary file, syncs it, and renames it
+  into place, so a reader sees a complete document or the previous one.
+- **One-VM comparison.** `mriya compare` stages two named arms, provisions one
+  instance, transfers each arm once to `<remote_path>/<arm>`, and runs an
+  alternating schedule (odd rounds A/B, even rounds B/A) for at least five
+  pairs. The first non-zero exit stops the schedule; teardown then runs and the
+  workload's status becomes the command status. `CARGO_TARGET_DIR` is scoped
+  per arm when cache routing is active, while other caches remain shared, and
+  the manifest records that fact.
+- **Lifetime model.** `max_lifetime_minutes` (default 120, valid 1–1440) is
+  resolved before provisioning. The run identifier and expiry are sent as
+  `mriya-run-<id>` and `mriya-expires-<unix-seconds>` tags. The local process
+  checks the gate between lifecycle steps, records `expired` or `interrupted`,
+  and tears the instance down; each remote invocation is also bounded in the
+  guest with `timeout` for the remaining lifetime. The expiry tag is the
+  backstop for a process that is killed outright: `mriya-janitor --expired`
+  selects past-expiry instances, detaches their non-root volumes so retained
+  caches survive, deletes the server, and re-lists servers and root volumes,
+  exiting non-zero on any residual resource. `--dry-run` reports without
+  deleting.
+
 ### Scaleway HTTP boundary decision (15 October 2026)
 
 Snapshot listing, the single-instance read, power-on, deletion, server
