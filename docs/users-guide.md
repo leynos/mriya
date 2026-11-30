@@ -45,10 +45,18 @@ Configuration file keys are root-level and use the Rust field names, matching
 `[init]` tables: those sections are not read, so their values are silently
 ignored.
 
+One exception reads a legacy section: `mriya init` still detects
+`default_volume_id` inside a `[scaleway]` table for its overwrite guard, even
+though `mriya run` ignores the table. If `init` reports an existing volume ID
+that is not at the root, look for that legacy key, move it to the root, or
+rerun with `--force`.
+
 ## Configuration validation
 
 Mriya validates all required fields at startup. If a required field is missing,
 the error message includes guidance on how to provide the value:
+
+<!-- tested-example: users-config-missing-field -->
 
 ```text
 missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to mriya.toml
@@ -435,7 +443,10 @@ the unmodified revision fails earlier, at server creation.
 
 `mriya init` edits only TOML configuration files. If discovery selects a YAML
 (`.yaml`, `.yml`) or JSON5 (`.json`, `.json5`) file, the command refuses it
-with an error naming the file and its format; supply a `mriya.toml` instead.
+with an error naming the file and its format. Supply a `mriya.toml`. If
+`MRIYA_CONFIG_PATH` points at the rejected file, update or unset that override
+as well: while it stays in place, discovery keeps selecting the non-TOML file
+and the command refuses again.
 
 `mriya init` is intended to create and format a volume in the configured zone
 and write the new volume ID into `mriya.toml`, but its creation call does not
@@ -506,6 +517,8 @@ Zero is rejected at validation time. `mriya init` has no size flag, so the size
 comes from configuration or the environment only.
 
 The example below is illustrative: it requests 50 GiB, or 53,687,091,200 bytes.
+
+<!-- tested-example: users-init-volume-size -->
 
 ```toml
 volume_size_gb = 50

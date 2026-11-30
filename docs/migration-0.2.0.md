@@ -99,7 +99,9 @@ configuration file.
 
 The store edits TOML only. If discovery selects a YAML or JSON5 file,
 `mriya init` refuses it with an error naming the format rather than parsing it
-as TOML; supply a `mriya.toml` instead.
+as TOML. Supply a `mriya.toml`. If `MRIYA_CONFIG_PATH` points at the rejected
+file, update or unset that override as well: while it stays in place, discovery
+keeps selecting the non-TOML file and the command refuses again.
 
 `mriya init` refuses to replace a volume ID supplied by
 `SCW_DEFAULT_VOLUME_ID`, even with `--force`, because the environment overrides
