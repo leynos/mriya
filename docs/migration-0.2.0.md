@@ -123,16 +123,16 @@ dotfile, or `mriya.toml`.
   Build the request with
   `InitRequest::new(volume, instance_request, overwrite, source)` when the
   parts are already known, or with
-  `InitRequest::from_config_with_source(scaleway, init_config, project_name,
-  overwrite, source)`.
-  Every public constructor takes an explicit `VolumeIdSource`; no public path
-  guesses provenance after construction. `from_config_with_source` turns
-  `VolumeIdSource::None` into `File` when the resolved configuration carries a
-  usable ID, because an absent environment scan means the value came from the
-  configuration layer. Code that has not scanned the environment, and so cannot
-  rule out an environment-merged ID, must call
-  `request_from_loaded_config(...)`, which scans it and passes the result into
-  the constructor; `main.rs` does this.
+  `InitRequest::from_config_with_source(inputs, source)`, where `inputs` is an
+  `InitRequestInputs` carrying `scaleway`, `init_config`, `project_name`, and
+  `overwrite_existing_volume_id`. Every public constructor takes an explicit
+  `VolumeIdSource`; no public path guesses provenance after construction.
+  `from_config_with_source` turns `VolumeIdSource::None` into `File` when the
+  resolved configuration carries a usable ID, because an absent environment
+  scan means the value came from the configuration layer. Code that has not
+  scanned the environment, and so cannot rule out an environment-merged ID,
+  must call `request_from_loaded_config(...)`, which scans it and passes the
+  result into the constructor; `main.rs` does this.
 - `InitRequest::new` accepts every source. A `File` source with no configured
   ID is malformed, and the orchestrator refuses it with
   `InitError::FileVolumeIdSourceWithoutId` before allocating anything, even with
