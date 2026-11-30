@@ -226,4 +226,3 @@ fn sync_succeeds_on_zero_status(base_config: SyncConfig) {
     };
     assert!(syncer.sync(Utf8Path::new("/"), &destination).is_ok());
 }
-// weave: run 'weave explain src/sync/tests/rsync.rs' for per-hunk detail, 'weave check' to verify your resolution
