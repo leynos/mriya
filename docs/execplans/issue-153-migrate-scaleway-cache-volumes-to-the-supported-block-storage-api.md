@@ -745,6 +745,15 @@ substitute and covers every HTTP path named in the acceptance criteria.
   records each non-file entry's actual `find -printf %y` type instead of a
   generic `o`, so a FIFO and a socket at the same path differ; the contract
   suite creates both and compares their manifests.
+- [x] 2026-11-30: Merged the newly landed `origin/main` commit c3a6a2b
+  (#190/#291), which places the rsync option terminator before both operands
+  and restores the complete-argv tests that the earlier merge had dropped from
+  this branch's side. The merged builder keeps this branch's SSH keepalive
+  options and main's terminator, and the remote argv expectation now includes
+  ConnectTimeout, ServerAliveInterval and ServerAliveCountMax. The merge also
+  brought the operand-source integration tests. All gates pass after the merge:
+  1125 nextest tests, 73 doctests, `make lint`, `make check-fmt`,
+  `make markdownlint`, `make nixie`, 112 workflow contract tests and CodeScene.
 
 ## Revision note
 
@@ -887,3 +896,7 @@ read-only verification.
 Revision 27 (30 November 2026) records the eleventh round: offline `e2fsck -fn`
 checks before each read-only mount, and type-distinct manifest records for
 special files.
+
+Revision 28 (30 November 2026) records the merge of main c3a6a2b (#190) and the
+reconciliation of its rsync terminator tests with this branch's bounded SSH
+options.
