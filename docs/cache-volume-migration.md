@@ -38,7 +38,7 @@ old volume is left untouched, and Mriya never reformats it.
     echo "the mounted source is not the intended legacy volume; do not continue" >&2
     exit 1
   fi
-  bash /tmp/cache-manifest.sh /mnt/legacy > mriya-cache.manifest || {
+  sudo bash /tmp/cache-manifest.sh /mnt/legacy > mriya-cache.manifest || {
     rm -f mriya-cache.manifest
     echo "manifest generation failed; do not migrate or delete anything" >&2
     exit 1
@@ -215,7 +215,7 @@ if [ "$source" != "$expected" ]; then
   echo "the mounted source is not the intended replacement; do not continue" >&2
   exit 1
 fi
-bash /tmp/cache-manifest.sh /mnt/migrated > mriya-migrated.manifest || {
+sudo bash /tmp/cache-manifest.sh /mnt/migrated > mriya-migrated.manifest || {
   echo "the migrated manifest could not be generated; do not delete the source" >&2
   exit 1
 }

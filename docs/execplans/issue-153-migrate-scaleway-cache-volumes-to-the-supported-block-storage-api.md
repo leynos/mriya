@@ -754,6 +754,11 @@ substitute and covers every HTTP path named in the acceptance criteria.
   brought the operand-source integration tests. All gates pass after the merge:
   1125 nextest tests, 73 doctests, `make lint`, `make check-fmt`,
   `make markdownlint`, `make nixie`, 112 workflow contract tests and CodeScene.
+- [x] 2026-11-30: The twelfth round added the privilege requirement. Both
+  manifest invocations run the script with `sudo`, so a protected subtree
+  cannot make the documented migration fail, while the redirection keeps the
+  manifest outside the volume and owned by the operator. The guide assertion
+  and mount-check extraction were updated to the `sudo bash` form.
 
 ## Revision note
 
@@ -900,3 +905,6 @@ special files.
 Revision 28 (30 November 2026) records the merge of main c3a6a2b (#190) and the
 reconciliation of its rsync terminator tests with this branch's bounded SSH
 options.
+
+Revision 29 (30 November 2026) records the privileged manifest read and the
+merged main #190 reconciliation.
