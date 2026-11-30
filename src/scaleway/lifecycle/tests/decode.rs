@@ -18,6 +18,7 @@ use crate::{
     scaleway::{
         ScalewayBackend,
         ScalewayBackendError,
+        UnreadableCreateResponseDetails,
         lifecycle::{
             create::CreatedServer,
             create_response::{DecodedCreate, decode_created_server},
@@ -127,77 +128,84 @@ fn recorded_sbs_response_decodes_with_missing_name_and_null_size() {
     assert!(volume.boot);
 }
 
-/// Unknown provider fields, at the server and volume level, are ignored.
-#[test]
-fn unknown_fields_do_not_fail_decoding() {
-    let mut body = recorded_response();
-    server_object(&mut body).insert(
-        String::from("future_top_level"),
-        json!({"nested": [1, 2, 3]}),
-    );
-    insert_volume_field(&mut body, "0", "future_volume_field", json!({"x": true}));
-
-    let server = decoded_server(&body).expect("unknown fields should be ignored");
-    let (_, volume) = server
-        .boot_volume()
-        .expect("the recorded root entry should decode")
-        .expect("the recorded response should carry a boot volume");
-    assert_eq!(volume.id, "vol-sbs-root-recorded");
+/// A tolerated variation of the recorded response and what it must still yield.
+#[derive(Clone, Copy)]
+enum Tolerated {
+    /// Unknown fields, at the server and volume level.
+    UnknownFields,
+    /// A null action list.
+    NullActions,
+    /// A null boot flag.
+    NullBoot,
+    /// A null public address.
+    NullAddress,
+    /// A malformed entry the caller never selects.
+    UnselectedMalformed,
 }
 
-/// A null action list reads as no permitted actions.
-#[test]
-fn null_allowed_actions_decodes_as_empty() {
-    let mut body = recorded_response();
-    server_object(&mut body).insert(String::from("allowed_actions"), Value::Null);
+impl Tolerated {
+    /// Applies this variation to the recorded response.
+    fn apply(self, body: &mut Value) {
+        match self {
+            Self::UnknownFields => {
+                server_object(body).insert(
+                    String::from("future_top_level"),
+                    json!({"nested": [1, 2, 3]}),
+                );
+                insert_volume_field(body, "0", "future_volume_field", json!({"x": true}));
+            }
+            Self::NullActions => {
+                server_object(body).insert(String::from("allowed_actions"), Value::Null);
+            }
+            Self::NullBoot => insert_volume_field(body, "0", "boot", Value::Null),
+            Self::NullAddress => {
+                *body
+                    .pointer_mut("/server/public_ip/address")
+                    .expect("the recorded fixture should carry a public address") = Value::Null;
+            }
+            Self::UnselectedMalformed => {
+                volumes_object(body).insert(String::from("1"), json!("not a volume object"));
+            }
+        }
+    }
 
-    let server = decoded_server(&body).expect("a null action list should decode");
-    assert_eq!(server.allowed_actions, Vec::<String>::new());
-    assert_eq!(server.snapshot_ref().allowed_actions, Vec::new());
+    /// Asserts what the decoded server must show for this variation.
+    fn assert_decoded(self, server: &CreatedServer) {
+        let (index, volume) = server
+            .boot_volume()
+            .expect("the recorded root entry should decode")
+            .expect("the recorded response should carry a boot volume");
+        assert_eq!(index, "0");
+        assert_eq!(volume.id, "vol-sbs-root-recorded");
+        match self {
+            Self::NullActions => {
+                assert_eq!(server.allowed_actions, Vec::<String>::new());
+                assert_eq!(server.snapshot_ref().allowed_actions, Vec::new());
+            }
+            Self::NullBoot => assert!(!volume.boot, "a null boot flag reads as false"),
+            Self::NullAddress => assert_eq!(server.snapshot_ref().public_ip, None),
+            Self::UnknownFields | Self::UnselectedMalformed => {}
+        }
+    }
 }
 
-/// A null boot flag reads as false and leaves index `"0"` as the fallback.
-#[test]
-fn null_boot_falls_back_to_index_zero() {
+/// Scenario: provider data this client does not need, or a defaulted field set
+/// to null.
+///
+/// Invariant: the response still decodes, the root entry is still selected, and
+/// a null value takes its safe default rather than failing the whole body.
+#[rstest]
+#[case::unknown_fields(Tolerated::UnknownFields)]
+#[case::null_actions(Tolerated::NullActions)]
+#[case::null_boot(Tolerated::NullBoot)]
+#[case::null_address(Tolerated::NullAddress)]
+#[case::unselected_malformed(Tolerated::UnselectedMalformed)]
+fn tolerated_variations_still_decode(#[case] variation: Tolerated) {
     let mut body = recorded_response();
-    insert_volume_field(&mut body, "0", "boot", Value::Null);
+    variation.apply(&mut body);
 
-    let server = decoded_server(&body).expect("a null boot flag should decode");
-    let (index, volume) = server
-        .boot_volume()
-        .expect("the root entry should decode")
-        .expect("the root entry should be selected");
-    assert_eq!(index, "0");
-    assert_eq!(volume.id, "vol-sbs-root-recorded");
-    assert!(!volume.boot, "a null boot flag reads as false");
-}
-
-/// A null public address leaves the snapshot without one, so readiness keeps
-/// polling instead of treating null as an address.
-#[test]
-fn null_public_ip_address_becomes_no_address() {
-    let mut body = recorded_response();
-    *body
-        .pointer_mut("/server/public_ip/address")
-        .expect("the recorded fixture should carry a public address") = Value::Null;
-
-    let server = decoded_server(&body).expect("a null address should decode");
-    assert_eq!(server.snapshot_ref().public_ip, None);
-}
-
-/// A malformed entry the caller never selects does not fail the response.
-#[test]
-fn a_malformed_non_root_volume_still_decodes() {
-    let mut body = recorded_response();
-    volumes_object(&mut body).insert(String::from("1"), json!("not a volume object"));
-
-    let server = decoded_server(&body).expect("an unselected malformed entry should not matter");
-    let (index, volume) = server
-        .boot_volume()
-        .expect("the recorded root entry should decode")
-        .expect("the recorded response should carry a boot volume");
-    assert_eq!(index, "0");
-    assert_eq!(volume.id, "vol-sbs-root-recorded");
+    let server = decoded_server(&body).expect("a tolerated variation should decode");
+    variation.assert_decoded(&server);
 }
 
 /// Scenario: the selected root entry is malformed.
@@ -281,17 +289,38 @@ fn a_body_without_an_id_yields_none() {
     assert_eq!(id, None);
 }
 
+/// A blank identifier is not a usable identifier: a delete aimed at it would
+/// address no server, so it must be reported as absent.
+#[rstest]
+#[case::empty(br#"{"server":{"id":"","state":42}}"#)]
+#[case::blank(br#"{"server":{"id":"   ","state":42}}"#)]
+fn a_blank_id_yields_none(#[case] body: &[u8]) {
+    let (recovered, _) = unreadable(decode_created_server(body));
+
+    assert_eq!(recovered, None);
+}
+
 /// Scenario: a 2xx body that cannot be decoded but still names its server.
 ///
-/// Invariant: the cleanup issues the DELETE through the substitutable API base
-/// and reports both the identifier and the decoding reason, so the operator
-/// can see that the server was removed and why the create failed.
+/// Invariant: the cleanup issues the DELETE at the request zone, and the
+/// returned variant carries the identifier, the zone, the decoding reason and
+/// the decoding failure as its source, so a caller can still find the server.
 #[rstest]
+#[case::successful_delete(204, None)]
+#[case::failed_delete(500, Some("provider error: Request: "))]
 #[tokio::test]
-async fn cleanup_deletes_the_recoverable_server(backend_fixture: ScalewayBackend) -> Result<()> {
+async fn cleanup_deletes_the_recoverable_server(
+    backend_fixture: ScalewayBackend,
+    #[case] status: u16,
+    #[case] expected_teardown: Option<&str>,
+) -> Result<()> {
     let deleted = Reply {
-        status: 204,
-        body: String::new(),
+        status,
+        body: if status == 500 {
+            String::from(r#"{"message":"boom"}"#)
+        } else {
+            String::new()
+        },
     };
 
     let (result, requests) = with_stub(backend_fixture, vec![deleted], async |backend| {
@@ -304,11 +333,26 @@ async fn cleanup_deletes_the_recoverable_server(backend_fixture: ScalewayBackend
     .await?;
 
     let error = result.expect("cleanup reports the error through its return value");
-    let ScalewayBackendError::CreateCleanupFailed { message, source } = &error else {
-        panic!("expected a cleanup failure, got {error:?}");
+    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
+        panic!("expected an unreadable-response failure, got {error:?}");
     };
-    assert!(message.contains("srv-9"), "{message}");
-    assert!(message.contains("bad field"), "{message}");
+    let UnreadableCreateResponseDetails {
+        server_id,
+        zone,
+        message,
+        teardown_failure,
+        source,
+    } = &**details;
+    assert_eq!(server_id, "srv-9");
+    assert_eq!(zone, "zone");
+    assert_eq!(message, "bad field");
+    assert_eq!(teardown_failure.is_some(), expected_teardown.is_some());
+    if let (Some(prefix), Some(failure)) = (expected_teardown, teardown_failure) {
+        assert!(
+            failure.starts_with(prefix),
+            "unexpected teardown failure: {failure}"
+        );
+    }
     assert!(
         matches!(
             &**source,
@@ -318,6 +362,38 @@ async fn cleanup_deletes_the_recoverable_server(backend_fixture: ScalewayBackend
     );
 
     let captured = only_request(&requests)?;
-    assert!(captured.starts_with("DELETE "), "{captured}");
+    assert!(
+        captured.starts_with("DELETE /instance/v1/zones/zone/servers/srv-9 "),
+        "{captured}"
+    );
+    Ok(())
+}
+
+/// A decoded server with a blank identifier fails before any handle exists and
+/// sends no DELETE for an addressless server.
+#[rstest]
+#[tokio::test]
+async fn a_blank_decoded_id_is_not_turned_into_a_handle(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    // `finish_create_response` decodes the body it is given, so the stub is
+    // unused: no request may follow a blank identifier.
+    let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
+        backend
+            .finish_create_response(&request(), br#"{"server":{"id":"   ","state":"stopped"}}"#)
+            .await
+            .map(drop)
+    })
+    .await?;
+
+    let error = result.expect_err("a blank identifier cannot produce a handle");
+    assert!(
+        matches!(
+            error,
+            ScalewayBackendError::Provider { ref message } if message.contains("blank id")
+        ),
+        "{error:?}"
+    );
+    assert!(requests.is_empty(), "no DELETE may follow a blank id");
     Ok(())
 }

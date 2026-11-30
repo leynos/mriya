@@ -6,11 +6,10 @@
 //! server whose identifier survived an otherwise unreadable body. Decoding is
 //! pure, so every outcome can be tested without a provider.
 
-use super::super::{ScalewayBackend, ScalewayBackendError};
+use super::super::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     scaleway::lifecycle::create::{CreateServerResponse, CreatedServer},
-    teardown::append_teardown_note,
 };
 
 /// The result of reading a successful create response body.
@@ -20,7 +19,7 @@ pub(in crate::scaleway) enum DecodedCreate {
     Server(CreatedServer),
     /// The body did not decode; an identifier may still be recoverable.
     Unreadable {
-        /// Identifier read from the raw body, when one could be found.
+        /// Identifier read from the raw body, when one could be found and used.
         id: Option<String>,
         /// Why the body did not decode.
         message: String,
@@ -33,6 +32,10 @@ pub(in crate::scaleway) enum DecodedCreate {
 /// cannot be read, so this reports that failure with whatever identifier the
 /// raw body still exposes. The caller performs the cleanup delete, which keeps
 /// this function pure and lets every outcome be tested without a provider.
+///
+/// An identifier that is empty or only whitespace is reported as absent: a
+/// delete aimed at it would address no server, so the body is treated as
+/// naming nothing this client can clean up.
 ///
 /// For example, a body carrying every expected field except one yields
 /// `Unreadable` with its id, while a body that is not JSON at all yields
@@ -53,7 +56,9 @@ impl ScalewayBackend {
     ///
     /// The delete is best-effort: the identifier came from a body this client
     /// could not fully read, and a failed delete must not hide the decoding
-    /// failure. The returned error preserves that failure as its source.
+    /// failure. The returned error carries the identifier and zone as fields so
+    /// a caller can still find the resource, and keeps the decoding failure as
+    /// its source.
     ///
     /// For example, a readable body with an unreadable sibling field yields an
     /// error naming the identifier and the decoding reason.
@@ -68,16 +73,20 @@ impl ScalewayBackend {
             zone: request.zone.clone(),
             boot_volume: None,
         };
-        let teardown = self.delete_instance(&handle).await.err();
-        ScalewayBackendError::CreateCleanupFailed {
-            message: append_teardown_note(
-                format!("created server {id} response could not be read: {message}"),
-                teardown.as_ref(),
-            ),
+        let teardown_failure = self
+            .delete_instance(&handle)
+            .await
+            .err()
+            .map(|error| error.to_string());
+        ScalewayBackendError::UnreadableCreateResponse(Box::new(UnreadableCreateResponseDetails {
+            server_id: id.to_owned(),
+            zone: request.zone.clone(),
+            message: message.to_owned(),
+            teardown_failure,
             source: Box::new(ScalewayBackendError::Provider {
                 message: message.to_owned(),
             }),
-        }
+        }))
     }
 
     /// Turns a successful create response body into a server, cleaning up an
@@ -86,17 +95,29 @@ impl ScalewayBackend {
     /// # Errors
     ///
     /// Returns the provider error for a body whose identifier could not be
-    /// recovered, or the cleanup failure when an unreadable body named a server
-    /// that was then deleted.
+    /// recovered, or [`ScalewayBackendError::UnreadableCreateResponse`] when an
+    /// unreadable body named a server that was then deleted best-effort.
     ///
     /// For example, a well-formed body yields its server, while a body with an
-    /// unreadable sibling field yields a cleanup failure naming the id.
+    /// unreadable sibling field yields an error naming the recovered id.
     pub(in crate::scaleway) async fn finish_create_response(
         &self,
         request: &InstanceRequest,
         body: &[u8],
     ) -> Result<CreatedServer, ScalewayBackendError> {
         match decode_created_server(body) {
+            // A decoded server with a blank identifier cannot be turned into a
+            // handle: every later request would address a server that does not
+            // exist, and the create would report success for a resource the
+            // caller can never destroy. Treat it as unrecoverable instead.
+            DecodedCreate::Server(server) if server.id.trim().is_empty() => {
+                Err(ScalewayBackendError::Provider {
+                    message: String::from(
+                        "created server response carried a blank id, so the server was not \
+                         cleaned up and cannot be addressed",
+                    ),
+                })
+            }
             DecodedCreate::Server(server) => Ok(server),
             DecodedCreate::Unreadable {
                 id: Some(id),
@@ -137,6 +158,9 @@ impl ScalewayBackend {
 /// Reads `server.id` from a create response body, even when the rest of it is
 /// not decodable.
 ///
+/// A blank identifier is reported as absent, because a cleanup delete aimed at
+/// it would address no server.
+///
 /// For example, a body carrying every expected field except one yields the
 /// identifier, while a body that is not JSON at all yields `None`.
 fn created_server_id(body: &[u8]) -> Option<String> {
@@ -144,5 +168,7 @@ fn created_server_id(body: &[u8]) -> Option<String> {
     value
         .pointer("/server/id")
         .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
         .map(str::to_owned)
 }

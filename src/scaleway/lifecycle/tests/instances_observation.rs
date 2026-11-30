@@ -254,9 +254,16 @@ async fn a_recoverable_unreadable_create_reports_its_id(
         CleanupOutcome::Rejected => delete_rejected(),
     };
     let (error, events) = recoverable_create(backend_fixture, delete, base_request).await?;
-    assert!(
-        matches!(error, ScalewayBackendError::CreateCleanupFailed { .. }),
-        "{error:?}"
+    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
+        panic!("expected an unreadable-response failure, got {error:?}");
+    };
+    assert_eq!(details.server_id, "srv-9");
+    assert_eq!(details.zone, "zone");
+    assert_eq!(
+        details.teardown_failure.is_some(),
+        matches!(outcome, CleanupOutcome::Rejected),
+        "the teardown field must reflect the delete outcome: {:?}",
+        details.teardown_failure
     );
     let [event] = events.as_slice() else {
         panic!("expected one event, got {events:?}");

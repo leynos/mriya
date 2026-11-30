@@ -8,7 +8,7 @@ use crate::{
     boot_volume::{BootVolumeMismatch, BootVolumeType},
     config::ConfigError,
     provisioning::format_size,
-    scaleway::provider_id,
+    scaleway::{provider_id, unreadable_create::UnreadableCreateResponseDetails},
 };
 
 /// Errors raised by the Scaleway backend.
@@ -142,6 +142,18 @@ pub enum ScalewayBackendError {
         /// Error message from the provider.
         message: String,
     },
+    /// Raised when a successful create response could not be decoded, so the
+    /// server it names may exist without a handle to destroy it later.
+    ///
+    /// The allocation identity is carried structurally because the message is
+    /// the only other record of a resource that may still be billing. A
+    /// best-effort delete runs first; the details record why it did not confirm
+    /// the server gone, and keep the decoding failure as the source.
+    ///
+    /// Boxed because the details are large and this error travels by value
+    /// through every backend result.
+    #[error(transparent)]
+    UnreadableCreateResponse(Box<UnreadableCreateResponseDetails>),
     /// Raised when a post-create step failed and the best-effort teardown also
     /// failed, so both outcomes are reported rather than the second masking
     /// the first.

@@ -368,9 +368,15 @@ async fn an_unreadable_create_response_deletes_the_server(
     .await?;
 
     let error = result.expect_err("an unreadable response must fail the create");
+    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
+        panic!("expected an unreadable-response failure, got {error:?}");
+    };
+    assert_eq!(details.server_id, "srv-orphan");
+    assert_eq!(details.zone, "zone");
     assert!(
-        matches!(error, ScalewayBackendError::CreateCleanupFailed { .. }),
-        "{error:?}"
+        details.teardown_failure.is_none(),
+        "the accepted delete must leave no teardown failure: {:?}",
+        details.teardown_failure
     );
     assert_eq!(requests.len(), 2, "the server should have been deleted");
     let cleanup = requests.get(1).context("cleanup request missing")?;
@@ -410,5 +416,6 @@ async fn a_non_json_create_response_reports_the_unclean_server(
     assert_eq!(requests.len(), 1, "no delete can be aimed without an id");
     Ok(())
 }
+// weave: run 'weave explain src/scaleway/lifecycle/tests/instances.rs' for per-hunk detail, 'weave check' to verify your resolution
 // weave: run 'weave explain src/scaleway/lifecycle/tests/instances.rs' for per-hunk detail, 'weave check' to verify your resolution
 // weave: run 'weave explain src/scaleway/lifecycle/tests/instances.rs' for per-hunk detail, 'weave check' to verify your resolution

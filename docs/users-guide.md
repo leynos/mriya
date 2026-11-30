@@ -914,9 +914,15 @@ listing it. That is the extent of the guarantee:
   attempts to delete the server before returning the error, including a
   root-volume verification failure. It deliberately keeps the server, and names
   it in the error, when the cache volume may still be attached: an ambiguous
-  attachment failure (5xx or a transport error) or a failed detach. A 2xx
-  response whose body cannot be decoded and whose identifier cannot be
-  recovered can still leave a server behind.
+  attachment failure (5xx or a transport error) or a failed detach. When a 2xx
+  response cannot be decoded but still names its server, the error carries that
+  identifier and zone and a delete is attempted. Two cases can still leave a
+  server behind: a response whose body cannot be read at all, and one whose
+  identifier cannot be recovered. Neither can be addressed, so Mriya says the
+  server was not cleaned up instead of guessing a target. A body that cannot be
+  read at all is the same case: no identifier survived. An SBS root volume can
+  also outlive a deleted server; that remains tracked in
+  [issue #154](https://github.com/leynos/mriya/issues/154).
 - A failed `mriya init` leaves its created volume unrecorded; see
   [Cache storage is retained and billed](#cache-storage-is-retained-and-billed).
 - The janitor used by the live test suite is tag-scoped to a single test run
