@@ -20,7 +20,7 @@ use super::{
         request_without_user_data,
         resolved,
     },
-    http_stub::{request_body, request_raw_body, request_url, with_stub},
+    http_stub::{CapturedRequest, request_body, request_url, with_stub},
 };
 use crate::scaleway::ScalewayBackend;
 
@@ -81,7 +81,7 @@ async fn user_data_is_uploaded_before_attachment_and_power_on(
         request_url(upload)?.path(),
         "/instance/v1/zones/zone/servers/srv-1/user_data/cloud-init"
     );
-    assert_eq!(request_raw_body(upload)?, USER_DATA);
+    assert_eq!(CapturedRequest(upload).raw_body()?, USER_DATA);
 
     assert!(attach.starts_with("PATCH "), "{attach}");
     assert_eq!(

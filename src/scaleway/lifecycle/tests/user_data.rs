@@ -11,7 +11,7 @@ use rstest::rstest;
 use super::{
     backend_fixture,
     handle,
-    http_stub::{Reply, only_request, request_header, request_raw_body, request_url, with_stub},
+    http_stub::{CapturedRequest, Reply, RequestHeader, only_request, request_url, with_stub},
 };
 use crate::{
     backend::InstanceHandle,
@@ -60,9 +60,15 @@ async fn upload_patches_raw_user_data(
         request_url(request)?.path(),
         "/instance/v1/zones/zone/servers/id/user_data/cloud-init"
     );
-    assert_eq!(request_header(request, "x-auth-token"), Some("dummy"));
-    assert_eq!(request_header(request, "content-type"), Some("text/plain"));
-    assert_eq!(request_raw_body(request)?, USER_DATA);
+    assert_eq!(
+        CapturedRequest(request).header(RequestHeader::AuthToken),
+        Some("dummy")
+    );
+    assert_eq!(
+        CapturedRequest(request).header(RequestHeader::ContentType),
+        Some("text/plain")
+    );
+    assert_eq!(CapturedRequest(request).raw_body()?, USER_DATA);
     Ok(())
 }
 
