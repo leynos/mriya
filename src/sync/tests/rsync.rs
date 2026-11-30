@@ -42,8 +42,9 @@ fn expected_remote_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
         .chain([
             OsString::from("--rsh"),
             OsString::from(concat!(
-                "ssh -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=no ",
-                "-o UserKnownHostsFile=/dev/null",
+                "ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=15 ",
+                "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 ",
+                "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
             )),
             OsString::from("--"),
             OsString::from(format!("{source}/")),
