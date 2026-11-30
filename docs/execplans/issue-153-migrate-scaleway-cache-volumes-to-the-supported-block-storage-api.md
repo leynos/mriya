@@ -808,6 +808,15 @@ substitute and covers every HTTP path named in the acceptance criteria.
   and migrated transfer blocks against a fake `scp`, assert that a failed copy
   leaves an existing `source.manifest` untouched and never reaches `cmp`, and
   cover identical and different transfers.
+- [x] 2026-11-30: The nineteenth round added the combined sequence test and met
+  the 400-line module budget. The mount and source checks moved to
+  `tests/workflow_contracts/cache_volume_mount_test.py` with shared locations in
+  `cache_volume_mount_support.py`, leaving the manifest-transfer and format
+  tests in `cache_migration_manifest_test.py`; both stay under 400 lines. A new
+  test runs the documented source and migrated transfer blocks as one script
+  with `scp` failing: the procedure stops at the source copy, leaves the older
+  `source.manifest` untouched, never reaches the migrated copy, and never calls
+  `cmp`.
 
 ## Revision note
 
@@ -978,3 +987,7 @@ case.
 Revision 35 (30 November 2026) records the fully private manifest lifecycle:
 fresh per-attempt transfer files, checked `scp`/`mktemp`/`mv` steps, and the
 failed-transfer contract that prevents a stale manifest reaching `cmp`.
+
+Revision 36 (30 November 2026) records the split of the mount checks into their
+own contract module, the combined source-then-migrated sequence test, and the
+return of every contract module to within the 400-line budget.
