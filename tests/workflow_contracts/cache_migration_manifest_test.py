@@ -132,6 +132,7 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
         "findmnt -no SOURCE --mountpoint /mnt/legacy",
         "the mounted source is not the intended legacy volume",
         "xargs -0 -r sha256sum",
+        '! -type f -printf "%y %p -> %l\\n"',
         "test -s mriya-cache.manifest",
     ):
         assert required in text, required
@@ -161,6 +162,41 @@ def test_an_unreadable_subtree_fails_the_pipeline(tmp_path: Path) -> None:
     finally:
         locked.chmod(0o755)
     assert result.returncode != 0, result.stdout
+
+
+def tree_manifest(root: Path) -> str:
+    """Build a manifest with the documented file and non-file commands."""
+    command = (
+        f"cd {shlex.quote(str(root))} && "
+        "{ find . -type f -print0 | sort -z | xargs -0 -r sha256sum ; } && "
+        '{ find . -mindepth 1 ! -type f -printf "%y %p -> %l\\n" | LC_ALL=C sort ; }'
+    )
+    result = run(command)
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_non_regular_entries_are_compared(tmp_path: Path) -> None:
+    """A missing symlink or empty directory must change the manifest."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "cache.bin").write_bytes(b"data")
+    (tree / "link").symlink_to("cache.bin")
+    (tree / "empty").mkdir()
+    before = tree_manifest(tree)
+    assert "l ./link -> cache.bin" in before, before
+    assert "d ./empty -> " in before, before
+    (tree / "link").unlink()
+    (tree / "empty").rmdir()
+    after = tree_manifest(tree)
+    assert before != after, after
+
+
+def test_an_empty_directory_is_not_an_empty_manifest(tmp_path: Path) -> None:
+    """A tree holding only an empty directory still produces a record."""
+    tree = tmp_path / "tree"
+    (tree / "empty").mkdir(parents=True)
+    assert "d ./empty -> " in tree_manifest(tree)
 
 
 def test_the_status_filter_keeps_escaped_checksum_records() -> None:

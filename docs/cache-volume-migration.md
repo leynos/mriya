@@ -35,7 +35,8 @@ old volume is left untouched, and Mriya never reformats it.
     exit 1
   fi
   if ! bash -o pipefail -c \
-    'cd /mnt/legacy && find . -type f -print0 | sort -z | xargs -0 -r sha256sum' \
+    'cd /mnt/legacy && { find . -type f -print0 | sort -z | xargs -0 -r sha256sum ; } && \
+     { find . -mindepth 1 ! -type f -printf "%y %p -> %l\n" | LC_ALL=C sort ; }' \
     > mriya-cache.manifest; then
     rm -f mriya-cache.manifest
     echo "manifest generation failed; do not migrate or delete anything" >&2
@@ -52,13 +53,15 @@ old volume is left untouched, and Mriya never reformats it.
   the resolved legacy device before enumeration, so a failed mount that leaves
   a different filesystem at the path is refused. `xargs -0 -r` does not run
   `sha256sum` for an empty file list, so an empty volume cannot produce a
-  checksum of empty standard input and pass the non-empty check. `pipefail`
-  makes a failed `find`, such as one that cannot read a subtree, fail the whole
-  pipeline instead of writing a partial manifest. Step 5 requires this command
-  to succeed and compares the manifest with the migrated volume. A size-only
-  check can pass for an empty or incomplete cache, so it is not sufficient
-  evidence. Keep the manifest on the machine that will run `mriya run`; if it
-  was recorded on a temporary guest, copy it there, for example with
+  checksum of empty standard input and pass the non-empty check. The second
+  `find` records every non-file entry as its type, path and symlink target, so
+  empty directories and symlinks are compared too. `pipefail` makes a failed
+  `find`, such as one that cannot read a subtree, fail the whole pipeline
+  instead of writing a partial manifest. Step 5 requires this command to
+  succeed and compares the manifest with the migrated volume. A size-only check
+  can pass for an empty or incomplete cache, so it is not sufficient evidence.
+  Keep the manifest on the machine that will run `mriya run`; if it was
+  recorded on a temporary guest, copy it there, for example with
   `scp user@guest:~/mriya-cache.manifest .`.
 - The legacy volume must not be attached when it is snapshotted. Unmount the
   filesystem from inside the guest over SSH and verify that the mount point is
@@ -174,7 +177,8 @@ to succeed:
 
 ```bash
 if ! mriya run -- bash -o pipefail -c \
-  'cd /mriya && find . -type f -print0 | sort -z | xargs -0 -r sha256sum' \
+  'cd /mriya && { find . -type f -print0 | sort -z | xargs -0 -r sha256sum ; } && \
+   { find . -mindepth 1 ! -type f -printf "%y %p -> %l\n" | LC_ALL=C sort ; }' \
   > /tmp/mriya-run.log; then
   echo "reading the migrated volume failed; do not delete the source" >&2
   exit 1
@@ -195,10 +199,11 @@ fi
 backslash-prefixed record GNU `sha256sum` writes for a filename containing a
 backslash or newline. `pipefail` makes a failed `find`, such as one that cannot
 read a subtree, fail the command instead of producing a partial manifest,
-`xargs -r` avoids hashing empty standard input, and the `grep` and `diff` steps
-are required to succeed too. An empty diff from those commands is the evidence
-that the files and their contents survived. Do not delete the legacy volume
-while any of the three commands fails.
+`xargs -r` avoids hashing empty standard input, the second `find` compares
+directories and symlinks as well as regular files, and the `grep` and `diff`
+steps are required to succeed too. An empty diff from those commands is the
+evidence that the files and their contents survived. Do not delete the legacy
+volume while any of the three commands fails.
 
 Mriya resolves the guest disk by its `volume-<uuid>` serial, verifies that the
 mount source is that disk, and refuses the run if the mount cannot be verified.

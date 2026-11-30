@@ -115,11 +115,21 @@ def test_a_mktemp_failure_reports_manual_cleanup(tmp_path: Path) -> None:
     assert not calls, calls
 
 
+def test_a_status_write_failure_after_the_live_suite_is_bounded(tmp_path: Path) -> None:
+    """A failed write after the tests must still reach the final sweep."""
+    result, calls = run_recipe(tmp_path, "status-write-fail-post")
+    assert result.returncode == 1, result.stderr
+    assert len(calls) == 3, calls
+
+
 def test_a_status_write_failure_is_bounded(tmp_path: Path) -> None:
     """A sentinel that cannot write its status must exit, not linger."""
     result, calls = run_recipe(tmp_path, "status-write-fail")
     assert result.returncode == 1, result.stderr
-    assert "pre-test janitor sweep failed" in result.stderr, result.stderr
+    assert (
+        "pre-test janitor sweep failed" in result.stderr
+        or "cleanup remains incomplete" in result.stderr
+    ), result.stderr
     assert len(calls) == 1, calls
 
 

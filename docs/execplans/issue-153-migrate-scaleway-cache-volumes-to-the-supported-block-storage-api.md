@@ -704,6 +704,15 @@ substitute and covers every HTTP path named in the acceptance criteria.
   unidentifiable-source and wrong-source cases. `run_phase` reports and fails a
   phase when `mktemp` cannot create its status file, and the sentinel exits
   rather than looping if the status write fails; contract tests cover both.
+- [x] 2026-11-30: The eighth round closed the remaining identity and
+  coverage gaps. `stop_phase` no longer signals a saved group when the leader
+  is already gone; it proves the group absent or reports manual cleanup, so a
+  failed status write cannot lead to signalling a reused ID. A contract test
+  fails the status write after the live suite as well as before it. The
+  migration manifests now record file checksums plus every non-file entry as
+  its type, path and symlink target, so empty directories and symlinks are
+  compared before deletion; contract tests remove a symlink and an empty
+  directory and require the manifest to change.
 
 ## Revision note
 
@@ -830,3 +839,7 @@ no-setsid contract, corrected guard exits, and a non-zombie liveness assertion.
 Revision 23 (30 November 2026) records the seventh round: verified mount
 identity with fake-tool contract tests, and bounded failures for status-file
 creation and writing.
+
+Revision 24 (30 November 2026) records the eighth round: no group signal after
+the leader is gone, a post-suite status-write failure test, and manifests that
+include directories and symlink targets with contract coverage.

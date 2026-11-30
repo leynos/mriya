@@ -129,11 +129,23 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
         mktemp = fake_dir / "mktemp"
         mktemp.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         mktemp.chmod(0o755)
-    if mode == "status-write-fail":
+    if mode in {"status-write-fail", "status-write-fail-post"}:
         status_path = tmp_path / "missing-dir" / "status"
+        fail_at = 1 if mode == "status-write-fail" else 2
+        counter = tmp_path / "mktemp-count"
         mktemp = fake_dir / "mktemp"
         mktemp.write_text(
-            "#!/bin/sh\nprintf '%s\\n' \"$FAKE_STATUS_PATH\"\n",
+            "#!/bin/sh\n"
+            f"count_file='{counter}'\n"
+            "count=0\n"
+            "if [ -f \"$count_file\" ]; then count=$(cat \"$count_file\"); fi\n"
+            "count=$((count + 1))\n"
+            "printf '%s\\n' \"$count\" > \"$count_file\"\n"
+            f"if [ \"$count\" -ge {fail_at} ]; then\n"
+            "  printf '%s\\n' \"$FAKE_STATUS_PATH\"\n"
+            "  exit 0\n"
+            "fi\n"
+            "exec /usr/bin/mktemp \"$@\"\n",
             encoding="utf-8",
         )
         mktemp.chmod(0o755)
