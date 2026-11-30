@@ -65,6 +65,8 @@ Mriya passes `ssh_known_hosts_file` verbatim as
 text, not as one filename: unquoted whitespace separates filenames, so a path
 containing spaces needs inner double quotes. For example:
 
+<!-- tested-example: ssh-known-hosts-quoted-path -->
+
 ```toml
 ssh_known_hosts_file = '"/home/me/known hosts/mriya_known_hosts"'
 ```
