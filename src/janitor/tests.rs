@@ -77,7 +77,8 @@ fn sweep_deletes_only_tagged_resources() {
         summary,
         SweepSummary {
             deleted_servers: 1,
-            deleted_volumes: 1
+            deleted_volumes: 1,
+            ..SweepSummary::default()
         }
     );
 

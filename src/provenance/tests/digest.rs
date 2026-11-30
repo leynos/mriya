@@ -1,0 +1,135 @@
+//! Tree digest tests.
+
+use super::{temp_dir, utf8, write};
+use crate::provenance::{EntryKind, PinnedInputKind, digest_tree};
+
+#[test]
+fn the_same_contents_in_a_different_creation_order_share_a_digest() {
+    let first = temp_dir();
+    let second = temp_dir();
+    write(first.path(), "a/one.txt", "one");
+    write(first.path(), "a/two.txt", "two");
+    write(second.path(), "a/two.txt", "two");
+    write(second.path(), "a/one.txt", "one");
+
+    let left = digest_tree(&utf8(&first)).expect("the first tree should digest");
+    let right = digest_tree(&utf8(&second)).expect("the second tree should digest");
+
+    assert_eq!(left.digest, right.digest);
+    assert!(left.digest.starts_with("sha256:"), "{}", left.digest);
+    assert!(
+        left.entries
+            .is_sorted_by(|a, b| a.path.as_bytes() <= b.path.as_bytes()),
+        "entries must be sorted by raw path bytes"
+    );
+    assert_eq!(left.file_count, 2);
+}
+
+#[test]
+fn changing_a_files_contents_changes_the_digest() {
+    let dir = temp_dir();
+    write(dir.path(), "file.txt", "before");
+    let before = digest_tree(&utf8(&dir)).expect("the tree should digest");
+
+    write(dir.path(), "file.txt", "after");
+    let after = digest_tree(&utf8(&dir)).expect("the changed tree should digest");
+
+    assert_ne!(before.digest, after.digest);
+}
+
+#[test]
+fn an_empty_tree_has_a_stable_non_empty_digest() {
+    let dir = temp_dir();
+    let digest = digest_tree(&utf8(&dir)).expect("the empty tree should digest");
+
+    assert!(digest.digest.starts_with("sha256:"));
+    assert_eq!(digest.file_count, 0);
+    assert_eq!(digest.total_bytes, 0);
+    assert_eq!(digest.entries.len(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_is_recorded_by_target_and_never_followed() {
+    let dir = temp_dir();
+    write(dir.path(), "target.txt", "contents outside the link");
+    super::symlink(dir.path(), "link", "target.txt");
+
+    let digest = digest_tree(&utf8(&dir)).expect("the tree should digest");
+    let link = digest
+        .entries
+        .iter()
+        .find(|entry| entry.path == "link")
+        .expect("the link entry");
+
+    assert_eq!(link.kind, EntryKind::Symlink);
+    assert_eq!(link.target.as_deref(), Some("target.txt"));
+    assert!(link.sha256.is_none());
+    assert_eq!(digest.file_count, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_regular_files_mode_is_recorded() {
+    let dir = temp_dir();
+    write(dir.path(), "script.sh", "#!/bin/sh\n");
+    super::set_mode(dir.path(), "script.sh", 0o755);
+
+    let digest = digest_tree(&utf8(&dir)).expect("the tree should digest");
+    let script = digest
+        .entries
+        .iter()
+        .find(|entry| entry.path == "script.sh")
+        .expect("the script entry");
+
+    assert_eq!(script.mode & 0o777, 0o755);
+}
+
+#[test]
+fn top_level_lockfiles_and_toolchains_are_pinned() {
+    let dir = temp_dir();
+    write(dir.path(), "Cargo.lock", "lock contents");
+    write(dir.path(), "rust-toolchain.toml", "[toolchain]\n");
+    write(dir.path(), "nested/Cargo.lock", "not a top-level pin");
+
+    let digest = digest_tree(&utf8(&dir)).expect("the tree should digest");
+
+    assert!(
+        digest
+            .pinned_inputs
+            .iter()
+            .any(|pin| pin.kind == PinnedInputKind::Lockfile && pin.path == "Cargo.lock")
+    );
+    assert!(digest.pinned_inputs.iter().any(|pin| {
+        pin.kind == PinnedInputKind::Toolchain && pin.path == "rust-toolchain.toml"
+    }));
+    assert!(
+        digest
+            .pinned_inputs
+            .iter()
+            .all(|pin| pin.path != "nested/Cargo.lock"),
+        "only root-level pins are recorded"
+    );
+    assert_eq!(digest.pinned_inputs.len(), 2);
+}
+
+#[test]
+fn a_pinned_input_digest_matches_the_file_contents() {
+    let dir = temp_dir();
+    write(dir.path(), "Cargo.lock", "pin me");
+
+    let digest = digest_tree(&utf8(&dir)).expect("the tree should digest");
+    let pin = digest
+        .pinned_inputs
+        .iter()
+        .find(|pin| pin.path == "Cargo.lock")
+        .expect("the lockfile pin");
+    let file = digest
+        .entries
+        .iter()
+        .find(|entry| entry.path == "Cargo.lock")
+        .expect("the lockfile entry");
+
+    assert_eq!(pin.sha256, file.sha256.clone().expect("a file hash"));
+    assert_eq!(pin.size_bytes, 6);
+}

@@ -5,9 +5,13 @@
 //! into that volume. This module centralizes the string-building logic so the
 //! top-level sync module remains focused on orchestration.
 
+use std::time::{Duration, Instant};
+
+use camino::Utf8Path;
 use shell_escape::unix::escape;
 
 use super::SyncConfig;
+use crate::provenance::SourceEnvironment;
 
 /// Subdirectories created under the cache volume mount point.
 ///
@@ -32,13 +36,79 @@ pub const CACHE_SUBDIRECTORIES: &[&str] = &[
 /// The remote path is shell-escaped, cache exports are prepended when enabled,
 /// and the user command is wrapped with a directory change.
 pub(crate) fn build_remote_command(config: &SyncConfig, remote_command: &str) -> String {
+    build_remote_command_with_env(config, None, remote_command)
+}
+
+/// Builds a remote command with optional source exports before the directory
+/// change.
+///
+/// The exports are the three `MRIYA_SOURCE_*` values. Passing `None` keeps the
+/// command byte-for-byte what an ordinary run always sent.
+pub(crate) fn build_remote_command_with_env(
+    config: &SyncConfig,
+    environment: Option<&SourceEnvironment>,
+    remote_command: &str,
+) -> String {
     let escaped_path = escape(config.remote_path.as_str().into());
+    let environment_preamble = environment.map_or_else(String::new, SourceEnvironment::exports);
     let cache_preamble = cache_routing_preamble(config);
-    if cache_preamble.is_empty() {
-        format!("cd {escaped_path} && {remote_command}")
+    format!("{environment_preamble}{cache_preamble}cd {escaped_path} && {remote_command}")
+}
+
+/// Builds a remote command for one comparison arm.
+///
+/// The command changes into the arm's own directory and, when cache routing is
+/// active, overrides `CARGO_TARGET_DIR` with a path unique to the arm. The rest
+/// of the cache exports are shared, so the comparison records that the arms
+/// share a cache except for the target directory.
+/// The inputs for one comparison arm's remote command.
+#[derive(Clone, Copy)]
+pub(crate) struct ArmCommand<'a> {
+    /// The arm's own remote directory.
+    pub(crate) arm_dir: &'a Utf8Path,
+    /// The arm-scoped Cargo target directory.
+    pub(crate) target_dir: &'a Utf8Path,
+    /// The three source exports, when a manifest is being recorded.
+    pub(crate) environment: Option<&'a SourceEnvironment>,
+    /// The command to run inside the arm directory.
+    pub(crate) remote_command: &'a str,
+}
+
+/// Builds a remote command for one comparison arm.
+pub(crate) fn build_arm_command(config: &SyncConfig, command: ArmCommand<'_>) -> String {
+    let escaped_dir = escape(command.arm_dir.as_str().into());
+    let cache_preamble = cache_routing_preamble(config);
+    let arm_target = if config.route_build_caches {
+        let mount = escape(config.volume_mount_path.as_str().into());
+        let target = escape(command.target_dir.as_str().into());
+        format!("if mountpoint -q {mount} 2>/dev/null; then export CARGO_TARGET_DIR={target}; fi; ")
     } else {
-        format!("{cache_preamble}cd {escaped_path} && {remote_command}")
-    }
+        String::new()
+    };
+    let environment_preamble = command
+        .environment
+        .map_or_else(String::new, SourceEnvironment::exports);
+    format!(
+        "{environment_preamble}{cache_preamble}{arm_target}cd {escaped_dir} && {remote}",
+        remote = command.remote_command
+    )
+}
+
+/// Wraps `command` so the guest stops it once `deadline` passes.
+///
+/// The remaining lifetime is read when the command is built, so successive
+/// invocations share one absolute budget rather than each receiving a fresh
+/// one. At least one second is always granted, because `timeout 0` would mean
+/// "no limit".
+pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
+    let remaining = deadline
+        .checked_duration_since(Instant::now())
+        .unwrap_or(Duration::ZERO);
+    let seconds = remaining.as_secs().max(1);
+    format!(
+        "timeout --signal=TERM {seconds}s sh -c {}",
+        escape(command.into())
+    )
 }
 
 /// Builds a shell prefix that exports build cache locations under the

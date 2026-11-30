@@ -192,7 +192,11 @@ fn outcome(
     let requested_command = command.clone();
     let result = runtime.block_on(async move {
         orchestrator
-            .execute(&request_clone, &source_clone, command.as_str())
+            .execute(&mriya::RunInputs {
+                request: &request_clone,
+                source: &source_clone,
+                remote_command: command.as_str(),
+            })
             .await
     });
 
@@ -207,6 +211,9 @@ fn outcome(
                 mriya::RunError::Sync { .. } => RunFailureKind::Sync,
                 mriya::RunError::Remote { .. } => RunFailureKind::Remote,
                 mriya::RunError::Teardown(_) => RunFailureKind::Teardown,
+                mriya::RunError::InvalidCompare { .. }
+                | mriya::RunError::Interrupted { .. }
+                | mriya::RunError::Expired { .. } => RunFailureKind::Other,
             };
             RunResult::Failure(RunFailure {
                 kind,
@@ -225,6 +232,7 @@ fn outcome(
         cloud_init_wait_timeout_override,
         outcome: Some(result_enum),
         requested_command: Some(requested_command),
+        manifest: None,
         source_tmp,
     }))
 }

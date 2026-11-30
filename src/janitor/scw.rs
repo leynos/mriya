@@ -5,7 +5,14 @@ use std::ffi::OsString;
 
 use serde_json::Value;
 
-use super::{Janitor, JanitorError, ResourceType, ScwServer, ScwVolume};
+use super::{
+    Janitor,
+    JanitorError,
+    ResourceType,
+    ScwServer,
+    ScwVolume,
+    types::{ServerPayload, ServerVolumes},
+};
 use crate::sync::{CommandOutput, CommandRunner};
 
 impl<R: CommandRunner> Janitor<R> {
@@ -152,4 +159,102 @@ impl<R: CommandRunner> Janitor<R> {
         ];
         self.run_scw(&args, ResourceType::Volumes)
     }
+
+    /// Lists the instance (local) volumes the sweep may still find.
+    ///
+    /// A local root volume is not a Block Storage volume, so an expired sweep
+    /// checks both listings before declaring its root volumes gone.
+    pub(super) fn list_local_volumes(&self) -> Result<Vec<ScwVolume>, JanitorError> {
+        self.list_scw_resources(&["instance", "volume"], ResourceType::LocalVolumes)
+    }
+
+    /// Reads the volumes attached to one server.
+    pub(super) fn server_volumes(&self, server: &ScwServer) -> Result<ServerVolumes, JanitorError> {
+        let zone_arg = format!("zone={}", server.zone);
+        let args = [
+            "instance",
+            "server",
+            "get",
+            server.id.as_str(),
+            zone_arg.as_str(),
+            "-o",
+            "json",
+        ];
+        let stdout = self.run_scw_json(&args, ResourceType::Servers)?;
+        let payload: ServerPayload =
+            serde_json::from_str(&stdout).map_err(|err| JanitorError::Parse {
+                resource: String::from("server"),
+                message: err.to_string(),
+            })?;
+        Ok(payload
+            .server
+            .volumes
+            .map_or_else(ServerVolumes::default, partition_volumes))
+    }
+
+    /// Detaches one non-root volume so it survives the server's deletion.
+    pub(super) fn detach_volume(
+        &self,
+        server: &ScwServer,
+        volume_id: &str,
+    ) -> Result<CommandOutput, JanitorError> {
+        let server_arg = format!("server-id={}", server.id);
+        let volume_arg = format!("volume-id={volume_id}");
+        let zone_arg = format!("zone={}", server.zone);
+        let args = [
+            "instance",
+            "server",
+            "detach-volume",
+            server_arg.as_str(),
+            volume_arg.as_str(),
+            zone_arg.as_str(),
+        ];
+        self.run_scw(&args, ResourceType::Servers)
+    }
+
+    /// Deletes an expired server and the volumes still attached to it.
+    ///
+    /// Non-root volumes are detached before this runs, so `with-volumes=all`
+    /// removes only the root disk. The retained caches are already detached and
+    /// therefore survive.
+    pub(super) fn delete_expired_server(
+        &self,
+        server: &ScwServer,
+    ) -> Result<CommandOutput, JanitorError> {
+        let zone_arg = format!("zone={}", server.zone);
+        let args = [
+            "instance",
+            "server",
+            "delete",
+            server.id.as_str(),
+            zone_arg.as_str(),
+            "with-ip=true",
+            "with-volumes=all",
+            "force-shutdown=true",
+            "--wait",
+        ];
+        self.run_scw(&args, ResourceType::Servers)
+    }
+}
+
+/// Splits a server's volume map into its root and non-root volumes.
+///
+/// The provider's `boot` flag is preferred; index `"0"` is the documented
+/// fallback when no entry carries the flag.
+fn partition_volumes(
+    volumes: std::collections::HashMap<String, super::types::VolumeRef>,
+) -> ServerVolumes {
+    let mut entries: Vec<(String, super::types::VolumeRef)> = volumes.into_iter().collect();
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let root = entries
+        .iter()
+        .find(|(_, volume)| volume.boot)
+        .or_else(|| entries.iter().find(|(index, _)| index == "0"))
+        .map(|(_, volume)| volume.id.clone());
+    let non_root = entries
+        .into_iter()
+        .filter(|(_, volume)| Some(&volume.id) != root.as_ref())
+        .map(|(_, volume)| volume.id)
+        .collect();
+    ServerVolumes { root, non_root }
 }

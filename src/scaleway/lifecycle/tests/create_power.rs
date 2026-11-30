@@ -33,7 +33,7 @@ fn request_with_cache() -> InstanceRequest {
 }
 
 /// A stopped local-server response that the provider will power on.
-fn power_on_server() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
+fn power_on_server() -> Result<crate::scaleway::lifecycle::create_model::CreatedServer> {
     serde_json::from_value(serde_json::json!({
         "id": "srv-1",
         "state": "stopped",

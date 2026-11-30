@@ -1,0 +1,233 @@
+//! The CLI's command implementations.
+//!
+//! Each subcommand lives beside its own helpers, while the request-building and
+//! manifest-writing helpers shared by `run` and `compare` live here so the two
+//! commands cannot drift apart.
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use camino::Utf8PathBuf;
+use mriya::{
+    Cancellation,
+    InstanceRequest,
+    ManifestWriter,
+    RunGate,
+    RunManifest,
+    ScalewayBackend,
+    ScalewayConfig,
+    StreamingCommandRunner,
+    SyncConfig,
+    Syncer,
+};
+
+use crate::{CliError, cli::RunOverrides, cli_args::parse_override};
+
+mod compare;
+mod init;
+mod run;
+
+pub(crate) use compare::exec_compare;
+pub(crate) use init::exec_init;
+pub(crate) use run::exec_run;
+
+/// Builds the syncer with the request's lifetime as a per-command bound.
+pub(crate) fn build_syncer(
+    request: &InstanceRequest,
+) -> Result<Syncer<StreamingCommandRunner>, CliError> {
+    let sync_config =
+        SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
+    let mut syncer = Syncer::new(sync_config, StreamingCommandRunner)
+        .map_err(|err| CliError::Sync(err.to_string()))?;
+    if let Some(deadline) = request_deadline(request) {
+        syncer = syncer.with_command_deadline(deadline);
+    }
+    Ok(syncer)
+}
+
+/// Returns the current working directory as a UTF-8 path.
+pub(crate) fn current_directory() -> Result<Utf8PathBuf, CliError> {
+    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
+    Utf8PathBuf::from_path_buf(cwd).map_err(|path| CliError::Config(path.display().to_string()))
+}
+
+/// Writes a manifest, mapping the failure onto the CLI's error surface.
+pub(crate) fn write_manifest(path: &str, manifest: &RunManifest) -> Result<(), CliError> {
+    ManifestWriter::new(path)
+        .write(manifest)
+        .map_err(|err| CliError::Manifest(err.to_string()))
+}
+
+/// Builds the gate that bounds a run and lets a signal stop it.
+///
+/// The signal listeners are installed here because the CLI is the only caller
+/// that wants an operator's interrupt to be observed; a library embedder can
+/// install its own gate instead.
+pub(crate) fn run_gate(request: &InstanceRequest) -> RunGate {
+    let cancellation = Cancellation::new();
+    cancellation.install_signal_handlers();
+    RunGate::new(request_deadline(request), Some(cancellation))
+}
+
+/// Converts the request's absolute expiry into a monotonic deadline.
+///
+/// A request without an expiry, such as an `init` helper instance, is not
+/// bounded here.
+pub(crate) fn request_deadline(request: &InstanceRequest) -> Option<Instant> {
+    let expires = request.expires_at_unix_seconds?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if expires <= now {
+        // A declaration that is already past must read as expired, not be
+        // rounded up into a fresh one-second budget.
+        return Instant::now().checked_sub(Duration::from_secs(1));
+    }
+    Instant::now().checked_add(Duration::from_secs(expires - now))
+}
+
+/// Builds the Scaleway backend and its default instance request, then
+/// applies the command-line overrides to that request.
+///
+/// For example, with no overrides the request carries the configured defaults,
+/// while `--instance-type DEV1-M` replaces only the instance type.
+pub(crate) fn build_backend_and_request(
+    overrides: &RunOverrides,
+) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
+    let scaleway_config =
+        ScalewayConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
+    build_backend_and_request_with(&scaleway_config, overrides, &mockable::DefaultEnv)
+}
+
+/// Builds the backend and its default instance request from configuration and
+/// environment that have already been resolved, then applies the command-line
+/// overrides.
+///
+/// Loading is split from building so a test can supply both inputs without
+/// reading the process environment, matching `ScalewayConfig::as_request` and
+/// `as_request_with_env`. The environment reaches every read on the way to the
+/// request: `MRIYA_TEST_RUN_ID` for resource tagging during backend
+/// construction, and `HOME` for a `~/` cloud-init path in both the configured
+/// file and the command-line flag. For example, a test passes the documented
+/// defaults and a `MockEnv` and asserts the request the binary would send,
+/// while production passes what `ScalewayConfig::load_without_cli_args` and
+/// `DefaultEnv` resolved.
+pub(crate) fn build_backend_and_request_with(
+    scaleway_config: &ScalewayConfig,
+    overrides: &RunOverrides,
+    env: &impl mockable::Env,
+) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
+    let backend = ScalewayBackend::new_with_env(scaleway_config.clone(), env)
+        .map_err(|err| CliError::Backend(err.to_string()))?;
+    let mut request = backend
+        .default_request_with_env(env)
+        .map_err(|err| CliError::Backend(err.to_string()))?;
+    apply_instance_overrides_with(&mut request, overrides, env)?;
+    let minutes = max_lifetime_minutes(scaleway_config, overrides.max_lifetime_minutes)?;
+    apply_expiry(&mut request, minutes);
+    Ok((backend, request))
+}
+
+/// Resolves and validates the configured or overridden lifetime.
+///
+/// # Errors
+///
+/// Returns [`CliError::InvalidOverride`] when the override is outside the
+/// accepted one-minute to one-day range.
+pub(crate) fn max_lifetime_minutes(
+    scaleway_config: &ScalewayConfig,
+    override_minutes: Option<u32>,
+) -> Result<u32, CliError> {
+    let minutes = override_minutes.unwrap_or(scaleway_config.max_lifetime_minutes);
+    if !(1..=1440).contains(&minutes) {
+        return Err(CliError::InvalidOverride {
+            field: "--max-lifetime-minutes",
+            message: String::from("must be between 1 and 1440"),
+        });
+    }
+    Ok(minutes)
+}
+
+/// Generates the run identifier and absolute expiry the provider tags carry.
+///
+/// The identifier is created before provisioning so the create request can
+/// carry it; the expiry is the same instant the local command deadline uses.
+pub(crate) fn apply_expiry(request: &mut InstanceRequest, minutes: u32) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let expires = now.saturating_add(u64::from(minutes).saturating_mul(60));
+    request.run_id = Some(mriya::provenance::run_id());
+    request.expires_at_unix_seconds = Some(expires);
+}
+
+/// Applies `--instance-type`, `--image`, and cloud-init flags to `request`.
+///
+/// Only flags that were supplied change the request. The cloud-init flags
+/// replace any user-data from configuration.
+///
+/// For example, passing only `--image` changes the image label and leaves the
+/// instance type untouched, while `--instance-type "  "` returns
+/// [`CliError::InvalidOverride`] naming that flag.
+pub(crate) fn apply_instance_overrides_with(
+    request: &mut InstanceRequest,
+    overrides: &RunOverrides,
+    env: &impl mockable::Env,
+) -> Result<(), CliError> {
+    if let Some(instance_type) = overrides.instance_type.as_deref() {
+        request.instance_type = parse_override("--instance-type", instance_type)?;
+    }
+
+    if let Some(image) = overrides.image.as_deref() {
+        request.image_label = parse_override("--image", image)?;
+    }
+
+    if overrides.cloud_init.is_some() || overrides.cloud_init_file.is_some() {
+        request.cloud_init_user_data = resolve_cloud_init_for_run_with(overrides, env)?;
+    }
+
+    Ok(())
+}
+
+/// Resolves the cloud-init flags into user-data, rewording each failure in
+/// terms of the CLI flag names.
+///
+/// A `~/` path expands through `env`, so the caller controls where `HOME`
+/// comes from. For example, `--cloud-init "#cloud-config"` yields that
+/// payload, while passing both `--cloud-init` and `--cloud-init-file` returns
+/// [`CliError::InvalidCloudInit`] naming both flags.
+pub(crate) fn resolve_cloud_init_for_run_with(
+    overrides: &RunOverrides,
+    env: &impl mockable::Env,
+) -> Result<Option<String>, CliError> {
+    mriya::cloud_init::resolve_cloud_init_user_data_with_env(
+        overrides.cloud_init.as_deref(),
+        overrides.cloud_init_file.as_deref(),
+        env,
+    )
+    .map_err(|err| match err {
+        mriya::cloud_init::CloudInitError::BothProvided => CliError::InvalidCloudInit(
+            String::from("provide only one of --cloud-init or --cloud-init-file"),
+        ),
+        mriya::cloud_init::CloudInitError::InlineEmpty => {
+            CliError::InvalidCloudInit(String::from("--cloud-init must not be empty or whitespace"))
+        }
+        mriya::cloud_init::CloudInitError::FilePathEmpty => CliError::InvalidCloudInit(
+            String::from("--cloud-init-file must not be empty or whitespace"),
+        ),
+        mriya::cloud_init::CloudInitError::FileEmpty => {
+            CliError::InvalidCloudInit(String::from("--cloud-init-file must not be empty"))
+        }
+        mriya::cloud_init::CloudInitError::FileRead { path, message } => {
+            CliError::InvalidCloudInit(format!(
+                "failed to read --cloud-init-file {path}: {message}"
+            ))
+        }
+        mriya::cloud_init::CloudInitError::HomeUnavailable { path } => {
+            CliError::InvalidCloudInit(format!(
+                concat!(
+                    "cannot expand --cloud-init-file {path}: HOME is set to a value that is ",
+                    "not valid UTF-8; set HOME to a UTF-8 directory or pass an absolute path"
+                ),
+                path = path
+            ))
+        }
+    })
+}

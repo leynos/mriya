@@ -1,0 +1,207 @@
+//! Behavioural tests for the expiry-tag sweep.
+
+use super::{DEFAULT_SCW_BIN, Janitor, JanitorConfig, JanitorError};
+use crate::test_support::{ScriptedRunner, json_servers, json_volumes};
+
+/// Returns a server-detail payload with a local root and a Block Storage cache.
+fn expired_server_detail() -> String {
+    String::from(concat!(
+        r#"{"server":{"volumes":{"#,
+        r#""0":{"id":"vol-root","boot":true,"volume_type":"l_ssd"},"#,
+        r#""1":{"id":"vol-cache","boot":false,"volume_type":"sbs_volume"}}}}"#
+    ))
+}
+
+/// Scripts one successful expired sweep with an expired, a live and an
+/// untagged server.
+fn script_successful_expired_sweep(runner: &ScriptedRunner) {
+    runner.push_output(
+        Some(0),
+        json_servers(&[
+            (
+                "srv-expired",
+                "fr-par-1",
+                &["mriya", "ephemeral", "mriya-expires-100"],
+            ),
+            (
+                "srv-live",
+                "fr-par-1",
+                &["mriya", "ephemeral", "mriya-expires-9999"],
+            ),
+            ("srv-other", "fr-par-1", &[]),
+        ]),
+        "",
+    );
+    runner.push_output(Some(0), expired_server_detail(), "");
+    runner.push_success();
+    runner.push_success();
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+}
+
+/// Asserts the recorded cache detach and server delete options.
+fn assert_cache_detached_before_delete(runner: &ScriptedRunner) {
+    let invocations = runner.invocations();
+    let detach = invocations
+        .iter()
+        .find(|call| {
+            call.args
+                .iter()
+                .any(|arg| arg.to_string_lossy() == "detach-volume")
+        })
+        .expect("a detach call");
+    assert!(
+        detach
+            .args
+            .iter()
+            .any(|arg| arg.to_string_lossy() == "volume-id=vol-cache"),
+        "the cache, not the root, must be detached"
+    );
+    let delete = invocations
+        .iter()
+        .find(|call| {
+            call.args
+                .iter()
+                .any(|arg| arg.to_string_lossy() == "delete")
+        })
+        .expect("a delete call");
+    for expected in [
+        "with-ip=true",
+        "with-volumes=all",
+        "force-shutdown=true",
+        "--wait",
+    ] {
+        assert!(
+            delete
+                .args
+                .iter()
+                .any(|arg| arg.to_string_lossy() == expected),
+            "delete is missing {expected}"
+        );
+    }
+}
+
+#[test]
+fn expired_sweep_detaches_the_cache_before_deleting_the_server() {
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000);
+    let runner = ScriptedRunner::new();
+    script_successful_expired_sweep(&runner);
+
+    let janitor = Janitor::new(cfg, runner.clone());
+    let summary = janitor.sweep().expect("the sweep should succeed");
+
+    assert_eq!(summary.matched_servers, 1);
+    assert_eq!(summary.deleted_servers, 1);
+    assert_eq!(summary.skipped_servers, 0);
+    assert!(!summary.dry_run);
+    assert_cache_detached_before_delete(&runner);
+}
+
+#[test]
+fn expired_sweep_skips_a_server_whose_cache_cannot_be_detached() {
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000);
+    let runner = ScriptedRunner::new();
+
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-expired",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )]),
+        "",
+    );
+    runner.push_output(Some(0), expired_server_detail(), "");
+    runner.push_failure(1);
+    // post sweep: the server remains
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-expired",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )]),
+        "",
+    );
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+
+    let janitor = Janitor::new(cfg, runner);
+    let err = janitor.sweep().expect_err("the sweep must fail");
+
+    match err {
+        JanitorError::NotClean {
+            resource_ids,
+            message,
+        } => {
+            assert!(resource_ids.iter().any(|id| id.contains("srv-expired")));
+            assert!(
+                message.contains("could not detach volume vol-cache"),
+                "{message}"
+            );
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn expired_sweep_dry_run_reports_without_deleting() {
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000)
+        .with_dry_run(true);
+    let runner = ScriptedRunner::new();
+
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-expired",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )]),
+        "",
+    );
+
+    let janitor = Janitor::new(cfg, runner.clone());
+    let summary = janitor.sweep().expect("the dry run should succeed");
+
+    assert_eq!(summary.matched_servers, 1);
+    assert_eq!(summary.deleted_servers, 0);
+    assert!(summary.dry_run);
+    assert_eq!(runner.invocations().len(), 1, "a dry run only lists");
+}
+
+#[test]
+fn expired_sweep_fails_when_a_root_volume_survives() {
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000);
+    let runner = ScriptedRunner::new();
+
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-expired",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )]),
+        "",
+    );
+    runner.push_output(Some(0), expired_server_detail(), "");
+    runner.push_success();
+    runner.push_success();
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[("vol-root", "fr-par-1", &[])]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+
+    let janitor = Janitor::new(cfg, runner);
+    let err = janitor.sweep().expect_err("a residual root must fail");
+
+    assert!(matches!(err, JanitorError::NotClean { .. }), "{err:?}");
+    assert!(err.to_string().contains("vol-root"), "{err}");
+}

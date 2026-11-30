@@ -8,7 +8,14 @@
 
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
-    backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{
+        Backend,
+        BackendFuture,
+        InstanceHandle,
+        InstanceNetworking,
+        InstanceRequest,
+        ProvisionedDetails,
+    },
     boot_volume::BootVolumePlan,
     scaleway::lifecycle::CreatedInstance,
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
@@ -34,16 +41,23 @@ impl Backend for ScalewayBackend {
             // so a provider change between the two calls can still alter the
             // plan or fail the create.
             let resolved = self.resolve_plan_and_image(request).await?;
+            let submitted_image_id = resolved.image_id.clone();
             let plan = resolved.plan;
 
             let server = self
-                .create_instance_stopped_observed(request, &resolved.image_id, &plan)
+                .create_instance_stopped_observed(request, &submitted_image_id, &plan)
                 .await?;
 
             let handle = InstanceHandle {
                 id: server.id.clone(),
                 zone: request.zone.clone(),
                 boot_volume: None,
+                provisioned: Some(ProvisionedDetails {
+                    submitted_image_id: Some(submitted_image_id),
+                    provider_image_id: server.image.as_ref().map(|image| image.id.clone()),
+                    provider_image_name: server.image.as_ref().and_then(|image| image.name.clone()),
+                    reported_commercial_type: server.commercial_type.clone(),
+                }),
             };
 
             // A server that exists but cannot be finished is still a resource

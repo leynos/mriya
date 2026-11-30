@@ -9,7 +9,7 @@
 use super::super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
-    scaleway::lifecycle::create::{CreateServerResponse, CreatedServer},
+    scaleway::lifecycle::create_model::{CreateServerResponse, CreatedServer},
     teardown::append_teardown_note,
 };
 
@@ -67,6 +67,7 @@ impl ScalewayBackend {
             id: id.to_owned(),
             zone: request.zone.clone(),
             boot_volume: None,
+            provisioned: None,
         };
         let teardown = self.delete_instance(&handle).await.err();
         ScalewayBackendError::CreateCleanupFailed {

@@ -9,8 +9,11 @@ use thiserror::Error;
 
 use crate::sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError};
 
+mod config;
+mod expired;
 mod scw;
 pub mod types;
+pub use config::JanitorConfig;
 pub use types::{ScwServer, ScwVolume};
 
 /// Environment variable used by test harnesses to identify a test run.
@@ -18,6 +21,13 @@ pub const TEST_RUN_ID_ENV: &str = "MRIYA_TEST_RUN_ID";
 
 /// Prefix used for test run tags applied to Scaleway resources.
 pub const TEST_RUN_TAG_PREFIX: &str = "mriya-test-run-";
+
+/// Prefix of the tag naming the run that owns an instance.
+pub const RUN_TAG_PREFIX: &str = "mriya-run-";
+
+/// Prefix of the tag carrying the Unix second after which an instance may be
+/// swept.
+pub const EXPIRY_TAG_PREFIX: &str = "mriya-expires-";
 
 /// Default Scaleway CLI binary name.
 pub const DEFAULT_SCW_BIN: &str = "scw";
@@ -29,6 +39,8 @@ enum ResourceType {
     Servers,
     /// Block storage volumes.
     Volumes,
+    /// Instance (local) volumes.
+    LocalVolumes,
 }
 
 impl ResourceType {
@@ -36,86 +48,25 @@ impl ResourceType {
     const fn as_str(self) -> &'static str {
         match self {
             Self::Servers => "servers",
-            Self::Volumes => "volumes",
+            Self::Volumes | Self::LocalVolumes => "volumes",
         }
     }
-}
-
-/// Configuration for a janitor sweep.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct JanitorConfig {
-    /// Project id to scope resource discovery.
-    pub project_id: String,
-    /// Test run identifier used to build the tag.
-    pub test_run_id: String,
-    /// Path to the `scw` CLI binary.
-    pub scw_bin: String,
-    /// A retained volume the sweep must never delete, such as the cache volume
-    /// the campaign reuses across attempts.
-    pub excluded_volume_id: Option<String>,
-}
-
-impl JanitorConfig {
-    /// Trims a required field and rejects blank values.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JanitorError::InvalidConfig`] when any required field is blank.
-    fn require_non_blank(value: &str, field: &'static str) -> Result<String, JanitorError> {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Err(JanitorError::InvalidConfig {
-                field: field.to_owned(),
-            });
-        }
-        Ok(trimmed.to_owned())
-    }
-
-    /// Constructs a config, trimming whitespace.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JanitorError::InvalidConfig`] when any required field is blank.
-    pub fn new(
-        project_id: impl Into<String>,
-        test_run_id: impl Into<String>,
-        scw_bin: impl Into<String>,
-    ) -> Result<Self, JanitorError> {
-        let raw_project_id = project_id.into();
-        let raw_test_run_id = test_run_id.into();
-        let raw_scw_bin = scw_bin.into();
-
-        let trimmed_project_id = Self::require_non_blank(&raw_project_id, "project_id")?;
-        let trimmed_test_run_id = Self::require_non_blank(&raw_test_run_id, "test_run_id")?;
-        let trimmed_scw_bin = Self::require_non_blank(&raw_scw_bin, "scw_bin")?;
-        Ok(Self {
-            project_id: trimmed_project_id,
-            test_run_id: trimmed_test_run_id,
-            scw_bin: trimmed_scw_bin,
-            excluded_volume_id: None,
-        })
-    }
-
-    /// Protects `volume_id` from every sweep.
-    #[must_use]
-    pub fn with_excluded_volume(mut self, volume_id: impl Into<String>) -> Self {
-        let trimmed = volume_id.into().trim().to_owned();
-        self.excluded_volume_id = (!trimmed.is_empty()).then_some(trimmed);
-        self
-    }
-
-    /// Returns the full tag used for this test run.
-    #[must_use]
-    pub fn test_run_tag(&self) -> String { format!("{TEST_RUN_TAG_PREFIX}{}", self.test_run_id) }
 }
 
 /// Summary of janitor work.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SweepSummary {
+    /// Number of servers the expired sweep matched.
+    pub matched_servers: usize,
     /// Number of servers deleted during the sweep.
     pub deleted_servers: usize,
     /// Number of Block Storage volumes deleted during the sweep.
     pub deleted_volumes: usize,
+    /// Number of matched servers skipped because a volume could not be
+    /// detached.
+    pub skipped_servers: usize,
+    /// Whether this was a dry run, so nothing was deleted.
+    pub dry_run: bool,
 }
 
 /// Errors returned by the janitor.
@@ -211,6 +162,9 @@ impl<R: CommandRunner> Janitor<R> {
     /// Returns [`JanitorError`] when `scw` fails, output cannot be parsed, or
     /// resources remain after deletion attempts.
     pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
+        if self.config.expired {
+            return self.sweep_expired();
+        }
         let tag = self.config.test_run_tag();
 
         let deleted_servers = self.delete_tagged(
@@ -234,6 +188,7 @@ impl<R: CommandRunner> Janitor<R> {
         Ok(SweepSummary {
             deleted_servers,
             deleted_volumes,
+            ..SweepSummary::default()
         })
     }
 
@@ -325,15 +280,12 @@ impl<R: CommandRunner> Janitor<R> {
         })
     }
 
-    /// Reports whether `tags` contains `tag` exactly.
-    fn has_tag(tags: &[String], tag: &str) -> bool { tags.iter().any(|existing| existing == tag) }
-
     /// Lists all servers in the project, keeping those carrying `tag`.
     fn list_tagged_servers(&self, tag: &str) -> Result<Vec<ScwServer>, JanitorError> {
         Ok(self
             .list_servers()?
             .into_iter()
-            .filter(|srv| Self::has_tag(&srv.tags, tag))
+            .filter(|srv| has_tag(&srv.tags, tag))
             .collect())
     }
 
@@ -342,11 +294,16 @@ impl<R: CommandRunner> Janitor<R> {
         Ok(self
             .list_volumes()?
             .into_iter()
-            .filter(|vol| Self::has_tag(&vol.tags, tag))
+            .filter(|vol| has_tag(&vol.tags, tag))
             .filter(|vol| self.config.excluded_volume_id.as_deref() != Some(vol.id.as_str()))
             .collect())
     }
 }
 
+/// Reports whether `tags` contains `tag` exactly.
+fn has_tag(tags: &[String], tag: &str) -> bool { tags.iter().any(|existing| existing == tag) }
+
+#[cfg(test)]
+mod expired_tests;
 #[cfg(test)]
 mod tests;

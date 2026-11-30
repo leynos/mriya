@@ -6,6 +6,7 @@ use camino::Utf8PathBuf;
 use mriya::{
     InstanceRequest,
     InstanceRequestBuilder,
+    RunManifest,
     sync::{RemoteCommandOutput, SyncConfig, SyncError},
     test_support::ScriptedRunner,
 };
@@ -31,6 +32,8 @@ pub struct RunContext {
     /// Steps assert against this instead of matching a literal, so a scenario
     /// that changes its command cannot keep passing on a stale text search.
     pub requested_command: Option<String>,
+    /// The manifest a recorded scenario produced.
+    pub manifest: Option<RunManifest>,
     pub(crate) source_tmp: std::sync::Arc<TempDir>,
 }
 
@@ -43,6 +46,7 @@ pub enum RunFailureKind {
     Sync,
     Remote,
     Teardown,
+    Other,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,6 +92,7 @@ pub fn build_run_context() -> RunContextResult {
         cloud_init_wait_timeout_override: None,
         outcome: None,
         requested_command: None,
+        manifest: None,
         source_tmp: std::sync::Arc::new(tmp_dir),
     })
 }

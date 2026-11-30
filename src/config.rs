@@ -76,6 +76,14 @@ pub struct ScalewayConfig {
     pub cloud_init_user_data: Option<String>,
     /// Optional path to a file containing cloud-init user-data.
     pub cloud_init_user_data_file: Option<String>,
+    /// Maximum lifetime of a run's instance, in minutes.
+    ///
+    /// Defaults to two hours. The value is recorded as an expiry tag on the
+    /// instance, so an externally scheduled `mriya-janitor --expired` sweep can
+    /// remove an instance whose local process never finished. Valid values are
+    /// 1 to 1440 inclusive.
+    #[ortho_config(default = 120)]
+    pub max_lifetime_minutes: u32,
 }
 
 /// Metadata for a configuration field, used to generate actionable error messages.
@@ -301,6 +309,12 @@ impl ScalewayConfig {
     /// project ID reports only the secret key, because the first failure
     /// returns immediately rather than collecting every problem.
     fn validate_required_fields(&self) -> Result<(), ConfigError> {
+        if !(1..=1440).contains(&self.max_lifetime_minutes) {
+            return Err(ConfigError::Parse(format!(
+                "max_lifetime_minutes must be between 1 and 1440, got {}",
+                self.max_lifetime_minutes
+            )));
+        }
         Self::require_field(
             &self.secret_key,
             &FieldMetadata::new(

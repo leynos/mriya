@@ -108,3 +108,19 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo build"
     Then the mount command does not create cache subdirectories
     And the instance is destroyed
+
+  Scenario: Record provenance on a successful run
+    Given a ready backend and sync pipeline
+    And the host probe reports a known CPU
+    And the scripted runner returns exit code "0"
+    When I orchestrate a recorded run for "echo ok"
+    Then the recorded manifest contains the instance, host and invocation
+    And the instance is destroyed
+
+  Scenario: Record a failed run in the manifest
+    Given a ready backend and sync pipeline
+    And the host probe reports a known CPU
+    And sync fails with status "12"
+    When I orchestrate a recorded run for "cargo test"
+    Then the recorded manifest reports a failed run
+    And the instance is destroyed

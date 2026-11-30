@@ -4,7 +4,7 @@ use rstest::rstest;
 use tempfile::TempDir;
 
 use super::{
-    super::*,
+    super::{syncer::RsyncFilter, *},
     fixtures::{base_config, networking},
 };
 use crate::{backend::InstanceNetworking, test_support::ScriptedRunner};
@@ -57,7 +57,7 @@ fn rsync_remote_shell_includes_identity_flag(base_config: SyncConfig) {
     let source_dir = TempDir::new().expect("temp dir");
     let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
     let args = syncer
-        .build_rsync_args(&source, &destination)
+        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
         .expect("args should build");
     let args_strs: Vec<String> = args
         .iter()

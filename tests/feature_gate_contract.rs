@@ -63,35 +63,54 @@ fn the_manifest_declares_no_retired_feature() -> Result<(), String> {
 
 #[test]
 fn the_fake_run_module_is_guarded_by_cfg_test_alone() -> Result<(), String> {
-    let source = read("src/main.rs")?;
+    let main = read("src/main.rs")?;
 
     require_contains(
-        &source,
+        &main,
         &format!("#[cfg(test)]\nmod {FAKE_RUN_MODULE};"),
         "the module declaration guard",
     )?;
-    require_contains(
-        &source,
-        &format!("#[cfg(test)]\nuse {FAKE_RUN_MODULE}::"),
-        "the module import guard",
-    )?;
-    if source.contains(RETIRED_FEATURE) {
+    if main.contains(RETIRED_FEATURE) {
         return Err(format!(
             "src/main.rs names `{RETIRED_FEATURE}`; the guard must be `#[cfg(test)]` alone"
         ));
     }
 
-    for (index, line) in source.lines().enumerate() {
-        let trimmed = line.trim_start();
-        let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
-        if is_condition && !trimmed.contains("test") {
-            return Err(format!(
-                "src/main.rs:{}: `{trimmed}` is not a test guard",
-                index + 1
-            ));
+    // The import and the dispatch may live in the command module that uses
+    // them, so both files are checked for test-only guards.
+    for relative in ["src/main.rs", "src/commands/run.rs"] {
+        let source = read(relative)?;
+        for (index, line) in source.lines().enumerate() {
+            let trimmed = line.trim_start();
+            let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
+            if is_condition && !trimmed.contains("test") {
+                return Err(format!(
+                    "{relative}:{}: `{trimmed}` is not a test guard",
+                    index + 1
+                ));
+            }
+            if line.contains(&format!("{FAKE_RUN_MODULE}::"))
+                && !preceding_attribute_is_test(&source, index)
+            {
+                return Err(format!(
+                    "{relative}:{}: `{FAKE_RUN_MODULE}::` is not inside a test guard",
+                    index + 1
+                ));
+            }
         }
     }
     Ok(())
+}
+
+/// Reports whether the nearest preceding attribute on `source` is a test
+/// guard.
+fn preceding_attribute_is_test(source: &str, index: usize) -> bool {
+    let lines: Vec<&str> = source.lines().take(index).collect();
+    lines
+        .iter()
+        .rev()
+        .find(|line| line.trim_start().starts_with("#[cfg"))
+        .is_some_and(|line| line.contains("test"))
 }
 
 /// Returns the source of `run_command` alone.
@@ -115,7 +134,9 @@ fn run_command_body(source: &str) -> Result<&str, String> {
 
 #[test]
 fn the_fake_dispatch_sits_behind_a_test_guard() -> Result<(), String> {
-    let source = read("src/main.rs")?;
+    // The run entry point lives in its command module; the binary root keeps
+    // the module guard and the hook.
+    let source = read("src/commands/run.rs")?;
     let body = run_command_body(&source)?;
 
     let sites = body.matches(DISPATCH_CALL).count();

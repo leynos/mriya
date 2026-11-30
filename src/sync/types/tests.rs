@@ -102,7 +102,7 @@ fn capture_steps(steps: impl IntoIterator<Item = ReadStep>) -> Result<String, Sy
         ReadStep::Failed("read after end of file"),
     ]));
 
-    forward_stream(reader, false, "scripted-reader")
+    forward_stream(reader, false, "scripted-reader", false)
         .join()
         .expect("forwarder thread should not panic")
 }

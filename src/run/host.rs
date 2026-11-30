@@ -1,0 +1,249 @@
+//! A fixed, quiet host probe for the provenance manifest.
+//!
+//! The requested instance type is not the host that was handed over: a
+//! provider can substitute hardware, and two runs of the same type can land on
+//! different CPU models. The probe records what the guest says about itself,
+//! and a probe failure is recorded rather than raised, because losing the
+//! manifest would be worse than losing one optional section.
+
+use crate::{
+    backend::InstanceNetworking,
+    provenance::HostRecord,
+    sync::{CommandRunner, Syncer},
+};
+
+/// The single probe command every run sends.
+///
+/// The command is fixed rather than caller-supplied so two manifests describe
+/// the same facts. Every line is best-effort: a missing file or tool prints an
+/// empty value rather than failing the probe.
+pub const HOST_PROBE_COMMAND: &str = concat!(
+    "printf 'cpu_model=%s\\n' \"$(awk -F: '/^model name/ {sub(/^[ \\t]+/, \"\", $2); ",
+    "print $2; exit}' /proc/cpuinfo 2>/dev/null)\"\n",
+    "printf 'cpu_count=%s\\n' \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"\n",
+    "printf 'kernel=%s\\n' \"$(uname -r 2>/dev/null)\"\n",
+    "printf 'architecture=%s\\n' \"$(uname -m 2>/dev/null)\"\n",
+    "printf 'memory_kb=%s\\n' \"$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo ",
+    "2>/dev/null)\"\n",
+);
+
+/// The outcome of probing one guest.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HostProbe {
+    /// The facts that could be read.
+    pub facts: HostRecord,
+    /// Why the probe failed or produced nothing, when it did.
+    pub error: Option<String>,
+}
+
+/// Runs the host probe and records either its facts or its failure.
+///
+/// # Errors
+///
+/// This function never returns an error: a probe failure is part of the record.
+/// The caller stores [`HostProbe::error`] and continues the run.
+///
+/// # Examples
+///
+/// ```ignore
+/// let probe = probe_host(&syncer, &networking);
+/// manifest.host = Some(probe.facts);
+/// ```
+pub fn probe_host<R: CommandRunner>(
+    syncer: &Syncer<R>,
+    networking: &InstanceNetworking,
+) -> HostProbe {
+    match syncer.run_remote_raw_captured(networking, HOST_PROBE_COMMAND) {
+        Ok(output) if output.exit_code == Some(0) => {
+            let facts = parse_host_probe(&output.stdout);
+            let error = all_facts_absent(&facts).then(|| {
+                String::from("the host probe exited successfully but reported no usable facts")
+            });
+            HostProbe { facts, error }
+        }
+        Ok(output) => HostProbe {
+            facts: HostRecord::default(),
+            error: Some(describe_failure(&output)),
+        },
+        Err(err) => HostProbe {
+            facts: HostRecord::default(),
+            error: Some(format!("the host probe could not run: {err}")),
+        },
+    }
+}
+
+/// Parses probe output, ignoring unknown keys and unparsable values.
+///
+/// For example, `cpu_count=not-a-number` leaves the count absent rather than
+/// failing the whole probe.
+#[must_use]
+pub fn parse_host_probe(output: &str) -> HostRecord {
+    let mut facts = HostRecord {
+        cpu_model: None,
+        cpu_count: None,
+        kernel: None,
+        architecture: None,
+        memory_bytes: None,
+        probe_error: None,
+    };
+
+    for line in output.lines() {
+        let Some((key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = raw_value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            "cpu_model" => facts.cpu_model = Some(value.to_owned()),
+            "cpu_count" => facts.cpu_count = value.parse::<u32>().ok(),
+            "kernel" => facts.kernel = Some(value.to_owned()),
+            "architecture" => facts.architecture = Some(value.to_owned()),
+            "memory_kb" => facts.memory_bytes = parse_kib_bytes(value),
+            _ => {}
+        }
+    }
+
+    facts
+}
+
+/// Converts a `MemTotal` value in kibibytes to bytes, tolerating the `kB`
+/// suffix and acknowledging the guest's own rounding.
+fn parse_kib_bytes(value: &str) -> Option<u64> {
+    let number = value.split_whitespace().next()?;
+    let kib = number.parse::<u64>().ok()?;
+    kib.checked_mul(1024)
+}
+
+/// Reports whether every fact except the error text is absent.
+const fn all_facts_absent(facts: &HostRecord) -> bool {
+    facts.cpu_model.is_none()
+        && facts.cpu_count.is_none()
+        && facts.kernel.is_none()
+        && facts.architecture.is_none()
+        && facts.memory_bytes.is_none()
+}
+
+/// Describes a probe that ran but did not exit zero.
+fn describe_failure(output: &crate::sync::RemoteCommandOutput) -> String {
+    let stderr = output.stderr.trim();
+    let status = output
+        .exit_code
+        .map_or_else(|| String::from("no exit status"), |code| code.to_string());
+    if stderr.is_empty() {
+        format!("the host probe exited with status {status}")
+    } else {
+        format!("the host probe exited with status {status}: {stderr}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Probe parsing and quiet execution.
+
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use super::{HOST_PROBE_COMMAND, parse_host_probe, probe_host};
+    use crate::{
+        backend::InstanceNetworking,
+        sync::{SyncConfig, Syncer},
+        test_support::ScriptedRunner,
+    };
+
+    /// A validated sync configuration pointed at the scripted runner.
+    fn sync_config() -> SyncConfig {
+        SyncConfig {
+            rsync_bin: String::from("rsync"),
+            ssh_bin: String::from("ssh"),
+            ssh_user: String::from("ubuntu"),
+            remote_path: String::from("/remote/project"),
+            ssh_batch_mode: true,
+            ssh_strict_host_key_checking: false,
+            ssh_known_hosts_file: String::from("/dev/null"),
+            ssh_identity_file: None,
+            volume_mount_path: String::from("/mriya"),
+            route_build_caches: true,
+            create_cache_directories: true,
+        }
+    }
+
+    fn networking() -> InstanceNetworking {
+        InstanceNetworking {
+            public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ssh_port: 22,
+        }
+    }
+
+    #[test]
+    fn every_reported_fact_is_parsed() {
+        let facts = parse_host_probe(concat!(
+            "cpu_model=AMD EPYC 7B12\n",
+            "cpu_count=8\n",
+            "kernel=6.8.0-45-generic\n",
+            "architecture=x86_64\n",
+            "memory_kb=16384000 kB\n"
+        ));
+
+        assert_eq!(facts.cpu_model.as_deref(), Some("AMD EPYC 7B12"));
+        assert_eq!(facts.cpu_count, Some(8));
+        assert_eq!(facts.kernel.as_deref(), Some("6.8.0-45-generic"));
+        assert_eq!(facts.architecture.as_deref(), Some("x86_64"));
+        assert_eq!(facts.memory_bytes, Some(16_384_000 * 1024));
+    }
+
+    #[test]
+    fn unparsable_and_unknown_values_are_ignored() {
+        let facts = parse_host_probe(concat!(
+            "cpu_count=not-a-number\n",
+            "memory_kb=\n",
+            "unexpected=value\n",
+            "kernel=6.8.0\n"
+        ));
+
+        assert_eq!(facts.cpu_count, None);
+        assert_eq!(facts.memory_bytes, None);
+        assert_eq!(facts.kernel.as_deref(), Some("6.8.0"));
+    }
+
+    #[test]
+    fn a_successful_probe_is_captured_quietly() {
+        let runner = ScriptedRunner::new();
+        runner.push_output(
+            Some(0),
+            "cpu_model=Test CPU\ncpu_count=4\nkernel=6.1\narchitecture=x86_64\nmemory_kb=1024\n",
+            "",
+        );
+        let syncer = Syncer::new(sync_config(), runner.clone()).expect("syncer");
+        let probe = probe_host(&syncer, &networking());
+
+        assert_eq!(probe.facts.cpu_model.as_deref(), Some("Test CPU"));
+        assert!(probe.error.is_none());
+        let invocation = runner
+            .invocations()
+            .into_iter()
+            .next()
+            .expect("the probe invocation");
+        assert_eq!(invocation.program, "ssh");
+        assert!(
+            invocation
+                .args
+                .last()
+                .is_some_and(|arg| arg.to_string_lossy() == HOST_PROBE_COMMAND)
+        );
+    }
+
+    #[test]
+    fn a_failed_probe_is_recorded_without_failing_the_run() {
+        let runner = ScriptedRunner::new();
+        runner.push_output(Some(1), "", "probe unavailable");
+        let syncer = Syncer::new(sync_config(), runner).expect("syncer");
+
+        let probe = probe_host(&syncer, &networking());
+
+        assert!(probe.facts.cpu_model.is_none());
+        let error = probe.error.expect("the probe failure");
+        assert!(error.contains("status 1"), "{error}");
+        assert!(error.contains("probe unavailable"), "{error}");
+    }
+}

@@ -1,9 +1,13 @@
 //! Tests for rsync argument construction and sync behaviour.
 
+use camino::Utf8Path;
 use rstest::rstest;
 use tempfile::TempDir;
 
-use super::{super::*, fixtures::base_config};
+use super::{
+    super::{syncer::RsyncFilter, *},
+    fixtures::{base_config, networking},
+};
 use crate::test_support::ScriptedRunner;
 
 #[rstest]
@@ -19,7 +23,7 @@ fn build_rsync_args_remote_includes_gitignore_filter(base_config: SyncConfig) {
     let source_dir = TempDir::new().expect("temp dir");
     let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
     let args = syncer
-        .build_rsync_args(&source, &destination)
+        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
         .expect("args should build");
 
     let args_strs: Vec<String> = args
@@ -49,7 +53,7 @@ fn build_rsync_args_local_omits_remote_shell(base_config: SyncConfig) {
     let source_dir = TempDir::new().expect("temp dir");
     let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
     let args = syncer
-        .build_rsync_args(&source, &destination)
+        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
         .expect("args should build");
     let args_strs: Vec<String> = args
         .iter()
@@ -94,4 +98,61 @@ fn sync_succeeds_on_zero_status(base_config: SyncConfig) {
         path: Utf8PathBuf::from("/tmp/dst"),
     };
     assert!(syncer.sync(Utf8Path::new("/"), &destination).is_ok());
+}
+
+#[rstest]
+fn exact_sync_drops_the_gitignore_filter(base_config: SyncConfig) {
+    let runner = ScriptedRunner::new();
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let source_dir = TempDir::new().expect("temp dir");
+    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
+    let args = syncer
+        .build_rsync_args(&source, &destination, RsyncFilter::Exact)
+        .expect("args should build");
+    let args_strs: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+
+    assert!(
+        !args_strs.iter().any(|arg| arg.contains("--filter")),
+        "the staged tree must not be filtered again"
+    );
+    assert!(args_strs.iter().any(|arg| arg == "--delete"));
+    assert!(args_strs.iter().any(|arg| arg == ".git/"));
+}
+
+#[test]
+fn a_declared_lifetime_wraps_remote_commands() {
+    use std::time::{Duration, Instant};
+
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(base_config(), runner.clone())
+        .expect("config should validate")
+        .with_command_deadline(Instant::now() + Duration::from_secs(30));
+
+    syncer
+        .run_remote_raw(&networking(), "echo ok")
+        .expect("the remote command should run");
+
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("the ssh invocation");
+    let payload = invocation
+        .args
+        .last()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .expect("the remote payload");
+    assert!(
+        payload.starts_with("timeout --signal=TERM "),
+        "a lifetime must bound the invocation: {payload}"
+    );
+    assert!(payload.contains("sh -c"), "{payload}");
+    assert!(payload.contains("echo ok"), "{payload}");
 }

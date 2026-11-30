@@ -14,7 +14,7 @@ use reqwest::{RequestBuilder, Response};
 use scaleway_rs::{ScalewayApiError, ScalewayError};
 use serde::Deserialize;
 
-use super::create::CreatedServer;
+use super::create_model::CreatedServer;
 use crate::{
     backend::InstanceHandle,
     scaleway::{ScalewayBackend, ScalewayBackendError, types::Zone},

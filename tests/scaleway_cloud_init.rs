@@ -174,7 +174,11 @@ fn provision_with_cloud_init_and_run(
     })?;
     runtime.block_on(async {
         orchestrator
-            .execute(&request, &source, command.as_str())
+            .execute(&mriya::RunInputs {
+                request: &request,
+                source: &source,
+                remote_command: command.as_str(),
+            })
             .await
     })
 }

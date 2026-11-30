@@ -12,6 +12,7 @@ pub mod config;
 pub mod config_store;
 pub mod init;
 pub mod janitor;
+pub mod provenance;
 pub mod provisioning;
 pub mod run;
 pub mod scaleway;
@@ -43,15 +44,52 @@ pub use config::ScalewayConfig;
 pub use config_store::{ConfigStore, ConfigStoreError, ConfigWriter};
 pub use init::{InitConfig, InitError, InitOrchestrator, InitOutcome, InitRequest};
 pub use janitor::{
+    EXPIRY_TAG_PREFIX,
     Janitor,
     JanitorConfig,
     JanitorError,
+    RUN_TAG_PREFIX,
     SweepSummary,
     TEST_RUN_ID_ENV,
     TEST_RUN_TAG_PREFIX,
 };
+pub use provenance::{
+    CacheRecord,
+    CloudInitRecord,
+    GitIdentity,
+    HostRecord,
+    InstanceRecord,
+    InvocationRecord,
+    ManifestMode,
+    ManifestWriter,
+    OutcomeRecord,
+    ProvenanceError,
+    RequestRecord,
+    RunManifest,
+    RunStatus,
+    SourceEnvironment,
+    SourceIdentity,
+    SourceInput,
+    TeardownRecord,
+    now_rfc3339,
+    run_id,
+};
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
-pub use run::{ObservedRun, RunError, RunOrchestrator};
+pub use run::{
+    Cancellation,
+    ObservedRun,
+    PairedArm,
+    PairedArmSchedule,
+    PairedOutcome,
+    PairedRequest,
+    RunError,
+    RunGate,
+    RunInputs,
+    RunOrchestrator,
+    RunRecorder,
+    RunStop,
+    ScheduledInvocation,
+};
 pub use scaleway::{ScalewayBackend, ScalewayBackendError};
 pub use sync::{
     CommandOutput,

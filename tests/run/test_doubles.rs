@@ -126,6 +126,7 @@ impl Backend for ScriptedBackend {
                         size_bytes: plan.size_bytes,
                     },
                 }),
+                provisioned: None,
             })
         })
     }

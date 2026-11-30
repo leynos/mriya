@@ -44,6 +44,8 @@ fn request() -> InstanceRequest {
         volume_id: None,
         boot_volume: crate::boot_volume::BootVolumeRequest::default(),
         cloud_init_user_data: None,
+        run_id: None,
+        expires_at_unix_seconds: None,
     }
 }
 

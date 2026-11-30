@@ -1,0 +1,38 @@
+Feature: Paired comparison on one VM
+
+  Scenario: Run five alternating pairs on one instance
+    Given a comparison backend and two staged working-tree arms
+    And the comparison runner records every invocation
+    When I run a five-pair comparison for "echo ok"
+    Then one instance was created and one destroyed
+    And each arm was synced into its own directory
+    And the workload order alternates A/B then B/A
+    And the manifest records every invocation with round, arm and position
+    And the comparison exit code is "0"
+
+  Scenario: Stop on the first failing invocation
+    Given a comparison backend and two staged working-tree arms
+    And the comparison runner records every invocation
+    And the comparison runner fails workload "3" with exit code "7"
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison exit code is "7"
+    And the comparison stopped after "3" workload invocations
+    And the manifest status is "command-failed"
+    And one instance was created and one destroyed
+
+  Scenario: Report a teardown failure
+    Given a comparison backend and two staged working-tree arms
+    And the comparison runner records every invocation
+    And the comparison backend fails during teardown
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison failed
+    And the manifest status is "failed"
+    And teardown is recorded as failed
+
+  Scenario: Expire before provisioning
+    Given a comparison backend and two staged working-tree arms
+    And the comparison request expires before provisioning
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison exit code is "1"
+    And the manifest status is "expired"
+    And no instance was created or destroyed

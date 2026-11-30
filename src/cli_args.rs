@@ -6,6 +6,7 @@
 //! because each is a pure function of its arguments, with no state and no I/O,
 //! so they can be tested without constructing a backend.
 
+use camino::Utf8PathBuf;
 use shell_escape::unix::escape;
 
 use crate::CliError;
@@ -45,6 +46,138 @@ pub(crate) fn render_remote_command(args: &[String]) -> String {
     }
 
     result
+}
+
+/// One named source a comparison runs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CompareArmSpec {
+    /// Arm name, used as its remote directory and manifest label.
+    pub(crate) name: String,
+    /// Where the arm's tree comes from.
+    pub(crate) source: CompareArmSource,
+}
+
+/// Where a comparison arm's tree comes from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CompareArmSource {
+    /// A committed ref, resolved and materialized by the library.
+    Ref(String),
+    /// A working tree, staged through the syncer.
+    WorkingTree(Utf8PathBuf),
+}
+
+/// Parses the repeatable `--ref NAME=REF` and `--source NAME=PATH` flags into
+/// exactly two uniquely named arms.
+///
+/// Refs are emitted before sources, each in declaration order. The two flag
+/// families are separate clap collections, so the original interleaving cannot
+/// be recovered; documenting the fixed order keeps the schedule predictable.
+///
+/// # Errors
+///
+/// Returns [`CliError::InvalidOverride`] when an entry is not `NAME=VALUE`, a
+/// name is empty or contains a character that is unsafe in a remote directory,
+/// a ref is empty or begins with `-`, or the total is not exactly two.
+pub(crate) fn parse_compare_arms(
+    refs: &[String],
+    sources: &[String],
+) -> Result<Vec<CompareArmSpec>, CliError> {
+    let mut arms = Vec::with_capacity(refs.len() + sources.len());
+    for entry in refs {
+        let (name, reference) = split_named_arm("--ref", entry)?;
+        if reference.starts_with('-') {
+            return Err(CliError::InvalidOverride {
+                field: "--ref",
+                message: String::from("the ref must not begin with '-'"),
+            });
+        }
+        arms.push(CompareArmSpec {
+            name,
+            source: CompareArmSource::Ref(reference),
+        });
+    }
+    for entry in sources {
+        let (name, path) = split_named_arm("--source", entry)?;
+        arms.push(CompareArmSpec {
+            name,
+            source: CompareArmSource::WorkingTree(Utf8PathBuf::from(path)),
+        });
+    }
+
+    if arms.len() != 2 {
+        return Err(CliError::InvalidOverride {
+            field: "compare",
+            message: format!(
+                "exactly two arms are required (one --ref or --source entry each), got {}",
+                arms.len()
+            ),
+        });
+    }
+    let first = arms.first().map(|arm| arm.name.as_str());
+    let second = arms.get(1).map(|arm| arm.name.as_str());
+    if first == second {
+        return Err(CliError::InvalidOverride {
+            field: "compare",
+            message: format!(
+                "arm names must be unique, got `{}` twice",
+                first.unwrap_or_default()
+            ),
+        });
+    }
+    Ok(arms)
+}
+
+/// Splits one `NAME=VALUE` arm entry and validates the name.
+fn split_named_arm(field: &'static str, entry: &str) -> Result<(String, String), CliError> {
+    let Some((raw_name, raw_value)) = entry.split_once('=') else {
+        return Err(CliError::InvalidOverride {
+            field,
+            message: format!("expected NAME=VALUE, got `{entry}`"),
+        });
+    };
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return Err(CliError::InvalidOverride {
+            field,
+            message: String::from("the arm name must not be empty"),
+        });
+    }
+    if !name
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+    {
+        return Err(CliError::InvalidOverride {
+            field,
+            message: format!(
+                "arm name `{name}` must contain only ASCII letters, digits, '-' or '_'"
+            ),
+        });
+    }
+    let value = raw_value.trim();
+    if value.is_empty() {
+        return Err(CliError::InvalidOverride {
+            field,
+            message: format!("the value for arm `{name}` must not be empty"),
+        });
+    }
+    Ok((name.to_owned(), value.to_owned()))
+}
+
+/// Validates the pair count.
+///
+/// # Errors
+///
+/// Returns [`CliError::InvalidOverride`] when fewer than five pairs were
+/// requested: the measurement contract requires five alternating repetitions
+/// before a comparison is considered evidence.
+pub(crate) fn validate_compare_pairs(pairs: u32) -> Result<u32, CliError> {
+    if pairs < 5 {
+        return Err(CliError::InvalidOverride {
+            field: "--pairs",
+            message: format!("at least five alternating pairs are required, got {pairs}"),
+        });
+    }
+    Ok(pairs)
 }
 
 /// Rejects arguments containing ASCII control characters (0x00-0x1F and

@@ -146,6 +146,7 @@ async fn a_verified_teardown_reports_both_events(backend_fixture: ScalewayBacken
             id: String::from("srv-1"),
             zone: String::from("zone"),
             boot_volume: None,
+            provisioned: None,
         })
         .await?;
     stub.finish().await?;

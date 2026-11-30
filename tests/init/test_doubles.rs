@@ -248,6 +248,7 @@ impl Backend for ScriptedVolumeBackend {
                 id: String::from("instance-123"),
                 zone: String::from("test-zone"),
                 boot_volume: None,
+                provisioned: None,
             },
         )
     }

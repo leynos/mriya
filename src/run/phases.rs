@@ -7,14 +7,15 @@
 
 use std::{fmt::Display, time::Instant};
 
-use camino::Utf8Path;
 use shell_escape::unix::escape;
 use tokio::time::sleep;
 
-use super::{RunError, RunOrchestrator};
+use super::{RunError, RunOrchestrator, RunPhase, RunRecorder, VolumePhase};
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
+    provenance::now_rfc3339,
+    run::record::InvocationTiming,
     sync::{CommandRunner, RemoteCommandOutput, SyncError, create_cache_directories_command},
     teardown::append_teardown_note,
 };
@@ -38,6 +39,7 @@ where
     pub(super) async fn wait_for_ready_or_destroy(
         &self,
         handle: &InstanceHandle,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
         match self
             .observe_async(PhaseKind::Bootstrap, self.backend.wait_for_ready(handle))
@@ -45,7 +47,7 @@ where
         {
             Ok(net) => Ok(net),
             Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = self.destroy_with_note(handle, &err, recorder).await;
                 Err(RunError::Wait {
                     message,
                     source: err,
@@ -61,17 +63,17 @@ where
     /// instance at all.
     pub(super) async fn mount_volume_if_needed(
         &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
-        request: &InstanceRequest,
+        phase: &VolumePhase<'_>,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
-        if request.volume_id.is_some() {
+        if phase.request.volume_id.is_some() {
             // The observation ends before failure cleanup starts, so teardown
             // is not attributed to the cache-restore phase.
-            let mounted =
-                self.observe_sync(PhaseKind::CacheRestore, || self.mount_cache(networking));
+            let mounted = self.observe_sync(PhaseKind::CacheRestore, || {
+                self.mount_cache(phase.networking)
+            });
             if let Err(err) = mounted {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
                 return Err(RunError::Sync {
                     message,
                     source: err,
@@ -88,13 +90,13 @@ where
     /// sync failure.
     pub(super) async fn sync_or_destroy(
         &self,
-        handle: &InstanceHandle,
-        source: &Utf8Path,
+        phase: &RunPhase<'_>,
         dest: &crate::sync::SyncDestination,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
-        let synced = self.observe_sync(PhaseKind::Sync, || self.syncer.sync(source, dest));
+        let synced = self.observe_sync(PhaseKind::Sync, || self.syncer.sync(phase.source, dest));
         if let Err(err) = synced {
-            let message = self.destroy_with_note(handle, &err).await;
+            let message = self.destroy_with_note(phase.handle, &err, recorder).await;
             return Err(RunError::Sync {
                 message,
                 source: err,
@@ -113,16 +115,39 @@ where
     /// the instance and returns the error text.
     pub(super) async fn run_remote_or_destroy(
         &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
-        remote_command: &str,
+        phase: &RunPhase<'_>,
+        mut recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        match self.observe_sync(PhaseKind::RemoteExecution, || {
-            self.syncer.run_remote(networking, remote_command)
-        }) {
-            Ok(result) => Ok(result),
+        let started_at = now_rfc3339();
+        let result = self.observe_sync(PhaseKind::RemoteExecution, || {
+            self.syncer
+                .run_remote(phase.networking, phase.remote_command)
+        });
+        let finished_at = now_rfc3339();
+        match result {
+            Ok(output) => {
+                if let Some(active) = recorder.as_deref_mut() {
+                    let invocation = active.single_invocation(InvocationTiming {
+                        started_at,
+                        finished_at,
+                        exit_code: output.exit_code,
+                        error: None,
+                    });
+                    active.record_invocation(invocation);
+                }
+                Ok(output)
+            }
             Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                if let Some(active) = recorder.as_deref_mut() {
+                    let invocation = active.single_invocation(InvocationTiming {
+                        started_at,
+                        finished_at,
+                        exit_code: None,
+                        error: Some(err.to_string()),
+                    });
+                    active.record_invocation(invocation);
+                }
+                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
                 Err(RunError::Remote {
                     message,
                     source: err,
@@ -194,8 +219,8 @@ where
     /// destroys the instance and reports the timeout.
     pub(super) async fn wait_for_cloud_init(
         &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
+        phase: &VolumePhase<'_>,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
         // Cloud-init readiness is part of bootstrap: it is the guest still
         // becoming usable, and the protocol times it there rather than opening
@@ -205,7 +230,7 @@ where
         self.observer
             .observe(Observation::PhaseStarted(PhaseKind::Bootstrap));
         let started = Instant::now();
-        let outcome = self.poll_cloud_init(networking).await;
+        let outcome = self.poll_cloud_init(phase.networking).await;
         let succeeded = outcome.is_ok();
         self.observer.observe(Observation::PhaseFinished {
             phase: PhaseKind::Bootstrap,
@@ -215,7 +240,7 @@ where
         match outcome {
             Ok(()) => Ok(()),
             Err(CloudInitFailure::Command(err)) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
                 Err(RunError::Provisioning {
                     message,
                     source: err,
@@ -226,7 +251,9 @@ where
                     "cloud-init did not finish within {} seconds",
                     self.cloud_init_wait_timeout.as_secs()
                 );
-                let message = self.destroy_with_note(handle, &timeout_message).await;
+                let message = self
+                    .destroy_with_note(phase.handle, &timeout_message, recorder)
+                    .await;
                 Err(RunError::ProvisioningTimeout { message })
             }
         }
@@ -269,6 +296,7 @@ where
         &self,
         handle: &InstanceHandle,
         err: &E,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> String {
         // Cleanup after a failure is still teardown work, so the observer sees
         // its cost on every path rather than only on a clean run.
@@ -276,6 +304,12 @@ where
             .observe_async(PhaseKind::Teardown, self.backend.destroy(handle.clone()))
             .await
             .err();
+        if let Some(active) = recorder {
+            active.record_teardown(
+                teardown_error.is_none(),
+                teardown_error.as_ref().map(ToString::to_string),
+            );
+        }
         append_teardown_note(err.to_string(), teardown_error.as_ref())
     }
 }

@@ -37,6 +37,7 @@ fn default_config() -> ScalewayConfig {
         boot_volume_size_gb: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 
@@ -51,7 +52,7 @@ fn request_from_args(config: &ScalewayConfig, args: &[&str]) -> InstanceRequest 
         panic!("the arguments should select the run subcommand");
     };
     let (_backend, request) =
-        build_backend_and_request_with(config, &command, &unset_environment())
+        build_backend_and_request_with(config, &command.overrides, &unset_environment())
             .expect("the request should build");
     request
 }
@@ -136,7 +137,7 @@ fn run_request_expands_a_tilde_cloud_init_file_through_the_injected_home() {
     };
     let (_backend, request) = build_backend_and_request_with(
         &default_config(),
-        &command,
+        &command.overrides,
         &request_environment(Some(&home)),
     )
     .expect("the request should build");
@@ -231,4 +232,136 @@ fn run_request_leaves_unset_boot_volume_unset() {
 
     assert_eq!(request.boot_volume, BootVolumeRequest::default());
     assert!(request.boot_volume.is_unset());
+}
+
+#[test]
+fn compare_parses_two_arms_and_defaults_to_five_pairs() {
+    let cli = Cli::try_parse_from([
+        "mriya",
+        "compare",
+        "--ref",
+        "baseline=HEAD",
+        "--source",
+        "candidate=.",
+        "--manifest",
+        "out.json",
+        "--",
+        "echo",
+        "ok",
+    ])
+    .expect("the compare arguments should parse");
+    let Cli::Compare(command) = cli else {
+        panic!("the arguments should select the compare subcommand");
+    };
+
+    assert_eq!(command.pairs, 5);
+    assert_eq!(command.manifest, "out.json");
+    assert_eq!(
+        command.command,
+        vec![String::from("echo"), String::from("ok")]
+    );
+    let arms =
+        parse_compare_arms(&command.refs, &command.sources).expect("the two arms should be valid");
+    assert_eq!(arms.len(), 2);
+    assert_eq!(arms.first().map(|arm| arm.name.as_str()), Some("baseline"));
+    assert!(matches!(
+        arms.first().map(|arm| &arm.source),
+        Some(CompareArmSource::Ref(reference)) if reference == "HEAD"
+    ));
+    assert_eq!(arms.get(1).map(|arm| arm.name.as_str()), Some("candidate"));
+    assert!(matches!(
+        arms.get(1).map(|arm| &arm.source),
+        Some(CompareArmSource::WorkingTree(path)) if path.as_str() == "."
+    ));
+}
+
+#[test]
+fn compare_requires_a_manifest_path() {
+    let result = Cli::try_parse_from([
+        "mriya", "compare", "--ref", "a=HEAD", "--ref", "b=HEAD~1", "--", "echo",
+    ]);
+
+    assert!(result.is_err(), "the manifest path is mandatory");
+}
+
+#[test]
+fn compare_rejects_fewer_than_five_pairs() {
+    assert!(validate_compare_pairs(4).is_err());
+    assert_eq!(validate_compare_pairs(5).ok(), Some(5));
+    assert_eq!(validate_compare_pairs(7).ok(), Some(7));
+}
+
+#[test]
+fn compare_rejects_duplicate_and_option_like_arms() {
+    assert!(
+        parse_compare_arms(
+            &[String::from("same=HEAD"), String::from("same=HEAD~1")],
+            &[],
+        )
+        .is_err()
+    );
+    assert!(parse_compare_arms(&[String::from("arm=--help")], &[String::from("other=.")]).is_err());
+    assert!(
+        parse_compare_arms(&[String::from("arm=HEAD")], &[]).is_err(),
+        "exactly two arms are required"
+    );
+    assert!(
+        parse_compare_arms(&[String::from("bad name=HEAD")], &[String::from("other=.")]).is_err()
+    );
+}
+
+#[test]
+fn run_parses_a_manifest_and_lifetime_override() {
+    let cli = Cli::try_parse_from([
+        "mriya",
+        "run",
+        "--manifest",
+        "run.json",
+        "--max-lifetime-minutes",
+        "30",
+        "--",
+        "echo",
+        "ok",
+    ])
+    .expect("the run arguments should parse");
+    let Cli::Run(command) = cli else {
+        panic!("the arguments should select the run subcommand");
+    };
+
+    assert_eq!(command.manifest.as_deref(), Some("run.json"));
+    assert_eq!(command.overrides.max_lifetime_minutes, Some(30));
+}
+
+#[test]
+fn a_lifetime_override_outside_the_range_is_rejected() {
+    let config = default_config();
+
+    assert!(crate::commands::max_lifetime_minutes(&config, Some(0)).is_err());
+    assert!(crate::commands::max_lifetime_minutes(&config, Some(1441)).is_err());
+    assert_eq!(
+        crate::commands::max_lifetime_minutes(&config, Some(60)).ok(),
+        Some(60)
+    );
+}
+
+#[test]
+fn expiry_sets_a_run_id_and_a_future_timestamp() {
+    let mut request = request_from_args(&default_config(), &["mriya", "run", "--", "echo"]);
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_secs();
+
+    crate::commands::apply_expiry(&mut request, 60);
+
+    assert!(
+        request
+            .run_id
+            .as_deref()
+            .is_some_and(|run_id| !run_id.is_empty())
+    );
+    let expires = request
+        .expires_at_unix_seconds
+        .expect("the request should carry an expiry");
+    assert!(expires >= before + 60);
 }

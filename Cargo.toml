@@ -18,12 +18,17 @@ serde_json = "1.0"
 # `mriya.toml`.
 toml = "1.1"
 thiserror = "1.0"
-tokio = { version = "1.41", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1.41", features = ["macros", "rt-multi-thread", "time", "signal"] }
 uuid = { version = "1.10", features = ["v4"] }
 camino = "1.1"
 shell-escape = "0.1.5"
 cap-std = { version = "4.0.2", features = ["fs_utf8"] }
 mockable = { version = "3.0.0", default-features = false }
+# Provenance needs a cryptographic tree digest, a private staging directory and
+# RFC 3339 timestamps the manifest can be read back with.
+sha2 = "0.10"
+tempfile = "3.14"
+time = { version = "0.3", features = ["formatting", "macros"] }
 
 [build-dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -39,7 +44,6 @@ rstest = "0.28"
 rstest-bdd = "0.6.0"
 rstest-bdd-macros = "0.6.0"
 assert_cmd = "2.0"
-tempfile = "3.14"
 predicates = "3.1.0"
 proptest = "1.11"
 regex = "1.11"

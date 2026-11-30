@@ -5,6 +5,7 @@ use std::{sync::LazyLock, time::Duration};
 mod boot_capture;
 mod boot_plan;
 mod create;
+mod create_model;
 mod create_response;
 mod http;
 mod image;
@@ -20,7 +21,7 @@ mod wait;
 #[cfg(test)]
 pub(super) use boot_capture::CreateFailure;
 pub(super) use boot_capture::CreatedInstance;
-pub(super) use create::CreatedServer;
+pub(super) use create_model::CreatedServer;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
 

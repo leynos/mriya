@@ -19,7 +19,7 @@ use crate::{
         BootVolumeMismatchDetails,
         ScalewayBackend,
         ScalewayBackendError,
-        lifecycle::create::CreatedServer,
+        lifecycle::create_model::CreatedServer,
     },
 };
 
