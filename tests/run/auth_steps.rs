@@ -29,6 +29,21 @@ fn short_ssh_readiness_policy(
     Ok(Ok(run_context))
 }
 
+#[given("a readiness policy with a short retry interval")]
+fn retry_ssh_readiness_policy(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let mut run_context = run_context_result?;
+    // Unlike the timeout scenario, this policy must not expire before the
+    // queued success is reached. The real clock can delay a few attempts on a
+    // loaded host, so the budget is generous while the interval stays short.
+    run_context.ssh_readiness_policy = Some(SshReadinessPolicy::new(
+        Duration::from_millis(1),
+        Duration::from_secs(5),
+    ));
+    Ok(Ok(run_context))
+}
+
 #[given("SSH authentication fails twice before it succeeds")]
 fn ssh_authentication_fails_twice(
     run_context_result: RunContextResult,

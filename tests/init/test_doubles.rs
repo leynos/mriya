@@ -63,6 +63,7 @@ struct State {
     failures: Failures,
     preflight_calls: u32,
     create_volume_calls: u32,
+    detach_calls: u32,
     destroy_calls: u32,
 }
 
@@ -140,6 +141,13 @@ impl ScriptedVolumeBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .create_volume_calls
+    }
+
+    pub fn detach_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .detach_calls
     }
 
     pub fn destroy_calls(&self) -> u32 {
@@ -306,19 +314,32 @@ impl VolumeBackend for ScriptedVolumeBackend {
         )
     }
 
+    /// Records the detach and reports a scripted failure.
+    ///
+    /// This is written out rather than routed through `run_operation` so the
+    /// double's operations stay visibly distinct: the detach has one boolean
+    /// outcome and one counter, and mirroring the other operations' shape
+    /// makes four copy-pasted-looking methods.
     fn detach_volume<'a>(
         &'a self,
         _handle: &'a InstanceHandle,
         _volume_id: &'a str,
     ) -> BackendFuture<'a, (), Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "detach_volume",
-                failure_mode: FailureMode::Detach,
-                error: ScriptedVolumeBackendError::Detach,
-            },
-            |_| {},
-            || (),
-        )
+        let result = self
+            .state
+            .lock()
+            .map_err(|err| {
+                ScriptedVolumeBackendError::Lock(format!("lock poisoned in detach_volume: {err}"))
+            })
+            .and_then(|mut state| {
+                state.detach_calls += 1;
+                if state.failures.contains(FailureMode::Detach) {
+                    Err(ScriptedVolumeBackendError::Detach)
+                } else {
+                    Ok(())
+                }
+            });
+
+        Box::pin(async move { result })
     }
 }

@@ -194,10 +194,15 @@ pub enum SyncError {
     /// This is distinct from a command failure: the command may have been
     /// progressing normally, but the attempt's declared lifetime left no time
     /// for it to finish, so it was stopped rather than allowed to overrun.
-    #[error("{program} was stopped because the attempt reached its declared lifetime")]
+    #[error("{program} was stopped because the attempt reached its declared lifetime{stop_note}")]
     DeadlineExceeded {
         /// Command that was stopped.
         program: String,
+        /// Why the process group could not be signalled, when it could not.
+        ///
+        /// Empty in the ordinary case. A non-empty note means the direct
+        /// child was killed but descendants in its group may have survived.
+        stop_note: String,
     },
     /// Raised when `rsync` completes with a non-zero exit code.
     #[error("{program} exited with status {status_text}: {stderr}")]

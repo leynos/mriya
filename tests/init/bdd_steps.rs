@@ -334,6 +334,16 @@ fn instance_destroyed(init_context_result: &InitContextResult) -> Result<(), Ste
     )
 }
 
+#[then("the cache volume is detached before teardown")]
+fn cache_volume_detached(init_context_result: &InitContextResult) -> Result<(), StepError> {
+    assert_counter_condition(
+        init_context_result,
+        |ctx| ctx.backend.detach_calls(),
+        |count| count > 0,
+        "backend.detach_volume should be invoked before a failed init destroys the helper",
+    )
+}
+
 #[then("the boot-volume preflight ran before the cache allocation")]
 fn preflight_ran_first(init_context_result: &InitContextResult) -> Result<(), StepError> {
     assert_counter_condition(

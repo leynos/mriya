@@ -276,7 +276,7 @@ where
         }
 
         let networking = self.wait_for_ready_or_destroy(&handle).await?;
-        self.wait_for_authenticated_ssh_or_destroy(&handle, &networking)
+        self.wait_for_authenticated_ssh_or_destroy(&handle, &networking, &volume.id)
             .await?;
         Ok((handle, networking))
     }
@@ -298,16 +298,18 @@ where
         }
     }
 
-    /// Waits until the configured user can authenticate over SSH, destroying
-    /// the helper instance if that fails.
+    /// Waits until the configured user can authenticate over SSH, detaching the
+    /// cache and destroying the helper instance if that fails.
     ///
-    /// The cache volume is deliberately left in place: this orchestrator owns
-    /// no method that deletes a volume, so a failed init never takes the
-    /// operator's cache with it.
+    /// The cache volume is detached before the helper is destroyed because
+    /// Scaleway warns that deleting a server can delete attached volumes. A
+    /// detach failure is recorded in the message, but the helper is still
+    /// destroyed so a failed init does not leave a billable instance behind.
     async fn wait_for_authenticated_ssh_or_destroy(
         &self,
         handle: &InstanceHandle,
         networking: &InstanceNetworking,
+        volume_id: &str,
     ) -> Result<(), InitError<B::Error>> {
         match self
             .syncer
@@ -316,9 +318,15 @@ where
         {
             Ok(()) => Ok(()),
             Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                let mut message = err.to_string();
+                if let Err(detach) = self.backend.detach_volume(handle, volume_id).await {
+                    message.push_str(" (cache detach also failed: ");
+                    message.push_str(&detach.to_string());
+                    message.push(')');
+                }
+                let message_with_teardown = self.destroy_with_note(handle, &message).await;
                 Err(InitError::SshReadiness {
-                    message,
+                    message: message_with_teardown,
                     source: err,
                 })
             }

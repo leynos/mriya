@@ -53,6 +53,11 @@ impl CommandRunner for ProcessCommandRunner {
 ///
 /// The thread returns the captured text, decoded lossily as UTF-8, or a
 /// `Spawn` error naming `program` when reading or writing fails.
+///
+/// The process stream's lock is taken per chunk, never across a blocking read.
+/// Holding stdout and stderr locks for the whole forwarder lets two concurrent
+/// bounded calls deadlock: each can hold one stream while waiting for the
+/// other, and the waiting children then block on full pipes.
 pub(super) fn forward_stream(
     reader: impl Read + Send + 'static,
     is_stderr: bool,
@@ -63,11 +68,6 @@ pub(super) fn forward_stream(
         let mut buffer = [0_u8; 8192];
         let mut captured = Vec::new();
         let mut buffered_reader = BufReader::new(reader);
-        let mut writer: Box<dyn Write> = if is_stderr {
-            Box::new(std::io::stderr().lock())
-        } else {
-            Box::new(std::io::stdout().lock())
-        };
 
         loop {
             let read = buffered_reader
@@ -82,19 +82,30 @@ pub(super) fn forward_stream(
             }
 
             let (chunk, _) = buffer.split_at(read);
-            writer.write_all(chunk).map_err(|err| SyncError::Spawn {
-                program: program_name.clone(),
-                message: err.to_string(),
-            })?;
+            write_chunk(chunk, is_stderr, &program_name)?;
             captured.extend_from_slice(chunk);
         }
 
-        writer.flush().map_err(|err| SyncError::Spawn {
-            program: program_name.clone(),
-            message: err.to_string(),
-        })?;
-
         Ok(String::from_utf8_lossy(&captured).into_owned())
+    })
+}
+
+/// Writes and flushes one chunk to the selected process stream.
+///
+/// The lock lives only for this call, so the forwarder never holds a stream
+/// lock while waiting for the next read.
+fn write_chunk(chunk: &[u8], is_stderr: bool, program: &str) -> Result<(), SyncError> {
+    let result = if is_stderr {
+        let mut stream = std::io::stderr().lock();
+        stream.write_all(chunk).and_then(|()| stream.flush())
+    } else {
+        let mut stream = std::io::stdout().lock();
+        stream.write_all(chunk).and_then(|()| stream.flush())
+    };
+
+    result.map_err(|err| SyncError::Spawn {
+        program: program.to_owned(),
+        message: err.to_string(),
     })
 }
 
@@ -128,10 +139,11 @@ pub(super) fn join_forwarder(
                     .join()
                     .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
             }
-            kill_group(wait.group);
+            let stop_note = kill_group(wait.group);
             let _forwarder = wait_for_forwarder(join_handle, wait);
             return Err(SyncError::DeadlineExceeded {
                 program: wait.program.to_owned(),
+                stop_note,
             });
         }
         let now = Instant::now();
@@ -139,10 +151,11 @@ pub(super) fn join_forwarder(
             // The direct child may have exited while a descendant held the
             // pipe. Stop the whole group, then give the forwarder a short,
             // bounded chance to observe the closed pipes.
-            kill_group(wait.group);
+            let stop_note = kill_group(wait.group);
             let _forwarder = wait_for_forwarder(join_handle, wait);
             return Err(SyncError::DeadlineExceeded {
                 program: wait.program.to_owned(),
+                stop_note,
             });
         }
         thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
@@ -209,6 +222,7 @@ pub(super) fn run_streaming(
     if deadline.is_some_and(|limit| Instant::now() >= limit) {
         return Err(SyncError::DeadlineExceeded {
             program: program.to_owned(),
+            stop_note: String::new(),
         });
     }
     let mut command = Command::new(program);
@@ -283,16 +297,18 @@ fn wait_bounded(
             if completed_in_time(Instant::now(), deadline) {
                 return Ok(status);
             }
-            kill_tree(child, group);
+            let stop_note = kill_tree(child, group);
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
+                stop_note,
             });
         }
         let now = Instant::now();
         if now >= deadline {
-            kill_tree(child, group);
+            let stop_note = kill_tree(child, group);
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
+                stop_note,
             });
         }
         thread::sleep((deadline - now).min(DEADLINE_POLL_INTERVAL));
@@ -306,30 +322,44 @@ fn wait_bounded(
 pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now < deadline }
 
 /// Stops a bounded child and every descendant that stayed in its group.
-fn kill_tree(child: &mut Child, group: Option<u32>) {
-    kill_group(group);
+///
+/// Returns why the group could not be signalled, if it could not. The direct
+/// child is killed either way, so the attempt still returns at its deadline.
+fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
+    let stop_note = kill_group(group);
     child.kill().ok();
     child.wait().ok();
+    stop_note
 }
+
 /// Sends `SIGKILL` to the process group `group`, when one was created.
+///
+/// The signal executable is addressed absolutely so a caller with a restricted
+/// `PATH` still stops the group. A direct `libc::kill` is unavailable because
+/// this crate forbids unsafe code. The returned note is empty on success and
+/// names the failure when the executable could not be run.
 #[cfg(unix)]
-fn kill_group(group: Option<u32>) {
+fn kill_group(group: Option<u32>) -> String {
     let Some(pgid) = group else {
-        return;
+        return String::new();
     };
     // `kill -KILL -<pgid>` stops the whole group, including pipe holders.
-    Command::new("kill")
+    let result = Command::new("/bin/kill")
         .arg("-KILL")
         .arg(format!("-{pgid}"))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .ok();
+        .status();
+
+    match result {
+        Ok(_) => String::new(),
+        Err(err) => format!(" (could not stop the process group: {err})"),
+    }
 }
 
 /// Non-Unix builds cannot create a process group here, so no group is killed.
 #[cfg(not(unix))]
-fn kill_group(_group: Option<u32>) {}
+fn kill_group(_group: Option<u32>) -> String { String::new() }
 
 /// Builds the error a failed spawn or wait reports.
 fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {

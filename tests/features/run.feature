@@ -111,7 +111,7 @@ Feature: Remote execution via mriya run
 
   Scenario: Wait for authentication after the SSH port becomes reachable
     Given a ready backend and sync pipeline
-    And a short SSH readiness policy
+    And a readiness policy with a short retry interval
     And SSH authentication fails twice before it succeeds
     And a volume ID "vol-12345" is configured
     And the mount command succeeds

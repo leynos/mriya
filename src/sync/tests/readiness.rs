@@ -158,6 +158,7 @@ async fn an_early_runner_deadline_reports_the_elapsed_time(
     let runner = ScriptedRunner::new();
     runner.push_error(SyncError::DeadlineExceeded {
         program: String::from("ssh"),
+        stop_note: String::new(),
     });
     let syncer = syncer(base_config, &runner).expect("config should validate");
     let policy = SshReadinessPolicy::new(Duration::from_millis(1), Duration::from_secs(300));
@@ -286,10 +287,14 @@ async fn bounds_each_attempt_by_the_remaining_budget(
 
     let deadlines = runner.deadlines();
     assert_eq!(deadlines.len(), 3, "every attempt records its own bound");
-    let budget = policy.timeout() + Duration::from_secs(1);
+    // The gate's absolute bound. The quarter-second tolerance covers the real
+    // time spent entering the async call and resolving the identity, which the
+    // paused clock does not advance; a runner given a one-second deadline
+    // instead of the 50 ms budget still fails this assertion.
+    let bound = started + policy.timeout() + Duration::from_millis(250);
     for deadline in deadlines {
         assert!(
-            deadline.saturating_duration_since(started) <= budget,
+            deadline <= bound,
             "an attempt deadline must stay inside the gate's budget"
         );
     }
