@@ -17,13 +17,36 @@
 use std::{
     collections::VecDeque,
     io::{self, Read},
+    time::{Duration, Instant},
 };
 
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::process::forward_stream;
+use super::process::{completed_in_time, forward_stream};
 use crate::sync::SyncError;
+
+/// A completion observed strictly before the deadline is accepted; one
+/// observed at or after it is not.
+#[rstest]
+#[case::before(9, 10, true)]
+#[case::at_the_deadline(10, 10, false)]
+#[case::after(11, 10, false)]
+fn completion_is_accepted_only_before_the_deadline(
+    #[case] observed_ms: u64,
+    #[case] deadline_ms: u64,
+    #[case] expected: bool,
+) {
+    let base = Instant::now();
+
+    assert_eq!(
+        completed_in_time(
+            base + Duration::from_millis(observed_ms),
+            base + Duration::from_millis(deadline_ms)
+        ),
+        expected
+    );
+}
 
 /// One scripted outcome for a [`ScriptedReader`] read call.
 enum ReadStep {

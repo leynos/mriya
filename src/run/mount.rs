@@ -174,21 +174,24 @@ where
 
     /// Mounts the cache volume via SSH and creates cache subdirectories.
     ///
-    /// The mount command is idempotent: it returns success when the path is
-    /// already a mount point, and otherwise creates the directory and mounts
-    /// `/dev/vdb`. Its remote status is the mount's own result, except that a
-    /// remote 255 is mapped to 1 so SSH's reserved status stays unambiguous.
+    /// The mount command is idempotent and reports the volume's final state: it
+    /// succeeds when the path is already a mount point, and otherwise creates
+    /// the directory and mounts `/dev/vdb`, then checks the path again so a
+    /// concurrent mount still counts as success. A remaining failure status is
+    /// reported unchanged, except that a remote 255 is mapped to 1 so SSH's
+    /// reserved status stays unambiguous.
     ///
     /// When `create_cache_directories` is enabled in the sync configuration,
-    /// the cache subdirectories are created after a successful mount so that
-    /// language toolchains can write immediately. Creation is only
-    /// *attempted*, never guaranteed: the creation command ends in
-    /// `2>/dev/null || true`, so a read-only or full filesystem leaves no
-    /// directories without failing anything.
+    /// the cache subdirectories are created on either successful path,
+    /// including an already-mounted volume, so that language toolchains can
+    /// write immediately. Creation is only *attempted*, never guaranteed: the
+    /// creation command ends in `2>/dev/null || true`, so a read-only or full
+    /// filesystem leaves no directories without failing anything.
     ///
-    /// For example, a mount that exits 32 reports a best-effort failure so the
-    /// run can continue, while a status of 255 or an absent status reports a
-    /// transport failure because SSH itself did not complete the call.
+    /// For example, a mount that exits 32 without the path becoming a mount
+    /// point reports a best-effort failure so the run can continue, while a
+    /// status of 255 or an absent status reports a transport failure because
+    /// SSH itself did not complete the call.
     fn mount_cache(&self, networking: &InstanceNetworking) -> Result<MountOutcome, MountFailure> {
         let config = self.syncer.config();
         let output = self

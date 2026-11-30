@@ -83,29 +83,26 @@ fn cache_routing_preamble(config: &SyncConfig) -> String {
 
 /// Builds the shell command that mounts the cache volume and reports its result.
 ///
-/// The command exits 0 when the path is already a mount point, including when
-/// an earlier attempt mounted it, so a retry is a success rather than a second
-/// mount. Otherwise it creates the mount point and mounts `/dev/vdb`.
+/// The command reports the volume's final state, not the mount command's own
+/// status: it exits 0 when the path is a mount point, whether it already was or
+/// a concurrent mount made it one. Otherwise it creates the mount point and
+/// mounts `/dev/vdb`, then checks the path again.
 ///
-/// A mount that fails with status 255 is reported as 1. The SSH client reserves
-/// 255 for its own failures, so a remote 255 would be indistinguishable from a
-/// broken connection and would hide whether the mount ran at all. Every other
-/// mount status is returned unchanged. Mount stderr is not suppressed, so the
-/// process runner forwards it and the captured result carries it.
+/// A failure with status 255 is reported as 1. The SSH client reserves 255 for
+/// its own failures, so a remote 255 would be indistinguishable from a broken
+/// connection and would hide whether the mount ran at all. Every other failure
+/// status is returned unchanged. Mount stderr is not suppressed, so the process
+/// runner forwards it and the captured result carries it.
 ///
 /// When `create_cache_directories` is enabled, the subdirectories are created
-/// after a successful mount. Creation is best-effort and never changes the
-/// reported status.
+/// on either successful path, including an already-mounted volume. Creation is
+/// best-effort and never changes the reported status.
 #[must_use]
 pub(crate) fn mount_cache_command(config: &SyncConfig) -> String {
     let path = escape(config.volume_mount_path.as_str().into());
     let create_dirs = if config.create_cache_directories {
         format!(
-            concat!(
-                "if [ \"$status\" -eq 0 ] && mountpoint -q {path} 2>/dev/null; then ",
-                "{create_dirs}; fi; "
-            ),
-            path = path,
+            "if [ \"$status\" -eq 0 ]; then {create_dirs}; fi; ",
             create_dirs = create_cache_directories_command(&config.volume_mount_path)
         )
     } else {
@@ -114,9 +111,9 @@ pub(crate) fn mount_cache_command(config: &SyncConfig) -> String {
 
     format!(
         concat!(
-            "if mountpoint -q {path} 2>/dev/null; then exit 0; fi; ",
-            "sudo mkdir -p {path} && sudo mount /dev/vdb {path}; ",
-            "status=$?; ",
+            "if mountpoint -q {path} 2>/dev/null; then status=0; else ",
+            "sudo mkdir -p {path} && sudo mount /dev/vdb {path}; status=$?; ",
+            "if mountpoint -q {path} 2>/dev/null; then status=0; fi; fi; ",
             "if [ \"$status\" -eq 255 ]; then exit 1; fi; ",
             "{create_dirs}",
             "exit \"$status\""

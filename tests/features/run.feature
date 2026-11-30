@@ -123,12 +123,14 @@ Feature: Remote execution via mriya run
 
   Scenario: Surface SSH authentication failure at the readiness deadline
     Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
     And a short SSH readiness policy
     And SSH authentication always fails
     When I orchestrate a remote run for "cargo test"
     Then the run error is an SSH readiness failure
     And the run error names the configured user and identity
     And no files are synced and no remote command runs
+    And no cache mount is attempted
     And the instance is destroyed
 
   Scenario: Surface a cache mount transport failure and tear down

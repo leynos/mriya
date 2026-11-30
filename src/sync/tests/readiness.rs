@@ -117,6 +117,10 @@ async fn reports_the_user_identity_and_last_failure_at_the_deadline(
             );
             assert!(timeout.attempts > 0, "the attempt count must be reported");
             assert!(
+                timeout.elapsed <= timeout.timeout,
+                "a full-budget timeout cannot report more elapsed time than its budget"
+            );
+            assert!(
                 timeout.last_probe.contains("exit status 255"),
                 "the last status must be reported: {}",
                 timeout.last_probe
@@ -140,6 +144,46 @@ async fn reports_the_user_identity_and_last_failure_at_the_deadline(
     assert!(
         rendered.contains("id_ed25519"),
         "the message must name the identity: {rendered}"
+    );
+}
+
+/// A runner deadline that stops a probe early reports the elapsed time, not
+/// the full policy budget.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn an_early_runner_deadline_reports_the_elapsed_time(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_error(SyncError::DeadlineExceeded {
+        program: String::from("ssh"),
+    });
+    let syncer = syncer(base_config, &runner).expect("config should validate");
+    let policy = SshReadinessPolicy::new(Duration::from_millis(1), Duration::from_secs(300));
+
+    let err = syncer
+        .wait_for_authenticated_ssh(&networking, policy)
+        .await
+        .expect_err("the runner stopped the only probe");
+
+    match &err {
+        SshReadinessError::Timeout(timeout) => {
+            assert!(
+                timeout.elapsed < Duration::from_secs(1),
+                "the elapsed time must reflect the early stop, got {:?}",
+                timeout.elapsed
+            );
+            assert_eq!(timeout.timeout, Duration::from_secs(300));
+        }
+        other @ SshReadinessError::Command { .. } => {
+            panic!("expected a timeout, got {other:?}")
+        }
+    }
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("ran for"),
+        "the message must report the elapsed time: {rendered}"
     );
 }
 

@@ -258,8 +258,10 @@ pub(super) fn run_streaming(
 
 /// Waits for `child`, killing it once `deadline` passes.
 ///
-/// A child that exits between the status check and the kill is harmless: the
-/// deadline has already passed, so the caller would discard the result anyway.
+/// A completed child is accepted only when the completion is observed before
+/// the deadline. An exit observed at or after the deadline is rejected: the
+/// budget applies to observing the result as well as to waiting for it, so a
+/// caller cannot report success from an attempt that outlived its allowance.
 fn wait_bounded(
     child: &mut Child,
     deadline: Instant,
@@ -268,7 +270,13 @@ fn wait_bounded(
 ) -> Result<ExitStatus, SyncError> {
     loop {
         if let Some(status) = child.try_wait().map_err(|err| spawn_error(program, &err))? {
-            return Ok(status);
+            if completed_in_time(Instant::now(), deadline) {
+                return Ok(status);
+            }
+            kill_tree(child, group);
+            return Err(SyncError::DeadlineExceeded {
+                program: program.to_owned(),
+            });
         }
         let now = Instant::now();
         if now >= deadline {
@@ -280,6 +288,12 @@ fn wait_bounded(
         thread::sleep((deadline - now).min(DEADLINE_POLL_INTERVAL));
     }
 }
+
+/// Returns whether a completion observed at `now` is still inside `deadline`.
+///
+/// Split out so the boundary is specified by a named unit test rather than
+/// left implicit in the polling loop.
+pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now < deadline }
 
 /// Stops a bounded child and every descendant that stayed in its group.
 fn kill_tree(child: &mut Child, group: Option<u32>) {

@@ -108,3 +108,23 @@ fn cache_mount_names_destination(run_context_result: &RunContextResult) -> Resul
     let user = run_context.sync_config.ssh_user.as_str();
     assert_failure_contains(run_context, &format!("{user}@127.0.0.1:22"))
 }
+
+#[then("no cache mount is attempted")]
+fn no_cache_mount(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let ssh_bin = run_context.sync_config.ssh_bin.as_str();
+    let mount_attempted = run_context.runner.invocations().iter().any(|invocation| {
+        invocation.program == ssh_bin
+            && invocation
+                .args
+                .last()
+                .is_some_and(|arg| arg.to_string_lossy().contains("mount /dev/vdb"))
+    });
+
+    if mount_attempted {
+        return Err(StepError::Assertion(String::from(
+            "the cache mount must not run once readiness fails",
+        )));
+    }
+    Ok(())
+}

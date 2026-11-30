@@ -262,9 +262,10 @@ fn mount_cache_command_reports_an_existing_mount_as_success(base_config: SyncCon
     let command = mount_cache_command(&base_config);
 
     for fragment in [
-        "if mountpoint -q /mriya 2>/dev/null; then exit 0; fi",
+        "if mountpoint -q /mriya 2>/dev/null; then status=0; else",
         "sudo mkdir -p /mriya",
         "sudo mount /dev/vdb /mriya",
+        "if mountpoint -q /mriya 2>/dev/null; then status=0; fi; fi",
         "if [ \"$status\" -eq 255 ]; then exit 1; fi",
         "exit \"$status\"",
     ] {
@@ -280,12 +281,17 @@ fn mount_cache_command_reports_an_existing_mount_as_success(base_config: SyncCon
 }
 
 #[rstest]
-fn mount_cache_command_creates_directories_only_after_a_successful_mount(base_config: SyncConfig) {
+fn mount_cache_command_creates_directories_on_either_successful_path(base_config: SyncConfig) {
     let command = mount_cache_command(&base_config);
 
     assert!(
-        command.contains("if [ \"$status\" -eq 0 ] && mountpoint -q /mriya 2>/dev/null; then"),
-        "directory creation must be gated on a successful mount: {command}"
+        command.contains("then status=0; fi; fi; if [ \"$status\" -eq 255 ]"),
+        "the final mountpoint check must settle the status first: {command}"
+    );
+    assert!(
+        command.contains("if [ \"$status\" -eq 0 ]; then sudo mkdir -p"),
+        "directory creation must follow the status check, so an already-mounted \
+         path still receives its directories: {command}"
     );
     for subdir in CACHE_SUBDIRECTORIES {
         let expected = format!("/mriya/{subdir}");

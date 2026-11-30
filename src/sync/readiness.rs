@@ -103,6 +103,11 @@ pub struct SshReadinessTimeout {
     pub identity: String,
     /// Total budget the gate was given.
     pub timeout: Duration,
+    /// How long the gate actually ran before it gave up.
+    ///
+    /// This is shorter than `timeout` when a runner's own deadline stopped a
+    /// probe early, such as a benchmark attempt that ran out of time.
+    pub elapsed: Duration,
     /// Number of probe attempts started.
     pub attempts: u32,
     /// The last completed failure, or a phrase when none completed.
@@ -113,12 +118,14 @@ impl fmt::Display for SshReadinessTimeout {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "SSH authentication as {user}@{host}:{port} using {identity} did not succeed \
-             within {timeout:?} after {attempts} attempt(s); last probe: {last_probe}",
+            "SSH authentication as {user}@{host}:{port} using {identity} did not succeed: \
+             the gate ran for {elapsed:?} of its {timeout:?} budget after {attempts} \
+             attempt(s); last probe: {last_probe}",
             user = self.user,
             host = self.host,
             port = self.port,
             identity = self.identity,
+            elapsed = self.elapsed,
             timeout = self.timeout,
             attempts = self.attempts,
             last_probe = self.last_probe
@@ -190,14 +197,20 @@ struct ReadinessTarget {
 }
 
 impl ReadinessTarget {
-    /// Builds the timeout error for `attempts` attempts.
-    fn timeout(&self, attempts: u32, last_probe: Option<&ProbeFailure>) -> SshReadinessError {
+    /// Builds the timeout error for `attempts` attempts that ran for `elapsed`.
+    fn timeout(
+        &self,
+        attempts: u32,
+        last_probe: Option<&ProbeFailure>,
+        elapsed: Duration,
+    ) -> SshReadinessError {
         SshReadinessError::Timeout(Box::new(SshReadinessTimeout {
             user: self.user.clone(),
             host: self.host.clone(),
             port: self.port,
             identity: self.identity.clone(),
             timeout: self.timeout,
+            elapsed,
             attempts,
             last_probe: last_probe
                 .map_or_else(|| String::from("no completed probe"), ToString::to_string),
@@ -294,7 +307,8 @@ impl<R: CommandRunner> Syncer<R> {
             identity,
             timeout: policy.timeout(),
         };
-        let deadline = Instant::now() + policy.timeout();
+        let gate_started = Instant::now();
+        let deadline = gate_started + policy.timeout();
         let mut attempts = 0_u32;
         let mut last_probe = None;
 
@@ -313,7 +327,7 @@ impl<R: CommandRunner> Syncer<R> {
             sleep(pause).await;
         }
 
-        Err(target.timeout(attempts, last_probe.as_ref()))
+        Err(target.timeout(attempts, last_probe.as_ref(), gate_started.elapsed()))
     }
 }
 
