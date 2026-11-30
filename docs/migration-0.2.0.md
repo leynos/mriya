@@ -118,9 +118,7 @@ dotfile, or `mriya.toml`.
   field list is no longer enough. `volume`, `instance_request`, and
   `overwrite_existing_volume_id` remain public. The private state is
   `configured_volume_id`, read through `configured_volume_id()`, and
-  `volume_id_source`, read through `volume_id_source()`. That source replaces
-  the request's previous `environment_volume_id` field, which no longer exists.
-  Build the request with
+  `volume_id_source`, read through `volume_id_source()`. Build the request with
   `InitRequest::new(volume, instance_request, overwrite, source)` when the
   parts are already known, or with
   `InitRequest::from_config_with_source(inputs, source)`, where `inputs` is an
