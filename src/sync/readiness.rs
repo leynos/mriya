@@ -39,9 +39,11 @@ pub(super) const DEFAULT_IDENTITY_DESCRIPTION: &str =
 
 /// Timing for the authenticated readiness gate.
 ///
-/// The defaults match the Scaleway backend's own TCP readiness settings, so the
-/// authenticated gate does not make an operator wait longer than the TCP
-/// pre-gate it follows.
+/// The defaults use the same 300-second budget and five-second interval as the
+/// Scaleway backend's TCP readiness settings, but the gate receives that budget
+/// in addition to the TCP pre-gate. A TCP probe that finishes early simply
+/// leaves the whole 300 seconds to authentication, so the combined readiness
+/// phase can last longer than either wait alone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SshReadinessPolicy {
     /// Delay between probes.
@@ -342,9 +344,10 @@ impl<R: CommandRunner> Syncer<R> {
 
 /// Returns the deadline for the next attempt, or `None` once it is spent.
 ///
-/// The remaining budget becomes the attempt's own deadline, so a single probe
-/// can never run past the gate's deadline. A caller therefore starts no attempt
-/// after the deadline, and no attempt outlives it.
+/// The remaining budget becomes the attempt's own deadline, so a runner that
+/// honours per-call deadlines stops a probe at the gate's deadline. No attempt
+/// starts after the deadline. A runner that ignores the deadline can outlive
+/// it; the gate then rejects that result, but it cannot interrupt the call.
 fn next_attempt_deadline(deadline: Instant) -> Option<std::time::Instant> {
     let remaining = deadline.checked_duration_since(Instant::now())?;
     if remaining.is_zero() {

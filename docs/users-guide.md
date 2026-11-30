@@ -660,12 +660,14 @@ the 30-second request timeout; the SSH phase is bounded by its 2-second
 connection timeout plus the interval. A successful attempt returns before
 sleeping, so the extra interval applies only to failed waits.
 
-The authentication gate bounds itself more tightly. It computes one absolute
-deadline when it starts, gives each probe the remaining budget as its own
-deadline, and never starts a probe once that budget is spent. A probe that is
+The authentication gate computes one absolute deadline when it starts, gives
+each probe the remaining budget as its own deadline, and never starts a probe
+once that budget is spent. It sleeps for the smaller of the five-second
+interval and the remaining budget. With the process-backed runners, a probe
 still running at the deadline is stopped, so the gate cannot overrun by a whole
-interval the way the TCP loop can. It sleeps for the smaller of the five-second
-interval and the remaining budget.
+interval the way the TCP loop can. A runner that ignores per-call deadlines
+cannot be interrupted; the gate rejects a success it returns after the deadline
+but still has to wait for the call to return.
 
 ## Running the integration check
 

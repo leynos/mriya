@@ -342,8 +342,10 @@ proceed into rsync and fail with `Permission denied (publickey)`.
   and before any remote work. It runs `true` as the configured user and treats
   only exit status 0 as ready.
 - Bound the gate by one absolute deadline: 300 seconds, probing every five
-  seconds, matching the TCP settings. Each probe is bounded by the remaining
-  budget, and no probe starts after the deadline.
+  seconds, matching the TCP settings. A probe is bounded by the remaining
+  budget when the runner honours per-call deadlines; a runner that ignores them
+  can outlive the deadline, and the gate rejects that late result. No probe
+  starts after the deadline.
 - Retry every completed non-zero probe, including status 255. Report a timeout
   with the user, host, port, identity, attempt count, and last status and
   stderr.
