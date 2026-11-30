@@ -265,7 +265,10 @@ fn mount_cache_command_reports_an_existing_mount_as_success(base_config: SyncCon
         "if mountpoint -q /mriya 2>/dev/null; then status=0; else",
         "sudo mkdir -p /mriya",
         "sudo mount /dev/vdb /mriya",
-        "if mountpoint -q /mriya 2>/dev/null; then status=0; fi; fi",
+        concat!(
+            "if mountpoint -q /mriya 2>/dev/null; then status=0; ",
+            "elif [ \"$status\" -eq 0 ]; then status=1; fi; fi"
+        ),
         "if [ \"$status\" -eq 255 ]; then exit 1; fi",
         "exit \"$status\"",
     ] {
@@ -285,8 +288,11 @@ fn mount_cache_command_creates_directories_on_either_successful_path(base_config
     let command = mount_cache_command(&base_config);
 
     assert!(
-        command.contains("then status=0; fi; fi; if [ \"$status\" -eq 255 ]"),
-        "the final mountpoint check must settle the status first: {command}"
+        command.contains(concat!(
+            "if mountpoint -q /mriya 2>/dev/null; then status=0; ",
+            "elif [ \"$status\" -eq 0 ]; then status=1; fi; fi;"
+        )),
+        "a successful mount that leaves the path unmounted must report failure: {command}"
     );
     assert!(
         command.contains("if [ \"$status\" -eq 0 ]; then sudo mkdir -p"),

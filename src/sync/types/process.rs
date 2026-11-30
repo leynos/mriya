@@ -120,9 +120,19 @@ fn join_forwarder(
     };
     loop {
         if join_handle.is_finished() {
-            return join_handle
-                .join()
-                .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
+            // Output collection is part of the attempt: a forwarder that only
+            // finishes after the deadline must not turn the attempt into a
+            // success, even when the child itself exited in time.
+            if completed_in_time(Instant::now(), limit) {
+                return join_handle
+                    .join()
+                    .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
+            }
+            kill_group(wait.group);
+            let _forwarder = wait_for_forwarder(join_handle, wait);
+            return Err(SyncError::DeadlineExceeded {
+                program: wait.program.to_owned(),
+            });
         }
         let now = Instant::now();
         if now >= limit {

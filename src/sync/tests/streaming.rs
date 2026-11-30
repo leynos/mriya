@@ -19,6 +19,30 @@ fn run_streaming_script(script: &str) -> Result<CommandOutput, SyncError> {
     StreamingCommandRunner.run("sh", &[OsString::from("-c"), OsString::from(script)])
 }
 
+/// A child that exits in time but whose output arrives after the deadline is
+/// reported as stopped, not as a success.
+///
+/// The shell exits immediately and leaves `sleep` holding the inherited pipe,
+/// so the child's own exit is observed inside the deadline while output
+/// collection is not. Accepting the finished forwarder after the deadline
+/// would let an attempt that outlived its budget report success.
+#[rstest]
+fn deadline_runner_rejects_output_collection_after_the_deadline() {
+    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
+    let result = runner.run(
+        "sh",
+        &[
+            OsString::from("-c"),
+            OsString::from("printf early; sleep 30 & exit 0"),
+        ],
+    );
+
+    assert!(
+        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
+        "output collected after the deadline must not be a success: {result:?}"
+    );
+}
+
 #[rstest]
 fn streaming_runner_captures_output() {
     let output = run_streaming_script("printf out && printf err 1>&2")

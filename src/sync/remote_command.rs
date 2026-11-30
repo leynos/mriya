@@ -84,15 +84,17 @@ fn cache_routing_preamble(config: &SyncConfig) -> String {
 /// Builds the shell command that mounts the cache volume and reports its result.
 ///
 /// The command reports the volume's final state, not the mount command's own
-/// status: it exits 0 when the path is a mount point, whether it already was or
-/// a concurrent mount made it one. Otherwise it creates the mount point and
-/// mounts `/dev/vdb`, then checks the path again.
+/// status: it exits 0 only when the path is a mount point afterwards, whether
+/// it already was or a mount made it one. Otherwise it creates the mount point
+/// and mounts `/dev/vdb`, then checks the path again. A mount that reports
+/// success but leaves the path unmounted is therefore a failure, not a success.
 ///
 /// A failure with status 255 is reported as 1. The SSH client reserves 255 for
 /// its own failures, so a remote 255 would be indistinguishable from a broken
 /// connection and would hide whether the mount ran at all. Every other failure
-/// status is returned unchanged. Mount stderr is not suppressed, so the process
-/// runner forwards it and the captured result carries it.
+/// status is returned unchanged, and a mount that failed while another mount
+/// made the path usable is reported as success. Mount stderr is not suppressed,
+/// so the process runner forwards it and the captured result carries it.
 ///
 /// When `create_cache_directories` is enabled, the subdirectories are created
 /// on either successful path, including an already-mounted volume. Creation is
@@ -113,7 +115,8 @@ pub(crate) fn mount_cache_command(config: &SyncConfig) -> String {
         concat!(
             "if mountpoint -q {path} 2>/dev/null; then status=0; else ",
             "sudo mkdir -p {path} && sudo mount /dev/vdb {path}; status=$?; ",
-            "if mountpoint -q {path} 2>/dev/null; then status=0; fi; fi; ",
+            "if mountpoint -q {path} 2>/dev/null; then status=0; ",
+            "elif [ \"$status\" -eq 0 ]; then status=1; fi; fi; ",
             "if [ \"$status\" -eq 255 ]; then exit 1; fi; ",
             "{create_dirs}",
             "exit \"$status\""
