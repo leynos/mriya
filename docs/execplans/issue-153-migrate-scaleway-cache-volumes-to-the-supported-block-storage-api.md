@@ -695,6 +695,15 @@ substitute and covers every HTTP path named in the acceptance criteria.
   missing-tool guards exit the recipe rather than only a subshell and write to
   stderr, and a contract test covers the no-setsid refusal. The
   unconfirmed-stop test also checks the leader is not a zombie.
+- [x] 2026-11-30: The seventh round required the source mount itself to be
+  verified and the phase status files to fail closed. The migration guide now
+  checks the `mount` exit status, resolves both the requested by-id device and
+  the mounted source with `readlink -f`, and refuses a mismatch; the manifest
+  contract suite extracts those documented checks and runs them against fake
+  `mount`, `findmnt` and `readlink` for the mounted, failed-mount,
+  unidentifiable-source and wrong-source cases. `run_phase` reports and fails a
+  phase when `mktemp` cannot create its status file, and the sentinel exits
+  rather than looping if the status write fails; contract tests cover both.
 
 ## Revision note
 
@@ -817,3 +826,7 @@ Revision 22 (30 November 2026) records the sixth round: fail-closed, escaped-
 record-preserving manifests with dedicated contract tests, a positional phase
 status path with a spaced-TMPDIR test, a required `setsid` check with a
 no-setsid contract, corrected guard exits, and a non-zombie liveness assertion.
+
+Revision 23 (30 November 2026) records the seventh round: verified mount
+identity with fake-tool contract tests, and bounded failures for status-file
+creation and writing.

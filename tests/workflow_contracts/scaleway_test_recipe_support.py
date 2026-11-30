@@ -125,6 +125,19 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
     }
     if mode == "no-setsid":
         env["SETSID_BIN"] = "missing-setsid"
+    if mode == "mktemp-fail":
+        mktemp = fake_dir / "mktemp"
+        mktemp.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        mktemp.chmod(0o755)
+    if mode == "status-write-fail":
+        status_path = tmp_path / "missing-dir" / "status"
+        mktemp = fake_dir / "mktemp"
+        mktemp.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$FAKE_STATUS_PATH\"\n",
+            encoding="utf-8",
+        )
+        mktemp.chmod(0o755)
+        env["FAKE_STATUS_PATH"] = str(status_path)
     if mode == "unconfirmable-stop":
         bash_env = tmp_path / "fake-kill.sh"
         bash_env.write_text(FAKE_KILL, encoding="utf-8")

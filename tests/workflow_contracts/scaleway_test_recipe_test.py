@@ -107,6 +107,22 @@ def test_an_unconfirmed_stop_reports_safe_cleanup_guidance(tmp_path: Path) -> No
         _release_sentinel(tmp_path)
 
 
+def test_a_mktemp_failure_reports_manual_cleanup(tmp_path: Path) -> None:
+    """A phase that cannot create its status file must not start."""
+    result, calls = run_recipe(tmp_path, "mktemp-fail")
+    assert result.returncode == 1, result.stderr
+    assert "cleanup remains incomplete" in result.stderr, result.stderr
+    assert not calls, calls
+
+
+def test_a_status_write_failure_is_bounded(tmp_path: Path) -> None:
+    """A sentinel that cannot write its status must exit, not linger."""
+    result, calls = run_recipe(tmp_path, "status-write-fail")
+    assert result.returncode == 1, result.stderr
+    assert "pre-test janitor sweep failed" in result.stderr, result.stderr
+    assert len(calls) == 1, calls
+
+
 def test_a_spaced_tmpdir_still_delivers_the_phase_status(tmp_path: Path) -> None:
     """The phase status path must survive spaces instead of being word-split."""
     result, calls = run_recipe(tmp_path, "spaced-tmp")

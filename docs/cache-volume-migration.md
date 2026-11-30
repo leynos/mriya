@@ -17,13 +17,21 @@ old volume is left untouched, and Mriya never reformats it.
   the manifest off the volume:
 
   ```bash
-  sudo mount -o ro /dev/disk/by-id/<legacy-device> /mnt/legacy
-  if ! mountpoint -q /mnt/legacy; then
+  sudo mount -o ro /dev/disk/by-id/<legacy-device> /mnt/legacy || {
     echo "the legacy volume did not mount; do not continue" >&2
     exit 1
-  fi
-  if [ -z "$(findmnt -no SOURCE --mountpoint /mnt/legacy)" ]; then
-    echo "the legacy mount has no readable source; do not continue" >&2
+  }
+  expected=$(readlink -f /dev/disk/by-id/<legacy-device>) || {
+    echo "cannot resolve the legacy device; do not continue" >&2
+    exit 1
+  }
+  source=$(findmnt -no SOURCE --mountpoint /mnt/legacy) || {
+    echo "cannot identify the mounted source; do not continue" >&2
+    exit 1
+  }
+  source=$(readlink -f "$source")
+  if [ "$source" != "$expected" ]; then
+    echo "the mounted source is not the intended legacy volume; do not continue" >&2
     exit 1
   fi
   if ! bash -o pipefail -c \
@@ -40,9 +48,11 @@ old volume is left untouched, and Mriya never reformats it.
   sudo umount /mnt/legacy
   ```
 
-  The mount and its source are checked before enumeration. `xargs -0 -r` does
-  not run `sha256sum` for an empty file list, so an empty volume cannot produce
-  a checksum of empty standard input and pass the non-empty check. `pipefail`
+  The mount's exit status is checked, and its resolved source is compared with
+  the resolved legacy device before enumeration, so a failed mount that leaves
+  a different filesystem at the path is refused. `xargs -0 -r` does not run
+  `sha256sum` for an empty file list, so an empty volume cannot produce a
+  checksum of empty standard input and pass the non-empty check. `pipefail`
   makes a failed `find`, such as one that cannot read a subtree, fail the whole
   pipeline instead of writing a partial manifest. Step 5 requires this command
   to succeed and compares the manifest with the migrated volume. A size-only
