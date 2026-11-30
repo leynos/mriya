@@ -42,8 +42,9 @@ fn expected_remote_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
         .chain([
             OsString::from("--rsh"),
             OsString::from(concat!(
-                "ssh -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=no ",
-                "-o UserKnownHostsFile=/dev/null",
+                "\"ssh\" \"-p\" \"2222\" \"-o\" \"BatchMode=yes\" ",
+                "\"-o\" \"StrictHostKeyChecking=no\" ",
+                "\"-o\" \"UserKnownHostsFile=/dev/null\"",
             )),
             OsString::from("--"),
             OsString::from(format!("{source}/")),
@@ -225,3 +226,4 @@ fn sync_succeeds_on_zero_status(base_config: SyncConfig) {
     };
     assert!(syncer.sync(Utf8Path::new("/"), &destination).is_ok());
 }
+// weave: run 'weave explain src/sync/tests/rsync.rs' for per-hunk detail, 'weave check' to verify your resolution
