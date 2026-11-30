@@ -639,6 +639,25 @@ substitute and covers every HTTP path named in the acceptance criteria.
   `make check-fmt`, `make markdownlint` (including spelling), `make nixie`,
   `make test-workflow-contracts` (94 tests) and CodeScene's local delta (no
   issues).
+- [x] 2026-11-30: The third post-merge assessment round separated "signalling
+  is finished" from "the stop is confirmed": `phase_confirmed` is set only when
+  the group is observed gone, `wait_phase` reaps only then, and an unconfirmed
+  stop keeps the phase ID so `require_cleanup` reports manual recovery. The
+  sentinel now closes its standard streams after writing the phase status, so
+  an unreleased sentinel cannot hold a caller's captured pipes open, and the
+  unconfirmed-stop contract test lets the leader stay alive until the recipe
+  has failed and then releases it from the test. The legacy guidance now points
+  at the snapshot export/import steps and says that step 4 records the migrated
+  ID, so running `mriya init --force` afterwards would overwrite it; the
+  migration guide's forced-init paragraph matches. The recipe contract tests
+  were split into `scaleway_test_recipe_support.py` and a test module, and the
+  three interruption cases were grouped into one parameterised test, keeping
+  both files inside the line budget and clearing CodeScene. On this head the
+  full suite passed across invocations (1101 tests in the no-CLI run, the
+  trybuild UI test alone, and the eight CLI tests directly) after two
+  load-induced 600-second timeouts; every test passes when given the queue
+  time. Doctests (73), lint, docs gates, workflow contracts (94) and CodeScene
+  are clean.
 
 ## Revision note
 
@@ -738,3 +757,10 @@ tests, effective-ID and fail-closed lookup checks for forced init,
 migration-guide alignment, and the CodeScene refactors. The full suite (1119
 nextest tests and 73 doctests), lint, docs gates and CodeScene's local delta
 are clean on the repaired head.
+
+Revision 19 (30 November 2026) records the third post-merge assessment round:
+confirmed-versus-finished stop tracking with a bounded unconfirmed-stop test,
+sentinel stream release, corrected migration sequencing, and the contract test
+split and deduplication. Rust tests pass across invocations after two host-load
+timeouts; lint, doctests, docs gates, workflow contracts and CodeScene are
+clean.

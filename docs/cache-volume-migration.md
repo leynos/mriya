@@ -170,8 +170,9 @@ up the file value, an effective `SCW_DEFAULT_VOLUME_ID` and the merged
 effective ID, and refuses a volume identified as legacy with guidance to this
 guide. A lookup failure is surfaced rather than read as safe to replace,
 because a legacy volume may be invisible through the Block Storage API. Move
-the data with the steps in this guide, then rerun `mriya init --force` to
-record a supported replacement.
+the data with steps 1 to 4 in this guide. Step 4 records the migrated volume ID
+directly; do not run `mriya init --force` afterwards, because it would create
+and format another empty volume and replace the migrated ID.
 
 ## Compatibility and price are different questions
 

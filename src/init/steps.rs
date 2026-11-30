@@ -241,9 +241,9 @@ where
                 ConfigStoreError::LegacyVolumeConfigured {
                     volume_id: volume_id.to_owned(),
                     guidance: String::from(concat!(
-                        "create an sbs_5k or sbs_15k replacement with `mriya init`, copy the ",
-                        "cache data from a formatter, then record the new ID; see ",
-                        "docs/cache-volume-migration.md"
+                        "follow the snapshot export/import steps in docs/cache-volume-migration.md; ",
+                        "its step 4 records the migrated volume ID, so do not create another ",
+                        "volume with mriya init afterwards"
                     )),
                 },
             )),
