@@ -34,6 +34,8 @@ pub struct RunContext {
     pub requested_command: Option<String>,
     /// The manifest a recorded scenario produced.
     pub manifest: Option<RunManifest>,
+    /// Keeps the staged source directory alive for the whole scenario.
+    #[expect(dead_code, reason = "held only to keep the temporary directory alive")]
     pub(crate) source_tmp: std::sync::Arc<TempDir>,
 }
 
@@ -59,6 +61,24 @@ pub struct RunFailure {
 pub enum RunResult {
     Success(RemoteCommandOutput),
     Failure(RunFailure),
+}
+
+impl RunContext {
+    /// Rebuilds the context after a step ran the orchestrator on a clone.
+    ///
+    /// The orchestrator takes the backend and runner by clone, so the step
+    /// returns them to the context it also used for its other fields.
+    pub fn after_run(
+        mut self,
+        outcome: RunResult,
+        requested_command: &str,
+        manifest: Option<RunManifest>,
+    ) -> Self {
+        self.outcome = Some(outcome);
+        self.requested_command = Some(requested_command.to_owned());
+        self.manifest = manifest;
+        self
+    }
 }
 
 #[derive(Clone, Debug, Error)]

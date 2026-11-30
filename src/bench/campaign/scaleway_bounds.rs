@@ -69,6 +69,7 @@ pub(super) fn run_bounded(
                 request: call.request,
                 source: call.source,
                 remote_command: call.rendered,
+                staged: false,
             }),
         )
         .await

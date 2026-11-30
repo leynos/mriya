@@ -118,8 +118,19 @@ impl<R: CommandRunner> Syncer<R> {
         path: &Utf8Path,
     ) -> Result<(), SyncError> {
         let escaped = shell_escape::unix::escape(path.as_str().into());
-        self.run_remote_raw(networking, &format!("mkdir -p {escaped}"))
-            .map(|_| ())
+        let output = self.run_remote_raw(networking, &format!("mkdir -p -- {escaped}"))?;
+        if output.exit_code == Some(0) {
+            return Ok(());
+        }
+        let status_text = output
+            .exit_code
+            .map_or_else(|| String::from("unknown"), |code| code.to_string());
+        Err(SyncError::CommandFailure {
+            program: String::from("mkdir"),
+            status: output.exit_code,
+            status_text,
+            stderr: output.stderr,
+        })
     }
 
     /// Exports a staged source's three `MRIYA_SOURCE_*` values remotely.

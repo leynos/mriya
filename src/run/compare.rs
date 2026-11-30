@@ -87,7 +87,7 @@ where
         let (handle, networking) = match self.create_paired_instance(spec.request, recorder).await {
             Ok(created) => created,
             Err(err) => {
-                recorder.finish(err.status(), None, Some(err.to_string()));
+                recorder.finish(err.status(), None, Some(err.manifest_message()));
                 return Err(err);
             }
         };
@@ -100,7 +100,7 @@ where
             .prepare_paired(spec.request, &resources, recorder)
             .await
         {
-            recorder.finish(RunStatus::Failed, None, Some(err.to_string()));
+            recorder.finish(err.status(), None, Some(err.manifest_message()));
             return Err(err);
         }
         self.run_paired_schedule(spec, &resources, recorder).await
@@ -174,7 +174,7 @@ where
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    recorder.finish(err.status(), None, Some(err.to_string()));
+                    recorder.finish(err.status(), None, Some(err.manifest_message()));
                     return Err(err);
                 }
             }
@@ -355,7 +355,7 @@ where
             }
             Err(err) => {
                 recorder.record_teardown(false, Some(err.to_string()));
-                recorder.finish(RunStatus::Failed, None, Some(err.to_string()));
+                recorder.finish(err.status(), None, Some(err.manifest_message()));
                 Err(err)
             }
         }

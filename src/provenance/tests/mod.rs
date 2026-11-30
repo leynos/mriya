@@ -73,6 +73,14 @@ pub(super) fn set_mode(dir: &Path, relative: &str, mode: u32) {
         .expect("the fixture mode");
 }
 
+/// Sets the fixture root directory's Unix mode.
+#[cfg(unix)]
+pub(super) fn set_root_mode(dir: &Path, mode: u32) {
+    fixture_dir(dir)
+        .set_permissions(".", cap_std::fs::Permissions::from_mode(mode))
+        .expect("the fixture root mode");
+}
+
 /// Returns `path`'s Unix permission bits.
 #[cfg(unix)]
 pub(super) fn mode_of(path: &Utf8Path) -> u32 {

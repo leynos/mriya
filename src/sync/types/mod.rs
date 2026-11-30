@@ -6,9 +6,11 @@ use camino::Utf8PathBuf;
 
 use crate::sync::SyncError;
 
+mod deadline;
 mod streaming;
 
-pub use streaming::{DeadlineCommandRunner, StreamingCommandRunner};
+pub use deadline::DeadlineCommandRunner;
+pub use streaming::StreamingCommandRunner;
 
 /// Target for rsync either on a remote host or locally (used for tests).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,6 +84,41 @@ pub trait CommandRunner {
     fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
         self.run(program, args)
     }
+
+    /// Runs `program` after removing `removed` from the child's environment.
+    ///
+    /// The default delegates to [`CommandRunner::run`]; a runner that can set
+    /// the child environment overrides it. This lets a Git probe avoid
+    /// inherited `GIT_DIR`/`GIT_WORK_TREE` selectors without changing the
+    /// parent process environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`CommandRunner::run`].
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[OsString],
+        removed: &[&str],
+    ) -> Result<CommandOutput, SyncError> {
+        let _ = removed;
+        self.run(program, args)
+    }
+
+    /// Runs `program` quietly after removing `removed` from its environment.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`CommandRunner::run_captured`].
+    fn run_captured_with_env(
+        &self,
+        program: &str,
+        args: &[OsString],
+        removed: &[&str],
+    ) -> Result<CommandOutput, SyncError> {
+        let _ = removed;
+        self.run_captured(program, args)
+    }
 }
 
 /// Real command runner that shells out to the host operating system.
@@ -90,13 +127,24 @@ pub struct ProcessCommandRunner;
 
 impl CommandRunner for ProcessCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        let output = Command::new(program)
-            .args(args)
-            .output()
-            .map_err(|err| SyncError::Spawn {
-                program: program.to_owned(),
-                message: err.to_string(),
-            })?;
+        self.run_with_env(program, args, &[])
+    }
+
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[OsString],
+        removed: &[&str],
+    ) -> Result<CommandOutput, SyncError> {
+        let mut command = Command::new(program);
+        command.args(args);
+        for name in removed {
+            command.env_remove(name);
+        }
+        let output = command.output().map_err(|err| SyncError::Spawn {
+            program: program.to_owned(),
+            message: err.to_string(),
+        })?;
 
         Ok(CommandOutput {
             code: output.status.code(),

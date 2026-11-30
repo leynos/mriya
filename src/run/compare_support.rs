@@ -73,7 +73,11 @@ pub(super) fn record_invocation(recorder: &mut RunRecorder<'_>, outcome: Invocat
         .as_ref()
         .ok()
         .and_then(|output| output.exit_code);
-    let error = outcome.result.as_ref().err().map(ToString::to_string);
+    let error = outcome
+        .result
+        .as_ref()
+        .err()
+        .map(crate::run::error::sync_problem);
     recorder.record_invocation(InvocationRecord {
         arm: Some(outcome.arm.name.clone()),
         round: Some(outcome.scheduled.round),

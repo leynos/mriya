@@ -36,37 +36,53 @@ fn the_probe_passes_the_directory_with_git_dash_c() {
     );
 }
 
-#[test]
-fn a_probe_that_cannot_start_git_records_a_reason() {
-    let dir = temp_dir();
-    let path = utf8(&dir);
-    let runner = ScriptedRunner::new();
-    runner.fail_next_spawn("git", "no such program");
-
-    let probe = probe_git_identity(&runner, &path);
-
-    assert!(probe.identity.is_none());
-    let reason = probe
-        .unavailable_reason
-        .expect("the probe should explain the failure");
-    assert!(reason.contains("could not start"), "{reason}");
+/// A scripted probe that cannot produce Git facts, and why.
+struct UnreadableProbe {
+    /// Responses the runner returns, in call order.
+    outputs: Vec<(i32, &'static str, &'static str)>,
+    /// Whether the first call fails to start at all.
+    fail_spawn: bool,
+    /// Text the recorded reason must contain.
+    expected: &'static str,
 }
 
-#[test]
-fn a_git_status_failure_does_not_claim_a_clean_tree() {
+#[rstest::rstest]
+#[case::git_cannot_start(UnreadableProbe {
+    outputs: Vec::new(),
+    fail_spawn: true,
+    expected: "could not start",
+})]
+#[case::status_fails(UnreadableProbe {
+    outputs: vec![(0, "abc123\n", ""), (1, "", "status unavailable")],
+    fail_spawn: false,
+    expected: "status",
+})]
+#[case::head_moves_while_status_reads(UnreadableProbe {
+    outputs: vec![(0, "abc123\n", ""), (0, "", ""), (0, "def456\n", "")],
+    fail_spawn: false,
+    expected: "HEAD changed",
+})]
+fn an_unreadable_probe_records_the_reason(#[case] case: UnreadableProbe) {
     let dir = temp_dir();
     let path = utf8(&dir);
     let runner = ScriptedRunner::new();
-    runner.push_output(Some(0), "abc123\n", "");
-    runner.push_output(Some(1), "", "status unavailable");
+    if case.fail_spawn {
+        runner.fail_next_spawn("git", "no such program");
+    }
+    for (code, stdout, stderr) in &case.outputs {
+        runner.push_output(Some(*code), *stdout, *stderr);
+    }
 
     let probe = probe_git_identity(&runner, &path);
 
-    assert!(probe.identity.is_none());
+    assert!(
+        probe.identity.is_none(),
+        "a failed probe must not report facts it could not read"
+    );
     let reason = probe
         .unavailable_reason
         .expect("the probe should explain the failure");
-    assert!(reason.contains("status"), "{reason}");
+    assert!(reason.contains(case.expected), "{reason}");
 }
 
 #[test]
@@ -124,24 +140,6 @@ fn a_directory_outside_a_repository_records_git_as_absent() {
         .unavailable_reason
         .expect("the probe should explain the failure");
     assert!(reason.contains("did not succeed"), "{reason}");
-}
-
-#[test]
-fn a_head_that_changes_during_the_status_read_is_rejected() {
-    let dir = temp_dir();
-    let path = utf8(&dir);
-    let runner = ScriptedRunner::new();
-    runner.push_output(Some(0), "abc123\n", "");
-    runner.push_output(Some(0), "", "");
-    runner.push_output(Some(0), "def456\n", "");
-
-    let probe = probe_git_identity(&runner, &path);
-
-    assert!(probe.identity.is_none());
-    let reason = probe
-        .unavailable_reason
-        .expect("the probe should explain the mismatch");
-    assert!(reason.contains("HEAD changed"), "{reason}");
 }
 
 #[test]

@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 
 use mockable::{DefaultEnv, Env};
+use shell_escape::unix::escape;
 
 use super::{
     Syncer,
@@ -40,6 +41,9 @@ impl<R: CommandRunner> Syncer<R> {
 
     /// Executes `remote_command` over SSH without applying the working
     /// directory prefix or cache routing preamble.
+    ///
+    /// The configured command deadline still applies: when one is set, the
+    /// command is wrapped in the guest's `timeout`.
     ///
     /// # Errors
     ///
@@ -203,13 +207,13 @@ impl<R: CommandRunner> Syncer<R> {
         port: u16,
         env: &impl Env,
     ) -> Result<String, SyncError> {
-        let opts = self
-            .common_ssh_options(port, env)?
-            .into_iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(" ");
-        Ok(format!("{} {}", self.config.ssh_bin, opts))
+        let mut parts = vec![self.config.ssh_bin.clone()];
+        parts.extend(
+            self.common_ssh_options(port, env)?
+                .into_iter()
+                .map(|arg| escape(arg.to_string_lossy().as_ref().into()).into_owned()),
+        );
+        Ok(parts.join(" "))
     }
 
     /// Wraps `remote_command` in the configured shell invocation.

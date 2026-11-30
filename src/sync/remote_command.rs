@@ -93,17 +93,24 @@ pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .unwrap_or(Duration::ZERO);
-    // Round up so a positive sub-second budget still starts the command.
-    let total = remaining
-        .as_secs()
-        .saturating_add(u64::from(remaining.subsec_nanos() > 0))
-        .max(1);
-    // TERM is sent early enough for KILL to land at the deadline; when there
-    // is no room for that grace, kill directly.
-    let timeout = if total > 5 {
-        format!("timeout --signal=TERM --kill-after=5s {}s", total - 5)
+    if remaining.is_zero() {
+        return String::from("exit 124");
+    }
+    let timeout = if remaining > Duration::from_secs(5) {
+        let term = remaining
+            .checked_sub(Duration::from_secs(5))
+            .unwrap_or(Duration::ZERO);
+        format!(
+            "timeout --signal=TERM --kill-after=5s {}.{:03}s",
+            term.as_secs(),
+            term.subsec_millis()
+        )
     } else {
-        format!("timeout --signal=KILL {total}s")
+        format!(
+            "timeout --signal=KILL {}.{:03}s",
+            remaining.as_secs(),
+            remaining.subsec_millis()
+        )
     };
     format!(
         "{timeout} \"${{SHELL:-/bin/sh}}\" -c {command}",

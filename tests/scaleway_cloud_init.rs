@@ -178,6 +178,7 @@ fn provision_with_cloud_init_and_run(
                 request: &request,
                 source: &source,
                 remote_command: command.as_str(),
+                staged: false,
             })
             .await
     })

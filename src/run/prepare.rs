@@ -3,7 +3,7 @@
 //! Kept apart from the orchestrator's lifecycle so the ordered list of phases
 //! and each phase's failure path can be read as one sequence.
 
-use super::{ObservedRun, RunError, RunOrchestrator, RunPhase, RunRecorder};
+use super::{ObservedRun, RunError, RunOrchestrator, RunPhase, RunRecorder, RunStop};
 use crate::{
     backend::Backend,
     sync::{CommandRunner, SyncError},
@@ -77,14 +77,8 @@ where
         let output = self
             .run_remote_or_destroy(phase, recorder.as_deref_mut())
             .await?;
-        if self.post_workload_command.is_some() {
-            self.check_gate_or_destroy(
-                phase,
-                "before the post-workload hook",
-                recorder.as_deref_mut(),
-            )
+        self.check_gate_or_destroy(phase, "after the workload", recorder.as_deref_mut())
             .await?;
-        }
         let post_stdout = self
             .run_hook_or_destroy(phase, self.post_workload_command.as_deref(), recorder)
             .await?;
@@ -150,11 +144,16 @@ where
                 })
             }
             Err(err) => {
+                let stopped_at_deadline = matches!(&err, SyncError::DeadlineExceeded { .. });
                 let message = self.destroy_with_note(phase.handle, &err, recorder).await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
+                if stopped_at_deadline {
+                    Err(RunStop::Expired.into_error(message))
+                } else {
+                    Err(RunError::Remote {
+                        message,
+                        source: err,
+                    })
+                }
             }
         }
     }

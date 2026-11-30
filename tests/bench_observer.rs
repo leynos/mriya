@@ -227,6 +227,7 @@ fn run_once(
                 request: &request,
                 source: &fixture.source,
                 remote_command: "cargo test",
+                staged: false,
             })
             .await
     });
@@ -319,6 +320,7 @@ fn the_default_observer_changes_nothing_about_the_result() {
                     request: &request,
                     source: &fixture.source,
                     remote_command: "cargo test",
+                    staged: false,
                 })
                 .await
         })
@@ -344,6 +346,7 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
                 request: &request,
                 source: &fixture.source,
                 remote_command: "cargo test",
+                staged: false,
             })
             .await
     });

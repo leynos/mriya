@@ -81,28 +81,29 @@ fn run_five_pairs(
 
 #[then("one instance was created and one destroyed")]
 fn one_instance(compare_context_result: &CompareContextResult) -> Result<(), StepError> {
-    let run = context(compare_context_result)?;
-    if run.backend.create_calls() == 1 && run.backend.destroy_calls() == 1 {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected one create and one destroy, got {} and {}",
-            run.backend.create_calls(),
-            run.backend.destroy_calls()
-        )))
-    }
+    check_lifecycle_calls(compare_context_result, 1, 1)
 }
 
 #[then("no instance was created or destroyed")]
 fn no_instance(compare_context_result: &CompareContextResult) -> Result<(), StepError> {
+    check_lifecycle_calls(compare_context_result, 0, 0)
+}
+
+/// Checks the comparison used exactly the expected lifecycle calls.
+fn check_lifecycle_calls(
+    compare_context_result: &CompareContextResult,
+    expected_creates: u32,
+    expected_destroys: u32,
+) -> Result<(), StepError> {
     let run = context(compare_context_result)?;
-    if run.backend.create_calls() == 0 && run.backend.destroy_calls() == 0 {
+    let creates = run.backend.create_calls();
+    let destroys = run.backend.destroy_calls();
+    if creates == expected_creates && destroys == expected_destroys {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "expected no lifecycle calls, got {} creates and {} destroys",
-            run.backend.create_calls(),
-            run.backend.destroy_calls()
+            "expected {expected_creates} creates and {expected_destroys} destroys, \
+             got {creates} and {destroys}"
         )))
     }
 }

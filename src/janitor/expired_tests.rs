@@ -1,6 +1,6 @@
 //! Behavioural tests for the expiry-tag sweep.
 
-use super::{DEFAULT_SCW_BIN, Janitor, JanitorConfig, JanitorError};
+use super::{DEFAULT_SCW_BIN, Janitor, JanitorConfig, JanitorError, scw::decode_server_volumes};
 use crate::test_support::{ScriptedRunner, json_servers, json_volumes};
 
 /// Returns a server-detail payload with a local root and a Block Storage cache.
@@ -8,7 +8,7 @@ fn expired_server_detail() -> String {
     // The CLI returns the server without the API envelope, with volumes as a
     // list rather than a keyed map.
     String::from(concat!(
-        r#"{"id":"srv-expired","volumes":["#,
+        r#"{"id":"srv-expired","Volumes":["#,
         r#"{"id":"vol-root","boot":true,"volume_type":"l_ssd"},"#,
         r#"{"id":"vol-cache","boot":false,"volume_type":"sbs_volume"}]}"#
     ))
@@ -245,4 +245,22 @@ fn expired_sweep_fails_when_a_root_volume_survives() {
 
     assert!(matches!(err, JanitorError::NotClean { .. }), "{err:?}");
     assert!(err.to_string().contains("vol-root"), "{err}");
+}
+
+#[test]
+fn a_wrapped_server_payload_is_decoded_from_its_envelope() {
+    let volumes = decode_server_volumes(
+        r#"{"server":{"volumes":{"0":{"id":"vol-root","boot":true},"1":{"id":"vol-cache"}}}}"#,
+    )
+    .expect("the wrapped payload should decode");
+
+    assert_eq!(volumes.root.as_deref(), Some("vol-root"));
+    assert_eq!(volumes.non_root, vec![String::from("vol-cache")]);
+}
+
+#[test]
+fn a_malformed_wrapped_payload_is_rejected_rather_than_read_as_empty() {
+    let result = decode_server_volumes(r#"{"server":{"volumes":{"0":{}}}}"#);
+
+    assert!(result.is_err(), "a volume without an id must not decode");
 }

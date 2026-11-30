@@ -214,6 +214,7 @@ fn the_archive_tools_receive_escaped_argument_vectors() {
     let repo = temp_dir();
     let repo_path = utf8(&repo);
     let runner = ScriptedRunner::new();
+    runner.push_output(Some(0), repo_path.as_str(), "");
     runner.push_output(Some(0), "abc123\n", "");
     runner.push_output(Some(0), "", "");
     runner.push_output(Some(0), "", "");
@@ -223,13 +224,13 @@ fn the_archive_tools_receive_escaped_argument_vectors() {
 
     assert!(staged.identity().tree_digest.starts_with("sha256:"));
     let invocations = runner.invocations();
-    assert_eq!(invocations.len(), 4);
+    assert_eq!(invocations.len(), 5);
     let programs = invocations
         .iter()
         .map(|invocation| invocation.program.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(programs, vec!["git", "git", "git", "tar"]);
-    let archive = invocations.get(2).expect("the archive invocation");
+    assert_eq!(programs, vec!["git", "git", "git", "git", "tar"]);
+    let archive = invocations.get(3).expect("the archive invocation");
     assert!(
         archive
             .args
@@ -237,7 +238,7 @@ fn the_archive_tools_receive_escaped_argument_vectors() {
             .any(|arg| arg.to_str() == Some("--format=tar")),
         "archive semantics are explicit"
     );
-    let extract = invocations.get(3).expect("the extraction invocation");
+    let extract = invocations.get(4).expect("the extraction invocation");
     assert!(extract.args.iter().any(|arg| arg.to_str() == Some("-xf")));
     assert!(
         staged
@@ -340,4 +341,20 @@ fn an_export_ignored_committed_path_is_refused_rather_than_silently_omitted() {
         }
         other => panic!("expected an archive omission error, got {other:?}"),
     }
+}
+
+#[test]
+fn a_ref_from_a_subdirectory_is_materialized_from_the_repository_root() {
+    let repo = temp_dir();
+    let repo_path = utf8(&repo);
+    init_repo(
+        &repo_path,
+        &[("root.txt", "root"), ("sub/inner.txt", "inner")],
+    );
+
+    let staged = stage_ref(&repo_path.join("sub"), "HEAD", &ProcessCommandRunner)
+        .expect("the ref should stage from the root");
+
+    assert_eq!(read(staged.root().as_std_path(), "root.txt"), "root");
+    assert_eq!(read(staged.root().as_std_path(), "sub/inner.txt"), "inner");
 }

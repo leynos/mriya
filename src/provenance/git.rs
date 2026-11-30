@@ -14,6 +14,16 @@ use serde::{Deserialize, Serialize};
 use super::ProvenanceError;
 use crate::sync::CommandRunner;
 
+/// Environment variables that can redirect Git away from the selected
+/// directory. They are removed from every Git child process.
+pub(super) const REPOSITORY_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
 /// The Git facts recorded for one source tree.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,68 +77,112 @@ impl GitProbe {
 /// ```
 #[must_use]
 pub fn probe_git_identity<R: CommandRunner>(runner: &R, source: &Utf8Path) -> GitProbe {
-    let commit = match run_git(
-        runner,
-        source,
-        &["rev-parse", "--verify", "HEAD"],
-        "rev-parse",
-    ) {
-        Ok(output) => output.trim().to_owned(),
-        Err(reason) => return GitProbe::unavailable(reason),
-    };
-    if commit.is_empty() {
-        return GitProbe::unavailable(String::from("git rev-parse HEAD returned nothing"));
+    match collect_identity(runner, source) {
+        Ok(identity) => GitProbe {
+            identity: Some(identity),
+            unavailable_reason: None,
+        },
+        Err(reason) => GitProbe::unavailable(reason),
     }
+}
 
-    let status = match run_git(
-        runner,
-        source,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-        "status",
-    ) {
-        Ok(output) => output,
-        // A status that could not be read is not an empty status: an empty one
-        // would claim a clean tree the probe never established.
-        Err(reason) => return GitProbe::unavailable(reason),
-    };
+/// Collects every Git fact the record needs, stopping at the first failure.
+fn collect_identity<R: CommandRunner>(
+    runner: &R,
+    source: &Utf8Path,
+) -> Result<GitIdentity, String> {
+    let commit = read_head(runner, source)?;
+    let status = read_status(runner, source)?;
+    confirm_head(runner, source, &commit)?;
+    let repository_root = read_root(runner, source)?;
+    let dirty_paths = parse_dirty_paths(&status);
+    Ok(GitIdentity {
+        commit,
+        dirty: !dirty_paths.is_empty(),
+        dirty_count: dirty_paths.len(),
+        dirty_paths,
+        repository_root,
+    })
+}
 
-    // A status read while another process changed the checkout describes the
-    // other commit. Reading HEAD again is what makes that mismatch observable.
-    let confirmed = match run_git(
+/// Reads the commit `HEAD` resolves to.
+fn read_head<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
+    let commit = run_git(
         runner,
         source,
         &["rev-parse", "--verify", "HEAD"],
         "rev-parse",
-    ) {
-        Ok(output) => output.trim().to_owned(),
-        Err(reason) => return GitProbe::unavailable(reason),
-    };
-    if confirmed != commit {
-        return GitProbe::unavailable(format!(
-            "HEAD changed while the dirty state was being read ({commit} -> {confirmed})"
+    )?
+    .trim()
+    .to_owned();
+    if commit.is_empty() {
+        return Err(String::from("git rev-parse HEAD returned nothing"));
+    }
+    Ok(commit)
+}
+
+/// Reads the repository root relative to `source`.
+///
+/// The output carries a trailing slash for every non-root source, which is
+/// trimmed so `.` and `..` read naturally in the manifest.
+fn read_root<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
+    let root = run_git(runner, source, &["rev-parse", "--show-cdup"], "rev-parse")?;
+    let trimmed = root.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        Ok(String::from("."))
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
+/// Reads the porcelain status used for the dirty-state facts.
+///
+/// A status that could not be read is an error, never an empty status: an
+/// empty one would claim a clean tree the probe never established.
+fn read_status<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
+    let status = run_git(
+        runner,
+        source,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+        "status",
+    )?;
+    if status.contains('\u{FFFD}') {
+        return Err(String::from(
+            "the dirty-state output contains a path that is not valid UTF-8",
         ));
     }
+    Ok(status)
+}
 
-    let root = match run_git(runner, source, &["rev-parse", "--show-cdup"], "rev-parse") {
-        Ok(output) => output.trim().trim_end_matches('/').to_owned(),
-        Err(reason) => return GitProbe::unavailable(reason),
-    };
-
-    let dirty_paths = parse_dirty_paths(&status);
-    GitProbe {
-        identity: Some(GitIdentity {
-            commit,
-            dirty: !dirty_paths.is_empty(),
-            dirty_count: dirty_paths.len(),
-            dirty_paths,
-            repository_root: if root.is_empty() {
-                String::from(".")
-            } else {
-                root
-            },
-        }),
-        unavailable_reason: None,
+/// Re-reads HEAD and reports a mismatch with the first read.
+///
+/// A status read while another process changed the checkout describes the
+/// other commit. Reading HEAD again is what makes that mismatch observable.
+fn confirm_head<R: CommandRunner>(
+    runner: &R,
+    source: &Utf8Path,
+    commit: &str,
+) -> Result<(), String> {
+    let confirmed = run_git(
+        runner,
+        source,
+        &["rev-parse", "--verify", "HEAD"],
+        "rev-parse",
+    )?
+    .trim()
+    .to_owned();
+    if confirmed == commit {
+        return Ok(());
     }
+    Err(format!(
+        "HEAD changed while the dirty state was being read ({commit} -> {confirmed})"
+    ))
 }
 
 /// Runs one `git -C <dir> ...` command and returns its standard output.
@@ -149,7 +203,7 @@ fn run_git<R: CommandRunner>(
     full_args.push(OsString::from(dir.as_str()));
     full_args.extend(args.iter().map(OsString::from));
 
-    match runner.run_captured("git", &full_args) {
+    match runner.run_captured_with_env("git", &full_args, REPOSITORY_ENV) {
         Ok(output) if output.is_success() => Ok(output.stdout),
         Ok(output) => {
             let stderr = output.stderr.trim();
@@ -224,7 +278,7 @@ pub(super) fn resolve_commit<R: CommandRunner>(
         OsString::from(spec),
     ];
     let output = runner
-        .run("git", &args)
+        .run_captured_with_env("git", &args, REPOSITORY_ENV)
         .map_err(|err| ProvenanceError::Git {
             operation: "rev-parse",
             path: repository.to_path_buf(),

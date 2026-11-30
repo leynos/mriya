@@ -1,7 +1,7 @@
 //! Tree digest tests.
 
 use super::{temp_dir, utf8, write};
-use crate::provenance::{EntryKind, PinnedInputKind, digest_tree};
+use crate::provenance::{EntryKind, PinnedInputKind, TreeDigest, digest_tree};
 
 #[test]
 fn the_same_contents_in_a_different_creation_order_share_a_digest() {
@@ -16,13 +16,19 @@ fn the_same_contents_in_a_different_creation_order_share_a_digest() {
     let right = digest_tree(&utf8(&second)).expect("the second tree should digest");
 
     assert_eq!(left.digest, right.digest);
-    assert!(left.digest.starts_with("sha256:"), "{}", left.digest);
+    assert_eq!(left.file_count, 2);
+    assert_canonical(&left);
+}
+
+/// Checks the digest is a SHA-256 value recorded from sorted raw path bytes.
+fn assert_canonical(digest: &TreeDigest) {
+    assert!(digest.digest.starts_with("sha256:"), "{}", digest.digest);
     assert!(
-        left.entries
+        digest
+            .entries
             .is_sorted_by(|a, b| a.path.as_bytes() <= b.path.as_bytes()),
         "entries must be sorted by raw path bytes"
     );
-    assert_eq!(left.file_count, 2);
 }
 
 #[test]
@@ -149,4 +155,18 @@ fn an_absolute_symlink_records_its_target_without_resolving_it() {
 
     assert_eq!(link.kind, EntryKind::Symlink);
     assert_eq!(link.target.as_deref(), Some("/opt/tool"));
+}
+
+#[cfg(unix)]
+#[test]
+fn changing_the_root_mode_alone_changes_the_digest() {
+    let dir = temp_dir();
+    write(dir.path(), "file.txt", "same");
+    super::set_root_mode(dir.path(), 0o700);
+    let private = digest_tree(&utf8(&dir)).expect("the private tree should digest");
+
+    super::set_root_mode(dir.path(), 0o755);
+    let shared = digest_tree(&utf8(&dir)).expect("the shared tree should digest");
+
+    assert_ne!(private.digest, shared.digest);
 }

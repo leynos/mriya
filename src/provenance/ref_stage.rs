@@ -7,7 +7,7 @@
 
 use std::ffi::OsString;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use tempfile::Builder;
 
 use super::{
@@ -16,7 +16,7 @@ use super::{
     SourceInput,
     StagedSource,
     digest_tree,
-    git::resolve_commit,
+    git::{REPOSITORY_ENV, resolve_commit},
     staging::{StagedTree, assemble, staging_directory},
     utf8_path,
 };
@@ -48,15 +48,16 @@ pub fn stage_ref<R: CommandRunner>(
     }
     validate_reference(reference)?;
 
-    let commit = resolve_commit(runner, repository, reference)?;
-    let committed_paths = reject_gitlinks(runner, repository, &commit)?;
+    let repository_root = repository_root(runner, repository)?;
+    let commit = resolve_commit(runner, &repository_root, reference)?;
+    let committed_paths = reject_gitlinks(runner, &repository_root, &commit)?;
 
     let directory = staging_directory()?;
     let root = utf8_path(directory.path())?;
-    extract_archive(runner, repository, &commit, &root)?;
+    extract_archive(runner, &repository_root, &commit, &root)?;
 
     let digest = digest_tree(&root)?;
-    verify_committed_paths(&digest.entries, &committed_paths, repository, &commit)?;
+    verify_committed_paths(&digest.entries, &committed_paths, &repository_root, &commit)?;
     let probe = GitProbe {
         identity: None,
         unavailable_reason: Some(String::from(
@@ -93,6 +94,46 @@ fn validate_reference(reference: &str) -> Result<(), ProvenanceError> {
     Ok(())
 }
 
+/// Resolves the repository root containing `repository`.
+///
+/// `git ls-tree --full-tree` reports root-relative paths while `git archive`
+/// archives the directory it runs in. Resolving the root first makes both
+/// commands use the same scope.
+fn repository_root<R: CommandRunner>(
+    runner: &R,
+    repository: &Utf8Path,
+) -> Result<Utf8PathBuf, ProvenanceError> {
+    let args = vec![
+        OsString::from("-C"),
+        OsString::from(repository.as_str()),
+        OsString::from("rev-parse"),
+        OsString::from("--show-toplevel"),
+    ];
+    let output = runner
+        .run_captured_with_env("git", &args, REPOSITORY_ENV)
+        .map_err(|err| ProvenanceError::Git {
+            operation: "rev-parse",
+            path: repository.to_path_buf(),
+            message: err.to_string(),
+        })?;
+    if !output.is_success() {
+        return Err(ProvenanceError::Git {
+            operation: "rev-parse",
+            path: repository.to_path_buf(),
+            message: output.stderr.trim().to_owned(),
+        });
+    }
+    let root = output.stdout.trim();
+    if root.is_empty() {
+        return Err(ProvenanceError::Git {
+            operation: "rev-parse",
+            path: repository.to_path_buf(),
+            message: String::from("git rev-parse --show-toplevel returned nothing"),
+        });
+    }
+    Ok(Utf8PathBuf::from(root))
+}
+
 /// Refuses a commit that contains gitlinks and returns its committed paths.
 ///
 /// A gitlink is the tree entry a submodule produces. `git archive` writes such
@@ -113,7 +154,7 @@ fn reject_gitlinks<R: CommandRunner>(
         OsString::from(commit),
     ];
     let output = runner
-        .run_captured("git", &args)
+        .run_captured_with_env("git", &args, REPOSITORY_ENV)
         .map_err(|err| ProvenanceError::Git {
             operation: "ls-tree",
             path: repository.to_path_buf(),
@@ -157,13 +198,14 @@ fn verify_committed_paths(
     repository: &Utf8Path,
     commit: &str,
 ) -> Result<(), ProvenanceError> {
+    let present: std::collections::BTreeSet<&str> = entries
+        .iter()
+        .filter(|entry| entry.kind != super::EntryKind::Directory)
+        .map(|entry| entry.path.as_str())
+        .collect();
     let missing = committed_paths
         .iter()
-        .filter(|path| {
-            !entries
-                .iter()
-                .any(|entry| entry.path == **path && entry.kind != super::EntryKind::Directory)
-        })
+        .filter(|path| !present.contains(path.as_str()))
         .cloned()
         .collect::<Vec<_>>();
     if missing.is_empty() {
@@ -216,6 +258,7 @@ fn extract_archive<R: CommandRunner>(
             repository,
             commit,
             operation: "git archive",
+            removed_env: REPOSITORY_ENV,
         },
     )?;
 
@@ -233,6 +276,7 @@ fn extract_archive<R: CommandRunner>(
             repository,
             commit,
             operation: "tar -xf",
+            removed_env: &[],
         },
     )
 }
@@ -250,6 +294,8 @@ struct ArchiveStep<'a> {
     commit: &'a str,
     /// Operation label used in the error.
     operation: &'a str,
+    /// Environment variables removed from the child.
+    removed_env: &'a [&'a str],
 }
 
 /// Runs one archive step and reports a non-zero status as an archive failure.
@@ -258,7 +304,7 @@ fn run_archive_tool<R: CommandRunner>(
     step: ArchiveStep<'_>,
 ) -> Result<(), ProvenanceError> {
     let output = runner
-        .run(step.program, step.args)
+        .run_captured_with_env(step.program, step.args, step.removed_env)
         .map_err(|err| ProvenanceError::Archive {
             repository: step.repository.to_path_buf(),
             commit: step.commit.to_owned(),

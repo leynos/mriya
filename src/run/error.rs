@@ -81,6 +81,29 @@ where
     },
 }
 
+/// Describes a synchronization failure without command output.
+///
+/// The manifest must not carry stderr, which can include credentials a hook or
+/// tool printed. The full error remains available to the CLI's own reporter.
+pub(crate) fn sync_problem(err: &crate::sync::SyncError) -> String {
+    use crate::sync::SyncError;
+
+    match err {
+        SyncError::InvalidConfig { field } => format!("invalid sync configuration: {field}"),
+        SyncError::HomeUnavailable { path, .. } => {
+            format!("cannot expand SSH identity file `{path}`")
+        }
+        SyncError::MissingSource { path } => format!("sync source missing: {path}"),
+        SyncError::Spawn { program, .. } => format!("{program} could not start"),
+        SyncError::DeadlineExceeded { .. } => String::from("stopped at the declared lifetime"),
+        SyncError::CommandFailure {
+            program,
+            status_text,
+            ..
+        } => format!("{program} exited with status {status_text}"),
+    }
+}
+
 impl<BackendError> RunError<BackendError>
 where
     BackendError: std::error::Error + 'static,
@@ -102,6 +125,33 @@ where
             | Self::Remote { .. }
             | Self::Teardown(_)
             | Self::InvalidCompare { .. } => RunStatus::Failed,
+        }
+    }
+
+    /// Returns a manifest-safe description of this error.
+    ///
+    /// Provider identities and command output are omitted; the category and
+    /// any controlled stop message are enough for a reader to interpret the
+    /// manifest without leaking a credential.
+    #[must_use]
+    pub fn manifest_message(&self) -> String {
+        match self {
+            Self::Provision(_) => String::from("instance provisioning failed"),
+            Self::Wait { .. } => String::from("instance did not become ready"),
+            Self::Provisioning { source, .. } => {
+                format!("cloud-init provisioning failed: {}", sync_problem(source))
+            }
+            Self::ProvisioningTimeout { .. } => String::from("cloud-init provisioning timed out"),
+            Self::Sync { source, .. } => {
+                format!("workspace synchronization failed: {}", sync_problem(source))
+            }
+            Self::Remote { source, .. } => {
+                format!("remote command failed: {}", sync_problem(source))
+            }
+            Self::Teardown(_) => String::from("instance teardown failed"),
+            Self::InvalidCompare { message }
+            | Self::Interrupted { message }
+            | Self::Expired { message } => message.clone(),
         }
     }
 }

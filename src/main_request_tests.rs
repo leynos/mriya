@@ -375,11 +375,7 @@ fn expiry_sets_a_run_id_and_advances_by_the_requested_minutes() {
         .expect("the clock is after the epoch")
         .as_secs();
 
-    crate::commands::apply_expiry(&mut request, 60);
-    let after = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("the clock is after the epoch")
-        .as_secs();
+    crate::commands::apply_expiry_at(&mut request, 60, before);
 
     assert!(
         request
@@ -387,11 +383,9 @@ fn expiry_sets_a_run_id_and_advances_by_the_requested_minutes() {
             .as_deref()
             .is_some_and(|run_id| !run_id.is_empty())
     );
-    let expires = request
-        .expires_at_unix_seconds
-        .expect("the request should carry an expiry");
-    assert!(
-        (before + 3_600..=after + 3_600).contains(&expires),
-        "expected an expiry 3,600 seconds ahead, got {expires} (before {before}, after {after})"
+    assert_eq!(
+        request.expires_at_unix_seconds,
+        Some(before + 3_600),
+        "sixty minutes must add exactly 3,600 seconds"
     );
 }

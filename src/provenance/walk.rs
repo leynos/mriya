@@ -65,11 +65,7 @@ fn record_entry(
     entries: &mut Vec<TreeEntry>,
 ) -> Result<(), ProvenanceError> {
     let relative = context.name.to_owned();
-    let path = if context.prefix.is_empty() {
-        relative.clone()
-    } else {
-        format!("{prefix}/{relative}", prefix = context.prefix)
-    };
+    let path = join_prefix(context.prefix, &relative);
 
     // `symlink_metadata` is the capability API's stat without following a
     // link, so a symlink is recorded as a link rather than as its target.
@@ -83,45 +79,15 @@ fn record_entry(
             })?;
     let mode = permission_bits(&metadata);
     let kind = entry_kind(context.entry, &path)?;
-
-    let tree_entry =
-        match kind {
-            EntryKind::File => {
-                let (sha256, size) = hash_file(context.dir, &relative)?;
-                TreeEntry {
-                    path: path.clone(),
-                    kind,
-                    mode,
-                    size,
-                    sha256: Some(sha256),
-                    target: None,
-                }
-            }
-            EntryKind::Symlink => {
-                let target = context.dir.read_link_contents(&relative).map_err(|err| {
-                    ProvenanceError::Walk {
-                        path: Utf8Path::new(&path).to_path_buf(),
-                        message: err.to_string(),
-                    }
-                })?;
-                TreeEntry {
-                    path: path.clone(),
-                    kind,
-                    mode,
-                    size: u64::try_from(target.as_str().len()).unwrap_or(u64::MAX),
-                    sha256: None,
-                    target: Some(target.into_string()),
-                }
-            }
-            EntryKind::Directory | EntryKind::Other => TreeEntry {
-                path: path.clone(),
-                kind,
-                mode,
-                size: 0,
-                sha256: None,
-                target: None,
-            },
-        };
+    let tree_entry = describe_entry(
+        context.dir,
+        EntryFacts {
+            relative: &relative,
+            path: &path,
+            kind,
+            mode,
+        },
+    )?;
     entries.push(tree_entry);
 
     if kind == EntryKind::Directory {
@@ -136,6 +102,79 @@ fn record_entry(
     }
 
     Ok(())
+}
+
+/// Joins a parent prefix and a bare entry name into a tree path.
+fn join_prefix(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}/{name}")
+    }
+}
+
+/// The facts about one entry that its digest record needs.
+#[derive(Clone, Copy)]
+struct EntryFacts<'a> {
+    /// Bare name the entry has inside its directory.
+    relative: &'a str,
+    /// Full path the record reports.
+    path: &'a str,
+    /// Kind established without following a symlink.
+    kind: EntryKind,
+    /// Permission bits, already masked to the portable range.
+    mode: u32,
+}
+
+/// Builds the digest record for one entry of a known kind.
+///
+/// A file is hashed, a symlink records its target, and any other kind records
+/// neither: there is nothing hashed to cite, so the record leaves those fields
+/// empty rather than implying content it never read.
+fn describe_entry(dir: &Dir, facts: EntryFacts<'_>) -> Result<TreeEntry, ProvenanceError> {
+    let EntryFacts {
+        relative,
+        path,
+        kind,
+        mode,
+    } = facts;
+    match kind {
+        EntryKind::File => {
+            let (sha256, size) = hash_file(dir, relative)?;
+            Ok(TreeEntry {
+                path: path.to_owned(),
+                kind,
+                mode,
+                size,
+                sha256: Some(sha256),
+                target: None,
+            })
+        }
+        EntryKind::Symlink => {
+            let target = dir
+                .read_link_contents(relative)
+                .map_err(|err| ProvenanceError::Walk {
+                    path: Utf8Path::new(path).to_path_buf(),
+                    message: err.to_string(),
+                })?;
+            Ok(TreeEntry {
+                path: path.to_owned(),
+                kind,
+                mode,
+                size: u64::try_from(target.as_str().len()).unwrap_or(u64::MAX),
+                sha256: None,
+                target: Some(target.into_string()),
+            })
+        }
+        EntryKind::Directory | EntryKind::Other => Ok(TreeEntry {
+            path: path.to_owned(),
+            kind,
+            mode,
+            size: 0,
+            sha256: None,
+            target: None,
+        }),
+    }
 }
 
 /// Classifies an entry without following a symlink.
@@ -165,7 +204,7 @@ fn entry_kind(
 
 /// Returns the Unix permission bits, or `0` when the platform does not expose
 /// them.
-fn permission_bits(metadata: &cap_std::fs::Metadata) -> u32 {
+pub(super) fn permission_bits(metadata: &cap_std::fs::Metadata) -> u32 {
     #[cfg(unix)]
     {
         use cap_std::fs::PermissionsExt as _;
@@ -188,15 +227,9 @@ fn hash_file(dir: &Dir, path: &str) -> Result<(String, u64), ProvenanceError> {
         path: Utf8Path::new(path).to_path_buf(),
         message: err.to_string(),
     })?;
-    let size = file
-        .metadata()
-        .map_err(|err| ProvenanceError::Walk {
-            path: Utf8Path::new(path).to_path_buf(),
-            message: err.to_string(),
-        })?
-        .len();
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 8192];
+    let mut size = 0_u64;
     loop {
         let read = file
             .read(&mut buffer)
@@ -212,6 +245,7 @@ fn hash_file(dir: &Dir, path: &str) -> Result<(String, u64), ProvenanceError> {
             message: String::from("read reported more bytes than the buffer holds"),
         })?;
         hasher.update(chunk);
+        size = size.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
     }
     Ok((format!("sha256:{}", hex(&hasher.finalize())), size))
 }

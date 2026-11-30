@@ -83,6 +83,7 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
             request: &request,
             source: &source,
             remote_command: &remote_command,
+            staged: false,
         };
         let output = orchestrator.execute(&inputs).await?;
         return output.exit_code.ok_or(CliError::MissingExitCode);
@@ -99,11 +100,7 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     );
     let staged = match stage_working_tree(&source, &syncer) {
         Ok(staged) => staged,
-        Err(err) => {
-            manifest.set_outcome(RunStatus::Failed, None, Some(err.to_string()));
-            write_manifest(manifest_path, &manifest)?;
-            return Err(CliError::Provenance(err.to_string()));
-        }
+        Err(err) => return Err(staging_failure(manifest_path, &mut manifest, &err)),
     };
     let staged_root = staged.root().to_path_buf();
     manifest.sources.push(staged.identity().clone());
@@ -117,6 +114,7 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         request: &request,
         source: &staged_root,
         remote_command: &remote_command,
+        staged: true,
     };
     let result = {
         let mut recorder = RunRecorder::new(&mut manifest, args.command.clone());
@@ -143,5 +141,24 @@ fn finish_recorded_run(
         (Err(run_err), Err(manifest_err)) => Err(CliError::Manifest(format!(
             "{run_err}; additionally, the manifest could not be written: {manifest_err}"
         ))),
+    }
+}
+
+/// Records a staging failure and returns the error to report.
+fn staging_failure(
+    manifest_path: &str,
+    manifest: &mut RunManifest,
+    err: &mriya::ProvenanceError,
+) -> CliError {
+    manifest.set_outcome(
+        RunStatus::Failed,
+        None,
+        Some(String::from("source staging failed")),
+    );
+    match write_manifest(manifest_path, manifest) {
+        Ok(()) => CliError::Provenance(err.to_string()),
+        Err(manifest_err) => CliError::Manifest(format!(
+            "{err}; additionally, the manifest could not be written: {manifest_err}"
+        )),
     }
 }

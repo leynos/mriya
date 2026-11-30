@@ -465,8 +465,11 @@ and recorded in a versioned JSON manifest.
   selects past-expiry instances, stops the guest, detaches their non-root
   volumes so retained caches survive, deletes the server, and re-lists servers
   and root volumes, exiting non-zero on any residual resource. A server whose
-  root is the configured excluded volume is skipped. `--dry-run` reports
-  without deleting in either sweep mode.
+  root is the configured excluded volume is skipped. A root volume left by a
+  failed delete is reported by the sweep that attempted it; a later sweep does
+  not delete an unowned volume it cannot attribute, so the operator resolves
+  the reported identifier. `--dry-run` reports without deleting in either sweep
+  mode.
 
 ### Scaleway HTTP boundary decision (15 October 2026)
 

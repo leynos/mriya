@@ -139,7 +139,18 @@ pub fn digest_tree(root: &Utf8Path) -> Result<TreeDigest, ProvenanceError> {
     super::walk::walk(&dir, "", &mut entries)?;
     entries.sort_by(|left, right| left.path.as_bytes().cmp(right.path.as_bytes()));
 
-    let canonical = serde_json::to_vec(&entries).map_err(|err| ProvenanceError::Encode {
+    let root_metadata = dir
+        .symlink_metadata(".")
+        .map_err(|err| ProvenanceError::Walk {
+            path: root.to_path_buf(),
+            message: err.to_string(),
+        })?;
+    let root_mode = super::walk::permission_bits(&root_metadata);
+    let canonical = serde_json::to_vec(&serde_json::json!({
+        "root_mode": root_mode,
+        "entries": entries,
+    }))
+    .map_err(|err| ProvenanceError::Encode {
         message: err.to_string(),
     })?;
     let digest = format!("sha256:{}", hex(&Sha256::digest(&canonical)));

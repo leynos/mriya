@@ -11,7 +11,7 @@ use super::{
     ResourceType,
     ScwServer,
     ScwVolume,
-    types::{ServerPayload, ServerVolumes},
+    types::{ServerDetail, ServerVolumes, WrappedServer},
 };
 use crate::sync::{CommandOutput, CommandRunner};
 
@@ -121,19 +121,11 @@ impl<R: CommandRunner> Janitor<R> {
     /// The zone comes from the listed server rather than from config, so a
     /// server discovered in another zone is still deleted in its own zone.
     pub(super) fn delete_server(&self, server: &ScwServer) -> Result<CommandOutput, JanitorError> {
-        let zone_arg = format!("zone={}", server.zone);
-        let args = [
-            "instance",
-            "server",
+        self.server_action(
+            server,
             "delete",
-            server.id.as_str(),
-            zone_arg.as_str(),
-            "with-ip=true",
-            "with-volumes=none",
-            "force-shutdown=true",
-            "--wait",
-        ];
-        self.run_scw(&args, ResourceType::Servers)
+            &["with-ip=true", "with-volumes=none", "force-shutdown=true"],
+        )
     }
 
     /// Lists the Block Storage volumes the janitor may sweep in its zone.
@@ -181,15 +173,7 @@ impl<R: CommandRunner> Janitor<R> {
             "json",
         ];
         let stdout = self.run_scw_json(&args, ResourceType::Servers)?;
-        let payload: ServerPayload =
-            serde_json::from_str(&stdout).map_err(|err| JanitorError::Parse {
-                resource: String::from("server"),
-                message: err.to_string(),
-            })?;
-        Ok(payload
-            .into_detail()
-            .volumes
-            .map_or_else(ServerVolumes::default, partition_volumes))
+        decode_server_volumes(&stdout)
     }
 
     /// Detaches one non-root volume so it survives the server's deletion.
@@ -220,16 +204,7 @@ impl<R: CommandRunner> Janitor<R> {
         &self,
         server: &ScwServer,
     ) -> Result<CommandOutput, JanitorError> {
-        let zone_arg = format!("zone={}", server.zone);
-        let args = [
-            "instance",
-            "server",
-            "stop",
-            server.id.as_str(),
-            zone_arg.as_str(),
-            "--wait",
-        ];
-        self.run_scw(&args, ResourceType::Servers)
+        self.server_action(server, "stop", &[])
     }
 
     /// Deletes an expired server and the volumes still attached to it.
@@ -241,20 +216,65 @@ impl<R: CommandRunner> Janitor<R> {
         &self,
         server: &ScwServer,
     ) -> Result<CommandOutput, JanitorError> {
+        self.server_action(
+            server,
+            "delete",
+            &["with-ip=true", "with-volumes=all", "force-shutdown=true"],
+        )
+    }
+
+    /// Runs one `instance server <subcommand>` action against `server`.
+    ///
+    /// Every server action addresses the server's own zone and waits for the
+    /// provider to report completion, so those two facts live in one place.
+    fn server_action(
+        &self,
+        server: &ScwServer,
+        subcommand: &str,
+        extras: &[&str],
+    ) -> Result<CommandOutput, JanitorError> {
         let zone_arg = format!("zone={}", server.zone);
-        let args = [
+        let mut args = vec![
             "instance",
             "server",
-            "delete",
+            subcommand,
             server.id.as_str(),
             zone_arg.as_str(),
-            "with-ip=true",
-            "with-volumes=all",
-            "force-shutdown=true",
-            "--wait",
         ];
+        args.extend_from_slice(extras);
+        args.push("--wait");
         self.run_scw(&args, ResourceType::Servers)
     }
+}
+
+/// Decodes a server-detail response and partitions its volumes.
+///
+/// A body with a `server` key is the wrapped API shape and its errors are
+/// propagated; anything else is the CLI's direct shape. This selection avoids
+/// an untagged fallback that could turn a malformed wrapped body into an empty
+/// attachment list.
+pub(super) fn decode_server_volumes(stdout: &str) -> Result<ServerVolumes, JanitorError> {
+    let value: serde_json::Value =
+        serde_json::from_str(stdout).map_err(|err| JanitorError::Parse {
+            resource: String::from("server"),
+            message: err.to_string(),
+        })?;
+    let detail: ServerDetail = if value.get("server").is_some() {
+        serde_json::from_value::<WrappedServer>(value)
+            .map(|wrapped| wrapped.server)
+            .map_err(|err| JanitorError::Parse {
+                resource: String::from("server"),
+                message: err.to_string(),
+            })?
+    } else {
+        serde_json::from_value(value).map_err(|err| JanitorError::Parse {
+            resource: String::from("server"),
+            message: err.to_string(),
+        })?
+    };
+    Ok(detail
+        .volumes
+        .map_or_else(ServerVolumes::default, partition_volumes))
 }
 
 /// Splits a server's volume map into its root and non-root volumes.

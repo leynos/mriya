@@ -53,6 +53,7 @@ fn run_with_reporter(
                     request,
                     source: &context.source,
                     remote_command: "echo ok",
+                    staged: false,
                 })
                 .await
         })

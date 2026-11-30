@@ -37,37 +37,22 @@ pub(super) struct ServerVolumes {
     pub(super) non_root: Vec<String>,
 }
 
-/// The `scw instance server get -o json` payload.
-///
-/// The CLI unwraps the API envelope and returns the server directly, while
-/// older versions and the raw API wrap it in `server`. Both shapes are
-/// accepted so a CLI upgrade cannot silently turn every sweep into a skip.
+/// The wrapped API shape of a server-detail response.
 #[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub(super) enum ServerPayload {
-    /// The wrapped API shape.
-    Wrapped {
-        /// The requested server.
-        server: ServerDetail,
-    },
-    /// The unwrapped CLI shape.
-    Direct(ServerDetail),
-}
-
-impl ServerPayload {
-    /// Returns the server detail from either shape.
-    pub(super) fn into_detail(self) -> ServerDetail {
-        match self {
-            Self::Wrapped { server } | Self::Direct(server) => server,
-        }
-    }
+pub(super) struct WrappedServer {
+    /// The requested server.
+    pub(super) server: ServerDetail,
 }
 
 /// The subset of a server's detail this sweep reads.
 #[derive(Debug, Deserialize)]
 pub(super) struct ServerDetail {
     /// Attached volumes; absent when the provider sent none.
-    #[serde(default)]
+    ///
+    /// The CLI emits the capitalized `Volumes` key in some releases; both
+    /// spellings are accepted so a routine sweep cannot silently skip cache
+    /// detachment.
+    #[serde(default, alias = "Volumes")]
     pub(super) volumes: Option<VolumeSet>,
 }
 

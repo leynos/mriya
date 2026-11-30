@@ -92,6 +92,11 @@ pub struct RunInputs<'a> {
     pub source: &'a Utf8Path,
     /// The remote command line.
     pub remote_command: &'a str,
+    /// Whether `source` is a staged tree whose exact bytes should be sent.
+    ///
+    /// A recorded caller sets this after staging. An unstaged working tree
+    /// keeps the ordinary `.gitignore` filter, so an ignored file is never sent.
+    pub staged: bool,
 }
 
 /// The result of a run that also ran the optional benchmark probes.
@@ -351,7 +356,7 @@ where
             }
             Err(err) => {
                 let status = err.status();
-                recorder.finish(status, None, Some(err.to_string()));
+                recorder.finish(status, None, Some(err.manifest_message()));
                 Err(err)
             }
         }

@@ -8,6 +8,7 @@ use mriya::{
     RunRecorder,
     RunStatus,
     sync::Syncer,
+    test_support::ScriptedRunner,
 };
 use rstest_bdd_macros::{given, then, when};
 use tokio::runtime::Runtime;
@@ -52,30 +53,9 @@ fn recorded_run(
 ) -> Result<RunContextResult, StepError> {
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let run_context = run_context_result?;
-    let RunContext {
-        backend,
-        runner,
-        sync_config,
-        request,
-        source,
-        cloud_init_poll_interval_override,
-        cloud_init_wait_timeout_override,
-        source_tmp,
-        ..
-    } = run_context;
-
-    let syncer = Syncer::new(sync_config.clone(), runner.clone())
-        .map_err(RunTestError::from)
-        .map_err(StepError::from)?;
-    let mut orchestrator: RunOrchestrator<ScriptedBackend, mriya::test_support::ScriptedRunner> =
-        RunOrchestrator::new(backend.clone(), syncer);
-    if let Some(interval) = cloud_init_poll_interval_override {
-        orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
-    }
-    if let Some(timeout) = cloud_init_wait_timeout_override {
-        orchestrator = orchestrator.with_cloud_init_wait_timeout(timeout);
-    }
-
+    let orchestrator = orchestrator_for(&run_context)?;
+    let request = run_context.request.clone();
+    let source = run_context.source.clone();
     let mut manifest = RunManifest::new(
         "run-1",
         ManifestMode::Run,
@@ -85,7 +65,6 @@ fn recorded_run(
         .split_whitespace()
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let requested_command = command.clone();
     let result = {
         let mut recorder = RunRecorder::new(&mut manifest, command_vector);
         runtime.block_on(orchestrator.execute_recorded(
@@ -93,32 +72,38 @@ fn recorded_run(
                 request: &request,
                 source: &source,
                 remote_command: &command,
+                staged: true,
             },
             &mut recorder,
         ))
     };
 
-    let result_enum = match result {
+    let outcome = match result {
         Ok(output) => RunResult::Success(output),
         Err(err) => RunResult::Failure(RunFailure {
             kind: RunFailureKind::Other,
             message: err.to_string(),
         }),
     };
+    Ok(Ok(run_context.after_run(outcome, &command, Some(manifest))))
+}
 
-    Ok(Ok(RunContext {
-        backend,
-        runner,
-        sync_config,
-        request,
-        source,
-        cloud_init_poll_interval_override,
-        cloud_init_wait_timeout_override,
-        outcome: Some(result_enum),
-        requested_command: Some(requested_command),
-        manifest: Some(manifest),
-        source_tmp,
-    }))
+/// Builds an orchestrator over the context's scripted doubles.
+fn orchestrator_for(
+    run_context: &RunContext,
+) -> Result<RunOrchestrator<ScriptedBackend, ScriptedRunner>, StepError> {
+    let syncer = Syncer::new(run_context.sync_config.clone(), run_context.runner.clone())
+        .map_err(RunTestError::from)
+        .map_err(StepError::from)?;
+    let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
+        RunOrchestrator::new(run_context.backend.clone(), syncer);
+    if let Some(interval) = run_context.cloud_init_poll_interval_override {
+        orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
+    }
+    if let Some(timeout) = run_context.cloud_init_wait_timeout_override {
+        orchestrator = orchestrator.with_cloud_init_wait_timeout(timeout);
+    }
+    Ok(orchestrator)
 }
 
 #[then("the recorded manifest contains the instance, host and invocation")]
@@ -129,6 +114,14 @@ fn manifest_contains_success_facts(run_context_result: &RunContextResult) -> Res
         .as_ref()
         .ok_or_else(|| StepError::Assertion(String::from("no manifest was recorded")))?;
 
+    check_instance_and_host(manifest)?;
+    check_invocation(manifest)?;
+    check_exact_transfer(run_context)?;
+    check_completed(manifest)
+}
+
+/// Checks the instance and host records the manifest carries.
+fn check_instance_and_host(manifest: &RunManifest) -> Result<(), StepError> {
     let instance = manifest
         .instance
         .as_ref()
@@ -148,32 +141,43 @@ fn manifest_contains_success_facts(run_context_result: &RunContextResult) -> Res
             "unexpected host record: {host:?}"
         )));
     }
+    Ok(())
+}
+
+/// Checks the single successful invocation the recorded manifest carries.
+fn check_invocation(manifest: &RunManifest) -> Result<(), StepError> {
+    let invocation = manifest
+        .invocations
+        .first()
+        .ok_or_else(|| StepError::Assertion(String::from("no invocation was recorded")))?;
     if manifest.invocations.len() != 1 {
         return Err(StepError::Assertion(format!(
             "expected one invocation, got {}",
             manifest.invocations.len()
         )));
     }
-    let invocation = manifest
-        .invocations
-        .first()
-        .ok_or_else(|| StepError::Assertion(String::from("no invocation was recorded")))?;
-    if invocation.exit_code != Some(0) {
-        return Err(StepError::Assertion(format!(
+    if invocation.exit_code == Some(0) {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
             "unexpected invocation: {invocation:?}"
-        )));
+        )))
     }
+}
+
+/// Checks that the staged tree was transferred exactly, not filtered.
+fn check_exact_transfer(run_context: &RunContext) -> Result<(), StepError> {
     let rsync = run_context
         .runner
         .invocations()
         .into_iter()
-        .find(|rsync_invocation| rsync_invocation.program == run_context.sync_config.rsync_bin);
-    let transfer = rsync.ok_or_else(|| {
-        StepError::Assertion(String::from(
-            "the recorded run did not transfer the staged tree",
-        ))
-    })?;
-    let args = transfer
+        .find(|rsync_invocation| rsync_invocation.program == run_context.sync_config.rsync_bin)
+        .ok_or_else(|| {
+            StepError::Assertion(String::from(
+                "the recorded run did not transfer the staged tree",
+            ))
+        })?;
+    let args = rsync
         .args
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -188,6 +192,11 @@ fn manifest_contains_success_facts(run_context_result: &RunContextResult) -> Res
             "a recorded transfer must compare contents: {args:?}"
         )));
     }
+    Ok(())
+}
+
+/// Checks the outcome and teardown of a successful recorded run.
+fn check_completed(manifest: &RunManifest) -> Result<(), StepError> {
     if manifest.outcome.status != RunStatus::Completed {
         return Err(StepError::Assertion(format!(
             "unexpected outcome: {:?}",
@@ -198,12 +207,13 @@ fn manifest_contains_success_facts(run_context_result: &RunContextResult) -> Res
         .teardown
         .as_ref()
         .ok_or_else(|| StepError::Assertion(String::from("teardown was not recorded")))?;
-    if !teardown.succeeded {
-        return Err(StepError::Assertion(String::from(
+    if teardown.succeeded {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(String::from(
             "teardown was recorded as failed",
-        )));
+        )))
     }
-    Ok(())
 }
 
 #[then("the recorded manifest reports a failed run")]

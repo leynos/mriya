@@ -166,5 +166,53 @@ fn ensuring_a_remote_directory_sends_mkdir_p() {
         .last()
         .map(|arg| arg.to_string_lossy().into_owned())
         .expect("the remote payload");
-    assert!(payload.contains("mkdir -p /remote/path"), "{payload}");
+    assert!(payload.contains("mkdir -p -- /remote/path"), "{payload}");
+}
+
+#[test]
+fn a_failed_remote_directory_creation_is_an_error() {
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(1), "", "not a directory");
+    let syncer = Syncer::new(base_config(), runner).expect("config should validate");
+
+    let error = syncer
+        .ensure_remote_directory(&networking(), Utf8Path::new("/remote/path"))
+        .expect_err("a failed mkdir must fail");
+
+    assert!(error.to_string().contains("mkdir"), "{error}");
+    assert!(error.to_string().contains("not a directory"), "{error}");
+}
+
+#[test]
+fn the_remote_shell_quotes_an_identity_path_with_spaces() {
+    let mut config = base_config();
+    config.ssh_identity_file = Some(String::from("/home/user/My Keys/id_ed25519"));
+    let runner = ScriptedRunner::new();
+    let syncer = Syncer::new(config, runner).expect("config should validate");
+    let destination = SyncDestination::Remote {
+        user: String::from("ubuntu"),
+        host: String::from("1.2.3.4"),
+        port: 22,
+        path: Utf8PathBuf::from("/remote/path"),
+    };
+    let source_dir = TempDir::new().expect("temp dir");
+    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
+
+    let args = syncer
+        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
+        .expect("args should build");
+    let rsh = args
+        .windows(2)
+        .find(|pair| {
+            pair.first()
+                .is_some_and(|arg| arg.to_string_lossy() == "--rsh")
+        })
+        .and_then(|pair| pair.get(1))
+        .map(|value| value.to_string_lossy().into_owned())
+        .expect("the remote shell value");
+
+    assert!(
+        rsh.contains("'/home/user/My Keys/id_ed25519'"),
+        "the identity path must stay one shell word: {rsh}"
+    );
 }

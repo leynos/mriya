@@ -151,7 +151,7 @@ where
                         started_at,
                         finished_at,
                         exit_code: None,
-                        error: Some(err.to_string()),
+                        error: Some(crate::run::error::sync_problem(&err)),
                     });
                     active.record_invocation(invocation);
                 }
@@ -248,11 +248,16 @@ where
         match outcome {
             Ok(()) => Ok(()),
             Err(CloudInitFailure::Command(err)) => {
+                let stopped_at_deadline = matches!(&err, SyncError::DeadlineExceeded { .. });
                 let message = self.destroy_with_note(phase.handle, &err, recorder).await;
-                Err(RunError::Provisioning {
-                    message,
-                    source: err,
-                })
+                if stopped_at_deadline {
+                    Err(RunStop::Expired.into_error(message))
+                } else {
+                    Err(RunError::Provisioning {
+                        message,
+                        source: err,
+                    })
+                }
             }
             Err(CloudInitFailure::Timeout) => {
                 let timeout_message = format!(

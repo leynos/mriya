@@ -116,7 +116,14 @@ pub(crate) fn build_backend_and_request_with(
     overrides: &RunOverrides,
     env: &impl mockable::Env,
 ) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
-    let backend = ScalewayBackend::new_with_env(scaleway_config.clone(), env)
+    // An explicit CLI cloud-init source replaces the configured one, so the
+    // configured file must not be read (or fail) first.
+    let mut effective = scaleway_config.clone();
+    if overrides.cloud_init.is_some() || overrides.cloud_init_file.is_some() {
+        effective.cloud_init_user_data = None;
+        effective.cloud_init_user_data_file = None;
+    }
+    let backend = ScalewayBackend::new_with_env(effective, env)
         .map_err(|err| CliError::Backend(err.to_string()))?;
     let mut request = backend
         .default_request_with_env(env)
@@ -155,7 +162,12 @@ pub(crate) fn apply_expiry(request: &mut InstanceRequest, minutes: u32) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    let expires = now.saturating_add(u64::from(minutes).saturating_mul(60));
+    apply_expiry_at(request, minutes, now);
+}
+
+/// Applies the run identifier and expiry relative to `now_unix`.
+pub(crate) fn apply_expiry_at(request: &mut InstanceRequest, minutes: u32, now_unix: u64) {
+    let expires = now_unix.saturating_add(u64::from(minutes).saturating_mul(60));
     request.run_id = Some(mriya::provenance::run_id());
     request.expires_at_unix_seconds = Some(expires);
 }
