@@ -80,24 +80,76 @@ fn provider_error() -> Reply {
     }
 }
 
-/// Checks snapshot mapping and paginated GET request details through the SDK
-/// DTO.
+/// One listing shape `fetch_instance` must map, with what it must yield.
+struct FetchCase {
+    /// Provider listing the poll receives.
+    listing: Reply,
+    /// Handle naming the instance that listing describes.
+    handle: InstanceHandle,
+    /// Identifier the snapshot must carry.
+    id: &'static str,
+    /// Action the snapshot must carry.
+    action: &'static str,
+    /// Public address the snapshot must carry.
+    address: &'static str,
+}
+
+impl FetchCase {
+    /// Builds the synthetic listing case.
+    fn synthetic() -> Self {
+        Self {
+            listing: listed_instance(),
+            handle: handle(),
+            id: "id",
+            action: "reboot",
+            address: "127.0.0.1",
+        }
+    }
+
+    /// Builds the recorded SBS-rooted listing case.
+    fn recorded() -> Self {
+        Self {
+            listing: recorded_sbs_listing(),
+            handle: recorded_handle(),
+            id: "srv-sbs-recorded",
+            action: "poweroff",
+            address: "192.0.2.10",
+        }
+    }
+}
+
+/// Scenario: polling maps a listing into the snapshot it consumes, for both the
+/// synthetic and the recorded SBS-rooted shape.
+///
+/// Invariant: each request is an authenticated GET against the substitutable
+/// base with the instance filter, a page size of one, and an increasing page
+/// number. The recorded shape adds a root entry with no `name` and
+/// `size: null`, which must not change the mapped snapshot.
 #[rstest]
+#[case::synthetic(FetchCase::synthetic())]
+#[case::recorded(FetchCase::recorded())]
 #[tokio::test]
 async fn fetch_instance_maps_the_provider_snapshot(
     mut backend_fixture: ScalewayBackend,
-    handle: InstanceHandle,
+    #[case] case: FetchCase,
 ) -> Result<()> {
-    let stub = StubApi::start(vec![listed_instance(), empty_list()]).await?;
+    let FetchCase {
+        listing,
+        handle,
+        id,
+        action,
+        address,
+    } = case;
+    let stub = StubApi::start(vec![listing, empty_list()]).await?;
     backend_fixture.instance_api_base.clone_from(&stub.base_url);
     let snapshot = backend_fixture
         .fetch_instance(&handle)
         .await?
         .context("instance missing")?;
-    assert_eq!(snapshot.id.as_str(), "id");
+    assert_eq!(snapshot.id.as_str(), id);
     assert_eq!(snapshot.state.as_str(), "running");
-    assert_eq!(snapshot.allowed_actions, vec![Action::from("reboot")]);
-    assert_eq!(snapshot.public_ip.as_deref(), Some("127.0.0.1"));
+    assert_eq!(snapshot.allowed_actions, vec![Action::from(action)]);
+    assert_eq!(snapshot.public_ip.as_deref(), Some(address));
     let requests = stub.finish().await?;
     assert_eq!(requests.len(), 2);
     for (index, request) in requests.iter().enumerate() {
@@ -112,49 +164,12 @@ async fn fetch_instance_maps_the_provider_snapshot(
         let query = url
             .query_pairs()
             .collect::<std::collections::BTreeMap<_, _>>();
-        assert_eq!(query.get("servers").map(AsRef::as_ref), Some("id"));
+        assert_eq!(query.get("servers").map(AsRef::as_ref), Some(id));
         assert_eq!(query.get("per_page").map(AsRef::as_ref), Some("1"));
         assert_eq!(
             query.get("page").map(AsRef::as_ref),
             Some((index + 1).to_string().as_str())
         );
-    }
-    Ok(())
-}
-
-/// Scenario: polling reads a recorded SBS-rooted listing.
-///
-/// Invariant: the full provider shape, whose root entry omits `name` and
-/// reports `size: null`, maps into the snapshot polling consumes without a
-/// separate model.
-#[rstest]
-#[tokio::test]
-async fn fetch_instance_maps_the_recorded_sbs_listing(
-    mut backend_fixture: ScalewayBackend,
-) -> Result<()> {
-    let stub = StubApi::start(vec![recorded_sbs_listing(), empty_list()]).await?;
-    backend_fixture.instance_api_base.clone_from(&stub.base_url);
-    let snapshot = backend_fixture
-        .fetch_instance(&recorded_handle())
-        .await?
-        .context("instance missing")?;
-    assert_eq!(snapshot.id.as_str(), "srv-sbs-recorded");
-    assert_eq!(snapshot.state.as_str(), "running");
-    assert_eq!(snapshot.allowed_actions, vec![Action::from("poweroff")]);
-    assert_eq!(snapshot.public_ip.as_deref(), Some("192.0.2.10"));
-    let requests = stub.finish().await?;
-    assert_eq!(requests.len(), 2);
-    for request in &requests {
-        let url = request_url(request)?;
-        assert_eq!(url.path(), "/instance/v1/zones/zone/servers");
-        let query = url
-            .query_pairs()
-            .collect::<std::collections::BTreeMap<_, _>>();
-        assert_eq!(
-            query.get("servers").map(AsRef::as_ref),
-            Some("srv-sbs-recorded")
-        );
-        assert_eq!(query.get("per_page").map(AsRef::as_ref), Some("1"));
     }
     Ok(())
 }

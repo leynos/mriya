@@ -6,6 +6,13 @@ exist to keep the parser honest about the shape the provider returns: the root
 volume entry has no `name`, reports `size: null`, and carries fields this
 client does not read.
 
+> [!IMPORTANT]
+> These are **reconstructed**, not captured, fixtures. No Scaleway credentials
+> were available where they were written, so live capture is outstanding. The
+> `-recorded` suffix names the shape they model, not their provenance. Issue
+> [#177](https://github.com/leynos/mriya/issues/177) keeps the live-capture
+> criterion open until the procedure below is run.
+
 ## Intended capture
 
 | Field          | Value                                         |
