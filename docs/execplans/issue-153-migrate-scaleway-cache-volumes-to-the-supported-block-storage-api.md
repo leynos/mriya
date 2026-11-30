@@ -770,6 +770,14 @@ substitute and covers every HTTP path named in the acceptance criteria.
   strips all of them with `[[:space:]]*`. The fake `dumpe2fs` emits the real
   multi-space form, so the contract exercises the parser rather than a
   single-space simplification.
+- [x] 2026-11-30: The fifteenth round required a separate `needs_recovery`
+  check and an exact clean state. Both verification paths read the superblock
+  features with `dumpe2fs -h` and refuse a `needs_recovery` flag, and accept
+  only the exact state `clean`, not `clean with errors`. The contract suite
+  fakes both cases, and a new test builds a real ext4 image with `mke2fs`,
+  checks the clean image passes the documented parser, marks it
+  `needs_recovery` with `debugfs -w -R "feature needs_recovery"`, and checks it
+  is refused. `typos.local.toml` now exempts the `mke2fs` tool name.
 
 ## Revision note
 
@@ -925,3 +933,6 @@ the read-only mounts and the unclean-state contract test.
 
 Revision 31 (30 November 2026) records the `dumpe2fs` whitespace fix and its
 realistic fake.
+
+Revision 32 (30 November 2026) records the separate `needs_recovery` refusal,
+the exact `clean` state, and the real ext4 image contract.

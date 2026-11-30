@@ -20,9 +20,17 @@ old volume is left untouched, and Mriya never reformats it.
   state=$(sudo dumpe2fs -h /dev/disk/by-id/<legacy-device> 2>/dev/null \
     | sed -n 's/^Filesystem state:[[:space:]]*//p')
   case "$state" in
-    clean*) ;;
+    clean) ;;
     *)
       echo "the legacy filesystem is not clean; recover it, unmount cleanly and re-snapshot" >&2
+      exit 1
+      ;;
+  esac
+  features=$(sudo dumpe2fs -h /dev/disk/by-id/<legacy-device> 2>/dev/null \
+    | sed -n 's/^Filesystem features:[[:space:]]*//p')
+  case " $features " in
+    *" needs_recovery "*)
+      echo "the legacy journal needs recovery; recover it, unmount cleanly and re-snapshot" >&2
       exit 1
       ;;
   esac
@@ -64,26 +72,27 @@ old volume is left untouched, and Mriya never reformats it.
   `ro,noload`: the legacy volume must be cleanly unmounted before it is
   snapshotted, so its journal is clean and `ro` alone could still replay a
   journal and write to the device. `dumpe2fs -h` checks the offline
-  superblock's state before each mount: `e2fsck -fn` can skip pending journal
-  recovery and still exit zero, so the state check is the reliable signal. A
-  `dumpe2fs` state other than `clean` stops the procedure. `e2fsck -fn` then
-  checks the clean filesystem for other errors, because a dirty filesystem can
-  mount read-only with `noload` and expose an inconsistent view. If the check
-  or a mount reports that recovery is needed, do not use that copy; recover the
-  filesystem read-write, unmount it cleanly, and repeat the snapshot or the
-  replacement creation. The mount's exit status is checked, and its resolved
-  source is compared with the resolved legacy device before enumeration, so a
-  failed mount that leaves a different filesystem at the path is refused. The
-  script records regular-file checksums and every non-file entry as a
-  NUL-delimited type, path and symlink target, with `xargs -0 -r` so an empty
-  file list cannot hash standard input. NUL delimiters make the records
-  unambiguous even when a path or target contains the characters another field
-  uses. `pipefail` makes a failed `find`, such as one that cannot read a
-  subtree, fail the command instead of writing a partial manifest. Step 5
-  requires this command to succeed and compares the manifest with the migrated
-  volume. A size-only check can pass for an empty or incomplete cache, so it is
-  not sufficient evidence. Keep the manifest on the machine that will run
-  `mriya run`; if it was recorded on a temporary guest, copy it there, for
+  superblock's state and features before each mount: `e2fsck -fn` can skip
+  pending journal recovery and still exit zero, and a `clean` state alone does
+  not prove the journal is clean, so the `needs_recovery` feature is refused
+  separately. A state other than the exact value `clean` stops the procedure.
+  `e2fsck -fn` then checks the clean filesystem for other errors, because a
+  dirty filesystem can mount read-only with `noload` and expose an inconsistent
+  view. If the check or a mount reports that recovery is needed, do not use
+  that copy; recover the filesystem read-write, unmount it cleanly, and repeat
+  the snapshot or the replacement creation. The mount's exit status is checked,
+  and its resolved source is compared with the resolved legacy device before
+  enumeration, so a failed mount that leaves a different filesystem at the path
+  is refused. The script records regular-file checksums and every non-file
+  entry as a NUL-delimited type, path and symlink target, with `xargs -0 -r` so
+  an empty file list cannot hash standard input. NUL delimiters make the
+  records unambiguous even when a path or target contains the characters
+  another field uses. `pipefail` makes a failed `find`, such as one that cannot
+  read a subtree, fail the command instead of writing a partial manifest. Step
+  5 requires this command to succeed and compares the manifest with the
+  migrated volume. A size-only check can pass for an empty or incomplete cache,
+  so it is not sufficient evidence. Keep the manifest on the machine that will
+  run `mriya run`; if it was recorded on a temporary guest, copy it there, for
   example with `scp user@guest:~/mriya-cache.manifest .`.
 - The legacy volume must not be attached when it is snapshotted. Unmount the
   filesystem from inside the guest over SSH and verify that the mount point is
@@ -209,9 +218,17 @@ On that guest, run the same checks and the manifest script:
 state=$(sudo dumpe2fs -h /dev/disk/by-id/<replacement-device> 2>/dev/null \
   | sed -n 's/^Filesystem state:[[:space:]]*//p')
 case "$state" in
-  clean*) ;;
+  clean) ;;
   *)
     echo "the replacement filesystem is not clean; recover it and repeat the replacement creation" >&2
+    exit 1
+    ;;
+esac
+features=$(sudo dumpe2fs -h /dev/disk/by-id/<replacement-device> 2>/dev/null \
+  | sed -n 's/^Filesystem features:[[:space:]]*//p')
+case " $features " in
+  *" needs_recovery "*)
+    echo "the replacement journal needs recovery; recover it and repeat the replacement creation" >&2
     exit 1
     ;;
 esac

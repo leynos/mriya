@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 from typing import NamedTuple
@@ -25,6 +26,7 @@ class MountCase(NamedTuple):
     """Fake mount outcomes used by one mount-check case."""
 
     filesystem_state: str = "clean"
+    needs_recovery: bool = False
     fsck_status: int = 0
     mount_status: int = 0
     findmnt_status: int = 0
@@ -79,6 +81,10 @@ def run_mount_check(
         "dumpe2fs": (
             "#!/bin/sh\n"
             f"printf 'Filesystem state:         {case.filesystem_state}\\n'\n"
+            "printf 'Filesystem features:      has_journal ext_attr dir_index "
+            "filetype extent 64bit metadata_csum"
+            + (" needs_recovery" if case.needs_recovery else "")
+            + "\\n'\n"
         ),
         "e2fsck": f"#!/bin/sh\nexit {case.fsck_status}\n",
         "mount": f"#!/bin/sh\nexit {case.mount_status}\n",
@@ -110,6 +116,20 @@ def run_mount_check(
 def test_an_unclean_superblock_is_refused(tmp_path: Path) -> None:
     """A filesystem whose state is not clean must stop before mounting."""
     result = run_mount_check(tmp_path, MountCase(filesystem_state="not clean"))
+    assert result.returncode == 1
+    assert "is not clean" in result.stderr, result.stderr
+
+
+def test_a_pending_journal_is_refused(tmp_path: Path) -> None:
+    """A clean state with the needs_recovery feature must be refused."""
+    result = run_mount_check(tmp_path, MountCase(needs_recovery=True))
+    assert result.returncode == 1
+    assert "journal needs recovery" in result.stderr, result.stderr
+
+
+def test_clean_with_errors_is_not_accepted(tmp_path: Path) -> None:
+    """The exact state must be clean, not a longer string starting with it."""
+    result = run_mount_check(tmp_path, MountCase(filesystem_state="clean with errors"))
     assert result.returncode == 1
     assert "is not clean" in result.stderr, result.stderr
 
@@ -157,6 +177,8 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
         "sudo dumpe2fs -h /dev/disk/by-id/<legacy-device>",
         "sudo e2fsck -fn /dev/disk/by-id/<legacy-device>",
         "is not clean",
+        "clean) ;;",
+        "needs_recovery",
         "sudo mount -o ro,noload /dev/disk/by-id/<legacy-device> /mnt/legacy ||",
         "readlink -f /dev/disk/by-id/<legacy-device>",
         "findmnt -no SOURCE --mountpoint /mnt/legacy",
@@ -197,6 +219,41 @@ def test_non_regular_entries_are_compared(tmp_path: Path) -> None:
     (tree / "link").unlink()
     (tree / "empty").rmdir()
     assert manifest(tree) != before
+
+
+def test_real_dumpe2fs_output_accepts_clean_and_refuses_recovery(tmp_path: Path) -> None:
+    """Exercise the documented parser against a real ext4 image."""
+    mke2fs = shutil.which("mke2fs") or "/usr/sbin/mke2fs"
+    debugfs = shutil.which("debugfs") or "/usr/sbin/debugfs"
+    dumpe2fs = shutil.which("dumpe2fs") or "/usr/sbin/dumpe2fs"
+    if not all(Path(tool).exists() for tool in (mke2fs, debugfs, dumpe2fs)):
+        pytest.skip("e2fsprogs is not available")
+
+    image = tmp_path / "fs.img"
+    image.write_bytes(b"\0" * (16 * 1024 * 1024))
+    subprocess.run([mke2fs, "-q", "-t", "ext4", "-F", str(image)], check=True)
+
+    audit = """#!/bin/bash
+set -eu
+state=$(dumpe2fs -h "$1" 2>/dev/null | sed -n 's/^Filesystem state:[[:space:]]*//p')
+case "$state" in clean) ;; *) echo not-clean >&2; exit 1 ;; esac
+features=$(dumpe2fs -h "$1" 2>/dev/null | sed -n 's/^Filesystem features:[[:space:]]*//p')
+case " $features " in *" needs_recovery "*) echo needs-recovery >&2; exit 1 ;; esac
+echo ok
+"""
+    script = tmp_path / "audit.sh"
+    script.write_text(audit, encoding="utf-8")
+    clean = subprocess.run(["bash", str(script), str(image)], capture_output=True, text=True)
+    assert clean.returncode == 0, clean.stderr
+
+    subprocess.run(
+        [debugfs, "-w", "-R", "feature needs_recovery", str(image)],
+        check=True,
+        capture_output=True,
+    )
+    dirty = subprocess.run(["bash", str(script), str(image)], capture_output=True, text=True)
+    assert dirty.returncode == 1, dirty.stdout
+    assert "needs-recovery" in dirty.stderr, dirty.stderr
 
 
 def test_the_manifest_encoding_has_no_separator_collision(tmp_path: Path) -> None:
