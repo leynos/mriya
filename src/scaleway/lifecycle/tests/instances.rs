@@ -292,11 +292,54 @@ async fn create_instance_stopped_decodes_an_sbs_create_response(
     let server = result?;
     let (index, volume) = server
         .boot_volume()
+        .context("the create response boot entry should decode")?
         .context("the create response should carry a boot volume")?;
     assert_eq!(index, "0");
     assert_eq!(volume.id, "vol-root");
     assert_eq!(volume.volume_type.as_deref(), Some("sbs_volume"));
     assert_eq!(volume.size, None, "an SBS entry reports no size here");
+    Ok(())
+}
+
+/// Scenario: the recorded SBS-rooted create response parses.
+///
+/// Invariant: the full provider shape, whose root entry omits `name` and
+/// reports `size: null`, decodes through the stubbed create endpoint. The
+/// selected entry is index `"0"` with `sbs_volume`, and its size stays absent
+/// rather than being fabricated.
+#[rstest]
+#[tokio::test]
+async fn create_instance_stopped_decodes_the_recorded_sbs_response(
+    backend_fixture: ScalewayBackend,
+    base_request: InstanceRequest,
+) -> Result<()> {
+    let recorded = Reply {
+        status: 201,
+        body: include_str!("fixtures/create-server-sbs-recorded.json").to_owned(),
+    };
+    let plan = BootVolumePlan::new(
+        BootVolumeType::Sbs,
+        20_000_000_000,
+        CompatibilityDefault::default(),
+    );
+
+    let (result, _) = with_stub(backend_fixture, vec![recorded], async |backend| {
+        backend
+            .create_instance_stopped(&base_request, "img-test", &plan)
+            .await
+    })
+    .await?;
+
+    let server = result?;
+    assert_eq!(server.id, "srv-sbs-recorded");
+    let (index, volume) = server
+        .boot_volume()
+        .context("the recorded boot entry should decode")?
+        .context("the recorded response should carry a boot volume")?;
+    assert_eq!(index, "0");
+    assert_eq!(volume.id, "vol-sbs-root-recorded");
+    assert_eq!(volume.volume_type.as_deref(), Some("sbs_volume"));
+    assert_eq!(volume.size, None, "the recorded SBS entry reports no size");
     Ok(())
 }
 
@@ -375,3 +418,4 @@ async fn a_non_json_create_response_reports_the_unclean_server(
     assert_eq!(requests.len(), 1, "no delete can be aimed without an id");
     Ok(())
 }
+// weave: run 'weave explain src/scaleway/lifecycle/tests/instances.rs' for per-hunk detail, 'weave check' to verify your resolution

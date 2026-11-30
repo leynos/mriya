@@ -11,10 +11,12 @@
 //! attached to a cache volume or powered on. The `user_data` lifecycle module
 //! owns that call.
 //!
-//! The response is decoded with a local minimal model rather than the SDK's
-//! `ScalewayInstance`. The SDK type drops the `boot` flag on volume entries,
-//! which is exactly the field that identifies the root volume, so it cannot
-//! answer the question this module asks.
+//! The response is decoded with a local model rather than the SDK's
+//! `ScalewayInstance`. That type requires every volume entry to carry a
+//! `name` and a numeric `size`, but an SBS root entry omits `name` and reports
+//! `size: null`. The local model requires only the server fields lifecycle
+//! decisions read, and keeps volume entries as raw JSON until a caller selects
+//! the one it needs.
 
 use std::collections::HashMap;
 
@@ -151,7 +153,7 @@ pub(in crate::scaleway) struct CreatedServer {
     /// Provider-reported state, normally `stopped`.
     pub(in crate::scaleway) state: String,
     /// Actions the provider currently permits.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) allowed_actions: Vec<String>,
     /// Public IPv4 address, if one was allocated.
     #[serde(default)]
@@ -161,16 +163,18 @@ pub(in crate::scaleway) struct CreatedServer {
     ///
     /// The distinction matters: an absent object is not evidence that nothing
     /// is attached, and a caller that treated it as such could conclude a cache
-    /// volume was detached when it was not.
+    /// volume was detached when it was not. Entries stay raw until a caller
+    /// selects one, so an unfamiliar non-root entry cannot fail the response.
     #[serde(default)]
-    pub(in crate::scaleway) volumes: Option<HashMap<String, CreatedVolume>>,
+    pub(in crate::scaleway) volumes: Option<HashMap<String, serde_json::Value>>,
 }
 
 /// The public address object the provider nests under `public_ip`.
 #[derive(Debug, Deserialize)]
 pub(in crate::scaleway) struct CreatedPublicIp {
-    /// Dotted-quad address.
-    pub(in crate::scaleway) address: String,
+    /// Dotted-quad address, absent when the provider routed no address.
+    #[serde(default)]
+    pub(in crate::scaleway) address: Option<String>,
 }
 
 /// One volume entry on a created server.
@@ -185,37 +189,52 @@ pub(in crate::scaleway) struct CreatedVolume {
     #[serde(default)]
     pub(in crate::scaleway) volume_type: Option<String>,
     /// True for the entry the instance boots from.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) boot: bool,
 }
 
 impl CreatedServer {
-    /// Finds the volume the instance boots from.
+    /// Finds and decodes the volume the instance boots from.
     ///
-    /// Prefers the entry the provider marks `boot`, and falls back to index
-    /// `"0"` when no entry carries the flag. That fallback matters because the
-    /// documented create response does not promise the flag on every provider
-    /// version.
+    /// Selects the entry whose raw `boot` flag is `true`, and falls back to
+    /// index `"0"` when no entry carries the flag. That fallback matters
+    /// because the documented create response does not promise the flag on
+    /// every provider version.
+    ///
+    /// Only the selected entry is decoded, so a malformed volume the caller
+    /// does not use cannot fail the response. The caller decides whether a
+    /// decode failure means missing or invalid root storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns the decoding failure when the selected entry is not the volume
+    /// shape this backend reads.
     ///
     /// For example, a server whose only volume is at `"0"` with `boot: false`
     /// still yields that volume.
-    pub(in crate::scaleway) fn boot_volume(&self) -> Option<(&str, &CreatedVolume)> {
-        let volumes = self.volumes.as_ref()?;
-        volumes
+    pub(in crate::scaleway) fn boot_volume(
+        &self,
+    ) -> Result<Option<(&str, CreatedVolume)>, serde_json::Error> {
+        let Some(volumes) = self.volumes.as_ref() else {
+            return Ok(None);
+        };
+        let selected = volumes
             .iter()
-            .find(|(_, volume)| volume.boot)
-            .map(|(index, volume)| (index.as_str(), volume))
-            .or_else(|| {
-                volumes
-                    .get_key_value(CreateBootVolume::index())
-                    .map(|(index, volume)| (index.as_str(), volume))
+            .find(|(_, raw)| raw.get("boot").and_then(serde_json::Value::as_bool) == Some(true))
+            .or_else(|| volumes.get_key_value(CreateBootVolume::index()));
+        selected
+            .map(|(index, raw)| {
+                serde_json::from_value::<CreatedVolume>(raw.clone())
+                    .map(|volume| (index.as_str(), volume))
             })
+            .transpose()
     }
 
     /// Builds the snapshot `power_on_if_needed` consumes.
     ///
     /// Borrows rather than consumes because the volumes map is still needed
-    /// for root capture when the snapshot is used.
+    /// for root capture when the snapshot is used. A missing address stays
+    /// `None`, which the readiness poll treats as "not ready yet".
     ///
     /// For example, a stopped server offering `poweron` yields that state and
     /// action.
@@ -229,7 +248,7 @@ impl CreatedServer {
                 .cloned()
                 .map(Action::from)
                 .collect(),
-            public_ip: self.public_ip.as_ref().map(|ip| ip.address.clone()),
+            public_ip: self.public_ip.as_ref().and_then(|ip| ip.address.clone()),
         }
     }
 }
@@ -383,3 +402,4 @@ pub(in crate::scaleway) fn reported_volume_type(volume: &CreatedVolume) -> Optio
         .as_deref()
         .and_then(|value| crate::scaleway::parse_volume_type(value).ok())
 }
+// weave: run 'weave explain src/scaleway/lifecycle/create.rs' for per-hunk detail, 'weave check' to verify your resolution

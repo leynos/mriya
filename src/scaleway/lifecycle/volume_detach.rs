@@ -8,6 +8,7 @@ use super::{
         ScalewayBackendError,
         volume::{UpdateInstanceVolumesRequest, VolumeAttachment},
     },
+    create::CreatedVolume,
     volume_attach::VolumePatchContext,
 };
 use crate::backend::InstanceHandle;
@@ -23,9 +24,10 @@ impl ScalewayBackend {
     /// # Errors
     ///
     /// Returns [`ScalewayBackendError::VolumeNotFound`] when the instance
-    /// reports no root volume, and [`ScalewayBackendError::VolumeDetachFailed`]
-    /// when the API rejects the detachment request. A request that fails before
-    /// producing a response, such as a connection error, returns
+    /// reports no root volume or index `"0"` is malformed, and
+    /// [`ScalewayBackendError::VolumeDetachFailed`] when the API rejects the
+    /// detachment request. A request that fails before producing a response,
+    /// such as a connection error, returns
     /// [`ScalewayBackendError::Provider`] instead, so a caller must not assume
     /// every failure carries the detach variant.
     ///
@@ -51,12 +53,13 @@ impl ScalewayBackend {
             .volumes
             .as_ref()
             .and_then(|volumes| volumes.get("0"))
+            .and_then(|raw| serde_json::from_value::<CreatedVolume>(raw.clone()).ok())
             .map(|volume| {
                 let volume_type = volume
                     .volume_type
                     .as_deref()
                     .and_then(|value| crate::scaleway::parse_volume_type(value).ok());
-                (volume.id.clone(), volume_type)
+                (volume.id, volume_type)
             })
             .ok_or_else(|| ScalewayBackendError::VolumeNotFound {
                 volume_id: String::from("0"),

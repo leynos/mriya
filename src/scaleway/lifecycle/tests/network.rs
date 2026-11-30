@@ -36,6 +36,42 @@ fn listed_instance() -> Reply {
     }
 }
 
+/// Loads the recorded SBS-rooted listing.
+fn recorded_sbs_listing() -> Reply {
+    Reply {
+        status: 200,
+        body: include_str!("fixtures/list-instance-sbs-recorded.json").to_owned(),
+    }
+}
+
+/// Rewrites the recorded listing's public address.
+///
+/// The fixture carries a documentation address so it cannot be mistaken for a
+/// live one. Readiness must connect to the loopback listener, so a test that
+/// exercises it replaces only that field.
+fn recorded_sbs_listing_with_address(address: &str) -> Result<Reply> {
+    let mut body: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/list-instance-sbs-recorded.json"))
+            .context("recorded list fixture is JSON")?;
+    *body
+        .pointer_mut("/servers/0/public_ip/address")
+        .context("recorded list fixture has no public address")? =
+        serde_json::Value::String(address.to_owned());
+    Ok(Reply {
+        status: 200,
+        body: serde_json::to_string(&body)?,
+    })
+}
+
+/// The handle the recorded listing names.
+fn recorded_handle() -> InstanceHandle {
+    InstanceHandle {
+        id: String::from("srv-sbs-recorded"),
+        zone: String::from("zone"),
+        boot_volume: None,
+    }
+}
+
 /// Represents a structured provider denial for error-preservation checks.
 fn provider_error() -> Reply {
     Reply {
@@ -83,6 +119,68 @@ async fn fetch_instance_maps_the_provider_snapshot(
             Some((index + 1).to_string().as_str())
         );
     }
+    Ok(())
+}
+
+/// Scenario: polling reads a recorded SBS-rooted listing.
+///
+/// Invariant: the full provider shape, whose root entry omits `name` and
+/// reports `size: null`, maps into the snapshot polling consumes without a
+/// separate model.
+#[rstest]
+#[tokio::test]
+async fn fetch_instance_maps_the_recorded_sbs_listing(
+    mut backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let stub = StubApi::start(vec![recorded_sbs_listing(), empty_list()]).await?;
+    backend_fixture.instance_api_base.clone_from(&stub.base_url);
+    let snapshot = backend_fixture
+        .fetch_instance(&recorded_handle())
+        .await?
+        .context("instance missing")?;
+    assert_eq!(snapshot.id.as_str(), "srv-sbs-recorded");
+    assert_eq!(snapshot.state.as_str(), "running");
+    assert_eq!(snapshot.allowed_actions, vec![Action::from("poweroff")]);
+    assert_eq!(snapshot.public_ip.as_deref(), Some("192.0.2.10"));
+    let requests = stub.finish().await?;
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        let url = request_url(request)?;
+        assert_eq!(url.path(), "/instance/v1/zones/zone/servers");
+        let query = url
+            .query_pairs()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            query.get("servers").map(AsRef::as_ref),
+            Some("srv-sbs-recorded")
+        );
+        assert_eq!(query.get("per_page").map(AsRef::as_ref), Some("1"));
+    }
+    Ok(())
+}
+
+/// Scenario: readiness polling consumes the recorded SBS-rooted listing.
+///
+/// Invariant: one readiness pass maps the recorded snapshot to the loopback
+/// address and probes the listening SSH port.
+#[rstest]
+#[tokio::test]
+async fn wait_for_ready_accepts_the_recorded_sbs_listing(
+    mut backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let listing = recorded_sbs_listing_with_address("127.0.0.1")?;
+    let stub = StubApi::start(vec![listing, empty_list()]).await?;
+    backend_fixture.instance_api_base.clone_from(&stub.base_url);
+    backend_fixture.ssh_port = address.port();
+    backend_fixture.wait_timeout = Duration::from_secs(2);
+    let networking = backend_fixture.wait_for_ready(&recorded_handle()).await?;
+    assert_eq!(networking.public_ip, address.ip());
+    assert_eq!(networking.ssh_port, address.port());
+    let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await??;
+    drop(accepted);
+    assert_eq!(stub.finish().await?.len(), 2);
     Ok(())
 }
 

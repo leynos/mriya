@@ -5,9 +5,10 @@
 //! of those must still leave the account without a billing server, and the
 //! original reason must survive the cleanup.
 //!
-//! `create` itself cannot be driven end-to-end here because image lookup goes
-//! through the SDK against the production host, so these cases drive the
-//! follow-up step directly.
+//! `create` itself is reachable end-to-end through the loopback stub, and the
+//! create-flow cases cover that path. These cases drive the follow-up step
+//! directly so each cleanup rule stays isolated from catalogue and image
+//! lookups.
 
 use anyhow::Result;
 use rstest::rstest;

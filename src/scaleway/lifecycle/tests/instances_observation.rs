@@ -171,10 +171,7 @@ async fn a_verified_teardown_reports_both_events(backend_fixture: ScalewayBacken
 fn unreadable_with_id() -> Reply {
     Reply {
         status: 201,
-        body: String::from(
-            r#"{"server":{"id":"srv-9","state":"stopped",
-                 "volumes":{"0":{"id":"vol-1","size":"twenty"}}}}"#,
-        ),
+        body: String::from(r#"{"server":{"id":"srv-9","state":42}}"#),
     }
 }
 
