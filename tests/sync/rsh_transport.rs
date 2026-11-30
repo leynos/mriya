@@ -113,8 +113,10 @@ impl Shim {
         parts
             .into_iter()
             .map(|part| {
-                String::from_utf8(part.to_vec())
-                    .expect("the transport arguments in this suite are UTF-8")
+                let Ok(argument) = String::from_utf8(part.to_vec()) else {
+                    panic!("a captured transport argument is not UTF-8");
+                };
+                argument
             })
             .collect()
     }
@@ -173,15 +175,20 @@ fn config_for(shim: &Shim, case: &TransportCase<'_>) -> SyncConfig {
 /// Creates a temporary source tree containing one payload file.
 ///
 /// The directory is returned so the caller keeps it alive for the sync.
-fn source_tree() -> (TempDir, Utf8PathBuf) {
-    let temp = TempDir::new().expect("the source tree should be created");
+///
+/// # Errors
+///
+/// Returns a message naming the step that failed when the temporary tree or
+/// its payload cannot be created.
+fn source_tree() -> Result<(TempDir, Utf8PathBuf), String> {
+    let temp = TempDir::new().map_err(|error| format!("creating the source tree: {error}"))?;
     let source = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
-        .expect("the source path should be UTF-8");
+        .map_err(|path| format!("the source path is not UTF-8: {}", path.display()))?;
     Dir::open_ambient_dir(&source, ambient_authority())
-        .expect("the source tree should open")
+        .map_err(|error| format!("opening the source tree: {error}"))?
         .write("payload.txt", "payload")
-        .expect("the source file should be written");
-    (temp, source)
+        .map_err(|error| format!("writing the source file: {error}"))?;
+    Ok((temp, source))
 }
 
 /// The remote destination shared by every transport case.
@@ -214,9 +221,13 @@ fn assert_rsync_failed(result: &Result<(), SyncError>) {
 fn assert_transport_arguments(shim: &Shim, case: &TransportCase<'_>, marker: &Utf8Path) {
     let captured = shim.captured_arguments();
     let expected = expected_transport_arguments(shim, case);
-    let prefix = captured
-        .get(..expected.len())
-        .expect("the transport should receive at least the expected arguments");
+    let Some(prefix) = captured.get(..expected.len()) else {
+        panic!(
+            "the transport should receive at least the expected {} arguments, got {}",
+            expected.len(),
+            captured.len()
+        );
+    };
     assert_eq!(
         prefix,
         expected.as_slice(),
@@ -264,7 +275,7 @@ fn assert_transport_arguments(shim: &Shim, case: &TransportCase<'_>, marker: &Ut
 fn pathological_values_reach_the_transport_as_single_arguments(
     #[case] identity: &str,
     #[case] known_hosts_template: &str,
-) {
+) -> Result<(), String> {
     let shim = Shim::new().expect("the shim fixture should be created");
     let marker = shim.root.join("injection-marker");
     let known_hosts = known_hosts_template.replace("{marker}", marker.as_str());
@@ -274,10 +285,11 @@ fn pathological_values_reach_the_transport_as_single_arguments(
     };
     let syncer =
         Syncer::with_process_runner(config_for(&shim, &case)).expect("config should validate");
-    let (_source_temp, source) = source_tree();
+    let (_source_temp, source) = source_tree()?;
 
     let result = syncer.sync(&source, &dummy_destination());
 
     assert_rsync_failed(&result);
     assert_transport_arguments(&shim, &case, &marker);
+    Ok(())
 }
