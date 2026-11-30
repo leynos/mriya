@@ -64,8 +64,11 @@ pub struct CompareContext {
     pub manifest: Option<RunManifest>,
 }
 
+/// Result type the fixture returns.
+pub type CompareContextResult = Result<CompareContext, CompareTestError>;
+
 /// Setup failure in the comparison suite.
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum CompareTestError {
     /// A message describing why setup failed.
     #[error("{0}")]
@@ -84,18 +87,18 @@ pub enum StepError {
 }
 
 #[fixture]
-pub fn compare_context() -> CompareContext {
-    CompareContext {
+pub fn compare_context_result() -> CompareContextResult {
+    Ok(CompareContext {
         backend: CountingBackend::new(),
         runner: RecordingRunner::new(),
         sync_config: sync_config(),
-        request: request(),
+        request: request()?,
         command: String::from("echo ok"),
         pairs: 5,
-        sources: Arc::new(arm_sources()),
+        sources: Arc::new(arm_sources()?),
         outcome: None,
         manifest: None,
-    }
+    })
 }
 
 /// A validated sync configuration pointed at a local temp path.
@@ -116,7 +119,7 @@ pub fn sync_config() -> SyncConfig {
 }
 
 /// The instance request every comparison uses.
-pub fn request() -> InstanceRequest {
+pub fn request() -> Result<InstanceRequest, CompareTestError> {
     InstanceRequestBuilder::new()
         .image_label("ubuntu")
         .instance_type(DEFAULT_INSTANCE_TYPE)
@@ -124,32 +127,40 @@ pub fn request() -> InstanceRequest {
         .project_id("project")
         .architecture("x86_64")
         .build()
-        .expect("the comparison request should build")
+        .map_err(|err| CompareTestError::Message(format!("the comparison request: {err}")))
 }
 
 /// Creates the two working trees every comparison stages from.
-fn arm_sources() -> Vec<ArmSource> {
+fn arm_sources() -> Result<Vec<ArmSource>, CompareTestError> {
     [
         ("baseline", "baseline contents\n"),
         ("candidate", "candidate contents\n"),
     ]
     .into_iter()
     .map(|(name, contents)| {
-        let directory = TempDir::new().expect("a comparison source directory");
-        let source = cap_std::fs_utf8::Dir::open_ambient_dir(
-            camino::Utf8Path::from_path(directory.path()).expect("a UTF-8 source path"),
-            cap_std::ambient_authority(),
-        )
-        .expect("the comparison source directory");
-        let mut file = source
-            .create("value.txt")
-            .expect("the comparison source file");
-        file.write_all(contents.as_bytes())
-            .expect("the comparison source contents");
-        ArmSource {
+        let directory = TempDir::new().map_err(|err| {
+            CompareTestError::Message(format!("a comparison source directory: {err}"))
+        })?;
+        let path = camino::Utf8Path::from_path(directory.path()).ok_or_else(|| {
+            CompareTestError::Message(format!(
+                "a comparison source path is not UTF-8: {}",
+                directory.path().display()
+            ))
+        })?;
+        let source = cap_std::fs_utf8::Dir::open_ambient_dir(path, cap_std::ambient_authority())
+            .map_err(|err| {
+                CompareTestError::Message(format!("the comparison source directory: {err}"))
+            })?;
+        let mut file = source.create("value.txt").map_err(|err| {
+            CompareTestError::Message(format!("the comparison source file: {err}"))
+        })?;
+        file.write_all(contents.as_bytes()).map_err(|err| {
+            CompareTestError::Message(format!("the comparison source contents: {err}"))
+        })?;
+        Ok(ArmSource {
             name: String::from(name),
             directory: Arc::new(directory),
-        }
+        })
     })
     .collect()
 }

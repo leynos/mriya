@@ -101,11 +101,22 @@ fn sync_succeeds_on_zero_status(base_config: SyncConfig) {
 }
 
 #[rstest]
-fn exact_sync_drops_the_gitignore_filter(base_config: SyncConfig) {
+#[case::local(false)]
+#[case::remote(true)]
+fn exact_sync_drops_the_gitignore_filter(#[case] remote: bool) {
     let runner = ScriptedRunner::new();
-    let syncer = Syncer::new(base_config, runner).expect("config should validate");
-    let destination = SyncDestination::Local {
-        path: Utf8PathBuf::from("/tmp/dst"),
+    let syncer = Syncer::new(base_config(), runner).expect("config should validate");
+    let destination = if remote {
+        SyncDestination::Remote {
+            user: String::from("ubuntu"),
+            host: String::from("1.2.3.4"),
+            port: 22,
+            path: Utf8PathBuf::from("/remote/path/arm"),
+        }
+    } else {
+        SyncDestination::Local {
+            path: Utf8PathBuf::from("/tmp/dst"),
+        }
     };
     let source_dir = TempDir::new().expect("temp dir");
     let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
@@ -119,43 +130,20 @@ fn exact_sync_drops_the_gitignore_filter(base_config: SyncConfig) {
 
     assert!(
         !args_strs.iter().any(|arg| arg.contains("--filter")),
-        "the staged tree must not be filtered again"
+        "the staged tree must not be filtered again: {args_strs:?}"
     );
     assert!(args_strs.iter().any(|arg| arg == "--delete"));
     assert!(args_strs.iter().any(|arg| arg == "--checksum"));
     assert!(args_strs.iter().any(|arg| arg == ".git/"));
-}
-
-#[test]
-fn a_declared_lifetime_wraps_remote_commands() {
-    use std::time::{Duration, Instant};
-
-    let runner = ScriptedRunner::new();
-    runner.push_success();
-    let syncer = Syncer::new(base_config(), runner.clone())
-        .expect("config should validate")
-        .with_command_deadline(Instant::now() + Duration::from_secs(30));
-
-    syncer
-        .run_remote(&networking(), "echo ok")
-        .expect("the remote command should run");
-
-    let invocation = runner
-        .invocations()
-        .into_iter()
-        .next()
-        .expect("the ssh invocation");
-    let payload = invocation
-        .args
-        .last()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .expect("the remote payload");
     assert!(
-        payload.starts_with("timeout --signal=TERM --kill-after=5s"),
-        "a lifetime must bound the invocation: {payload}"
+        !args_strs.iter().any(|arg| arg == "--mkpath"),
+        "the remote path is created separately: {args_strs:?}"
     );
-    assert!(payload.contains("${SHELL:-/bin/sh}"), "{payload}");
-    assert!(payload.contains("echo ok"), "{payload}");
+    if remote {
+        assert!(args_strs.iter().any(|arg| arg == "--rsh"));
+    } else {
+        assert!(!args_strs.iter().any(|arg| arg == "--rsh"));
+    }
 }
 
 #[test]

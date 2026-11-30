@@ -109,11 +109,20 @@ fn import_is_test_guarded(source: &str) -> bool {
         }
         found = true;
         let mut start = index;
-        while start > 0
-            && lines
-                .get(start)
-                .is_none_or(|candidate_line| !candidate_line.trim_start().starts_with("use "))
-        {
+        loop {
+            let Some(candidate) = lines.get(start) else {
+                return false;
+            };
+            let trimmed = candidate.trim_start();
+            if trimmed.starts_with("use ") {
+                break;
+            }
+            if is_item_declaration(trimmed) {
+                return false;
+            }
+            if start == 0 {
+                return false;
+            }
             start -= 1;
         }
         let guard = start
@@ -125,6 +134,29 @@ fn import_is_test_guarded(source: &str) -> bool {
         }
     }
     found
+}
+
+/// Reports whether a trimmed line begins an item other than a `use`.
+fn is_item_declaration(trimmed: &str) -> bool {
+    ["fn ", "pub fn ", "impl ", "mod "]
+        .iter()
+        .any(|prefix| trimmed.starts_with(prefix))
+}
+
+#[test]
+fn a_guarded_import_is_accepted() {
+    assert!(import_is_test_guarded(
+        "#[cfg(test)]\nuse crate::test_backdoors::run;\n"
+    ));
+}
+
+#[test]
+fn a_guarded_import_followed_by_a_function_reference_is_rejected() {
+    assert!(!import_is_test_guarded(concat!(
+        "#[cfg(test)]\n",
+        "use crate::test_backdoors::run;\n",
+        "fn helper() { test_backdoors::run(); }\n"
+    )));
 }
 
 /// Returns the source of `run_command` alone.
