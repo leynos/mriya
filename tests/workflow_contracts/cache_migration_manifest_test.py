@@ -24,6 +24,7 @@ MOUNT = "/mnt/legacy"
 class MountCase(NamedTuple):
     """Fake mount outcomes used by one mount-check case."""
 
+    fsck_status: int = 0
     mount_status: int = 0
     findmnt_status: int = 0
     source: str = "/dev/sdb"
@@ -49,7 +50,7 @@ def mount_check_script() -> str:
     """Extract the documented mount-and-source checks without the manifest run."""
     lines = GUIDE.read_text(encoding="utf-8").splitlines()
     start = next(
-        index for index, line in enumerate(lines) if "sudo mount -o ro" in line
+        index for index, line in enumerate(lines) if "sudo e2fsck -fn" in line
     )
     end = next(
         index
@@ -57,7 +58,7 @@ def mount_check_script() -> str:
         if "bash /tmp/cache-manifest.sh /mnt/legacy" in lines[index]
     )
     block = "\n".join(line.strip() for line in lines[start:end])
-    block = block.replace("sudo mount", "mount")
+    block = block.replace("sudo e2fsck", "e2fsck").replace("sudo mount", "mount")
     block = block.replace("/dev/disk/by-id/<legacy-device>", DEVICE)
     return block + "\necho mount-check-passed\n"
 
@@ -70,6 +71,7 @@ def run_mount_check(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     tools = {
+        "e2fsck": f"#!/bin/sh\nexit {case.fsck_status}\n",
         "mount": f"#!/bin/sh\nexit {case.mount_status}\n",
         "findmnt": (
             "#!/bin/sh\n"
@@ -94,6 +96,13 @@ def run_mount_check(
         text=True,
         check=False,
     )
+
+
+def test_a_dirty_filesystem_is_refused(tmp_path: Path) -> None:
+    """A filesystem needing recovery must stop before any manifest read."""
+    result = run_mount_check(tmp_path, MountCase(fsck_status=4))
+    assert result.returncode == 1
+    assert "needs recovery" in result.stderr, result.stderr
 
 
 def test_a_failed_mount_is_refused(tmp_path: Path) -> None:
@@ -129,6 +138,7 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
     text = GUIDE.read_text(encoding="utf-8")
     for required in (
         "whose UUID matches that recorded",
+        "sudo e2fsck -fn /dev/disk/by-id/<legacy-device>",
         "sudo mount -o ro,noload /dev/disk/by-id/<legacy-device> /mnt/legacy ||",
         "readlink -f /dev/disk/by-id/<legacy-device>",
         "findmnt -no SOURCE --mountpoint /mnt/legacy",
@@ -204,6 +214,26 @@ def test_symlink_target_trailing_newlines_are_preserved(tmp_path: Path) -> None:
     newline.mkdir()
     (newline / "link").symlink_to("target\n")
     assert manifest(plain) != manifest(newline)
+
+
+def test_special_file_types_are_distinguished(tmp_path: Path) -> None:
+    """A FIFO and a socket at the same path must produce different records."""
+    import socket
+
+    fifo_tree = tmp_path / "fifo"
+    fifo_tree.mkdir()
+    os.mkfifo(fifo_tree / "special")
+    assert b"p\0./special\0" in manifest(fifo_tree), manifest(fifo_tree)
+
+    socket_tree = tmp_path / "socket"
+    socket_tree.mkdir()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.bind(str(socket_tree / "special"))
+        assert b"s\0./special\0" in manifest(socket_tree)
+        assert manifest(socket_tree) != manifest(fifo_tree)
+    finally:
+        sock.close()
 
 
 def test_an_empty_directory_is_not_an_empty_manifest(tmp_path: Path) -> None:

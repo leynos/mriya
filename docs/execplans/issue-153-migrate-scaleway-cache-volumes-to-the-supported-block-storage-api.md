@@ -736,6 +736,15 @@ substitute and covers every HTTP path named in the acceptance criteria.
   unmounted before snapshotting, so no journal replay is needed, and `ro` alone
   can replay a journal and write; the guide tells the operator to recover and
   re-snapshot if recovery is reported.
+- [x] 2026-11-30: The eleventh round added filesystem-state and entry-type
+  checks. Both verification paths run `e2fsck -fn` on the offline device before
+  mounting, because a dirty filesystem can mount with `ro,noload` and expose an
+  inconsistent view; the guide says to recover, unmount cleanly and repeat the
+  snapshot or replacement creation when the check fails. The mount-check
+  contracts cover a dirty filesystem that would otherwise mount. The manifest
+  records each non-file entry's actual `find -printf %y` type instead of a
+  generic `o`, so a FIFO and a socket at the same path differ; the contract
+  suite creates both and compares their manifests.
 
 ## Revision note
 
@@ -874,3 +883,7 @@ guide and its tests, and a read-only temporary-instance verification path.
 Revision 26 (30 November 2026) records the tenth round: byte-exact symlink
 targets, empty-tree rejection, and the clean-unmount `ro,noload` policy for
 read-only verification.
+
+Revision 27 (30 November 2026) records the eleventh round: offline `e2fsck -fn`
+checks before each read-only mount, and type-distinct manifest records for
+special files.

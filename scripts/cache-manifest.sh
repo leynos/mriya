@@ -19,13 +19,12 @@ fi
 { find . -type f -print0 | sort -z | xargs -0 -r sha256sum ; printf '\0' ; \
   find . -mindepth 1 ! -type f -print0 | sort -z | \
   while IFS= read -r -d '' entry; do
-    if [ -L "$entry" ]; then
+    kind=$(find "$entry" -maxdepth 0 -printf '%y')
+    if [ "$kind" = l ]; then
       printf 'l\0%s\0' "$entry"
       readlink "$entry"
       printf '\0'
-    elif [ -d "$entry" ]; then
-      printf 'd\0%s\0' "$entry"
     else
-      printf 'o\0%s\0' "$entry"
+      printf '%s\0%s\0' "$kind" "$entry"
     fi
   done ; }
