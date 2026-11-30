@@ -12,7 +12,20 @@ old volume is left untouched, and Mriya never reformats it.
 
 ## Before you start
 
-- The legacy volume must not be attached to any instance. Unmount the
+- Before detaching the legacy volume, record a manifest of the files you
+  expect to keep while it is mounted read-only on a temporary guest, and keep
+  the manifest off the volume:
+
+  ```bash
+  sudo mount -o ro /dev/disk/by-id/<legacy-device> /mnt/legacy
+  ( cd /mnt/legacy && find . -type f -print0 | sort -z | xargs -0 sha256sum ) \
+    > ~/mriya-cache.manifest
+  sudo umount /mnt/legacy
+  ```
+
+  Step 5 compares this manifest with the migrated volume. A size-only check can
+  pass for an empty or incomplete cache, so it is not sufficient evidence.
+- The legacy volume must not be attached when it is snapshotted. Unmount the
   filesystem from inside the guest over SSH and verify that the mount point is
   gone before stopping the instance, then detach the volume. Waiting for the
   guest-side unmount avoids snapshotting a filesystem with unflushed writes. Do
@@ -113,11 +126,17 @@ default_volume_id = "55555555-5555-5555-5555-555555555555"
 
 ## 5. Verify the data
 
-Run a command that reads the migrated files without writing to them:
+Run a command that reads the migrated files without writing to them, and
+compare the result with the manifest recorded before migration:
 
 ```bash
-mriya run -- du -sh /mriya
+mriya run -- bash -c 'cd /mriya && find . -type f -print0 | sort -z | xargs -0 sha256sum' \
+  > /tmp/mriya-migrated.manifest
+diff ~/mriya-cache.manifest /tmp/mriya-migrated.manifest
 ```
+
+An empty diff is the evidence that the files and their contents survived. Do
+not delete the legacy volume while the diff reports a difference.
 
 Mriya resolves the guest disk by its `volume-<uuid>` serial, verifies that the
 mount source is that disk, and refuses the run if the mount cannot be verified.
@@ -127,10 +146,10 @@ requires ext4.
 
 ## 6. Remove the leftover resources
 
-Once the new volume is verified, delete the temporary snapshot, the exported
-object, and then the legacy volume. Deleting the legacy volume is destructive
-and is not reversible, so keep it until the new volume has been used
-successfully at least once.
+Once the manifest comparison is empty, delete the temporary snapshot, the
+exported object, and then the legacy volume. Deleting the legacy volume is
+destructive and is not reversible, so keep it until the new volume has been
+used successfully at least once.
 
 ```bash
 scw block snapshot delete 44444444-4444-4444-4444-444444444444 zone=fr-par-1

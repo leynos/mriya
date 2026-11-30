@@ -651,13 +651,23 @@ substitute and covers every HTTP path named in the acceptance criteria.
   ID, so running `mriya init --force` afterwards would overwrite it; the
   migration guide's forced-init paragraph matches. The recipe contract tests
   were split into `scaleway_test_recipe_support.py` and a test module, and the
-  three interruption cases were grouped into one parameterised test, keeping
+  three interruption cases were grouped into one parameterized test, keeping
   both files inside the line budget and clearing CodeScene. On this head the
   full suite passed across invocations (1101 tests in the no-CLI run, the
   trybuild UI test alone, and the eight CLI tests directly) after two
   load-induced 600-second timeouts; every test passes when given the queue
   time. Doctests (73), lint, docs gates, workflow contracts (94) and CodeScene
   are clean.
+- [x] 2026-11-30: The fourth round asked for direct evidence that the
+  unconfirmed-stop leader is alive when the recipe reports, and for safer
+  manual recovery and migration verification. The contract test now reads the
+  recorded group ID, asserts it is still signalable, and asserts the stderr
+  names that group, tells the operator to stop and confirm its processes
+  exited, and only then names the janitor. `report_incomplete` distinguishes an
+  unconfirmed group from a confirmed stop. The cache migration guide records a
+  source manifest (`find` plus `sha256sum`) before detaching the legacy volume
+  and replaces the size-only `du -sh` check with a manifest diff before any
+  deletion.
 
 ## Revision note
 
@@ -764,3 +774,9 @@ sentinel stream release, corrected migration sequencing, and the contract test
 split and deduplication. Rust tests pass across invocations after two host-load
 timeouts; lint, doctests, docs gates, workflow contracts and CodeScene are
 clean.
+
+Revision 20 (30 November 2026) records the fourth post-merge assessment round:
+the unconfirmed-stop guidance names the surviving process group and the
+contract test asserts both the live group and the guidance, while the migration
+guide now requires a checksum-manifest comparison before the source volume is
+deleted.

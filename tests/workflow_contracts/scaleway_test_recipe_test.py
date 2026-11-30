@@ -77,13 +77,21 @@ def test_the_phase_leader_stays_alive_until_the_group_signal(tmp_path: Path) -> 
     leftovers = list((tmp_path / "scratch").glob("mriya-phase.*"))
     assert not leftovers, leftovers
 
-def test_an_unconfirmed_stop_reports_cleanup_without_waiting(tmp_path: Path) -> None:
-    """An unconfirmed stop must fail fast while its leader is still alive."""
+def test_an_unconfirmed_stop_reports_safe_cleanup_guidance(tmp_path: Path) -> None:
+    """An unconfirmed stop must fail fast and name the group still alive."""
+    import os
+
     try:
         result, calls = run_recipe(tmp_path, "unconfirmable-stop")
         assert result.returncode == 1, result.stderr
         assert "cleanup remains incomplete" in result.stderr, result.stderr
         assert len(calls) == 1, calls
+        target = tmp_path / "kill-target"
+        assert target.exists(), result.stderr
+        pgid = int(target.read_text(encoding="utf-8").split()[0])
+        assert f"process group {pgid}" in result.stderr, result.stderr
+        assert "confirm they have exited" in result.stderr, result.stderr
+        os.killpg(pgid, 0)
     finally:
         _release_sentinel(tmp_path)
 
