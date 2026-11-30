@@ -5,6 +5,7 @@
 
 mod bdd_steps;
 mod config_validation;
+mod rsync_operands;
 mod rsync_simulator;
 mod scenarios;
 mod test_doubles;
