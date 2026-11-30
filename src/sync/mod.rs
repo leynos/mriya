@@ -2,7 +2,7 @@
 //! `.gitignore` filters and wrapping SSH commands while preserving remote
 //! exit codes.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, time::Instant};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
@@ -10,6 +10,7 @@ use mockable::{DefaultEnv, Env};
 use crate::backend::InstanceNetworking;
 
 mod config;
+mod readiness;
 mod remote_command;
 mod types;
 mod util;
@@ -22,6 +23,14 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
+pub use readiness::{
+    DEFAULT_SSH_READINESS_INTERVAL,
+    DEFAULT_SSH_READINESS_TIMEOUT,
+    SshReadinessError,
+    SshReadinessPolicy,
+    SshReadinessTimeout,
+};
+pub(crate) use remote_command::mount_cache_command;
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
 pub use types::{
     CommandOutput,
@@ -174,6 +183,42 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
         self.execute_ssh(networking, remote_command)
+    }
+
+    /// Executes `remote_command` over SSH, stopping it at `deadline`.
+    ///
+    /// The deadline is absolute and bounds this call alone. A runner that does
+    /// not override [`CommandRunner::run_until`] may ignore it, so the bound is
+    /// only as strong as the runner in use; the process-backed runners honour
+    /// it, and a benchmark's [`DeadlineCommandRunner`] uses the earlier of the
+    /// two deadlines.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any failure to spawn or execute the SSH command from the
+    /// configured [`CommandRunner`], including
+    /// [`SyncError::DeadlineExceeded`] when the child is stopped.
+    ///
+    /// # Security
+    ///
+    /// `remote_command` is passed verbatim to the SSH client. Ensure any
+    /// caller-provided arguments are validated or quoted upstream.
+    pub fn run_remote_raw_until(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        deadline: Instant,
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        let args = self.build_ssh_args(networking, remote_command, &DefaultEnv)?;
+        let output = self
+            .runner
+            .run_until(&self.config.ssh_bin, &args, deadline)?;
+
+        Ok(RemoteCommandOutput {
+            exit_code: output.code,
+            stdout: output.stdout,
+            stderr: output.stderr,
+        })
     }
 
     /// Runs `command` over ssh and captures its output.

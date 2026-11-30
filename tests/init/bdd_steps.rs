@@ -1,6 +1,13 @@
 //! BDD step definitions for the `mriya init` workflow.
 
-use mriya::{InitError, InitOrchestrator, VolumeIdSource, sync::Syncer};
+use std::time::Duration;
+
+use mriya::{
+    InitError,
+    InitOrchestrator,
+    VolumeIdSource,
+    sync::{SshReadinessPolicy, Syncer},
+};
 use rstest_bdd_macros::{given, then, when};
 use tokio::runtime::Runtime;
 
@@ -141,6 +148,34 @@ fn force_overwrite_enabled(
     Ok(Ok(init_context))
 }
 
+#[given("a short SSH readiness policy")]
+fn short_ssh_readiness_policy(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let mut init_context = init_context_result?;
+    // A 20 ms budget with a 1 ms interval retries tens of times without making
+    // the scenario slow.
+    init_context.ssh_readiness_policy = Some(SshReadinessPolicy::new(
+        Duration::from_millis(1),
+        Duration::from_millis(20),
+    ));
+    Ok(Ok(init_context))
+}
+
+#[given("SSH authentication always fails")]
+fn ssh_authentication_always_fails(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let init_context = init_context_result?;
+    // More failures than the short policy's budget can consume, placed before
+    // the fixture's success so the gate never reaches it.
+    const FAILURES: u32 = 64;
+    for _ in 0..FAILURES {
+        init_context.runner.push_front_exit_code(255);
+    }
+    Ok(Ok(init_context))
+}
+
 #[when("I prepare the cache volume")]
 fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextResult, StepError> {
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
@@ -151,13 +186,17 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         sync_config,
         request,
         config_store,
+        ssh_readiness_policy,
         ..
     } = init_context;
 
     let syncer = Syncer::new(sync_config.clone(), runner.clone())
         .map_err(InitTestError::from)
         .map_err(StepError::from)?;
-    let orchestrator = InitOrchestrator::new(backend.clone(), syncer, config_store.clone());
+    let mut orchestrator = InitOrchestrator::new(backend.clone(), syncer, config_store.clone());
+    if let Some(policy) = ssh_readiness_policy {
+        orchestrator = orchestrator.with_ssh_readiness_policy(policy);
+    }
 
     let request_clone = request.clone();
     let result = runtime.block_on(async move { orchestrator.execute(&request_clone).await });
@@ -175,6 +214,7 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         sync_config,
         request,
         config_store,
+        ssh_readiness_policy,
         outcome: Some(outcome),
     }))
 }
@@ -220,19 +260,41 @@ fn volume_formatted(init_context_result: &InitContextResult) -> Result<(), StepE
     let init_context = init_context_result
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let invocations = init_context.runner.invocations();
-    let invocation = invocations
-        .first()
-        .ok_or_else(|| StepError::Assertion(String::from("missing ssh invocation")))?;
-    let command = invocation.command_string();
     let expected_path = "/dev/disk/by-id/scsi-0SCW_BSSD_vol-123";
-    if command.contains("mkfs.ext4") && command.contains(expected_path) {
+    // The authenticated readiness probe runs before the format command, so the
+    // format call is identified by its payload rather than by its position.
+    let format_command = init_context
+        .runner
+        .invocations()
+        .into_iter()
+        .map(|invocation| invocation.command_string())
+        .find(|command| command.contains("mkfs.ext4"))
+        .ok_or_else(|| StepError::Assertion(String::from("missing mkfs.ext4 invocation")))?;
+    if format_command.contains(expected_path) {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "expected mkfs.ext4 command for {expected_path}, got: {command}"
+            "expected mkfs.ext4 command for {expected_path}, got: {format_command}"
         )))
     }
+}
+
+#[then("the volume is not formatted")]
+fn volume_not_formatted(init_context_result: &InitContextResult) -> Result<(), StepError> {
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    if init_context
+        .runner
+        .invocations()
+        .iter()
+        .any(|invocation| invocation.command_string().contains("mkfs.ext4"))
+    {
+        return Err(StepError::Assertion(String::from(
+            "mkfs.ext4 must not run when SSH authentication fails",
+        )));
+    }
+    Ok(())
 }
 
 fn assert_counter_condition(
@@ -304,6 +366,7 @@ const fn map_failure_kind(
         InitError::Volume(_) => InitFailureKind::Volume,
         InitError::Provision(_) => InitFailureKind::Provision,
         InitError::Wait { .. } => InitFailureKind::Wait,
+        InitError::SshReadiness { .. } => InitFailureKind::SshReadiness,
         InitError::Format { .. } => InitFailureKind::Format,
         InitError::Detach { .. } => InitFailureKind::Detach,
         InitError::Teardown(_) => InitFailureKind::Teardown,
@@ -316,6 +379,7 @@ fn parse_failure_kind(kind: &str) -> Result<InitFailureKind, StepError> {
         "volume" => Ok(InitFailureKind::Volume),
         "provision" => Ok(InitFailureKind::Provision),
         "wait" => Ok(InitFailureKind::Wait),
+        "ssh-readiness" => Ok(InitFailureKind::SshReadiness),
         "format" => Ok(InitFailureKind::Format),
         "detach" => Ok(InitFailureKind::Detach),
         "teardown" => Ok(InitFailureKind::Teardown),
@@ -324,3 +388,4 @@ fn parse_failure_kind(kind: &str) -> Result<InitFailureKind, StepError> {
         ))),
     }
 }
+// weave: run 'weave explain tests/init/bdd_steps.rs' for per-hunk detail, 'weave check' to verify your resolution

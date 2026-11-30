@@ -12,11 +12,20 @@ use super::{
     InitRequestInputs,
     VolumeIdSource,
     format_failure_message,
+    format::{FormatFailure, format_failure_message, format_spawn_failure},
 };
 use crate::{
     ScalewayConfig,
     sync::{RemoteCommandOutput, SyncError},
     teardown::append_teardown_note,
+};
+
+
+//! Unit tests for init configuration validation and mkfs failure messages.
+//!
+//! Kills the init validation and mkfs failure-message survivors tracked in
+//! #56.
+};
 };
 
 /// A valid Scaleway configuration that carries `volume_id`, if any.
@@ -164,7 +173,7 @@ fn format_failure_message_covers_every_arm(
 /// Verifies the public display text for a formatting failure.
 #[test]
 fn format_failure_display_writes_the_message() {
-    let failure = super::FormatFailure {
+    let failure = FormatFailure {
         message: String::from("mkfs.ext4 exited with status 1"),
         source: None,
     };
@@ -179,7 +188,7 @@ fn format_failure_display_writes_the_message() {
 /// for a broken volume and fix `HOME` instead.
 #[test]
 fn format_failure_names_the_unusable_home() {
-    let failure = super::format_spawn_failure(SyncError::HomeUnavailable {
+    let failure = format_spawn_failure(SyncError::HomeUnavailable {
         path: String::from("~/keys/id"),
         source: crate::sync::HomeUnavailable,
     });

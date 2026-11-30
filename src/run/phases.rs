@@ -8,14 +8,13 @@
 use std::{fmt::Display, time::Instant};
 
 use camino::Utf8Path;
-use shell_escape::unix::escape;
 use tokio::time::sleep;
 
 use super::{RunError, RunOrchestrator};
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, create_cache_directories_command},
+    sync::{CommandRunner, RemoteCommandOutput, SshReadinessError, SyncError},
     teardown::append_teardown_note,
 };
 
@@ -27,58 +26,71 @@ enum CloudInitFailure {
     Timeout,
 }
 
+/// Why the bootstrap readiness phase did not finish.
+///
+/// The two failures are kept apart because they mean different things: a
+/// backend failure is about the instance or the provider, while an
+/// authentication failure is about the key the configured user presents. Each
+/// becomes its own [`RunError`] variant.
+enum ReadinessFailure<BackendError> {
+    /// The backend never reported the instance reachable over TCP.
+    Backend(BackendError),
+    /// SSH did not authenticate as the configured user.
+    Authentication(SshReadinessError),
+}
+
 impl<B, R> RunOrchestrator<B, R>
 where
     B: Backend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Waits for the backend to report SSH readiness, destroying the instance
-    /// if that fails.
+    /// Waits for TCP reachability and then authenticated SSH, destroying the
+    /// instance if either fails.
+    ///
+    /// The two waits share one `Bootstrap` observation because they are one
+    /// readiness phase: a benchmark records the time the host took to become
+    /// usable, not the time a port took to open.
+    ///
+    /// For example, a host whose port accepts connections before its key is
+    /// installed proceeds past the backend wait and then retries authentication
+    /// until the readiness policy's deadline.
     pub(super) async fn wait_for_ready_or_destroy(
         &self,
         handle: &InstanceHandle,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
-        match self
-            .observe_async(PhaseKind::Bootstrap, self.backend.wait_for_ready(handle))
-            .await
-        {
-            Ok(net) => Ok(net),
-            Err(err) => {
+        let readiness = self
+            .observe_async(PhaseKind::Bootstrap, async {
+                let networking = self
+                    .backend
+                    .wait_for_ready(handle)
+                    .await
+                    .map_err(ReadinessFailure::Backend)?;
+                self.syncer
+                    .wait_for_authenticated_ssh(&networking, self.ssh_readiness_policy)
+                    .await
+                    .map_err(ReadinessFailure::Authentication)?;
+                Ok::<InstanceNetworking, ReadinessFailure<B::Error>>(networking)
+            })
+            .await;
+
+        match readiness {
+            Ok(networking) => Ok(networking),
+            Err(ReadinessFailure::Backend(err)) => {
                 let message = self.destroy_with_note(handle, &err).await;
                 Err(RunError::Wait {
                     message,
                     source: err,
                 })
             }
-        }
-    }
-
-    /// Mounts the cache volume only when the request attached one.
-    ///
-    /// For example, a request carrying a `volume_id` mounts it, while one
-    /// without an attached volume returns `Ok(())` without contacting the
-    /// instance at all.
-    pub(super) async fn mount_volume_if_needed(
-        &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
-        request: &InstanceRequest,
-    ) -> Result<(), RunError<B::Error>> {
-        if request.volume_id.is_some() {
-            // The observation ends before failure cleanup starts, so teardown
-            // is not attributed to the cache-restore phase.
-            let mounted =
-                self.observe_sync(PhaseKind::CacheRestore, || self.mount_cache(networking));
-            if let Err(err) = mounted {
+            Err(ReadinessFailure::Authentication(err)) => {
                 let message = self.destroy_with_note(handle, &err).await;
-                return Err(RunError::Sync {
+                Err(RunError::SshReadiness {
                     message,
                     source: err,
-                });
+                })
             }
         }
-        Ok(())
     }
 
     /// Syncs the workspace to `dest`, destroying the instance if that fails.
@@ -129,59 +141,6 @@ where
                 })
             }
         }
-    }
-
-    /// Mounts the cache volume via SSH and creates cache subdirectories.
-    ///
-    /// The mount command is idempotent: it creates the mount point directory
-    /// and attempts to mount `/dev/vdb`. The mount itself is best-effort
-    /// because the command uses `|| true` for graceful degradation. Only SSH
-    /// execution failures are surfaced as errors.
-    ///
-    /// When `create_cache_directories` is enabled in the sync configuration,
-    /// the cache subdirectories are created after mounting so that language
-    /// toolchains can write immediately.
-    ///
-    /// For example, with cache directories enabled and the path already a
-    /// mount point, `/mnt/mriya-cache/npm` and its siblings are created before
-    /// the remote command runs, so a toolchain usually does not have to create
-    /// them itself.
-    ///
-    /// Creation is only *attempted*, never guaranteed. The guard
-    /// `mountpoint -q` tests whether the path *is* a mount point rather than
-    /// whether this mount attempt succeeded, so an earlier mount can satisfy
-    /// it; when the path is not a mount point at all, nothing is attempted.
-    /// The creation command itself ends in `2>/dev/null || true`, so a
-    /// read-only or full filesystem also leaves no directories without failing
-    /// the run. A toolchain must therefore cope with their absence.
-    fn mount_cache(&self, networking: &InstanceNetworking) -> Result<(), SyncError> {
-        let config = self.syncer.config();
-        let mount_path = &config.volume_mount_path;
-        let escaped_mount_path = escape(mount_path.as_str().into());
-
-        let mkdir_cache_dirs = if config.create_cache_directories {
-            format!(
-                " && if mountpoint -q {path} 2>/dev/null; then {create_dirs}; fi",
-                path = escaped_mount_path,
-                create_dirs = create_cache_directories_command(mount_path)
-            )
-        } else {
-            String::new()
-        };
-
-        let mount_command = format!(
-            concat!(
-                "sudo mkdir -p {path} && ",
-                "sudo mount /dev/vdb {path} 2>/dev/null || true"
-            ),
-            path = escaped_mount_path
-        );
-
-        let full_command = format!("{mount_command}{mkdir_cache_dirs}");
-
-        self.syncer
-            .run_remote_raw(networking, &full_command)
-            .map(|_| ())
     }
 
     /// Polls for cloud-init's `boot-finished` marker until it appears or the

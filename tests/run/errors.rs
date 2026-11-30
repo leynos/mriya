@@ -1,0 +1,90 @@
+//! Display tests for every `RunError` variant.
+//!
+//! A user sees only the outermost `Display` text, so each variant has to say
+//! what failed without relying on a cause chain that `write_error` does not
+//! print. Keeping the cases together makes a new variant without a test
+//! conspicuous.
+
+use mriya::{RunError, SshReadinessError, sync::SyncError};
+use thiserror::Error;
+
+/// A stand-in backend error, used only to name the generic parameter.
+#[derive(Debug, Error)]
+enum StubError {
+    /// The only failure this stub can represent.
+    #[error("stub backend failure")]
+    Stub,
+}
+
+#[test]
+fn every_run_error_explains_itself() {
+    let sync = SyncError::MissingSource {
+        path: mriya::sync::Utf8PathBuf::from("/missing"),
+    };
+    let readiness = SshReadinessError::Command {
+        source: SyncError::Spawn {
+            program: String::from("ssh"),
+            message: String::from("denied"),
+        },
+    };
+    let cases: Vec<(RunError<StubError>, &str)> = vec![
+        (
+            RunError::Provision(StubError::Stub),
+            "failed to create instance",
+        ),
+        (
+            RunError::Wait {
+                message: String::from("not ready"),
+                source: StubError::Stub,
+            },
+            "did not become ready",
+        ),
+        (
+            RunError::Provisioning {
+                message: String::from("provisioning"),
+                source: sync.clone(),
+            },
+            "did not complete",
+        ),
+        (
+            RunError::ProvisioningTimeout {
+                message: String::from("timed out"),
+            },
+            "did not complete",
+        ),
+        (
+            RunError::SshReadiness {
+                message: String::from("authentication"),
+                source: readiness,
+            },
+            "SSH readiness failed",
+        ),
+        (
+            RunError::Sync {
+                message: String::from("sync"),
+                source: sync.clone(),
+            },
+            "sync failed",
+        ),
+        (
+            RunError::CacheMount {
+                message: String::from("mount"),
+            },
+            "cache volume mount failed",
+        ),
+        (
+            RunError::Remote {
+                message: String::from("remote"),
+                source: sync,
+            },
+            "remote command failed",
+        ),
+        (
+            RunError::Teardown(StubError::Stub),
+            "failed to destroy instance",
+        ),
+    ];
+    for (error, needle) in cases {
+        assert!(error.to_string().contains(needle), "{error}");
+    }
+}

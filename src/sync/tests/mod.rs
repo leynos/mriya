@@ -5,6 +5,7 @@
 
 mod config;
 mod fixtures;
+mod readiness;
 mod remote;
 mod rsync;
 mod ssh;

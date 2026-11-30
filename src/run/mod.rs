@@ -1,24 +1,28 @@
 //! Orchestrates end-to-end remote runs over SSH.
 //!
-//! The run workflow provisions an instance via a backend, waits for SSH
-//! readiness, synchronizes the local workspace, executes a remote command
-//! using the system `ssh` client, and tears the instance down. Remote exit
-//! codes are preserved so callers observe the same status locally.
+//! The run workflow provisions an instance via a backend, waits for TCP
+//! reachability and then authenticated SSH readiness, synchronizes the local
+//! workspace, executes a remote command using the system `ssh` client, and
+//! tears the instance down. Remote exit codes are preserved so callers observe
+//! the same status locally.
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
-use thiserror::Error;
 
+mod error;
 mod lifecycle;
+mod mount;
 mod observation;
 mod phases;
+
+pub use error::RunError;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
     provisioning::ProvisioningReporter,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    sync::{CommandRunner, RemoteCommandOutput, SshReadinessPolicy, SyncError, Syncer},
 };
 
 /// Delay between checks for the cloud-init completion marker.
@@ -55,62 +59,6 @@ pub struct ObservedRun {
     pub post_stdout: Option<String>,
 }
 
-/// Errors surfaced while performing a remote run.
-#[derive(Debug, Error)]
-pub enum RunError<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// Raised when provisioning a new instance fails.
-    #[error("failed to create instance: {0}")]
-    Provision(#[source] BackendError),
-    /// Raised when the instance does not become reachable over SSH.
-    #[error("instance did not become ready: {message}")]
-    Wait {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Provider-specific error.
-        #[source]
-        source: BackendError,
-    },
-    /// Raised when cloud-init provisioning does not complete.
-    #[error("instance provisioning did not complete: {message}")]
-    Provisioning {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when cloud-init provisioning does not complete before the timeout.
-    #[error("instance provisioning did not complete: {message}")]
-    ProvisioningTimeout {
-        /// Human-readable description of the failure.
-        message: String,
-    },
-    /// Raised when workspace synchronization fails.
-    #[error("workspace sync failed: {message}")]
-    Sync {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when the remote command fails to start.
-    #[error("remote command failed to start: {message}")]
-    Remote {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when teardown fails after the primary operation succeeded.
-    #[error("failed to destroy instance: {0}")]
-    Teardown(#[source] BackendError),
-}
-
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
     /// Backend that creates, waits for, and destroys the instance.
@@ -121,6 +69,11 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     cloud_init_poll_interval: Duration,
     /// Time allowed for cloud-init before a `ProvisioningTimeout` error.
     cloud_init_wait_timeout: Duration,
+    /// Policy governing the authenticated SSH readiness gate.
+    ///
+    /// The defaults match the Scaleway backend's TCP readiness settings, so a
+    /// run that used to become ready within its existing budget still does.
+    ssh_readiness_policy: SshReadinessPolicy,
     /// Receives the phase timings of each run.
     ///
     /// Defaults to [`NoopObserver`], so a caller that does not ask for
@@ -154,6 +107,7 @@ where
             .field("syncer", &self.syncer)
             .field("cloud_init_poll_interval", &self.cloud_init_poll_interval)
             .field("cloud_init_wait_timeout", &self.cloud_init_wait_timeout)
+            .field("ssh_readiness_policy", &self.ssh_readiness_policy)
             .finish_non_exhaustive()
     }
 }
@@ -172,6 +126,7 @@ where
             syncer,
             cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
             cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
+            ssh_readiness_policy: SshReadinessPolicy::default(),
             observer: Box::new(NoopObserver),
             pre_workload_command: None,
             post_workload_command: None,
@@ -257,6 +212,17 @@ where
     #[must_use]
     pub const fn with_cloud_init_wait_timeout(mut self, timeout: Duration) -> Self {
         self.cloud_init_wait_timeout = timeout;
+        self
+    }
+
+    /// Overrides the authenticated SSH readiness policy.
+    ///
+    /// The default probes every five seconds for up to 300 seconds, matching
+    /// the Scaleway backend's TCP readiness settings. A shorter policy is
+    /// primarily useful in tests that need the gate to give up quickly.
+    #[must_use]
+    pub const fn with_ssh_readiness_policy(mut self, policy: SshReadinessPolicy) -> Self {
+        self.ssh_readiness_policy = policy;
         self
     }
 

@@ -1,7 +1,9 @@
 //! Run module behavioural test suite.
 
+mod auth_steps;
 mod bdd_steps;
 mod cache_steps;
+mod errors;
 mod invocation_steps;
 mod reporting;
 mod rsync_operands;

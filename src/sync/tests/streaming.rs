@@ -163,3 +163,90 @@ fn streaming_runner_failed_spawn_returns_spawn_error() {
         other => panic!("expected SyncError::Spawn, got {other:?}"),
     }
 }
+
+/// A bounded call stops a streaming child at the supplied deadline.
+///
+/// Returning within the deadline is only possible if the child was killed:
+/// `sleep 30` would otherwise hold the call for its full lifetime, so the
+/// elapsed bound is evidence that termination happened, not only that the
+/// waiter noticed the deadline.
+#[rstest]
+fn streaming_runner_stops_a_child_at_the_supplied_deadline() {
+    let runner = StreamingCommandRunner;
+    let started = Instant::now();
+    let result = runner.run_until(
+        "sh",
+        &[OsString::from("-c"), OsString::from("sleep 30")],
+        Instant::now() + Duration::from_millis(150),
+    );
+
+    assert!(
+        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
+        "{result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the child must be terminated at the deadline, took {:?}",
+        started.elapsed()
+    );
+}
+
+/// The benchmark runner honours its own deadline when that is earlier.
+#[rstest]
+fn deadline_runner_keeps_its_own_earlier_deadline_for_bounded_calls() {
+    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
+    let started = Instant::now();
+    let result = runner.run_until(
+        "sh",
+        &[OsString::from("-c"), OsString::from("sleep 30")],
+        Instant::now() + Duration::from_secs(30),
+    );
+
+    assert!(
+        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
+        "{result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the attempt deadline must win when it is earlier, took {:?}",
+        started.elapsed()
+    );
+}
+
+/// The benchmark runner honours a supplied deadline earlier than its own.
+#[rstest]
+fn deadline_runner_honours_a_supplied_earlier_deadline() {
+    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_secs(30));
+    let started = Instant::now();
+    let result = runner.run_until(
+        "sh",
+        &[OsString::from("-c"), OsString::from("sleep 30")],
+        Instant::now() + Duration::from_millis(150),
+    );
+
+    assert!(
+        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
+        "{result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the supplied deadline must win when it is earlier, took {:?}",
+        started.elapsed()
+    );
+}
+
+/// A bounded call that finishes inside both deadlines returns its output.
+#[rstest]
+fn deadline_runner_completes_a_bounded_call_inside_both_deadlines() {
+    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_secs(30));
+    let output = runner
+        .run_until(
+            "sh",
+            &[OsString::from("-c"), OsString::from("printf done")],
+            Instant::now() + Duration::from_secs(30),
+        )
+        .expect("a command inside both deadlines should succeed");
+
+    assert_eq!(output.code, Some(0));
+    assert_eq!(output.stdout, "done");
+}

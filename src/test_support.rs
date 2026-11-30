@@ -1,19 +1,27 @@
 //! Test support utilities shared across unit and integration tests.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, time::Instant};
 
-/// Scripted command runner that returns pre-seeded outputs in FIFO order.
+/// Scripted command runner that returns pre-seeded responses in FIFO order.
 ///
 /// Used to drive deterministic command outcomes without spawning processes.
+/// A response is either a captured output or an error, and an error can be
+/// queued in place so a test can arm it for a specific call rather than for the
+/// next call made.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptedRunner {
-    /// Queued outputs, handed out oldest first.
-    responses:
-        std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<crate::sync::CommandOutput>>>,
+    /// Queued responses, handed out oldest first.
+    responses: std::rc::Rc<
+        std::cell::RefCell<
+            std::collections::VecDeque<Result<crate::sync::CommandOutput, crate::sync::SyncError>>,
+        >,
+    >,
     /// Every call made through the runner, in order.
     invocations: std::rc::Rc<std::cell::RefCell<Vec<CommandInvocation>>>,
     /// Error to return from the next call to the named program, if any.
     next_error: std::rc::Rc<std::cell::RefCell<Option<ScopedError>>>,
+    /// Deadlines supplied to `run_until`, in call order.
+    deadlines: std::rc::Rc<std::cell::RefCell<Vec<Instant>>>,
 }
 
 /// An error armed for a specific program.
@@ -58,49 +66,24 @@ impl ScriptedRunner {
     #[must_use]
     pub fn invocations(&self) -> Vec<CommandInvocation> { self.invocations.borrow().clone() }
 
+    /// Returns the deadlines supplied to `run_until`, in call order.
+    ///
+    /// The runner does not enforce these deadlines; it records them so a test
+    /// can assert the bound a caller supplied.
+    #[must_use]
+    pub fn deadlines(&self) -> Vec<Instant> { self.deadlines.borrow().clone() }
+
     /// Pushes a successful exit status.
-    pub fn push_success(&self) {
-        self.responses
-            .borrow_mut()
-            .push_back(crate::sync::CommandOutput {
-                code: Some(0),
-                stdout: String::new(),
-                stderr: String::new(),
-            });
-    }
+    pub fn push_success(&self) { self.push_output(Some(0), "", ""); }
 
     /// Pushes a specific exit code.
-    pub fn push_exit_code(&self, code: i32) {
-        self.responses
-            .borrow_mut()
-            .push_back(crate::sync::CommandOutput {
-                code: Some(code),
-                stdout: String::new(),
-                stderr: String::new(),
-            });
-    }
+    pub fn push_exit_code(&self, code: i32) { self.push_output(Some(code), "", ""); }
 
     /// Pushes a failing exit code with stderr text.
-    pub fn push_failure(&self, code: i32) {
-        self.responses
-            .borrow_mut()
-            .push_back(crate::sync::CommandOutput {
-                code: Some(code),
-                stdout: String::new(),
-                stderr: String::from("simulated failure"),
-            });
-    }
+    pub fn push_failure(&self, code: i32) { self.push_output(Some(code), "", "simulated failure"); }
 
     /// Pushes a response with no exit code to simulate abnormal termination.
-    pub fn push_missing_exit_code(&self) {
-        self.responses
-            .borrow_mut()
-            .push_back(crate::sync::CommandOutput {
-                code: None,
-                stdout: String::new(),
-                stderr: String::new(),
-            });
-    }
+    pub fn push_missing_exit_code(&self) { self.push_output(None, "", ""); }
 
     /// Pushes an explicit command output response.
     pub fn push_output(
@@ -111,11 +94,31 @@ impl ScriptedRunner {
     ) {
         self.responses
             .borrow_mut()
-            .push_back(crate::sync::CommandOutput {
+            .push_back(Ok(crate::sync::CommandOutput {
                 code,
                 stdout: stdout.into(),
                 stderr: stderr.into(),
-            });
+            }));
+    }
+
+    /// Pushes an error response at the back of the queue.
+    ///
+    /// Unlike [`ScriptedRunner::fail_next_for`], this error is returned in its
+    /// queued position, so a test can arrange a failure for a call that is
+    /// several invocations away.
+    pub fn push_error(&self, error: crate::sync::SyncError) {
+        self.responses.borrow_mut().push_back(Err(error));
+    }
+
+    /// Pushes a specific exit code ahead of every response already queued.
+    pub fn push_front_exit_code(&self, code: i32) {
+        self.responses
+            .borrow_mut()
+            .push_front(Ok(crate::sync::CommandOutput {
+                code: Some(code),
+                stdout: String::new(),
+                stderr: String::new(),
+            }));
     }
 
     /// Forces the next invocation of `program` to return the provided error.
@@ -138,8 +141,9 @@ impl ScriptedRunner {
     }
 }
 
-impl crate::sync::CommandRunner for ScriptedRunner {
-    fn run(
+impl ScriptedRunner {
+    /// Records one call and returns the response it should receive.
+    fn respond(
         &self,
         program: &str,
         args: &[std::ffi::OsString],
@@ -163,13 +167,32 @@ impl crate::sync::CommandRunner for ScriptedRunner {
             return Err(error);
         }
 
-        self.responses
-            .borrow_mut()
-            .pop_front()
-            .ok_or_else(|| crate::sync::SyncError::Spawn {
+        self.responses.borrow_mut().pop_front().unwrap_or_else(|| {
+            Err(crate::sync::SyncError::Spawn {
                 program: program.to_owned(),
                 message: String::from("no scripted response available"),
             })
+        })
+    }
+}
+
+impl crate::sync::CommandRunner for ScriptedRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+    ) -> Result<crate::sync::CommandOutput, crate::sync::SyncError> {
+        self.respond(program, args)
+    }
+
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+        deadline: Instant,
+    ) -> Result<crate::sync::CommandOutput, crate::sync::SyncError> {
+        self.deadlines.borrow_mut().push(deadline);
+        self.respond(program, args)
     }
 }
 

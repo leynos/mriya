@@ -22,7 +22,7 @@ use std::{
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::forward_stream;
+use super::process::forward_stream;
 use crate::sync::SyncError;
 
 /// One scripted outcome for a [`ScriptedReader`] read call.

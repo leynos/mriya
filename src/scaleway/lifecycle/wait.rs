@@ -53,7 +53,10 @@ impl ScalewayBackend {
     /// Probes the instance's SSH port until a TCP connection succeeds.
     ///
     /// This checks only that the port accepts connections, not that SSH
-    /// authentication works.
+    /// authentication works. A first-boot script may install the configured
+    /// account's key several seconds after the port opens, so the run and init
+    /// orchestrators follow this pre-gate with an authenticated probe as the
+    /// configured user.
     ///
     /// # Errors
     ///

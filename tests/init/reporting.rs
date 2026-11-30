@@ -31,7 +31,9 @@ fn reporting_context() -> Result<(InitContext, RecordingReporter)> {
 /// Runs one init workflow with `reporter` installed, when one is supplied.
 fn run_init(context: &InitContext, reporter: Option<&RecordingReporter>) -> Result<()> {
     let runner = ScriptedRunner::new();
-    // One response for the format command over SSH.
+    // One response for the authenticated readiness probe and one for the
+    // format command over SSH.
+    runner.push_success();
     runner.push_success();
     let syncer = Syncer::new(context.sync_config.clone(), runner)
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;

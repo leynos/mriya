@@ -2,7 +2,11 @@
 
 use thiserror::Error;
 
-use crate::{config::ConfigError, config_store::ConfigStoreError, sync::SyncError};
+use crate::{
+    config::ConfigError,
+    config_store::ConfigStoreError,
+    sync::{SshReadinessError, SyncError},
+};
 
 /// Errors raised while loading init configuration.
 #[derive(Debug, Error, Eq, PartialEq)]
@@ -100,6 +104,15 @@ where
         /// Provider-specific error.
         #[source]
         source: BackendError,
+    },
+    /// Raised when SSH does not authenticate as the configured user.
+    #[error("SSH readiness failed: {message}")]
+    SshReadiness {
+        /// Human-readable description of the failure.
+        message: String,
+        /// Underlying readiness error.
+        #[source]
+        source: SshReadinessError,
     },
     /// Raised when formatting fails.
     #[error("volume format failed: {message}")]

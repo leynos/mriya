@@ -33,9 +33,47 @@ fn mount_command_fails(
     Ok(Ok(run_context))
 }
 
+#[given("the mount command fails over SSH with status \"255\"")]
+fn mount_command_fails_over_ssh(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    run_context
+        .runner
+        .push_output(Some(255), "", "Connection reset by peer\n");
+    Ok(Ok(run_context))
+}
+
+#[given("the mount command terminates without an exit status")]
+fn mount_command_missing_status(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    run_context
+        .runner
+        .push_output(None, "", "kex_exchange_identification: connection closed\n");
+    Ok(Ok(run_context))
+}
+
+#[given("the mount command cannot be started")]
+fn mount_command_cannot_start(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    run_context
+        .runner
+        .push_error(mriya::sync::SyncError::Spawn {
+            program: run_context.sync_config.ssh_bin.clone(),
+            message: String::from("simulated spawn failure"),
+        });
+    Ok(Ok(run_context))
+}
+
 /// Classification of a recorded runner invocation by its role in a run.
 #[derive(Debug, PartialEq, Eq)]
 enum InvocationRole {
+    /// The authenticated SSH readiness probe.
+    Probe,
     Mount,
     Rsync,
     /// An SSH call running the scenario's requested command.
@@ -68,7 +106,9 @@ fn classify_invocation(
     let Some(payload) = last_arg(invocation) else {
         return InvocationRole::OtherSsh;
     };
-    if payload.contains("mount /dev/vdb") {
+    if payload == "true" {
+        InvocationRole::Probe
+    } else if payload.contains("mount /dev/vdb") {
         InvocationRole::Mount
     } else if payload.contains(command) {
         InvocationRole::RemoteCommand
@@ -102,6 +142,7 @@ fn mount_precedes_sync(run_context_result: &RunContextResult) -> Result<(), Step
     let roles = classify_invocations(context(run_context_result)?)?;
     if roles
         == [
+            InvocationRole::Probe,
             InvocationRole::Mount,
             InvocationRole::Rsync,
             InvocationRole::RemoteCommand,
@@ -110,7 +151,8 @@ fn mount_precedes_sync(run_context_result: &RunContextResult) -> Result<(), Step
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "expected mount, rsync, requested remote command in that order, got {roles:?}"
+            "expected the probe, mount, rsync and requested remote command in that order, \
+             got {roles:?}"
         )))
     }
 }
@@ -120,15 +162,55 @@ fn sync_and_run_follow_failed_mount(
     run_context_result: &RunContextResult,
 ) -> Result<(), StepError> {
     let roles = classify_invocations(context(run_context_result)?)?;
-    // The mount ran first, so the first scripted response — the failure — was
-    // consumed by it. Without this, a run that skipped the mount entirely
-    // would satisfy the ordering assertion with the failure going to rsync.
-    if roles.first() != Some(&InvocationRole::Mount) {
+    // The probe authenticates first and the mount runs second, so the mount's
+    // scripted failure cannot be mistaken for the sync's. Without this, a run
+    // that skipped the mount entirely would satisfy the ordering assertion
+    // with the failure going to rsync.
+    if roles.first() != Some(&InvocationRole::Probe) || roles.get(1) != Some(&InvocationRole::Mount)
+    {
         return Err(StepError::Assertion(format!(
-            "expected the failed mount to run first, got {roles:?}"
+            "expected the probe and then the failed mount, got {roles:?}"
         )));
     }
     mount_precedes_sync(run_context_result)
+}
+
+#[then("the SSH invocations run two authentication probes before mounting")]
+fn authentication_probes_precede_mount(
+    run_context_result: &RunContextResult,
+) -> Result<(), StepError> {
+    let roles = classify_invocations(context(run_context_result)?)?;
+    if roles
+        == [
+            InvocationRole::Probe,
+            InvocationRole::Probe,
+            InvocationRole::Probe,
+            InvocationRole::Mount,
+            InvocationRole::Rsync,
+            InvocationRole::RemoteCommand,
+        ]
+    {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected two failed probes, a successful probe, then mount, rsync and the \
+             requested remote command, got {roles:?}"
+        )))
+    }
+}
+
+#[then("no files are synced and no remote command runs")]
+fn no_sync_or_remote_work(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let roles = classify_invocations(context(run_context_result)?)?;
+    let ran_remote_work = roles
+        .iter()
+        .any(|role| matches!(role, InvocationRole::Rsync | InvocationRole::RemoteCommand));
+    if ran_remote_work {
+        return Err(StepError::Assertion(format!(
+            "expected no sync or remote command, got {roles:?}"
+        )));
+    }
+    Ok(())
 }
 
 /// Reports whether this SSH invocation is a cloud-init readiness poll.

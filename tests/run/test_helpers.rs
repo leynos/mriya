@@ -6,7 +6,7 @@ use camino::Utf8PathBuf;
 use mriya::{
     InstanceRequest,
     InstanceRequestBuilder,
-    sync::{RemoteCommandOutput, SyncConfig, SyncError},
+    sync::{RemoteCommandOutput, SshReadinessPolicy, SyncConfig, SyncError},
     test_support::ScriptedRunner,
 };
 use rstest::fixture;
@@ -25,6 +25,8 @@ pub struct RunContext {
     pub source: Utf8PathBuf,
     pub cloud_init_poll_interval_override: Option<Duration>,
     pub cloud_init_wait_timeout_override: Option<Duration>,
+    /// Policy override for the authenticated SSH readiness gate.
+    pub ssh_readiness_policy: Option<SshReadinessPolicy>,
     pub outcome: Option<RunResult>,
     /// The command the scenario asked the orchestrator to run remotely.
     ///
@@ -34,13 +36,15 @@ pub struct RunContext {
     pub(crate) source_tmp: std::sync::Arc<TempDir>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunFailureKind {
     Provision,
     Wait,
+    SshReadiness,
     Provisioning,
     ProvisioningTimeout,
     Sync,
+    CacheMount,
     Remote,
     Teardown,
 }
@@ -78,14 +82,20 @@ pub fn build_run_context() -> RunContextResult {
         RunTestError::Workspace(format!("non-utf8 tempdir path: {}", path.display()))
     })?;
 
+    let runner = ScriptedRunner::new();
+    // The authenticated readiness gate runs before every scenario's own remote
+    // work, so its successful probe is always the first scripted response.
+    runner.push_success();
+
     Ok(RunContext {
         backend: ScriptedBackend::new(),
-        runner: ScriptedRunner::new(),
+        runner,
         sync_config: sync_config(),
         request: request()?,
         source,
         cloud_init_poll_interval_override: None,
         cloud_init_wait_timeout_override: None,
+        ssh_readiness_policy: None,
         outcome: None,
         requested_command: None,
         source_tmp: std::sync::Arc::new(tmp_dir),

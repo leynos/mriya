@@ -4,7 +4,7 @@ use mriya::{
     InitRequest,
     InstanceRequestBuilder,
     VolumeRequest,
-    sync::{SyncConfig, SyncError},
+    sync::{SshReadinessPolicy, SyncConfig, SyncError},
     test_support::ScriptedRunner,
 };
 use rstest::fixture;
@@ -24,6 +24,8 @@ pub struct InitContext {
     pub sync_config: SyncConfig,
     pub request: InitRequest,
     pub config_store: MemoryConfigStore,
+    /// Policy override for the authenticated SSH readiness gate.
+    pub ssh_readiness_policy: Option<SshReadinessPolicy>,
     pub outcome: Option<InitResult>,
 }
 
@@ -32,6 +34,7 @@ pub enum InitFailureKind {
     Volume,
     Provision,
     Wait,
+    SshReadiness,
     Format,
     Detach,
     Teardown,
@@ -78,12 +81,18 @@ pub fn build_init_context() -> Result<InitContext, InitTestError> {
 
     let volume = VolumeRequest::new("mriya-test-cache", 10 * BYTES_PER_GB, "fr-par-1", "project");
 
+    let runner = ScriptedRunner::new();
+    // The authenticated readiness gate runs before the format command, so its
+    // successful probe is always the first scripted response.
+    runner.push_success();
+
     Ok(InitContext {
         backend: ScriptedVolumeBackend::new(),
-        runner: ScriptedRunner::new(),
+        runner,
         sync_config,
         request: InitRequest::new(volume, instance_request, false, mriya::VolumeIdSource::None),
         config_store: MemoryConfigStore::new(),
+        ssh_readiness_policy: None,
         outcome: None,
     })
 }

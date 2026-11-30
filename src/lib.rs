@@ -72,8 +72,13 @@ pub use scaleway::{ScalewayBackend, ScalewayBackendError};
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,
+    DEFAULT_SSH_READINESS_INTERVAL,
+    DEFAULT_SSH_READINESS_TIMEOUT,
     ProcessCommandRunner,
     RemoteCommandOutput,
+    SshReadinessError,
+    SshReadinessPolicy,
+    SshReadinessTimeout,
     StreamingCommandRunner,
     SyncConfig,
     SyncConfigLoadError,

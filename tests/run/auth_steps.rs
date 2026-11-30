@@ -1,0 +1,110 @@
+//! BDD steps for authenticated SSH readiness and cache mount failures.
+//!
+//! These steps queue scripted SSH outcomes, so they record what the
+//! orchestrator asked for rather than reaching a host. The readiness steps
+//! prepend failures ahead of the fixture's successful probe; the mount steps
+//! queue an outcome in its natural position after that probe.
+
+use std::time::Duration;
+
+use mriya::sync::SshReadinessPolicy;
+use rstest_bdd_macros::{given, then};
+
+use super::{
+    bdd_steps::{StepError, assert_failure_contains, context},
+    test_helpers::{RunContextResult, RunFailureKind, RunResult},
+};
+
+#[given("a short SSH readiness policy")]
+fn short_ssh_readiness_policy(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let mut run_context = run_context_result?;
+    // A 20 ms budget with a 1 ms interval retries tens of times, which is
+    // enough to prove the gate retries without making the scenario slow.
+    run_context.ssh_readiness_policy = Some(SshReadinessPolicy::new(
+        Duration::from_millis(1),
+        Duration::from_millis(20),
+    ));
+    Ok(Ok(run_context))
+}
+
+#[given("SSH authentication fails twice before it succeeds")]
+fn ssh_authentication_fails_twice(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    // The fixture already queued a successful probe. Prepend two failures so
+    // the gate sees 255, 255, then success, exactly as a host that opens its
+    // port before its key is installed does.
+    run_context.runner.push_front_exit_code(255);
+    run_context.runner.push_front_exit_code(255);
+    Ok(Ok(run_context))
+}
+
+#[given("SSH authentication always fails")]
+fn ssh_authentication_always_fails(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    // More failures than the short policy's budget can consume, placed before
+    // the fixture's success so the gate never reaches it.
+    const FAILURES: u32 = 64;
+    for _ in 0..FAILURES {
+        run_context.runner.push_front_exit_code(255);
+    }
+    Ok(Ok(run_context))
+}
+
+#[then("the run error is an SSH readiness failure")]
+fn ssh_readiness_failure(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    assert_failure_kind(run_context_result, RunFailureKind::SshReadiness)
+}
+
+#[then("the run error is a cache mount failure")]
+fn cache_mount_failure(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    assert_failure_kind(run_context_result, RunFailureKind::CacheMount)
+}
+
+/// Asserts that the recorded outcome failed for `expected` rather than another
+/// reason, naming the actual kind when it did not.
+fn assert_failure_kind(
+    run_context_result: &RunContextResult,
+    expected: RunFailureKind,
+) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let Some(result) = &run_context.outcome else {
+        return Err(StepError::Assertion(String::from("missing outcome")));
+    };
+
+    match result {
+        RunResult::Failure(failure) if failure.kind == expected => Ok(()),
+        RunResult::Failure(failure) => Err(StepError::Assertion(format!(
+            "expected {expected:?}, got {kind:?}: {message}",
+            kind = failure.kind,
+            message = failure.message
+        ))),
+        RunResult::Success(_) => Err(StepError::Assertion(String::from(
+            "expected failure, got success",
+        ))),
+    }
+}
+
+#[then("the run error names the configured user and identity")]
+fn ssh_readiness_names_user_and_identity(
+    run_context_result: &RunContextResult,
+) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let user = run_context.sync_config.ssh_user.as_str();
+    assert_failure_contains(run_context, &format!("{user}@"))?;
+    // The shared sync fixture configures ~/.ssh/id_ed25519; the diagnostic
+    // must name the identity it tried rather than leaving it implicit.
+    assert_failure_contains(run_context, "id_ed25519")
+}
+
+#[then("the run error names the mount destination")]
+fn cache_mount_names_destination(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let user = run_context.sync_config.ssh_user.as_str();
+    assert_failure_contains(run_context, &format!("{user}@127.0.0.1:22"))
+}

@@ -257,6 +257,81 @@ fn run_remote_raw_avoids_wrapping(base_config: SyncConfig, networking: InstanceN
     );
 }
 
+#[rstest]
+fn mount_cache_command_reports_an_existing_mount_as_success(base_config: SyncConfig) {
+    let command = mount_cache_command(&base_config);
+
+    for fragment in [
+        "if mountpoint -q /mriya 2>/dev/null; then exit 0; fi",
+        "sudo mkdir -p /mriya",
+        "sudo mount /dev/vdb /mriya",
+        "if [ \"$status\" -eq 255 ]; then exit 1; fi",
+        "exit \"$status\"",
+    ] {
+        assert!(
+            command.contains(fragment),
+            "expected '{fragment}' in {command}"
+        );
+    }
+    assert!(
+        !command.contains("sudo mount /dev/vdb /mriya 2>/dev/null"),
+        "mount stderr must reach the caller: {command}"
+    );
+}
+
+#[rstest]
+fn mount_cache_command_creates_directories_only_after_a_successful_mount(base_config: SyncConfig) {
+    let command = mount_cache_command(&base_config);
+
+    assert!(
+        command.contains("if [ \"$status\" -eq 0 ] && mountpoint -q /mriya 2>/dev/null; then"),
+        "directory creation must be gated on a successful mount: {command}"
+    );
+    for subdir in CACHE_SUBDIRECTORIES {
+        let expected = format!("/mriya/{subdir}");
+        assert!(
+            command.contains(&expected),
+            "expected '{expected}' in {command}"
+        );
+    }
+}
+
+#[rstest]
+fn mount_cache_command_can_skip_directory_creation(base_config: SyncConfig) {
+    let cfg = SyncConfig {
+        create_cache_directories: false,
+        ..base_config
+    };
+    let command = mount_cache_command(&cfg);
+
+    assert!(
+        !command.contains("/mriya/cargo"),
+        "no cache subdirectory may be created: {command}"
+    );
+    assert!(
+        command.contains("exit \"$status\""),
+        "the mount status must still be reported: {command}"
+    );
+}
+
+#[rstest]
+fn mount_cache_command_escapes_the_mount_path(base_config: SyncConfig) {
+    let cfg = SyncConfig {
+        volume_mount_path: String::from("/mnt/mriya cache"),
+        ..base_config
+    };
+    let command = mount_cache_command(&cfg);
+
+    assert!(
+        command.contains("mountpoint -q '/mnt/mriya cache'"),
+        "the mount path must be shell escaped: {command}"
+    );
+    assert!(
+        command.contains("sudo mount /dev/vdb '/mnt/mriya cache'"),
+        "the mount target must be shell escaped: {command}"
+    );
+}
+
 // Tests for create_cache_directories_command
 
 #[test]

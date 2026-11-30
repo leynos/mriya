@@ -87,3 +87,43 @@ fn scenario_create_cache_subdirectories(run_context_result: RunContextResult) {
 fn scenario_disable_cache_directory_creation(run_context_result: RunContextResult) {
     drop(run_context_result);
 }
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Wait for authentication after the SSH port becomes reachable"
+)]
+fn scenario_authenticate_after_tcp(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Surface SSH authentication failure at the readiness deadline"
+)]
+fn scenario_ssh_readiness_timeout(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Surface a cache mount transport failure and tear down"
+)]
+fn scenario_cache_mount_transport_failure(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Surface a cache mount call without an exit status"
+)]
+fn scenario_cache_mount_missing_status(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Surface a cache mount that cannot start"
+)]
+fn scenario_cache_mount_spawn_failure(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}

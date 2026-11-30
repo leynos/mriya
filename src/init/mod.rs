@@ -9,14 +9,21 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     config_store::{ConfigStoreError, ConfigWriter},
     provisioning::ProvisioningReporter,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
     teardown::append_teardown_note,
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
+    sync::{CommandRunner, SshReadinessPolicy, Syncer},
+};
+
+use format::{FormatFailure, format_failure_message, format_spawn_failure};
+
+//! Volume initialization orchestration for `mriya init`.
 };
 
 mod config;
 
 mod error;
+
+mod format;
 
 mod helpers;
 
@@ -54,6 +61,11 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     config_writer: W,
     /// Optional sink for the boot plan and the created allocation.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
+    /// Policy governing the authenticated SSH readiness gate.
+    ///
+    /// Formatting runs over SSH, so the helper instance is not usable until
+    /// the configured user can authenticate, not merely until its port opens.
+    ssh_readiness_policy: SshReadinessPolicy,
 }
 
 /// Refuses any environment-supplied volume ID, even with `--force`.
@@ -110,12 +122,13 @@ where
 {
     /// Creates a new init orchestrator.
     #[must_use]
-    pub const fn new(backend: B, syncer: Syncer<R>, config_writer: W) -> Self {
+    pub fn new(backend: B, syncer: Syncer<R>, config_writer: W) -> Self {
         Self {
             backend,
             syncer,
             config_writer,
             reporter: None,
+            ssh_readiness_policy: SshReadinessPolicy::default(),
         }
     }
 
@@ -128,6 +141,17 @@ where
     #[must_use]
     pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
         self.reporter = Some(reporter);
+        self
+    }
+
+    /// Overrides the authenticated SSH readiness policy.
+    ///
+    /// The default probes every five seconds for up to 300 seconds, matching
+    /// the Scaleway backend's TCP readiness settings. A shorter policy is
+    /// primarily useful in tests that need the gate to give up quickly.
+    #[must_use]
+    pub const fn with_ssh_readiness_policy(mut self, policy: SshReadinessPolicy) -> Self {
+        self.ssh_readiness_policy = policy;
         self
     }
 
@@ -252,6 +276,8 @@ where
         }
 
         let networking = self.wait_for_ready_or_destroy(&handle).await?;
+        self.wait_for_authenticated_ssh_or_destroy(&handle, &networking)
+            .await?;
         Ok((handle, networking))
     }
 
@@ -265,6 +291,33 @@ where
             Err(err) => {
                 let message = self.destroy_with_note(handle, &err).await;
                 Err(InitError::Wait {
+                    message,
+                    source: err,
+                })
+            }
+        }
+    }
+
+    /// Waits until the configured user can authenticate over SSH, destroying
+    /// the helper instance if that fails.
+    ///
+    /// The cache volume is deliberately left in place: this orchestrator owns
+    /// no method that deletes a volume, so a failed init never takes the
+    /// operator's cache with it.
+    async fn wait_for_authenticated_ssh_or_destroy(
+        &self,
+        handle: &InstanceHandle,
+        networking: &InstanceNetworking,
+    ) -> Result<(), InitError<B::Error>> {
+        match self
+            .syncer
+            .wait_for_authenticated_ssh(networking, self.ssh_readiness_policy)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let message = self.destroy_with_note(handle, &err).await;
+                Err(InitError::SshReadiness {
                     message,
                     source: err,
                 })
@@ -319,46 +372,6 @@ where
     async fn destroy_with_note<E: Display>(&self, handle: &InstanceHandle, err: &E) -> String {
         let teardown_error = self.backend.destroy(handle.clone()).await.err();
         append_teardown_note(err.to_string(), teardown_error.as_ref())
-    }
-}
-
-/// Builds the failure for a format command that could not be started.
-///
-/// `write_error` prints only the outermost `Display` and no cause chain, so the
-/// cause and its remedy have to be in the message itself. A stored source
-/// alone would report "failed to execute format command", and a user whose
-/// `HOME` cannot be decoded would look for a broken volume instead.
-fn format_spawn_failure(err: SyncError) -> FormatFailure {
-    FormatFailure {
-        message: format!("failed to execute format command: {err}"),
-        source: Some(err),
-    }
-}
-
-/// Why formatting failed, kept so the error can carry its cause.
-#[derive(Debug)]
-struct FormatFailure {
-    /// Description of the failure, shown to the user.
-    message: String,
-    /// Underlying SSH error, absent when the command ran but exited non-zero.
-    source: Option<SyncError>,
-}
-
-impl Display for FormatFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-/// Describes a non-zero or missing exit status from `mkfs.ext4`, including
-/// trimmed stderr when there is any.
-fn format_failure_message(output: &RemoteCommandOutput) -> String {
-    let stderr = output.stderr.trim();
-    match output.exit_code {
-        Some(code) if stderr.is_empty() => format!("mkfs.ext4 exited with status {code}"),
-        Some(code) => format!("mkfs.ext4 exited with status {code}: {stderr}"),
-        None if stderr.is_empty() => String::from("mkfs.ext4 terminated without an exit status"),
-        None => format!("mkfs.ext4 terminated without an exit status: {stderr}"),
     }
 }
 

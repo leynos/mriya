@@ -76,6 +76,15 @@ Feature: mriya init prepares a cache volume
     Then the init error kind is "wait"
     And the instance is destroyed
 
+  Scenario: Surface SSH authentication failure before formatting
+    Given a ready init workflow
+    And a short SSH readiness policy
+    And SSH authentication always fails
+    When I prepare the cache volume
+    Then the init error kind is "ssh-readiness"
+    And the volume is not formatted
+    And the instance is destroyed
+
   Scenario: Surface detachment failures and still teardown
     Given a ready init workflow
     And the formatter succeeds
