@@ -315,13 +315,16 @@ When cloud-init user-data is configured, Mriya:
 - only then executes the remote command
 
 If the create response does not report `stopped`, or the provider rejects the
-upload, Mriya destroys the server and reports the failure. A server whose
-create response is not `stopped` is powered off and confirmed stopped before
-the delete, because the raw delete is rejected while it runs; an already
-stopped server is deleted directly. The rollback then polls until the server is
-gone. If no stop action is advertised, the server is left running and the error
-reports `PowerOffNotAllowed`; a failed rollback reports both the upload failure
-and the cleanup failure.
+upload, Mriya attempts to roll the server back and reports the failure. An
+already stopped server is deleted directly. A server whose create response is
+not `stopped` is powered off with an advertised action and confirmed stopped
+before the delete, because the raw delete is rejected while it runs; it is not
+necessarily in the `running` state. The rollback then polls until the server is
+gone. If the server disappears while the shutdown is being confirmed, no delete
+is sent. If no stop action is advertised or the shutdown times out, the server
+is left in place and may remain billable; the error reports
+`PowerOffNotAllowed` or the timeout, and a failed rollback reports both the
+upload failure and the cleanup failure.
 
 Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 
@@ -560,11 +563,12 @@ they are part of the configuration surface users already have on disk.
   `volumes["0"]` boot entry, and tags `mriya` and `ephemeral`.
 - Uploads configured cloud-init user-data as raw text to the instance's
   `cloud-init` key when the create response reports `stopped`, before
-  attachment and power-on. A create response that is not `stopped` is rolled
-  back by powering the server off, confirming it stopped, deleting it, and
-  polling until it is gone; a rejected upload on an already-stopped server
-  skips the power-off and deletes directly. A failed rollback reports both
-  errors.
+  attachment and power-on. An already-stopped server with a rejected upload is
+  deleted directly. A create response that is not `stopped` is rolled back by
+  powering the server off with an advertised action, confirming it stopped,
+  deleting it, and polling until it is gone; a server that disappears during
+  the shutdown is not deleted, and a server with no stop action or a timed-out
+  shutdown is left in place. A failed rollback reports both errors.
 - Reads the root volume back — the size of a Block Storage root comes from the
   Block Storage API — and compares it with the plan.
 - Creates the server first and, when `SCW_DEFAULT_VOLUME_ID` is configured,

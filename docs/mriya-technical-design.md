@@ -368,9 +368,11 @@ Unverified values, recorded rather than assumed:
   through `PATCH /instance/v1/zones/{zone}/servers/{id}/user_data/cloud-init`
   with `Content-Type: text/plain` after creation and before the cache volume is
   attached or power-on is requested. A create response that is not `stopped` is
-  rolled back by powering the server off, confirming the `stopped` state,
-  deleting it, and polling until it is gone; a rejected upload on an
-  already-stopped server skips the power-off and deletes directly. A failed
+  rolled back by powering the server off with an advertised action, confirming
+  the `stopped` state, deleting it, and polling until it is gone; a rejected
+  upload on an already-stopped server skips the power-off and deletes directly.
+  A server that disappears during the shutdown is not deleted, and one with no
+  advertised stop action or a timed-out shutdown is left in place. A failed
   rollback reports both errors. The earlier revision also failed to parse
   SBS-rooted server responses after creation
   ([issue #177](https://github.com/leynos/mriya/issues/177)); the current

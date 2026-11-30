@@ -250,12 +250,16 @@ apply none, so a detachment read that stays on the SDK could wait indefinitely.
 The base URL is an internal test seam, not a user configuration option.
 
 Configured user-data is uploaded after creation and before cache attachment and
-power-on. If the create response is not `stopped`, or the upload fails, the
-rollback selects a provider-advertised `poweroff` (preferred) or `stop` action,
-polls `wait_until_stopped` until `ShutdownOutcome::Stopped` (or `Gone`),
-deletes the server, and polls for disappearance. A failed rollback returns
-`UserDataRollbackFailed`, preserving both errors; a state with no advertised
-stop action leaves the server in place with `PowerOffNotAllowed`.
+power-on. A rejected upload on a create response that is already `stopped`
+skips shutdown and deletes the server directly. If the create response is not
+`stopped`, the rollback selects a provider-advertised `poweroff` (preferred) or
+`stop` action and polls `wait_until_stopped`: `ShutdownOutcome::Stopped` leads
+to the delete and a disappearance poll, while `ShutdownOutcome::Gone` returns
+without sending a DELETE. If no stop action is advertised or the wait times
+out, no delete is sent and `UserDataRollbackFailed` preserves both the
+user-data failure and the cleanup failure. Do not assume every non-stopped
+state is `running`; the state and advertised actions come from the create
+response.
 
 The loopback stub exposes a `CapturedRequest` newtype with `raw_body` and
 `header` accessors. Headers are selected with the typed `RequestHeader` enum
