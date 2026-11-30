@@ -51,3 +51,13 @@ impl CommandOutput {
     #[must_use]
     pub const fn is_success(&self) -> bool { matches!(self.code, Some(0)) }
 }
+
+impl From<CommandOutput> for RemoteCommandOutput {
+    fn from(output: CommandOutput) -> Self {
+        Self {
+            exit_code: output.code,
+            stdout: output.stdout,
+            stderr: output.stderr,
+        }
+    }
+}

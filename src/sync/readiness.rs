@@ -220,15 +220,9 @@ impl<R: CommandRunner> Syncer<R> {
         env: &impl Env,
     ) -> Result<RemoteCommandOutput, SyncError> {
         let args = self.build_ssh_args(networking, AUTHENTICATION_PROBE, env)?;
-        let output = self
-            .runner
-            .run_until(&self.config.ssh_bin, &args, deadline)?;
-
-        Ok(RemoteCommandOutput {
-            exit_code: output.code,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
+        self.runner
+            .run_until(&self.config.ssh_bin, &args, deadline)
+            .map(RemoteCommandOutput::from)
     }
 
     /// Describes the identity SSH will authenticate with for this

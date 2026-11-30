@@ -16,8 +16,9 @@ enum StubError {
     Stub,
 }
 
-#[test]
-fn every_run_error_explains_itself() {
+/// Builds one representative error for every `RunError` variant, paired with
+/// the fragment its display must contain.
+fn error_cases() -> Vec<(RunError<StubError>, &'static str)> {
     let sync = SyncError::MissingSource {
         path: mriya::sync::Utf8PathBuf::from("/missing"),
     };
@@ -27,7 +28,8 @@ fn every_run_error_explains_itself() {
             message: String::from("denied"),
         },
     };
-    let cases: Vec<(RunError<StubError>, &str)> = vec![
+
+    vec![
         (
             RunError::Provision(StubError::Stub),
             "failed to create instance",
@@ -83,8 +85,12 @@ fn every_run_error_explains_itself() {
             RunError::Teardown(StubError::Stub),
             "failed to destroy instance",
         ),
-    ];
-    for (error, needle) in cases {
+    ]
+}
+
+#[test]
+fn every_run_error_explains_itself() {
+    for (error, needle) in error_cases() {
         assert!(error.to_string().contains(needle), "{error}");
     }
 }

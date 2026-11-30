@@ -69,6 +69,18 @@ impl Syncer<ProcessCommandRunner> {
     }
 }
 
+/// How one SSH invocation bounds the child it starts.
+#[derive(Clone, Copy, Debug)]
+enum SshBound {
+    /// Wait for the child to finish on its own.
+    Unbounded,
+    /// Stop the child at this absolute deadline.
+    Until {
+        /// Absolute time by which the child must finish.
+        deadline: Instant,
+    },
+}
+
 impl<R: CommandRunner> Syncer<R> {
     /// Creates a new syncer using the provided runner and configuration.
     ///
@@ -209,16 +221,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         deadline: Instant,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        let args = self.build_ssh_args(networking, remote_command, &DefaultEnv)?;
-        let output = self
-            .runner
-            .run_until(&self.config.ssh_bin, &args, deadline)?;
-
-        Ok(RemoteCommandOutput {
-            exit_code: output.code,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
+        self.run_ssh(networking, remote_command, SshBound::Until { deadline })
     }
 
     /// Runs `command` over ssh and captures its output.
@@ -227,14 +230,25 @@ impl<R: CommandRunner> Syncer<R> {
         networking: &InstanceNetworking,
         command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        let args = self.build_ssh_args(networking, command, &DefaultEnv)?;
-        let output = self.runner.run(&self.config.ssh_bin, &args)?;
+        self.run_ssh(networking, command, SshBound::Unbounded)
+    }
 
-        Ok(RemoteCommandOutput {
-            exit_code: output.code,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
+    /// Runs `command` over SSH, bounding the child as `bound` requests.
+    fn run_ssh(
+        &self,
+        networking: &InstanceNetworking,
+        command: &str,
+        bound: SshBound,
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        let args = self.build_ssh_args(networking, command, &DefaultEnv)?;
+        let output = match bound {
+            SshBound::Unbounded => self.runner.run(&self.config.ssh_bin, &args),
+            SshBound::Until { deadline } => {
+                self.runner.run_until(&self.config.ssh_bin, &args, deadline)
+            }
+        }?;
+
+        Ok(RemoteCommandOutput::from(output))
     }
 
     /// Builds the rsync argument list for one transfer.

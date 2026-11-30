@@ -14,7 +14,7 @@ use rstest_bdd_macros::{given, then, when};
 use tokio::runtime::Runtime;
 
 use super::{
-    test_doubles::ScriptedBackend,
+    test_doubles::{ScriptedBackend, ScriptedBackendError},
     test_helpers::{
         RunContext,
         RunContextResult,
@@ -204,26 +204,7 @@ fn outcome(
             .await
     });
 
-    let result_enum = match result {
-        Ok(output) => RunResult::Success(output),
-        Err(err) => {
-            let kind = match &err {
-                mriya::RunError::Provision(_) => RunFailureKind::Provision,
-                mriya::RunError::Wait { .. } => RunFailureKind::Wait,
-                mriya::RunError::SshReadiness { .. } => RunFailureKind::SshReadiness,
-                mriya::RunError::Provisioning { .. } => RunFailureKind::Provisioning,
-                mriya::RunError::ProvisioningTimeout { .. } => RunFailureKind::ProvisioningTimeout,
-                mriya::RunError::Sync { .. } => RunFailureKind::Sync,
-                mriya::RunError::CacheMount { .. } => RunFailureKind::CacheMount,
-                mriya::RunError::Remote { .. } => RunFailureKind::Remote,
-                mriya::RunError::Teardown(_) => RunFailureKind::Teardown,
-            };
-            RunResult::Failure(RunFailure {
-                kind,
-                message: err.to_string(),
-            })
-        }
-    };
+    let result_enum = run_result(result);
 
     Ok(Ok(RunContext {
         backend,
@@ -238,6 +219,34 @@ fn outcome(
         requested_command: Some(requested_command),
         source_tmp,
     }))
+}
+
+/// Reduces the orchestrator's outcome to the value a scenario asserts on.
+fn run_result(
+    result: Result<RemoteCommandOutput, mriya::RunError<ScriptedBackendError>>,
+) -> RunResult {
+    match result {
+        Ok(output) => RunResult::Success(output),
+        Err(err) => RunResult::Failure(RunFailure {
+            kind: run_failure_kind(&err),
+            message: err.to_string(),
+        }),
+    }
+}
+
+/// Maps a run error to the scenario-level failure kind.
+fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKind {
+    match err {
+        mriya::RunError::Provision(_) => RunFailureKind::Provision,
+        mriya::RunError::Wait { .. } => RunFailureKind::Wait,
+        mriya::RunError::SshReadiness { .. } => RunFailureKind::SshReadiness,
+        mriya::RunError::Provisioning { .. } => RunFailureKind::Provisioning,
+        mriya::RunError::ProvisioningTimeout { .. } => RunFailureKind::ProvisioningTimeout,
+        mriya::RunError::Sync { .. } => RunFailureKind::Sync,
+        mriya::RunError::CacheMount { .. } => RunFailureKind::CacheMount,
+        mriya::RunError::Remote { .. } => RunFailureKind::Remote,
+        mriya::RunError::Teardown(_) => RunFailureKind::Teardown,
+    }
 }
 
 #[then("the run result exit code is \"{code}\"")]
