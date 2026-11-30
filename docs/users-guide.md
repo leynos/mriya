@@ -324,7 +324,7 @@ gone. If the server disappears while the shutdown is being confirmed, no delete
 is sent. If no stop action is advertised or the shutdown times out, the server
 is left in place and may remain billable; the error reports
 `PowerOffNotAllowed` or the timeout, and a failed rollback reports both the
-upload failure and the cleanup failure.
+user-data failure (state check or upload) and the cleanup failure.
 
 Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 

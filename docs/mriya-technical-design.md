@@ -1734,8 +1734,8 @@ ensure that we don’t leak resources:
   A timed-out create response, or a post-create volume or power-on failure, can
   leave a server behind; see the status notes above and
   [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
-  is currently blocked before that point by
-  [issue #176](https://github.com/leynos/mriya/issues/176).
+  on this head is unverified; the status notes above record the create-request
+  and user-data contract.
 
 - If VM created but we fail to SSH (maybe cloud-init misconfigured the key, or
   network issue), Mriya will **destroy the VM** and report the error. We will
