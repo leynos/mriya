@@ -17,7 +17,7 @@ old volume is left untouched, and Mriya never reformats it.
   the manifest off the volume:
 
   ```bash
-  sudo mount -o ro /dev/disk/by-id/<legacy-device> /mnt/legacy || {
+  sudo mount -o ro,noload /dev/disk/by-id/<legacy-device> /mnt/legacy || {
     echo "the legacy volume did not mount; do not continue" >&2
     exit 1
   }
@@ -47,8 +47,13 @@ old volume is left untouched, and Mriya never reformats it.
   ```
 
   Copy `scripts/cache-manifest.sh` to the temporary guest first, for example
-  with `scp scripts/cache-manifest.sh user@<guest>:/tmp/`. The mount's exit
-  status is checked, and its resolved source is compared with the resolved
+  with `scp scripts/cache-manifest.sh user@<guest>:/tmp/`. Both mounts use
+  `ro,noload`: the legacy volume must be cleanly unmounted before it is
+  snapshotted, so its journal is clean and `ro` alone could still replay a
+  journal and write to the device. If either mount reports that recovery is
+  needed, do not use that copy; recover the filesystem read-write, unmount it
+  cleanly, and repeat the snapshot or the replacement creation. The mount's
+  exit status is checked, and its resolved source is compared with the resolved
   legacy device before enumeration, so a failed mount that leaves a different
   filesystem at the path is refused. The script records regular-file checksums
   and every non-file entry as a NUL-delimited type, path and symlink target,
@@ -182,7 +187,7 @@ would be mixed with the manifest.
 On that guest, run the same checks and the manifest script:
 
 ```bash
-sudo mount -o ro /dev/disk/by-id/<replacement-device> /mnt/migrated || {
+sudo mount -o ro,noload /dev/disk/by-id/<replacement-device> /mnt/migrated || {
   echo "the replacement volume did not mount; do not continue" >&2
   exit 1
 }

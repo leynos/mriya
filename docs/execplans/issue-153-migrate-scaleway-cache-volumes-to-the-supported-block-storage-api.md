@@ -727,6 +727,15 @@ substitute and covers every HTTP path named in the acceptance criteria.
   read-only to a temporary instance instead of using `mriya run`, so the check
   cannot create or chown cache directories, and the contract suite covers the
   collision, empty-directory, unreadable-subtree and mount-identity cases.
+- [x] 2026-11-30: The tenth round tightened manifest byte fidelity and the
+  read-only mount. `scripts/cache-manifest.sh` now refuses a completely empty
+  tree rather than emitting a lone separator, writes symlink targets directly
+  to the record stream so trailing newlines survive, and the contract suite
+  covers the empty tree and the `target` versus `target\n` collision. Both
+  mounts in the migration guide use `ro,noload`: the source is cleanly
+  unmounted before snapshotting, so no journal replay is needed, and `ro` alone
+  can replay a journal and write; the guide tells the operator to recover and
+  re-snapshot if recovery is reported.
 
 ## Revision note
 
@@ -861,3 +870,7 @@ include directories and symlink targets with contract coverage.
 Revision 25 (30 November 2026) records the ninth round: self-signalling phase
 groups driven by a stop file, a NUL-delimited manifest script shared by the
 guide and its tests, and a read-only temporary-instance verification path.
+
+Revision 26 (30 November 2026) records the tenth round: byte-exact symlink
+targets, empty-tree rejection, and the clean-unmount `ro,noload` policy for
+read-only verification.

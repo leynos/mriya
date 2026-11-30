@@ -129,10 +129,12 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
     text = GUIDE.read_text(encoding="utf-8")
     for required in (
         "whose UUID matches that recorded",
-        "sudo mount -o ro /dev/disk/by-id/<legacy-device> /mnt/legacy ||",
+        "sudo mount -o ro,noload /dev/disk/by-id/<legacy-device> /mnt/legacy ||",
         "readlink -f /dev/disk/by-id/<legacy-device>",
         "findmnt -no SOURCE --mountpoint /mnt/legacy",
         "the mounted source is not the intended legacy volume",
+        "ro,noload",
+        "replay a",
         "bash /tmp/cache-manifest.sh /mnt/legacy > mriya-cache.manifest",
         "bash /tmp/cache-manifest.sh /mnt/migrated > mriya-migrated.manifest",
         "cmp -s mriya-cache.manifest /tmp/mriya-migrated.manifest",
@@ -162,7 +164,7 @@ def test_non_regular_entries_are_compared(tmp_path: Path) -> None:
     (tree / "link").symlink_to("cache.bin")
     (tree / "empty").mkdir()
     before = manifest(tree)
-    assert b"l\0./link\0cache.bin\0" in before, before
+    assert b"l\0./link\0cache.bin\n\0" in before, before
     assert b"d\0./empty\0" in before, before
     (tree / "link").unlink()
     (tree / "empty").rmdir()
@@ -178,6 +180,30 @@ def test_the_manifest_encoding_has_no_separator_collision(tmp_path: Path) -> Non
     second.mkdir()
     (second / "a").symlink_to("b -> c")
     assert manifest(first) != manifest(second)
+
+
+def test_a_completely_empty_tree_is_rejected(tmp_path: Path) -> None:
+    """An empty tree must fail rather than emit a lone separator."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    result = subprocess.run(
+        ["bash", str(SCRIPT), str(empty)],
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode != 0, result.stdout
+    assert result.stdout == b"", result.stdout
+
+
+def test_symlink_target_trailing_newlines_are_preserved(tmp_path: Path) -> None:
+    """A target ending in a newline must differ from the same target without it."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "link").symlink_to("target")
+    newline = tmp_path / "newline"
+    newline.mkdir()
+    (newline / "link").symlink_to("target\n")
+    assert manifest(plain) != manifest(newline)
 
 
 def test_an_empty_directory_is_not_an_empty_manifest(tmp_path: Path) -> None:
