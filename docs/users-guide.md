@@ -268,7 +268,9 @@ impossible boot configuration leaves no volume behind.
 ## Cloud-init provisioning
 
 Mriya can pass a cloud-init *user-data* payload through to the provider when
-creating the VM. This allows installation of system packages or other
+creating the VM. The payload is uploaded after the server is created and before
+the server is attached to a cache volume or powered on, so cloud-init applies
+it on the very first boot. This allows installation of system packages or other
 first-boot provisioning before the remote command starts.
 
 Provide user-data either inline or via a local file:
@@ -305,10 +307,17 @@ SSH, and reports the same cause rather than a bare volume-format failure.
 
 When cloud-init user-data is configured, Mriya:
 
+- uploads the payload while the newly created server is stopped, before the
+  cache volume is attached and before power-on
 - syncs the workspace as usual
 - waits for cloud-init to finish (by checking
   `/var/lib/cloud/instance/boot-finished`)
 - only then executes the remote command
+
+If the server is no longer stopped when the upload would run, or the provider
+rejects the upload, Mriya destroys the server and reports the failure. The
+rollback sends the delete request and polls until the server is gone; a failed
+rollback reports both the upload failure and the cleanup failure.
 
 Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 
@@ -359,10 +368,11 @@ Sync settings use `ortho-config` layering with the `MRIYA_SYNC_` prefix:
 ## Persistent cache volume
 
 Mriya can attach a Block Storage volume to the ephemeral VM for caching build
-artefacts between runs. When configured, Mriya attaches the volume to the newly
-created, stopped server and then powers it on; after boot it attempts to mount
-the volume at `/mriya`. Place build caches (such as Cargo's target directory)
-on this volume to persist compiled dependencies across runs.
+artefacts between runs. When configured, Mriya uploads any cloud-init
+user-data, attaches the volume to the newly created, stopped server, and then
+powers it on; after boot it attempts to mount the volume at `/mriya`. Place
+build caches (such as Cargo's target directory) on this volume to persist
+compiled dependencies across runs.
 
 > Important: `mriya init` is expected to fail against Scaleway today. It calls
 > the Instances API volume endpoint with the `b_ssd` type, and Scaleway's
@@ -374,17 +384,15 @@ on this volume to persist compiled dependencies across runs.
 
 ### Use an existing volume
 
-> Important: no live run of this revision can currently reach the cache path.
-> Server creation itself is rejected because the create request still sends
-> `stopped` and `cloud_init`
-> ([issue #176](https://github.com/leynos/mriya/issues/176)), and that earlier
-> revision's responses for SBS-rooted servers failed to parse
-> ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
-> model accepts the shape but has not been verified live.
-> Beyond that, attachment sends only the volume ID and boot flag, but the
+> Important: server creation now omits the `stopped` and `cloud_init` fields
+> the Instances API rejects, and configured user-data is uploaded separately
+> while the server is stopped. Responses for SBS-rooted servers used to fail to
+> parse ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
+> local model accepts the shape but has not been verified live.
+> Beyond that, attaching a cache `sbs_volume` sends only the volume ID, but the
 > Instances API expects a `volume_type` alongside the ID for an existing
-> `sbs_volume`. Mriya does not send one, so attaching an `sbs_volume` is
-> expected to be rejected after the server already exists. A classified 4xx
+> `sbs_volume`. Mriya does not send one for the cache entry, so attaching one
+> is expected to be rejected after the server already exists. A classified 4xx
 > rejection has cleanup attempted; an ambiguous failure retains the server
 > because the cache may be attached, and cleanup can itself fail. The
 > procedure below is therefore usable only for
@@ -526,11 +534,11 @@ they are part of the configuration surface users already have on disk.
 
 ## What the Scaleway backend does now
 
-> Important: the code below exists, but live provisioning is currently blocked.
-> The create request still sends `stopped` and, when configured, `cloud_init`,
-> and the Instances API rejects both
-> ([issue #176](https://github.com/leynos/mriya/issues/176)). The reports are
-> from 7 November 2026 against an earlier revision. That revision also failed
+> Important: the create request omits `stopped` and `cloud_init`, which the
+> Instances API rejected as extra keys
+> ([issue #176](https://github.com/leynos/mriya/issues/176)), and the provider
+> returns a newly created server stopped. Configured user-data is uploaded
+> separately before attachment and power-on. An earlier revision also failed
 > to parse SBS-rooted server responses
 > ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
 > model no longer requires the missing field and accepts a null size, but no
@@ -546,6 +554,11 @@ they are part of the configuration surface users already have on disk.
 - Validates the boot-volume plan against the catalogue entry and the image.
 - Creates an instance with a routed public IPv4 address, an explicit
   `volumes["0"]` boot entry, and tags `mriya` and `ephemeral`.
+- Uploads configured cloud-init user-data as raw text to the instance's
+  `cloud-init` key while the instance is stopped, before attachment and
+  power-on. A create response that is not `stopped`, or a rejected upload,
+  destroys the server and polls until it is gone; a failed rollback reports
+  both errors.
 - Reads the root volume back — the size of a Block Storage root comes from the
   Block Storage API — and compares it with the plan.
 - Creates the server first and, when `SCW_DEFAULT_VOLUME_ID` is configured,
@@ -673,10 +686,11 @@ From the moment the create-server request is accepted, a run can involve:
 - For `mriya init`, a short-lived formatter instance plus the new volume.
 
 Setup and teardown count. The remote command is only one stage of a longer
-sequence: create the stopped server, attach the cache volume, power on, wait
-for a public IP and SSH, mount, sync, wait for cloud-init, run the command,
-request deletion, and poll for the server to disappear. The readiness and
-cloud-init deadlines are polling budgets, not durations to budget for.
+sequence: create the stopped server, upload user-data when configured, attach
+the cache volume, power on, wait for a public IP and SSH, mount, sync, wait for
+cloud-init, run the command, request deletion, and poll for the server to
+disappear. The readiness and cloud-init deadlines are polling budgets, not
+durations to budget for.
 
 ### Billing minima and granularity
 

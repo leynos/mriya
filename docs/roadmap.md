@@ -108,12 +108,12 @@ turned into a new unticked task or a reversed tick.
     accepted by the provider. The unknown-image scenario can resolve to
     `ImageNotFound` before any create request. The unknown-type scenario can
     pass on an unrelated provider `invalid_arguments` response to the create
-    request, which includes the `stopped`-field rejection reported in #176; that
-    report used a valid instance type on an earlier revision and does not
-    establish which error this scenario receives at this head. A pass is
-    therefore not proof of type-specific validation. The instance type and
-    architecture are validated from the zone's product catalogue before the
-    POST; the create-server response is no longer the first check.
+    request; at this head the create body no longer sends the rejected
+    `stopped` field (#176), but no executed live result establishes which error
+    this scenario receives. A pass is therefore not proof of type-specific
+    validation. The instance type and architecture are validated from the
+    zone's product catalogue before the POST; the create-server response is no
+    longer the first check.
 
 ### 3.2. Cloud-init provisioning
 
@@ -123,11 +123,11 @@ turned into a new unticked task or a reversed tick.
   run that uses a cloud-config to install a package and then executes it.
   - Evidence: an opt-in live scenario installs `jq` through cloud-config and
     runs `jq --version`; the repository records no executed result for it, only
-    that it is skipped without `MRIYA_RUN_SCALEWAY_TESTS`, and the scenario
-    cannot currently run unmodified because the create request's `cloud_init`
-    field is rejected ([issue #176](https://github.com/leynos/mriya/issues/176)).
-    Readiness ordering,
-    timeout, and teardown are scripted.
+    that it is skipped without `MRIYA_RUN_SCALEWAY_TESTS`. The create request no
+    longer sends the rejected `cloud_init` field
+    ([issue #176](https://github.com/leynos/mriya/issues/176)); the payload is
+    uploaded separately before power-on, and that upload path is scripted.
+    Readiness ordering, timeout, and teardown are scripted.
 
 ## 4. `mriya init` for cache volume preparation
 

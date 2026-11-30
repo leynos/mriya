@@ -255,8 +255,11 @@ fn resolve(
 mod boot_plan;
 mod boot_plan_defaults;
 mod create_cleanup;
+mod create_fixtures;
 mod create_from_image;
 mod create_power;
+mod create_rollback;
+mod create_workflow;
 mod decode;
 mod image;
 mod wait;
@@ -269,5 +272,6 @@ mod preflight;
 mod products;
 mod properties;
 mod root_volume;
+mod user_data;
 mod volume_sbs;
 mod volumes;

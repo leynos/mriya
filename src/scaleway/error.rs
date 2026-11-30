@@ -189,6 +189,25 @@ pub enum ScalewayBackendError {
         /// Current state reported by the provider.
         state: String,
     },
+    /// Raised when cloud-init user-data cannot be set on a created instance.
+    /// No cache volume is attached yet, so deleting the server is safe.
+    #[error("failed to set cloud-init user-data on instance {instance_id}: {message}")]
+    UserDataFailed {
+        /// Provider instance identifier.
+        instance_id: String,
+        /// Why the provider refused the upload, or the state that made it unsafe.
+        message: String,
+    },
+    /// Raised when a user-data failure was followed by a failed rollback.
+    /// The primary error is kept as the source for classification.
+    #[error("{primary} (cleanup also failed: {cleanup})")]
+    UserDataRollbackFailed {
+        /// The original user-data failure.
+        #[source]
+        primary: Box<Self>,
+        /// The failure from the rollback delete.
+        cleanup: Box<Self>,
+    },
     /// Wrapper for provider level failures that leave the outcome uncertain.
     ///
     /// A transport, response-read, or response-parse failure may have reached

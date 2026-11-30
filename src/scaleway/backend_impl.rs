@@ -10,9 +10,133 @@ use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
     boot_volume::BootVolumePlan,
-    scaleway::lifecycle::CreatedInstance,
+    scaleway::lifecycle::{CreatedInstance, CreatedServer, ResolvedBoot},
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
+
+impl ScalewayBackend {
+    /// Creates and finishes an instance from an already resolved boot plan.
+    ///
+    /// This is the part of [`Backend::create`] that follows catalogue and
+    /// image resolution, kept separate so a loopback test can drive the
+    /// lifecycle order without the SDK's image lookup.
+    ///
+    /// The steps run in an order that keeps cleanup safe. The provider creates
+    /// the server powered off. When user-data is configured it is uploaded
+    /// before the cache volume is attached, so a failure can delete a server
+    /// that holds nothing persistent. Attachment follows, and power-on is
+    /// last.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of the first step that fails. A user-data failure
+    /// is rolled back by destroying the server; the original error is returned
+    /// when that succeeds, or a combined rollback error when it does not.
+    pub(in crate::scaleway) async fn create_with_resolved_image(
+        &self,
+        request: &InstanceRequest,
+        resolved: &ResolvedBoot,
+    ) -> Result<InstanceHandle, ScalewayBackendError> {
+        let server = self
+            .create_instance_stopped_observed(request, &resolved.image_id, &resolved.plan)
+            .await?;
+
+        let handle = InstanceHandle {
+            id: server.id.clone(),
+            zone: request.zone.clone(),
+            boot_volume: None,
+        };
+
+        if let Some(user_data) = request.cloud_init_user_data.as_deref() {
+            self.apply_user_data_before_boot(&server, &handle, user_data)
+                .await?;
+        }
+
+        // The user-data step above is the only path that performs the full
+        // destroy-and-poll rollback. Attachment and power-on failures keep the
+        // existing cleanup path because the cache volume may then be attached;
+        // broader recovery for those paths is tracked in issue #154.
+        //
+        // A server that exists but cannot be finished is still a resource that
+        // will bill. Report the failure as an uncertain allocation so the
+        // benchmark records an identifier to look for, then attempt cleanup
+        // before returning the original reason.
+        let created = CreatedInstance {
+            request,
+            server: &server,
+            plan: &resolved.plan,
+            handle,
+        };
+        match self.finish_created_server(created).await {
+            Ok(finished) => Ok(finished),
+            Err(failure) => {
+                self.notify_lifecycle(
+                    &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                        provider: String::from(PROVIDER_NAME),
+                        location: failure.handle.zone.clone(),
+                        reason: format!(
+                            "instance {} was created but could not be finished: {}",
+                            failure.handle.id, failure.error
+                        ),
+                        resource_id: Some(failure.handle.id.clone()),
+                    },
+                );
+                Err(self.clean_up_after_failed_create(failure).await)
+            }
+        }
+    }
+
+    /// Checks that the created server is stopped, then uploads its user-data.
+    ///
+    /// The state check is strict because an upload after boot would not affect
+    /// the running instance's cloud-init. A server that is already running is
+    /// therefore rolled back rather than allowed to continue without the
+    /// payload the caller asked for.
+    async fn apply_user_data_before_boot(
+        &self,
+        server: &CreatedServer,
+        handle: &InstanceHandle,
+        user_data: &str,
+    ) -> Result<(), ScalewayBackendError> {
+        if server.state != "stopped" {
+            let failure = ScalewayBackendError::UserDataFailed {
+                instance_id: server.id.clone(),
+                message: format!(
+                    "cloud-init user-data requires a stopped instance, but the provider \
+                     reported state '{}'",
+                    server.state
+                ),
+            };
+            return Err(self.roll_back_user_data_failure(handle, failure).await);
+        }
+
+        if let Err(failure) = self.set_cloud_init_user_data(handle, user_data).await {
+            return Err(self.roll_back_user_data_failure(handle, failure).await);
+        }
+
+        Ok(())
+    }
+
+    /// Destroys a server whose user-data step failed, preserving both errors.
+    ///
+    /// No cache volume is attached at this point, so the full destroy path can
+    /// delete the server and poll until it disappears without risking
+    /// persistent storage. A failed rollback reports both failures rather than
+    /// hiding the original one.
+    async fn roll_back_user_data_failure(
+        &self,
+        handle: &InstanceHandle,
+        failure: ScalewayBackendError,
+    ) -> ScalewayBackendError {
+        match self.destroy(handle.clone()).await {
+            Ok(()) => failure,
+            Err(cleanup) => ScalewayBackendError::UserDataRollbackFailed {
+                primary: Box::new(failure),
+                cleanup: Box::new(cleanup),
+            },
+        }
+    }
+}
 
 impl Backend for ScalewayBackend {
     type Error = ScalewayBackendError;
@@ -34,45 +158,7 @@ impl Backend for ScalewayBackend {
             // so a provider change between the two calls can still alter the
             // plan or fail the create.
             let resolved = self.resolve_plan_and_image(request).await?;
-            let plan = resolved.plan;
-
-            let server = self
-                .create_instance_stopped_observed(request, &resolved.image_id, &plan)
-                .await?;
-
-            let handle = InstanceHandle {
-                id: server.id.clone(),
-                zone: request.zone.clone(),
-                boot_volume: None,
-            };
-
-            // A server that exists but cannot be finished is still a resource
-            // that will bill. Report the failure as an uncertain allocation so
-            // the benchmark records an identifier to look for, then attempt
-            // cleanup before returning the original reason.
-            let created = CreatedInstance {
-                request,
-                server: &server,
-                plan: &plan,
-                handle,
-            };
-            match self.finish_created_server(created).await {
-                Ok(finished) => Ok(finished),
-                Err(failure) => {
-                    self.notify_lifecycle(
-                        &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
-                            provider: String::from(PROVIDER_NAME),
-                            location: failure.handle.zone.clone(),
-                            reason: format!(
-                                "instance {} was created but could not be finished: {}",
-                                failure.handle.id, failure.error
-                            ),
-                            resource_id: Some(failure.handle.id.clone()),
-                        },
-                    );
-                    Err(self.clean_up_after_failed_create(failure).await)
-                }
-            }
+            self.create_with_resolved_image(request, &resolved).await
         })
     }
 

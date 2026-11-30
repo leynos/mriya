@@ -133,6 +133,32 @@ pub(super) fn request_body(request: &str) -> Result<serde_json::Value> {
     serde_json::from_str(body).context("request body is not JSON")
 }
 
+/// Returns the raw body of a captured request without interpreting it.
+///
+/// User-data is sent as plain text, so parsing it as JSON would fail even when
+/// the provider would accept it. For example, a `text/plain` PATCH carrying a
+/// cloud-config document yields that document byte for byte.
+pub(super) fn request_raw_body(request: &str) -> Result<&str> {
+    let (_, body) = request
+        .split_once("\r\n\r\n")
+        .context("request body missing")?;
+    Ok(body)
+}
+
+/// Returns a header value from a captured request, matched case-insensitively.
+///
+/// For example, a request sent with `X-Auth-Token: secret` yields `secret`
+/// when asked for `x-auth-token`, while an absent header yields `None`.
+pub(super) fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+    let (headers, _) = request.split_once("\r\n\r\n")?;
+    headers.lines().skip(1).find_map(|line| {
+        let (header_name, value) = line.split_once(':')?;
+        header_name
+            .eq_ignore_ascii_case(name)
+            .then_some(value.trim())
+    })
+}
+
 /// Reads one complete HTTP request, rejecting premature close and oversized
 /// input.
 async fn read_request(stream: &mut TcpStream) -> Result<String> {
