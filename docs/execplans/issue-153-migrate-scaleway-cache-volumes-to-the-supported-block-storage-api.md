@@ -715,6 +715,18 @@ substitute and covers every HTTP path named in the acceptance criteria.
   directory and require the manifest to change. The guide also requires the
   operator to choose the by-id device whose UUID matches the recorded legacy
   volume ID, since the by-id name carries that ID.
+- [x] 2026-11-30: The ninth round required ownership-safe signalling and
+  unambiguous, read-only verification. The live recipe now stops a phase by
+  creating a stop file; the sentinel, while still alive in its own session,
+  signals its own process group and escalates to `SIGKILL`, so the parent never
+  signals a saved numeric group ID. A failed status write therefore cannot lead
+  to signalling a reused identity. The migration manifest moved into
+  `scripts/cache-manifest.sh`, which emits file checksums plus NUL-delimited
+  type/path/target records, removing separator collisions; the guide compares
+  the two manifests with `cmp -s`. Verification attaches the replacement
+  read-only to a temporary instance instead of using `mriya run`, so the check
+  cannot create or chown cache directories, and the contract suite covers the
+  collision, empty-directory, unreadable-subtree and mount-identity cases.
 
 ## Revision note
 
@@ -845,3 +857,7 @@ creation and writing.
 Revision 24 (30 November 2026) records the eighth round: no group signal after
 the leader is gone, a post-suite status-write failure test, and manifests that
 include directories and symlink targets with contract coverage.
+
+Revision 25 (30 November 2026) records the ninth round: self-signalling phase
+groups driven by a stop file, a NUL-delimited manifest script shared by the
+guide and its tests, and a read-only temporary-instance verification path.

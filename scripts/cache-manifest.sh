@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Print an unambiguous manifest of every entry below a directory.
+#
+# Regular files are recorded by sha256sum, which escapes unusual names. Every
+# other entry is recorded as a NUL-delimited type, path and, for a symlink,
+# its target, so no path or target content can be confused with a separator.
+#
+# Usage: cache-manifest.sh <directory>
+set -euo pipefail
+
+directory=${1:?usage: cache-manifest.sh <directory>}
+cd "$directory"
+
+{ find . -type f -print0 | sort -z | xargs -0 -r sha256sum ; printf '\0' ; \
+  find . -mindepth 1 ! -type f -print0 | sort -z | \
+  while IFS= read -r -d '' entry; do
+    if [ -L "$entry" ]; then
+      printf 'l\0%s\0%s\0' "$entry" "$(readlink "$entry")"
+    elif [ -d "$entry" ]; then
+      printf 'd\0%s\0' "$entry"
+    else
+      printf 'o\0%s\0' "$entry"
+    fi
+  done ; }

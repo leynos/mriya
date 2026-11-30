@@ -31,6 +31,7 @@ class MountCase(NamedTuple):
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs" / "cache-volume-migration.md"
+SCRIPT = ROOT / "scripts" / "cache-manifest.sh"
 
 
 def run(command: str, *, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -53,7 +54,7 @@ def mount_check_script() -> str:
     end = next(
         index
         for index in range(start, len(lines))
-        if "bash -o pipefail" in lines[index]
+        if "bash /tmp/cache-manifest.sh /mnt/legacy" in lines[index]
     )
     block = "\n".join(line.strip() for line in lines[start:end])
     block = block.replace("sudo mount", "mount")
@@ -132,47 +133,23 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
         "readlink -f /dev/disk/by-id/<legacy-device>",
         "findmnt -no SOURCE --mountpoint /mnt/legacy",
         "the mounted source is not the intended legacy volume",
-        "xargs -0 -r sha256sum",
-        '! -type f -printf "%y %p -> %l\\n"',
+        "bash /tmp/cache-manifest.sh /mnt/legacy > mriya-cache.manifest",
+        "bash /tmp/cache-manifest.sh /mnt/migrated > mriya-migrated.manifest",
+        "cmp -s mriya-cache.manifest /tmp/mriya-migrated.manifest",
+        "Do not use `mriya run`",
         "test -s mriya-cache.manifest",
     ):
         assert required in text, required
+    assert (ROOT / "scripts" / "cache-manifest.sh").is_file()
 
 
-def test_an_empty_traversal_produces_no_checksum(tmp_path: Path) -> None:
-    """xargs -r must not hash empty standard input for an empty directory."""
-    result = run(
-        f"find {tmp_path} -type f -print0 | sort -z | xargs -0 -r sha256sum"
+def manifest(root: Path) -> bytes:
+    """Run the repository manifest script over ``root``."""
+    result = subprocess.run(
+        ["bash", str(SCRIPT), str(root)],
+        capture_output=True,
+        check=False,
     )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == "", result.stdout
-
-
-def test_an_unreadable_subtree_fails_the_pipeline(tmp_path: Path) -> None:
-    """pipefail must turn a failed traversal into a failed command."""
-    if os.geteuid() == 0:
-        pytest.skip("root can read every subtree")
-    locked = tmp_path / "locked"
-    locked.mkdir()
-    (locked / "secret").write_text("visible to nobody\n", encoding="utf-8")
-    locked.chmod(0)
-    try:
-        result = run(
-            f"find {tmp_path} -type f -print0 | sort -z | xargs -0 -r sha256sum"
-        )
-    finally:
-        locked.chmod(0o755)
-    assert result.returncode != 0, result.stdout
-
-
-def tree_manifest(root: Path) -> str:
-    """Build a manifest with the documented file and non-file commands."""
-    command = (
-        f"cd {shlex.quote(str(root))} && "
-        "{ find . -type f -print0 | sort -z | xargs -0 -r sha256sum ; } && "
-        '{ find . -mindepth 1 ! -type f -printf "%y %p -> %l\\n" | LC_ALL=C sort ; }'
-    )
-    result = run(command)
     assert result.returncode == 0, result.stderr
     return result.stdout
 
@@ -184,40 +161,51 @@ def test_non_regular_entries_are_compared(tmp_path: Path) -> None:
     (tree / "cache.bin").write_bytes(b"data")
     (tree / "link").symlink_to("cache.bin")
     (tree / "empty").mkdir()
-    before = tree_manifest(tree)
-    assert "l ./link -> cache.bin" in before, before
-    assert "d ./empty -> " in before, before
+    before = manifest(tree)
+    assert b"l\0./link\0cache.bin\0" in before, before
+    assert b"d\0./empty\0" in before, before
     (tree / "link").unlink()
     (tree / "empty").rmdir()
-    after = tree_manifest(tree)
-    assert before != after, after
+    assert manifest(tree) != before
+
+
+def test_the_manifest_encoding_has_no_separator_collision(tmp_path: Path) -> None:
+    """A path and target containing the old separator must not collide."""
+    first = tmp_path / "first"
+    first.mkdir()
+    (first / "a -> b").symlink_to("c")
+    second = tmp_path / "second"
+    second.mkdir()
+    (second / "a").symlink_to("b -> c")
+    assert manifest(first) != manifest(second)
 
 
 def test_an_empty_directory_is_not_an_empty_manifest(tmp_path: Path) -> None:
     """A tree holding only an empty directory still produces a record."""
     tree = tmp_path / "tree"
     (tree / "empty").mkdir(parents=True)
-    assert "d ./empty -> " in tree_manifest(tree)
+    assert b"d\0./empty\0" in manifest(tree)
 
 
-def test_the_status_filter_keeps_escaped_checksum_records() -> None:
-    """The documented filter removes only Mriya's status lines."""
-    normal = "a" * 64 + "  normal\n"
-    escaped = "\\" + "b" * 64 + "  escaped-name\n"
-    sample = "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb\n"
-    sample += "MRIYA_CACHE_PATH=/mriya\n"
-    sample += normal + escaped
-    result = run("grep -v -E '^MRIYA_CACHE_(STATUS|PATH)='", stdin=sample)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == normal + escaped, result.stdout
+def test_an_unreadable_subtree_fails_the_script(tmp_path: Path) -> None:
+    """A traversal failure must not produce a partial manifest."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every subtree")
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "visible").write_text("data\n", encoding="utf-8")
+    locked = tree / "locked"
+    locked.mkdir()
+    (locked / "secret").write_text("hidden\n", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        result = subprocess.run(
+            ["bash", str(SCRIPT), str(tree)],
+            capture_output=True,
+            check=False,
+        )
+    finally:
+        locked.chmod(0o755)
+    assert result.returncode != 0, result.stdout
 
 
-def test_sha256sum_escapes_a_filename_with_a_backslash(tmp_path: Path) -> None:
-    """The filter preserves the record GNU writes for an escaped filename."""
-    unusual = tmp_path / "back\\slash.txt"
-    unusual.write_text("cache data\n", encoding="utf-8")
-    checksum = run(f"sha256sum {shlex.quote(str(unusual))}")
-    assert checksum.returncode == 0, checksum.stderr
-    assert checksum.stdout.startswith("\\"), checksum.stdout
-    filtered = run("grep -v -E '^MRIYA_CACHE_(STATUS|PATH)='", stdin=checksum.stdout)
-    assert filtered.stdout == checksum.stdout, filtered.stdout

@@ -65,13 +65,20 @@ exit 0
 """
 
 FAKE_KILL = """kill() {
-  case " $* " in
-    *" -0 "*) return 0 ;;
-  esac
   last=''
   for arg in "$@"; do last=$arg; done
-  printf '%s\\n' "${last#-}" >> "${FAKE_KILL_TARGET:?}"
-  return 0
+  case "$last" in
+    -*)
+      case " $* " in
+        *" -0 "*) return 0 ;;
+      esac
+      printf '%s\\n' "${last#-}" >> "${FAKE_KILL_TARGET:?}"
+      return 0
+      ;;
+    *)
+      command kill "$@"
+      ;;
+  esac
 }
 """
 
@@ -131,7 +138,7 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
         mktemp.chmod(0o755)
     if mode in {"status-write-fail", "status-write-fail-post"}:
         status_path = tmp_path / "missing-dir" / "status"
-        fail_at = 1 if mode == "status-write-fail" else 2
+        fail_at = 1 if mode == "status-write-fail" else 3
         counter = tmp_path / "mktemp-count"
         mktemp = fake_dir / "mktemp"
         mktemp.write_text(
@@ -141,7 +148,7 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
             "if [ -f \"$count_file\" ]; then count=$(cat \"$count_file\"); fi\n"
             "count=$((count + 1))\n"
             "printf '%s\\n' \"$count\" > \"$count_file\"\n"
-            f"if [ \"$count\" -ge {fail_at} ]; then\n"
+            f"if [ \"$count\" -eq {fail_at} ]; then\n"
             "  printf '%s\\n' \"$FAKE_STATUS_PATH\"\n"
             "  exit 0\n"
             "fi\n"
