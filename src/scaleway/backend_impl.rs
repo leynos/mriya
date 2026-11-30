@@ -10,7 +10,7 @@ use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
     boot_volume::BootVolumePlan,
-    scaleway::lifecycle::{CreatedInstance, CreatedServer, ResolvedBoot},
+    scaleway::lifecycle::{CreatedInstance, CreatedServer, ResolvedBoot, ShutdownOutcome},
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
@@ -107,11 +107,15 @@ impl ScalewayBackend {
                     server.state
                 ),
             };
-            return Err(self.roll_back_user_data_failure(handle, failure).await);
+            return Err(self
+                .roll_back_user_data_failure(handle, server, failure)
+                .await);
         }
 
         if let Err(failure) = self.set_cloud_init_user_data(handle, user_data).await {
-            return Err(self.roll_back_user_data_failure(handle, failure).await);
+            return Err(self
+                .roll_back_user_data_failure(handle, server, failure)
+                .await);
         }
 
         Ok(())
@@ -119,22 +123,64 @@ impl ScalewayBackend {
 
     /// Destroys a server whose user-data step failed, preserving both errors.
     ///
-    /// No cache volume is attached at this point, so the full destroy path can
-    /// delete the server and poll until it disappears without risking
-    /// persistent storage. A failed rollback reports both failures rather than
-    /// hiding the original one.
+    /// No cache volume is attached at this point, so the server can be stopped
+    /// and deleted without risking persistent storage. The create response is
+    /// passed through because its state and permitted actions decide whether a
+    /// shutdown is needed before the delete. A failed rollback reports both
+    /// failures rather than hiding the original one.
     async fn roll_back_user_data_failure(
         &self,
         handle: &InstanceHandle,
+        created: &CreatedServer,
         failure: ScalewayBackendError,
     ) -> ScalewayBackendError {
-        match self.destroy(handle.clone()).await {
+        match self.stop_and_delete_for_rollback(handle, created).await {
             Ok(()) => failure,
             Err(cleanup) => ScalewayBackendError::UserDataRollbackFailed {
                 primary: Box::new(failure),
                 cleanup: Box::new(cleanup),
             },
         }
+    }
+
+    /// Stops a server that is still running, then deletes it and confirms it
+    /// is gone.
+    ///
+    /// The raw delete used by teardown is rejected while a server is running
+    /// (the probe in issue #154 saw `precondition_failed`), so the rollback
+    /// uses the create response's permitted actions to power the server off
+    /// and waits for the `stopped` state before deleting. A state that offers
+    /// no stop action is reported rather than deleting blindly.
+    async fn stop_and_delete_for_rollback(
+        &self,
+        handle: &InstanceHandle,
+        created: &CreatedServer,
+    ) -> Result<(), ScalewayBackendError> {
+        if created.state != "stopped" {
+            let action = Self::stop_action(&created.allowed_actions).ok_or_else(|| {
+                ScalewayBackendError::PowerOffNotAllowed {
+                    instance_id: handle.id.clone(),
+                    state: created.state.clone(),
+                }
+            })?;
+            self.send_instance_action(handle, action).await?;
+            if self.wait_until_stopped(handle).await? == ShutdownOutcome::Gone {
+                return Ok(());
+            }
+        }
+
+        self.delete_instance(handle).await?;
+        self.wait_until_gone(handle).await
+    }
+
+    /// Picks the provider action that stops a server, preferring immediate
+    /// power-off over the graceful stop.
+    fn stop_action(allowed_actions: &[String]) -> Option<&'static str> {
+        ["poweroff", "stop"].into_iter().find(|candidate| {
+            allowed_actions
+                .iter()
+                .any(|allowed| allowed.as_str() == *candidate)
+        })
     }
 }
 
@@ -244,7 +290,29 @@ pub(super) const fn may_have_created(err: &ScalewayBackendError) -> bool {
 mod tests {
     //! Tests for allocation-uncertainty classification.
 
-    use super::{ScalewayBackendError, may_have_created};
+    use rstest::rstest;
+
+    use super::{ScalewayBackend, ScalewayBackendError, may_have_created};
+
+    /// Each action set and the shutdown action the rollback should choose.
+    #[rstest]
+    #[case::power_off(vec![String::from("poweroff")], Some("poweroff"))]
+    #[case::graceful_stop(vec![String::from("stop")], Some("stop"))]
+    #[case::power_off_first(
+        vec![String::from("stop"), String::from("poweroff")],
+        Some("poweroff")
+    )]
+    #[case::no_stop_action(vec![String::from("reboot")], None)]
+    fn stop_action_selects_a_supported_shutdown(
+        #[case] allowed: Vec<String>,
+        #[case] expected: Option<&str>,
+    ) {
+        assert_eq!(
+            ScalewayBackend::stop_action(&allowed),
+            expected,
+            "unexpected stop action for {allowed:?}"
+        );
+    }
 
     #[test]
     fn only_an_uncertain_provider_failure_may_have_created_a_resource() {

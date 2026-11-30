@@ -368,9 +368,10 @@ Unverified values, recorded rather than assumed:
   through `PATCH /instance/v1/zones/{zone}/servers/{id}/user_data/cloud-init`
   with `Content-Type: text/plain` after creation and before the cache volume is
   attached or power-on is requested. A create response that is not `stopped`,
-  or a rejected upload, destroys the server and polls until it is gone; a
-  failed rollback reports both errors. The earlier revision also failed to
-  parse SBS-rooted server responses after creation
+  or a rejected upload, powers off a running server and confirms the `stopped`
+  state before deleting it and polling until it is gone; a failed rollback
+  reports both errors. The earlier revision also failed to parse SBS-rooted
+  server responses after creation
   ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
   local model does not require the previously missing field and accepts a null
   size, but live verification of this revision is outstanding.

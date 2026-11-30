@@ -315,9 +315,11 @@ When cloud-init user-data is configured, Mriya:
 - only then executes the remote command
 
 If the server is no longer stopped when the upload would run, or the provider
-rejects the upload, Mriya destroys the server and reports the failure. The
-rollback sends the delete request and polls until the server is gone; a failed
-rollback reports both the upload failure and the cleanup failure.
+rejects the upload, Mriya destroys the server and reports the failure. A
+running server is powered off and confirmed stopped before the delete, because
+the raw delete is rejected while it runs. The rollback then polls until the
+server is gone; a failed rollback reports both the upload failure and the
+cleanup failure.
 
 Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 
@@ -557,8 +559,8 @@ they are part of the configuration surface users already have on disk.
 - Uploads configured cloud-init user-data as raw text to the instance's
   `cloud-init` key while the instance is stopped, before attachment and
   power-on. A create response that is not `stopped`, or a rejected upload,
-  destroys the server and polls until it is gone; a failed rollback reports
-  both errors.
+  powers off a running server, confirms it stopped, deletes it, and polls until
+  it is gone; a failed rollback reports both errors.
 - Reads the root volume back — the size of a Block Storage root comes from the
   Block Storage API — and compares it with the plan.
 - Creates the server first and, when `SCW_DEFAULT_VOLUME_ID` is configured,

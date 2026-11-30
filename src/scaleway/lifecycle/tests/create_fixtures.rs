@@ -35,8 +35,19 @@ pub(super) fn resolved() -> ResolvedBoot {
 ///
 /// The fixture's root volume is stale (`b_ssd`), which this backend refuses,
 /// so the root entry is replaced with the local disk the plan requests. The
-/// state and the permitted action are the inputs each case varies.
+/// state, and a stopped server permits `poweron` while a running one permits
+/// `poweroff`.
 pub(super) fn create_reply(state: &str) -> Result<Reply> {
+    let allowed_actions: &[&str] = if state == "running" {
+        &["poweroff"]
+    } else {
+        &["poweron"]
+    };
+    create_reply_with_actions(state, allowed_actions)
+}
+
+/// A create response whose server permits exactly `allowed_actions`.
+pub(super) fn create_reply_with_actions(state: &str, allowed_actions: &[&str]) -> Result<Reply> {
     let mut instance: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/detach-instance.json"))
             .context("detach fixture is not JSON")?;
@@ -45,7 +56,11 @@ pub(super) fn create_reply(state: &str) -> Result<Reply> {
         .context("detach fixture has no server")?;
     replace_field(server, "/id", serde_json::json!("srv-1"))?;
     replace_field(server, "/state", serde_json::json!(state))?;
-    replace_field(server, "/allowed_actions", serde_json::json!(["poweron"]))?;
+    replace_field(
+        server,
+        "/allowed_actions",
+        serde_json::json!(allowed_actions),
+    )?;
     replace_field(
         server,
         "/volumes",
@@ -92,11 +107,28 @@ pub(super) fn patched() -> Reply {
     }
 }
 
-/// A successful power-on response.
-pub(super) fn powered_on() -> Reply {
+/// A successful lifecycle action response.
+pub(super) fn action_accepted() -> Reply {
     Reply {
         status: 200,
         body: String::from("{}"),
+    }
+}
+
+/// A successful power-on response.
+pub(super) fn powered_on() -> Reply { action_accepted() }
+
+/// A list reply reporting one server in `state`.
+pub(super) fn instance_list(state: &str) -> Reply {
+    Reply {
+        status: 200,
+        body: serde_json::json!({
+            "servers": [{
+                "id": "srv-1",
+                "state": state,
+            }]
+        })
+        .to_string(),
     }
 }
 
