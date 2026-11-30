@@ -75,8 +75,8 @@ fn rsync_remote_shell_includes_identity_flag(base_config: SyncConfig) {
 #[rstest]
 fn remote_shell_decodes_to_the_direct_ssh_arguments(base_config: SyncConfig) {
     let cfg = SyncConfig {
-        ssh_bin: String::from("/opt/ssh path/\"ssh\""),
-        ssh_identity_file: Some(String::from("/keys/it's a key")),
+        ssh_bin: String::from("/opt/ssh path/it's \"ssh\""),
+        ssh_identity_file: Some(String::from("/keys/it's a \"key\"")),
         ssh_known_hosts_file: String::from("/known hosts/it's \"known\""),
         ..base_config
     };

@@ -271,16 +271,21 @@ fn assert_transport_arguments(shim: &Shim, case: &TransportCase<'_>, marker: &Ut
 #[case::trailing_double_quote("/keys/a\"", "/known hosts\"")]
 #[case::backslashes("/keys/back\\slash", "/known\\hosts")]
 #[case::tabs("/keys/key\tname", "/known\thosts")]
-#[case::proxy_command("/keys/key", "/keys/k -o ProxyCommand=touch {marker}")]
+#[case::proxy_command_in_identity(
+    "/keys/k -o ProxyCommand=touch {marker}",
+    "/known hosts/known hosts file"
+)]
+#[case::proxy_command_in_known_hosts("/keys/key", "/keys/k -o ProxyCommand=touch {marker}")]
 fn pathological_values_reach_the_transport_as_single_arguments(
-    #[case] identity: &str,
+    #[case] identity_template: &str,
     #[case] known_hosts_template: &str,
 ) -> Result<(), String> {
     let shim = Shim::new().expect("the shim fixture should be created");
     let marker = shim.root.join("injection-marker");
+    let identity = identity_template.replace("{marker}", marker.as_str());
     let known_hosts = known_hosts_template.replace("{marker}", marker.as_str());
     let case = TransportCase {
-        identity,
+        identity: &identity,
         known_hosts: &known_hosts,
     };
     let syncer =

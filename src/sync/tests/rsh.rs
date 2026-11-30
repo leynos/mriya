@@ -23,6 +23,7 @@ use super::super::util::{DecodeError, decode_remote_shell, encode_remote_shell};
 #[case::doubled_double_quote("/keys/\"\"")]
 #[case::backslashes("/keys/back\\slash")]
 #[case::backslash_before_quote("/keys/back\\\"slash")]
+#[case::proxy_command("/keys/k -o ProxyCommand=touch /tmp/mriya-marker")]
 #[case::newline("/keys/line\nbreak")]
 #[case::empty("")]
 fn a_token_round_trips_through_rsync_quoting(#[case] token: &str) {
