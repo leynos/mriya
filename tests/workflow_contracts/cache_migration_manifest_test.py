@@ -24,6 +24,7 @@ MOUNT = "/mnt/legacy"
 class MountCase(NamedTuple):
     """Fake mount outcomes used by one mount-check case."""
 
+    filesystem_state: str = "clean"
     fsck_status: int = 0
     mount_status: int = 0
     findmnt_status: int = 0
@@ -50,7 +51,7 @@ def mount_check_script() -> str:
     """Extract the documented mount-and-source checks without the manifest run."""
     lines = GUIDE.read_text(encoding="utf-8").splitlines()
     start = next(
-        index for index, line in enumerate(lines) if "sudo e2fsck -fn" in line
+        index for index, line in enumerate(lines) if "sudo dumpe2fs -h" in line
     )
     end = next(
         index
@@ -58,7 +59,11 @@ def mount_check_script() -> str:
         if "bash /tmp/cache-manifest.sh /mnt/legacy" in lines[index]
     )
     block = "\n".join(line.strip() for line in lines[start:end])
-    block = block.replace("sudo e2fsck", "e2fsck").replace("sudo mount", "mount")
+    block = (
+        block.replace("sudo dumpe2fs", "dumpe2fs")
+        .replace("sudo e2fsck", "e2fsck")
+        .replace("sudo mount", "mount")
+    )
     block = block.replace("/dev/disk/by-id/<legacy-device>", DEVICE)
     return block + "\necho mount-check-passed\n"
 
@@ -71,6 +76,10 @@ def run_mount_check(
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     tools = {
+        "dumpe2fs": (
+            "#!/bin/sh\n"
+            f"printf 'Filesystem state: {case.filesystem_state}\\n'\n"
+        ),
         "e2fsck": f"#!/bin/sh\nexit {case.fsck_status}\n",
         "mount": f"#!/bin/sh\nexit {case.mount_status}\n",
         "findmnt": (
@@ -96,6 +105,13 @@ def run_mount_check(
         text=True,
         check=False,
     )
+
+
+def test_an_unclean_superblock_is_refused(tmp_path: Path) -> None:
+    """A filesystem whose state is not clean must stop before mounting."""
+    result = run_mount_check(tmp_path, MountCase(filesystem_state="not clean"))
+    assert result.returncode == 1
+    assert "is not clean" in result.stderr, result.stderr
 
 
 def test_a_dirty_filesystem_is_refused(tmp_path: Path) -> None:
@@ -138,7 +154,9 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
     text = GUIDE.read_text(encoding="utf-8")
     for required in (
         "whose UUID matches that recorded",
+        "sudo dumpe2fs -h /dev/disk/by-id/<legacy-device>",
         "sudo e2fsck -fn /dev/disk/by-id/<legacy-device>",
+        "is not clean",
         "sudo mount -o ro,noload /dev/disk/by-id/<legacy-device> /mnt/legacy ||",
         "readlink -f /dev/disk/by-id/<legacy-device>",
         "findmnt -no SOURCE --mountpoint /mnt/legacy",

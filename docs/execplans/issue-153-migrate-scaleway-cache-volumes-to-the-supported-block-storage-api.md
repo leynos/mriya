@@ -759,6 +759,12 @@ substitute and covers every HTTP path named in the acceptance criteria.
   cannot make the documented migration fail, while the redirection keeps the
   manifest outside the volume and owned by the operator. The guide assertion
   and mount-check extraction were updated to the `sudo bash` form.
+- [x] 2026-11-30: The thirteenth round showed that `e2fsck -fn` can skip
+  pending journal recovery and still exit zero. Both verification paths now
+  read the offline superblock with `dumpe2fs -h` and refuse any state other than
+  `clean` before running `e2fsck -fn` and mounting; the mount contract fakes
+  an unclean superblock and asserts the refusal. The guide explains why the
+  state check, not the fsck exit status, is the reliable signal.
 
 ## Revision note
 
@@ -908,3 +914,6 @@ options.
 
 Revision 29 (30 November 2026) records the privileged manifest read and the
 merged main #190 reconciliation.
+
+Revision 30 (30 November 2026) records the superblock-state check that precedes
+the read-only mounts and the unclean-state contract test.
