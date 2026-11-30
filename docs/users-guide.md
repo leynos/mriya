@@ -394,9 +394,10 @@ The mount reports its own result. When the remote mount command exits non-zero,
 the run continues without the cache and records the cache-restore phase as
 unverified; the mount's stderr is forwarded rather than discarded. A mount call
 that does not complete over SSH — status 255, or no exit status at all — is a
-transport failure: the instance is destroyed and the run fails, because syncing
-over a connection that has already broken would only produce a later, less
-informative error.
+transport failure: the run fails and Mriya attempts to destroy the instance. If
+that teardown also fails, check the provider for a leftover instance, because a
+failed delete can leave it running and billable. Syncing over a connection that
+has already broken would only produce a later, less informative error.
 
 > Important: `mriya init` is expected to fail against Scaleway today. It calls
 > the Instances API volume endpoint with the `b_ssd` type, and Scaleway's

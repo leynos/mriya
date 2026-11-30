@@ -114,7 +114,22 @@ fn ssh_readiness_names_user_and_identity(
     assert_failure_contains(run_context, &format!("{user}@"))?;
     // The shared sync fixture configures ~/.ssh/id_ed25519; the diagnostic
     // must name the identity it tried rather than leaving it implicit.
-    assert_failure_contains(run_context, "id_ed25519")
+    assert_failure_contains(run_context, ".ssh/id_ed25519")?;
+    // Both the configured path and the default description end in
+    // `id_ed25519`, so the negative assertion is what proves the configured
+    // identity was used rather than the fallback text.
+    let Some(result) = &run_context.outcome else {
+        return Err(StepError::Assertion(String::from("missing outcome")));
+    };
+    if let RunResult::Failure(failure) = result
+        && failure.message.contains("the default SSH identities")
+    {
+        return Err(StepError::Assertion(format!(
+            "the configured identity must not be described as the default: {}",
+            failure.message
+        )));
+    }
+    Ok(())
 }
 
 #[then("the run error names the mount destination")]

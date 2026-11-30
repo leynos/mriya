@@ -353,7 +353,10 @@ fn next_attempt_deadline(deadline: Instant) -> Option<std::time::Instant> {
     if remaining.is_zero() {
         return None;
     }
-    Some(std::time::Instant::now() + remaining)
+    // Return the stored deadline rather than rebuilding it from a second clock
+    // reading: the two readings could differ, letting the probe bound fall
+    // later than the gate deadline it is supposed to equal.
+    Some(deadline.into_std())
 }
 
 /// Returns how long to wait before the next attempt, or `None` at the deadline.
