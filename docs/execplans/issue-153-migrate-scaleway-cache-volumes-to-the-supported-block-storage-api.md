@@ -798,6 +798,16 @@ substitute and covers every HTTP path named in the acceptance criteria.
   stop there. The guide explains why a predictable path lets another local user
   replace either file before root runs the script or before `cmp` reads the
   manifest.
+- [x] 2026-11-30: The eighteenth round kept both manifests private throughout
+  the procedure and made every transfer fail closed. Both guest manifests are
+  written with `umask 077` to `$HOME/mriya-migration`; the source manifest is
+  copied into a fresh `mktemp` file and published as `source.manifest` only
+  after `scp` succeeds, and the migrated manifest is copied into a fresh
+  `mktemp` file that `cmp` reads directly. Each `scp`, `mktemp` and `mv` checks
+  its status and stops the procedure. Contract tests run the extracted source
+  and migrated transfer blocks against a fake `scp`, assert that a failed copy
+  leaves an existing `source.manifest` untouched and never reaches `cmp`, and
+  cover identical and different transfers.
 
 ## Revision note
 
@@ -964,3 +974,7 @@ Revision 34 (30 November 2026) records the private operator-owned manifest
 directory on the guest, the private comparison-manifest directory on the
 operator machine, and the both-path extraction of every mount-check refusal
 case.
+
+Revision 35 (30 November 2026) records the fully private manifest lifecycle:
+fresh per-attempt transfer files, checked `scp`/`mktemp`/`mv` steps, and the
+failed-transfer contract that prevents a stale manifest reaching `cmp`.

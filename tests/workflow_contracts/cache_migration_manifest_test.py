@@ -223,6 +223,128 @@ def test_the_intended_source_is_accepted(tmp_path: Path) -> None:
     assert "mount-check-passed" in result.stdout, result.stdout
 
 
+def guide_block(start_marker: str) -> str:
+    """Extract the fenced bash block containing ``start_marker``."""
+    lines = GUIDE.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if start_marker in line)
+    begin = max(i for i in range(start) if lines[i].strip() == "```bash")
+    end = next(
+        i for i in range(start + 1, len(lines)) if lines[i].strip() == "```"
+    )
+    return "\n".join(lines[begin + 1 : end])
+
+
+class TransferRun(NamedTuple):
+    """Outcome of one documented manifest-transfer block."""
+
+    result: subprocess.CompletedProcess[str]
+    home: Path
+    cmp_log: Path
+
+
+def run_transfer_block(
+    tmp_path: Path,
+    start_marker: str,
+    *,
+    scp_status: int,
+    scp_content: str = "",
+    old_source: str | None = None,
+) -> TransferRun:
+    """Run a documented transfer block against a fake ``scp`` and ``cmp``."""
+    home = tmp_path / "home"
+    private = home / "mriya-migration"
+    private.mkdir(parents=True)
+    if old_source is not None:
+        (private / "source.manifest").write_text(old_source, encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scp").write_text(
+        "#!/bin/sh\n"
+        "for arg in \"$@\"; do last=$arg; done\n"
+        f"if [ {scp_status} -ne 0 ]; then exit {scp_status}; fi\n"
+        "printf '%s' \"$FAKE_SCP_CONTENT\" > \"$last\"\n",
+        encoding="utf-8",
+    )
+    cmp_log = tmp_path / "cmp-calls"
+    (bin_dir / "cmp").write_text(
+        "#!/bin/sh\n"
+        "printf 'cmp\\n' >> \"$FAKE_CMP_LOG\"\n"
+        "exec /usr/bin/cmp \"$@\"\n",
+        encoding="utf-8",
+    )
+    for tool in ("scp", "cmp"):
+        (bin_dir / tool).chmod(0o755)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "FAKE_SCP_CONTENT": scp_content,
+        "FAKE_CMP_LOG": str(cmp_log),
+    }
+    script = guide_block(start_marker).replace("<guest>", "test-guest")
+    result = subprocess.run(
+        ["bash", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return TransferRun(result, home, cmp_log)
+
+
+def test_a_failed_source_transfer_leaves_no_source_manifest(tmp_path: Path) -> None:
+    """A failed copy must stop before a source manifest is stored."""
+    run = run_transfer_block(
+        tmp_path,
+        "source_new=$(mktemp",
+        scp_status=1,
+        old_source="stale\n",
+    )
+    assert run.result.returncode == 1
+    assert "source manifest could not be copied" in run.result.stderr
+    assert (
+        run.home / "mriya-migration" / "source.manifest"
+    ).read_text() == "stale\n"
+
+
+def test_a_failed_migrated_transfer_prevents_comparison(tmp_path: Path) -> None:
+    """A failed copy must not let an older manifest reach ``cmp``."""
+    run = run_transfer_block(
+        tmp_path,
+        "migrated_new=$(mktemp",
+        scp_status=1,
+        old_source="stale\n",
+    )
+    assert run.result.returncode == 1
+    assert "migrated manifest could not be copied" in run.result.stderr
+    assert not run.cmp_log.exists() or run.cmp_log.read_text() == ""
+
+
+def test_a_successful_transfer_is_compared(tmp_path: Path) -> None:
+    """A successful copy must reach ``cmp`` and accept identical data."""
+    run = run_transfer_block(
+        tmp_path,
+        "migrated_new=$(mktemp",
+        scp_status=0,
+        scp_content="same\n",
+        old_source="same\n",
+    )
+    assert run.result.returncode == 0, run.result.stderr
+    assert run.cmp_log.read_text().splitlines() == ["cmp"]
+
+
+def test_a_different_manifest_is_refused(tmp_path: Path) -> None:
+    """A successful copy of different data must fail the comparison."""
+    run = run_transfer_block(
+        tmp_path,
+        "migrated_new=$(mktemp",
+        scp_status=0,
+        scp_content="different\n",
+        old_source="same\n",
+    )
+    assert run.result.returncode == 1
+    assert "the manifests differ" in run.result.stderr
+
+
 def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
     """The guide must verify the mount and prevent hashing empty stdin."""
     text = GUIDE.read_text(encoding="utf-8")
@@ -243,11 +365,18 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
         'sudo bash "$HOME/mriya-migration/cache-manifest.sh" /mnt/migrated',
         "install -d -m 700",
         "predictable shared path",
-        'scp <guest>:/path/to/mriya-migrated.manifest '
-        '"$HOME/mriya-migration/mriya-migrated.manifest"',
-        'cmp -s mriya-cache.manifest "$HOME/mriya-migration/mriya-migrated.manifest"',
+        '> "$HOME/mriya-migration/mriya-cache.manifest"',
+        '> "$HOME/mriya-migration/mriya-migrated.manifest"',
+        'source_new=$(mktemp "$HOME/mriya-migration/source.XXXXXXXX.manifest")',
+        'scp <guest>:mriya-migration/mriya-cache.manifest "$source_new"',
+        'mv -f "$source_new" "$HOME/mriya-migration/source.manifest"',
+        'migrated_new=$(mktemp "$HOME/mriya-migration/migrated.XXXXXXXX.manifest")',
+        'scp <guest>:mriya-migration/mriya-migrated.manifest "$migrated_new"',
+        'cmp -s "$HOME/mriya-migration/source.manifest" "$migrated_new"',
+        "the source manifest could not be copied",
+        "the migrated manifest could not be copied",
         "Do not use `mriya run`",
-        "test -s mriya-cache.manifest",
+        "test -s \"$HOME/mriya-migration/mriya-cache.manifest\"",
     ):
         assert required in text, required
     assert (ROOT / "scripts" / "cache-manifest.sh").is_file()

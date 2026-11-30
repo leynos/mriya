@@ -61,13 +61,15 @@ old volume is left untouched, and Mriya never reformats it.
     echo "the mounted source is not the intended legacy volume; do not continue" >&2
     exit 1
   fi
+  umask 077
+  install -d -m 700 "$HOME/mriya-migration"
   sudo bash "$HOME/mriya-migration/cache-manifest.sh" /mnt/legacy \
-    > mriya-cache.manifest || {
-    rm -f mriya-cache.manifest
+    > "$HOME/mriya-migration/mriya-cache.manifest" || {
+    rm -f "$HOME/mriya-migration/mriya-cache.manifest"
     echo "manifest generation failed; do not migrate or delete anything" >&2
     exit 1
   }
-  test -s mriya-cache.manifest || {
+  test -s "$HOME/mriya-migration/mriya-cache.manifest" || {
     echo "source manifest is empty; refusing to treat it as a cache" >&2
     exit 1
   }
@@ -102,9 +104,12 @@ old volume is left untouched, and Mriya never reformats it.
   command instead of writing a partial manifest. Step 5 requires this command
   to succeed and compares the manifest with the migrated volume. A size-only
   check can pass for an empty or incomplete cache, so it is not sufficient
-  evidence. Keep the manifest on the machine that will run `mriya run`; if it
-  was recorded on a temporary guest, copy it there, for example with
-  `scp user@guest:~/mriya-cache.manifest .`.
+  evidence. Keep both manifests in private directories for the whole procedure,
+  on the guest and on the operator machine. A predictable shared path such as
+  `/tmp` or another user's writable directory can be replaced before the
+  comparison, which decides whether the source may be deleted. Copy each
+  manifest to a fresh per-attempt destination and stop if the copy fails, so an
+  older manifest cannot stand in for the current one.
 - The legacy volume must not be attached when it is snapshotted. Unmount the
   filesystem from inside the guest over SSH and verify that the mount point is
   gone before stopping the instance, then detach the volume. Waiting for the
@@ -210,10 +215,26 @@ default_volume_id = "55555555-5555-5555-5555-555555555555"
 ## 5. Verify the data
 
 Copy the source manifest to the machine that will run the comparison if it was
-recorded on a temporary guest:
+recorded on a temporary guest. Use a private directory and a fresh file name
+for this attempt, and stop if the copy fails so a stale manifest cannot be
+compared:
 
 ```bash
-scp <guest>:/path/to/mriya-cache.manifest .
+umask 077
+install -d -m 700 "$HOME/mriya-migration"
+source_new=$(mktemp "$HOME/mriya-migration/source.XXXXXXXX.manifest") || {
+  echo "cannot create a private source manifest; do not compare or delete anything" >&2
+  exit 1
+}
+scp <guest>:mriya-migration/mriya-cache.manifest "$source_new" || {
+  rm -f "$source_new"
+  echo "the source manifest could not be copied; do not compare or delete anything" >&2
+  exit 1
+}
+mv -f "$source_new" "$HOME/mriya-migration/source.manifest" || {
+  echo "cannot store the source manifest privately; do not compare or delete anything" >&2
+  exit 1
+}
 ```
 
 Attach the replacement volume to a temporary instance and mount it read-only,
@@ -270,29 +291,41 @@ if [ "$source" != "$expected" ]; then
   echo "the mounted source is not the intended replacement; do not continue" >&2
   exit 1
 fi
+umask 077
 sudo bash "$HOME/mriya-migration/cache-manifest.sh" /mnt/migrated \
-  > mriya-migrated.manifest || {
+  > "$HOME/mriya-migration/mriya-migrated.manifest" || {
   echo "the migrated manifest could not be generated; do not delete the source" >&2
   exit 1
 }
 sudo umount /mnt/migrated
 ```
 
-Copy the migrated manifest back into a private directory and compare the two
+Copy the migrated manifest back into a fresh private file and compare the two
 byte for byte:
 
 ```bash
-install -d -m 700 "$HOME/mriya-migration"
-scp <guest>:/path/to/mriya-migrated.manifest "$HOME/mriya-migration/mriya-migrated.manifest"
-cmp -s mriya-cache.manifest "$HOME/mriya-migration/mriya-migrated.manifest" || {
+migrated_new=$(mktemp "$HOME/mriya-migration/migrated.XXXXXXXX.manifest") || {
+  echo "cannot create a private migrated manifest; do not delete the source" >&2
+  exit 1
+}
+scp <guest>:mriya-migration/mriya-migrated.manifest "$migrated_new" || {
+  rm -f "$migrated_new"
+  echo "the migrated manifest could not be copied; do not delete the source" >&2
+  exit 1
+}
+cmp -s "$HOME/mriya-migration/source.manifest" "$migrated_new" || {
+  rm -f "$migrated_new"
   echo "the manifests differ; do not delete the source" >&2
   exit 1
 }
 ```
 
-Keep both manifests in a private directory. A predictable shared path such as
-`/tmp/mriya-migrated.manifest` can be replaced by another local user before
-`cmp` reads it, which would let altered data stand in for the migrated manifest.
+Both manifests stay in the private `$HOME/mriya-migration` directory, and the
+comparison reads only the file created by this attempt's successful transfer. A
+predictable shared path such as `/tmp/mriya-migrated.manifest` can be replaced
+by another local user before `cmp` reads it, and a failed transfer can leave an
+older file in place; either would let altered or stale data stand in for the
+migrated manifest.
 
 `cmp -s` compares the NUL-delimited records exactly, so a missing empty
 directory or a different symlink target fails even when file sizes and names
