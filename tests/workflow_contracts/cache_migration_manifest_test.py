@@ -242,26 +242,29 @@ class TransferRun(NamedTuple):
     cmp_log: Path
 
 
-def run_transfer_block(
-    tmp_path: Path,
-    start_marker: str,
-    *,
-    scp_status: int,
-    scp_content: str = "",
-    old_source: str | None = None,
-) -> TransferRun:
+class TransferCase(NamedTuple):
+    """One manifest-transfer case: the block to run and the fake outcomes."""
+
+    start_marker: str
+    scp_status: int
+    scp_content: str = ""
+    old_source: str | None = None
+
+
+def run_transfer_block(tmp_path: Path, case: TransferCase) -> TransferRun:
     """Run a documented transfer block against a fake ``scp`` and ``cmp``."""
+    start_marker = case.start_marker
     home = tmp_path / "home"
     private = home / "mriya-migration"
     private.mkdir(parents=True)
-    if old_source is not None:
-        (private / "source.manifest").write_text(old_source, encoding="utf-8")
+    if case.old_source is not None:
+        (private / "source.manifest").write_text(case.old_source, encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scp").write_text(
         "#!/bin/sh\n"
         "for arg in \"$@\"; do last=$arg; done\n"
-        f"if [ {scp_status} -ne 0 ]; then exit {scp_status}; fi\n"
+        f"if [ {case.scp_status} -ne 0 ]; then exit {case.scp_status}; fi\n"
         "printf '%s' \"$FAKE_SCP_CONTENT\" > \"$last\"\n",
         encoding="utf-8",
     )
@@ -277,7 +280,7 @@ def run_transfer_block(
     env = {
         "HOME": str(home),
         "PATH": f"{bin_dir}:/usr/bin:/bin",
-        "FAKE_SCP_CONTENT": scp_content,
+        "FAKE_SCP_CONTENT": case.scp_content,
         "FAKE_CMP_LOG": str(cmp_log),
     }
     script = guide_block(start_marker).replace("<guest>", "test-guest")
@@ -295,9 +298,7 @@ def test_a_failed_source_transfer_leaves_no_source_manifest(tmp_path: Path) -> N
     """A failed copy must stop before a source manifest is stored."""
     run = run_transfer_block(
         tmp_path,
-        "source_new=$(mktemp",
-        scp_status=1,
-        old_source="stale\n",
+        TransferCase("source_new=$(mktemp", scp_status=1, old_source="stale\n"),
     )
     assert run.result.returncode == 1
     assert "source manifest could not be copied" in run.result.stderr
@@ -310,9 +311,7 @@ def test_a_failed_migrated_transfer_prevents_comparison(tmp_path: Path) -> None:
     """A failed copy must not let an older manifest reach ``cmp``."""
     run = run_transfer_block(
         tmp_path,
-        "migrated_new=$(mktemp",
-        scp_status=1,
-        old_source="stale\n",
+        TransferCase("migrated_new=$(mktemp", scp_status=1, old_source="stale\n"),
     )
     assert run.result.returncode == 1
     assert "migrated manifest could not be copied" in run.result.stderr
@@ -323,10 +322,9 @@ def test_a_successful_transfer_is_compared(tmp_path: Path) -> None:
     """A successful copy must reach ``cmp`` and accept identical data."""
     run = run_transfer_block(
         tmp_path,
-        "migrated_new=$(mktemp",
-        scp_status=0,
-        scp_content="same\n",
-        old_source="same\n",
+        TransferCase(
+            "migrated_new=$(mktemp", scp_status=0, scp_content="same\n", old_source="same\n"
+        ),
     )
     assert run.result.returncode == 0, run.result.stderr
     assert run.cmp_log.read_text().splitlines() == ["cmp"]
@@ -336,10 +334,12 @@ def test_a_different_manifest_is_refused(tmp_path: Path) -> None:
     """A successful copy of different data must fail the comparison."""
     run = run_transfer_block(
         tmp_path,
-        "migrated_new=$(mktemp",
-        scp_status=0,
-        scp_content="different\n",
-        old_source="same\n",
+        TransferCase(
+            "migrated_new=$(mktemp",
+            scp_status=0,
+            scp_content="different\n",
+            old_source="same\n",
+        ),
     )
     assert run.result.returncode == 1
     assert "the manifests differ" in run.result.stderr
