@@ -79,6 +79,9 @@ old volume is left untouched, and Mriya never reformats it.
   application level or contact Scaleway support for a supported transfer.
 - Record the legacy volume ID from `mriya.toml` (or `SCW_DEFAULT_VOLUME_ID`)
   and its zone.
+- Choose the `/dev/disk/by-id/...` name whose UUID matches that recorded
+  volume ID. The by-id name carries the volume ID, so list the by-id entries
+  and confirm the UUID before using the device in the commands below.
 
 The commands below use `scw`. Set `SCW_PROFILE`, `SCW_DEFAULT_ZONE`, and
 `SCW_DEFAULT_PROJECT_ID` as usual, and replace the placeholder UUIDs.

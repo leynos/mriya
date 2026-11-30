@@ -127,6 +127,7 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
     """The guide must verify the mount and prevent hashing empty stdin."""
     text = GUIDE.read_text(encoding="utf-8")
     for required in (
+        "whose UUID matches that recorded",
         "sudo mount -o ro /dev/disk/by-id/<legacy-device> /mnt/legacy ||",
         "readlink -f /dev/disk/by-id/<legacy-device>",
         "findmnt -no SOURCE --mountpoint /mnt/legacy",

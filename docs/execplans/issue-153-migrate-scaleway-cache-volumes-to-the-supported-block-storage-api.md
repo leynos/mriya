@@ -712,7 +712,9 @@ substitute and covers every HTTP path named in the acceptance criteria.
   migration manifests now record file checksums plus every non-file entry as
   its type, path and symlink target, so empty directories and symlinks are
   compared before deletion; contract tests remove a symlink and an empty
-  directory and require the manifest to change.
+  directory and require the manifest to change. The guide also requires the
+  operator to choose the by-id device whose UUID matches the recorded legacy
+  volume ID, since the by-id name carries that ID.
 
 ## Revision note
 
