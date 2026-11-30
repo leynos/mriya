@@ -106,14 +106,12 @@ turned into a new unticked task or a reversed tick.
     unit-tested. The opt-in live scenarios assert an unknown type and an
     unknown image label, but none proves that a valid non-default override is
     accepted by the provider. The unknown-image scenario can resolve to
-    `ImageNotFound` before any create request. The unknown-type scenario can
-    pass on an unrelated provider `invalid_arguments` response to the create
-    request; at this head the create body no longer sends the rejected
-    `stopped` field (#176), but no executed live result establishes which error
-    this scenario receives. A pass is therefore not proof of type-specific
-    validation. The instance type and architecture are validated from the
-    zone's product catalogue before the POST; the create-server response is no
-    longer the first check.
+    `ImageNotFound` before any create request. The unknown-type scenario
+    requests `NOT_A_TYPE`, which the zone's product catalogue does not list.
+    The catalogue lookup returns `ProductCatalogueUnavailable` before the
+    POST, so the create-server response is not reached. The scenario assertion
+    does not accept that error. No executed live result is recorded for this
+    scenario.
 
 ### 3.2. Cloud-init provisioning
 

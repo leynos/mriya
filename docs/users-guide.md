@@ -314,12 +314,14 @@ When cloud-init user-data is configured, Mriya:
   `/var/lib/cloud/instance/boot-finished`)
 - only then executes the remote command
 
-If the server is no longer stopped when the upload would run, or the provider
-rejects the upload, Mriya destroys the server and reports the failure. A
-running server is powered off and confirmed stopped before the delete, because
-the raw delete is rejected while it runs. The rollback then polls until the
-server is gone; a failed rollback reports both the upload failure and the
-cleanup failure.
+If the create response does not report `stopped`, or the provider rejects the
+upload, Mriya destroys the server and reports the failure. A server whose
+create response is not `stopped` is powered off and confirmed stopped before
+the delete, because the raw delete is rejected while it runs; an already
+stopped server is deleted directly. The rollback then polls until the server is
+gone. If no stop action is advertised, the server is left running and the error
+reports `PowerOffNotAllowed`; a failed rollback reports both the upload failure
+and the cleanup failure.
 
 Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 
@@ -557,10 +559,12 @@ they are part of the configuration surface users already have on disk.
 - Creates an instance with a routed public IPv4 address, an explicit
   `volumes["0"]` boot entry, and tags `mriya` and `ephemeral`.
 - Uploads configured cloud-init user-data as raw text to the instance's
-  `cloud-init` key while the instance is stopped, before attachment and
-  power-on. A create response that is not `stopped`, or a rejected upload,
-  powers off a running server, confirms it stopped, deletes it, and polls until
-  it is gone; a failed rollback reports both errors.
+  `cloud-init` key when the create response reports `stopped`, before
+  attachment and power-on. A create response that is not `stopped` is rolled
+  back by powering the server off, confirming it stopped, deleting it, and
+  polling until it is gone; a rejected upload on an already-stopped server
+  skips the power-off and deletes directly. A failed rollback reports both
+  errors.
 - Reads the root volume back — the size of a Block Storage root comes from the
   Block Storage API — and compares it with the plan.
 - Creates the server first and, when `SCW_DEFAULT_VOLUME_ID` is configured,

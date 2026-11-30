@@ -93,7 +93,7 @@ Implemented in code:
 - Git-aware rsync sync, streamed output, exit-code preservation, and attempted
   teardown.
 
-Implemented but **not currently functional against Scaleway**:
+Implemented but **unverified against Scaleway, or known to be incomplete**:
 
 - **Live provisioning is unverified in this revision.** The create request now
   omits `stopped` and `cloud_init`, and configured user-data is uploaded

@@ -1,10 +1,14 @@
 //! Rollback cases for a create whose user-data step fails.
 //!
 //! The cache volume is not attached yet, so the workflow can stop and delete
-//! the server without risking persistent storage. A running server rejects the
-//! raw teardown delete, so these cases pin that the rollback powers it off and
-//! confirms `stopped` first, that no attachment or power-on follows a failed
-//! upload, and that a failed rollback preserves both failures.
+//! the server without risking persistent storage. The canonical case powers a
+//! running server off and confirms `stopped` before deleting it. The others
+//! pin that no attachment or power-on follows a failed upload, that a failed
+//! rollback preserves both failures, and that the lifecycle sink sees every
+//! teardown outcome. Shutdown-wait edge cases live in the sibling
+//! `create_shutdown` module.
+
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use rstest::rstest;
@@ -14,7 +18,6 @@ use super::{
     create_fixtures::{
         action_accepted,
         create_reply,
-        create_reply_with_actions,
         deleted,
         empty_list,
         instance_list,
@@ -25,7 +28,10 @@ use super::{
     },
     http_stub::{request_body, request_url, with_stub},
 };
-use crate::scaleway::{ScalewayBackend, ScalewayBackendError};
+use crate::{
+    bench::lifecycle::{LifecycleEvent, RecordingSink},
+    scaleway::{ScalewayBackend, ScalewayBackendError},
+};
 
 /// Scenario: the provider returns a running server for a user-data request.
 ///
@@ -102,93 +108,11 @@ async fn a_running_create_with_user_data_is_stopped_before_deletion(
     Ok(())
 }
 
-/// Scenario: a running server offers no action that can stop it.
-///
-/// Invariant: the rollback does not delete a running server blindly. Both the
-/// original `UserDataFailed` and the refusal to power off are preserved, and
-/// no delete is sent.
-#[rstest]
-#[tokio::test]
-async fn a_running_server_without_a_stop_action_is_not_deleted(
-    backend_fixture: ScalewayBackend,
-) -> Result<()> {
-    let replies = vec![create_reply_with_actions("running", &[])?];
-    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
-        backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
-            .await
-    })
-    .await?;
-
-    let error = result.expect_err("a running server cannot receive user-data");
-    let ScalewayBackendError::UserDataRollbackFailed { primary, cleanup } = error else {
-        panic!("expected a combined rollback failure, got {error:?}");
-    };
-    assert!(
-        matches!(*primary, ScalewayBackendError::UserDataFailed { .. }),
-        "the user-data failure must be preserved: {primary:?}"
-    );
-    assert_eq!(
-        *cleanup,
-        ScalewayBackendError::PowerOffNotAllowed {
-            instance_id: String::from("srv-1"),
-            state: String::from("running"),
-        }
-    );
-    assert_eq!(requests.len(), 1, "{requests:?}");
-    assert!(
-        requests
-            .iter()
-            .all(|request| !request.starts_with("DELETE ")),
-        "a server that cannot be stopped must not be deleted: {requests:?}"
-    );
-    Ok(())
-}
-
-/// Scenario: the server disappears while the shutdown is being confirmed.
-///
-/// Invariant: a vanished server needs no delete, so the rollback reports the
-/// original `UserDataFailed` and sends no further delete request.
-#[rstest]
-#[tokio::test]
-async fn a_server_that_disappears_during_shutdown_is_not_deleted(
-    backend_fixture: ScalewayBackend,
-) -> Result<()> {
-    let replies = vec![
-        create_reply("running")?,
-        action_accepted(),
-        // The shutdown wait finds no server on its first page.
-        empty_list(),
-    ];
-    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
-        backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
-            .await
-    })
-    .await?;
-
-    assert!(
-        matches!(
-            result.expect_err("a running server cannot receive user-data"),
-            ScalewayBackendError::UserDataFailed { .. }
-        ),
-        "a successful rollback must return the original failure"
-    );
-    assert_eq!(requests.len(), 3, "{requests:?}");
-    assert!(
-        requests
-            .iter()
-            .all(|request| !request.starts_with("DELETE ")),
-        "a vanished server must not be deleted: {requests:?}"
-    );
-    Ok(())
-}
-
 /// Scenario: the provider rejects the user-data upload.
 ///
 /// Invariant: the original `UserDataFailed` survives a successful rollback,
-/// the stopped server is deleted before anything is attached, and no power-on
-/// follows.
+/// the stopped server is deleted before anything is attached, no power-on
+/// follows, and the lifecycle sink records the verified teardown.
 #[rstest]
 #[tokio::test]
 async fn a_rejected_upload_rolls_back_the_server(backend_fixture: ScalewayBackend) -> Result<()> {
@@ -198,7 +122,9 @@ async fn a_rejected_upload_rolls_back_the_server(backend_fixture: ScalewayBacken
         deleted(),
         empty_list(),
     ];
-    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
+    let sink = Arc::new(RecordingSink::default());
+    let observed = backend_fixture.with_lifecycle_sink(sink.clone());
+    let (result, requests) = with_stub(observed, replies, async |backend| {
         backend
             .create_with_resolved_image(&request_with_user_data(), &resolved())
             .await
@@ -231,13 +157,33 @@ async fn a_rejected_upload_rolls_back_the_server(backend_fixture: ScalewayBacken
         .filter(|body| body.get("volumes").is_some())
         .count();
     assert_eq!(attach_payloads, 0, "no cache may be attached: {requests:?}");
+    assert_eq!(
+        sink.events(),
+        vec![
+            LifecycleEvent::ResourceCreated {
+                provider: String::from("scaleway"),
+                resource_id: String::from("srv-1"),
+                location: String::from("zone"),
+                product: String::from("type"),
+            },
+            LifecycleEvent::TeardownRequested {
+                provider: String::from("scaleway"),
+                resource_id: String::from("srv-1"),
+            },
+            LifecycleEvent::TeardownVerified {
+                provider: String::from("scaleway"),
+                resource_id: String::from("srv-1"),
+            },
+        ]
+    );
     Ok(())
 }
 
 /// Scenario: the rollback delete is itself rejected.
 ///
 /// Invariant: the combined error preserves both failures and says the cleanup
-/// failed, so an operator knows the server may still exist.
+/// failed, the sink records an unverified teardown, and an operator knows the
+/// server may still exist.
 #[rstest]
 #[tokio::test]
 async fn a_failed_rollback_reports_both_errors(backend_fixture: ScalewayBackend) -> Result<()> {
@@ -246,7 +192,9 @@ async fn a_failed_rollback_reports_both_errors(backend_fixture: ScalewayBackend)
         rejected_upload(),
         rejected_delete(),
     ];
-    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
+    let sink = Arc::new(RecordingSink::default());
+    let observed = backend_fixture.with_lifecycle_sink(sink.clone());
+    let (result, requests) = with_stub(observed, replies, async |backend| {
         backend
             .create_with_resolved_image(&request_with_user_data(), &resolved())
             .await
@@ -273,5 +221,20 @@ async fn a_failed_rollback_reports_both_errors(backend_fixture: ScalewayBackend)
     assert_eq!(requests.len(), 3, "{requests:?}");
     let delete = requests.get(2).context("the delete request is missing")?;
     assert!(delete.starts_with("DELETE "), "{delete}");
+    let events = sink.events();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [
+                LifecycleEvent::ResourceCreated { .. },
+                LifecycleEvent::TeardownRequested { .. },
+                LifecycleEvent::TeardownUnverified {
+                    resource_id,
+                    ..
+                }
+            ] if resource_id == "srv-1"
+        ),
+        "the failed rollback must report an unverified teardown: {events:?}"
+    );
     Ok(())
 }

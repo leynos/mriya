@@ -32,6 +32,21 @@ impl ScalewayBackend {
     /// Returns the failure of the first step that fails. A user-data failure
     /// is rolled back by destroying the server; the original error is returned
     /// when that succeeds, or a combined rollback error when it does not.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // A stopped server is uploaded, attached, powered on, and returned.
+    /// let handle = backend.create_with_resolved_image(&request, &resolved).await?;
+    /// assert_eq!(handle.id, "srv-1");
+    ///
+    /// // A running server cannot take user-data before boot, so it is rolled back.
+    /// let err = backend
+    ///     .create_with_resolved_image(&request, &resolved)
+    ///     .await
+    ///     .unwrap_err();
+    /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));
+    /// ```
     pub(in crate::scaleway) async fn create_with_resolved_image(
         &self,
         request: &InstanceRequest,
@@ -92,6 +107,22 @@ impl ScalewayBackend {
     /// the running instance's cloud-init. A server that is already running is
     /// therefore rolled back rather than allowed to continue without the
     /// payload the caller asked for.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // A stopped server accepts the upload.
+    /// backend
+    ///     .apply_user_data_before_boot(&stopped, &handle, "#cloud-config\n")
+    ///     .await?;
+    ///
+    /// // A running server is refused before any upload.
+    /// let err = backend
+    ///     .apply_user_data_before_boot(&running, &handle, "#cloud-config\n")
+    ///     .await
+    ///     .unwrap_err();
+    /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));
+    /// ```
     async fn apply_user_data_before_boot(
         &self,
         server: &CreatedServer,
@@ -128,6 +159,22 @@ impl ScalewayBackend {
     /// passed through because its state and permitted actions decide whether a
     /// shutdown is needed before the delete. A failed rollback reports both
     /// failures rather than hiding the original one.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // A successful rollback returns the original user-data failure.
+    /// let err = backend
+    ///     .roll_back_user_data_failure(&handle, &stopped, user_error)
+    ///     .await;
+    /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));
+    ///
+    /// // A failed rollback preserves both errors.
+    /// let err = backend
+    ///     .roll_back_user_data_failure(&handle, &running, user_error)
+    ///     .await;
+    /// assert!(matches!(err, ScalewayBackendError::UserDataRollbackFailed { .. }));
+    /// ```
     async fn roll_back_user_data_failure(
         &self,
         handle: &InstanceHandle,
@@ -151,11 +198,30 @@ impl ScalewayBackend {
     /// uses the create response's permitted actions to power the server off
     /// and waits for the `stopped` state before deleting. A state that offers
     /// no stop action is reported rather than deleting blindly.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // A stopped server is deleted directly.
+    /// backend.stop_and_delete_for_rollback(&handle, &stopped).await?;
+    ///
+    /// // A running server is powered off and confirmed stopped first.
+    /// backend.stop_and_delete_for_rollback(&handle, &running).await?;
+    ///
+    /// // No advertised stop action leaves the server in place.
+    /// let err = backend
+    ///     .stop_and_delete_for_rollback(&handle, &unstoppable)
+    ///     .await
+    ///     .unwrap_err();
+    /// assert!(matches!(err, ScalewayBackendError::PowerOffNotAllowed { .. }));
+    /// ```
     async fn stop_and_delete_for_rollback(
         &self,
         handle: &InstanceHandle,
         created: &CreatedServer,
     ) -> Result<(), ScalewayBackendError> {
+        use crate::bench::lifecycle::LifecycleEvent;
+
         if created.state != "stopped" {
             let action = Self::stop_action(&created.allowed_actions).ok_or_else(|| {
                 ScalewayBackendError::PowerOffNotAllowed {
@@ -165,16 +231,55 @@ impl ScalewayBackend {
             })?;
             self.send_instance_action(handle, action).await?;
             if self.wait_until_stopped(handle).await? == ShutdownOutcome::Gone {
+                // No delete was issued, so there is no teardown to report.
                 return Ok(());
             }
         }
 
-        self.delete_instance(handle).await?;
-        self.wait_until_gone(handle).await
+        self.notify_lifecycle(&LifecycleEvent::TeardownRequested {
+            provider: String::from(PROVIDER_NAME),
+            resource_id: handle.id.clone(),
+        });
+        if let Err(error) = self.delete_instance(handle).await {
+            self.notify_lifecycle(&LifecycleEvent::TeardownUnverified {
+                provider: String::from(PROVIDER_NAME),
+                resource_id: handle.id.clone(),
+                reason: error.to_string(),
+            });
+            return Err(error);
+        }
+        match self.wait_until_gone(handle).await {
+            Ok(()) => {
+                self.notify_lifecycle(&LifecycleEvent::TeardownVerified {
+                    provider: String::from(PROVIDER_NAME),
+                    resource_id: handle.id.clone(),
+                });
+                Ok(())
+            }
+            Err(error) => {
+                self.notify_lifecycle(&LifecycleEvent::TeardownUnverified {
+                    provider: String::from(PROVIDER_NAME),
+                    resource_id: handle.id.clone(),
+                    reason: error.to_string(),
+                });
+                Err(error)
+            }
+        }
     }
 
     /// Picks the provider action that stops a server, preferring immediate
     /// power-off over the graceful stop.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // The immediate power-off is preferred when both are advertised.
+    /// let actions = vec![String::from("stop"), String::from("poweroff")];
+    /// assert_eq!(ScalewayBackend::stop_action(&actions), Some("poweroff"));
+    ///
+    /// // A server with no advertised stop action yields none.
+    /// assert_eq!(ScalewayBackend::stop_action(&[]), None);
+    /// ```
     fn stop_action(allowed_actions: &[String]) -> Option<&'static str> {
         ["poweroff", "stop"].into_iter().find(|candidate| {
             allowed_actions
@@ -287,61 +392,5 @@ pub(super) const fn may_have_created(err: &ScalewayBackendError) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Tests for allocation-uncertainty classification.
-
-    use rstest::rstest;
-
-    use super::{ScalewayBackend, ScalewayBackendError, may_have_created};
-
-    /// Each action set and the shutdown action the rollback should choose.
-    #[rstest]
-    #[case::power_off(vec![String::from("poweroff")], Some("poweroff"))]
-    #[case::graceful_stop(vec![String::from("stop")], Some("stop"))]
-    #[case::power_off_first(
-        vec![String::from("stop"), String::from("poweroff")],
-        Some("poweroff")
-    )]
-    #[case::no_stop_action(vec![String::from("reboot")], None)]
-    fn stop_action_selects_a_supported_shutdown(
-        #[case] allowed: Vec<String>,
-        #[case] expected: Option<&str>,
-    ) {
-        assert_eq!(
-            ScalewayBackend::stop_action(&allowed),
-            expected,
-            "unexpected stop action for {allowed:?}"
-        );
-    }
-
-    #[test]
-    fn only_an_uncertain_provider_failure_may_have_created_a_resource() {
-        assert!(may_have_created(&ScalewayBackendError::Provider {
-            message: String::from("connection reset"),
-        }));
-    }
-
-    #[test]
-    fn a_validation_rejection_cannot_have_created_a_resource() {
-        assert!(!may_have_created(&ScalewayBackendError::Validation(
-            String::from("zone")
-        )));
-        assert!(!may_have_created(&ScalewayBackendError::Rejected {
-            message: String::from("no such image"),
-        }));
-        assert!(!may_have_created(
-            &ScalewayBackendError::InstanceTypeUnavailable {
-                instance_type: String::from("DEV1-XL"),
-                zone: String::from("fr-par-1"),
-            }
-        ));
-    }
-
-    #[test]
-    fn a_definite_rejection_says_the_provider_refused() {
-        let error = ScalewayBackendError::Rejected {
-            message: String::from("no such image"),
-        };
-        assert!(error.to_string().contains("rejected"), "{error}");
-    }
-}
+#[path = "backend_impl_tests.rs"]
+mod tests;

@@ -115,6 +115,15 @@ fn backend_fixture() -> ScalewayBackend {
     }
 }
 
+/// A backend whose shutdown wait performs one poll and then exceeds its
+/// budget, so the timeout branch is deterministic without wall-clock slack.
+#[fixture]
+fn short_wait_backend(mut backend_fixture: ScalewayBackend) -> ScalewayBackend {
+    backend_fixture.poll_interval = Duration::from_millis(100);
+    backend_fixture.wait_timeout = Duration::from_millis(50);
+    backend_fixture
+}
+
 #[rstest]
 #[tokio::test]
 async fn power_on_if_needed_returns_ok_for_running(backend_fixture: ScalewayBackend) {
@@ -259,6 +268,7 @@ mod create_fixtures;
 mod create_from_image;
 mod create_power;
 mod create_rollback;
+mod create_shutdown;
 mod create_workflow;
 mod decode;
 mod image;
