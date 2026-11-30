@@ -113,9 +113,22 @@ pub(crate) fn decode_remote_shell(encoded: &str) -> Result<Vec<String>, DecodeEr
     Ok(tokens)
 }
 
-/// Returns whether `character` delimits an rsync remote-shell token.
+/// The parser action for one position in a remote-shell string.
 #[cfg(test)]
-const fn is_quote(character: char) -> bool { character == '"' || character == '\'' }
+enum Step {
+    /// An unquoted character that belongs to the token.
+    Character(char),
+    /// An opening quote that starts a quoted region.
+    OpenQuote(char),
+    /// A doubled quote that encodes one literal quote.
+    LiteralQuote(char),
+    /// A lone quote that closes the quoted region.
+    CloseQuote,
+    /// An unquoted space that ends the token.
+    EndToken,
+    /// The end of the string.
+    EndOfInput,
+}
 
 /// Decodes one token starting at `start`.
 ///
@@ -127,31 +140,72 @@ fn decode_token(characters: &[char], start: usize) -> Result<(String, usize), De
     let mut quote = None;
     let mut position = start;
 
-    while let Some(&character) = characters.get(position) {
-        match quote {
-            None if character == ' ' => return Ok((token, position)),
-            None if is_quote(character) => {
-                quote = Some(character);
-                position += 1;
-            }
-            Some(open) if character == open => {
-                // Two consecutive copies of the active quote encode one
-                // literal; a lone copy closes the quoted region.
-                if characters.get(position + 1) == Some(&open) {
-                    token.push(character);
-                    position += 2;
-                } else {
-                    quote = None;
-                    position += 1;
-                }
-            }
-            _ => {
+    loop {
+        match next_step(characters, position, quote) {
+            Step::Character(character) => {
                 token.push(character);
                 position += 1;
             }
+            Step::OpenQuote(character) => {
+                quote = Some(character);
+                position += 1;
+            }
+            Step::LiteralQuote(character) => {
+                token.push(character);
+                position += 2;
+            }
+            Step::CloseQuote => {
+                quote = None;
+                position += 1;
+            }
+            Step::EndToken => return Ok((token, position)),
+            Step::EndOfInput => return finish_token(token, position, quote),
         }
     }
+}
 
+/// Classifies the character at `position` for the token parser.
+#[cfg(test)]
+fn next_step(characters: &[char], position: usize, quote: Option<char>) -> Step {
+    let Some(&character) = characters.get(position) else {
+        return Step::EndOfInput;
+    };
+    quote.map_or_else(
+        || classify_unquoted(character),
+        |open| classify_quoted(character, characters.get(position + 1).copied(), open),
+    )
+}
+
+/// Classifies a character outside a quoted region.
+#[cfg(test)]
+const fn classify_unquoted(character: char) -> Step {
+    match character {
+        ' ' => Step::EndToken,
+        '"' | '\'' => Step::OpenQuote(character),
+        _ => Step::Character(character),
+    }
+}
+
+/// Classifies a character inside the quoted region opened by `open`.
+///
+/// Two consecutive copies of the active quote encode one literal; a lone copy
+/// closes the region.
+#[cfg(test)]
+fn classify_quoted(character: char, next: Option<char>, open: char) -> Step {
+    match (character == open, next == Some(open)) {
+        (false, _) => Step::Character(character),
+        (true, true) => Step::LiteralQuote(character),
+        (true, false) => Step::CloseQuote,
+    }
+}
+
+/// Returns the finished token, or rsync's syntax error when a quote is open.
+#[cfg(test)]
+fn finish_token(
+    token: String,
+    position: usize,
+    quote: Option<char>,
+) -> Result<(String, usize), DecodeError> {
     quote.map_or(Ok((token, position)), |open| {
         Err(DecodeError::UnmatchedQuote { quote: open })
     })
