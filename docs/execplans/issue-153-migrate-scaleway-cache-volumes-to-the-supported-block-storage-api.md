@@ -681,6 +681,20 @@ substitute and covers every HTTP path named in the acceptance criteria.
   diff to succeed, and explain copying the source manifest from the temporary
   guest to the machine running `mriya run`. The unconfirmed-stop test also
   checks the leader PID itself with `kill(pid, 0)`.
+- [x] 2026-11-30: The sixth round hardened the manifest and launch details.
+  The migration guide verifies that the source mount exists and has a readable
+  source, uses `xargs -0 -r` so an empty enumeration cannot hash empty standard
+  input, and filters the migrated log with `grep -v` on the two known status
+  prefixes, which preserves GNU's backslash-prefixed checksum records. A new
+  `tests/workflow_contracts/cache_migration_manifest_test.py` checks the
+  documented requirements and exercises an empty traversal, an unreadable
+  subtree, an escaped filename and the status filter. The phase status path is
+  passed to the sentinel as a positional argument, with a contract test using a
+  `TMPDIR` containing a space. `setsid` is now required (the job-control
+  fallback was removed because it cannot establish a group under dash), the
+  missing-tool guards exit the recipe rather than only a subshell and write to
+  stderr, and a contract test covers the no-setsid refusal. The
+  unconfirmed-stop test also checks the leader is not a zombie.
 
 ## Revision note
 
@@ -798,3 +812,8 @@ Revision 21 (30 November 2026) records the fifth round: a setsid-based phase
 launch that works under dash (with the shell-parity contract now run through
 dash), fail-closed checksum manifests that exclude internal CLI status lines
 and require each step to succeed, and a leader-PID liveness assertion.
+
+Revision 22 (30 November 2026) records the sixth round: fail-closed, escaped-
+record-preserving manifests with dedicated contract tests, a positional phase
+status path with a spaced-TMPDIR test, a required `setsid` check with a
+no-setsid contract, corrected guard exits, and a non-zombie liveness assertion.

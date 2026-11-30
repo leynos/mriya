@@ -1,0 +1,92 @@
+"""Contract tests for the cache-migration manifest commands.
+
+The commands live in the user-facing migration guide, so these tests pin the
+safety properties the guide relies on: the source mount is checked, an empty
+enumeration produces no checksum, a failed traversal fails the pipeline, and
+the filter that removes Mriya's status lines keeps every checksum record,
+including GNU's escaped form for unusual filenames.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+GUIDE = ROOT / "docs" / "cache-volume-migration.md"
+
+
+def run(command: str, *, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    """Run one documented shell fragment."""
+    return subprocess.run(
+        ["bash", "-o", "pipefail", "-c", command],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
+    """The guide must verify the mount and prevent hashing empty stdin."""
+    text = GUIDE.read_text(encoding="utf-8")
+    for required in (
+        "mountpoint -q /mnt/legacy",
+        "findmnt -no SOURCE --mountpoint /mnt/legacy",
+        "xargs -0 -r sha256sum",
+        "test -s mriya-cache.manifest",
+    ):
+        assert required in text, required
+
+
+def test_an_empty_traversal_produces_no_checksum(tmp_path: Path) -> None:
+    """xargs -r must not hash empty standard input for an empty directory."""
+    result = run(
+        f"find {tmp_path} -type f -print0 | sort -z | xargs -0 -r sha256sum"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "", result.stdout
+
+
+def test_an_unreadable_subtree_fails_the_pipeline(tmp_path: Path) -> None:
+    """pipefail must turn a failed traversal into a failed command."""
+    if os.geteuid() == 0:
+        pytest.skip("root can read every subtree")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "secret").write_text("visible to nobody\n", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        result = run(
+            f"find {tmp_path} -type f -print0 | sort -z | xargs -0 -r sha256sum"
+        )
+    finally:
+        locked.chmod(0o755)
+    assert result.returncode != 0, result.stdout
+
+
+def test_the_status_filter_keeps_escaped_checksum_records() -> None:
+    """The documented filter removes only Mriya's status lines."""
+    normal = "a" * 64 + "  normal\n"
+    escaped = "\\" + "b" * 64 + "  escaped-name\n"
+    sample = "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb\n"
+    sample += "MRIYA_CACHE_PATH=/mriya\n"
+    sample += normal + escaped
+    result = run("grep -v -E '^MRIYA_CACHE_(STATUS|PATH)='", stdin=sample)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == normal + escaped, result.stdout
+
+
+def test_sha256sum_escapes_a_filename_with_a_backslash(tmp_path: Path) -> None:
+    """The filter preserves the record GNU writes for an escaped filename."""
+    unusual = tmp_path / "back\\slash.txt"
+    unusual.write_text("cache data\n", encoding="utf-8")
+    checksum = run(f"sha256sum {shlex.quote(str(unusual))}")
+    assert checksum.returncode == 0, checksum.stderr
+    assert checksum.stdout.startswith("\\"), checksum.stdout
+    filtered = run("grep -v -E '^MRIYA_CACHE_(STATUS|PATH)='", stdin=checksum.stdout)
+    assert filtered.stdout == checksum.stdout, filtered.stdout

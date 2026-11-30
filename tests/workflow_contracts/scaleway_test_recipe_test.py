@@ -9,6 +9,8 @@ Run via ``make test-workflow-contracts``.
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from scaleway_test_recipe_support import (
@@ -94,8 +96,30 @@ def test_an_unconfirmed_stop_reports_safe_cleanup_guidance(tmp_path: Path) -> No
         assert "confirm they have exited" in result.stderr, result.stderr
         os.kill(pgid, 0)
         os.killpg(pgid, 0)
+        state = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pgid)],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.strip()
+        assert state and not state.startswith("Z"), state
     finally:
         _release_sentinel(tmp_path)
+
+
+def test_a_spaced_tmpdir_still_delivers_the_phase_status(tmp_path: Path) -> None:
+    """The phase status path must survive spaces instead of being word-split."""
+    result, calls = run_recipe(tmp_path, "spaced-tmp")
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 3, calls
+
+
+def test_the_recipe_requires_setsid(tmp_path: Path) -> None:
+    """A missing setsid must fail before any phase can be started."""
+    result, calls = run_recipe(tmp_path, "no-setsid")
+    assert result.returncode != 0
+    assert "setsid is required" in result.stderr, result.stderr
+    assert not calls, calls
 
 @pytest.mark.parametrize(
     "case",

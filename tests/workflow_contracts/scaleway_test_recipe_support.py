@@ -113,7 +113,7 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
     body = "\n".join(line.removeprefix("\t").removeprefix("@") for line in body.splitlines())
     script.write_text(body + "\n", encoding="utf-8")
     calls = tmp_path / "calls"
-    scratch = tmp_path / "scratch"
+    scratch = tmp_path / ("scratch dir" if mode == "spaced-tmp" else "scratch")
     scratch.mkdir()
     env = {
         "PATH": f"{fake_dir}:/usr/bin:/bin",
@@ -123,6 +123,8 @@ def prepare_recipe(tmp_path: Path, mode: str) -> tuple[Path, dict[str, str], Pat
         "FAKE_CHILD_PID": str(tmp_path / "child-pid"),
         "FAKE_CHILD_ALIVE": str(tmp_path / "child-alive"),
     }
+    if mode == "no-setsid":
+        env["SETSID_BIN"] = "missing-setsid"
     if mode == "unconfirmable-stop":
         bash_env = tmp_path / "fake-kill.sh"
         bash_env.write_text(FAKE_KILL, encoding="utf-8")
