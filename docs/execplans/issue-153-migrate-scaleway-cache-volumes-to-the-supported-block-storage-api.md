@@ -668,6 +668,19 @@ substitute and covers every HTTP path named in the acceptance criteria.
   source manifest (`find` plus `sha256sum`) before detaching the legacy volume
   and replaces the size-only `du -sh` check with a manifest diff before any
   deletion.
+- [x] 2026-11-30: The fifth round exposed two portability and evidence gaps.
+  Hosted CI runs `/bin/sh` as dash, where `set -m` has no job control, so the
+  phase group was never signalled and the recipe hung. Each phase now starts
+  under `setsid bash -c` (with a job-control fallback when `setsid` is absent),
+  so the saved ID is a real session/group leader under bash and dash; the
+  shell-parity contract runs now use dash when installed, matching CI. The
+  migration guide's manifest commands now enable `pipefail`, remove a partial
+  manifest on failure, require a non-empty source manifest, capture the
+  workload output separately, filter only `sha256sum` lines so Mriya's own
+  cache status lines cannot pollute the manifest, require the read, filter and
+  diff to succeed, and explain copying the source manifest from the temporary
+  guest to the machine running `mriya run`. The unconfirmed-stop test also
+  checks the leader PID itself with `kill(pid, 0)`.
 
 ## Revision note
 
@@ -780,3 +793,8 @@ the unconfirmed-stop guidance names the surviving process group and the
 contract test asserts both the live group and the guidance, while the migration
 guide now requires a checksum-manifest comparison before the source volume is
 deleted.
+
+Revision 21 (30 November 2026) records the fifth round: a setsid-based phase
+launch that works under dash (with the shell-parity contract now run through
+dash), fail-closed checksum manifests that exclude internal CLI status lines
+and require each step to succeed, and a leader-PID liveness assertion.

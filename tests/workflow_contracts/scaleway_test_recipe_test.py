@@ -30,6 +30,7 @@ from scaleway_test_recipe_support import (
     finished_recipe,
     assert_child_stopped,
     janitor_count,
+    posix_shell,
     replacement_recipe,
     second_sweep_started,
     live_test_started,
@@ -58,7 +59,7 @@ def test_live_suite_recipe_statuses(
     if mode == "pre-fail":
         assert not any(" test " in f" {call} " for call in calls), calls
     # The Makefile runs recipes with its shell; exercise /bin/sh as well.
-    sh_result, sh_calls = run_recipe(tmp_path / "sh", mode, "/bin/sh")
+    sh_result, sh_calls = run_recipe(tmp_path / "sh", mode, posix_shell())
     assert sh_result.returncode == status, sh_result.stderr
     assert len(sh_calls) == expected_calls, sh_calls
 
@@ -91,6 +92,7 @@ def test_an_unconfirmed_stop_reports_safe_cleanup_guidance(tmp_path: Path) -> No
         pgid = int(target.read_text(encoding="utf-8").split()[0])
         assert f"process group {pgid}" in result.stderr, result.stderr
         assert "confirm they have exited" in result.stderr, result.stderr
+        os.kill(pgid, 0)
         os.killpg(pgid, 0)
     finally:
         _release_sentinel(tmp_path)

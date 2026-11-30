@@ -6,6 +6,7 @@ helpers keep the test module focused on the expected statuses and messages.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from collections.abc import Callable
 from typing import NamedTuple
@@ -73,6 +74,11 @@ FAKE_KILL = """kill() {
   return 0
 }
 """
+
+def posix_shell() -> str:
+    """Return a real POSIX shell, preferring dash like the CI ``/bin/sh``."""
+    return shutil.which("dash") or "/bin/sh"
+
 
 def recipe_lines() -> list[str]:
     """Return the recipe body for the live-suite target."""

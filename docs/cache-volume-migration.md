@@ -18,13 +18,27 @@ old volume is left untouched, and Mriya never reformats it.
 
   ```bash
   sudo mount -o ro /dev/disk/by-id/<legacy-device> /mnt/legacy
-  ( cd /mnt/legacy && find . -type f -print0 | sort -z | xargs -0 sha256sum ) \
-    > ~/mriya-cache.manifest
+  if ! bash -o pipefail -c \
+    'cd /mnt/legacy && find . -type f -print0 | sort -z | xargs -0 sha256sum' \
+    > mriya-cache.manifest; then
+    rm -f mriya-cache.manifest
+    echo "manifest generation failed; do not migrate or delete anything" >&2
+    exit 1
+  fi
+  test -s mriya-cache.manifest || {
+    echo "source manifest is empty; refusing to treat it as a cache" >&2
+    exit 1
+  }
   sudo umount /mnt/legacy
   ```
 
-  Step 5 compares this manifest with the migrated volume. A size-only check can
-  pass for an empty or incomplete cache, so it is not sufficient evidence.
+  `pipefail` makes a failed `find`, such as one that cannot read a subtree,
+  fail the whole pipeline instead of writing a partial manifest. Step 5
+  requires this command to succeed and compares the manifest with the migrated
+  volume. A size-only check can pass for an empty or incomplete cache, so it is
+  not sufficient evidence. Keep the manifest on the machine that will run
+  `mriya run`; if it was recorded on a temporary guest, copy it there, for
+  example with `scp user@guest:~/mriya-cache.manifest .`.
 - The legacy volume must not be attached when it is snapshotted. Unmount the
   filesystem from inside the guest over SSH and verify that the mount point is
   gone before stopping the instance, then detach the volume. Waiting for the
@@ -126,17 +140,41 @@ default_volume_id = "55555555-5555-5555-5555-555555555555"
 
 ## 5. Verify the data
 
-Run a command that reads the migrated files without writing to them, and
-compare the result with the manifest recorded before migration:
+Copy the source manifest to the machine that runs `mriya run` if it was
+recorded on a temporary guest:
 
 ```bash
-mriya run -- bash -c 'cd /mriya && find . -type f -print0 | sort -z | xargs -0 sha256sum' \
-  > /tmp/mriya-migrated.manifest
-diff ~/mriya-cache.manifest /tmp/mriya-migrated.manifest
+scp <guest>:/path/to/mriya-cache.manifest .
 ```
 
-An empty diff is the evidence that the files and their contents survived. Do
-not delete the legacy volume while the diff reports a difference.
+Then read the migrated files without writing to them, keep the workload output
+separate from Mriya's own mount and unmount status lines, and require each step
+to succeed:
+
+```bash
+if ! mriya run -- bash -o pipefail -c \
+  'cd /mriya && find . -type f -print0 | sort -z | xargs -0 sha256sum' \
+  > /tmp/mriya-run.log; then
+  echo "reading the migrated volume failed; do not delete the source" >&2
+  exit 1
+fi
+if ! grep -E '^[0-9a-f]{64}  ' /tmp/mriya-run.log > /tmp/mriya-migrated.manifest; then
+  echo "no checksum lines were produced; do not delete the source" >&2
+  exit 1
+fi
+if ! diff -u mriya-cache.manifest /tmp/mriya-migrated.manifest; then
+  echo "the manifests differ; do not delete the source" >&2
+  exit 1
+fi
+```
+
+`grep` keeps only the `sha256sum` lines, so Mriya's internal
+`MRIYA_CACHE_STATUS=` and `MRIYA_CACHE_PATH=` lines cannot pollute the manifest.
+`pipefail` makes a failed `find`, such as one that cannot read a subtree, fail
+the command instead of producing a partial manifest, and the `grep` and `diff`
+steps are required to succeed too. An empty diff from those commands is the
+evidence that the files and their contents survived. Do not delete the legacy
+volume while any of the three commands fails.
 
 Mriya resolves the guest disk by its `volume-<uuid>` serial, verifies that the
 mount source is that disk, and refuses the run if the mount cannot be verified.
@@ -146,10 +184,10 @@ requires ext4.
 
 ## 6. Remove the leftover resources
 
-Once the manifest comparison is empty, delete the temporary snapshot, the
-exported object, and then the legacy volume. Deleting the legacy volume is
-destructive and is not reversible, so keep it until the new volume has been
-used successfully at least once.
+Once the read, the filtered manifest and the diff all succeed, delete the
+temporary snapshot, the exported object, and then the legacy volume. Deleting
+the legacy volume is destructive and is not reversible, so keep it until the
+new volume has been used successfully at least once.
 
 ```bash
 scw block snapshot delete 44444444-4444-4444-4444-444444444444 zone=fr-par-1
