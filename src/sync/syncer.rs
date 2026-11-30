@@ -86,7 +86,10 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// The bound is applied in the remote shell with `timeout`, so an `ssh`
     /// that never returns cannot outlive the instance's declared lifetime.
-    /// Local rsync and Git commands are not affected.
+    /// That guest timer is secondary: pair this with a deadline-aware process
+    /// runner, such as [`crate::sync::DeadlineCommandRunner`], so a stalled
+    /// SSH transport is stopped locally as well. Local rsync and Git commands
+    /// are not otherwise affected.
     ///
     /// For example, a deadline ten minutes away makes each remote command start
     /// with `timeout --signal=TERM <remaining>s sh -c ...`.
@@ -99,6 +102,25 @@ impl<R: CommandRunner> Syncer<R> {
     /// Returns whether a command deadline is configured.
     #[must_use]
     pub const fn has_command_deadline(&self) -> bool { self.command_deadline.is_some() }
+
+    /// Creates a remote directory before a transfer that needs it.
+    ///
+    /// This is used for comparison arms, whose parent path may not exist on
+    /// the guest. It avoids depending on rsync's `--mkpath`, which older
+    /// binaries reject.
+    ///
+    /// # Errors
+    ///
+    /// Propagates a failure to run the `mkdir -p` command.
+    pub fn ensure_remote_directory(
+        &self,
+        networking: &InstanceNetworking,
+        path: &Utf8Path,
+    ) -> Result<(), SyncError> {
+        let escaped = shell_escape::unix::escape(path.as_str().into());
+        self.run_remote_raw(networking, &format!("mkdir -p {escaped}"))
+            .map(|_| ())
+    }
 
     /// Exports a staged source's three `MRIYA_SOURCE_*` values remotely.
     ///
@@ -249,10 +271,6 @@ impl<R: CommandRunner> Syncer<R> {
         }
         args.push(OsString::from("--exclude"));
         args.push(OsString::from(".git/"));
-        if filter == RsyncFilter::Exact && matches!(destination, SyncDestination::Remote { .. }) {
-            // The remote path may not exist yet; create it on the first arm.
-            args.push(OsString::from("--mkpath"));
-        }
 
         match destination {
             SyncDestination::Remote {
@@ -262,10 +280,15 @@ impl<R: CommandRunner> Syncer<R> {
                 path,
             } => {
                 let remote_shell = self.build_remote_shell(*port, &DefaultEnv)?;
+                let rsync_host = if host.contains(':') {
+                    format!("[{host}]")
+                } else {
+                    host.clone()
+                };
                 args.push(OsString::from("--rsh"));
                 args.push(OsString::from(remote_shell));
                 args.push(OsString::from(format!("{source}/")));
-                args.push(OsString::from(format!("{user}@{host}:{path}")));
+                args.push(OsString::from(format!("{user}@{rsync_host}:{path}")));
             }
             SyncDestination::Local { path } => {
                 args.push(OsString::from(format!("{source}/")));

@@ -5,7 +5,7 @@
 //! into that volume. This module centralizes the string-building logic so the
 //! top-level sync module remains focused on orchestration.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use camino::Utf8Path;
 use shell_escape::unix::escape;
@@ -47,7 +47,7 @@ pub(crate) fn build_remote_command_with_env(
 ) -> String {
     let escaped_path = escape(config.remote_path.as_str().into());
     let environment_preamble = environment.map_or_else(String::new, SourceEnvironment::exports);
-    let cache_preamble = cache_routing_preamble(config);
+    let cache_preamble = cache_routing_preamble(config, None);
     format!("{environment_preamble}{cache_preamble}cd {escaped_path} && {remote_command}")
 }
 
@@ -73,19 +73,12 @@ pub(crate) struct ArmCommand<'a> {
 /// Builds a remote command for one comparison arm.
 pub(crate) fn build_arm_command(config: &SyncConfig, command: ArmCommand<'_>) -> String {
     let escaped_dir = escape(command.arm_dir.as_str().into());
-    let cache_preamble = cache_routing_preamble(config);
-    let arm_target = if config.route_build_caches {
-        let mount = escape(config.volume_mount_path.as_str().into());
-        let target = escape(command.target_dir.as_str().into());
-        format!("if mountpoint -q {mount} 2>/dev/null; then export CARGO_TARGET_DIR={target}; fi; ")
-    } else {
-        String::new()
-    };
+    let cache_preamble = cache_routing_preamble(config, Some(command.target_dir.as_str()));
     let environment_preamble = command
         .environment
         .map_or_else(String::new, SourceEnvironment::exports);
     format!(
-        "{environment_preamble}{cache_preamble}{arm_target}cd {escaped_dir} && {remote}",
+        "{environment_preamble}{cache_preamble}cd {escaped_dir} && {remote}",
         remote = command.remote_command
     )
 }
@@ -97,22 +90,23 @@ pub(crate) fn build_arm_command(config: &SyncConfig, command: ArmCommand<'_>) ->
 /// one. At least one second is always granted, because `timeout 0` would mean
 /// "no limit".
 pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
-    let now_epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
     let remaining = deadline
         .checked_duration_since(Instant::now())
-        .unwrap_or(Duration::ZERO)
-        .as_secs();
-    let deadline_epoch = now_epoch.saturating_add(remaining);
+        .unwrap_or(Duration::ZERO);
+    // Round up so a positive sub-second budget still starts the command.
+    let total = remaining
+        .as_secs()
+        .saturating_add(u64::from(remaining.subsec_nanos() > 0))
+        .max(1);
+    // TERM is sent early enough for KILL to land at the deadline; when there
+    // is no room for that grace, kill directly.
+    let timeout = if total > 5 {
+        format!("timeout --signal=TERM --kill-after=5s {}s", total - 5)
+    } else {
+        format!("timeout --signal=KILL {total}s")
+    };
     format!(
-        concat!(
-            "now=$(date +%s); remaining=$(({deadline_epoch} - now)); ",
-            "if [ \"$remaining\" -lt 1 ]; then exit 124; fi; ",
-            "timeout --signal=TERM --kill-after=5s \"$remaining\"s ",
-            "\"${{SHELL:-/bin/sh}}\" -c {command}"
-        ),
-        deadline_epoch = deadline_epoch,
+        "{timeout} \"${{SHELL:-/bin/sh}}\" -c {command}",
         command = escape(command.into())
     )
 }
@@ -121,7 +115,7 @@ pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
 /// volume mount path, but only when the path is a mount point at run time.
 ///
 /// Returns an empty string when cache routing is disabled.
-fn cache_routing_preamble(config: &SyncConfig) -> String {
+fn cache_routing_preamble(config: &SyncConfig, arm_target: Option<&str>) -> String {
     if !config.route_build_caches {
         return String::new();
     }
@@ -146,7 +140,12 @@ fn cache_routing_preamble(config: &SyncConfig) -> String {
     preamble.push_str(escaped_mount.as_ref());
     preamble.push_str(" 2>/dev/null; then ");
     for (key, value) in exports {
-        let escaped_value = escape(value.into());
+        let export_value = if key == "CARGO_TARGET_DIR" {
+            arm_target.map_or(value, str::to_owned)
+        } else {
+            value
+        };
+        let escaped_value = escape(export_value.as_str().into());
         preamble.push_str("export ");
         preamble.push_str(key);
         preamble.push('=');

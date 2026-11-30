@@ -9,7 +9,10 @@ use std::{
 };
 
 use super::{PairedArm, PairedOutcome, RunError, RunRecorder, RunStop, ScheduledInvocation};
-use crate::backend::{InstanceHandle, InstanceNetworking, InstanceRequest};
+use crate::{
+    backend::{InstanceHandle, InstanceNetworking, InstanceRequest},
+    provenance::InvocationRecord,
+};
 
 /// The inputs one paired comparison runs.
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +49,41 @@ pub(super) struct PairedInvocation<'a> {
     pub(super) scheduled: ScheduledInvocation,
     /// Absolute time the invocation must finish by, when one is declared.
     pub(super) deadline: Option<Instant>,
+}
+
+/// The timing and result of one scheduled invocation.
+#[derive(Clone, Copy)]
+pub(super) struct InvocationOutcome<'a> {
+    /// The arm that ran.
+    pub(super) arm: &'a PairedArm,
+    /// Which round, position and arm this invocation is.
+    pub(super) scheduled: ScheduledInvocation,
+    /// RFC 3339 timestamp when the invocation started.
+    pub(super) started_at: &'a str,
+    /// RFC 3339 timestamp when the invocation finished.
+    pub(super) finished_at: &'a str,
+    /// The invocation's result.
+    pub(super) result: &'a Result<crate::sync::RemoteCommandOutput, crate::sync::SyncError>,
+}
+
+/// Records one invocation's timing and outcome.
+pub(super) fn record_invocation(recorder: &mut RunRecorder<'_>, outcome: InvocationOutcome<'_>) {
+    let exit_code = outcome
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|output| output.exit_code);
+    let error = outcome.result.as_ref().err().map(ToString::to_string);
+    recorder.record_invocation(InvocationRecord {
+        arm: Some(outcome.arm.name.clone()),
+        round: Some(outcome.scheduled.round),
+        position: Some(outcome.scheduled.position),
+        command: recorder.command().to_vec(),
+        started_at: outcome.started_at.to_owned(),
+        finished_at: outcome.finished_at.to_owned(),
+        exit_code,
+        error,
+    });
 }
 
 /// A stop and the lifecycle stage it interrupted.
@@ -115,14 +153,15 @@ fn is_safe_arm_name(name: &str) -> bool {
 
 /// Converts the request's absolute expiry into a monotonic deadline.
 pub(super) fn request_deadline(request: &InstanceRequest) -> Option<Instant> {
-    let expires = request.expires_at_unix_seconds?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let expires = Duration::from_secs(request.expires_at_unix_seconds?);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     if expires <= now {
         // A declaration that is already past must read as expired, not be
         // rounded up into a fresh one-second budget.
         return Instant::now().checked_sub(Duration::from_secs(1));
     }
-    Instant::now().checked_add(Duration::from_secs(expires - now))
+    let remaining = expires.checked_sub(now)?;
+    Instant::now().checked_add(remaining)
 }
 
 /// Prints an attributable header for one invocation.

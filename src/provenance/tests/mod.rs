@@ -90,7 +90,7 @@ pub(super) fn mode_of(path: &Utf8Path) -> u32 {
 #[cfg(unix)]
 pub(super) fn symlink(dir: &Path, link: &str, target: &str) {
     fixture_dir(dir)
-        .symlink(target, link)
+        .symlink_contents(target, link)
         .expect("the fixture symlink");
 }
 
@@ -125,6 +125,7 @@ pub(super) fn init_repo(dir: &Utf8Path, files: &[(&str, &str)]) -> String {
             "-c",
             "user.email=provenance@example.invalid",
             "commit",
+            "--no-gpg-sign",
             "-q",
             "-m",
             "fixture",

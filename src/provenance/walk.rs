@@ -84,41 +84,44 @@ fn record_entry(
     let mode = permission_bits(&metadata);
     let kind = entry_kind(context.entry, &path)?;
 
-    let tree_entry = match kind {
-        EntryKind::File => TreeEntry {
-            path: path.clone(),
-            kind,
-            mode,
-            size: metadata.len(),
-            sha256: Some(hash_file(context.dir, &relative)?),
-            target: None,
-        },
-        EntryKind::Symlink => {
-            let target = context
-                .dir
-                .read_link(&relative)
-                .map_err(|err| ProvenanceError::Walk {
-                    path: Utf8Path::new(&path).to_path_buf(),
-                    message: err.to_string(),
+    let tree_entry =
+        match kind {
+            EntryKind::File => {
+                let (sha256, size) = hash_file(context.dir, &relative)?;
+                TreeEntry {
+                    path: path.clone(),
+                    kind,
+                    mode,
+                    size,
+                    sha256: Some(sha256),
+                    target: None,
+                }
+            }
+            EntryKind::Symlink => {
+                let target = context.dir.read_link_contents(&relative).map_err(|err| {
+                    ProvenanceError::Walk {
+                        path: Utf8Path::new(&path).to_path_buf(),
+                        message: err.to_string(),
+                    }
                 })?;
-            TreeEntry {
+                TreeEntry {
+                    path: path.clone(),
+                    kind,
+                    mode,
+                    size: u64::try_from(target.as_str().len()).unwrap_or(u64::MAX),
+                    sha256: None,
+                    target: Some(target.into_string()),
+                }
+            }
+            EntryKind::Directory | EntryKind::Other => TreeEntry {
                 path: path.clone(),
                 kind,
                 mode,
-                size: u64::try_from(target.as_str().len()).unwrap_or(u64::MAX),
+                size: 0,
                 sha256: None,
-                target: Some(target.into_string()),
-            }
-        }
-        EntryKind::Directory | EntryKind::Other => TreeEntry {
-            path: path.clone(),
-            kind,
-            mode,
-            size: 0,
-            sha256: None,
-            target: None,
-        },
-    };
+                target: None,
+            },
+        };
     entries.push(tree_entry);
 
     if kind == EntryKind::Directory {
@@ -175,12 +178,23 @@ fn permission_bits(metadata: &cap_std::fs::Metadata) -> u32 {
     }
 }
 
-/// Hashes one regular file below `dir`.
-fn hash_file(dir: &Dir, path: &str) -> Result<String, ProvenanceError> {
+/// Hashes one regular file below `dir`, returning its digest and size.
+///
+/// The size comes from the opened handle rather than a separate stat, so a
+/// replacement between two lookups cannot pair one file's length with another
+/// file's digest.
+fn hash_file(dir: &Dir, path: &str) -> Result<(String, u64), ProvenanceError> {
     let mut file = dir.open(path).map_err(|err| ProvenanceError::Walk {
         path: Utf8Path::new(path).to_path_buf(),
         message: err.to_string(),
     })?;
+    let size = file
+        .metadata()
+        .map_err(|err| ProvenanceError::Walk {
+            path: Utf8Path::new(path).to_path_buf(),
+            message: err.to_string(),
+        })?
+        .len();
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 8192];
     loop {
@@ -199,5 +213,5 @@ fn hash_file(dir: &Dir, path: &str) -> Result<String, ProvenanceError> {
         })?;
         hasher.update(chunk);
     }
-    Ok(format!("sha256:{}", hex(&hasher.finalize())))
+    Ok((format!("sha256:{}", hex(&hasher.finalize())), size))
 }

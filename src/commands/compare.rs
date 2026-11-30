@@ -83,9 +83,15 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
             .await
     };
     drop(staged);
-    write_manifest(&args.manifest, &manifest)?;
-
-    Ok(result?.exit_code)
+    let written = write_manifest(&args.manifest, &manifest);
+    match (result, written) {
+        (Ok(outcome), Ok(())) => Ok(outcome.exit_code),
+        (Err(err), Ok(())) => Err(err.into()),
+        (Ok(_), Err(err)) => Err(err),
+        (Err(run_err), Err(manifest_err)) => Err(CliError::Manifest(format!(
+            "{run_err}; additionally, the manifest could not be written: {manifest_err}"
+        ))),
+    }
 }
 
 /// Stages every comparison arm in declaration order.

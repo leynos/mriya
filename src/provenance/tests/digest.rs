@@ -133,3 +133,20 @@ fn a_pinned_input_digest_matches_the_file_contents() {
     assert_eq!(pin.sha256, file.sha256.clone().expect("a file hash"));
     assert_eq!(pin.size_bytes, 6);
 }
+
+#[cfg(unix)]
+#[test]
+fn an_absolute_symlink_records_its_target_without_resolving_it() {
+    let dir = temp_dir();
+    super::symlink(dir.path(), "absolute", "/opt/tool");
+
+    let digest = digest_tree(&utf8(&dir)).expect("the tree should digest");
+    let link = digest
+        .entries
+        .iter()
+        .find(|entry| entry.path == "absolute")
+        .expect("the link entry");
+
+    assert_eq!(link.kind, EntryKind::Symlink);
+    assert_eq!(link.target.as_deref(), Some("/opt/tool"));
+}

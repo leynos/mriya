@@ -123,8 +123,25 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         orchestrator.execute_recorded(&inputs, &mut recorder).await
     };
     drop(staged);
-    write_manifest(manifest_path, &manifest)?;
-
-    let output = result?;
+    let written = write_manifest(manifest_path, &manifest);
+    let output = finish_recorded_run(result, written)?;
     output.exit_code.ok_or(CliError::MissingExitCode)
+}
+
+/// Reconciles the run result with the manifest write outcome.
+///
+/// If both fail, both diagnostics are reported rather than discarding the
+/// run's error behind the manifest error.
+fn finish_recorded_run(
+    result: Result<mriya::sync::RemoteCommandOutput, mriya::RunError<mriya::ScalewayBackendError>>,
+    written: Result<(), CliError>,
+) -> Result<mriya::sync::RemoteCommandOutput, CliError> {
+    match (result, written) {
+        (Ok(output), Ok(())) => Ok(output),
+        (Err(err), Ok(())) => Err(err.into()),
+        (Ok(_), Err(err)) => Err(err),
+        (Err(run_err), Err(manifest_err)) => Err(CliError::Manifest(format!(
+            "{run_err}; additionally, the manifest could not be written: {manifest_err}"
+        ))),
+    }
 }

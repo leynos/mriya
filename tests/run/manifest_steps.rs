@@ -168,22 +168,25 @@ fn manifest_contains_success_facts(run_context_result: &RunContextResult) -> Res
         .invocations()
         .into_iter()
         .find(|rsync_invocation| rsync_invocation.program == run_context.sync_config.rsync_bin);
-    if let Some(transfer) = rsync {
-        let args = transfer
-            .args
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-        if args.iter().any(|arg| arg.contains("--filter")) {
-            return Err(StepError::Assertion(format!(
-                "a recorded transfer must not reapply the .gitignore filter: {args:?}"
-            )));
-        }
-        if !args.iter().any(|arg| arg == "--checksum") {
-            return Err(StepError::Assertion(format!(
-                "a recorded transfer must compare contents: {args:?}"
-            )));
-        }
+    let transfer = rsync.ok_or_else(|| {
+        StepError::Assertion(String::from(
+            "the recorded run did not transfer the staged tree",
+        ))
+    })?;
+    let args = transfer
+        .args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    if args.iter().any(|arg| arg.contains("--filter")) {
+        return Err(StepError::Assertion(format!(
+            "a recorded transfer must not reapply the .gitignore filter: {args:?}"
+        )));
+    }
+    if !args.iter().any(|arg| arg == "--checksum") {
+        return Err(StepError::Assertion(format!(
+            "a recorded transfer must compare contents: {args:?}"
+        )));
     }
     if manifest.outcome.status != RunStatus::Completed {
         return Err(StepError::Assertion(format!(

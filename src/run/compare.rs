@@ -19,10 +19,12 @@ use super::{
     RunRecorder,
     RunStop,
     compare_support::{
+        InvocationOutcome,
         PairedInvocation,
         PairedResources,
         StopReport,
         announce,
+        record_invocation,
         record_stop_without_instance,
         request_deadline,
         validate_arms,
@@ -32,7 +34,7 @@ use super::{
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::record::PhaseKind,
-    provenance::{InvocationRecord, RunStatus, SourceEnvironment, StagedSource, now_rfc3339},
+    provenance::{RunStatus, SourceEnvironment, StagedSource, now_rfc3339},
     sync::CommandRunner,
 };
 
@@ -120,6 +122,16 @@ where
         let networking = self
             .wait_for_ready_or_destroy(&handle, Some(&mut *recorder))
             .await?;
+        if let Some(stop) = self.stop_now(request) {
+            let message = self
+                .destroy_with_note(
+                    &handle,
+                    &stop.message("after readiness"),
+                    Some(&mut *recorder),
+                )
+                .await;
+            return Err(stop.into_error(message));
+        }
         recorder.record_host(&probe_host(&self.syncer, &networking));
         Ok((handle, networking))
     }
@@ -186,6 +198,31 @@ where
                 message: format!("schedule named arm {}", invocation.scheduled.arm_index),
             });
         };
+        let bounded = self.paired_command(invocation, arm);
+        announce(invocation.scheduled, &arm.name);
+
+        let started_at = now_rfc3339();
+        let result = self.observe_sync(PhaseKind::RemoteExecution, || {
+            self.syncer
+                .run_remote_raw(invocation.resources.networking, &bounded)
+        });
+        let finished_at = now_rfc3339();
+        record_invocation(
+            recorder,
+            InvocationOutcome {
+                arm,
+                scheduled: invocation.scheduled,
+                started_at: &started_at,
+                finished_at: &finished_at,
+                result: &result,
+            },
+        );
+        self.classify_invocation_result(invocation, recorder, result)
+            .await
+    }
+
+    /// Builds the bounded command for one arm.
+    fn paired_command(&self, invocation: &PairedInvocation<'_>, arm: &PairedArm) -> String {
         let config = self.syncer.config();
         let remote_path = Utf8PathBuf::from(&config.remote_path);
         let arm_dir = remote_path.join(&arm.name);
@@ -202,45 +239,54 @@ where
                 remote_command: invocation.remote_command,
             },
         );
-        let bounded = if self.syncer.has_command_deadline() {
+        if self.syncer.has_command_deadline() {
             command
         } else if let Some(deadline) = invocation.deadline {
             crate::sync::bounded_command(&command, deadline)
         } else {
             command
-        };
-        announce(invocation.scheduled, &arm.name);
+        }
+    }
 
-        let started_at = now_rfc3339();
-        let result = self.observe_sync(PhaseKind::RemoteExecution, || {
-            self.syncer
-                .run_remote_raw(invocation.resources.networking, &bounded)
-        });
-        let finished_at = now_rfc3339();
-        let exit_code = result.as_ref().ok().and_then(|output| output.exit_code);
-        let error = result.as_ref().err().map(ToString::to_string);
-        recorder.record_invocation(InvocationRecord {
-            arm: Some(arm.name.clone()),
-            round: Some(invocation.scheduled.round),
-            position: Some(invocation.scheduled.position),
-            command: recorder.command().to_vec(),
-            started_at,
-            finished_at,
-            exit_code,
-            error,
-        });
-
+    /// Classifies one invocation's result, tearing down on a stop or error.
+    async fn classify_invocation_result(
+        &self,
+        invocation: &PairedInvocation<'_>,
+        recorder: &mut RunRecorder<'_>,
+        result: Result<crate::sync::RemoteCommandOutput, crate::sync::SyncError>,
+    ) -> Result<Option<i32>, RunError<B::Error>> {
         match result {
             Ok(output) if output.exit_code == Some(0) => Ok(None),
-            Ok(output) => Ok(Some(output.exit_code.unwrap_or(1))),
+            Ok(output) => {
+                let stopped_at_deadline = output.exit_code == Some(124)
+                    && invocation
+                        .deadline
+                        .is_some_and(|deadline| Instant::now() >= deadline);
+                if stopped_at_deadline {
+                    let message = self
+                        .destroy_with_note(
+                            invocation.resources.handle,
+                            &"the declared lifetime expired during the invocation",
+                            Some(&mut *recorder),
+                        )
+                        .await;
+                    return Err(RunStop::Expired.into_error(message));
+                }
+                Ok(Some(output.exit_code.unwrap_or(1)))
+            }
             Err(err) => {
+                let deadline_stop = matches!(&err, crate::sync::SyncError::DeadlineExceeded { .. });
                 let message = self
                     .destroy_with_note(invocation.resources.handle, &err, Some(&mut *recorder))
                     .await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
+                if deadline_stop {
+                    Err(RunStop::Expired.into_error(message))
+                } else {
+                    Err(RunError::Remote {
+                        message,
+                        source: err,
+                    })
+                }
             }
         }
     }
@@ -267,9 +313,20 @@ where
         recorder: &mut RunRecorder<'_>,
         exit_code: i32,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        self.teardown_after_schedule(resources.handle.clone(), recorder)
-            .await?;
-        recorder.finish(RunStatus::CommandFailed, Some(exit_code), None);
+        match self.teardown_observed(resources.handle.clone()).await {
+            Ok(()) => {
+                recorder.record_teardown(true, None);
+                recorder.finish(RunStatus::CommandFailed, Some(exit_code), None);
+            }
+            Err(err) => {
+                recorder.record_teardown(false, Some(err.to_string()));
+                recorder.finish(
+                    RunStatus::CommandFailed,
+                    Some(exit_code),
+                    Some(err.to_string()),
+                );
+            }
+        }
         Ok(PairedOutcome { exit_code })
     }
 

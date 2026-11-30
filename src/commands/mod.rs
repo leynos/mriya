@@ -74,14 +74,15 @@ pub(crate) fn run_gate(request: &InstanceRequest) -> RunGate {
 /// A request without an expiry, such as an `init` helper instance, is not
 /// bounded here.
 pub(crate) fn request_deadline(request: &InstanceRequest) -> Option<Instant> {
-    let expires = request.expires_at_unix_seconds?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let expires = Duration::from_secs(request.expires_at_unix_seconds?);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     if expires <= now {
         // A declaration that is already past must read as expired, not be
         // rounded up into a fresh one-second budget.
         return Instant::now().checked_sub(Duration::from_secs(1));
     }
-    Instant::now().checked_add(Duration::from_secs(expires - now))
+    let remaining = expires.checked_sub(now)?;
+    Instant::now().checked_add(remaining)
 }
 
 /// Builds the Scaleway backend and its default instance request, then

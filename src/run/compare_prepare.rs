@@ -63,6 +63,19 @@ where
         resources: &PairedResources<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<(), RunError<B::Error>> {
+        let remote_path = Utf8PathBuf::from(&self.syncer.config().remote_path);
+        if let Err(err) = self
+            .syncer
+            .ensure_remote_directory(resources.networking, &remote_path)
+        {
+            let message = self
+                .destroy_with_note(resources.handle, &err, Some(&mut *recorder))
+                .await;
+            return Err(RunError::Sync {
+                message,
+                source: err,
+            });
+        }
         for arm in resources.arms {
             let destination = self
                 .syncer
@@ -97,6 +110,7 @@ where
             return Ok(());
         }
         let mount = escape(config.volume_mount_path.as_str().into());
+        let user = escape(config.ssh_user.as_str().into());
         let targets = resources
             .arms
             .iter()
@@ -109,7 +123,14 @@ where
             .collect::<Vec<_>>()
             .join(" ");
         let command = format!(
-            "if mountpoint -q {mount} 2>/dev/null; then sudo mkdir -p {targets} 2>/dev/null || true; fi"
+            concat!(
+                "if mountpoint -q {mount} 2>/dev/null; then ",
+                "sudo mkdir -p {targets} 2>/dev/null && ",
+                "sudo chown {user} {targets} 2>/dev/null || true; fi"
+            ),
+            mount = mount,
+            targets = targets,
+            user = user
         );
         self.syncer
             .run_remote_raw(resources.networking, &command)

@@ -77,12 +77,14 @@ where
         let output = self
             .run_remote_or_destroy(phase, recorder.as_deref_mut())
             .await?;
-        self.check_gate_or_destroy(
-            phase,
-            "before the post-workload hook",
-            recorder.as_deref_mut(),
-        )
-        .await?;
+        if self.post_workload_command.is_some() {
+            self.check_gate_or_destroy(
+                phase,
+                "before the post-workload hook",
+                recorder.as_deref_mut(),
+            )
+            .await?;
+        }
         let post_stdout = self
             .run_hook_or_destroy(phase, self.post_workload_command.as_deref(), recorder)
             .await?;

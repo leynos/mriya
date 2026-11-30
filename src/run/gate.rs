@@ -47,8 +47,16 @@ impl Cancellation {
         let cancellation = self.clone();
         tokio::spawn(async move {
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => cancellation.cancel(),
-                () = terminate_signal() => cancellation.cancel(),
+                _ = tokio::signal::ctrl_c() => {}
+                () = terminate_signal() => {}
+            }
+            cancellation.cancel();
+            // A second interrupt must be able to end a step that is blocked
+            // in the parent process; the gate itself is only read between
+            // lifecycle steps.
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => std::process::exit(130),
+                () = terminate_signal() => std::process::exit(143),
             }
         });
     }

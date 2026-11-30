@@ -99,6 +99,7 @@ fn a_ref_can_be_materialized_without_touching_the_working_tree() {
             "-c",
             "user.email=provenance@example.invalid",
             "commit",
+            "--no-gpg-sign",
             "-q",
             "-m",
             "second",
@@ -174,6 +175,7 @@ fn a_commit_with_gitlinks_is_refused() {
             "-c",
             "user.email=provenance@example.invalid",
             "commit",
+            "--no-gpg-sign",
             "-q",
             "-m",
             "gitlink",
@@ -268,6 +270,7 @@ fn a_ref_stages_a_committed_ignored_file() {
             "-c",
             "user.email=provenance@example.invalid",
             "commit",
+            "--no-gpg-sign",
             "-q",
             "-m",
             "ignored fixture",
@@ -314,4 +317,27 @@ fn staging_rejects_an_identity_change() {
     let result = stage_working_tree(&source_path, &syncer);
 
     assert!(matches!(result, Err(ProvenanceError::SourceChanged { .. })));
+}
+
+#[test]
+fn an_export_ignored_committed_path_is_refused_rather_than_silently_omitted() {
+    let repo = temp_dir();
+    let repo_path = utf8(&repo);
+    init_repo(
+        &repo_path,
+        &[
+            (".gitattributes", "secret.txt export-ignore\n"),
+            ("secret.txt", "committed but archive-ignored"),
+            ("kept.txt", "kept"),
+        ],
+    );
+
+    let result = stage_ref(&repo_path, "HEAD", &ProcessCommandRunner);
+
+    match result {
+        Err(ProvenanceError::Archive { message, .. }) => {
+            assert!(message.contains("secret.txt"), "{message}");
+        }
+        other => panic!("expected an archive omission error, got {other:?}"),
+    }
 }

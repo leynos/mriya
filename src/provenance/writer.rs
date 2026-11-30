@@ -69,15 +69,14 @@ impl ManifestWriter {
         bytes.push(b'\n');
 
         let temporary_name = format!(".mriya-manifest-{}.tmp", Uuid::new_v4().simple());
-        let mut temporary =
-            directory
-                .create(&temporary_name)
-                .map_err(|err| ProvenanceError::Manifest {
-                    path: self.path.clone(),
-                    message: format!("could not create a temporary file: {err}"),
-                })?;
-        if let Err(err) = set_owner_only(&temporary)
-            .and_then(|()| temporary.write_all(&bytes))
+        let mut temporary = create_owner_only(&directory, &temporary_name).map_err(|err| {
+            ProvenanceError::Manifest {
+                path: self.path.clone(),
+                message: format!("could not create a temporary file: {err}"),
+            }
+        })?;
+        if let Err(err) = temporary
+            .write_all(&bytes)
             .and_then(|()| temporary.sync_all())
         {
             drop(temporary);
@@ -101,11 +100,30 @@ impl ManifestWriter {
     }
 }
 
-/// Restricts `file` to owner read and write.
-fn set_owner_only(file: &cap_std::fs_utf8::File) -> std::io::Result<()> {
-    use cap_std::fs::PermissionsExt as _;
+/// Creates `name` exclusively with owner-only permissions on Unix.
+#[cfg(unix)]
+fn create_owner_only(
+    directory: &cap_std::fs_utf8::Dir,
+    name: &str,
+) -> std::io::Result<cap_std::fs_utf8::File> {
+    use cap_std::fs::OpenOptionsExt as _;
 
-    file.set_permissions(cap_std::fs::Permissions::from_mode(0o600))
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    directory.open_with(name, &options)
+}
+
+/// Creates `name` with the platform's default permissions off Unix.
+///
+/// Windows has no Unix mode bits; the file is created inside the caller's
+/// private staging directory and the platform ACL governs access. The
+/// owner-only guarantee documented for Unix does not apply there.
+#[cfg(not(unix))]
+fn create_owner_only(
+    directory: &cap_std::fs_utf8::Dir,
+    name: &str,
+) -> std::io::Result<cap_std::fs_utf8::File> {
+    directory.create(name)
 }
 
 /// Returns the current time as an RFC 3339 timestamp.

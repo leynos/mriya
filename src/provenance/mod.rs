@@ -18,6 +18,7 @@ mod digest;
 mod error;
 mod git;
 mod manifest;
+mod ref_stage;
 mod source_env;
 mod staging;
 mod walk;
@@ -54,8 +55,9 @@ pub use manifest::{
     SourceInput,
     TeardownRecord,
 };
+pub use ref_stage::stage_ref;
 pub use source_env::SourceEnvironment;
-pub use staging::{StagedSource, stage_ref, stage_working_tree};
+pub use staging::{StagedSource, stage_working_tree};
 pub use writer::{ManifestWriter, now_rfc3339, run_id};
 
 /// Converts a standard-library path to a UTF-8 path.

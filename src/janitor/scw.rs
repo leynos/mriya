@@ -187,7 +187,7 @@ impl<R: CommandRunner> Janitor<R> {
                 message: err.to_string(),
             })?;
         Ok(payload
-            .server
+            .into_detail()
             .volumes
             .map_or_else(ServerVolumes::default, partition_volumes))
     }
@@ -261,7 +261,26 @@ impl<R: CommandRunner> Janitor<R> {
 ///
 /// The provider's `boot` flag is preferred; index `"0"` is the documented
 /// fallback when no entry carries the flag.
-fn partition_volumes(
+fn partition_volumes(volume_set: super::types::VolumeSet) -> ServerVolumes {
+    match volume_set {
+        super::types::VolumeSet::Map(by_index) => partition_volume_map(by_index),
+        super::types::VolumeSet::List(list) => {
+            let root = list
+                .iter()
+                .find(|volume| volume.boot)
+                .map(|volume| volume.id.clone());
+            let non_root = list
+                .into_iter()
+                .filter(|volume| Some(&volume.id) != root.as_ref())
+                .map(|volume| volume.id)
+                .collect();
+            ServerVolumes { root, non_root }
+        }
+    }
+}
+
+/// Partitions the API's keyed-by-index volume map.
+fn partition_volume_map(
     volumes: std::collections::HashMap<String, super::types::VolumeRef>,
 ) -> ServerVolumes {
     let mut entries: Vec<(String, super::types::VolumeRef)> = volumes.into_iter().collect();

@@ -40,9 +40,9 @@ fn forward_stream(
         let mut buffered_reader = BufReader::new(reader);
         let mut writer: Option<Box<dyn Write>> = forward.then(|| {
             if is_stderr {
-                Box::new(std::io::stderr().lock()) as Box<dyn Write>
+                Box::new(std::io::stderr()) as Box<dyn Write>
             } else {
-                Box::new(std::io::stdout().lock()) as Box<dyn Write>
+                Box::new(std::io::stdout()) as Box<dyn Write>
             }
         });
 
@@ -344,7 +344,16 @@ fn wait_bounded(
 fn kill_tree(child: &mut Child, group: Option<u32>) {
     kill_group(group);
     child.kill().ok();
-    child.wait().ok();
+    // A child stuck in uninterruptible I/O may not exit immediately. Wait
+    // only briefly, then return: blocking the caller would defeat the
+    // deadline, and the process's exit reaps any remaining zombie.
+    let deadline = Instant::now() + FORWARDER_CLEANUP_GRACE;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => thread::sleep(DEADLINE_POLL_INTERVAL),
+        }
+    }
 }
 /// Sends `SIGKILL` to the process group `group`, when one was created.
 #[cfg(unix)]

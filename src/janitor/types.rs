@@ -37,19 +37,48 @@ pub(super) struct ServerVolumes {
     pub(super) non_root: Vec<String>,
 }
 
-/// Wrapper for the `scw instance server get -o json` payload.
+/// The `scw instance server get -o json` payload.
+///
+/// The CLI unwraps the API envelope and returns the server directly, while
+/// older versions and the raw API wrap it in `server`. Both shapes are
+/// accepted so a CLI upgrade cannot silently turn every sweep into a skip.
 #[derive(Debug, Deserialize)]
-pub(super) struct ServerPayload {
-    /// The requested server.
-    pub(super) server: ServerDetail,
+#[serde(untagged)]
+pub(super) enum ServerPayload {
+    /// The wrapped API shape.
+    Wrapped {
+        /// The requested server.
+        server: ServerDetail,
+    },
+    /// The unwrapped CLI shape.
+    Direct(ServerDetail),
+}
+
+impl ServerPayload {
+    /// Returns the server detail from either shape.
+    pub(super) fn into_detail(self) -> ServerDetail {
+        match self {
+            Self::Wrapped { server } | Self::Direct(server) => server,
+        }
+    }
 }
 
 /// The subset of a server's detail this sweep reads.
 #[derive(Debug, Deserialize)]
 pub(super) struct ServerDetail {
-    /// Attached volumes keyed by index; absent when the provider sent none.
+    /// Attached volumes; absent when the provider sent none.
     #[serde(default)]
-    pub(super) volumes: Option<HashMap<String, VolumeRef>>,
+    pub(super) volumes: Option<VolumeSet>,
+}
+
+/// Attached volumes as either a keyed map or a list.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(super) enum VolumeSet {
+    /// The API's keyed-by-index representation.
+    Map(HashMap<String, VolumeRef>),
+    /// The CLI's list representation.
+    List(Vec<VolumeRef>),
 }
 
 /// One volume entry on a server detail.

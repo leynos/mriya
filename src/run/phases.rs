@@ -10,7 +10,7 @@ use std::{fmt::Display, time::Instant};
 use shell_escape::unix::escape;
 use tokio::time::sleep;
 
-use super::{RunError, RunOrchestrator, RunPhase, RunRecorder, VolumePhase};
+use super::{RunError, RunOrchestrator, RunPhase, RunRecorder, RunStop, VolumePhase};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
@@ -26,6 +26,8 @@ enum CloudInitFailure {
     Command(SyncError),
     /// The wait timed out before the marker appeared.
     Timeout,
+    /// The run gate fired during the wait.
+    Stopped(RunStop),
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -262,6 +264,13 @@ where
                     .await;
                 Err(RunError::ProvisioningTimeout { message })
             }
+            Err(CloudInitFailure::Stopped(stop)) => {
+                let stop_message = stop.message("during the cloud-init wait");
+                let message = self
+                    .destroy_with_note(phase.handle, &stop_message, recorder)
+                    .await;
+                Err(stop.into_error(message))
+            }
         }
     }
 
@@ -278,6 +287,9 @@ where
         let command = format!("sudo test -f {cloud_init_finished_marker}");
 
         while Instant::now() <= deadline {
+            if let Some(stop) = self.gate.stop() {
+                return Err(CloudInitFailure::Stopped(stop));
+            }
             let finished = match self.syncer.run_remote(networking, &command) {
                 Ok(output) => matches!(output.exit_code, Some(0)),
                 Err(err) => return Err(CloudInitFailure::Command(err)),
