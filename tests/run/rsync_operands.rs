@@ -19,6 +19,9 @@ use crate::{
 fn run_passes_an_option_shaped_source_to_rsync_after_the_terminator() {
     let source = option_shaped_source().expect("the option-shaped fixture should build");
     let runner = ScriptedRunner::new();
+    // The authenticated readiness probe authenticates first; then rsync runs
+    // and the workload returns 7.
+    runner.push_success();
     runner.push_success();
     runner.push_exit_code(7);
     let config = SyncConfig {
@@ -47,13 +50,21 @@ fn run_passes_an_option_shaped_source_to_rsync_after_the_terminator() {
         "the ordinary success path tears down exactly once"
     );
     let invocations = runner.invocations();
-    assert_eq!(invocations.len(), 2, "sync then workload: {invocations:?}");
-    let rsync = invocations
+    assert_eq!(
+        invocations.len(),
+        3,
+        "probe, sync then workload: {invocations:?}"
+    );
+    let probe = invocations
         .first()
+        .expect("the readiness probe was recorded");
+    let rsync = invocations
+        .get(1)
         .expect("the rsync invocation was recorded");
-    let ssh = invocations.get(1).expect("the ssh invocation was recorded");
-    assert_eq!(rsync.program, "rsync", "the first call must be rsync");
-    assert_eq!(ssh.program, "ssh", "the second call must be ssh");
+    let ssh = invocations.get(2).expect("the ssh invocation was recorded");
+    assert_eq!(probe.program, "ssh", "the first call must be the probe");
+    assert_eq!(rsync.program, "rsync", "the second call must be rsync");
+    assert_eq!(ssh.program, "ssh", "the third call must be ssh");
     assert_remote_operands_follow_terminator(
         &rsync.args,
         source.name(),
