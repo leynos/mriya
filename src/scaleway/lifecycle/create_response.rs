@@ -9,7 +9,10 @@
 use super::super::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
-    scaleway::lifecycle::create::{CreateServerResponse, CreatedServer},
+    scaleway::lifecycle::{
+        create::{CreateServerResponse, CreatedServer},
+        server_id::created_server_id,
+    },
 };
 
 /// The result of reading a successful create response body.
@@ -153,22 +156,4 @@ impl ScalewayBackend {
             }
         }
     }
-}
-
-/// Reads `server.id` from a create response body, even when the rest of it is
-/// not decodable.
-///
-/// A blank identifier is reported as absent, because a cleanup delete aimed at
-/// it would address no server.
-///
-/// For example, a body carrying every expected field except one yields the
-/// identifier, while a body that is not JSON at all yields `None`.
-fn created_server_id(body: &[u8]) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
-    value
-        .pointer("/server/id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
 }

@@ -14,6 +14,7 @@ mod image_model;
 mod image_source;
 mod products;
 mod root_capture;
+mod server_id;
 mod user_data;
 mod volume_attach;
 mod volume_create;

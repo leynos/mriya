@@ -122,6 +122,14 @@ fn blank_id_create_response() -> Reply {
     }
 }
 
+/// A create response truncated after a complete identifier.
+fn truncated_create_response() -> Reply {
+    Reply {
+        status: 201,
+        body: String::from(r#"{"server":{"id":"srv-truncated","state":"stopped","volumes":"#),
+    }
+}
+
 /// The Block Storage read for the recorded root.
 fn block_volume_reply() -> Reply {
     Reply {
@@ -319,5 +327,51 @@ async fn a_blank_create_id_sends_no_delete(backend_fixture: ScalewayBackend) -> 
         panic!("expected one uncertain allocation, got {events:?}");
     };
     assert_eq!(*resource_id, None);
+    Ok(())
+}
+
+/// Scenario: the response body is truncated after a complete identifier.
+///
+/// Invariant: the identifier is still recovered, so the DELETE targets it and
+/// the error carries it as a field. This is the case that re-parsing the whole
+/// document as JSON would lose.
+#[rstest]
+#[tokio::test]
+async fn a_truncated_response_still_cleans_up_the_named_server(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let sink = Arc::new(RecordingSink::default());
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        truncated_create_response(),
+        delete_reply(204),
+    ];
+
+    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let error = result.expect_err("a truncated body must fail the create");
+    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
+        panic!("expected an unreadable-response failure, got {error:?}");
+    };
+    assert_eq!(details.server_id, "srv-truncated");
+    assert_eq!(details.zone, REQUEST_ZONE);
+    assert!(
+        details.teardown_failure.is_none(),
+        "{:?}",
+        details.teardown_failure
+    );
+
+    assert_eq!(requests.len(), 5);
+    let delete = requests.get(4).context("cleanup delete missing")?;
+    assert_eq!(
+        request_url(delete)?.path(),
+        "/instance/v1/zones/fr-par-2/servers/srv-truncated"
+    );
+
+    let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
+        panic!("expected one uncertain allocation, got {events:?}");
+    };
+    assert_eq!(resource_id.as_deref(), Some("srv-truncated"));
     Ok(())
 }

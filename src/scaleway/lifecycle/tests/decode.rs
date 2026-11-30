@@ -289,17 +289,6 @@ fn a_body_without_an_id_yields_none() {
     assert_eq!(id, None);
 }
 
-/// A blank identifier is not a usable identifier: a delete aimed at it would
-/// address no server, so it must be reported as absent.
-#[rstest]
-#[case::empty(br#"{"server":{"id":"","state":42}}"#)]
-#[case::blank(br#"{"server":{"id":"   ","state":42}}"#)]
-fn a_blank_id_yields_none(#[case] body: &[u8]) {
-    let (recovered, _) = unreadable(decode_created_server(body));
-
-    assert_eq!(recovered, None);
-}
-
 /// Scenario: a 2xx body that cannot be decoded but still names its server.
 ///
 /// Invariant: the cleanup issues the DELETE at the request zone, and the
