@@ -44,6 +44,8 @@ pub(super) struct PairedInvocation<'a> {
     pub(super) remote_command: &'a str,
     /// Which round, position and arm this invocation is.
     pub(super) scheduled: ScheduledInvocation,
+    /// Absolute time the invocation must finish by, when one is declared.
+    pub(super) deadline: Option<Instant>,
 }
 
 /// A stop and the lifecycle stage it interrupted.
@@ -66,26 +68,49 @@ pub(super) fn record_stop_without_instance(
 }
 
 /// Rejects a comparison that does not have exactly two distinct named arms.
-pub(super) fn validate_arms<E>(arms: &[PairedArm]) -> Result<(), RunError<E>>
+pub(super) fn validate_arms<E>(arms: &[PairedArm], pairs: u32) -> Result<(), RunError<E>>
 where
     E: std::error::Error + 'static,
 {
+    if pairs < 5 {
+        return Err(RunError::InvalidCompare {
+            message: format!("at least five alternating pairs are required, got {pairs}"),
+        });
+    }
     if arms.len() != 2 {
         return Err(RunError::InvalidCompare {
             message: format!("exactly two arms are required, got {}", arms.len()),
         });
     }
-    let first = arms.first().map(|arm| arm.name.as_str());
-    let second = arms.get(1).map(|arm| arm.name.as_str());
-    if first == second {
+    let mut names = Vec::with_capacity(2);
+    for arm in arms {
+        if !is_safe_arm_name(&arm.name) {
+            return Err(RunError::InvalidCompare {
+                message: format!(
+                    "arm name `{}` must contain only ASCII letters, digits, '-' or '_'",
+                    arm.name
+                ),
+            });
+        }
+        names.push(arm.name.as_str());
+    }
+    if names.first() == names.get(1) {
         return Err(RunError::InvalidCompare {
             message: format!(
                 "arm names must be unique, got `{}` twice",
-                first.unwrap_or_default()
+                names.first().copied().unwrap_or_default()
             ),
         });
     }
     Ok(())
+}
+
+/// Reports whether an arm name maps to one distinct remote directory.
+fn is_safe_arm_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 /// Converts the request's absolute expiry into a monotonic deadline.

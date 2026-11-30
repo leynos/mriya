@@ -35,37 +35,35 @@ fn script_successful_expired_sweep(runner: &ScriptedRunner) {
     runner.push_output(Some(0), expired_server_detail(), "");
     runner.push_success();
     runner.push_success();
+    runner.push_success();
     runner.push_output(Some(0), json_servers(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 }
 
-/// Asserts the recorded cache detach and server delete options.
-fn assert_cache_detached_before_delete(runner: &ScriptedRunner) {
+/// Asserts the recorded stop, cache detach and server delete order and options.
+fn assert_stopped_then_detached_before_delete(runner: &ScriptedRunner) {
     let invocations = runner.invocations();
-    let detach = invocations
-        .iter()
-        .find(|call| {
-            call.args
-                .iter()
-                .any(|arg| arg.to_string_lossy() == "detach-volume")
-        })
-        .expect("a detach call");
+    let position_of = |needle: &str| {
+        invocations
+            .iter()
+            .position(|call| call.args.iter().any(|arg| arg.to_string_lossy() == needle))
+    };
+    let stop = position_of("stop").expect("a stop call");
+    let detach = position_of("detach-volume").expect("a detach call");
+    let delete = position_of("delete").expect("a delete call");
     assert!(
-        detach
+        stop < detach && detach < delete,
+        "expected stop, detach, delete order, got {stop}, {detach}, {delete}"
+    );
+    assert!(
+        invocations.get(detach).is_some_and(|call| call
             .args
             .iter()
-            .any(|arg| arg.to_string_lossy() == "volume-id=vol-cache"),
+            .any(|arg| arg.to_string_lossy() == "volume-id=vol-cache")),
         "the cache, not the root, must be detached"
     );
-    let delete = invocations
-        .iter()
-        .find(|call| {
-            call.args
-                .iter()
-                .any(|arg| arg.to_string_lossy() == "delete")
-        })
-        .expect("a delete call");
+    let delete_call = invocations.get(delete).expect("the delete call");
     for expected in [
         "with-ip=true",
         "with-volumes=all",
@@ -73,7 +71,7 @@ fn assert_cache_detached_before_delete(runner: &ScriptedRunner) {
         "--wait",
     ] {
         assert!(
-            delete
+            delete_call
                 .args
                 .iter()
                 .any(|arg| arg.to_string_lossy() == expected),
@@ -97,7 +95,46 @@ fn expired_sweep_detaches_the_cache_before_deleting_the_server() {
     assert_eq!(summary.deleted_servers, 1);
     assert_eq!(summary.skipped_servers, 0);
     assert!(!summary.dry_run);
-    assert_cache_detached_before_delete(&runner);
+    assert_stopped_then_detached_before_delete(&runner);
+}
+
+#[test]
+fn expired_sweep_skips_a_server_whose_root_volume_is_excluded() {
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000)
+        .with_excluded_volume("vol-root");
+    let runner = ScriptedRunner::new();
+
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-expired",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )]),
+        "",
+    );
+    runner.push_output(Some(0), expired_server_detail(), "");
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-expired",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )]),
+        "",
+    );
+
+    let janitor = Janitor::new(cfg, runner);
+    let err = janitor
+        .sweep()
+        .expect_err("the excluded root must fail the sweep");
+
+    assert!(
+        err.to_string().contains("is excluded from deletion"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -117,6 +154,7 @@ fn expired_sweep_skips_a_server_whose_cache_cannot_be_detached() {
         "",
     );
     runner.push_output(Some(0), expired_server_detail(), "");
+    runner.push_success();
     runner.push_failure(1);
     // post sweep: the server remains
     runner.push_output(
@@ -193,6 +231,7 @@ fn expired_sweep_fails_when_a_root_volume_survives() {
         "",
     );
     runner.push_output(Some(0), expired_server_detail(), "");
+    runner.push_success();
     runner.push_success();
     runner.push_success();
     runner.push_output(Some(0), json_servers(&[]), "");

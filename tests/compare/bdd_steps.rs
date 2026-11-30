@@ -123,17 +123,21 @@ fn distinct_destinations(compare_context: &CompareContext) -> Result<(), StepErr
         })
         .collect::<Vec<_>>();
 
+    let expected_baseline = format!("{remote_path}/baseline");
+    let expected_candidate = format!("{remote_path}/candidate");
     let has_baseline = destinations
         .iter()
-        .any(|destination| destination.ends_with(&format!("{remote_path}/baseline")));
+        .any(|destination| destination.ends_with(&expected_baseline));
     let has_candidate = destinations
         .iter()
-        .any(|destination| destination.ends_with(&format!("{remote_path}/candidate")));
-    if has_baseline && has_candidate {
+        .any(|destination| destination.ends_with(&expected_candidate));
+    let has_both_arms = has_baseline && has_candidate;
+    let exactly_one_each = destinations.len() == 2 && has_both_arms;
+    if exactly_one_each {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "expected both arm destinations, got {destinations:?}"
+            "expected exactly one transfer per arm, got {destinations:?}"
         )))
     }
 }

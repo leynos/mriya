@@ -95,29 +95,52 @@ fn join_forwarder(
         return Ok(String::new());
     };
     let Some(limit) = wait.deadline else {
-        return join_handle
-            .join()
-            .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
+        return join_unbounded(join_handle, wait);
     };
+    join_bounded(join_handle, wait, limit)
+}
+
+/// Joins a forwarder that has no deadline.
+fn join_unbounded(
+    handle: thread::JoinHandle<Result<String, SyncError>>,
+    wait: &ForwarderWait<'_>,
+) -> Result<String, SyncError> {
+    handle
+        .join()
+        .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?
+}
+
+/// Joins a forwarder, refusing a completion that arrives after `limit`.
+fn join_bounded(
+    handle: thread::JoinHandle<Result<String, SyncError>>,
+    wait: &ForwarderWait<'_>,
+    limit: Instant,
+) -> Result<String, SyncError> {
     loop {
-        if join_handle.is_finished() {
-            return join_handle
-                .join()
-                .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
+        if handle.is_finished() {
+            if Instant::now() >= limit {
+                return terminate_forwarder(handle, wait);
+            }
+            return join_unbounded(handle, wait);
         }
         let now = Instant::now();
         if now >= limit {
-            // The direct child may have exited while a descendant held the
-            // pipe. Stop the whole group, then give the forwarder a short,
-            // bounded chance to observe the closed pipes.
-            kill_group(wait.group);
-            let _forwarder = wait_for_forwarder(join_handle, wait);
-            return Err(SyncError::DeadlineExceeded {
-                program: wait.program.to_owned(),
-            });
+            return terminate_forwarder(handle, wait);
         }
         thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
     }
+}
+
+/// Stops a forwarder that outlived its deadline and reports the overrun.
+fn terminate_forwarder(
+    handle: thread::JoinHandle<Result<String, SyncError>>,
+    wait: &ForwarderWait<'_>,
+) -> Result<String, SyncError> {
+    kill_group(wait.group);
+    drop(wait_for_forwarder(handle, wait));
+    Err(SyncError::DeadlineExceeded {
+        program: wait.program.to_owned(),
+    })
 }
 
 /// The context a bounded forwarder join needs.
@@ -298,7 +321,13 @@ fn wait_bounded(
 ) -> Result<ExitStatus, SyncError> {
     loop {
         if let Some(status) = child.try_wait().map_err(|err| spawn_error(program, &err))? {
-            return Ok(status);
+            if Instant::now() < deadline {
+                return Ok(status);
+            }
+            kill_tree(child, group);
+            return Err(SyncError::DeadlineExceeded {
+                program: program.to_owned(),
+            });
         }
         let now = Instant::now();
         if now >= deadline {

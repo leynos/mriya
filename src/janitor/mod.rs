@@ -166,6 +166,15 @@ impl<R: CommandRunner> Janitor<R> {
             return self.sweep_expired();
         }
         let tag = self.config.test_run_tag();
+        if self.config.dry_run {
+            let servers = self.list_tagged_servers(&tag)?;
+            let _volumes = self.list_tagged_volumes(&tag)?;
+            return Ok(SweepSummary {
+                matched_servers: servers.len(),
+                dry_run: true,
+                ..SweepSummary::default()
+            });
+        }
 
         let deleted_servers = self.delete_tagged(
             &tag,

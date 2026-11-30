@@ -281,7 +281,27 @@ fn compare_requires_a_manifest_path() {
         "mriya", "compare", "--ref", "a=HEAD", "--ref", "b=HEAD~1", "--", "echo",
     ]);
 
-    assert!(result.is_err(), "the manifest path is mandatory");
+    let err = result.expect_err("the manifest path is mandatory");
+    assert!(
+        err.to_string().contains("--manifest"),
+        "the error should name the missing manifest: {err}"
+    );
+    let with_manifest = Cli::try_parse_from([
+        "mriya",
+        "compare",
+        "--ref",
+        "a=HEAD",
+        "--ref",
+        "b=HEAD~1",
+        "--manifest",
+        "out.json",
+        "--",
+        "echo",
+    ]);
+    assert!(
+        with_manifest.is_ok(),
+        "the same arguments with --manifest should parse"
+    );
 }
 
 #[test]
@@ -345,14 +365,21 @@ fn a_lifetime_override_outside_the_range_is_rejected() {
 }
 
 #[test]
-fn expiry_sets_a_run_id_and_a_future_timestamp() {
+fn expiry_sets_a_run_id_and_advances_by_the_requested_minutes() {
     let mut request = request_from_args(&default_config(), &["mriya", "run", "--", "echo"]);
+    // Start from an unstamped request so a no-op implementation cannot pass.
+    request.run_id = None;
+    request.expires_at_unix_seconds = None;
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is after the epoch")
         .as_secs();
 
     crate::commands::apply_expiry(&mut request, 60);
+    let after = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_secs();
 
     assert!(
         request
@@ -363,5 +390,8 @@ fn expiry_sets_a_run_id_and_a_future_timestamp() {
     let expires = request
         .expires_at_unix_seconds
         .expect("the request should carry an expiry");
-    assert!(expires >= before + 60);
+    assert!(
+        (before + 3_600..=after + 3_600).contains(&expires),
+        "expected an expiry 3,600 seconds ahead, got {expires} (before {before}, after {after})"
+    );
 }

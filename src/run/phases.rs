@@ -94,7 +94,13 @@ where
         dest: &crate::sync::SyncDestination,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
-        let synced = self.observe_sync(PhaseKind::Sync, || self.syncer.sync(phase.source, dest));
+        let synced = self.observe_sync(PhaseKind::Sync, || {
+            if phase.sync_exact {
+                self.syncer.sync_exact(phase.source, dest)
+            } else {
+                self.syncer.sync(phase.source, dest)
+            }
+        });
         if let Err(err) = synced {
             let message = self.destroy_with_note(phase.handle, &err, recorder).await;
             return Err(RunError::Sync {

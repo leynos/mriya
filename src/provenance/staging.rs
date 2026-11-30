@@ -87,16 +87,22 @@ pub fn stage_working_tree<R: CommandRunner>(
         });
     }
 
+    let before = probe_git_identity(syncer.runner(), source);
     let directory = staging_directory()?;
     let root = utf8_path(directory.path())?;
     syncer.sync(source, &SyncDestination::Local { path: root.clone() })?;
+    let after = probe_git_identity(syncer.runner(), source);
+    if before.identity != after.identity {
+        return Err(ProvenanceError::SourceChanged {
+            path: source.to_path_buf(),
+        });
+    }
 
     let digest = digest_tree(&root)?;
-    let probe = probe_git_identity(syncer.runner(), source);
     Ok(assemble(
         StagedTree { directory, root },
         digest,
-        probe,
+        before,
         SourceInput::WorkingTree {
             path: source.to_string(),
         },
@@ -130,7 +136,7 @@ pub fn stage_ref<R: CommandRunner>(
     validate_reference(reference)?;
 
     let commit = resolve_commit(runner, repository, reference)?;
-    reject_submodules(runner, repository, &commit)?;
+    reject_gitlinks(runner, repository, &commit)?;
 
     let directory = staging_directory()?;
     let root = utf8_path(directory.path())?;
@@ -224,28 +230,43 @@ fn validate_reference(reference: &str) -> Result<(), ProvenanceError> {
     Ok(())
 }
 
-/// Refuses a commit that declares submodules.
-fn reject_submodules<R: CommandRunner>(
+/// Refuses a commit that contains gitlinks.
+///
+/// A gitlink is the tree entry a submodule produces. `git archive` writes such
+/// an entry as an empty directory without the submodule's contents, so the
+/// staged digest could not describe what a build would see.
+fn reject_gitlinks<R: CommandRunner>(
     runner: &R,
     repository: &Utf8Path,
     commit: &str,
 ) -> Result<(), ProvenanceError> {
-    let spec = format!("{commit}:.gitmodules");
     let args = vec![
         OsString::from("-C"),
         OsString::from(repository.as_str()),
-        OsString::from("cat-file"),
-        OsString::from("-e"),
-        OsString::from(spec),
+        OsString::from("ls-tree"),
+        OsString::from("-r"),
+        OsString::from("--full-tree"),
+        OsString::from(commit),
     ];
     let output = runner
-        .run("git", &args)
+        .run_captured("git", &args)
         .map_err(|err| ProvenanceError::Git {
-            operation: "cat-file",
+            operation: "ls-tree",
             path: repository.to_path_buf(),
             message: err.to_string(),
         })?;
-    if output.is_success() {
+    if !output.is_success() {
+        return Err(ProvenanceError::Git {
+            operation: "ls-tree",
+            path: repository.to_path_buf(),
+            message: output.stderr.trim().to_owned(),
+        });
+    }
+    if output
+        .stdout
+        .lines()
+        .any(|line| line.starts_with("160000 "))
+    {
         return Err(ProvenanceError::Submodules {
             repository: repository.to_path_buf(),
             commit: commit.to_owned(),

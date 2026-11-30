@@ -12,9 +12,9 @@ use mriya::{
     RunOrchestrator,
     RunRecorder,
     StderrReporter,
-    StreamingCommandRunner,
     Syncer,
     provenance::stage_working_tree,
+    sync::DeadlineCommandRunner,
 };
 
 use super::{build_backend_and_request, build_syncer, run_gate, write_manifest};
@@ -95,7 +95,7 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
 /// bad ref or missing source fails before an instance exists.
 fn stage_compare_arms(
     arms: &[CompareArmSpec],
-    syncer: &Syncer<StreamingCommandRunner>,
+    syncer: &Syncer<DeadlineCommandRunner>,
     repository: &camino::Utf8Path,
 ) -> Result<Vec<PairedArm>, CliError> {
     arms.iter()

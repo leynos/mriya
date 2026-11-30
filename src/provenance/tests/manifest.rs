@@ -22,6 +22,8 @@ fn request() -> RequestRecord {
         zone: String::from("fr-par-1"),
         architecture: String::from("x86_64"),
         cache_volume_id: None,
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
         cloud_init_requested: false,
         run_id: Some(String::from("run-1")),
         expires_at_unix_seconds: Some(1_800_000_000),

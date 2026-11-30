@@ -83,7 +83,7 @@ pub fn probe_git_identity<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Gi
     let status = match run_git(
         runner,
         source,
-        &["status", "--porcelain=v1", "--untracked-files=all"],
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
         "status",
     ) {
         Ok(output) => output,
@@ -92,13 +92,25 @@ pub fn probe_git_identity<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Gi
         Err(reason) => return GitProbe::unavailable(reason),
     };
 
-    let root = match run_git(
+    // A status read while another process changed the checkout describes the
+    // other commit. Reading HEAD again is what makes that mismatch observable.
+    let confirmed = match run_git(
         runner,
         source,
-        &["rev-parse", "--show-toplevel"],
+        &["rev-parse", "--verify", "HEAD"],
         "rev-parse",
     ) {
         Ok(output) => output.trim().to_owned(),
+        Err(reason) => return GitProbe::unavailable(reason),
+    };
+    if confirmed != commit {
+        return GitProbe::unavailable(format!(
+            "HEAD changed while the dirty state was being read ({commit} -> {confirmed})"
+        ));
+    }
+
+    let root = match run_git(runner, source, &["rev-parse", "--show-cdup"], "rev-parse") {
+        Ok(output) => output.trim().trim_end_matches('/').to_owned(),
         Err(reason) => return GitProbe::unavailable(reason),
     };
 
@@ -109,7 +121,11 @@ pub fn probe_git_identity<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Gi
             dirty: !dirty_paths.is_empty(),
             dirty_count: dirty_paths.len(),
             dirty_paths,
-            repository_root: relative_repository_root(source, Utf8Path::new(&root)),
+            repository_root: if root.is_empty() {
+                String::from(".")
+            } else {
+                root
+            },
         }),
         unavailable_reason: None,
     }
@@ -133,7 +149,7 @@ fn run_git<R: CommandRunner>(
     full_args.push(OsString::from(dir.as_str()));
     full_args.extend(args.iter().map(OsString::from));
 
-    match runner.run("git", &full_args) {
+    match runner.run_captured("git", &full_args) {
         Ok(output) if output.is_success() => Ok(output.stdout),
         Ok(output) => {
             let stderr = output.stderr.trim();
@@ -154,44 +170,33 @@ fn run_git<R: CommandRunner>(
     }
 }
 
-/// Extracts the paths from `git status --porcelain=v1` output.
+/// Reports whether status flags describe a rename or copy entry.
+fn is_rename_or_copy(flags: &str) -> bool { flags.contains('R') || flags.contains('C') }
+
+/// Extracts the paths from NUL-delimited `git status --porcelain=v1 -z` output.
 ///
-/// Rename entries carry both names; the destination is the path that exists.
+/// A rename or copy record is followed by a separate NUL-delimited destination
+/// path, so both paths are recorded. Splitting on ` -> ` instead would split a
+/// filename that itself contains that text.
 fn parse_dirty_paths(status: &str) -> Vec<String> {
-    status
-        .lines()
-        .filter_map(|line| {
-            let path = line.get(3..)?.trim();
-            if path.is_empty() {
-                return None;
-            }
-            let destination = path.rsplit(" -> ").next().unwrap_or(path);
-            Some(destination.to_owned())
-        })
-        .collect()
-}
-
-/// Renders `root` relative to `source`, using `..` components where needed.
-///
-/// For example, a source at `/repo/tools/app` inside `/repo` yields `../..`,
-/// and a source that is the repository root yields `.`.
-fn relative_repository_root(source: &Utf8Path, root: &Utf8Path) -> String {
-    let source_components = source.components().collect::<Vec<_>>();
-    let root_components = root.components().collect::<Vec<_>>();
-    let common = source_components
-        .iter()
-        .zip(root_components.iter())
-        .take_while(|(left, right)| left == right)
-        .count();
-
-    let ups = source_components.len().saturating_sub(common);
-    let mut parts = std::iter::repeat_n(String::from(".."), ups).collect::<Vec<_>>();
-    parts.extend(root_components.iter().skip(common).map(ToString::to_string));
-    if parts.is_empty() {
-        String::from(".")
-    } else {
-        parts.join("/")
+    let mut records = status.split('\0').filter(|record| !record.is_empty());
+    let mut paths = Vec::new();
+    while let Some(record) = records.next() {
+        let Some(path) = record.get(3..) else {
+            continue;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        paths.push(path.to_owned());
+        let flags = record.get(..2).unwrap_or_default();
+        if is_rename_or_copy(flags)
+            && let Some(destination) = records.next().filter(|next| !next.is_empty())
+        {
+            paths.push(destination.to_owned());
+        }
     }
+    paths
 }
 
 /// Resolves `reference` in `repository` to a full commit identifier.

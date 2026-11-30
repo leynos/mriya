@@ -442,10 +442,12 @@ and recorded in a versioned JSON manifest.
   and nullable instance, host, cache, cloud-init and teardown sections. It
   records requested, resolved and provider-reported identity, the guest's CPU
   model, CPU count, kernel, architecture and memory, every invocation's command
-  vector and timestamps, and the final outcome. Secrets, configuration values
-  and command output are excluded; cloud-init is represented by a digest and
-  length. The writer sets a `0600` temporary file, syncs it, and renames it
-  into place, so a reader sees a complete document or the previous one.
+  vector and timestamps, and the final outcome. The command vector is stored
+  verbatim, so a secret must not be passed as a command argument; configuration
+  values, secrets embedded in configuration, and command output are excluded,
+  and cloud-init is represented by a digest and length. The writer sets a
+  `0600` temporary file, syncs it, and renames it into place, so a reader sees
+  a complete document or the previous one.
 - **One-VM comparison.** `mriya compare` stages two named arms, provisions one
   instance, transfers each arm once to `<remote_path>/<arm>`, and runs an
   alternating schedule (odd rounds A/B, even rounds B/A) for at least five
@@ -460,10 +462,11 @@ and recorded in a versioned JSON manifest.
   and tears the instance down; each remote invocation is also bounded in the
   guest with `timeout` for the remaining lifetime. The expiry tag is the
   backstop for a process that is killed outright: `mriya-janitor --expired`
-  selects past-expiry instances, detaches their non-root volumes so retained
-  caches survive, deletes the server, and re-lists servers and root volumes,
-  exiting non-zero on any residual resource. `--dry-run` reports without
-  deleting.
+  selects past-expiry instances, stops the guest, detaches their non-root
+  volumes so retained caches survive, deletes the server, and re-lists servers
+  and root volumes, exiting non-zero on any residual resource. A server whose
+  root is the configured excluded volume is skipped. `--dry-run` reports
+  without deleting in either sweep mode.
 
 ### Scaleway HTTP boundary decision (15 October 2026)
 

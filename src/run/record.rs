@@ -64,6 +64,8 @@ impl<'a> RunRecorder<'a> {
     ///     zone: String::from("fr-par-1"),
     ///     architecture: String::from("x86_64"),
     ///     cache_volume_id: None,
+    ///     boot_volume_type: None,
+    ///     boot_volume_size_gb: None,
     ///     cloud_init_requested: false,
     ///     run_id: None,
     ///     expires_at_unix_seconds: None,
@@ -101,6 +103,11 @@ impl<'a> RunRecorder<'a> {
             zone: request.zone.clone(),
             architecture: request.architecture.clone(),
             cache_volume_id: request.volume_id.clone(),
+            boot_volume_type: request
+                .boot_volume
+                .volume_type
+                .map(|volume_type| crate::scaleway::provider_id(volume_type).to_owned()),
+            boot_volume_size_gb: request.boot_volume.size_gb,
             cloud_init_requested: request.cloud_init_user_data.is_some(),
             run_id: request.run_id.clone(),
             expires_at_unix_seconds: request.expires_at_unix_seconds,
@@ -197,6 +204,7 @@ mod tests {
         boot_volume::{
             BootVolumeAllocation,
             BootVolumePlan,
+            BootVolumeRequest,
             BootVolumeType,
             CompatibilityDefault,
             RootVolume,
@@ -236,6 +244,7 @@ mod tests {
             .project_id("project")
             .architecture("x86_64")
             .volume_id(Some(String::from("vol-cache")))
+            .boot_volume(BootVolumeRequest::new(BootVolumeType::Local, 20))
             .run_id(Some(String::from("run-1")))
             .expires_at_unix_seconds(Some(1_800_000_000))
             .cloud_init_user_data(Some(String::from("#cloud-config\npackages: []\n")))
@@ -262,6 +271,8 @@ mod tests {
         }
 
         assert_eq!(manifest.request.instance_type, "DEV1-S");
+        assert_eq!(manifest.request.boot_volume_type.as_deref(), Some("l_ssd"));
+        assert_eq!(manifest.request.boot_volume_size_gb, Some(20));
         assert_eq!(manifest.request.run_id.as_deref(), Some("run-1"));
         assert_eq!(
             manifest.request.expires_at_unix_seconds,

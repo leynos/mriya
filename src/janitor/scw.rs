@@ -212,6 +212,26 @@ impl<R: CommandRunner> Janitor<R> {
         self.run_scw(&args, ResourceType::Servers)
     }
 
+    /// Stops an expired server and waits for shutdown.
+    ///
+    /// Detaching a volume from a running guest risks data loss, so the sweep
+    /// quiesces the guest before it detaches retained volumes.
+    pub(super) fn stop_expired_server(
+        &self,
+        server: &ScwServer,
+    ) -> Result<CommandOutput, JanitorError> {
+        let zone_arg = format!("zone={}", server.zone);
+        let args = [
+            "instance",
+            "server",
+            "stop",
+            server.id.as_str(),
+            zone_arg.as_str(),
+            "--wait",
+        ];
+        self.run_scw(&args, ResourceType::Servers)
+    }
+
     /// Deletes an expired server and the volumes still attached to it.
     ///
     /// Non-root volumes are detached before this runs, so `with-volumes=all`
@@ -245,7 +265,7 @@ fn partition_volumes(
     volumes: std::collections::HashMap<String, super::types::VolumeRef>,
 ) -> ServerVolumes {
     let mut entries: Vec<(String, super::types::VolumeRef)> = volumes.into_iter().collect();
-    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    entries.sort_by(|left, right| compare_indexes(&left.0, &right.0));
     let root = entries
         .iter()
         .find(|(_, volume)| volume.boot)
@@ -257,4 +277,14 @@ fn partition_volumes(
         .map(|(_, volume)| volume.id)
         .collect();
     ServerVolumes { root, non_root }
+}
+
+/// Orders attachment indexes numerically, with non-numeric keys last.
+fn compare_indexes(left_index: &str, right_index: &str) -> std::cmp::Ordering {
+    match (left_index.parse::<u64>(), right_index.parse::<u64>()) {
+        (Ok(left), Ok(right)) => left.cmp(&right),
+        (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+        (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+        (Err(_), Err(_)) => left_index.cmp(right_index),
+    }
 }

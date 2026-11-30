@@ -83,34 +83,48 @@ fn the_fake_run_module_is_guarded_by_cfg_test_alone() -> Result<(), String> {
         for (index, line) in source.lines().enumerate() {
             let trimmed = line.trim_start();
             let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
-            if is_condition && !trimmed.contains("test") {
+            if is_condition && trimmed != "#[cfg(test)]" {
                 return Err(format!(
-                    "{relative}:{}: `{trimmed}` is not a test guard",
+                    "{relative}:{}: `{trimmed}` is not a `cfg(test)` guard",
                     index + 1
                 ));
             }
-            if line.contains(&format!("{FAKE_RUN_MODULE}::"))
-                && !preceding_attribute_is_test(&source, index)
-            {
-                return Err(format!(
-                    "{relative}:{}: `{FAKE_RUN_MODULE}::` is not inside a test guard",
-                    index + 1
-                ));
-            }
+        }
+        if source.contains(&format!("{FAKE_RUN_MODULE}::")) && !import_is_test_guarded(&source) {
+            return Err(format!(
+                "{relative}: `{FAKE_RUN_MODULE}::` is not attached to a `cfg(test)` item"
+            ));
         }
     }
     Ok(())
 }
 
-/// Reports whether the nearest preceding attribute on `source` is a test
-/// guard.
-fn preceding_attribute_is_test(source: &str, index: usize) -> bool {
-    let lines: Vec<&str> = source.lines().take(index).collect();
-    lines
-        .iter()
-        .rev()
-        .find(|line| line.trim_start().starts_with("#[cfg"))
-        .is_some_and(|line| line.contains("test"))
+/// Reports whether every fake-module import is attached to `#[cfg(test)]`.
+fn import_is_test_guarded(source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut found = false;
+    for (index, line) in lines.iter().enumerate() {
+        if !line.contains(&format!("{FAKE_RUN_MODULE}::")) {
+            continue;
+        }
+        found = true;
+        let mut start = index;
+        while start > 0
+            && lines
+                .get(start)
+                .is_none_or(|candidate_line| !candidate_line.trim_start().starts_with("use "))
+        {
+            start -= 1;
+        }
+        let guard = start
+            .checked_sub(1)
+            .and_then(|guard_index| lines.get(guard_index))
+            .map(|guard_line| guard_line.trim());
+        if guard != Some("#[cfg(test)]") {
+            return false;
+        }
+    }
+    found
 }
 
 /// Returns the source of `run_command` alone.

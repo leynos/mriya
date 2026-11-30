@@ -129,9 +129,25 @@ impl<R: CommandRunner> Janitor<R> {
         root_volumes: &mut BTreeSet<String>,
     ) -> Result<(), JanitorError> {
         let volumes = self.server_volumes(server)?;
-        if let Some(root) = volumes.root {
-            root_volumes.insert(root);
+        if let Some(root) = &volumes.root {
+            if self.config.excluded_volume_id.as_deref() == Some(root.as_str()) {
+                return Err(JanitorError::DeleteFailed {
+                    resource_ids: vec![server_label(server)],
+                    message: format!(
+                        "the root volume {root} is excluded from deletion; the server was skipped"
+                    ),
+                });
+            }
+            root_volumes.insert(root.clone());
         }
+        self.stop_expired_server(server).map_err(|err| {
+            JanitorError::DeleteFailed {
+                resource_ids: vec![server_label(server)],
+                message: format!(
+                    "could not stop the server before detaching volumes: {err}; the server was                      skipped"
+                ),
+            }
+        })?;
         for volume in volumes.non_root {
             self.detach_volume(server, &volume)
                 .map_err(|err| JanitorError::DeleteFailed {

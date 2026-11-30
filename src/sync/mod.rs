@@ -17,7 +17,7 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
-pub(crate) use remote_command::{ArmCommand, build_arm_command};
+pub(crate) use remote_command::{ArmCommand, bounded_command, build_arm_command};
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
 pub use syncer::Syncer;
 pub use types::{

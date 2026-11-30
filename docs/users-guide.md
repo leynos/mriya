@@ -158,8 +158,9 @@ records:
 - source identity: the staged tree's SHA-256 digest, file count and size, the
   top-level lockfile and toolchain pins present, and the Git commit, dirty
   state, dirty paths and repository root when the source is a repository;
-- the requested image label, instance type, zone, architecture, cache volume,
-  run identifier, expiry and cloud-init digest (never the payload);
+- the requested image label, instance type, zone, architecture, boot-volume
+  type and size, cache volume, run identifier, expiry and cloud-init digest
+  (never the payload);
 - the created instance's provider identifier and root volume, the image
   identifier Mriya submitted, and the image and commercial type the provider
   reported;
@@ -172,8 +173,9 @@ records:
 A dirty tree is visible in `sources[].git.dirty` and
 `sources[].git.dirty_paths`. When Git facts cannot be read, `sources[].git` is
 `null` and `sources[].git_unavailable_reason` explains why; the tree digest is
-still recorded. Secrets, configuration values and command output are
-deliberately excluded.
+still recorded. Configuration values, secrets embedded in configuration, and
+command output are deliberately excluded. The command vector is stored
+verbatim, so do not pass a secret as a command argument.
 
 A recorded run stages the working tree into a private temporary directory,
 transfers exactly that staged tree, and exports three variables into the remote
@@ -737,12 +739,13 @@ listed or checked.
 
 `mriya-janitor --expired` is the independent backstop for instances whose
 process died. It selects servers tagged `mriya`, `ephemeral` and an expiry tag
-in the past, detaches every non-root volume so retained caches survive, deletes
-the server with `with-ip=true`, `with-volumes=all`, `force-shutdown=true` and
-`--wait`, then re-lists servers and root volumes and exits non-zero if anything
-remains. A server whose cache cannot be detached is skipped and reported rather
-than deleted with the cache. `--dry-run` reports the matched servers without
-deleting anything.
+in the past, stops the guest, detaches every non-root volume so retained caches
+survive, deletes the server with `with-ip=true`, `with-volumes=all`,
+`force-shutdown=true` and `--wait`, then re-lists servers and root volumes and
+exits non-zero if anything remains. A server whose root volume is the
+configured excluded volume is skipped rather than deleted. A server whose cache
+cannot be detached is skipped and reported rather than deleted with the cache.
+`--dry-run` reports the matched servers without deleting anything.
 
 <!-- tested-example: janitor-expired -->
 

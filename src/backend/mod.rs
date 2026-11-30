@@ -158,7 +158,10 @@ pub trait Backend {
         handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error>;
 
-    /// Destroys the instance and ensures no provider resources remain.
+    /// Destroys the instance and verifies the provider no longer lists it.
+    ///
+    /// Attached volumes and public IP addresses are not inventoried here; the
+    /// expiry sweep covers resources a failed process leaves behind.
     ///
     /// # Parameters
     /// - `handle`: the instance to destroy.

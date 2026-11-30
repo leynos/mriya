@@ -31,6 +31,43 @@ fn janitor_config_rejects_blank_fields(
     );
 }
 
+#[test]
+fn a_tagged_dry_run_lists_resources_without_deleting() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_dry_run(true);
+    let runner = ScriptedRunner::new();
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-a",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-test-run-run-1"],
+        )]),
+        "",
+    );
+    runner.push_output(
+        Some(0),
+        json_volumes(&[("vol-a", "fr-par-1", &["mriya-test-run-run-1"])]),
+        "",
+    );
+
+    let janitor = Janitor::new(cfg, runner.clone());
+    let summary = janitor.sweep().expect("the dry run should succeed");
+
+    assert_eq!(summary.matched_servers, 1);
+    assert_eq!(summary.deleted_servers, 0);
+    assert_eq!(summary.deleted_volumes, 0);
+    assert!(summary.dry_run);
+    assert!(
+        runner.invocations().iter().all(|call| !call
+            .args
+            .iter()
+            .any(|arg| arg.to_string_lossy() == "delete")),
+        "a dry run must not delete"
+    );
+}
+
 #[rstest]
 fn sweep_deletes_only_tagged_resources() {
     let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");

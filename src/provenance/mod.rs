@@ -9,9 +9,10 @@
 //! a repository at all.
 //!
 //! The manifest itself is written atomically with owner-only permissions, so a
-//! reader either sees a complete record or the previous one. Secrets,
-//! configuration values and command output are deliberately excluded; only the
-//! command vector and digests are recorded.
+//! reader either sees a complete record or the previous one. Configuration
+//! values, secrets embedded in configuration, and command output are
+//! deliberately excluded. The command vector is recorded verbatim, so a secret
+//! must not be passed as a command argument.
 
 mod digest;
 mod error;

@@ -96,6 +96,10 @@ impl<R: CommandRunner> Syncer<R> {
         self
     }
 
+    /// Returns whether a command deadline is configured.
+    #[must_use]
+    pub const fn has_command_deadline(&self) -> bool { self.command_deadline.is_some() }
+
     /// Exports a staged source's three `MRIYA_SOURCE_*` values remotely.
     ///
     /// For example, a recorder that staged commit `abc123` makes every
@@ -238,8 +242,17 @@ impl<R: CommandRunner> Syncer<R> {
         if let Some(option) = filter.option() {
             args.push(OsString::from(option));
         }
+        if filter == RsyncFilter::Exact {
+            // Same-size, same-mtime files can differ; an exact transfer must
+            // compare contents rather than trust the quick check.
+            args.push(OsString::from("--checksum"));
+        }
         args.push(OsString::from("--exclude"));
         args.push(OsString::from(".git/"));
+        if filter == RsyncFilter::Exact && matches!(destination, SyncDestination::Remote { .. }) {
+            // The remote path may not exist yet; create it on the first arm.
+            args.push(OsString::from("--mkpath"));
+        }
 
         match destination {
             SyncDestination::Remote {

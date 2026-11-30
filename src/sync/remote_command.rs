@@ -5,7 +5,7 @@
 //! into that volume. This module centralizes the string-building logic so the
 //! top-level sync module remains focused on orchestration.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use camino::Utf8Path;
 use shell_escape::unix::escape;
@@ -35,10 +35,6 @@ pub const CACHE_SUBDIRECTORIES: &[&str] = &[
 ///
 /// The remote path is shell-escaped, cache exports are prepended when enabled,
 /// and the user command is wrapped with a directory change.
-pub(crate) fn build_remote_command(config: &SyncConfig, remote_command: &str) -> String {
-    build_remote_command_with_env(config, None, remote_command)
-}
-
 /// Builds a remote command with optional source exports before the directory
 /// change.
 ///
@@ -101,13 +97,23 @@ pub(crate) fn build_arm_command(config: &SyncConfig, command: ArmCommand<'_>) ->
 /// one. At least one second is always granted, because `timeout 0` would mean
 /// "no limit".
 pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
     let remaining = deadline
         .checked_duration_since(Instant::now())
-        .unwrap_or(Duration::ZERO);
-    let seconds = remaining.as_secs().max(1);
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let deadline_epoch = now_epoch.saturating_add(remaining);
     format!(
-        "timeout --signal=TERM {seconds}s sh -c {}",
-        escape(command.into())
+        concat!(
+            "now=$(date +%s); remaining=$(({deadline_epoch} - now)); ",
+            "if [ \"$remaining\" -lt 1 ]; then exit 124; fi; ",
+            "timeout --signal=TERM --kill-after=5s \"$remaining\"s ",
+            "\"${{SHELL:-/bin/sh}}\" -c {command}"
+        ),
+        deadline_epoch = deadline_epoch,
+        command = escape(command.into())
     )
 }
 

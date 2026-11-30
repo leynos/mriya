@@ -15,9 +15,9 @@ use mriya::{
     RunManifest,
     ScalewayBackend,
     ScalewayConfig,
-    StreamingCommandRunner,
     SyncConfig,
     Syncer,
+    sync::DeadlineCommandRunner,
 };
 
 use crate::{CliError, cli::RunOverrides, cli_args::parse_override};
@@ -33,15 +33,16 @@ pub(crate) use run::exec_run;
 /// Builds the syncer with the request's lifetime as a per-command bound.
 pub(crate) fn build_syncer(
     request: &InstanceRequest,
-) -> Result<Syncer<StreamingCommandRunner>, CliError> {
+) -> Result<Syncer<DeadlineCommandRunner>, CliError> {
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let mut syncer = Syncer::new(sync_config, StreamingCommandRunner)
+    // Every run and comparison carries an expiry, but a library-style request
+    // without one still gets a generous bound rather than an unbounded child.
+    let deadline =
+        request_deadline(request).unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
+    let syncer = Syncer::new(sync_config, DeadlineCommandRunner::new(deadline))
         .map_err(|err| CliError::Sync(err.to_string()))?;
-    if let Some(deadline) = request_deadline(request) {
-        syncer = syncer.with_command_deadline(deadline);
-    }
-    Ok(syncer)
+    Ok(syncer.with_command_deadline(deadline))
 }
 
 /// Returns the current working directory as a UTF-8 path.

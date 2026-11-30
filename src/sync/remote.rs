@@ -214,6 +214,10 @@ impl<R: CommandRunner> Syncer<R> {
 
     /// Wraps `remote_command` in the configured shell invocation.
     pub(super) fn build_remote_command(&self, remote_command: &str) -> String {
-        remote_command::build_remote_command(&self.config, remote_command)
+        remote_command::build_remote_command_with_env(
+            &self.config,
+            self.source_environment.as_ref(),
+            remote_command,
+        )
     }
 }

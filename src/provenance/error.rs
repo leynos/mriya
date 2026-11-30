@@ -61,11 +61,9 @@ pub enum ProvenanceError {
         /// Git's own explanation, trimmed.
         message: String,
     },
-    /// A commit contains submodule declarations, which this version cannot
-    /// materialize faithfully.
-    #[error(
-        "commit {commit} in {repository} contains .gitmodules; submodule refs are not supported"
-    )]
+    /// A commit contains gitlinks (submodule entries), which this version
+    /// cannot materialize faithfully.
+    #[error("commit {commit} in {repository} contains gitlinks; submodule refs are not supported")]
     Submodules {
         /// Repository the commit belongs to.
         repository: Utf8PathBuf,
@@ -109,6 +107,12 @@ pub enum ProvenanceError {
         path: Utf8PathBuf,
         /// Underlying failure.
         message: String,
+    },
+    /// The source's Git identity changed while it was being staged.
+    #[error("source {path} changed during staging; retry the run")]
+    SourceChanged {
+        /// Source path that changed.
+        path: Utf8PathBuf,
     },
     /// Staging a working tree through the syncer failed.
     #[error("could not stage the working tree: {0}")]

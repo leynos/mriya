@@ -79,6 +79,7 @@ where
             request: inputs.request,
             source: inputs.source,
             remote_command: inputs.remote_command,
+            sync_exact: recorder.is_some(),
         };
         let observed = self.prepare_and_run(&phase, recorder).await?;
         Ok((handle, observed))

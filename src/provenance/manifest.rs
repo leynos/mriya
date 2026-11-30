@@ -5,9 +5,11 @@
 //! reached provisioning still has a source record and an outcome, while the
 //! instance, host and teardown sections stay absent rather than being invented.
 //!
-//! Secrets, configuration values and command output never enter the document.
-//! The command vector is recorded because two attempts are only comparable when
-//! their commands are; the cloud-init payload is represented by a digest.
+//! Configuration values, secrets embedded in configuration, and command output
+//! never enter the document. The command vector is recorded verbatim because
+//! two attempts are only comparable when their commands are, so a secret must
+//! not be passed as a command argument. The cloud-init payload is represented
+//! by a digest.
 
 use serde::{Deserialize, Serialize};
 
@@ -105,6 +107,10 @@ pub struct RequestRecord {
     pub architecture: String,
     /// Retained cache volume the caller attached, when any.
     pub cache_volume_id: Option<String>,
+    /// Boot-volume type the caller requested, as the provider names it.
+    pub boot_volume_type: Option<String>,
+    /// Boot-volume capacity the caller requested, in decimal gigabytes.
+    pub boot_volume_size_gb: Option<u32>,
     /// Whether the request carried cloud-init user-data.
     pub cloud_init_requested: bool,
     /// Run identifier used for provider tagging.
@@ -143,6 +149,11 @@ impl RequestRecord {
             zone: request.zone.clone(),
             architecture: request.architecture.clone(),
             cache_volume_id: request.volume_id.clone(),
+            boot_volume_type: request
+                .boot_volume
+                .volume_type
+                .map(|volume_type| crate::scaleway::provider_id(volume_type).to_owned()),
+            boot_volume_size_gb: request.boot_volume.size_gb,
             cloud_init_requested: request.cloud_init_user_data.is_some(),
             run_id: request.run_id.clone(),
             expires_at_unix_seconds: request.expires_at_unix_seconds,
@@ -319,6 +330,8 @@ impl RunManifest {
     ///     zone: String::from("fr-par-1"),
     ///     architecture: String::from("x86_64"),
     ///     cache_volume_id: None,
+    ///     boot_volume_type: None,
+    ///     boot_volume_size_gb: None,
     ///     cloud_init_requested: false,
     ///     run_id: None,
     ///     expires_at_unix_seconds: None,

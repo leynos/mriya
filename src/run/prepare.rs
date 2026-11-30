@@ -72,6 +72,8 @@ where
                 recorder.as_deref_mut(),
             )
             .await?;
+        self.check_gate_or_destroy(phase, "before the workload", recorder.as_deref_mut())
+            .await?;
         let output = self
             .run_remote_or_destroy(phase, recorder.as_deref_mut())
             .await?;

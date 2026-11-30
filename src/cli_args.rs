@@ -153,14 +153,15 @@ fn split_named_arm(field: &'static str, entry: &str) -> Result<(String, String),
             ),
         });
     }
-    let value = raw_value.trim();
-    if value.is_empty() {
+    if raw_value.trim().is_empty() {
         return Err(CliError::InvalidOverride {
             field,
             message: format!("the value for arm `{name}` must not be empty"),
         });
     }
-    Ok((name.to_owned(), value.to_owned()))
+    // A working-tree path may legitimately end in whitespace, so only the
+    // emptiness check trims; the value the caller supplied is preserved.
+    Ok((name.to_owned(), raw_value.to_owned()))
 }
 
 /// Validates the pair count.

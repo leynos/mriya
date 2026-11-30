@@ -12,7 +12,7 @@ use crate::{
         stage_ref,
         stage_working_tree,
     },
-    sync::ProcessCommandRunner,
+    sync::{ProcessCommandRunner, Syncer},
     test_support::ScriptedRunner,
 };
 
@@ -152,17 +152,31 @@ fn an_option_like_ref_is_rejected_before_git_sees_it() {
 }
 
 #[test]
-fn a_commit_with_submodules_is_refused() {
+fn a_commit_with_gitlinks_is_refused() {
     let repo = temp_dir();
     let repo_path = utf8(&repo);
-    init_repo(
+    let commit = init_repo(&repo_path, &[("value.txt", "one")]);
+    // A gitlink without a .gitmodules file is still a submodule entry.
+    git(
         &repo_path,
         &[
-            ("value.txt", "one"),
-            (
-                ".gitmodules",
-                "[submodule \"x\"]\n\tpath = x\n\turl = ./x\n",
-            ),
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{commit},sub"),
+        ],
+    );
+    git(
+        &repo_path,
+        &[
+            "-c",
+            "user.name=Provenance Test",
+            "-c",
+            "user.email=provenance@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "gitlink",
         ],
     );
 
@@ -199,7 +213,7 @@ fn the_archive_tools_receive_escaped_argument_vectors() {
     let repo_path = utf8(&repo);
     let runner = ScriptedRunner::new();
     runner.push_output(Some(0), "abc123\n", "");
-    runner.push_output(Some(1), "", "absent");
+    runner.push_output(Some(0), "", "");
     runner.push_output(Some(0), "", "");
     runner.push_output(Some(0), "", "");
 
@@ -276,4 +290,28 @@ fn a_ref_stages_a_committed_ignored_file() {
             .map(|entry| entry.kind),
         Some(EntryKind::File)
     ));
+}
+
+#[test]
+fn staging_rejects_an_identity_change() {
+    let source = temp_dir();
+    let source_path = utf8(&source);
+    let runner = ScriptedRunner::new();
+    // The probe before the copy.
+    runner.push_output(Some(0), "abc123\n", "");
+    runner.push_output(Some(0), "", "");
+    runner.push_output(Some(0), "abc123\n", "");
+    runner.push_output(Some(0), "", "");
+    // The rsync copy.
+    runner.push_success();
+    // The probe after the copy.
+    runner.push_output(Some(0), "def456\n", "");
+    runner.push_output(Some(0), "", "");
+    runner.push_output(Some(0), "def456\n", "");
+    runner.push_output(Some(0), "", "");
+    let syncer = Syncer::new(super::sync_config(), runner).expect("the syncer configuration");
+
+    let result = stage_working_tree(&source_path, &syncer);
+
+    assert!(matches!(result, Err(ProvenanceError::SourceChanged { .. })));
 }

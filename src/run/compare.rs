@@ -10,7 +10,6 @@
 use std::time::Instant;
 
 use camino::Utf8PathBuf;
-use shell_escape::unix::escape;
 
 pub use super::compare_support::PairedRequest;
 use super::{
@@ -19,7 +18,6 @@ use super::{
     RunOrchestrator,
     RunRecorder,
     RunStop,
-    VolumePhase,
     compare_support::{
         PairedInvocation,
         PairedResources,
@@ -35,7 +33,7 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::record::PhaseKind,
     provenance::{InvocationRecord, RunStatus, SourceEnvironment, StagedSource, now_rfc3339},
-    sync::{CommandRunner, SyncConfig},
+    sync::CommandRunner,
 };
 
 /// One named source in a comparison.
@@ -73,7 +71,7 @@ where
         spec: &PairedRequest<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        validate_arms(spec.arms)?;
+        validate_arms(spec.arms, spec.pairs)?;
         if let Some(stop) = self.stop_now(spec.request) {
             return Ok(record_stop_without_instance(
                 recorder,
@@ -126,34 +124,6 @@ where
         Ok((handle, networking))
     }
 
-    /// Mounts the cache, prepares arm directories, transfers both arms and
-    /// waits for cloud-init.
-    async fn prepare_paired(
-        &self,
-        request: &InstanceRequest,
-        resources: &PairedResources<'_>,
-        recorder: &mut RunRecorder<'_>,
-    ) -> Result<(), RunError<B::Error>> {
-        let volume = VolumePhase {
-            handle: resources.handle,
-            networking: resources.networking,
-            request,
-        };
-        self.mount_volume_if_needed(&volume, Some(&mut *recorder))
-            .await?;
-        self.prepare_arm_targets(resources)
-            .map_err(|err| RunError::Sync {
-                message: err.to_string(),
-                source: err,
-            })?;
-        self.sync_paired_arms(resources, recorder).await?;
-        if request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(&volume, Some(&mut *recorder))
-                .await?;
-        }
-        Ok(())
-    }
-
     /// Runs the alternating schedule, tearing down on every outcome.
     async fn run_paired_schedule(
         &self,
@@ -174,10 +144,15 @@ where
                     )
                     .await);
             }
+            let deadline = self
+                .gate
+                .deadline()
+                .or_else(|| request_deadline(spec.request));
             let invocation = PairedInvocation {
                 resources: *resources,
                 remote_command: spec.remote_command,
                 scheduled,
+                deadline,
             };
             match self.run_paired_invocation(&invocation, recorder).await {
                 Ok(Some(exit_code)) => {
@@ -186,7 +161,10 @@ where
                         .await;
                 }
                 Ok(None) => {}
-                Err(err) => return Err(err),
+                Err(err) => {
+                    recorder.finish(err.status(), None, Some(err.to_string()));
+                    return Err(err);
+                }
             }
         }
         self.finish_comparison(resources, recorder).await
@@ -224,12 +202,19 @@ where
                 remote_command: invocation.remote_command,
             },
         );
+        let bounded = if self.syncer.has_command_deadline() {
+            command
+        } else if let Some(deadline) = invocation.deadline {
+            crate::sync::bounded_command(&command, deadline)
+        } else {
+            command
+        };
         announce(invocation.scheduled, &arm.name);
 
         let started_at = now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
             self.syncer
-                .run_remote_raw(invocation.resources.networking, &command)
+                .run_remote_raw(invocation.resources.networking, &bounded)
         });
         let finished_at = now_rfc3339();
         let exit_code = result.as_ref().ok().and_then(|output| output.exit_code);
@@ -258,65 +243,6 @@ where
                 })
             }
         }
-    }
-
-    /// Transfers each arm once into its own remote directory.
-    async fn sync_paired_arms(
-        &self,
-        resources: &PairedResources<'_>,
-        recorder: &mut RunRecorder<'_>,
-    ) -> Result<(), RunError<B::Error>> {
-        for arm in resources.arms {
-            let destination = self
-                .syncer
-                .arm_destination_for(resources.networking, &arm.name);
-            let synced = self.observe_sync(PhaseKind::Sync, || {
-                self.syncer.sync_exact(arm.source.root(), &destination)
-            });
-            if let Err(err) = synced {
-                let message = self
-                    .destroy_with_note(resources.handle, &err, Some(&mut *recorder))
-                    .await;
-                return Err(RunError::Sync {
-                    message,
-                    source: err,
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Creates the per-arm Cargo target directories when cache routing is on.
-    ///
-    /// The directories live under a root-owned mount, so they are created with
-    /// `sudo` and the failure is tolerated the same way the shared cache
-    /// subdirectories are.
-    fn prepare_arm_targets(
-        &self,
-        resources: &PairedResources<'_>,
-    ) -> Result<(), crate::sync::SyncError> {
-        let config: &SyncConfig = self.syncer.config();
-        if !config.route_build_caches {
-            return Ok(());
-        }
-        let mount = escape(config.volume_mount_path.as_str().into());
-        let targets = resources
-            .arms
-            .iter()
-            .map(|arm| {
-                let path = Utf8PathBuf::from(&config.volume_mount_path)
-                    .join("target")
-                    .join(&arm.name);
-                escape(path.as_str().into()).into_owned()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let command = format!(
-            "if mountpoint -q {mount} 2>/dev/null; then sudo mkdir -p {targets} 2>/dev/null || true; fi"
-        );
-        self.syncer
-            .run_remote_raw(resources.networking, &command)
-            .map(|_| ())
     }
 
     /// Tears the instance down and records a stop.

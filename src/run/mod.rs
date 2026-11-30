@@ -10,6 +10,7 @@ use std::{fmt::Display, sync::Arc, time::Duration};
 use camino::Utf8Path;
 
 mod compare;
+mod compare_prepare;
 mod compare_support;
 mod error;
 mod gate;
@@ -56,6 +57,8 @@ struct RunPhase<'a> {
     source: &'a Utf8Path,
     /// The command to run.
     remote_command: &'a str,
+    /// Whether the source is a staged tree that must be sent exactly.
+    sync_exact: bool,
 }
 
 /// The instance details a volume or provisioning phase needs.

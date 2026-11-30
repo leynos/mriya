@@ -60,7 +60,9 @@ async fn terminate_signal() {
     use tokio::signal::unix::{SignalKind, signal};
 
     match signal(SignalKind::terminate()) {
-        Ok(mut stream) => drop(stream.recv().await),
+        Ok(mut stream) => {
+            let _signal = stream.recv().await;
+        }
         Err(_) => std::future::pending::<()>().await,
     }
 }

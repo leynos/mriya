@@ -14,7 +14,8 @@ fn the_probe_passes_the_directory_with_git_dash_c() {
     let runner = ScriptedRunner::new();
     runner.push_output(Some(0), "abc123\n", "");
     runner.push_output(Some(0), "", "");
-    runner.push_output(Some(0), path.as_str(), "");
+    runner.push_output(Some(0), "abc123\n", "");
+    runner.push_output(Some(0), "", "");
 
     let probe = probe_git_identity(&runner, &path);
     let identity = probe.identity.expect("the scripted probe should succeed");
@@ -123,4 +124,42 @@ fn a_directory_outside_a_repository_records_git_as_absent() {
         .unavailable_reason
         .expect("the probe should explain the failure");
     assert!(reason.contains("did not succeed"), "{reason}");
+}
+
+#[test]
+fn a_head_that_changes_during_the_status_read_is_rejected() {
+    let dir = temp_dir();
+    let path = utf8(&dir);
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(0), "abc123\n", "");
+    runner.push_output(Some(0), "", "");
+    runner.push_output(Some(0), "def456\n", "");
+
+    let probe = probe_git_identity(&runner, &path);
+
+    assert!(probe.identity.is_none());
+    let reason = probe
+        .unavailable_reason
+        .expect("the probe should explain the mismatch");
+    assert!(reason.contains("HEAD changed"), "{reason}");
+}
+
+#[test]
+fn an_untracked_name_containing_an_arrow_is_recorded_whole() {
+    let dir = temp_dir();
+    let path = utf8(&dir);
+    init_repo(&path, &[("tracked.txt", "one")]);
+    write(dir.path(), "old -> new.txt", "untracked");
+
+    let probe = probe_git_identity(&ProcessCommandRunner, &path);
+    let identity = probe.identity.expect("the repository probe should succeed");
+
+    assert!(
+        identity
+            .dirty_paths
+            .iter()
+            .any(|dirty| dirty == "old -> new.txt"),
+        "{:?}",
+        identity.dirty_paths
+    );
 }

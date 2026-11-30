@@ -126,16 +126,14 @@ const fn all_facts_absent(facts: &HostRecord) -> bool {
 }
 
 /// Describes a probe that ran but did not exit zero.
+///
+/// The guest's stderr is deliberately excluded: the manifest must not carry
+/// command output, and the status is enough to explain the missing facts.
 fn describe_failure(output: &crate::sync::RemoteCommandOutput) -> String {
-    let stderr = output.stderr.trim();
     let status = output
         .exit_code
         .map_or_else(|| String::from("no exit status"), |code| code.to_string());
-    if stderr.is_empty() {
-        format!("the host probe exited with status {status}")
-    } else {
-        format!("the host probe exited with status {status}: {stderr}")
-    }
+    format!("the host probe exited with status {status}")
 }
 
 #[cfg(test)]
@@ -244,6 +242,9 @@ mod tests {
         assert!(probe.facts.cpu_model.is_none());
         let error = probe.error.expect("the probe failure");
         assert!(error.contains("status 1"), "{error}");
-        assert!(error.contains("probe unavailable"), "{error}");
+        assert!(
+            !error.contains("probe unavailable"),
+            "command output must stay out of the manifest: {error}"
+        );
     }
 }
