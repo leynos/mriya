@@ -428,15 +428,14 @@ without changing behaviour, and each publishes only what its parent needs:
 - `src/init/request.rs` holds `InitRequest`, the value that describes a
   volume preparation, and `VolumeIdSource`, the required statement of where the
   volume ID comes from (`None`, `File`, or `Environment(value)`). The module
-  reads no environment. `from_config` records a file source for any usable
-  resolved ID, including one the loader merged out of the environment, because
-  it cannot see that distinction. A caller that knows the environment supplies
-  `Environment` through the public constructor; the composition adapter uses a
-  crate-private setter, and `request_from_loaded_config` is the public path
-  that scans for it. The orchestrator matches on the source and applies the
-  guards before `create_volume`: an environment value is refused even with
-  `--force`, a file value is refused without it, and a `File` source with no
-  recorded ID is refused as malformed either way.
+  reads no environment. `from_config_with_source` takes the source the caller
+  established and records `File` when that source is `None` and a usable
+  resolved ID exists. The composition adapter passes the scan result into that
+  constructor; `request_from_loaded_config` is the public path that scans for
+  it, so no source is applied after construction. The orchestrator matches on
+  the source and applies the guards before `create_volume`: an environment
+  value is refused even with `--force`, a file value is refused without it, and
+  a `File` source with no recorded ID is refused as malformed either way.
 
 - `src/init_composition.rs` is the adapter between that domain type and
   `ortho_config`. It scans through `ScanEnvSource`, translates the result into
@@ -445,6 +444,16 @@ without changing behaviour, and each publishes only what its parent needs:
   boundary is about environment scanning and volume-ID provenance: the `init`
   module still derives and loads `InitConfig` through `ortho_config`, as it did
   before this change, but it never scans the environment for the volume ID.
+
+- `src/config_store/mod.rs` owns target selection for the configuration store.
+  `ConfigStore::resolve_target` selects the first existing discovery candidate
+  and rejects it when its extension identifies a non-TOML file, returning
+  `ConfigStoreError::UnsupportedFormat { path, format }`. The extensions `json`,
+  `json5`, `yaml`, and `yml` are non-TOML; extensionless files and all other
+  extensions are TOML, compared case-insensitively. That classification mirrors
+  the format selection `ortho_config` applies, so discovery and writing agree
+  on the file format. The store reads no environment: discovery inputs come
+  from the injected sources.
 
 - `src/config_store/volume.rs` owns the TOML document shape: reading the
   root-level `default_volume_id` with its legacy `[scaleway]` fallback, and

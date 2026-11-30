@@ -320,6 +320,57 @@ fn current_volume_id_returns_none_when_config_missing(
     Ok(())
 }
 
+/// `current_volume_id` only reads: a missing file stays absent and an existing
+/// file keeps its bytes.
+#[rstest]
+fn current_volume_id_is_read_only(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    let directory = fixture
+        .path
+        .parent()
+        .context("fixture path should have a parent")?;
+    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(directory, cap_std::ambient_authority())
+        .context("fixture directory should open")?;
+    let name = fixture
+        .path
+        .file_name()
+        .context("fixture path should name a file")?;
+
+    ensure!(!dir.exists(name), "the fixture should start without a file");
+    let missing = fixture
+        .store
+        .current_volume_id()
+        .context("read of a missing config should succeed")?;
+    ensure!(
+        missing.is_none(),
+        "expected None without a config file, got {missing:?}"
+    );
+    ensure!(!dir.exists(name), "the query must not create the file");
+
+    fixture
+        .store
+        .write_volume_id("vol-123", false)
+        .context("write volume id should succeed")?;
+    let before = dir
+        .read_to_string(name)
+        .context("the written file should be readable")?;
+    let stored = fixture
+        .store
+        .current_volume_id()
+        .context("read volume id should succeed")?;
+    ensure!(
+        stored.as_deref() == Some("vol-123"),
+        "expected the stored id, got {stored:?}"
+    );
+    let after = dir
+        .read_to_string(name)
+        .context("the file should still be readable")?;
+    ensure!(before == after, "the query must not rewrite the file");
+    Ok(())
+}
+
 /// Checks that probing through a regular-file parent preserves the I/O error.
 #[rstest]
 fn path_exists_reports_non_directory_parent(

@@ -43,6 +43,19 @@ pub enum VolumeIdSource {
     },
 }
 
+/// The loaded configuration an init request is built from.
+#[derive(Clone, Copy)]
+pub struct InitRequestInputs<'a> {
+    /// Scaleway configuration resolved from defaults, files, and environment.
+    pub scaleway: &'a ScalewayConfig,
+    /// Init-specific configuration.
+    pub init_config: &'a InitConfig,
+    /// Project name used for the volume name.
+    pub project_name: &'a str,
+    /// Whether a configured volume ID may be replaced.
+    pub overwrite_existing_volume_id: bool,
+}
+
 /// Inputs required to prepare a cache volume.
 #[derive(Clone, Debug)]
 pub struct InitRequest {
@@ -61,9 +74,9 @@ pub struct InitRequest {
 impl InitRequest {
     /// Builds a request from its parts, with no configured volume ID.
     ///
-    /// Prefer [`Self::from_config`] when configuration is available; this
-    /// constructor exists for callers that already hold the request parts and
-    /// already know the volume-ID source.
+    /// Prefer [`Self::from_config_with_source`] when configuration is
+    /// available; this constructor exists for callers that already hold the
+    /// request parts and already know the volume-ID source.
     ///
     /// A [`VolumeIdSource::File`] source here claims an ID the request does not
     /// carry. The orchestrator refuses that malformed combination with
@@ -86,62 +99,61 @@ impl InitRequest {
         }
     }
 
-    /// Builds an init request from configuration and the project name.
+    /// Builds an init request from configuration, the project name, and the
+    /// volume-ID source the caller established.
     ///
-    /// A usable volume ID from the resolved configuration is recorded on the
-    /// request with a [`VolumeIdSource::File`] source. This constructor cannot
-    /// tell where the resolved value came from: a configuration loaded through
-    /// `ortho_config` may have merged the ID from the environment, and it is
-    /// still recorded as `File`. This constructor also knows nothing about the
-    /// environment; [`crate::request_from_loaded_config`] scans it, records
-    /// [`VolumeIdSource::Environment`] when the environment supplies a value,
-    /// and leaves an absent variable's file provenance intact. The orchestrator
-    /// decides whether either source may be replaced.
+    /// The source is explicit, so a caller that has just scanned the
+    /// environment passes the scan result rather than having it applied after
+    /// construction. [`crate::request_from_loaded_config`] is that path for the
+    /// binary. When the source is [`VolumeIdSource::None`] and the resolved
+    /// configuration carries a usable ID, the constructor records
+    /// [`VolumeIdSource::File`]: an absent environment variable means the value
+    /// came from the configuration layer. Any other source is kept as given,
+    /// including a `File` source with no recorded ID, which the orchestrator
+    /// refuses as malformed.
     ///
     /// # Parameters
     ///
-    /// - `scaleway`: the resolved Scaleway configuration.
-    /// - `init_config`: the init-specific configuration.
-    /// - `project_name`: the name used to derive the volume name.
-    /// - `overwrite_existing_volume_id`: whether a configured ID may be replaced.
+    /// - `inputs`: the loaded configuration and the overwrite flag.
+    /// - `volume_id_source`: the scan result or explicit source to record.
     ///
     /// # Returns
     ///
     /// A request whose configured ID is the usable resolved value, with a
-    /// `File` source when one exists and `None` otherwise.
+    /// `File` source when the caller passed `None` and an ID exists.
     ///
     /// # Errors
     ///
     /// Returns [`InitRequestError`] when configuration or validation fails.
-    pub fn from_config(
-        scaleway: &ScalewayConfig,
-        init_config: &InitConfig,
-        project_name: &str,
-        overwrite_existing_volume_id: bool,
+    pub fn from_config_with_source(
+        inputs: InitRequestInputs<'_>,
+        volume_id_source: VolumeIdSource,
     ) -> Result<Self, InitRequestError> {
-        init_config.validate()?;
-        let volume_name = volume_name_for_project(project_name);
+        inputs.init_config.validate()?;
+        let volume_name = volume_name_for_project(inputs.project_name);
         if volume_name.trim().is_empty() {
             return Err(InitRequestError::InvalidVolumeName);
         }
-        let size_bytes =
-            volume_size_bytes(init_config.volume_size_gb).ok_or(InitRequestError::SizeOverflow)?;
+        let size_bytes = volume_size_bytes(inputs.init_config.volume_size_gb)
+            .ok_or(InitRequestError::SizeOverflow)?;
 
-        scaleway.validate()?;
-        let configured_volume_id = usable_volume_id(scaleway);
-        let volume_id_source = if configured_volume_id.is_some() {
+        inputs.scaleway.validate()?;
+        let configured_volume_id = usable_volume_id(inputs.scaleway);
+        let source = if matches!(&volume_id_source, VolumeIdSource::None)
+            && configured_volume_id.is_some()
+        {
             VolumeIdSource::File
         } else {
-            VolumeIdSource::None
+            volume_id_source
         };
         let instance_request = InstanceRequest::builder()
-            .image_label(&scaleway.default_image)
-            .instance_type(&scaleway.default_instance_type)
-            .zone(&scaleway.default_zone)
-            .project_id(&scaleway.default_project_id)
-            .organisation_id(scaleway.default_organization_id.clone())
-            .architecture(&scaleway.default_architecture)
-            .boot_volume(scaleway.resolve_boot_volume()?)
+            .image_label(&inputs.scaleway.default_image)
+            .instance_type(&inputs.scaleway.default_instance_type)
+            .zone(&inputs.scaleway.default_zone)
+            .project_id(&inputs.scaleway.default_project_id)
+            .organisation_id(inputs.scaleway.default_organization_id.clone())
+            .architecture(&inputs.scaleway.default_architecture)
+            .boot_volume(inputs.scaleway.resolve_boot_volume()?)
             .cloud_init_user_data(None)
             .build()
             .map_err(|err| InitRequestError::RequestBuild(err.to_string()))?;
@@ -149,34 +161,18 @@ impl InitRequest {
         let volume = VolumeRequest::new(
             volume_name,
             size_bytes,
-            scaleway.default_zone.clone(),
-            scaleway.default_project_id.clone(),
+            inputs.scaleway.default_zone.clone(),
+            inputs.scaleway.default_project_id.clone(),
         )
-        .organisation_id(scaleway.default_organization_id.clone());
+        .organisation_id(inputs.scaleway.default_organization_id.clone());
 
         Ok(Self {
             volume,
             instance_request,
-            overwrite_existing_volume_id,
+            overwrite_existing_volume_id: inputs.overwrite_existing_volume_id,
             configured_volume_id,
-            volume_id_source,
+            volume_id_source: source,
         })
-    }
-
-    /// Records where the volume ID that the run must respect comes from.
-    ///
-    /// # Parameters
-    ///
-    /// - `source`: [`VolumeIdSource::Environment`] carries the environment value, with an empty
-    ///   string for a present blank variable; `File` and `None` describe a configured or absent ID.
-    ///
-    /// # Returns
-    ///
-    /// The request with the source set, for chaining.
-    #[must_use]
-    pub(crate) fn with_volume_id_source(mut self, source: VolumeIdSource) -> Self {
-        self.volume_id_source = source;
-        self
     }
 
     /// The source of the volume ID the run must respect.

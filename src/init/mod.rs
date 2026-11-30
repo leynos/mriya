@@ -24,7 +24,7 @@ pub use config::InitConfig;
 pub use error::{InitConfigError, InitError, InitRequestError};
 
 mod request;
-pub use request::{InitRequest, VolumeIdSource};
+pub use request::{InitRequest, InitRequestInputs, VolumeIdSource};
 
 /// Outcome returned after successfully preparing a cache volume.
 #[derive(Clone, Debug, Eq, PartialEq)]

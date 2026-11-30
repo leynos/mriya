@@ -56,6 +56,22 @@ fn loaded_request_with_environment(
     .map_err(|err| StepError::Assertion(err.to_string()))
 }
 
+/// The init configuration every connected case uses.
+const INIT_CONFIG: mriya::InitConfig = mriya::InitConfig { volume_size_gb: 20 };
+
+/// Builds the loaded-configuration inputs a request constructor takes.
+fn request_inputs(
+    scaleway: &mriya::ScalewayConfig,
+    overwrite_existing_volume_id: bool,
+) -> mriya::InitRequestInputs<'_> {
+    mriya::InitRequestInputs {
+        scaleway,
+        init_config: &INIT_CONFIG,
+        project_name: "project",
+        overwrite_existing_volume_id,
+    }
+}
+
 /// The refusal a connected case must observe.
 #[derive(Clone, Copy, Debug)]
 enum ExpectedRefusal {
@@ -212,14 +228,12 @@ fn scaleway_with_volume_id(volume_id: Option<&str>) -> mriya::ScalewayConfig {
 /// when the value is inherited through `extends`.
 #[test]
 fn file_source_refuses_without_force_when_the_store_is_empty() -> Result<(), StepError> {
-    use mriya::{InitConfig, InitRequest, VolumeIdSource};
+    use mriya::{InitRequest, VolumeIdSource};
 
     let scaleway = scaleway_with_volume_id(Some("inherited-volume"));
-    let request = InitRequest::from_config(
-        &scaleway,
-        &InitConfig { volume_size_gb: 20 },
-        "project",
-        false,
+    let request = InitRequest::from_config_with_source(
+        request_inputs(&scaleway, false),
+        VolumeIdSource::None,
     )
     .map_err(|err| StepError::Assertion(err.to_string()))?;
     if request.volume_id_source() != &VolumeIdSource::File {
@@ -240,20 +254,16 @@ fn file_source_refuses_without_force_when_the_store_is_empty() -> Result<(), Ste
     assert_no_volume_created(&backend)
 }
 
-/// The public constructor plus the source setter refuses an environment value
-/// even with `--force`, with no store entry to compare against.
+/// The public constructor with an explicit environment source refuses it even
+/// with `--force`, with no store entry to compare against.
 #[test]
 fn environment_source_refuses_with_force_through_the_public_constructor() -> Result<(), StepError> {
-    use mriya::{InitConfig, InitRequest, VolumeIdSource};
+    use mriya::{InitRequest, VolumeIdSource};
 
     let scaleway = scaleway_with_volume_id(None);
-    let configured = InitRequest::from_config(
-        &scaleway,
-        &InitConfig { volume_size_gb: 20 },
-        "project",
-        true,
-    )
-    .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let configured =
+        InitRequest::from_config_with_source(request_inputs(&scaleway, true), VolumeIdSource::None)
+            .map_err(|err| StepError::Assertion(err.to_string()))?;
     let request = InitRequest::new(
         configured.volume.clone(),
         configured.instance_request.clone(),
@@ -287,16 +297,12 @@ fn environment_source_refuses_with_force_through_the_public_constructor() -> Res
 fn file_source_without_a_configured_id_is_refused_before_creating_anything(
     #[case] stored: Option<&str>,
 ) -> Result<(), StepError> {
-    use mriya::{InitConfig, InitError, InitRequest, VolumeIdSource};
+    use mriya::{InitError, InitRequest, VolumeIdSource};
 
     let scaleway = scaleway_with_volume_id(None);
-    let parts = InitRequest::from_config(
-        &scaleway,
-        &InitConfig { volume_size_gb: 20 },
-        "project",
-        true,
-    )
-    .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let parts =
+        InitRequest::from_config_with_source(request_inputs(&scaleway, true), VolumeIdSource::None)
+            .map_err(|err| StepError::Assertion(err.to_string()))?;
     let request = InitRequest::new(
         parts.volume,
         parts.instance_request,
@@ -315,7 +321,7 @@ fn file_source_without_a_configured_id_is_refused_before_creating_anything(
 
 /// An inherited file ID is refused without `--force` when the selected child
 /// file holds no ID and the environment supplies none. The composition path
-/// must preserve the file provenance from `from_config`.
+/// must preserve the file provenance the constructor derives.
 #[test]
 fn inherited_file_id_is_refused_through_the_composition_path() -> Result<(), StepError> {
     use std::sync::Arc;

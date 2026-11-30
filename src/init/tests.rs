@@ -5,7 +5,14 @@
 
 use rstest::rstest;
 
-use super::{InitConfig, InitConfigError, InitRequest, VolumeIdSource, format_failure_message};
+use super::{
+    InitConfig,
+    InitConfigError,
+    InitRequest,
+    InitRequestInputs,
+    VolumeIdSource,
+    format_failure_message,
+};
 use crate::{
     ScalewayConfig,
     sync::{RemoteCommandOutput, SyncError},
@@ -31,31 +38,41 @@ fn scaleway_with_volume(volume_id: Option<&str>) -> ScalewayConfig {
     }
 }
 
-/// A configured ID is recorded with the file source that the orchestrator
-/// evaluates.
-#[test]
-fn from_config_records_a_file_volume_source() {
-    let scaleway = scaleway_with_volume(Some("file-volume"));
-    let init_config = InitConfig { volume_size_gb: 20 };
-
-    let request = InitRequest::from_config(&scaleway, &init_config, "project", true)
-        .expect("configuration should build a request");
-
-    assert_eq!(request.volume_id_source(), &VolumeIdSource::File);
-    assert_eq!(request.configured_volume_id(), Some("file-volume"));
+/// Builds the loaded-configuration inputs a request constructor takes.
+fn request_inputs<'a>(
+    scaleway: &'a ScalewayConfig,
+    init_config: &'a InitConfig,
+    overwrite_existing_volume_id: bool,
+) -> InitRequestInputs<'a> {
+    InitRequestInputs {
+        scaleway,
+        init_config,
+        project_name: "project",
+        overwrite_existing_volume_id,
+    }
 }
 
-/// A blank resolved value records nothing, so the request has no source.
-#[test]
-fn from_config_ignores_a_blank_configured_volume_id() {
-    let scaleway = scaleway_with_volume(Some("   "));
+/// The constructor records the file source only for a usable resolved ID; a
+/// blank value records nothing.
+#[rstest]
+#[case(Some("file-volume"), VolumeIdSource::File, Some("file-volume"))]
+#[case(Some("   "), VolumeIdSource::None, None)]
+fn from_config_with_source_records_the_usable_id(
+    #[case] configured: Option<&str>,
+    #[case] expected_source: VolumeIdSource,
+    #[case] expected_id: Option<&str>,
+) {
+    let scaleway = scaleway_with_volume(configured);
     let init_config = InitConfig { volume_size_gb: 20 };
 
-    let request = InitRequest::from_config(&scaleway, &init_config, "project", false)
-        .expect("a blank ID should not block init");
+    let request = InitRequest::from_config_with_source(
+        request_inputs(&scaleway, &init_config, false),
+        VolumeIdSource::None,
+    )
+    .expect("configuration should build a request");
 
-    assert_eq!(request.volume_id_source(), &VolumeIdSource::None);
-    assert_eq!(request.configured_volume_id(), None);
+    assert_eq!(request.volume_id_source(), &expected_source);
+    assert_eq!(request.configured_volume_id(), expected_id);
 }
 
 /// A file source without a recorded ID is malformed, so the guard refuses it
@@ -66,11 +83,9 @@ fn from_config_ignores_a_blank_configured_volume_id() {
 fn file_source_without_a_configured_id_is_refused(#[case] overwrite_existing_volume_id: bool) {
     let scaleway = scaleway_with_volume(None);
     let init_config = InitConfig { volume_size_gb: 20 };
-    let parts = InitRequest::from_config(
-        &scaleway,
-        &init_config,
-        "project",
-        overwrite_existing_volume_id,
+    let parts = InitRequest::from_config_with_source(
+        request_inputs(&scaleway, &init_config, overwrite_existing_volume_id),
+        VolumeIdSource::None,
     )
     .expect("configuration should build a request");
     let request = InitRequest::new(
@@ -95,8 +110,11 @@ fn file_source_without_a_configured_id_is_refused(#[case] overwrite_existing_vol
 fn file_source_with_a_configured_id_is_allowed_with_force() {
     let scaleway = scaleway_with_volume(Some("file-volume"));
     let init_config = InitConfig { volume_size_gb: 20 };
-    let request = InitRequest::from_config(&scaleway, &init_config, "project", true)
-        .expect("configuration should build a request");
+    let request = InitRequest::from_config_with_source(
+        request_inputs(&scaleway, &init_config, true),
+        VolumeIdSource::None,
+    )
+    .expect("configuration should build a request");
 
     let result = super::refuse_file_source::<std::io::Error>(&request);
 

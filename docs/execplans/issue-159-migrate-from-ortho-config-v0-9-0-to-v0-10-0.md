@@ -184,6 +184,15 @@ The migration is observable by running the repository gates (`make check-fmt`,
   earlier conflict resolution had committed. The documentation conflicts were
   resolved in favour of the target's newer sections, with this branch's
   root-level and volume-guard text reapplied.
+- [x] (2026-11-30) Apply the approval-blocking review: `InitRequest` now takes
+  its provenance explicitly at construction through `from_config_with_source`,
+  the post-construction setter and the environment-guessing public
+  `from_config` path are gone, and `request_from_loaded_config` passes the scan
+  result in once. Added the read-only `current_volume_id` test, documented
+  `ConfigStore::resolve_target` and the format classification, recorded which
+  layer owns the overwrite policy, and added `tests/doc_examples.rs`, a loader
+  that extracts the marked user-guide fences and exercises both changed
+  examples.
 - [x] (2026-11-30) Run the final gates sequentially on the rebased candidate:
   `make fmt`, `make check-fmt`, `make typecheck`, `make lint` (rustdoc, Clippy,
   and Whitaker), `make test`, `make markdownlint`, `make nixie`,
@@ -352,6 +361,15 @@ The migration is observable by running the repository gates (`make check-fmt`,
   possible without that provenance. The addition is additive (existing
   constructors keep working through `from_config`) and recorded here for
   review. Date/Author: 2026-11-27, implementation agent.
+- Decision: make volume-ID provenance explicit at construction and remove the
+  public `from_config` path, rather than documenting its environment-blind
+  behaviour. Rationale: any public constructor that guesses provenance after
+  the loader has merged environment and file layers lets a library caller with
+  overwrite enabled bypass the environment-source refusal. The replacement,
+  `from_config_with_source`, takes the caller's scan result and records `File`
+  only when the scan was absent and a usable ID exists; the composition root
+  passes that result in once, and no setter mutates the source afterwards.
+  Date/Author: 2026-11-30, implementation agent.
 - Decision: refuse a `File` volume-ID source with no recorded ID inside the
   orchestrator's guard and keep `InitRequest::new` infallible, rather than
   making the constructor fallible. Rationale: the malformed combination can
@@ -679,7 +697,10 @@ Acceptance is behavioural:
   and `make test-workflow-contracts` all exit 0.
 - The imported documents' SHA-256 checksums match the provenance record.
 
-Red-Green-Refactor evidence will be recorded here as each stage completes.
+The store round trip and the file-shape cases recorded their red stage (the
+store returned `None` before the root-level fix). No separate
+Red-Green-Refactor log was kept for the later stages; each change was validated
+by the focused test named in `Progress` and then by the full gates listed above.
 
 ## Idempotence and recovery
 

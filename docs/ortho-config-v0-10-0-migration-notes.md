@@ -208,9 +208,11 @@ additions. The branch adds tests in two new binaries, `config_sources` and
   path) proving the store writes a file the loader reads, and a decoy case
   proving project discovery uses the injected working directory.
 - `src/cli/mod.rs`: four parser tests for the `--` boundary and `init` flags.
-- `src/config_store/tests.rs`: six store tests, including one table choosing
+- `src/config_store/tests.rs`: seven store tests, including one table choosing
   the recorded volume ID across root, legacy, blank, and blank-with-legacy
-  files, and one proving a non-TOML selection is refused with its format named.
+  files, one proving a non-TOML selection is refused with its format named, and
+  one proving `current_volume_id` leaves a missing file absent and an existing
+  file's bytes unchanged.
 - `src/init/tests.rs`: tests proving a usable resolved volume ID is refused
   without `--force`, that the request carries the configured ID separately from
   the environment provenance, that a blank resolved value records nothing, that
@@ -225,11 +227,21 @@ additions. The branch adds tests in two new binaries, `config_sources` and
   asserting the exact refusal and that the backend recorded no volume creation.
 - `src/main_request_tests.rs`: one test proving a real `mriya run` override
   equal to its documented default beats a different configured value.
+- `tests/doc_examples.rs`: a loader for the user guide's `tested-example`
+  fences. It rejects duplicate or unterminated markers and exercises the two
+  changed examples: the missing-field diagnostic must match the rendered error,
+  and the documented `volume_size_gb = 50` must parse and validate.
 
 One existing test,
 `src/sync/tests/config.rs::volume_mount_path_uses_default_when_unset`, was
 converted from process-environment loading to injected sources without changing
 its count.
+
+The overwrite guard appears twice by design.
+`InitOrchestrator::refuse_stored_id` owns the init policy and refuses before
+anything is allocated; `ConfigStore::write_volume_id` repeats the same check at
+write time so a direct store caller cannot silently replace an ID. A policy
+change must update both.
 
 A compiler-hash spelling exemption existed earlier in this branch's life, for a
 pinned nightly whose hash contained a letter pair the dictionary reports. The
@@ -247,7 +259,7 @@ baseline's 460 figure.
 
 ```console
 $ make test   # final rebased candidate, this branch's tip
-Summary [ 280.815s] 1064 tests run: 1064 passed (2 slow), 0 skipped
+Summary [ 228.826s] 1066 tests run: 1066 passed (1 slow), 0 skipped
 ...
 test result: ok. 60 passed; 0 failed; 50 ignored
 ```

@@ -6,10 +6,7 @@
 //! binary runs with. The `init` module still derives and loads `InitConfig`
 //! through `ortho_config`; what stays out of it is the volume-ID scan.
 
-use crate::{
-    ScalewayConfig,
-    init::{InitConfig, InitRequest, InitRequestError, VolumeIdSource},
-};
+use crate::init::{InitRequest, InitRequestError, InitRequestInputs, VolumeIdSource};
 
 /// Errors raised while composing a request from configuration and environment.
 #[derive(Debug, thiserror::Error)]
@@ -77,19 +74,6 @@ pub fn environment_volume_id(
     Ok(found)
 }
 
-/// The loaded configuration an init request is built from.
-#[derive(Clone, Copy)]
-pub struct InitRequestInputs<'a> {
-    /// Scaleway configuration resolved from defaults, files, and environment.
-    pub scaleway: &'a ScalewayConfig,
-    /// Init-specific configuration.
-    pub init_config: &'a InitConfig,
-    /// Project name used for the volume name.
-    pub project_name: &'a str,
-    /// Whether a configured volume ID may be replaced.
-    pub overwrite_existing_volume_id: bool,
-}
-
 /// Builds the init request the binary would use for a loaded configuration.
 ///
 /// This is the composition root's whole decision: the request is built from
@@ -107,7 +91,8 @@ pub struct InitRequestInputs<'a> {
 ///
 /// A request whose [`VolumeIdSource`] is `Environment` when the variable is
 /// present (including blank) and otherwise the `File` or `None` source that
-/// `InitRequest::from_config` recorded.
+/// `InitRequest::from_config_with_source` derives from the resolved ID and the
+/// absent scan.
 ///
 /// # Errors
 ///
@@ -118,18 +103,12 @@ pub fn request_from_loaded_config(
     env: &dyn ortho_config::ScanEnvSource,
 ) -> Result<InitRequest, InitCompositionError> {
     let source = environment_volume_id(env)?;
-    let request = InitRequest::from_config(
-        inputs.scaleway,
-        inputs.init_config,
-        inputs.project_name,
-        inputs.overwrite_existing_volume_id,
-    )?;
-    // An absent environment variable must not erase the file provenance that
-    // `from_config` recorded, including an ID inherited through `extends`.
-    if source == VolumeIdSource::None {
-        return Ok(request);
-    }
-    Ok(request.with_volume_id_source(source))
+    // The source is passed in once. An absent variable is `None`, which the
+    // constructor turns into `File` when the resolved configuration carries an
+    // ID, including one inherited through `extends`; it is never applied after
+    // construction.
+    let request = InitRequest::from_config_with_source(inputs, source)?;
+    Ok(request)
 }
 
 #[cfg(test)]

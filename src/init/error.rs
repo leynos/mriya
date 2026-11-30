@@ -83,7 +83,7 @@ where
     /// it before anything is created, whatever `--force` says.
     #[error(
         "init request records a file-backed volume-ID source but carries no configured \
-         volume ID; build it with InitRequest::from_config or record the environment source"
+         volume ID; build it with InitRequest::from_config_with_source or record the environment source"
     )]
     FileVolumeIdSourceWithoutId,
     /// Raised when volume creation fails.
