@@ -83,10 +83,10 @@ fn sbs_server() -> Result<CreatedServer> {
 
 /// A Block Storage read reporting the recorded fixture's 20 GB volume.
 fn block_volume_reply() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
-    }
+    Reply::new(
+        200,
+        String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
+    )
 }
 
 /// Scenario: a local root that matches the plan.
@@ -248,10 +248,7 @@ async fn a_missing_root_is_reported(backend_fixture: ScalewayBackend) -> Result<
 #[tokio::test]
 async fn a_rejected_block_read_is_reported(backend_fixture: ScalewayBackend) -> Result<()> {
     let server = sbs_server()?;
-    let rejection = Reply {
-        status: 404,
-        body: String::from(r#"{"message":"no such volume"}"#),
-    };
+    let rejection = Reply::new(404, String::from(r#"{"message":"no such volume"}"#));
     let (result, _) = with_stub(backend_fixture, vec![rejection], async |backend| {
         backend
             .verify_root_volume(&server, "zone", &sbs_plan())

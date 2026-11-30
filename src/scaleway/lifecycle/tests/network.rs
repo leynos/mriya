@@ -21,27 +21,22 @@ use crate::{
 };
 
 /// Represents a successful provider response with no listed instances.
-fn empty_list() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from("{\"servers\":[]}"),
-    }
-}
+fn empty_list() -> Reply { Reply::new(200, String::from("{\"servers\":[]}")) }
 
 /// Loads the complete server response fixture expected by the Scaleway SDK.
 fn listed_instance() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/listed-instance.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/listed-instance.json").to_owned(),
+    )
 }
 
 /// Loads the recorded SBS-rooted listing.
 fn recorded_sbs_listing() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/list-instance-sbs-recorded.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/list-instance-sbs-recorded.json").to_owned(),
+    )
 }
 
 /// Rewrites the recorded listing's public address.
@@ -57,10 +52,7 @@ fn recorded_sbs_listing_with_address(address: &str) -> Result<Reply> {
         .pointer_mut("/servers/0/public_ip/address")
         .context("recorded list fixture has no public address")? =
         serde_json::Value::String(address.to_owned());
-    Ok(Reply {
-        status: 200,
-        body: serde_json::to_string(&body)?,
-    })
+    Ok(Reply::new(200, serde_json::to_string(&body)?))
 }
 
 /// The handle the recorded listing names.
@@ -74,10 +66,10 @@ fn recorded_handle() -> InstanceHandle {
 
 /// Represents a structured provider denial for error-preservation checks.
 fn provider_error() -> Reply {
-    Reply {
-        status: 403,
-        body: String::from("{\"type\":\"denied\",\"message\":\"no access\"}"),
-    }
+    Reply::new(
+        403,
+        String::from("{\"type\":\"denied\",\"message\":\"no access\"}"),
+    )
 }
 
 /// One listing shape `fetch_instance` must map, with what it must yield.
@@ -243,10 +235,7 @@ async fn destroy_deletes_then_waits_for_disappearance(
     handle: InstanceHandle,
     #[case] residual: bool,
 ) -> Result<()> {
-    let mut replies = vec![Reply {
-        status: 204,
-        body: String::new(),
-    }];
+    let mut replies = vec![Reply::new(204, String::new())];
     if residual {
         replies.push(listed_instance());
     }
@@ -308,11 +297,7 @@ async fn fetch_instance_preserves_provider_errors(
 async fn power_on_uses_the_stubbed_action_endpoint(
     mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let stub = StubApi::start(vec![Reply {
-        status: 202,
-        body: String::from("{}"),
-    }])
-    .await?;
+    let stub = StubApi::start(vec![Reply::new(202, String::from("{}"))]).await?;
     backend_fixture.instance_api_base.clone_from(&stub.base_url);
     let snapshot = super::snapshot("id", "stopped", [Action::from("poweron")], None);
     backend_fixture

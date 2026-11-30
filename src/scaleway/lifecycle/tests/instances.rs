@@ -24,18 +24,18 @@ use crate::{
 /// A successful creation, reusing the single-server fixture the detach path
 /// also decodes.
 pub(super) fn created_instance() -> Reply {
-    Reply {
-        status: 201,
-        body: include_str!("fixtures/detach-instance.json").to_owned(),
-    }
+    Reply::new(
+        201,
+        include_str!("fixtures/detach-instance.json").to_owned(),
+    )
 }
 
 /// A structured provider rejection that does not identify the instance type.
 fn rejected() -> Reply {
-    Reply {
-        status: 404,
-        body: String::from(r#"{"type":"denied","message":"no such image"}"#),
-    }
+    Reply::new(
+        404,
+        String::from(r#"{"type":"denied","message":"no such image"}"#),
+    )
 }
 
 /// A 20 GB local plan, used wherever a create needs a boot specification.
@@ -305,10 +305,7 @@ async fn create_instance_stopped_decodes_an_sbs_create_response(
     #[case] response: SbsResponse,
 ) -> Result<()> {
     let (body, expected_server_id, expected_root_id) = response.facts();
-    let sbs_response = Reply {
-        status: 201,
-        body: body.to_owned(),
-    };
+    let sbs_response = Reply::new(201, body.to_owned());
     let plan = BootVolumePlan::new(
         BootVolumeType::Sbs,
         20_000_000_000,
@@ -347,14 +344,11 @@ async fn an_unreadable_create_response_deletes_the_server(
     backend_fixture: ScalewayBackend,
     base_request: InstanceRequest,
 ) -> Result<()> {
-    let unreadable = Reply {
-        status: 201,
-        body: String::from(r#"{"server":{"id":"srv-orphan","state":42}}"#),
-    };
-    let deleted = Reply {
-        status: 204,
-        body: String::new(),
-    };
+    let unreadable = Reply::new(
+        201,
+        String::from(r#"{"server":{"id":"srv-orphan","state":42}}"#),
+    );
+    let deleted = Reply::new(204, String::new());
 
     let (result, requests) = with_stub(
         backend_fixture,
@@ -398,10 +392,7 @@ async fn a_non_json_create_response_reports_the_unclean_server(
     backend_fixture: ScalewayBackend,
     base_request: InstanceRequest,
 ) -> Result<()> {
-    let unreadable = Reply {
-        status: 201,
-        body: String::from("<html>proxy error</html>"),
-    };
+    let unreadable = Reply::new(201, String::from("<html>proxy error</html>"));
 
     let (result, requests) = with_stub(backend_fixture, vec![unreadable], async |backend| {
         backend
@@ -416,6 +407,7 @@ async fn a_non_json_create_response_reports_the_unclean_server(
     assert_eq!(requests.len(), 1, "no delete can be aimed without an id");
     Ok(())
 }
+// weave: run 'weave explain src/scaleway/lifecycle/tests/instances.rs' for per-hunk detail, 'weave check' to verify your resolution
 // weave: run 'weave explain src/scaleway/lifecycle/tests/instances.rs' for per-hunk detail, 'weave check' to verify your resolution
 // weave: run 'weave explain src/scaleway/lifecycle/tests/instances.rs' for per-hunk detail, 'weave check' to verify your resolution
 // weave: run 'weave explain src/scaleway/lifecycle/tests/instances.rs' for per-hunk detail, 'weave check' to verify your resolution

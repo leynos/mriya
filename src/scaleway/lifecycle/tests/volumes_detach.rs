@@ -20,10 +20,10 @@ use crate::{
 
 /// The single-server instance fixture whose `"0"` index is the root volume.
 pub(super) fn attached_instance() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/detach-instance.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/detach-instance.json").to_owned(),
+    )
 }
 
 /// The same instance with every volume index removed.
@@ -37,10 +37,7 @@ fn rootless_instance() -> Result<Reply> {
         .as_object_mut()
         .context("detach fixture volumes are not an object")?;
     volumes.clear();
-    Ok(Reply {
-        status: 200,
-        body: serde_json::to_string(&instance)?,
-    })
+    Ok(Reply::new(200, serde_json::to_string(&instance)?))
 }
 
 /// The detach fixture with a caller-supplied entry at index `"0"`.
@@ -51,10 +48,7 @@ fn instance_with_root(entry: serde_json::Value) -> Result<Reply> {
     *instance
         .pointer_mut("/server/volumes/0")
         .context("detach fixture has no root volume")? = entry;
-    Ok(Reply {
-        status: 200,
-        body: serde_json::to_string(&instance)?,
-    })
+    Ok(Reply::new(200, serde_json::to_string(&instance)?))
 }
 
 /// Scenario: detaching a cache volume.

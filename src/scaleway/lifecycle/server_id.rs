@@ -23,22 +23,56 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
 /// identifier, a body truncated after the identifier still yields it, and a
 /// body that is not JSON at all yields `None`.
 pub(in crate::scaleway) fn created_server_id(body: &[u8]) -> Option<String> {
-    let found = Cell::new(None);
+    let found = Cell::new(IdRecord::default());
     let mut deserializer = serde_json::Deserializer::from_slice(body);
-    // A parse failure before `server.id` completes leaves `found` untouched;
+    // A parse failure before `server.id` completes leaves the record untouched;
     // any failure after it cannot erase a value already recorded.
     let scan = ServerIdSeed { found: &found }.deserialize(&mut deserializer);
     drop(scan);
-    found
-        .into_inner()
-        .map(|id| id.trim().to_owned())
-        .filter(|id| !id.is_empty())
+    found.into_inner().unique()
+}
+
+/// What the scan has seen of the create response's server identity.
+///
+/// A response carrying two `server` objects, or two different `server.id`
+/// values, does not establish which server it allocated, so a delete aimed at
+/// either could destroy an unrelated one. The record therefore counts the
+/// objects and keeps every distinct identifier, and lets a caller decide only
+/// when the response names exactly one server.
+#[derive(Default)]
+struct IdRecord {
+    /// How many `server` objects the response carried.
+    servers: usize,
+    /// Distinct non-blank identifiers, in arrival order.
+    seen: Vec<String>,
+}
+
+impl IdRecord {
+    /// Records that one more `server` object was read.
+    const fn observe_server(&mut self) { self.servers += 1; }
+
+    /// Records one identifier, ignoring blanks and repeats of the same value.
+    fn observe_id(&mut self, id: &str) {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || self.seen.iter().any(|known| known == trimmed) {
+            return;
+        }
+        self.seen.push(trimmed.to_owned());
+    }
+
+    /// Returns the identifier only when the response named one server once.
+    fn unique(self) -> Option<String> {
+        match (self.servers, self.seen.as_slice()) {
+            (1, [only]) => Some(only.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// Streams a create response until `server.id` has been read.
 struct ServerIdSeed<'a> {
-    /// Receives the identifier. A `Cell` because serde's visitor takes `&self`.
-    found: &'a Cell<Option<String>>,
+    /// Receives the identifiers. A `Cell` because serde's visitor takes `&self`.
+    found: &'a Cell<IdRecord>,
 }
 
 impl<'de> DeserializeSeed<'de> for ServerIdSeed<'_> {
@@ -70,6 +104,9 @@ impl<'de> Visitor<'de> for ServerIdSeed<'_> {
             }
             // The inner seed records the identifier itself, so a parse that
             // fails after it cannot discard what was already read.
+            let mut record = self.found.take();
+            record.observe_server();
+            self.found.set(record);
             map.next_value_seed(ServerInnerSeed { found: self.found })?;
         }
         Ok(())
@@ -78,8 +115,8 @@ impl<'de> Visitor<'de> for ServerIdSeed<'_> {
 
 /// Reads a `server` object, recording a string `id` as soon as it appears.
 struct ServerInnerSeed<'a> {
-    /// Receives the identifier the moment it completes.
-    found: &'a Cell<Option<String>>,
+    /// Receives each identifier the moment it completes.
+    found: &'a Cell<IdRecord>,
 }
 
 impl<'de> DeserializeSeed<'de> for ServerInnerSeed<'_> {
@@ -125,9 +162,12 @@ impl ServerInnerSeed<'_> {
     /// non-string identifier names nothing a delete can address. An error is
     /// left for the outer parse to report, so a value already recorded stands.
     fn record<E>(&self, value: Result<serde_json::Value, E>) {
-        if let Ok(serde_json::Value::String(text)) = value {
-            self.found.set(Some(text));
-        }
+        let Ok(serde_json::Value::String(text)) = value else {
+            return;
+        };
+        let mut record = self.found.take();
+        record.observe_id(&text);
+        self.found.set(record);
     }
 }
 
@@ -202,5 +242,34 @@ mod tests {
     #[test]
     fn a_non_json_body_yields_none() {
         assert_eq!(created_server_id(b"<html>bad gateway</html>"), None);
+    }
+
+    /// Two distinct identifiers do not establish which server was allocated,
+    /// so recovery names none and no delete can target the wrong one.
+    #[test]
+    fn duplicate_ids_yield_none() {
+        assert_eq!(
+            created_server_id(br#"{"server":{"id":"srv-a","id":"srv-b","state":"stopped"}}"#),
+            None
+        );
+    }
+
+    /// Two `server` objects are equally ambiguous, whichever order they appear
+    /// in and even when one names no identifier at all.
+    #[rstest]
+    #[case::distinct(br#"{"server":{"id":"srv-a"},"server":{"id":"srv-b"}}"#)]
+    #[case::blank_then_named(br#"{"server":{"id":""},"server":{"id":"srv-b"}}"#)]
+    fn duplicate_server_objects_yield_none(#[case] body: &[u8]) {
+        assert_eq!(created_server_id(body), None);
+    }
+
+    /// Repeating the same identifier under a second `server` object is still
+    /// two objects claiming to be the response's server, so it is ambiguous.
+    #[test]
+    fn a_repeated_server_object_is_ambiguous() {
+        assert_eq!(
+            created_server_id(br#"{"server":{"id":"srv-a"},"server":{"id":"srv-a"}}"#),
+            None
+        );
     }
 }

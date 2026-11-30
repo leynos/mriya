@@ -34,27 +34,22 @@ fn local_root() -> RootVolume {
 }
 
 /// A provider response confirming a volume patch.
-pub(super) fn patched() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from("{}"),
-    }
-}
+pub(super) fn patched() -> Reply { Reply::new(200, String::from("{}")) }
 
 /// A provider response confirming a volume creation.
 fn created_volume() -> Reply {
-    Reply {
-        status: 201,
-        body: String::from(r#"{"volume":{"id":"vol-created","zone":"zone"}}"#),
-    }
+    Reply::new(
+        201,
+        String::from(r#"{"volume":{"id":"vol-created","zone":"zone"}}"#),
+    )
 }
 
 /// A structured provider denial shared by the rejection cases.
 pub(super) fn rejected() -> Reply {
-    Reply {
-        status: 404,
-        body: String::from(r#"{"type":"denied","message":"no such volume"}"#),
-    }
+    Reply::new(
+        404,
+        String::from(r#"{"type":"denied","message":"no such volume"}"#),
+    )
 }
 
 /// Scenario: attaching a cache volume to a stopped instance.

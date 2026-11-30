@@ -51,12 +51,7 @@ fn handle() -> crate::backend::InstanceHandle {
 }
 
 /// A successful delete response.
-fn deleted() -> Reply {
-    Reply {
-        status: 204,
-        body: String::new(),
-    }
-}
+fn deleted() -> Reply { Reply::new(204, String::new()) }
 
 /// Scenario: a post-POST failure destroys the server it created.
 ///
@@ -119,10 +114,7 @@ async fn a_failed_cleanup_reports_both_outcomes(backend_fixture: ScalewayBackend
         10_000_000_000,
         CompatibilityDefault::default(),
     );
-    let rejection = Reply {
-        status: 500,
-        body: String::from(r#"{"message":"boom"}"#),
-    };
+    let rejection = Reply::new(500, String::from(r#"{"message":"boom"}"#));
 
     let (result, _) = with_stub(backend_fixture, vec![rejection], async |backend| {
         let request = request();

@@ -92,6 +92,43 @@ impl ScalewayBackend {
         }))
     }
 
+    /// Recovers a server identifier from the bytes received before a read
+    /// failure, and cleans that server up.
+    ///
+    /// The bytes may be a truncated document rather than invalid JSON, which is
+    /// why the identifier scan runs over them instead of a whole-document
+    /// parse. Without a usable identifier there is nothing to address, so the
+    /// server is reported as not cleaned up.
+    pub(in crate::scaleway) async fn finish_interrupted_create_response(
+        &self,
+        request: &InstanceRequest,
+        body: &[u8],
+        error: &str,
+    ) -> ScalewayBackendError {
+        let Some(id) = created_server_id(body) else {
+            return ScalewayBackendError::Provider {
+                message: format!(
+                    "the provider reported a successful create but its response body could not \
+                     be read ({error}); no identifier was recovered from the {received} bytes \
+                     read, so any server it created was not cleaned up",
+                    received = body.len(),
+                ),
+            };
+        };
+
+        self.notify_lifecycle(
+            &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                provider: String::from(crate::scaleway::backend_impl::PROVIDER_NAME),
+                location: request.zone.clone(),
+                reason: format!(
+                    "instance {id} was created but its response was interrupted: {error}"
+                ),
+                resource_id: Some(id.clone()),
+            },
+        );
+        self.clean_up_unreadable_create(request, &id, error).await
+    }
+
     /// Turns a successful create response body into a server, cleaning up an
     /// unreadable one first.
     ///

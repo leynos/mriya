@@ -303,14 +303,14 @@ async fn cleanup_deletes_the_recoverable_server(
     #[case] status: u16,
     #[case] expected_teardown: Option<&str>,
 ) -> Result<()> {
-    let deleted = Reply {
+    let deleted = Reply::new(
         status,
-        body: if status == 500 {
+        if status == 500 {
             String::from(r#"{"message":"boom"}"#)
         } else {
             String::new()
         },
-    };
+    );
 
     let (result, requests) = with_stub(backend_fixture, vec![deleted], async |backend| {
         Ok::<_, ScalewayBackendError>(

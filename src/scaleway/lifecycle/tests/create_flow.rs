@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// The zone the request uses, distinct from the fixture backend's default.
-const REQUEST_ZONE: &str = "fr-par-2";
+pub(super) const REQUEST_ZONE: &str = "fr-par-2";
 
 /// A request for a 20 GB Block Storage root in [`REQUEST_ZONE`].
 fn request() -> InstanceRequest {
@@ -39,10 +39,10 @@ fn request() -> InstanceRequest {
 }
 
 /// A catalogue page returning `DEV1-S` with both storage kinds.
-fn catalogue_reply() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+pub(super) fn catalogue_reply() -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
             "servers": {
                 "DEV1-S": {
                     "volumes_constraint": {
@@ -61,14 +61,14 @@ fn catalogue_reply() -> Reply {
             }
         })
         .to_string(),
-    }
+    )
 }
 
 /// One available image whose root can back Block Storage.
-fn image_page() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+pub(super) fn image_page() -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
             "images": [{
                 "id": "img-recorded",
                 "arch": "x86_64",
@@ -81,23 +81,18 @@ fn image_page() -> Reply {
             }]
         })
         .to_string(),
-    }
+    )
 }
 
 /// The end of the image list.
-fn empty_image_page() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"images":[]}"#),
-    }
-}
+pub(super) fn empty_image_page() -> Reply { Reply::new(200, String::from(r#"{"images":[]}"#)) }
 
 /// The recorded SBS-rooted create response.
 fn created_response() -> Reply {
-    Reply {
-        status: 201,
-        body: include_str!("fixtures/create-server-sbs-recorded.json").to_owned(),
-    }
+    Reply::new(
+        201,
+        include_str!("fixtures/create-server-sbs-recorded.json").to_owned(),
+    )
 }
 
 /// The recorded response made undecodable by a non-string `state`.
@@ -108,59 +103,54 @@ fn unreadable_create_response() -> Reply {
     *body
         .pointer_mut("/server/state")
         .expect("the recorded server should carry a state") = serde_json::json!(42);
-    Reply {
-        status: 201,
-        body: serde_json::to_string(&body).expect("the unreadable variation should encode"),
-    }
+    Reply::new(
+        201,
+        serde_json::to_string(&body).expect("the unreadable variation should encode"),
+    )
 }
 
 /// A create response whose decoded identifier is blank.
 fn blank_id_create_response() -> Reply {
-    Reply {
-        status: 201,
-        body: String::from(r#"{"server":{"id":"   ","state":"stopped"}}"#),
-    }
+    Reply::new(
+        201,
+        String::from(r#"{"server":{"id":"   ","state":"stopped"}}"#),
+    )
 }
 
 /// A create response truncated after a complete identifier.
-fn truncated_create_response() -> Reply {
-    Reply {
-        status: 201,
-        body: String::from(r#"{"server":{"id":"srv-truncated","state":"stopped","volumes":"#),
-    }
+pub(super) fn truncated_create_response() -> Reply {
+    Reply::new(
+        201,
+        String::from(r#"{"server":{"id":"srv-truncated","state":"stopped","volumes":"#),
+    )
 }
 
 /// The Block Storage read for the recorded root.
 fn block_volume_reply() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
-    }
+    Reply::new(
+        200,
+        String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
+    )
 }
 
 /// The power-on response.
-fn power_on_reply() -> Reply {
-    Reply {
-        status: 202,
-        body: String::from("{}"),
-    }
-}
+fn power_on_reply() -> Reply { Reply::new(202, String::from("{}")) }
 
 /// The delete response for a cleanup outcome.
-fn delete_reply(status: u16) -> Reply {
-    Reply {
+pub(super) fn delete_reply(status: u16) -> Reply {
+    Reply::new(
         status,
-        body: if status == 500 {
+        if status == 500 {
             String::from(r#"{"message":"boom"}"#)
         } else {
             String::new()
         },
-    }
+    )
 }
 
 /// Runs `create` against the supplied reply script and returns the result with
 /// the captured requests and the lifecycle sink events.
-async fn run_create(
+pub(super) async fn run_create(
     backend: ScalewayBackend,
     replies: Vec<Reply>,
     sink: Arc<RecordingSink>,

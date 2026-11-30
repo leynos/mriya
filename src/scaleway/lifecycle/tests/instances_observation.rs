@@ -22,10 +22,10 @@ use crate::{
 /// A create response whose body is not a server, so the call reports a
 /// provider error after the provider has already allocated the resource.
 fn created_but_unreadable() -> Reply {
-    Reply {
-        status: 201,
-        body: String::from(r#"{"servers":"not what the schema says"}"#),
-    }
+    Reply::new(
+        201,
+        String::from(r#"{"servers":"not what the schema says"}"#),
+    )
 }
 
 /// Scenario: a successful creation reports the resource it created.
@@ -130,14 +130,8 @@ async fn a_verified_teardown_reports_both_events(backend_fixture: ScalewayBacken
     let sink = std::sync::Arc::new(RecordingSink::default());
     let mut backend = backend_fixture.with_lifecycle_sink(sink.clone());
     // The delete response, then two empty listings that end pagination.
-    let delete = Reply {
-        status: 204,
-        body: String::new(),
-    };
-    let empty_page = Reply {
-        status: 200,
-        body: String::from(r#"{"servers":[]}"#),
-    };
+    let delete = Reply::new(204, String::new());
+    let empty_page = Reply::new(200, String::from(r#"{"servers":[]}"#));
     let stub = super::http_stub::StubApi::start(vec![delete, empty_page]).await?;
     backend.instance_api_base.clone_from(&stub.base_url);
 
@@ -169,27 +163,14 @@ async fn a_verified_teardown_reports_both_events(backend_fixture: ScalewayBacken
 /// A 2xx create response whose body cannot be decoded but still names its
 /// server.
 fn unreadable_with_id() -> Reply {
-    Reply {
-        status: 201,
-        body: String::from(r#"{"server":{"id":"srv-9","state":42}}"#),
-    }
+    Reply::new(201, String::from(r#"{"server":{"id":"srv-9","state":42}}"#))
 }
 
 /// A successful delete reply.
-fn deleted() -> Reply {
-    Reply {
-        status: 204,
-        body: String::new(),
-    }
-}
+fn deleted() -> Reply { Reply::new(204, String::new()) }
 
 /// A rejected delete reply.
-fn delete_rejected() -> Reply {
-    Reply {
-        status: 500,
-        body: String::from(r#"{"message":"boom"}"#),
-    }
-}
+fn delete_rejected() -> Reply { Reply::new(500, String::from(r#"{"message":"boom"}"#)) }
 
 /// Runs the create wrapper against the supplied delete reply and returns the
 /// error and the sink events.
