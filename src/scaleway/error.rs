@@ -189,11 +189,35 @@ pub enum ScalewayBackendError {
         /// Current state reported by the provider.
         state: String,
     },
-    /// Wrapper for provider level failures that leave the outcome uncertain.
-    ///
-    /// A transport, response-read, or response-parse failure may have reached
-    /// the provider, so a create that returns this variant may still have
-    /// allocated a resource.
+    /// Raised when cloud-init user-data cannot be set on a created instance.
+    /// No cache volume is attached yet, so deleting the server is safe.
+    #[error("failed to set cloud-init user-data on instance {instance_id}: {message}")]
+    UserDataFailed {
+        /// Provider instance identifier.
+        instance_id: String,
+        /// Why the provider refused the upload, or the state that made it unsafe.
+        message: String,
+    },
+    /// Raised when a server cannot be stopped before rollback deletion.
+    #[error("instance {instance_id} in state {state} offers no action to stop it")]
+    PowerOffNotAllowed {
+        /// Provider instance identifier.
+        instance_id: String,
+        /// Current state reported by the provider.
+        state: String,
+    },
+    /// Raised when a user-data failure was followed by a failed rollback.
+    /// The primary error is kept as the source for classification.
+    #[error("{primary} (cleanup also failed: {cleanup})")]
+    UserDataRollbackFailed {
+        /// The original user-data failure.
+        #[source]
+        primary: Box<Self>,
+        /// The failure from the rollback delete.
+        cleanup: Box<Self>,
+    },
+    /// Wrapper for provider failures that may have reached the provider, so a
+    /// create returning this variant may still have allocated a resource.
     #[error("provider error: {message}")]
     Provider {
         /// Message returned by the provider SDK.
@@ -210,9 +234,7 @@ pub enum ScalewayBackendError {
     },
     /// Raised when a volume cannot be attached to an instance.
     ///
-    /// The status is kept because it decides whether the change can have
-    /// applied: a client error means the provider rejected the request, while
-    /// a server error or a transport failure does not.
+    /// The status decides whether the change can have applied.
     #[error(
         "failed to attach volume {volume_id} to instance {instance_id} \
          (status {status}): {message}"
