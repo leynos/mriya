@@ -35,7 +35,7 @@ mockable = { version = "3.0.0", default-features = false }
 [dev-dependencies]
 tokio = { version = "1.41", features = ["test-util"] }
 anyhow = "1.0"
-rstest = "0.28"
+rstest = "0.29"
 rstest-bdd = "0.6.0"
 rstest-bdd-macros = "0.6.0"
 assert_cmd = "2.0"
