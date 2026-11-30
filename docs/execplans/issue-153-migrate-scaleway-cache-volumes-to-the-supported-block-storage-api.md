@@ -49,7 +49,10 @@ The observable success is:
   the default tier and `sbs_15k` is accepted.
 - Every interpolated shell value is escaped, and volume IDs are validated as
   canonical UUIDs before any shell command is built.
-- No single code file may exceed 400 lines.
+- No single code file may exceed 400 lines. This budget governs the files this
+  change authors or grows; unchanged pre-existing files that already exceed it,
+  such as `scripts/uv_gate.py`, are outside this change's scope and are not
+  brought into compliance here.
 - All comments and documentation use en-GB-oxendict spelling.
 
 ## Tolerances (Exception Triggers)
@@ -817,6 +820,13 @@ substitute and covers every HTTP path named in the acceptance criteria.
   with `scp` failing: the procedure stops at the source copy, leaves the older
   `source.manifest` untouched, never reaches the migrated copy, and never calls
   `cmp`.
+- [x] 2026-11-30: The twentieth round required an explicit retry and scoped the
+  line budget. The guide now says that a failed source copy must be repeated
+  into a new temporary file until it succeeds, that a stale or partial
+  `source.manifest` is never evidence, and that nothing may be deleted while
+  the manifest is missing or unverified. The plan's 400-line constraint now
+  states that it governs files this change authors or grows; the pre-existing
+  over-budget `scripts/uv_gate.py` is outside this change's scope.
 
 ## Revision note
 
@@ -991,3 +1001,6 @@ failed-transfer contract that prevents a stale manifest reaching `cmp`.
 Revision 36 (30 November 2026) records the split of the mount checks into their
 own contract module, the combined source-then-migrated sequence test, and the
 return of every contract module to within the 400-line budget.
+
+Revision 37 (30 November 2026) records the explicit source-copy retry rule and
+the clarified scope of the 400-line module budget.

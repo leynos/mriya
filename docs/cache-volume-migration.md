@@ -237,6 +237,11 @@ mv -f "$source_new" "$HOME/mriya-migration/source.manifest" || {
 }
 ```
 
+If the source copy fails, do not continue and do not compare an older file.
+Repeat the copy into a new temporary file until it succeeds, then publish it
+with `mv` as above. A partially copied or stale `source.manifest` is never
+evidence, and you must not delete anything while it is missing or unverified.
+
 Attach the replacement volume to a temporary instance and mount it read-only,
 using the same mount and source checks as for the legacy volume, with
 `/mnt/migrated` and the replacement's by-id device. Do not use `mriya run` for

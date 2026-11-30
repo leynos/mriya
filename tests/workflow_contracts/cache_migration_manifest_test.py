@@ -208,6 +208,7 @@ def test_the_guide_checks_the_mount_and_rejects_an_empty_manifest() -> None:
         'scp <guest>:mriya-migration/mriya-migrated.manifest "$migrated_new"',
         'cmp -s "$HOME/mriya-migration/source.manifest" "$migrated_new"',
         "the source manifest could not be copied",
+        "Repeat the copy into a new temporary file until it succeeds",
         "the migrated manifest could not be copied",
         "Do not use `mriya run`",
         "test -s \"$HOME/mriya-migration/mriya-cache.manifest\"",
