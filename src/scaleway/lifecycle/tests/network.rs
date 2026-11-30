@@ -159,42 +159,52 @@ async fn fetch_instance_maps_the_recorded_sbs_listing(
     Ok(())
 }
 
-/// Scenario: readiness polling consumes the recorded SBS-rooted listing.
-///
-/// Invariant: one readiness pass maps the recorded snapshot to the loopback
-/// address and probes the listening SSH port.
-#[rstest]
-#[tokio::test]
-async fn wait_for_ready_accepts_the_recorded_sbs_listing(
-    mut backend_fixture: ScalewayBackend,
-) -> Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    let listing = recorded_sbs_listing_with_address("127.0.0.1")?;
-    let stub = StubApi::start(vec![listing, empty_list()]).await?;
-    backend_fixture.instance_api_base.clone_from(&stub.base_url);
-    backend_fixture.ssh_port = address.port();
-    backend_fixture.wait_timeout = Duration::from_secs(2);
-    let networking = backend_fixture.wait_for_ready(&recorded_handle()).await?;
-    assert_eq!(networking.public_ip, address.ip());
-    assert_eq!(networking.ssh_port, address.port());
-    let accepted = tokio::time::timeout(Duration::from_secs(2), listener.accept()).await??;
-    drop(accepted);
-    assert_eq!(stub.finish().await?.len(), 2);
-    Ok(())
+/// The listing shapes a readiness pass must accept.
+#[derive(Clone, Copy)]
+enum ReadinessListing {
+    /// The synthetic full provider shape.
+    Synthetic,
+    /// The recorded SBS-rooted shape.
+    Recorded,
 }
 
-/// Exercises readiness through provider polling and a listening loopback SSH
-/// port.
+impl ReadinessListing {
+    /// Builds the listing and the handle it describes, pointing its address at
+    /// the loopback listener.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the recorded fixture cannot be read or encoded.
+    fn case(self) -> Result<(Reply, InstanceHandle)> {
+        match self {
+            Self::Synthetic => Ok((listed_instance(), handle())),
+            Self::Recorded => Ok((
+                recorded_sbs_listing_with_address("127.0.0.1")?,
+                recorded_handle(),
+            )),
+        }
+    }
+}
+
+/// Scenario: readiness through provider polling and a listening loopback SSH
+/// port, for both the synthetic and the recorded listing shape.
+///
+/// Invariant: the snapshot maps to the loopback address, the SSH probe reaches
+/// the listener, and polling stops at the empty page. The recorded shape adds
+/// a root entry with no `name` and `size: null`, which must not change the
+/// readiness outcome.
 #[rstest]
+#[case::synthetic(ReadinessListing::Synthetic)]
+#[case::recorded(ReadinessListing::Recorded)]
 #[tokio::test]
 async fn wait_for_ready_fetches_and_checks_ssh(
     mut backend_fixture: ScalewayBackend,
-    handle: InstanceHandle,
+    #[case] listing: ReadinessListing,
 ) -> Result<()> {
+    let (reply, handle) = listing.case()?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let stub = StubApi::start(vec![listed_instance(), empty_list()]).await?;
+    let stub = StubApi::start(vec![reply, empty_list()]).await?;
     backend_fixture.instance_api_base.clone_from(&stub.base_url);
     backend_fixture.ssh_port = address.port();
     backend_fixture.wait_timeout = Duration::from_secs(2);

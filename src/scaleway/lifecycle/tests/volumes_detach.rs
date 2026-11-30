@@ -128,53 +128,54 @@ async fn detach_volume_reports_a_rejected_instance_read(
     Ok(())
 }
 
-/// Scenario: detaching when the instance reports no root volume.
-///
-/// Invariant: the detach stops with `VolumeNotFound` after the read and before
-/// the PATCH, so an unexpected provider shape cannot clear every index.
-#[rstest]
-#[tokio::test]
-async fn detach_volume_rejects_an_instance_without_a_root_volume(
-    backend_fixture: ScalewayBackend,
-    handle: InstanceHandle,
-) -> Result<()> {
-    let (result, requests) = with_stub(
-        backend_fixture,
-        vec![rootless_instance()?],
-        async |backend| backend.detach_volume(&handle, "vol-cache").await,
-    )
-    .await?;
-    let error = result.expect_err("an instance without a root volume cannot be detached");
-    assert!(
-        matches!(error, ScalewayBackendError::VolumeNotFound { ref volume_id, .. } if volume_id == "0"),
-        "{error:?}"
-    );
-    assert_eq!(requests.len(), 1);
-    Ok(())
+/// How a case breaks the root entry the detach must preserve.
+#[derive(Clone, Copy)]
+enum BrokenRoot {
+    /// The instance reports no volume at index `"0"` at all.
+    Absent,
+    /// Index `"0"` carries an entry without the fields a detach needs.
+    Malformed,
 }
 
-/// Scenario: index `"0"` is present but malformed.
+impl BrokenRoot {
+    /// Builds the instance reply this case needs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the fixture cannot be read or encoded.
+    fn reply(self) -> Result<Reply> {
+        match self {
+            Self::Absent => rootless_instance(),
+            Self::Malformed => instance_with_root(serde_json::json!({"boot": true})),
+        }
+    }
+}
+
+/// Scenario: the root entry a detach must preserve is absent or malformed.
 ///
-/// Invariant: the detach stops with `VolumeNotFound` after the read and before
-/// the PATCH, so an unexpected shape cannot clear every index.
+/// Invariant: the detach stops with `VolumeNotFound` for index `"0"` after the
+/// read and before the PATCH, so an unexpected provider shape cannot clear
+/// every index.
 #[rstest]
+#[case::absent(BrokenRoot::Absent)]
+#[case::malformed(BrokenRoot::Malformed)]
 #[tokio::test]
-async fn detach_volume_rejects_a_malformed_root_volume(
+async fn detach_volume_rejects_a_missing_or_malformed_root_volume(
     backend_fixture: ScalewayBackend,
     handle: InstanceHandle,
+    #[case] broken: BrokenRoot,
 ) -> Result<()> {
-    let malformed = instance_with_root(serde_json::json!({"boot": true}))?;
-    let (result, requests) = with_stub(backend_fixture, vec![malformed], async |backend| {
+    let (result, requests) = with_stub(backend_fixture, vec![broken.reply()?], async |backend| {
         backend.detach_volume(&handle, "vol-cache").await
     })
     .await?;
 
-    let error = result.expect_err("a malformed root entry cannot be detached");
+    let error = result.expect_err("a root entry that cannot be read is not detached");
     assert!(
         matches!(error, ScalewayBackendError::VolumeNotFound { ref volume_id, .. } if volume_id == "0"),
         "{error:?}"
     );
-    assert_eq!(requests.len(), 1);
+    assert_eq!(requests.len(), 1, "no PATCH may follow the read");
     assert!(only_request(&requests)?.starts_with("GET "));
     Ok(())
 }
