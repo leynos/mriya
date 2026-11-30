@@ -23,8 +23,55 @@ use std::{
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::process::{completed_in_time, forward_stream};
+use super::process::{ForwarderWait, completed_in_time, forward_stream, join_forwarder};
 use crate::sync::SyncError;
+
+/// Builds an already-finished forwarder and the wait that observes it.
+fn finished_forwarder(
+    deadline: Instant,
+) -> (
+    std::thread::JoinHandle<Result<String, SyncError>>,
+    ForwarderWait<'static>,
+) {
+    let handle = std::thread::spawn(|| Ok(String::from("captured")));
+    while !handle.is_finished() {
+        std::thread::yield_now();
+    }
+    let wait = ForwarderWait {
+        program: "scripted",
+        stream_name: "stdout",
+        deadline: Some(deadline),
+        group: None,
+    };
+    (handle, wait)
+}
+
+/// A finished forwarder observed inside the deadline yields its capture.
+#[test]
+fn a_finished_forwarder_before_the_deadline_is_accepted() {
+    let (handle, wait) = finished_forwarder(Instant::now() + Duration::from_secs(30));
+
+    let captured = join_forwarder(Some(handle), &wait)
+        .expect("a finished forwarder inside the deadline should be accepted");
+    assert_eq!(captured, "captured");
+}
+
+/// A finished forwarder observed at the deadline is rejected.
+///
+/// This is the branch the polling loop could otherwise accept without a kill:
+/// the forwarder is already finished when the deadline check runs.
+#[test]
+fn a_finished_forwarder_observed_at_the_deadline_is_rejected() {
+    let (handle, wait) = finished_forwarder(Instant::now());
+
+    assert!(
+        matches!(
+            join_forwarder(Some(handle), &wait),
+            Err(SyncError::DeadlineExceeded { .. })
+        ),
+        "an observation at the deadline must not be a success"
+    );
+}
 
 /// A completion observed strictly before the deadline is accepted; one
 /// observed at or after it is not.

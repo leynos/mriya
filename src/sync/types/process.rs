@@ -106,7 +106,7 @@ pub(super) fn forward_stream(
 /// pipe can keep it open after the direct child has exited, and joining
 /// without a bound would let that descendant hold the attempt past its
 /// lifetime.
-fn join_forwarder(
+pub(super) fn join_forwarder(
     handle: Option<thread::JoinHandle<Result<String, SyncError>>>,
     wait: &ForwarderWait<'_>,
 ) -> Result<String, SyncError> {
@@ -150,15 +150,15 @@ fn join_forwarder(
 }
 
 /// The context a bounded forwarder join needs.
-struct ForwarderWait<'a> {
+pub(super) struct ForwarderWait<'a> {
     /// Command the forwarder belongs to.
-    program: &'a str,
+    pub(super) program: &'a str,
     /// Which stream the forwarder reads, for the panic message.
-    stream_name: &'a str,
+    pub(super) stream_name: &'a str,
     /// Absolute deadline the join must not exceed.
-    deadline: Option<Instant>,
+    pub(super) deadline: Option<Instant>,
     /// Process group to stop when the deadline passes.
-    group: Option<u32>,
+    pub(super) group: Option<u32>,
 }
 
 /// Waits a short, bounded time for a forwarder after its pipes were closed.

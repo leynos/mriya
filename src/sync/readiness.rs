@@ -315,7 +315,16 @@ impl<R: CommandRunner> Syncer<R> {
         while let Some(attempt_deadline) = next_attempt_deadline(deadline) {
             attempts += 1;
             match self.probe_until_with_env(networking, attempt_deadline, env) {
-                Ok(output) if output.exit_code == Some(0) => return Ok(()),
+                // A runner that ignores the per-call deadline can still return
+                // success after the gate's budget is spent. That is a timeout,
+                // not readiness within the deadline, so remote work must not
+                // start on it.
+                Ok(output)
+                    if output.exit_code == Some(0) && next_attempt_deadline(deadline).is_some() =>
+                {
+                    return Ok(());
+                }
+                Ok(output) if output.exit_code == Some(0) => break,
                 Ok(output) => last_probe = Some(ProbeFailure::from_output(&output)),
                 Err(SyncError::DeadlineExceeded { .. }) => break,
                 Err(source) => return Err(SshReadinessError::Command { source }),

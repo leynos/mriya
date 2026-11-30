@@ -187,6 +187,54 @@ async fn an_early_runner_deadline_reports_the_elapsed_time(
     );
 }
 
+/// A runner that ignores the deadline and reports success after the budget.
+#[derive(Clone, Debug, Default)]
+struct LateSuccessRunner;
+
+impl CommandRunner for LateSuccessRunner {
+    fn run(&self, _program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        // The default `run_until` calls this method, so sleeping past the
+        // gate's budget models a runner that honours no per-call deadline and
+        // then reports success outside it.
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(CommandOutput {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
+}
+
+/// A success returned after the gate deadline is not accepted as readiness.
+#[rstest]
+#[tokio::test]
+async fn a_success_returned_after_the_deadline_is_not_acceptance(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let syncer = Syncer::new(base_config, LateSuccessRunner).expect("config should validate");
+    let policy = SshReadinessPolicy::new(Duration::from_millis(1), Duration::from_millis(20));
+
+    let err = syncer
+        .wait_for_authenticated_ssh(&networking, policy)
+        .await
+        .expect_err("a success observed after the deadline must not be accepted");
+
+    match &err {
+        SshReadinessError::Timeout(timeout) => {
+            assert_eq!(timeout.attempts, 1, "the late success ends the gate");
+            assert!(
+                timeout.elapsed >= Duration::from_millis(50),
+                "the elapsed time must show the overrun: {:?}",
+                timeout.elapsed
+            );
+        }
+        other @ SshReadinessError::Command { .. } => {
+            panic!("expected a timeout, got {other:?}")
+        }
+    }
+}
+
 /// No attempt starts once the overall deadline has passed.
 #[rstest]
 #[tokio::test(start_paused = true)]
