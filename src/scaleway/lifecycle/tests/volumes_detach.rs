@@ -143,13 +143,32 @@ impl BrokenRoot {
             Self::Malformed => instance_with_root(serde_json::json!({"boot": true})),
         }
     }
+
+    /// Asserts the error distinguishes this case from the other.
+    fn assert_rejected(self, error: &ScalewayBackendError) {
+        match self {
+            Self::Absent => assert!(
+                matches!(error, ScalewayBackendError::VolumeNotFound { volume_id, .. } if volume_id == "0"),
+                "{error:?}"
+            ),
+            Self::Malformed => assert!(
+                matches!(
+                    error,
+                    ScalewayBackendError::BootVolumeInvalid { message }
+                        if message.contains("could not be decoded")
+                ),
+                "{error:?}"
+            ),
+        }
+    }
 }
 
 /// Scenario: the root entry a detach must preserve is absent or malformed.
 ///
-/// Invariant: the detach stops with `VolumeNotFound` for index `"0"` after the
-/// read and before the PATCH, so an unexpected provider shape cannot clear
-/// every index.
+/// Invariant: an absent index `"0"` reports `VolumeNotFound`, while a malformed
+/// one reports `BootVolumeInvalid` with the decoding reason. Both stop after
+/// the read and before the PATCH, so an unexpected provider shape cannot clear
+/// every index or be misreported as absence.
 #[rstest]
 #[case::absent(BrokenRoot::Absent)]
 #[case::malformed(BrokenRoot::Malformed)]
@@ -165,10 +184,7 @@ async fn detach_volume_rejects_a_missing_or_malformed_root_volume(
     .await?;
 
     let error = result.expect_err("a root entry that cannot be read is not detached");
-    assert!(
-        matches!(error, ScalewayBackendError::VolumeNotFound { ref volume_id, .. } if volume_id == "0"),
-        "{error:?}"
-    );
+    broken.assert_rejected(&error);
     assert_eq!(requests.len(), 1, "no PATCH may follow the read");
     assert!(only_request(&requests)?.starts_with("GET "));
     Ok(())

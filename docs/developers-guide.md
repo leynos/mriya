@@ -496,6 +496,24 @@ distinct boundary, and each publishes only what its parent needs:
   helper that reads a missing or null field as its default. It is used only for
   fields with a safe default; `id` and `state` stay required.
 
+- `src/scaleway/lifecycle/root_capture.rs` decodes only the selected boot
+  entry. A selected entry that cannot be decoded maps to `BootVolumeInvalid`; a
+  response with no boot entry maps to `BootVolumeMismatch::Missing`. The
+  failure happens after the handle exists, so the create compensation path
+  deletes the server.
+
+- `src/scaleway/lifecycle/volume_detach.rs` decodes only index `"0"`. An
+  absent entry returns `VolumeNotFound`; a malformed one returns
+  `BootVolumeInvalid` with the decoding reason. Both stop before the PATCH, so
+  an unexpected shape cannot clear every index or be misreported as absence.
+
+- `CreatedServer` in `src/scaleway/lifecycle/create.rs` holds `volumes` as raw
+  `serde_json::Value` entries. `boot_volume()` selects the first entry with
+  `boot: true`, otherwise index `"0"`, and returns a `Result`: it decodes only
+  the selected entry and reports a malformed one. `CreatedPublicIp.address` is
+  an `Option<String>`, so a routed response without an address maps to no
+  address.
+
 - `src/janitor/scw.rs` holds the `scw` command runner, JSON list parsing, and
   the four resource operations `list_servers`, `delete_server`, `list_volumes`,
   and `delete_volume`, all `pub(super)`. `janitor/mod.rs` keeps the sweep
