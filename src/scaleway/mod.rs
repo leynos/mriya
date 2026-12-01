@@ -1,6 +1,7 @@
 //! Scaleway backend implementation of the instance lifecycle.
 
 mod backend_impl;
+mod boot_volume_mismatch;
 mod error;
 mod lifecycle;
 mod types;

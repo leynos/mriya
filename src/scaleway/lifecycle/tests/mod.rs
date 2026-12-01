@@ -296,6 +296,8 @@ mod instances;
 
 mod instances_observation;
 
+mod instances_sbs;
+
 mod network;
 
 mod preflight;

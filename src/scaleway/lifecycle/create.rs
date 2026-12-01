@@ -34,7 +34,6 @@ use crate::{
     scaleway::types::{Action, Zone},
 };
 
-
 /// Wrapper for the server object returned by a successful create call.
 ///
 /// Public within the crate so the decoder in `boot_capture` can name it.
@@ -332,5 +331,3 @@ pub(in crate::scaleway) fn reported_volume_type(volume: &CreatedVolume) -> Optio
         .as_deref()
         .and_then(|value| crate::scaleway::parse_volume_type(value).ok())
 }
-// weave: run 'weave explain src/scaleway/lifecycle/create.rs' for per-hunk detail, 'weave check' to verify your resolution
-// weave: run 'weave explain src/scaleway/lifecycle/create.rs' for per-hunk detail, 'weave check' to verify your resolution

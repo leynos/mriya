@@ -9,9 +9,11 @@ client does not read.
 > [!IMPORTANT]
 > These are **reconstructed**, not captured, fixtures. No Scaleway credentials
 > were available where they were written, so live capture is outstanding. The
-> `-recorded` suffix names the shape they model, not their provenance. Issue
+> `-recorded` suffix names the shape they model, not their provenance. With
+> [#176](https://github.com/leynos/mriya/issues/176) landed, credentials are
+> now the only blocker for the capture procedure below; issue
 > [#177](https://github.com/leynos/mriya/issues/177) keeps the live-capture
-> criterion open until the procedure below is run.
+> criterion open until it is run.
 
 ## Intended capture
 
