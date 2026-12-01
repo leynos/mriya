@@ -247,56 +247,88 @@ pub(super) fn decode_server_volumes(stdout: &str) -> Result<ServerVolumes, Janit
             ),
         });
     };
-    Ok(partition_volumes(volume_set))
+    partition_volumes(volume_set)
 }
 
 /// Splits a server's volume map into its root and non-root volumes.
 ///
 /// The provider's `boot` flag is preferred; index `"0"` is the documented
 /// fallback when no entry carries the flag.
-fn partition_volumes(volume_set: super::types::VolumeSet) -> ServerVolumes {
+fn partition_volumes(volume_set: super::types::VolumeSet) -> Result<ServerVolumes, JanitorError> {
     match volume_set {
         super::types::VolumeSet::Map(by_index) => partition_volume_map(by_index),
-        super::types::VolumeSet::List(list) => {
-            let root_entry = list.iter().find(|volume| volume.boot);
-            let root = root_entry.map(|volume| volume.id.clone());
-            let root_type = root_entry.and_then(|volume| volume.volume_type.clone());
-            let non_root = list
-                .into_iter()
-                .filter(|volume| Some(&volume.id) != root.as_ref())
-                .map(|volume| volume.id)
-                .collect();
-            ServerVolumes {
-                root,
-                root_type,
-                non_root,
-            }
-        }
+        super::types::VolumeSet::List(list) => partition_volume_list(list),
+    }
+}
+
+/// Splits a list-form inventory, refusing an ambiguous one.
+///
+/// A server always boots from exactly one volume. If the CLI omits the `boot`
+/// flag, every entry would otherwise look like a cache and the sweep could
+/// detach the root, so an ambiguous list is an error rather than a guess.
+fn partition_volume_list(
+    list: Vec<super::types::VolumeRef>,
+) -> Result<ServerVolumes, JanitorError> {
+    let mut roots = list.iter().filter(|volume| volume.boot);
+    let Some(root_entry) = roots.next() else {
+        return Err(ambiguous_inventory(
+            "the attachment list has no boot volume",
+        ));
+    };
+    if roots.next().is_some() {
+        return Err(ambiguous_inventory(
+            "the attachment list names more than one boot volume",
+        ));
+    }
+    let root = Some(root_entry.id.clone());
+    let root_type = root_entry.volume_type.clone();
+    let non_root = list
+        .into_iter()
+        .filter(|volume| Some(&volume.id) != root.as_ref())
+        .map(|volume| volume.id)
+        .collect();
+    Ok(ServerVolumes {
+        root,
+        root_type,
+        non_root,
+    })
+}
+
+/// Builds the error for an inventory that cannot name a single root.
+fn ambiguous_inventory(message: &str) -> JanitorError {
+    JanitorError::Parse {
+        resource: String::from("server"),
+        message: String::from(message),
     }
 }
 
 /// Partitions the API's keyed-by-index volume map.
 fn partition_volume_map(
     volumes: std::collections::HashMap<String, super::types::VolumeRef>,
-) -> ServerVolumes {
+) -> Result<ServerVolumes, JanitorError> {
     let mut entries: Vec<(String, super::types::VolumeRef)> = volumes.into_iter().collect();
     entries.sort_by(|left, right| compare_indexes(&left.0, &right.0));
     let root_entry = entries
         .iter()
         .find(|(_, volume)| volume.boot)
         .or_else(|| entries.iter().find(|(index, _)| index == "0"));
-    let root = root_entry.map(|(_, volume)| volume.id.clone());
-    let root_type = root_entry.and_then(|(_, volume)| volume.volume_type.clone());
+    let Some((_, root_volume)) = root_entry else {
+        return Err(ambiguous_inventory(
+            "the volume map names no boot volume or index 0",
+        ));
+    };
+    let root = Some(root_volume.id.clone());
+    let root_type = root_volume.volume_type.clone();
     let non_root = entries
         .into_iter()
         .filter(|(_, volume)| Some(&volume.id) != root.as_ref())
         .map(|(_, volume)| volume.id)
         .collect();
-    ServerVolumes {
+    Ok(ServerVolumes {
         root,
         root_type,
         non_root,
-    }
+    })
 }
 
 /// Orders attachment indexes numerically, with non-numeric keys last.

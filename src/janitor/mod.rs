@@ -326,6 +326,8 @@ fn has_tag(tags: &[String], tag: &str) -> bool { tags.iter().any(|existing| exis
 #[cfg(test)]
 mod expired_residual_tests;
 #[cfg(test)]
+mod expired_retry_tests;
+#[cfg(test)]
 mod expired_tests;
 #[cfg(test)]
 mod expired_tests_support;

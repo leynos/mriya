@@ -50,18 +50,49 @@ fn main() -> Result<(), String> {
     };
     let janitor = Janitor::with_process_runner(config.with_dry_run(cli.dry_run));
     let summary = janitor.sweep().map_err(|err| err.to_string())?;
-    writeln!(
-        std::io::stdout(),
+    writeln!(std::io::stdout(), "{}", format_summary(&summary)).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// Renders one sweep summary as the CLI's single output line.
+fn format_summary(summary: &mriya::janitor::SweepSummary) -> String {
+    format!(
         concat!(
             "janitor sweep complete: matched_servers={}, deleted_servers={}, ",
-            "deleted_volumes={}, skipped_servers={}, dry_run={}"
+            "matched_volumes={}, deleted_volumes={}, skipped_servers={}, dry_run={}"
         ),
         summary.matched_servers,
         summary.deleted_servers,
+        summary.matched_volumes,
         summary.deleted_volumes,
         summary.skipped_servers,
         summary.dry_run
     )
-    .map_err(|err| err.to_string())?;
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    //! CLI output formatting.
+
+    use mriya::janitor::SweepSummary;
+
+    use super::format_summary;
+
+    #[test]
+    fn the_summary_reports_matched_and_deleted_volumes() {
+        let summary = SweepSummary {
+            matched_servers: 2,
+            deleted_servers: 2,
+            matched_volumes: 3,
+            deleted_volumes: 2,
+            skipped_servers: 0,
+            dry_run: true,
+        };
+
+        let line = format_summary(&summary);
+
+        assert!(line.contains("matched_volumes=3"), "{line}");
+        assert!(line.contains("deleted_volumes=2"), "{line}");
+        assert!(line.contains("dry_run=true"), "{line}");
+    }
 }

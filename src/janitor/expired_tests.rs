@@ -259,6 +259,31 @@ fn a_dry_run_reports_tagged_orphan_volumes_without_deleting() {
 }
 
 #[test]
+fn a_list_inventory_without_a_boot_flag_is_refused() {
+    let result = decode_server_volumes(r#"{"volumes":[{"id":"vol-one"},{"id":"vol-two"}]}"#);
+
+    let err = result.expect_err("an ambiguous list must not decode");
+    assert!(err.to_string().contains("no boot volume"), "{err}");
+}
+
+#[test]
+fn an_empty_list_inventory_is_refused() {
+    let result = decode_server_volumes(r#"{"volumes":[]}"#);
+
+    assert!(result.is_err(), "an empty inventory must not decode");
+}
+
+#[test]
+fn a_map_inventory_falls_back_to_index_zero() {
+    let volumes =
+        decode_server_volumes(r#"{"volumes":{"0":{"id":"vol-root"},"1":{"id":"vol-cache"}}}"#)
+            .expect("the documented index fallback should decode");
+
+    assert_eq!(volumes.root.as_deref(), Some("vol-root"));
+    assert_eq!(volumes.non_root, vec![String::from("vol-cache")]);
+}
+
+#[test]
 fn a_server_detail_without_volumes_is_refused() {
     let result = decode_server_volumes(r#"{"id":"srv-1"}"#);
 

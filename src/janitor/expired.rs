@@ -104,14 +104,22 @@ impl<R: CommandRunner> Janitor<R> {
             .filter(|server| is_expired_server(server, now))
             .map(|server| server_label(&server))
             .collect::<Vec<_>>();
-        let (remaining_roots, matched_volumes) = self.reclaim_and_report(&root_volumes, now)?;
+        // A tagged root can belong to a server whose deletion failed or was
+        // interrupted. Until no expired server remains, reclaiming volumes
+        // could delete a boot disk under a live guest, so wait for a later
+        // sweep in that case.
+        let (remaining_roots, matched_volumes, deleted_volumes) = if remaining_servers.is_empty() {
+            self.reclaim_and_report(&root_volumes, now)?
+        } else {
+            (Vec::new(), 0, 0)
+        };
 
         let no_resources = remaining_servers.is_empty() && remaining_roots.is_empty();
         if no_resources && failures.is_empty() {
             return Ok(SweepSummary {
                 matched_servers: matched.len(),
                 deleted_servers,
-                deleted_volumes: 0,
+                deleted_volumes,
                 matched_volumes,
                 skipped_servers,
                 dry_run: false,
@@ -239,7 +247,7 @@ impl<R: CommandRunner> Janitor<R> {
         &self,
         root_volumes: &BTreeMap<String, Option<String>>,
         now_unix_seconds: u64,
-    ) -> Result<(Vec<String>, usize), JanitorError> {
+    ) -> Result<(Vec<String>, usize, usize), JanitorError> {
         let local = self.list_local_volumes()?;
         let block = self.list_volumes()?;
         let targets = local
@@ -249,21 +257,23 @@ impl<R: CommandRunner> Janitor<R> {
             .filter(|(_, volume)| self.is_reclaimable(root_volumes, volume, now_unix_seconds))
             .collect::<Vec<_>>();
         if targets.is_empty() {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), 0, 0));
         }
 
         let mut failures = Vec::new();
+        let mut deleted_volumes = 0;
         for (kind, volume) in &targets {
             let deleted = match kind {
                 RootKind::Local => self.delete_local_volume(volume),
                 RootKind::Block => self.delete_volume(volume),
             };
-            if let Err(err) = deleted {
-                failures.push(format!(
+            match deleted {
+                Ok(_) => deleted_volumes += 1,
+                Err(err) => failures.push(format!(
                     "{} (run {}): could not delete the residual root: {err}",
                     volume_label(volume),
                     owning_run(root_volumes, &volume.id)
-                ));
+                )),
             }
         }
 
@@ -281,7 +291,7 @@ impl<R: CommandRunner> Janitor<R> {
             })
             .collect::<Vec<_>>();
         remaining.append(&mut failures);
-        Ok((remaining, targets.len()))
+        Ok((remaining, targets.len(), deleted_volumes))
     }
 
     /// Reports whether one listed volume belongs to this sweep and may be
