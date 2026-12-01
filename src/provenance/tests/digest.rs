@@ -33,6 +33,29 @@ fn assert_canonical(digest: &TreeDigest) {
 
 #[cfg(unix)]
 #[test]
+fn a_special_entry_is_recorded_as_other() {
+    let dir = temp_dir();
+    let fifo = dir.path().join("fifo");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo should run");
+    assert!(status.success(), "mkfifo should create the fixture");
+
+    let digest = digest_tree(&utf8(&dir)).expect("the tree should digest");
+    let entry = digest
+        .entries
+        .iter()
+        .find(|entry| entry.path == "fifo")
+        .expect("the special entry");
+
+    assert_eq!(entry.kind, EntryKind::Other);
+    assert_eq!(entry.size, 0);
+    assert!(entry.sha256.is_none());
+}
+
+#[cfg(unix)]
+#[test]
 fn distinct_non_utf8_symlink_targets_change_the_digest() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
 

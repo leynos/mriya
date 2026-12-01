@@ -152,6 +152,7 @@ impl<R: CommandRunner> Janitor<R> {
     pub(super) fn count_expired_orphans(
         &self,
         now_unix_seconds: u64,
+        attached: &BTreeSet<String>,
     ) -> Result<usize, JanitorError> {
         let local = self.list_local_volumes()?;
         let block = self.list_volumes()?;
@@ -159,7 +160,9 @@ impl<R: CommandRunner> Janitor<R> {
             .iter()
             .chain(block.iter())
             .filter(|volume| {
-                !self.is_excluded(&volume.id) && is_expired_orphan(volume, now_unix_seconds)
+                !self.is_excluded(&volume.id)
+                    && !attached.contains(volume.id.as_str())
+                    && is_expired_orphan(volume, now_unix_seconds)
             })
             .count())
     }

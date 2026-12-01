@@ -161,3 +161,81 @@ fn an_untracked_name_containing_an_arrow_is_recorded_whole() {
         identity.dirty_paths
     );
 }
+
+#[test]
+fn a_rename_record_contributes_both_paths() {
+    let dir = temp_dir();
+    let path = utf8(&dir);
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(0), "abc123\n", "");
+    runner.push_output(Some(0), "R  old.txt\0new.txt\0?? extra.txt\0", "");
+    runner.push_output(Some(0), "abc123\n", "");
+    runner.push_output(Some(0), "", "");
+
+    let probe = probe_git_identity(&runner, &path);
+    let identity = probe.identity.expect("the scripted probe should succeed");
+
+    assert_eq!(identity.dirty_count, 3);
+    for expected in ["old.txt", "new.txt", "extra.txt"] {
+        assert!(
+            identity.dirty_paths.iter().any(|dirty| dirty == expected),
+            "missing {expected}: {:?}",
+            identity.dirty_paths
+        );
+    }
+}
+
+#[rstest::rstest]
+#[case::non_utf8_path(&[(0, "abc123\n", ""), (0, " M bad-\u{FFFD}.txt\0", "")], "not valid UTF-8")]
+#[case::empty_head(&[(0, "\n", "")], "returned nothing")]
+fn an_unusable_probe_reports_why(#[case] responses: &[(i32, &str, &str)], #[case] fragment: &str) {
+    let dir = temp_dir();
+    let path = utf8(&dir);
+    let runner = ScriptedRunner::new();
+    for (code, stdout, stderr) in responses {
+        runner.push_output(Some(*code), *stdout, *stderr);
+    }
+
+    let probe = probe_git_identity(&runner, &path);
+
+    assert!(probe.identity.is_none());
+    let reason = probe
+        .unavailable_reason
+        .expect("the probe should explain the rejection");
+    assert!(reason.contains(fragment), "{reason}");
+}
+
+#[test]
+fn a_ref_resolves_to_its_full_commit() {
+    let dir = temp_dir();
+    let path = utf8(&dir);
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(0), "abc123\n", "");
+
+    let commit = crate::provenance::git::resolve_commit(&runner, &path, "HEAD")
+        .expect("the ref should resolve");
+
+    assert_eq!(commit, "abc123");
+}
+
+#[rstest::rstest]
+#[case::empty_output(0, "\n", "")]
+#[case::failed_lookup(1, "", "unknown revision")]
+fn an_unusable_ref_resolution_is_reported_as_missing(
+    #[case] code: i32,
+    #[case] stdout: &str,
+    #[case] stderr: &str,
+) {
+    let dir = temp_dir();
+    let path = utf8(&dir);
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(code), stdout, stderr);
+
+    let err = crate::provenance::git::resolve_commit(&runner, &path, "no-such-ref")
+        .expect_err("an unusable resolution must fail");
+
+    assert!(
+        matches!(err, crate::provenance::ProvenanceError::RefNotFound { .. }),
+        "{err:?}"
+    );
+}

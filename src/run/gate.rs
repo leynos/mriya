@@ -172,3 +172,92 @@ impl RunGate {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Gate and stop classification.
+
+    use std::time::{Duration, Instant};
+
+    use super::{Cancellation, RunGate, RunStop};
+    use crate::provenance::RunStatus;
+
+    #[test]
+    fn a_cancellation_flag_is_shared_between_clones() {
+        let cancellation = Cancellation::new();
+        let clone = cancellation.clone();
+        assert!(!cancellation.is_cancelled());
+
+        clone.cancel();
+
+        assert!(cancellation.is_cancelled());
+    }
+
+    #[test]
+    fn a_stop_reports_its_status_and_message() {
+        for (stop, status, fragment) in [
+            (RunStop::Interrupted, RunStatus::Interrupted, "interrupted"),
+            (RunStop::Expired, RunStatus::Expired, "expired"),
+        ] {
+            assert_eq!(stop.status(), status);
+            assert!(stop.message("before sync").contains(fragment));
+        }
+    }
+
+    #[test]
+    fn a_stop_becomes_the_matching_error() {
+        let interrupted: crate::run::RunError<crate::backend::BackendError> =
+            RunStop::Interrupted.into_error(String::from("stopped"));
+        assert!(matches!(
+            interrupted,
+            crate::run::RunError::Interrupted { .. }
+        ));
+
+        let expired: crate::run::RunError<crate::backend::BackendError> =
+            RunStop::Expired.into_error(String::from("stopped"));
+        assert!(matches!(expired, crate::run::RunError::Expired { .. }));
+    }
+
+    #[test]
+    fn a_gate_with_no_deadline_has_no_deadline() {
+        let gate = RunGate::new(None, None);
+
+        assert!(gate.deadline().is_none());
+        assert!(!gate.is_cancelled());
+        assert!(gate.stop().is_none());
+    }
+
+    #[test]
+    fn a_passed_deadline_stops_as_expired() {
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("a past instant");
+
+        assert_eq!(
+            RunGate::new(Some(past), None).stop(),
+            Some(RunStop::Expired)
+        );
+    }
+
+    #[test]
+    fn a_future_deadline_does_not_stop() {
+        let future = Instant::now()
+            .checked_add(Duration::from_secs(60))
+            .expect("a future instant");
+
+        assert!(RunGate::new(Some(future), None).stop().is_none());
+    }
+
+    #[test]
+    fn cancellation_takes_precedence_over_expiry() {
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("a past instant");
+        let cancellation = Cancellation::new();
+        cancellation.cancel();
+
+        let gate = RunGate::new(Some(past), Some(cancellation));
+
+        assert_eq!(gate.stop(), Some(RunStop::Interrupted));
+    }
+}

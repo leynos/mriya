@@ -52,6 +52,35 @@ fn scenario_cancel_during_preparation(compare_context_result: CompareContextResu
     drop(compare_context_result);
 }
 
+#[scenario(path = "tests/features/compare.feature", name = "Fail during creation")]
+fn scenario_fail_creation(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Fail during readiness"
+)]
+fn scenario_fail_readiness(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Fail during an arm transfer"
+)]
+fn scenario_fail_transfer(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Cancel between invocations"
+)]
+fn scenario_cancel_between(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
 #[scenario(
     path = "tests/features/compare.feature",
     name = "Expire before provisioning"

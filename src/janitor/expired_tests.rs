@@ -209,6 +209,7 @@ fn expired_sweep_dry_run_reports_without_deleting() {
         )]),
         "",
     );
+    runner.push_output(Some(0), expired_server_detail(), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 
@@ -221,8 +222,8 @@ fn expired_sweep_dry_run_reports_without_deleting() {
     assert!(summary.dry_run);
     assert_eq!(
         runner.invocations().len(),
-        3,
-        "a dry run lists servers and both volume families"
+        4,
+        "a dry run lists servers, their attachments and both volume families"
     );
 }
 

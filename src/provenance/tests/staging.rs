@@ -250,6 +250,23 @@ fn the_archive_tools_receive_escaped_argument_vectors() {
 }
 
 #[test]
+fn a_ref_staging_scripted_failure_does_not_leave_a_record() {
+    let repo = temp_dir();
+    let repo_path = utf8(&repo);
+    let runner = ScriptedRunner::new();
+    // The staging-directory probe succeeds; the commit lookup fails.
+    runner.push_output(Some(0), repo_path.as_str(), "");
+    runner.push_output(Some(1), "", "unknown revision");
+
+    let result = stage_ref(&repo_path, "HEAD", &runner);
+
+    assert!(
+        matches!(result, Err(ProvenanceError::RefNotFound { .. })),
+        "a failed ref lookup must be reported as a missing ref: {result:?}"
+    );
+}
+
+#[test]
 fn a_ref_stages_a_committed_ignored_file() {
     let repo = temp_dir();
     let repo_path = utf8(&repo);

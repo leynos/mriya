@@ -42,6 +42,10 @@ struct Counters {
     destroy_calls: u32,
     /// Whether destroy should fail.
     fail_destroy: bool,
+    /// Whether create should fail.
+    fail_create: bool,
+    /// Whether readiness should fail.
+    fail_wait: bool,
 }
 
 impl CountingBackend {
@@ -54,6 +58,12 @@ impl CountingBackend {
 
     /// Makes the next teardown fail.
     pub fn fail_on_destroy(&self) { self.lock().fail_destroy = true; }
+
+    /// Makes the next create fail.
+    pub fn fail_on_create(&self) { self.lock().fail_create = true; }
+
+    /// Makes the next readiness wait fail.
+    pub fn fail_on_wait(&self) { self.lock().fail_wait = true; }
 
     /// Returns the number of create calls.
     pub fn create_calls(&self) -> u32 { self.lock().create_calls }
@@ -75,6 +85,12 @@ pub enum CountingBackendError {
     /// The scenario asked teardown to fail.
     #[error("destroy failure")]
     Destroy,
+    /// The scenario asked creation to fail.
+    #[error("create failure")]
+    Create,
+    /// The scenario asked readiness to fail.
+    #[error("readiness failure")]
+    Wait,
 }
 
 impl Backend for CountingBackend {
@@ -98,7 +114,12 @@ impl Backend for CountingBackend {
         _request: &'a InstanceRequest,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
-            self.lock().create_calls += 1;
+            let mut counters = self.lock();
+            counters.create_calls += 1;
+            if counters.fail_create {
+                return Err(CountingBackendError::Create);
+            }
+            drop(counters);
             Ok(InstanceHandle {
                 id: String::from("srv-compare"),
                 zone: String::from("fr-par-1"),
@@ -113,6 +134,9 @@ impl Backend for CountingBackend {
         _handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
         Box::pin(async move {
+            if self.lock().fail_wait {
+                return Err(CountingBackendError::Wait);
+            }
             Ok(InstanceNetworking {
                 public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
                 ssh_port: 22,
@@ -145,6 +169,10 @@ pub struct RecordingRunner {
     workload_marker: Rc<RefCell<Option<String>>>,
     /// Cancellation flag to set when a directory-creation command runs.
     cancel_on_directory: Rc<RefCell<Option<mriya::Cancellation>>>,
+    /// Whether the next rsync transfer should fail.
+    fail_sync: Rc<RefCell<bool>>,
+    /// Cancel after this many workload invocations, when set.
+    cancel_after_workload: Rc<RefCell<Option<(usize, mriya::Cancellation)>>>,
 }
 
 impl RecordingRunner {
@@ -164,6 +192,14 @@ impl RecordingRunner {
     /// Cancels `cancellation` when a directory-creation command runs.
     pub fn cancel_on_directory(&self, cancellation: mriya::Cancellation) {
         *self.cancel_on_directory.borrow_mut() = Some(cancellation);
+    }
+
+    /// Makes the next rsync transfer fail.
+    pub fn fail_sync(&self) { *self.fail_sync.borrow_mut() = true; }
+
+    /// Cancels `cancellation` after the `at`-th workload invocation.
+    pub fn cancel_after_workload(&self, at: usize, cancellation: mriya::Cancellation) {
+        *self.cancel_after_workload.borrow_mut() = Some((at, cancellation));
     }
 
     /// Returns every invocation recorded so far.
@@ -192,31 +228,65 @@ impl CommandRunner for RecordingRunner {
             args: args.to_vec(),
         });
 
-        let creates_directory = args
-            .iter()
-            .any(|arg| arg.to_string_lossy().contains("mkdir -p"));
-        if creates_directory && let Some(cancellation) = self.cancel_on_directory.borrow().as_ref()
-        {
-            cancellation.cancel();
+        self.maybe_cancel_on_directory(args);
+        if let Some(output) = self.scripted_transfer_failure(program) {
+            return Ok(output);
         }
-
-        if self.is_workload(program, args) {
-            let mut count = self.workload_count.borrow_mut();
-            *count += 1;
-            let position = *count;
-            if let Some((at, code)) = *self.fail_workload_at.borrow()
-                && position == at
-            {
-                return Ok(CommandOutput {
-                    code: Some(code),
-                    stdout: String::new(),
-                    stderr: String::new(),
-                });
-            }
+        if let Some(output) = self.scripted_workload_failure(program, args) {
+            return Ok(output);
         }
 
         Ok(CommandOutput {
             code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
+}
+
+impl RecordingRunner {
+    /// Cancels the scenario when a directory-creation command runs.
+    fn maybe_cancel_on_directory(&self, args: &[OsString]) {
+        let creates_directory = args
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains("mkdir -p"));
+        if !creates_directory {
+            return;
+        }
+        if let Some(flag) = self.cancel_on_directory.borrow().as_ref() {
+            flag.cancel();
+        }
+    }
+
+    /// Returns the scripted transfer failure, when one applies.
+    fn scripted_transfer_failure(&self, program: &str) -> Option<CommandOutput> {
+        (program == "rsync" && *self.fail_sync.borrow()).then(|| CommandOutput {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: String::from("transfer failed"),
+        })
+    }
+
+    /// Records one workload invocation and returns its scripted outcome.
+    fn scripted_workload_failure(&self, program: &str, args: &[OsString]) -> Option<CommandOutput> {
+        if !self.is_workload(program, args) {
+            return None;
+        }
+        let mut count = self.workload_count.borrow_mut();
+        *count += 1;
+        let position = *count;
+        drop(count);
+
+        if let Some((at, flag)) = self.cancel_after_workload.borrow().clone()
+            && position == at
+        {
+            flag.cancel();
+        }
+
+        let scripted = *self.fail_workload_at.borrow();
+        let (at, code) = scripted?;
+        (position == at).then(|| CommandOutput {
+            code: Some(code),
             stdout: String::new(),
             stderr: String::new(),
         })

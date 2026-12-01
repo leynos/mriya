@@ -73,20 +73,15 @@ impl<R: CommandRunner> Janitor<R> {
             .config
             .now_unix_seconds
             .unwrap_or_else(current_unix_seconds);
-        let matched = self
-            .list_servers()?
-            .into_iter()
+        let servers = self.list_servers()?;
+        let matched = servers
+            .iter()
             .filter(|server| is_expired_server(server, now))
+            .cloned()
             .collect::<Vec<_>>();
 
         if self.config.dry_run {
-            let matched_volumes = self.count_expired_orphans(now)?;
-            return Ok(SweepSummary {
-                matched_servers: matched.len(),
-                matched_volumes,
-                dry_run: true,
-                ..SweepSummary::default()
-            });
+            return self.dry_run_summary(&servers, matched.len(), now);
         }
 
         let mut deleted_servers = 0;
@@ -139,6 +134,29 @@ impl<R: CommandRunner> Janitor<R> {
                 failures,
             },
         )
+    }
+
+    /// Reports what a real sweep would delete, without deleting anything.
+    fn dry_run_summary(
+        &self,
+        servers: &[ScwServer],
+        matched_servers: usize,
+        now_unix_seconds: u64,
+    ) -> Result<SweepSummary, JanitorError> {
+        let (attached, inventory_failures) = self.attached_volumes(servers);
+        if !inventory_failures.is_empty() {
+            return Err(JanitorError::NotClean {
+                resource_ids: Vec::new(),
+                message: inventory_failures.join("; "),
+            });
+        }
+        let matched_volumes = self.count_expired_orphans(now_unix_seconds, &attached)?;
+        Ok(SweepSummary {
+            matched_servers,
+            matched_volumes,
+            dry_run: true,
+            ..SweepSummary::default()
+        })
     }
 
     /// Records a clean sweep, or reports every resource that remains.

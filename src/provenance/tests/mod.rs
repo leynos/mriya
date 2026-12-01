@@ -11,6 +11,7 @@ use crate::sync::{ProcessCommandRunner, SyncConfig, Syncer};
 mod digest;
 mod git;
 mod manifest;
+mod ref_errors;
 mod staging;
 
 /// Creates a temporary directory usable as a source tree.

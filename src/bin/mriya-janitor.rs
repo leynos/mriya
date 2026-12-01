@@ -96,3 +96,44 @@ mod tests {
         assert!(line.contains("dry_run=true"), "{line}");
     }
 }
+
+#[cfg(test)]
+mod cli_tests {
+    //! Command-line parsing rules.
+
+    use clap::Parser as _;
+
+    use super::Cli;
+
+    #[test]
+    fn an_expired_sweep_needs_no_test_run_id() {
+        let cli = Cli::try_parse_from(["mriya-janitor", "--project-id", "p", "--expired"])
+            .expect("an expired sweep should parse");
+
+        assert!(cli.expired);
+        assert!(cli.test_run_id.is_none());
+    }
+
+    #[test]
+    fn the_default_mode_requires_a_test_run_id() {
+        let err = Cli::try_parse_from(["mriya-janitor", "--project-id", "p"])
+            .expect_err("the default mode must require a test-run id");
+
+        assert!(err.to_string().contains("test-run-id"), "{err}");
+    }
+
+    #[test]
+    fn a_dry_run_requires_the_expired_mode() {
+        let err = Cli::try_parse_from([
+            "mriya-janitor",
+            "--project-id",
+            "p",
+            "--test-run-id",
+            "t",
+            "--dry-run",
+        ])
+        .expect_err("a dry run must be an expired sweep");
+
+        assert!(err.to_string().contains("expired"), "{err}");
+    }
+}

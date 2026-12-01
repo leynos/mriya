@@ -129,6 +129,61 @@ fn rewriting_replaces_the_document_without_leaving_temporary_files() {
 }
 
 #[test]
+fn a_manifest_path_without_a_file_name_is_refused() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("nested").join("");
+    // A trailing separator leaves the path without a usable file name.
+    let err = ManifestWriter::new(utf8(&dir).join("nested/").join("..").join(""))
+        .write(&manifest())
+        .expect_err("a path without a file name must be refused");
+    let _ = path;
+
+    assert!(matches!(
+        err,
+        crate::provenance::ProvenanceError::Manifest { .. }
+    ));
+}
+
+#[test]
+fn writing_into_a_missing_directory_is_refused() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("missing").join("manifest.json");
+
+    let err = ManifestWriter::new(path)
+        .write(&manifest())
+        .expect_err("a missing parent must fail the write");
+
+    assert!(
+        err.to_string().contains("could not open"),
+        "the error must name the directory: {err}"
+    );
+}
+
+#[test]
+fn writing_over_a_directory_is_refused_and_leaves_no_temporary_file() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("manifest.json");
+    cap_std::fs_utf8::Dir::open_ambient_dir(utf8(&dir), cap_std::ambient_authority())
+        .expect("the fixture directory")
+        .create_dir("manifest.json")
+        .expect("the fixture directory target");
+
+    let err = ManifestWriter::new(path.clone())
+        .write(&manifest())
+        .expect_err("a directory destination must fail");
+
+    assert!(matches!(
+        err,
+        crate::provenance::ProvenanceError::Manifest { .. }
+    ));
+    assert_eq!(
+        super::entry_count(dir.path()),
+        1,
+        "the temporary file must be removed after a failed rename"
+    );
+}
+
+#[test]
 fn finishing_a_manifest_records_a_completion_time() {
     let mut manifest = manifest();
 

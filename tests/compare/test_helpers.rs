@@ -66,6 +66,8 @@ pub struct CompareContext {
     pub cancel_before_run: bool,
     /// Whether the scenario cancels after the remote directory is created.
     pub cancel_on_directory: bool,
+    /// Cancel after this many workload invocations, when set.
+    pub cancel_after_workload: Option<usize>,
 }
 
 /// Result type the fixture returns.
@@ -104,6 +106,7 @@ pub fn compare_context_result() -> CompareContextResult {
         manifest: None,
         cancel_before_run: false,
         cancel_on_directory: false,
+        cancel_after_workload: None,
     })
 }
 
@@ -216,6 +219,11 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
             orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation.clone())));
     } else if context.cancel_on_directory {
         context.runner.cancel_on_directory(cancellation.clone());
+        orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
+    } else if let Some(at) = context.cancel_after_workload {
+        context
+            .runner
+            .cancel_after_workload(at, cancellation.clone());
         orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
     }
     let mut manifest = RunManifest::new(

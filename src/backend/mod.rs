@@ -178,3 +178,20 @@ pub trait Backend {
     /// error so the caller can report a possible leak.
     fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error>;
 }
+
+#[cfg(test)]
+mod tests {
+    //! Backend value construction.
+
+    use super::ProvisionedDetails;
+
+    #[test]
+    fn submitted_image_details_leave_provider_fields_unknown() {
+        let details = ProvisionedDetails::from_submitted_image(String::from("img-1"));
+
+        assert_eq!(details.submitted_image_id.as_deref(), Some("img-1"));
+        assert!(details.provider_image_id.is_none());
+        assert!(details.provider_image_name.is_none());
+        assert!(details.reported_commercial_type.is_none());
+    }
+}

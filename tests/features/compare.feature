@@ -54,6 +54,38 @@ Feature: Paired comparison on one VM
     And no arm was transferred
     And the manifest status is "interrupted"
 
+  Scenario: Fail during creation
+    Given a comparison backend and two staged working-tree arms
+    And the comparison backend fails during creation
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison failed
+    And the manifest status is "failed"
+
+  Scenario: Fail during readiness
+    Given a comparison backend and two staged working-tree arms
+    And the comparison backend fails during readiness
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison failed
+    And the manifest status is "failed"
+    And one instance was created and one destroyed
+
+  Scenario: Fail during an arm transfer
+    Given a comparison backend and two staged working-tree arms
+    And the comparison transfer fails
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison failed
+    And the manifest status is "failed"
+    And no workload invocation ran
+    And one instance was created and one destroyed
+
+  Scenario: Cancel between invocations
+    Given a comparison backend and two staged working-tree arms
+    And the comparison is cancelled after "3" invocations
+    When I run a five-pair comparison for "echo ok"
+    Then one instance was created and one destroyed
+    And the comparison stopped after "3" workload invocations
+    And the manifest status is "interrupted"
+
   Scenario: Expire before provisioning
     Given a comparison backend and two staged working-tree arms
     And the comparison request expires before provisioning
