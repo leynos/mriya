@@ -8,10 +8,13 @@ use super::{
     test_helpers::{InitContext, InitContextResult},
 };
 
+/// Volume ID the scripted backend returns from `create_volume`.
+const CREATED_VOLUME_ID: &str = "vol-123";
+
 /// Reports whether teardown ran, targeted the created cache and completed.
 fn teardown_targeted_the_created_cache(init_context: &InitContext) -> bool {
     init_context.backend.teardown_calls() > 0
-        && init_context.backend.teardown_volume_id().is_some()
+        && init_context.backend.teardown_volume_id().as_deref() == Some(CREATED_VOLUME_ID)
         && init_context
             .backend
             .events()

@@ -217,6 +217,32 @@ def test_second_interrupt_reports_manual_cleanup(tmp_path: Path) -> None:
     assert "cleanup remains incomplete" in stderr, stderr
     assert janitor_count(recorded) == 3, recorded
 
+def test_reap_bounded_returns_when_a_grandchild_holds_the_pipes(
+    tmp_path: Path,
+) -> None:
+    """A surviving phase must not keep the helper waiting after a kill."""
+    import os
+    import signal
+    import time
+
+    process = subprocess.Popen(
+        ["bash", "-c", "sleep 30 & wait"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        process.kill()
+        started = time.monotonic()
+        reap_bounded(process, timeout=0.2)
+        assert time.monotonic() - started < 5
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def test_failed_final_sweep_after_a_failed_test_reports_cleanup(tmp_path: Path) -> None:
     """The test failure is preserved, but the failed sweep is still reported."""
     process, calls = start_recipe("test-fail-post-fail", tmp_path)

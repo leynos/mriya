@@ -233,15 +233,14 @@ pub(super) async fn run_flow(harness: &CacheHarness) -> Result<CacheEvidence> {
             // A failure can leave the volume attached to a retained server, so
             // it is not deleted here: the tagged volume is left for the
             // janitor and named in the error instead.
-            Err(anyhow::anyhow!(
+            Err(error.context(format!(
                 concat!(
-                    "{error}; test volume {id} was retained because the failure may ",
-                    "have left it attached; its test-run tag lets the janitor sweep ",
-                    "it once the server is gone"
+                    "test volume {} was retained because the failure may have left ",
+                    "it attached; its test-run tag lets the janitor sweep it once ",
+                    "the server is gone"
                 ),
-                error = error,
-                id = volume.id
-            ))
+                volume.id
+            )))
         }
     }
 }

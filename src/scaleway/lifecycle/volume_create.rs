@@ -162,7 +162,11 @@ impl ScalewayBackend {
         let body = match response.text().await {
             Ok(body) => body,
             Err(error) => {
-                self.note_uncertain_volume(request);
+                // A 4xx status is a definitive rejection even when its body is
+                // unreadable; only the other statuses may have been accepted.
+                if !status.is_client_error() {
+                    self.note_uncertain_volume(request);
+                }
                 return Err(self
                     .reconcile_ambiguous_create(request, &attempt_tag, error.to_string())
                     .await);

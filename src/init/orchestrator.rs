@@ -207,15 +207,15 @@ where
         if report.status() == &cache_device::CacheDeviceStatus::Formatted {
             return Ok(());
         }
-        // Surface the formatter's own diagnostic, which it writes to stderr,
-        // so a failed `mkfs.ext4` reports why rather than only where.
+        // Surface the formatter's own diagnostic only for a failed format; a
+        // refusal such as `root-disk` must keep its typed error rather than
+        // becoming a generic format failure.
         let stderr = output.stderr.trim();
-        Err(if stderr.is_empty() {
-            FormatFailure::Report(report)
-        } else {
-            FormatFailure::Protocol {
+        if report.status() == &cache_device::CacheDeviceStatus::FormatFailed && !stderr.is_empty() {
+            return Err(FormatFailure::Protocol {
                 message: format!("format failed: {}; stderr: {stderr}", report.describe()),
-            }
-        })
+            });
+        }
+        Err(FormatFailure::Report(report))
     }
 }

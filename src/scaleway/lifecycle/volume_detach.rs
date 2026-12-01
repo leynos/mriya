@@ -17,6 +17,17 @@ use super::{
 };
 use crate::{backend::InstanceHandle, volume::VolumeStatus};
 
+/// Reports whether index "0" names a non-blank root other than the cache.
+///
+/// The post-detach check requires that same entry, so a boot flag on another
+/// index is not a usable baseline.
+fn has_usable_root(instance: &CreatedServer, volume_id: &str) -> bool {
+    let Some(root) = expected_map(instance).remove("0") else {
+        return false;
+    };
+    !root.id.trim().is_empty() && root.id != volume_id
+}
+
 /// Refuses a detach when the report does not identify a usable root.
 ///
 /// The response check alone would accept any non-blank root, including a
@@ -26,30 +37,19 @@ fn require_root_baseline(
     handle: &InstanceHandle,
     volume_id: &str,
 ) -> Result<(), ScalewayBackendError> {
-    let Some((root_index, root)) = instance.boot_volume() else {
-        return Err(ScalewayBackendError::VolumeDetachFailed {
-            volume_id: volume_id.to_owned(),
-            instance_id: handle.id.clone(),
-            status: 0,
-            message: concat!(
-                "the instance report did not identify its root volume, so the ",
-                "detach cannot be verified"
-            )
-            .to_owned(),
-        });
-    };
-    if root.id.trim().is_empty() || root.id == volume_id {
-        return Err(ScalewayBackendError::VolumeDetachFailed {
-            volume_id: volume_id.to_owned(),
-            instance_id: handle.id.clone(),
-            status: 0,
-            message: format!(
-                "the reported root volume at index {root_index} is not a valid \
-                 baseline for detaching {volume_id}"
-            ),
-        });
+    if has_usable_root(instance, volume_id) {
+        return Ok(());
     }
-    Ok(())
+    Err(ScalewayBackendError::VolumeDetachFailed {
+        volume_id: volume_id.to_owned(),
+        instance_id: handle.id.clone(),
+        status: 0,
+        message: concat!(
+            "the instance report did not identify a usable root volume at index 0, ",
+            "so the detach cannot be verified"
+        )
+        .to_owned(),
+    })
 }
 
 impl ScalewayBackend {

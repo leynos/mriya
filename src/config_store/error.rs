@@ -49,8 +49,8 @@ pub enum ConfigStoreError {
     VolumeChangedSinceCheck {
         /// Configuration path that changed.
         path: Utf8PathBuf,
-        /// Value that passed the earlier check.
-        expected: String,
+        /// Value that passed the earlier check, or `None` for an absent file.
+        expected: Option<String>,
         /// Value found under the lock.
         actual: Option<String>,
     },

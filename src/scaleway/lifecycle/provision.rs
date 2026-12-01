@@ -259,35 +259,33 @@ fn detach_hint(
     references: &[crate::volume::VolumeReference],
     target: &PreflightTarget<'_>,
 ) -> String {
-    // A reference without an identifier cannot yield a runnable command, so
-    // search for one that does before falling back to a lookup instruction.
-    if let Some(reference) = references.iter().find(|reference| {
-        reference.resource_type.contains("server") && !reference.resource_id.trim().is_empty()
-    }) {
-        return format!(
-            "detach it with `scw instance server detach-volume server-id={} volume-id={} zone={}`",
-            reference.resource_id, target.volume_id, target.zone
-        );
-    }
-    references.first().map_or_else(
-        || {
-            format!(
-                "find the attaching resource with `scw block volume get {} zone={}`",
-                target.volume_id, target.zone
-            )
-        },
-        |reference| {
+    let lookup = || {
+        format!(
+            "find the attaching resource with `scw block volume get {} zone={}`",
+            target.volume_id, target.zone
+        )
+    };
+    let Some(reference) = references
+        .iter()
+        .find(|reference| reference.resource_type.contains("server"))
+    else {
+        return references.first().map_or_else(lookup, |reference| {
             let resource = reference.resource_id.trim();
             if resource.is_empty() {
-                return format!(
-                    "find the attaching resource with `scw block volume get {} zone={}`",
-                    target.volume_id, target.zone
-                );
+                return lookup();
             }
             format!(
                 "volume {} is attached to {}:{resource} in zone {}; inspect that resource to detach it",
                 target.volume_id, reference.resource_type, target.zone
             )
-        },
+        });
+    };
+    if reference.resource_id.trim().is_empty() {
+        // A server reference without an ID cannot name a detach command.
+        return lookup();
+    }
+    format!(
+        "detach it with `scw instance server detach-volume server-id={} volume-id={} zone={}`",
+        reference.resource_id, target.volume_id, target.zone
     )
 }

@@ -63,8 +63,10 @@ fn cache_exclusion(volume_mount_path: &str, remote_path: &Utf8Path) -> Option<St
         .strip_prefix(&workspace)
         .filter(|relative| !relative.is_empty())?
         .trim_end_matches('/');
+    // Rsync only treats a backslash as an escape before a wildcard, so a
+    // literal backslash is emitted unchanged; escaping it would make the
+    // pattern match two backslashes and leave the real cache exposed.
     let escaped = relative
-        .replace('\\', "\\\\")
         .replace('*', "\\*")
         .replace('?', "\\?")
         .replace('[', "\\[");

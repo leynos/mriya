@@ -242,6 +242,20 @@ fn a_terminated_probe_is_refused() -> Result<()> {
 }
 
 #[test]
+fn a_terminated_partition_table_probe_is_refused() -> Result<()> {
+    let guest = Guest::new()?;
+    guest.set(StateFile::SignatureType("ext4"))?;
+    guest.set(StateFile::SignaturePartitionTable("code=143"))?;
+    ensure!(mount_case(&guest)? == "probe-failed");
+    ensure!(
+        !guest.log()?.contains("mount -o defaults"),
+        "{}",
+        guest.log()?
+    );
+    Ok(())
+}
+
+#[test]
 fn unmount_reports_flush_and_command_outcomes() -> Result<()> {
     for (sync_exit, expected) in [("0", "unmounted"), ("1", "unmount-failed")] {
         let guest = Guest::new()?;
@@ -300,7 +314,7 @@ fn unmount_reports_a_path_that_stays_mounted_without_a_source() -> Result<()> {
 #[test]
 fn unmount_reports_an_absent_path_as_unmounted() -> Result<()> {
     let guest = Guest::new()?;
-    // `mountpoint` reports 1 for a missing path; the listing confirms the
+    // `mountpoint` reports 1 for a missing path; the root probe confirms the
     // path is genuinely absent rather than unreadable.
     guest.set(StateFile::MountpointExit("1"))?;
     ensure!(unmount_status(&guest)? == "unmounted");
@@ -309,23 +323,23 @@ fn unmount_reports_an_absent_path_as_unmounted() -> Result<()> {
 }
 
 #[test]
-fn unmount_refuses_an_unreadable_absence_probe() -> Result<()> {
+fn unmount_refuses_a_failed_absence_probe() -> Result<()> {
     let guest = Guest::new()?;
-    // An unreadable parent also makes `mountpoint` report 1. That must not be
-    // read as "nothing mounted": the volume would be detached under a live
-    // filesystem.
+    // `mountpoint` reports 1 for an unreadable path as well as an absent one.
+    // A probe error must not be read as "nothing mounted": the volume would be
+    // detached under a live filesystem.
     guest.set(StateFile::MountpointExit("1"))?;
-    guest.set(StateFile::LsExit("1"))?;
+    guest.set(StateFile::TestExit("2"))?;
     ensure!(unmount_status(&guest)? == "query-failed");
     ensure!(!guest.log()?.contains("umount"), "{}", guest.log()?);
     Ok(())
 }
 
 #[test]
-fn unmount_refuses_a_listed_path_that_is_not_a_mount() -> Result<()> {
+fn unmount_refuses_an_existing_path_that_is_not_a_mount() -> Result<()> {
     let guest = Guest::new()?;
     guest.set(StateFile::MountpointExit("1"))?;
-    guest.set(StateFile::LsListing("mriya"))?;
+    guest.set(StateFile::PathExists("1"))?;
     ensure!(unmount_status(&guest)? == "query-failed");
     ensure!(!guest.log()?.contains("umount"), "{}", guest.log()?);
     Ok(())

@@ -5,7 +5,10 @@
 //! makes that invariant reviewable in one place: no helper may return an error
 //! while leaving an instance running.
 
-use std::{fmt::Display, time::Instant};
+use std::{
+    fmt::Display,
+    time::{Duration, Instant},
+};
 
 use camino::Utf8Path;
 use tokio::time::sleep;
@@ -25,6 +28,18 @@ enum CloudInitFailure {
     Command(SyncError),
     /// The wait timed out before the marker appeared.
     Timeout,
+}
+
+/// Formats a remaining duration as GNU `timeout` seconds, truncated to
+/// milliseconds so the bound never exceeds the deadline.
+fn format_timeout_budget(remaining: Duration) -> String {
+    let seconds = remaining.as_secs();
+    let millis = remaining.subsec_millis();
+    if seconds == 0 && millis == 0 {
+        // `timeout 0` disables the bound entirely.
+        return String::from("0.001");
+    }
+    format!("{seconds}.{millis:03}")
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -273,11 +288,11 @@ where
 
         while Instant::now() <= deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            // Keep the fractional remainder so the inner bound cannot exceed
-            // the deadline the outer SSH timeout enforces.
-            let budget_seconds = remaining.as_secs_f64().max(0.001);
+            // Keep the fractional remainder, truncated to milliseconds so it
+            // cannot exceed the deadline the outer SSH timeout enforces.
+            let budget_seconds = format_timeout_budget(remaining);
             let command =
-                format!("timeout {budget_seconds:.3} sudo test -f {cloud_init_finished_marker}");
+                format!("timeout {budget_seconds} sudo test -f {cloud_init_finished_marker}");
             let finished = match self
                 .syncer
                 .run_remote_with_timeout(networking, &command, remaining)

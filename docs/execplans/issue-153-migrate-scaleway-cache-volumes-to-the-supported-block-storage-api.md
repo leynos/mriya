@@ -1075,7 +1075,7 @@ and the corrected expectations are the ones reported here.
 Revision 41 (1 December 2026) records the published repair at head `3485ff5`.
 All 38 inline findings received an individual disposition reply, and a
 reconciliation comment covered the outside-diff decimal-GB finding and the six
-pre-merge checks. Architectures proposed by the pre-merge checks are proposed as
-follow-ups, not applied. The plan's own revision-40 note is included in the same
-commit, so the plan blob at this head is `03bb1aab` before this sentence and the
-follow-up commit records the final blob.
+pre-merge checks. Architectures proposed by the pre-merge checks are proposed
+as follow-ups, not applied. The plan's own revision-40 note is included in the
+same commit, so the plan blob at this head is `03bb1aab` before this sentence
+and the follow-up commit records the final blob.

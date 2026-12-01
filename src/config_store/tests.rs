@@ -133,7 +133,7 @@ fn a_forced_write_refuses_a_value_that_changed_after_the_check(
 
     let Err(err) = fixture
         .store
-        .write_volume_id("vol-new", true, Some("vol-checked"))
+        .write_volume_id("vol-new", true, Some(Some("vol-checked")))
     else {
         bail!("a changed file must not be replaced");
     };
@@ -141,8 +141,8 @@ fn a_forced_write_refuses_a_value_that_changed_after_the_check(
         bail!("expected a change conflict, got {err:?}");
     };
     ensure!(
-        expected == "vol-checked",
-        "unexpected expected value {expected}"
+        expected.as_deref() == Some("vol-checked"),
+        "unexpected expected value {expected:?}"
     );
     let current = fixture
         .store
@@ -166,13 +166,54 @@ fn a_forced_write_accepts_the_value_that_was_checked(
         .context("seed the checked volume")?;
     fixture
         .store
-        .write_volume_id("vol-new", true, Some("vol-checked"))
+        .write_volume_id("vol-new", true, Some(Some("vol-checked")))
         .context("an unchanged value may be replaced")?;
     let current = fixture
         .store
         .current_volume_id()
         .context("read volume id")?;
     ensure!(current.as_deref() == Some("vol-new"), "current {current:?}");
+    Ok(())
+}
+
+/// A write bound to an absent file refuses a value that appeared meanwhile.
+#[rstest]
+fn a_forced_write_refuses_a_value_that_appeared_after_an_absent_check(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    fixture
+        .store
+        .write_volume_id("vol-new", true, None)
+        .context("seed a value after the absent check")?;
+
+    let Err(err) = fixture.store.write_volume_id("vol-other", true, Some(None)) else {
+        bail!("a value that appeared must not be replaced");
+    };
+    ensure!(
+        matches!(
+            err,
+            ConfigStoreError::VolumeChangedSinceCheck {
+                expected: None,
+                actual: Some(_),
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    Ok(())
+}
+
+/// A write bound to an absent file proceeds while the file stays absent.
+#[rstest]
+fn a_forced_write_accepts_an_absent_file_that_is_still_absent(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    fixture
+        .store
+        .write_volume_id("vol-new", true, Some(None))
+        .context("an absent file may be created")?;
     Ok(())
 }
 

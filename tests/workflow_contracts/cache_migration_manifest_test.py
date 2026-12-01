@@ -305,6 +305,38 @@ def test_real_ext4_images_are_judged_on_both_paths(tmp_path: Path) -> None:
         assert "needs recovery" in dirty.stderr, (name, dirty.stderr)
 
 
+def test_the_manifest_pins_a_stable_sort_locale(tmp_path: Path) -> None:
+    """Both sorts must run under one locale, whatever the caller exports."""
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "b").write_text("b\n", encoding="utf-8")
+    (tree / "a").write_text("a\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    locale_log = tmp_path / "locale"
+    sort = bin_dir / "sort"
+    sort.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$LC_ALL\" >> '{locale_log}'\n"
+        "exec /usr/bin/sort \"$@\"\n",
+        encoding="utf-8",
+    )
+    sort.chmod(0o755)
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}:/usr/bin:/bin"
+    env["LC_ALL"] = "fr_FR.UTF-8"
+
+    result = subprocess.run(
+        ["bash", str(SCRIPT), str(tree)],
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert set(locale_log.read_text().split()) == {"C"}, locale_log.read_text()
+
+
 def test_the_manifest_encoding_has_no_separator_collision(tmp_path: Path) -> None:
     """A path and target containing the old separator must not collide."""
     first = tmp_path / "first"

@@ -31,6 +31,13 @@ const PROJECT_FILE_NAME: &str = "mriya.toml";
 fn store_for(dir: &TempDir) -> Result<ConfigStore, String> {
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
         .map_err(|path| format!("temp path is not UTF-8: {}", path.display()))?;
+    // `XDG_CONFIG_DIRS` is colon-separated on Unix, so a colon in the
+    // temporary path could introduce a candidate outside the fixture.
+    if root.as_str().contains(':') {
+        return Err(format!(
+            "the temporary path must not contain a colon: {root}"
+        ));
+    }
     let config_dir = root.join("config");
     let config_home = root.join("home");
     let env = std::sync::Arc::new(

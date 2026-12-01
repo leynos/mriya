@@ -54,10 +54,11 @@ pub trait ConfigWriter {
 
     /// Writes the volume ID to the configuration file.
     ///
-    /// When `expected_previous` is set, the write proceeds only if the file
-    /// still holds that value under the lock. The caller uses this to bind a
-    /// forced replacement to the volume its legacy check inspected, so a
-    /// concurrent edit cannot slip an unchecked volume past the writer.
+    /// `expected_previous` binds the write to the value the caller checked:
+    /// `None` leaves it unbound, `Some(None)` requires an absent file, and
+    /// `Some(Some(id))` requires that ID. The comparison happens under the
+    /// lock, so a concurrent edit cannot slip an unchecked volume past the
+    /// writer.
     ///
     /// # Errors
     ///
@@ -67,7 +68,7 @@ pub trait ConfigWriter {
         &self,
         volume_id: &str,
         force: bool,
-        expected_previous: Option<&str>,
+        expected_previous: Option<Option<&str>>,
     ) -> Result<Utf8PathBuf, ConfigStoreError>;
 }
 
@@ -164,7 +165,7 @@ impl ConfigWriter for ConfigStore {
         &self,
         volume_id: &str,
         force: bool,
-        expected_previous: Option<&str>,
+        expected_previous: Option<Option<&str>>,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
         let target = self.resolve_target()?;
         let (parent, _) = split_config_path(&target.path)?;
@@ -192,11 +193,11 @@ impl ConfigWriter for ConfigStore {
         let mut value = parse_toml(&target.path, &contents)?;
         let existing = read_volume_id(&target.path, &value)?;
         if let Some(expected) = expected_previous
-            && existing.as_deref() != Some(expected)
+            && existing.as_deref() != expected
         {
             return Err(ConfigStoreError::VolumeChangedSinceCheck {
                 path: target.path.clone(),
-                expected: expected.to_owned(),
+                expected: expected.map(str::to_owned),
                 actual: existing,
             });
         }

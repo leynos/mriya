@@ -73,15 +73,15 @@ impl ConfigWriter for MemoryConfigStore {
         &self,
         volume_id: &str,
         force: bool,
-        expected_previous: Option<&str>,
+        expected_previous: Option<Option<&str>>,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
         let mut state = self.lock_state("write_volume_id")?;
         if let Some(expected) = expected_previous
-            && state.existing_volume_id.as_deref() != Some(expected)
+            && state.existing_volume_id.as_deref() != expected
         {
             return Err(ConfigStoreError::VolumeChangedSinceCheck {
                 path: Utf8PathBuf::from("mriya.toml"),
-                expected: expected.to_owned(),
+                expected: expected.map(str::to_owned),
                 actual: state.existing_volume_id.clone(),
             });
         }

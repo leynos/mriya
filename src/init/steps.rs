@@ -290,8 +290,7 @@ where
         // unchecked volume.
         let expected_previous = request
             .overwrite_existing_volume_id
-            .then_some(checked_file_volume_id)
-            .flatten();
+            .then_some(checked_file_volume_id);
         match self.config_writer.write_volume_id(
             &volume.id,
             request.overwrite_existing_volume_id,

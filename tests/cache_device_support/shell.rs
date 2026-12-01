@@ -45,7 +45,7 @@ impl Fakes<'_> {
             ("mkdir", self.logger("mkdir")),
             ("chown", self.exit_status("chown", "chown-exit")),
             ("sudo", self.sudo()),
-            ("ls", self.ls()),
+            ("test", self.test()),
             ("mkfs.ext4", self.exit_status("mkfs.ext4", "mkfs-exit")),
             ("mount", self.mount()),
             ("umount", self.umount()),
@@ -167,14 +167,15 @@ impl Fakes<'_> {
         )
     }
 
-    /// Builds the `ls` fake used by the absence probe.
-    fn ls(&self) -> String {
+    /// Builds the `test` fake used by the absence probe.
+    fn test(&self) -> String {
         format!(
             concat!(
                 "{logged}",
-                "if [ -f '{root}/ls-listing' ]; then cat '{root}/ls-listing'; fi\n"
+                "if [ -f '{root}/path-exists' ]; then exit 0; fi\n",
+                "exit 1"
             ),
-            logged = self.log_with_override("ls", "ls-exit"),
+            logged = self.log_with_override("test", "test-exit"),
             root = self.root
         )
     }

@@ -12,11 +12,18 @@ use crate::backend::InstanceNetworking;
 
 /// Formats a remaining duration as the argument GNU `timeout` accepts.
 ///
-/// A zero or sub-millisecond remainder becomes a tiny positive bound, because
+/// The value is truncated to milliseconds so rounding can never grant more
+/// time than remains. A sub-millisecond remainder becomes 1 ms, because
 /// `timeout 0` disables the timeout entirely rather than expiring at once.
 fn timeout_seconds(limit: Duration) -> String {
-    let seconds = limit.as_secs_f64().max(0.001);
-    format!("{seconds:.3}")
+    let seconds = limit.as_secs();
+    let millis = limit.subsec_millis();
+    if seconds == 0 && millis == 0 {
+        // `timeout 0` disables the bound entirely, so a spent budget becomes
+        // the smallest positive value.
+        return String::from("0.001");
+    }
+    format!("{seconds}.{millis:03}")
 }
 
 impl<R: CommandRunner> Syncer<R> {
@@ -98,6 +105,15 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         limit: Duration,
     ) -> Result<RemoteCommandOutput, SyncError> {
+        if limit.is_zero() {
+            // The deadline has already passed; report a timeout-shaped result
+            // rather than launching a process that can only overrun it.
+            return Ok(RemoteCommandOutput {
+                exit_code: Some(124),
+                stdout: String::new(),
+                stderr: String::new(),
+            });
+        }
         let args = self.build_ssh_args(networking, remote_command, &DefaultEnv)?;
         // A fractional bound preserves the remaining budget; rounding up to a
         // whole second would let a call overrun its deadline by up to a second.

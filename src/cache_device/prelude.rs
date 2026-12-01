@@ -304,18 +304,14 @@ pub(super) fn mount_source_helpers() -> String {
         "  return 1\n",
         "}\n",
         "mriya_absent() {\n",
-        // Split the path with parameter expansion so the guard does not depend
-        // on external `dirname` or `basename` binaries.
-        "  case \"$1\" in\n",
-        "    */*) mriya_parent=${1%/*} ; [ -n \"$mriya_parent\" ] || mriya_parent=/ ;;\n",
-        "    *) mriya_parent=. ;;\n",
+        // Run the probe as root: the SSH user may be unable to traverse the
+        // parent, and `test -e` is false on that error just as it is on a
+        // missing path. Only a plain false result means absent.
+        "  sudo test -e \"$1\"\n",
+        "  case \"$?\" in\n",
+        "    1) return 0 ;;\n",
         "  esac\n",
-        "  mriya_name=${1##*/}\n",
-        "  [ -d \"$mriya_parent\" ] || return 1\n",
-        "  mriya_listing=$(sudo ls -A -- \"$mriya_parent\" 2>/dev/null) || return 1\n",
-        // A separate process compares the listing, so this function can stay a
-        // single exit-status query with no loop-scoped state.
-        "  printf '%s\\n' \"$mriya_listing\" | mriya_list_absent \"$mriya_name\"\n",
+        "  return 1\n",
         "}\n",
         "mriya_list_absent() {\n",
         "  while IFS= read -r mriya_entry; do\n",
