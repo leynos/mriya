@@ -4,7 +4,7 @@ use rstest::rstest;
 
 use super::volume_id_flag_present;
 
-/// A volume-ID flag is recognised only before the `--` separator.
+/// A volume-ID flag is recognized only before the `--` separator.
 ///
 /// The presence of either spelling is enough: the derived loader has already
 /// parsed and validated the value by the time this check runs. Arguments after

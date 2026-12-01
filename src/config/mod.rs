@@ -129,8 +129,8 @@ where
         .skip(1)
         .take_while(|argument| argument.as_ref() != OsStr::new("--"))
         .any(|argument| {
-            let argument = argument.as_ref().to_string_lossy();
-            argument == VOLUME_ID_CLI_FLAG || argument.starts_with(VOLUME_ID_CLI_FLAG_EQ)
+            let flag = argument.as_ref().to_string_lossy();
+            flag == VOLUME_ID_CLI_FLAG || flag.starts_with(VOLUME_ID_CLI_FLAG_EQ)
         })
 }
 
