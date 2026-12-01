@@ -310,6 +310,8 @@ mod properties;
 
 mod root_volume;
 
+mod server_id_properties;
+
 mod user_data;
 
 mod volume_sbs;
