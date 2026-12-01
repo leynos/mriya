@@ -500,7 +500,8 @@ distinct boundary, and each publishes only what its parent needs:
   entry. A selected entry that cannot be decoded maps to `BootVolumeInvalid`; a
   response with no boot entry maps to `BootVolumeMismatch::Missing`. The
   failure happens after the handle exists, so the create compensation path
-  deletes the server.
+  attempts to delete the server. That delete is best-effort: a failed DELETE is
+  reported as a cleanup failure and the server can remain.
 
 - `src/scaleway/lifecycle/volume_detach.rs` decodes only index `"0"`. An
   absent entry returns `VolumeNotFound`; a malformed one returns
