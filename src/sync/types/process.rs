@@ -139,23 +139,25 @@ pub(super) fn join_forwarder(
                     .join()
                     .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
             }
-            let stop_note = kill_group(wait.group);
+            // The direct child has already been reaped, so its process-group
+            // ID may have been reused; signalling it here could stop an
+            // unrelated group. Detach the forwarder after a bounded grace
+            // instead. A descendant that still holds the pipe can survive this
+            // path, which is a leak rather than a wrong-process kill.
             let _forwarder = wait_for_forwarder(join_handle, wait);
             return Err(SyncError::DeadlineExceeded {
                 program: wait.program.to_owned(),
-                stop_note,
+                stop_note: String::new(),
             });
         }
         let now = Instant::now();
         if now >= limit {
-            // The direct child may have exited while a descendant held the
-            // pipe. Stop the whole group, then give the forwarder a short,
-            // bounded chance to observe the closed pipes.
-            let stop_note = kill_group(wait.group);
+            // The direct child has already been reaped, so its process-group
+            // ID may have been reused; see the branch above.
             let _forwarder = wait_for_forwarder(join_handle, wait);
             return Err(SyncError::DeadlineExceeded {
                 program: wait.program.to_owned(),
-                stop_note,
+                stop_note: String::new(),
             });
         }
         thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
@@ -170,8 +172,6 @@ pub(super) struct ForwarderWait<'a> {
     pub(super) stream_name: &'a str,
     /// Absolute deadline the join must not exceed.
     pub(super) deadline: Option<Instant>,
-    /// Process group to stop when the deadline passes.
-    pub(super) group: Option<u32>,
 }
 
 /// Waits a short, bounded time for a forwarder after its pipes were closed.
@@ -260,7 +260,6 @@ pub(super) fn run_streaming(
             program,
             stream_name: "stdout",
             deadline,
-            group,
         },
     )?;
     let stderr = join_forwarder(
@@ -269,7 +268,6 @@ pub(super) fn run_streaming(
             program,
             stream_name: "stderr",
             deadline,
-            group,
         },
     )?;
 
@@ -297,10 +295,11 @@ fn wait_bounded(
             if completed_in_time(Instant::now(), deadline) {
                 return Ok(status);
             }
-            let stop_note = kill_tree(child, group);
+            // The child has been reaped, so its group ID may have been
+            // reused; do not signal it.
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
-                stop_note,
+                stop_note: String::new(),
             });
         }
         let now = Instant::now();
@@ -322,6 +321,11 @@ fn wait_bounded(
 pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now < deadline }
 
 /// Stops a bounded child and every descendant that stayed in its group.
+///
+/// The caller must invoke this only while `child` is unreaped. A zombie leader
+/// keeps its process-group ID from being reused, so signalling the group here
+/// cannot reach an unrelated process. Once the leader has been reaped, its
+/// group ID may be reassigned and must not be signalled.
 ///
 /// Returns why the group could not be signalled, if it could not. The direct
 /// child is killed either way, so the attempt still returns at its deadline.

@@ -236,6 +236,49 @@ async fn a_success_returned_after_the_deadline_is_not_acceptance(
     }
 }
 
+/// A runner that could not stop its probe group reports that warning.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_warning_is_reported_in_the_timeout(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_error(SyncError::DeadlineExceeded {
+        program: String::from("ssh"),
+        stop_note: String::from(" (could not stop the process group: missing)"),
+    });
+    let syncer = syncer(base_config, &runner).expect("config should validate");
+
+    let err = syncer
+        .wait_for_authenticated_ssh(&networking, SHORT_POLICY)
+        .await
+        .expect_err("the runner stopped the only probe");
+
+    match &err {
+        SshReadinessError::Timeout(timeout) => {
+            assert!(
+                timeout
+                    .cleanup_warning
+                    .contains("could not stop the process group"),
+                "the cleanup warning must survive the timeout: {:?}",
+                timeout.cleanup_warning
+            );
+            assert_eq!(
+                timeout.last_probe, "no completed probe",
+                "the warning must stay separate from the last probe"
+            );
+        }
+        other @ SshReadinessError::Command { .. } => {
+            panic!("expected a timeout, got {other:?}")
+        }
+    }
+    assert!(
+        err.to_string().contains("could not stop the process group"),
+        "the rendered diagnostic must include the warning: {err}"
+    );
+}
+
 /// No attempt starts once the overall deadline has passed.
 #[rstest]
 #[tokio::test(start_paused = true)]

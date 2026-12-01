@@ -41,7 +41,6 @@ fn finished_forwarder(
         program: "scripted",
         stream_name: "stdout",
         deadline: Some(deadline),
-        group: None,
     };
     (handle, wait)
 }

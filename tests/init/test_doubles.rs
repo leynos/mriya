@@ -63,8 +63,8 @@ struct State {
     failures: Failures,
     preflight_calls: u32,
     create_volume_calls: u32,
-    detach_calls: u32,
     destroy_calls: u32,
+    events: Vec<&'static str>,
 }
 
 #[derive(Clone)]
@@ -143,11 +143,13 @@ impl ScriptedVolumeBackend {
             .create_volume_calls
     }
 
-    pub fn detach_calls(&self) -> u32 {
+    /// Returns the backend operations in call order.
+    pub fn events(&self) -> Vec<&'static str> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .detach_calls
+            .events
+            .clone()
     }
 
     pub fn destroy_calls(&self) -> u32 {
@@ -171,6 +173,7 @@ impl ScriptedVolumeBackend {
             ))
         })?;
 
+        state.events.push(operation.context);
         increment(&mut state);
 
         if state.failures.contains(operation.failure_mode) {
@@ -332,7 +335,7 @@ impl VolumeBackend for ScriptedVolumeBackend {
                 ScriptedVolumeBackendError::Lock(format!("lock poisoned in detach_volume: {err}"))
             })
             .and_then(|mut state| {
-                state.detach_calls += 1;
+                state.events.push("detach_volume");
                 if state.failures.contains(FailureMode::Detach) {
                     Err(ScriptedVolumeBackendError::Detach)
                 } else {

@@ -334,14 +334,40 @@ fn instance_destroyed(init_context_result: &InitContextResult) -> Result<(), Ste
     )
 }
 
+/// Returns whether `detach_volume` appears before `destroy` in `events`.
+///
+/// Checking occurrence alone would accept a teardown that destroys the helper
+/// before detaching the cache, which is exactly the order the scenario must
+/// reject.
+fn detach_precedes_destroy(events: &[&'static str]) -> bool {
+    let position = |name: &str| events.iter().position(|event| *event == name);
+    match (position("detach_volume"), position("destroy")) {
+        (Some(detach), Some(destroy)) => detach < destroy,
+        _ => false,
+    }
+}
+
 #[then("the cache volume is detached before teardown")]
 fn cache_volume_detached(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    assert_counter_condition(
-        init_context_result,
-        |ctx| ctx.backend.detach_calls(),
-        |count| count > 0,
-        "backend.detach_volume should be invoked before a failed init destroys the helper",
-    )
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let events = init_context.backend.events();
+    if detach_precedes_destroy(&events) {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected detach_volume before destroy, got {events:?}"
+        )))
+    }
+}
+
+/// Proves the ordering assertion rejects a destroy-before-detach sequence.
+#[test]
+fn detach_precedes_destroy_rejects_the_reversed_order() {
+    assert!(detach_precedes_destroy(&["detach_volume", "destroy"]));
+    assert!(!detach_precedes_destroy(&["destroy", "detach_volume"]));
+    assert!(!detach_precedes_destroy(&["detach_volume"]));
 }
 
 #[then("the boot-volume preflight ran before the cache allocation")]

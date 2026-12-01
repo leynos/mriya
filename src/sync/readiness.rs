@@ -114,6 +114,11 @@ pub struct SshReadinessTimeout {
     pub attempts: u32,
     /// The last completed failure, or a phrase when none completed.
     pub last_probe: String,
+    /// A cleanup warning from the runner, empty when there is none.
+    ///
+    /// A non-empty value means a probe reached its deadline but its process
+    /// group could not be signalled, so descendants may still be alive.
+    pub cleanup_warning: String,
 }
 
 impl fmt::Display for SshReadinessTimeout {
@@ -122,7 +127,7 @@ impl fmt::Display for SshReadinessTimeout {
             formatter,
             "SSH authentication as {user}@{host}:{port} using {identity} did not succeed: \
              the gate ran for {elapsed:?} of its {timeout:?} budget after {attempts} \
-             attempt(s); last probe: {last_probe}",
+             attempt(s); last probe: {last_probe}{cleanup_warning}",
             user = self.user,
             host = self.host,
             port = self.port,
@@ -130,7 +135,8 @@ impl fmt::Display for SshReadinessTimeout {
             elapsed = self.elapsed,
             timeout = self.timeout,
             attempts = self.attempts,
-            last_probe = self.last_probe
+            last_probe = self.last_probe,
+            cleanup_warning = self.cleanup_warning
         )
     }
 }
@@ -198,24 +204,33 @@ struct ReadinessTarget {
     timeout: Duration,
 }
 
-impl ReadinessTarget {
-    /// Builds the timeout error for `attempts` attempts that ran for `elapsed`.
-    fn timeout(
-        &self,
-        attempts: u32,
-        last_probe: Option<&ProbeFailure>,
-        elapsed: Duration,
-    ) -> SshReadinessError {
+/// The retry state a readiness timeout reports.
+#[derive(Default)]
+struct ReadinessOutcome {
+    /// Number of probe attempts started.
+    attempts: u32,
+    /// The last completed probe that failed.
+    last_probe: Option<ProbeFailure>,
+    /// A cleanup warning reported by the runner, empty when none.
+    cleanup_warning: String,
+}
+
+impl ReadinessOutcome {
+    /// Builds the timeout error for this outcome after `elapsed`.
+    fn into_timeout(self, target: &ReadinessTarget, elapsed: Duration) -> SshReadinessError {
         SshReadinessError::Timeout(Box::new(SshReadinessTimeout {
-            user: self.user.clone(),
-            host: self.host.clone(),
-            port: self.port,
-            identity: self.identity.clone(),
-            timeout: self.timeout,
+            user: target.user.clone(),
+            host: target.host.clone(),
+            port: target.port,
+            identity: target.identity.clone(),
+            timeout: target.timeout,
             elapsed,
-            attempts,
-            last_probe: last_probe
-                .map_or_else(|| String::from("no completed probe"), ToString::to_string),
+            attempts: self.attempts,
+            last_probe: self.last_probe.map_or_else(
+                || String::from("no completed probe"),
+                |probe| probe.to_string(),
+            ),
+            cleanup_warning: self.cleanup_warning,
         }))
     }
 }
@@ -311,11 +326,10 @@ impl<R: CommandRunner> Syncer<R> {
         };
         let gate_started = Instant::now();
         let deadline = gate_started + policy.timeout();
-        let mut attempts = 0_u32;
-        let mut last_probe = None;
+        let mut outcome = ReadinessOutcome::default();
 
         while let Some(attempt_deadline) = next_attempt_deadline(deadline) {
-            attempts += 1;
+            outcome.attempts += 1;
             match self.probe_until_with_env(networking, attempt_deadline, env) {
                 // A runner that ignores the per-call deadline can still return
                 // success after the gate's budget is spent. That is a timeout,
@@ -327,8 +341,13 @@ impl<R: CommandRunner> Syncer<R> {
                     return Ok(());
                 }
                 Ok(output) if output.exit_code == Some(0) => break,
-                Ok(output) => last_probe = Some(ProbeFailure::from_output(&output)),
-                Err(SyncError::DeadlineExceeded { .. }) => break,
+                Ok(output) => outcome.last_probe = Some(ProbeFailure::from_output(&output)),
+                Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
+                    // Keep the runner's cleanup warning: the group could not be
+                    // signalled, so descendants may remain alive.
+                    outcome.cleanup_warning = stop_note;
+                    break;
+                }
                 Err(source) => return Err(SshReadinessError::Command { source }),
             }
 
@@ -338,7 +357,7 @@ impl<R: CommandRunner> Syncer<R> {
             sleep(pause).await;
         }
 
-        Err(target.timeout(attempts, last_probe.as_ref(), gate_started.elapsed()))
+        Err(outcome.into_timeout(&target, gate_started.elapsed()))
     }
 }
 
