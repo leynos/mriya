@@ -140,3 +140,94 @@ proptest! {
         }
     }
 }
+
+/// A body with one usable identifier.
+const SINGLE_ID_BODY: &str = r#"{"server":{"id":"srv-abc123","state":"stopped"}}"#;
+/// The identifier in [`SINGLE_ID_BODY`].
+const SINGLE_ID: &str = "srv-abc123";
+
+/// A body with two `id` fields in one server object.
+const DUPLICATE_ID_BODY: &str = r#"{"server":{"id":"srv-abc","id":"srv-def","state":"stopped"}}"#;
+/// The first identifier in [`DUPLICATE_ID_BODY`].
+const FIRST_ID: &str = "srv-abc";
+
+/// A body with two `server` objects.
+const DUPLICATE_SERVER_BODY: &str = r#"{"server":{"id":"srv-abc"},"server":{"id":"srv-def"}}"#;
+
+proptest! {
+    /// A truncation point before the identifier completes yields no ID, and
+    /// one after it yields the complete value.
+    #[test]
+    fn truncation_returns_the_id_only_after_it_completes(cut in 0..=SINGLE_ID_BODY.len()) {
+        let close = SINGLE_ID_BODY
+            .find(SINGLE_ID)
+            .expect("the id is present")
+            + SINGLE_ID.len();
+        let prefix = SINGLE_ID_BODY
+        .as_bytes()
+        .get(..cut)
+        .expect("the generated cut is within the body");
+    let result = created_server_id(prefix);
+        if cut > close {
+            prop_assert_eq!(result.as_deref(), Some(SINGLE_ID));
+        } else {
+            prop_assert_eq!(result, None);
+        }
+    }
+
+    /// A prefix that includes the second `id` key is ambiguous, while one that
+    /// stops before it still carries the first complete identifier.
+    #[test]
+    fn truncation_after_a_duplicate_id_key_yields_none(
+        cut in 0..=DUPLICATE_ID_BODY.len(),
+    ) {
+        let first_close = DUPLICATE_ID_BODY
+            .find(FIRST_ID)
+            .expect("the first id is present")
+            + FIRST_ID.len();
+        let second_key_close = DUPLICATE_ID_BODY
+            .rfind("\"id\"")
+            .expect("the second key is present")
+            + 3;
+        let prefix = DUPLICATE_ID_BODY
+        .as_bytes()
+        .get(..cut)
+        .expect("the generated cut is within the body");
+    let result = created_server_id(prefix);
+        if cut <= first_close {
+            prop_assert_eq!(result, None);
+        } else if cut <= second_key_close {
+            prop_assert_eq!(result.as_deref(), Some(FIRST_ID));
+        } else {
+            prop_assert_eq!(result, None);
+        }
+    }
+
+    /// A prefix that includes the second `server` key is ambiguous, while one
+    /// that stops before it still carries the first complete identifier.
+    #[test]
+    fn truncation_after_a_duplicate_server_key_yields_none(
+        cut in 0..=DUPLICATE_SERVER_BODY.len(),
+    ) {
+        let first_close = DUPLICATE_SERVER_BODY
+            .find(FIRST_ID)
+            .expect("the first id is present")
+            + FIRST_ID.len();
+        let second_key_close = DUPLICATE_SERVER_BODY
+            .rfind("\"server\"")
+            .expect("the second server key is present")
+            + 7;
+        let prefix = DUPLICATE_SERVER_BODY
+        .as_bytes()
+        .get(..cut)
+        .expect("the generated cut is within the body");
+    let result = created_server_id(prefix);
+        if cut <= first_close {
+            prop_assert_eq!(result, None);
+        } else if cut <= second_key_close {
+            prop_assert_eq!(result.as_deref(), Some(FIRST_ID));
+        } else {
+            prop_assert_eq!(result, None);
+        }
+    }
+}
