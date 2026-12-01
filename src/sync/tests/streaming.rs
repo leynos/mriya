@@ -26,6 +26,30 @@ fn run_streaming_script(script: &str) -> Result<CommandOutput, SyncError> {
 /// so the child's own exit is observed inside the deadline while output
 /// collection is not. Accepting the finished forwarder after the deadline
 /// would let an attempt that outlived its budget report success.
+/// A descendant that holds only stderr is still reported.
+///
+/// The stdout forwarder finishes promptly, so this proves the stderr handle
+/// is joined rather than dropped when the other stream's collection ends.
+#[rstest]
+fn deadline_runner_reports_a_descendant_holding_stderr() {
+    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
+    let result = runner.run(
+        "sh",
+        &[
+            OsString::from("-c"),
+            OsString::from("sleep 30 >/dev/null & exit 0"),
+        ],
+    );
+
+    match result {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
+            stop_note.contains("descendant may remain alive"),
+            "the stderr forwarder's cleanup must be reported: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
+}
+
 #[rstest]
 fn deadline_runner_rejects_output_collection_after_the_deadline() {
     let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
