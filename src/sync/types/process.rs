@@ -125,44 +125,57 @@ pub(super) fn join_forwarder(
         return Ok(String::new());
     };
     let Some(limit) = wait.deadline else {
-        return join_handle
-            .join()
-            .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
+        return join_captured(join_handle, wait);
     };
     loop {
         if join_handle.is_finished() {
-            // Output collection is part of the attempt: a forwarder that only
-            // finishes after the deadline must not turn the attempt into a
-            // success, even when the child itself exited in time.
-            if completed_in_time(Instant::now(), limit) {
-                return join_handle
-                    .join()
-                    .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
-            }
-            // The direct child has already been reaped, so its process-group
-            // ID may have been reused; signalling it here could stop an
-            // unrelated group. Detach the forwarder after a bounded grace
-            // instead. A descendant that still holds the pipe can survive this
-            // path, which is a leak rather than a wrong-process kill; the
-            // cleanup note reports that possibility.
-            let (_captured, stop_note) = wait_for_forwarder(join_handle, wait)?;
-            return Err(SyncError::DeadlineExceeded {
-                program: wait.program.to_owned(),
-                stop_note,
-            });
+            return finish_or_timeout(join_handle, wait, limit);
         }
         let now = Instant::now();
         if now >= limit {
-            // The direct child has already been reaped, so its process-group
-            // ID may have been reused; see the branch above.
-            let (_captured, stop_note) = wait_for_forwarder(join_handle, wait)?;
-            return Err(SyncError::DeadlineExceeded {
-                program: wait.program.to_owned(),
-                stop_note,
-            });
+            return Err(forwarder_deadline_error(join_handle, wait)?);
         }
         thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
     }
+}
+
+/// Returns the captured output of a forwarder that finished before `limit`, or
+/// the deadline error after detaching it.
+fn finish_or_timeout(
+    handle: thread::JoinHandle<Result<String, SyncError>>,
+    wait: &ForwarderWait<'_>,
+    limit: Instant,
+) -> Result<String, SyncError> {
+    if completed_in_time(Instant::now(), limit) {
+        return join_captured(handle, wait);
+    }
+    Err(forwarder_deadline_error(handle, wait)?)
+}
+
+/// Joins a forwarder and returns its captured output.
+fn join_captured(
+    handle: thread::JoinHandle<Result<String, SyncError>>,
+    wait: &ForwarderWait<'_>,
+) -> Result<String, SyncError> {
+    handle
+        .join()
+        .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?
+}
+
+/// Detaches a forwarder at the deadline and builds the error that reports it.
+///
+/// The direct child has already been reaped, so its process-group ID may have
+/// been reused; this never signals the group. A descendant that still holds the
+/// pipe can survive, and the cleanup note reports that possibility.
+fn forwarder_deadline_error(
+    handle: thread::JoinHandle<Result<String, SyncError>>,
+    wait: &ForwarderWait<'_>,
+) -> Result<SyncError, SyncError> {
+    let (_captured, stop_note) = wait_for_forwarder(handle, wait)?;
+    Ok(SyncError::DeadlineExceeded {
+        program: wait.program.to_owned(),
+        stop_note,
+    })
 }
 
 /// The context a bounded forwarder join needs.
