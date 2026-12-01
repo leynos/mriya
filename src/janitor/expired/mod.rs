@@ -13,6 +13,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod reclaim;
+
+use reclaim::ReclaimContext;
+
 use super::{
     EXPIRY_TAG_PREFIX,
     Janitor,
@@ -29,17 +33,19 @@ use crate::sync::CommandRunner;
 fn server_label(server: &ScwServer) -> String { format!("{}@{}", server.id, server.zone) }
 
 /// Returns the run tag a server carries, when it names one.
-fn run_tag(tags: &[String]) -> Option<String> {
+pub(super) fn run_tag(tags: &[String]) -> Option<String> {
     tags.iter()
         .find_map(|tag| tag.strip_prefix(RUN_TAG_PREFIX))
         .map(str::to_owned)
 }
 
 /// A volume's `id@zone`, used in error identifiers.
-fn volume_label(volume: &ScwVolume) -> String { format!("{}@{}", volume.id, volume.zone) }
+pub(super) fn volume_label(volume: &ScwVolume) -> String {
+    format!("{}@{}", volume.id, volume.zone)
+}
 
 /// Returns the expiry second a server's tags declare.
-fn expiry_second(tags: &[String]) -> Option<u64> {
+pub(super) fn expiry_second(tags: &[String]) -> Option<u64> {
     tags.iter().find_map(|tag| {
         let value = tag.strip_prefix(EXPIRY_TAG_PREFIX)?;
         value.parse::<u64>().ok()
@@ -98,21 +104,20 @@ impl<R: CommandRunner> Janitor<R> {
             }
         }
 
-        let remaining_servers = self
-            .list_servers()?
-            .into_iter()
-            .filter(|server| is_expired_server(server, now))
-            .map(|server| server_label(&server))
-            .collect::<Vec<_>>();
+        let remaining_list = self.remaining_expired_servers(now)?;
+        let remaining_servers = remaining_list.iter().map(server_label).collect::<Vec<_>>();
         // A tagged root can belong to a server whose deletion failed or was
-        // interrupted. Until no expired server remains, reclaiming volumes
-        // could delete a boot disk under a live guest, so wait for a later
-        // sweep in that case.
-        let (remaining_roots, matched_volumes, deleted_volumes) = if remaining_servers.is_empty() {
-            self.reclaim_and_report(&root_volumes, now)?
-        } else {
-            (Vec::new(), 0, 0)
+        // interrupted. Read the survivors' attachments so an unrelated tagged
+        // orphan can still be reclaimed while an attached root is protected.
+        let (attached, attachments_known) = self.attached_volumes(&remaining_list);
+        let context = ReclaimContext {
+            roots: &root_volumes,
+            attached: &attached,
+            attachments_known,
+            now_unix_seconds: now,
         };
+        let (remaining_roots, matched_volumes, deleted_volumes) =
+            self.reclaim_and_report(&context)?;
 
         let no_resources = remaining_servers.is_empty() && remaining_roots.is_empty();
         if no_resources && failures.is_empty() {
@@ -142,6 +147,18 @@ impl<R: CommandRunner> Janitor<R> {
             resource_ids,
             message,
         })
+    }
+
+    /// Lists the expired servers that survived the sweep.
+    fn remaining_expired_servers(
+        &self,
+        now_unix_seconds: u64,
+    ) -> Result<Vec<ScwServer>, JanitorError> {
+        Ok(self
+            .list_servers()?
+            .into_iter()
+            .filter(|server| is_expired_server(server, now_unix_seconds))
+            .collect())
     }
 
     /// Detaches the cache volumes then deletes one expired server.
@@ -235,95 +252,6 @@ impl<R: CommandRunner> Janitor<R> {
             ),
         })
     }
-
-    /// Deletes recorded roots and previously tagged orphan roots, then reports
-    /// whatever is still present.
-    ///
-    /// A root that survives the server delete was tagged before the server was
-    /// deleted, so a later sweep that lists volumes can still find it. The
-    /// same listing also reclaims volumes that an earlier sweep tagged but
-    /// could not delete. The configured excluded volume is never selected.
-    fn reclaim_and_report(
-        &self,
-        root_volumes: &BTreeMap<String, Option<String>>,
-        now_unix_seconds: u64,
-    ) -> Result<(Vec<String>, usize, usize), JanitorError> {
-        let local = self.list_local_volumes()?;
-        let block = self.list_volumes()?;
-        let targets = local
-            .iter()
-            .map(|volume| (RootKind::Local, volume))
-            .chain(block.iter().map(|volume| (RootKind::Block, volume)))
-            .filter(|(_, volume)| self.is_reclaimable(root_volumes, volume, now_unix_seconds))
-            .collect::<Vec<_>>();
-        if targets.is_empty() {
-            return Ok((Vec::new(), 0, 0));
-        }
-
-        let mut failures = Vec::new();
-        let mut deleted_volumes = 0;
-        for (kind, volume) in &targets {
-            let deleted = match kind {
-                RootKind::Local => self.delete_local_volume(volume),
-                RootKind::Block => self.delete_volume(volume),
-            };
-            match deleted {
-                Ok(_) => deleted_volumes += 1,
-                Err(err) => failures.push(format!(
-                    "{} (run {}): could not delete the residual root: {err}",
-                    volume_label(volume),
-                    owning_run(root_volumes, &volume.id)
-                )),
-            }
-        }
-
-        // Re-list so the result describes what is present now, not what was
-        // present before the delete requests.
-        let after_local = self.list_local_volumes()?;
-        let after_block = self.list_volumes()?;
-        let mut remaining = after_local
-            .iter()
-            .chain(after_block.iter())
-            .filter(|volume| self.is_reclaimable(root_volumes, volume, now_unix_seconds))
-            .map(|volume| match root_volumes.get(volume.id.as_str()) {
-                Some(Some(run)) => format!("{} (run {run})", volume_label(volume)),
-                _ => format!("{} (tagged orphan)", volume_label(volume)),
-            })
-            .collect::<Vec<_>>();
-        remaining.append(&mut failures);
-        Ok((remaining, targets.len(), deleted_volumes))
-    }
-
-    /// Reports whether one listed volume belongs to this sweep and may be
-    /// deleted, honouring the configured excluded volume.
-    fn is_reclaimable(
-        &self,
-        root_volumes: &BTreeMap<String, Option<String>>,
-        volume: &ScwVolume,
-        now_unix_seconds: u64,
-    ) -> bool {
-        !self.is_excluded(&volume.id)
-            && (root_volumes.contains_key(volume.id.as_str())
-                || is_expired_orphan(volume, now_unix_seconds))
-    }
-
-    /// Reports whether `volume_id` is the configured excluded volume.
-    fn is_excluded(&self, volume_id: &str) -> bool {
-        self.config.excluded_volume_id.as_deref() == Some(volume_id)
-    }
-
-    /// Counts expired orphan volumes without deleting or reporting them.
-    fn count_expired_orphans(&self, now_unix_seconds: u64) -> Result<usize, JanitorError> {
-        let local = self.list_local_volumes()?;
-        let block = self.list_volumes()?;
-        Ok(local
-            .iter()
-            .chain(block.iter())
-            .filter(|volume| {
-                !self.is_excluded(&volume.id) && is_expired_orphan(volume, now_unix_seconds)
-            })
-            .count())
-    }
 }
 
 /// The server and boot volume a tag attempt addresses.
@@ -337,15 +265,8 @@ struct RootTagTarget<'a> {
     volume_type: Option<&'a str>,
 }
 
-/// Reports whether a volume carries the expired ephemeral ownership tags.
-fn is_expired_orphan(volume: &ScwVolume, now_unix_seconds: u64) -> bool {
-    has_tag(&volume.tags, "mriya")
-        && has_tag(&volume.tags, "ephemeral")
-        && expiry_second(&volume.tags).is_some_and(|expires| expires <= now_unix_seconds)
-}
-
 /// Builds the ownership tags a reclaimed root must carry.
-fn ownership_tags(run: Option<&str>, now_unix_seconds: u64) -> Vec<String> {
+pub(super) fn ownership_tags(run: Option<&str>, now_unix_seconds: u64) -> Vec<String> {
     let mut tags = vec![
         String::from("mriya"),
         String::from("ephemeral"),
@@ -355,23 +276,6 @@ fn ownership_tags(run: Option<&str>, now_unix_seconds: u64) -> Vec<String> {
         tags.push(format!("{RUN_TAG_PREFIX}{run_id}"));
     }
     tags
-}
-
-/// Which provider listing reported a root volume.
-#[derive(Clone, Copy)]
-enum RootKind {
-    /// An instance (local) volume.
-    Local,
-    /// A Block Storage volume.
-    Block,
-}
-
-/// Returns the run that owned `volume_id`, or `unknown` when it was unnamed.
-fn owning_run(root_volumes: &BTreeMap<String, Option<String>>, volume_id: &str) -> String {
-    root_volumes
-        .get(volume_id)
-        .and_then(Clone::clone)
-        .unwrap_or_else(|| String::from("unknown"))
 }
 
 /// Returns the current Unix time in seconds.

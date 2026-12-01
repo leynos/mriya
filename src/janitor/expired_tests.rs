@@ -126,6 +126,7 @@ fn expired_sweep_skips_a_server_whose_root_volume_is_excluded() {
         )]),
         "",
     );
+    runner.push_output(Some(0), expired_server_detail(), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 
@@ -169,6 +170,7 @@ fn expired_sweep_skips_a_server_whose_cache_cannot_be_detached() {
         )]),
         "",
     );
+    runner.push_output(Some(0), expired_server_detail(), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 

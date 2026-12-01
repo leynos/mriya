@@ -224,6 +224,7 @@ fn a_skipped_server_never_has_its_root_volume_deleted() {
         )]),
         "",
     );
+    runner.push_output(Some(0), expired_server_detail(), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 

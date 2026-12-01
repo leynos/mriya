@@ -792,8 +792,9 @@ cannot be detached is skipped and reported rather than deleted with the cache.
 Before a server is deleted, its boot volume is tagged with the run's ownership
 tags, so a root that survives (or a sweep that is interrupted after deleting
 the server) is still attributable; later sweeps reclaim tagged orphan volumes
-they list. `--dry-run` reports the matched servers and orphan volumes without
-deleting anything.
+that no surviving server still lists as attached, and report the owning run
+from the volume tag even when the original server is gone. `--dry-run` reports
+the matched servers and orphan volumes without deleting anything.
 
 <!-- tested-example: janitor-expired -->
 
