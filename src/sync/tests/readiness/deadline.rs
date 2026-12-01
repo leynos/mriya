@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use proptest::prelude::*;
 use rstest::rstest;
 
 use super::{
@@ -12,7 +13,59 @@ use super::{
     SHORT_POLICY,
     syncer,
 };
-use crate::{backend::InstanceNetworking, sync::*, test_support::ScriptedRunner};
+use crate::{
+    backend::InstanceNetworking,
+    sync::{
+        readiness::{attempt_pause_at, next_attempt_deadline_at},
+        *,
+    },
+    test_support::ScriptedRunner,
+};
+
+proptest! {
+    /// A pause never exceeds the interval or the remaining budget, and none is
+    /// returned once the deadline has passed.
+    #[test]
+    fn attempt_pause_stays_inside_the_interval_and_budget(
+        now_ms in 0_u64..1_000_000,
+        deadline_ms in 0_u64..1_000_000,
+        interval_ms in 1_u64..10_000,
+    ) {
+        let base = tokio::time::Instant::now();
+        let now = base + Duration::from_millis(now_ms);
+        let deadline = base + Duration::from_millis(deadline_ms);
+        let interval = Duration::from_millis(interval_ms);
+
+        match attempt_pause_at(now, deadline, interval) {
+            Some(pause) => {
+                prop_assert!(pause <= interval);
+                prop_assert!(pause <= deadline.saturating_duration_since(now));
+                prop_assert!(now < deadline);
+            }
+            None => prop_assert!(deadline <= now),
+        }
+    }
+
+    /// An attempt bound exists only before the deadline, and then it is the
+    /// stored gate deadline itself.
+    #[test]
+    fn attempt_bound_is_the_gate_deadline(
+        now_ms in 0_u64..1_000_000,
+        deadline_ms in 0_u64..1_000_000,
+    ) {
+        let base = tokio::time::Instant::now();
+        let now = base + Duration::from_millis(now_ms);
+        let deadline = base + Duration::from_millis(deadline_ms);
+
+        match next_attempt_deadline_at(now, deadline) {
+            Some(bound) => {
+                prop_assert_eq!(bound, deadline.into_std());
+                prop_assert!(now < deadline);
+            }
+            None => prop_assert!(deadline <= now),
+        }
+    }
+}
 
 /// A runner deadline that stops a probe early reports the elapsed time, not
 /// the full policy budget.

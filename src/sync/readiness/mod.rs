@@ -21,6 +21,14 @@ use super::{
 };
 use crate::backend::InstanceNetworking;
 
+mod deadline;
+
+use deadline::{attempt_pause, next_attempt_deadline};
+// The property tests supply their own clock reading, so only a test build
+// names these entry points.
+#[cfg(test)]
+pub(crate) use deadline::{attempt_pause_at, next_attempt_deadline_at};
+
 /// Default delay between authenticated readiness probes.
 pub const DEFAULT_SSH_READINESS_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -359,30 +367,4 @@ impl<R: CommandRunner> Syncer<R> {
 
         Err(outcome.into_timeout(&target, gate_started.elapsed()))
     }
-}
-
-/// Returns the deadline for the next attempt, or `None` once it is spent.
-///
-/// The remaining budget becomes the attempt's own deadline, so a runner that
-/// honours per-call deadlines stops a probe at the gate's deadline. No attempt
-/// starts after the deadline. A runner that ignores the deadline can outlive
-/// it; the gate then rejects that result, but it cannot interrupt the call.
-fn next_attempt_deadline(deadline: Instant) -> Option<std::time::Instant> {
-    let remaining = deadline.checked_duration_since(Instant::now())?;
-    if remaining.is_zero() {
-        return None;
-    }
-    // Return the stored deadline rather than rebuilding it from a second clock
-    // reading: the two readings could differ, letting the probe bound fall
-    // later than the gate deadline it is supposed to equal.
-    Some(deadline.into_std())
-}
-
-/// Returns how long to wait before the next attempt, or `None` at the deadline.
-///
-/// Waiting the smaller of the interval and the remaining budget keeps the gate
-/// from sleeping past its own deadline when the two disagree.
-fn attempt_pause(deadline: Instant, interval: Duration) -> Option<Duration> {
-    let remaining = deadline.checked_duration_since(Instant::now())?;
-    (!remaining.is_zero()).then(|| interval.min(remaining))
 }

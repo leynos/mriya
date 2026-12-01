@@ -159,7 +159,7 @@ pub(crate) struct ForwarderWait<'a> {
 /// the call has already reached its deadline and must return. Returns the
 /// captured output and a cleanup note, which is non-empty when the forwarder
 /// had to be detached and a descendant may still hold the pipe.
-fn wait_for_forwarder(
+pub(crate) fn wait_for_forwarder(
     handle: thread::JoinHandle<Result<String, SyncError>>,
     wait: &ForwarderWait<'_>,
 ) -> Result<(String, String), SyncError> {

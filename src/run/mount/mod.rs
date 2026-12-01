@@ -1,86 +1,26 @@
-//! Cache volume mounting and classification of its SSH result.
+//! Cache volume mounting and its phase observation.
 //!
 //! A mount is best-effort: a volume that lacks a filesystem or refuses to mount
 //! must not fail an otherwise usable run. The SSH call itself is not
 //! best-effort, though: if it did not complete, the mount's state is unknown
 //! and the connection cannot be trusted for the sync that follows.
+//!
+//! The status contract a completed call is judged against belongs to
+//! [`classification`], so the protocol rule and its report wording change
+//! together and are tested together.
+
+mod classification;
 
 use std::fmt;
+
+use classification::{MountFailure, MountOutcome, classify_mount_output};
 
 use super::{RunError, RunOrchestrator};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::{observe::Observation, record::PhaseKind},
-    sync::{CommandRunner, SyncError, mount_cache_command},
+    sync::{CommandRunner, mount_cache_command},
 };
-
-/// Exit status the SSH client reserves for its own failures.
-///
-/// The remote mount payload maps a remote 255 to 1, so seeing this status on
-/// the completed call means SSH itself failed rather than the mount.
-const SSH_TRANSPORT_FAILURE: i32 = 255;
-
-/// The result of a mount attempt whose SSH call completed.
-enum MountOutcome {
-    /// The volume is mounted, including when it already was.
-    Mounted,
-    /// The mount failed, which a run tolerates.
-    BestEffortFailure {
-        /// Status reported by the remote mount.
-        status: i32,
-        /// Trimmed stderr reported by the remote mount.
-        stderr: String,
-    },
-}
-
-/// Why the cache mount did not settle the volume's state.
-enum MountFailure {
-    /// SSH itself failed, so the remote mount's result is unknown.
-    Transport {
-        /// Remote user the SSH call authenticated as.
-        user: String,
-        /// Host the SSH call targeted.
-        host: String,
-        /// Port the SSH call targeted.
-        port: u16,
-        /// Exit status reported by SSH: 255, or none when it had no status.
-        status: Option<i32>,
-        /// Trimmed stderr from the SSH call.
-        stderr: String,
-    },
-    /// The mount command could not be run.
-    Command(SyncError),
-}
-
-impl fmt::Display for MountFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Transport {
-                user,
-                host,
-                port,
-                status,
-                stderr,
-            } => {
-                let status_text = status.map_or_else(
-                    || String::from("no exit status"),
-                    |code| format!("status {code}"),
-                );
-                let stderr_text = if stderr.is_empty() {
-                    "no stderr"
-                } else {
-                    stderr.as_str()
-                };
-                write!(
-                    formatter,
-                    "SSH failed while mounting the cache volume as {user}@{host}:{port} \
-                     ({status_text}): {stderr_text}"
-                )
-            }
-            Self::Command(err) => write!(formatter, "{err}"),
-        }
-    }
-}
 
 impl<B, R> RunOrchestrator<B, R>
 where
@@ -153,7 +93,7 @@ where
                 });
             }
             Ok(MountOutcome::BestEffortFailure { status, stderr }) => {
-                let reason = best_effort_mount_reason(*status, stderr);
+                let reason = classification::best_effort_mount_reason(*status, stderr);
                 self.observer.observe(Observation::PhaseUnverified {
                     phase: PhaseKind::CacheRestore,
                     duration,
@@ -198,34 +138,7 @@ where
             .syncer
             .run_remote_raw(networking, &mount_cache_command(config))
             .map_err(MountFailure::Command)?;
-
-        match output.exit_code {
-            Some(0) => Ok(MountOutcome::Mounted),
-            Some(status) if status != SSH_TRANSPORT_FAILURE => {
-                Ok(MountOutcome::BestEffortFailure {
-                    status,
-                    stderr: output.stderr.trim().to_owned(),
-                })
-            }
-            status => Err(MountFailure::Transport {
-                user: config.ssh_user.clone(),
-                host: networking.public_ip.to_string(),
-                port: networking.ssh_port,
-                status,
-                stderr: output.stderr.trim().to_owned(),
-            }),
-        }
-    }
-}
-
-/// Describes a mount failure the run tolerates.
-///
-/// The text is what an observer receives as the unverified phase's reason, so
-/// it carries the status and any stderr rather than a bare "mount failed".
-fn best_effort_mount_reason(status: i32, stderr: &str) -> String {
-    if stderr.is_empty() {
-        format!("cache mount exited with status {status}")
-    } else {
-        format!("cache mount exited with status {status}: {stderr}")
+        let host = networking.public_ip.to_string();
+        classify_mount_output(&output, &config.ssh_user, &host, networking.ssh_port)
     }
 }

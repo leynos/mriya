@@ -311,6 +311,21 @@ scenario requested, carried on `RunContext::requested_command`, so its ordering
 assertions fail when the remote command is skipped instead of passing on any
 trailing SSH call.
 
+`ScriptedRunner` in `src/test_support.rs` queues one outcome per invocation.
+`push_front_exit_code` prepends a probe failure ahead of the fixture's queued
+success, `push_error` queues a runner error such as a bounded-call timeout, and
+`deadlines()` records the bound each call carried. Both behavioural suites
+script an authenticated readiness probe — the SSH payload `true` — before the
+cache mount or format command, and the run suite identifies that probe by its
+payload, so probe ordering is asserted rather than assumed.
+
+The cache-mount shell payload is executed, not searched.
+`src/sync/tests/mount_shell.rs` runs `mount_cache_command` under `/bin/sh` with
+stubbed `mountpoint`, `sudo` and `mount` executables on `PATH`. The
+already-mounted, failed-mount, SSH-reserved-255, success-without-mount and
+concurrent-mount statuses are therefore proven by exit status, including the
+order of the mount-point recheck and the 255 rewrite.
+
 Mutation exclusions in `.cargo/mutants.toml` remain limited to three recorded
 categories: the test-only fake-run functions, the equivalent instance-request
 builder mutant, and the hang-inducing `forward_stream` end-of-file boundary
@@ -494,6 +509,46 @@ distinct boundary, and each publishes only what its parent needs:
   root-level `default_volume_id` with its legacy `[scaleway]` fallback, and
   writing the root-level key. It publishes those functions to its parent only,
   plus the two key names for tests. It reads no environment.
+
+- `src/sync/types/command.rs` defines the `CommandRunner` port and its
+  `run_until(program, args, deadline)` default. The default delegates to `run`
+  and ignores the deadline, so a runner that cannot bound its children still
+  satisfies the port; callers must treat the bound as best effort for runners
+  they do not own. `StreamingCommandRunner` and `ProcessCommandRunner` in
+  `src/sync/types/runner.rs` and `src/sync/types/process/mod.rs` enforce the
+  deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound and
+  the caller's, so a benchmark campaign's overall limit is never extended by a
+  single call.
+
+- `src/sync/readiness/mod.rs` owns the authenticated SSH readiness gate, with
+  `src/sync/readiness/deadline.rs` holding the pure deadline arithmetic. The
+  gate resolves the configured identity once, computes one absolute deadline,
+  and runs `true` as the configured user until status 0.
+  `next_attempt_deadline_at` and `attempt_pause_at` expose that arithmetic to
+  the property tests, and the async loop uses tokio's clock so tests can pause
+  it. The module also owns the typed timeout payload, which reports the user,
+  host, identity, attempt count, elapsed time, last probe, and any runner
+  cleanup warning. It emits no process output and adds no logging framework.
+
+- `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
+  child, including the process-group signal used only while the leader is
+  unreaped. `src/sync/types/process/forwarding.rs` owns the stdout/stderr
+  forwarders and their bounded joins. Keeping them apart lets each file stay
+  inside the module line limit and keeps the unsafe-free process-group
+  invariant next to the code that relies on it.
+
+- `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
+  one failure vocabulary without any file growing past the line limit.
+  `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
+  `src/run/mount/classification.rs` owns the status contract: a completed mount
+  below 255 is a best-effort failure recorded on the phase, while 255 or a
+  missing status is a transport failure that destroys the instance. The mount
+  shell payload itself belongs to `src/sync/remote_command.rs`, so the SSH
+  status contract and its translation stay in the sync adapter.
+
+- `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
+  `HOME` remedy that `write_error` would otherwise omit, leaving
+  `src/init/mod.rs` focused on ordering and teardown.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a

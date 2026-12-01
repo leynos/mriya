@@ -106,6 +106,14 @@ fn scenario_ssh_readiness_timeout(run_context_result: RunContextResult) {
 
 #[scenario(
     path = "tests/features/run.feature",
+    name = "Surface SSH authentication failure and a failed teardown"
+)]
+fn scenario_ssh_readiness_teardown_failure(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
     name = "Surface a cache mount transport failure and tear down"
 )]
 fn scenario_cache_mount_transport_failure(run_context_result: RunContextResult) {

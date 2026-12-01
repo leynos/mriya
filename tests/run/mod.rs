@@ -5,6 +5,7 @@ mod bdd_steps;
 mod cache_steps;
 mod errors;
 mod invocation_steps;
+mod mount_observation;
 mod reporting;
 mod rsync_operands;
 mod scenarios;

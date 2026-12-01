@@ -5,6 +5,8 @@
 
 mod config;
 mod fixtures;
+#[cfg(unix)]
+mod mount_shell;
 mod readiness;
 mod remote;
 mod rsync;

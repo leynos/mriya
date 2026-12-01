@@ -29,6 +29,7 @@ use super::process::{
     completed_in_time,
     forward_stream,
     join_forwarder,
+    wait_for_forwarder,
 };
 use crate::sync::SyncError;
 
@@ -100,6 +101,64 @@ fn a_finished_forwarder_observed_at_the_deadline_is_rejected() {
             Err(SyncError::DeadlineExceeded { .. })
         ),
         "an observation at the deadline must not be a success"
+    );
+}
+
+/// A forwarder still holding its pipe is detached with the survivor warning.
+///
+/// The thread waits on a channel that the test releases only after the
+/// assertion, so no real descendant or scheduling delay is involved. The
+/// integration tests in `sync::tests::streaming` cannot prove this note
+/// deterministically: their absolute deadline may expire before the child is
+/// spawned, and the runner then correctly returns an empty note.
+#[test]
+fn a_forwarder_that_never_finishes_is_detached_with_a_warning() {
+    let (sender, receiver) = std::sync::mpsc::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        // The receive error is expected: the test drops the sender to release
+        // the thread after the assertion.
+        let _received = receiver.recv();
+        Ok::<String, SyncError>(String::from("late"))
+    });
+    let wait = ForwarderWait {
+        program: "scripted",
+        stream_name: "stdout",
+        deadline: None,
+    };
+
+    let (captured, stop_note) =
+        wait_for_forwarder(handle, &wait).expect("the bounded wait itself should succeed");
+
+    assert!(
+        captured.is_empty(),
+        "a detached forwarder has no capture to report"
+    );
+    assert!(
+        stop_note.contains("descendant may remain alive"),
+        "the survivor warning must be reported: {stop_note:?}"
+    );
+    // Releasing the sender lets the parked thread finish instead of leaking it
+    // for the rest of the test binary's life.
+    drop(sender);
+}
+
+/// A forwarder that finishes inside the cleanup grace is joined normally.
+#[test]
+fn a_forwarder_finishing_within_the_grace_is_joined() {
+    let handle = std::thread::spawn(|| Ok::<String, SyncError>(String::from("captured")));
+    let wait = ForwarderWait {
+        program: "scripted",
+        stream_name: "stdout",
+        deadline: None,
+    };
+
+    let (captured, stop_note) =
+        wait_for_forwarder(handle, &wait).expect("the graceful join should succeed");
+
+    assert_eq!(captured, "captured");
+    assert!(
+        stop_note.is_empty(),
+        "a joined forwarder needs no survivor warning: {stop_note:?}"
     );
 }
 

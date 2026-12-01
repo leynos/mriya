@@ -149,6 +149,23 @@ dotfile, or `mriya.toml`.
 - New public re-exports: `VolumeIdSource`, `InitRequestInputs`,
   `InitCompositionError`, `VOLUME_ID_ENV_VAR`, `environment_volume_id`, and
   `request_from_loaded_config`.
+- `CommandRunner` gains `run_until(program, args, deadline)`. Its provided
+  default delegates to `run` and ignores the deadline, so existing
+  implementations compile unchanged; a runner that can bound its children
+  overrides it. `Syncer::run_remote_raw_until` exposes the same bound for one
+  raw SSH command.
+- `SshReadinessPolicy`, `SshReadinessError`, and `SshReadinessTimeout` are new,
+  along with `DEFAULT_SSH_READINESS_INTERVAL` and
+  `DEFAULT_SSH_READINESS_TIMEOUT`. `Syncer::wait_for_authenticated_ssh` takes a
+  policy and returns the new error.
+- `InitOrchestrator::new` is no longer a `const fn`. Both orchestrators gain
+  `with_ssh_readiness_policy(policy)`, which replaces the gate's default
+  300-second budget and five-second retry interval.
+- `SyncError::DeadlineExceeded` gains a `stop_note` field. Add it to exhaustive
+  matches and constructors.
+- `RunError` gains `SshReadiness { message, source }` and
+  `CacheMount { message }`; `InitError` gains
+  `SshReadiness { message, source }`. Add match arms to exhaustive matches.
 
 ## What did not change
 
@@ -199,6 +216,19 @@ that records the volume-ID scan exception.
 
 ### Behaviour changes
 
+- `mriya run` and `mriya init` now require authentication, not just a listening
+  SSH port. After the TCP readiness wait they run `true` as the configured
+  `ssh_user`, presenting `ssh_identity_file` or SSH's default identities, and
+  retry every five seconds inside a 300-second deadline. A host that accepts
+  TCP before its key is installed therefore no longer proceeds into rsync and
+  fails with `Permission denied (publickey)`. A timeout names the user, host,
+  port, identity, attempt count, and last status and stderr, and destroys the
+  instance or helper.
+- A cache mount that completes with a non-zero status below 255 remains
+  best-effort: the run continues without the cache and reports the
+  cache-restore phase as unverified with the status and stderr. Status 255 or a
+  missing status means the SSH call itself failed, so the run is aborted and
+  the instance is destroyed rather than syncing over a broken connection.
 - A `~/` path with a `HOME` that is not valid UTF-8 is now an error rather than
   a lossily converted path. The message names the file and suggests an absolute
   path: an absolute `--cloud-init-file`, or an absolute `ssh_identity_file`.

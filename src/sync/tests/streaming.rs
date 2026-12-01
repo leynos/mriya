@@ -3,10 +3,13 @@
 use std::{
     ffi::OsString,
     fmt::Write as _,
+    path::Path,
     time::{Duration, Instant},
 };
 
 use rstest::rstest;
+use shell_escape::unix::escape;
+use tempfile::TempDir;
 
 use super::super::*;
 
@@ -47,19 +50,54 @@ fn deadline_runner_rejects_output_collection_after_the_deadline() {
 ///
 /// Each case leaves only one stream's pipe open, so the completed stream's
 /// handle is joined alongside the detached one and the survivor is reported.
+/// The absolute deadline can expire before the child is spawned on a loaded
+/// host; the runner documents that as a valid `DeadlineExceeded` with an empty
+/// note. The marker file distinguishes that permitted outcome from losing the
+/// warning. The warning itself is proven deterministically by the controlled
+/// forwarder tests in `sync::types::tests`.
 #[rstest]
 #[case::stdout_holder("sleep 30 2>/dev/null & exit 0")]
 #[case::stderr_holder("sleep 30 >/dev/null 1>&2 & exit 0")]
-fn deadline_runner_reports_a_descendant_holding_a_stream(#[case] script: &str) {
+fn deadline_runner_reports_a_descendant_holding_a_stream(#[case] holder: &str) {
+    assert_holder_is_reported("", holder);
+}
+
+/// Runs a script whose descendant holds a stream open past the deadline.
+///
+/// `prefix` starts any background work that must finish before the survivor,
+/// and `holder` is the command that keeps one stream's pipe open. The marker
+/// file proves the child started.
+fn assert_holder_is_reported(prefix: &str, holder: &str) {
+    let sandbox = TempDir::new().expect("the sandbox should be created");
+    let marker = sandbox.path().join("spawned");
+    let script = format!(
+        ": > {marker}; {prefix}{holder}",
+        marker = escape(marker.to_string_lossy())
+    );
     let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
+
     let result = runner.run("sh", &[OsString::from("-c"), OsString::from(script)]);
 
+    assert_survivor_or_pre_spawn_expiry(result, &marker);
+}
+
+/// Accepts the survivor warning, or the documented pre-spawn expiry.
+///
+/// A non-empty note must name the survivor. An empty note is accepted only
+/// when the marker file was never created, which proves the child never ran.
+fn assert_survivor_or_pre_spawn_expiry(result: Result<CommandOutput, SyncError>, marker: &Path) {
     match result {
-        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
-            stop_note.contains("descendant may remain alive"),
-            "the detached forwarder's cleanup must be reported: {stop_note:?}"
+        Err(SyncError::DeadlineExceeded { stop_note, .. })
+            if stop_note.contains("descendant may remain alive") => {}
+        Err(SyncError::DeadlineExceeded { stop_note, .. })
+            if stop_note.is_empty() && !marker.exists() =>
+        {
+            // The deadline expired before the child was spawned, which the
+            // runner permits; there is nothing to warn about.
+        }
+        other => panic!(
+            "expected a survivor warning, or a pre-spawn expiry with no marker; got {other:?}"
         ),
-        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
     }
 }
 
@@ -70,22 +108,10 @@ fn deadline_runner_reports_a_descendant_holding_a_stream(#[case] script: &str) {
 /// stderr note must survive the earlier stdout error.
 #[rstest]
 fn deadline_runner_merges_stderr_warning_when_stdout_finishes_first() {
-    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
-    let result = runner.run(
-        "sh",
-        &[
-            OsString::from("-c"),
-            OsString::from("sleep 0.2 2>/dev/null & sleep 30 >/dev/null 1>&2 & exit 0"),
-        ],
+    assert_holder_is_reported(
+        "sleep 0.2 2>/dev/null & ",
+        "sleep 30 >/dev/null 1>&2 & exit 0",
     );
-
-    match result {
-        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
-            stop_note.contains("descendant may remain alive"),
-            "the stderr cleanup note must survive the stdout error: {stop_note:?}"
-        ),
-        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
-    }
 }
 
 #[rstest]

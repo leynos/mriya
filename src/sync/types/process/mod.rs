@@ -15,6 +15,8 @@ use crate::sync::SyncError;
 
 mod forwarding;
 
+#[cfg(test)]
+pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
 
 /// Real command runner that shells out to the host operating system.

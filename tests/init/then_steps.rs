@@ -158,6 +158,30 @@ fn detach_precedes_destroy_rejects_the_reversed_order() {
     assert!(!detach_precedes_destroy(&["detach_volume"]));
 }
 
+#[then("the init error mentions the cache detach failure")]
+fn init_error_mentions_cache_detach_failure(
+    init_context_result: &InitContextResult,
+) -> Result<(), StepError> {
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    match &init_context.outcome {
+        Some(InitResult::Failure(failure))
+            if failure.message.contains("cache detach also failed") =>
+        {
+            Ok(())
+        }
+        Some(InitResult::Failure(failure)) => Err(StepError::Assertion(format!(
+            "expected a cache detach failure note, got: {}",
+            failure.message
+        ))),
+        Some(InitResult::Success) => Err(StepError::Assertion(String::from(
+            "expected failure, got success",
+        ))),
+        None => Err(StepError::Assertion(String::from("missing outcome"))),
+    }
+}
+
 #[then("the boot-volume preflight ran before the cache allocation")]
 fn preflight_ran_first(init_context_result: &InitContextResult) -> Result<(), StepError> {
     assert_counter_condition(
