@@ -26,25 +26,38 @@ fn run_streaming_script(script: &str) -> Result<CommandOutput, SyncError> {
 /// so the child's own exit is observed inside the deadline while output
 /// collection is not. Accepting the finished forwarder after the deadline
 /// would let an attempt that outlived its budget report success.
-/// A descendant that holds only stderr is still reported.
-///
-/// The stdout forwarder finishes promptly, so this proves the stderr handle
-/// is joined rather than dropped when the other stream's collection ends.
 #[rstest]
-fn deadline_runner_reports_a_descendant_holding_stderr() {
+fn deadline_runner_rejects_output_collection_after_the_deadline() {
     let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
     let result = runner.run(
         "sh",
         &[
             OsString::from("-c"),
-            OsString::from("sleep 30 >/dev/null & exit 0"),
+            OsString::from("printf early; sleep 30 & exit 0"),
         ],
     );
+
+    assert!(
+        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
+        "output collected after the deadline must not be a success: {result:?}"
+    );
+}
+
+/// A descendant holding either stream open is reported after the child exits.
+///
+/// Each case leaves only one stream's pipe open, so the completed stream's
+/// handle is joined alongside the detached one and the survivor is reported.
+#[rstest]
+#[case::stdout_holder("sleep 30 2>/dev/null & exit 0")]
+#[case::stderr_holder("sleep 30 >/dev/null 1>&2 & exit 0")]
+fn deadline_runner_reports_a_descendant_holding_a_stream(#[case] script: &str) {
+    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
+    let result = runner.run("sh", &[OsString::from("-c"), OsString::from(script)]);
 
     match result {
         Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
             stop_note.contains("descendant may remain alive"),
-            "the stderr forwarder's cleanup must be reported: {stop_note:?}"
+            "the detached forwarder's cleanup must be reported: {stop_note:?}"
         ),
         other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
     }
@@ -73,23 +86,6 @@ fn deadline_runner_merges_stderr_warning_when_stdout_finishes_first() {
         ),
         other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
     }
-}
-
-#[rstest]
-fn deadline_runner_rejects_output_collection_after_the_deadline() {
-    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
-    let result = runner.run(
-        "sh",
-        &[
-            OsString::from("-c"),
-            OsString::from("printf early; sleep 30 & exit 0"),
-        ],
-    );
-
-    assert!(
-        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
-        "output collected after the deadline must not be a success: {result:?}"
-    );
 }
 
 #[rstest]
