@@ -134,7 +134,7 @@ pub(super) fn run_streaming(
 ///
 /// Both joins have already completed when this runs, so an error from one
 /// stream must not discard the other stream's warning.
-fn collect_output(
+pub(super) fn collect_output(
     code: Option<i32>,
     stdout: Result<String, SyncError>,
     stderr: Result<String, SyncError>,
