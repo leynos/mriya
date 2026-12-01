@@ -256,3 +256,28 @@ fn stopped_instance() -> Reply {
         body: include_str!("fixtures/listed-stopped-instance.json").to_owned(),
     }
 }
+
+/// Scenario: the instance report omits its root volume.
+///
+/// Invariant: detach refuses before sending the POST, so the response check
+/// cannot accept an unrelated root.
+#[rstest]
+#[tokio::test]
+async fn detach_volume_refuses_a_report_without_a_root(
+    backend_fixture: ScalewayBackend,
+    handle: InstanceHandle,
+) -> Result<()> {
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![server_with(&serde_json::json!({}))],
+        async |backend| backend.detach_volume(&handle, CACHE_ID).await,
+    )
+    .await?;
+
+    assert!(matches!(
+        result.expect_err("a rootless report must be refused"),
+        ScalewayBackendError::VolumeDetachFailed { status: 0, .. }
+    ));
+    assert_eq!(requests.len(), 1, "no POST may follow the refusal");
+    Ok(())
+}

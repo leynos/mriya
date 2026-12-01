@@ -298,6 +298,7 @@ fn build_rsync_args_omits_the_cache_exclusion_elsewhere(base_config: SyncConfig)
 #[case("/work/cache*", "/cache\\*")]
 #[case("/work/cache?x", "/cache\\?x")]
 #[case("/work/cache\\name", "/cache\\name")]
+#[case("/work/cache\\name[1]", "/cache\\\\name\\[1]")]
 fn build_rsync_args_escapes_literal_wildcards(
     base_config: SyncConfig,
     #[case] mount: &str,

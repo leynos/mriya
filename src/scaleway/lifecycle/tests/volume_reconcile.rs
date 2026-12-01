@@ -280,3 +280,23 @@ async fn create_volume_refuses_a_foreign_listing(backend_fixture: ScalewayBacken
     );
     Ok(())
 }
+
+/// Scenario: a create failure is classified by its response status.
+///
+/// Invariant: only a client error proves the request was refused, so only the
+/// other statuses may notify the uncertainty sink.
+#[rstest]
+#[case(400, false)]
+#[case(409, false)]
+#[case(500, true)]
+#[case(503, true)]
+fn a_create_failure_is_uncertain_only_outside_client_errors(
+    #[case] code: u16,
+    #[case] expected: bool,
+) {
+    let status = reqwest::StatusCode::from_u16(code).expect("a valid status code");
+    assert_eq!(
+        super::super::volume_create::may_have_created(status),
+        expected
+    );
+}

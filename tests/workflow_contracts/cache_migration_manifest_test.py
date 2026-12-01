@@ -334,7 +334,7 @@ def test_the_manifest_pins_a_stable_sort_locale(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert set(locale_log.read_text().split()) == {"C"}, locale_log.read_text()
+    assert locale_log.read_text().splitlines() == ["C", "C"], locale_log.read_text()
 
 
 def test_the_manifest_encoding_has_no_separator_collision(tmp_path: Path) -> None:

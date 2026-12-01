@@ -82,7 +82,8 @@ pub(super) fn rejected() -> Reply {
 pub(super) fn server_with(volumes: &serde_json::Value) -> Reply {
     Reply {
         status: 200,
-        body: serde_json::json!({"server": {"id": "id", "volumes": volumes}}).to_string(),
+        body: serde_json::json!({"server": {"id": "id", "state": "stopped", "volumes": volumes}})
+            .to_string(),
     }
 }
 
@@ -294,5 +295,34 @@ async fn attach_volume_treats_a_server_error_as_unverified(
         "{error:?}"
     );
     assert_eq!(requests.len(), 1, "no status read may follow a failure");
+    Ok(())
+}
+
+/// Scenario: the instance report omits its root volume.
+///
+/// Invariant: the attach entry point refuses before sending the POST, so a
+/// root that cannot be recorded is never left unverified.
+#[rstest]
+#[tokio::test]
+async fn attach_volume_refuses_a_report_without_a_root(
+    backend_fixture: ScalewayBackend,
+    handle: InstanceHandle,
+) -> Result<()> {
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![server_with(&serde_json::json!({}))],
+        async |backend| {
+            backend
+                .attach_volume_to_current_map(&handle, CACHE_ID)
+                .await
+        },
+    )
+    .await?;
+
+    assert!(matches!(
+        result.expect_err("a rootless report must be refused"),
+        ScalewayBackendError::VolumeAttachmentFailed { status: 0, .. }
+    ));
+    assert_eq!(requests.len(), 1, "no POST may follow the refusal");
     Ok(())
 }

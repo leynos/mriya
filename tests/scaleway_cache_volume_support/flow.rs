@@ -109,13 +109,14 @@ where
                     )),
                     None => error,
                 },
-                Err(teardown_error) => anyhow::anyhow!(
-                    "{error}; teardown after the failed step also failed: {teardown_error}; server {} may need manual cleanup{}",
+                Err(teardown_error) => error.context(format!(
+                    "teardown after the failed step also failed: {teardown_error}; \
+                     server {} may need manual cleanup{}",
                     handle.id,
                     unmount_note.map_or_else(String::new, |note| format!(
                         " (unmount also failed: {note})"
                     ))
-                ),
+                )),
             })
         }
     }

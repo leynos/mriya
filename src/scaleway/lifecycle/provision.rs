@@ -269,16 +269,9 @@ fn detach_hint(
         .iter()
         .find(|reference| reference.resource_type.contains("server"))
     else {
-        return references.first().map_or_else(lookup, |reference| {
-            let resource = reference.resource_id.trim();
-            if resource.is_empty() {
-                return lookup();
-            }
-            format!(
-                "volume {} is attached to {}:{resource} in zone {}; inspect that resource to detach it",
-                target.volume_id, reference.resource_type, target.zone
-            )
-        });
+        // Only an instance server can be asked to detach; a non-server
+        // reference cannot produce a runnable command.
+        return lookup();
     };
     if reference.resource_id.trim().is_empty() {
         // A server reference without an ID cannot name a detach command.

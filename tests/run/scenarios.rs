@@ -106,6 +106,14 @@ fn scenario_cache_directory_failure_tears_down(run_context_result: RunContextRes
 
 #[scenario(
     path = "tests/features/run.feature",
+    name = "Fail when the directory failure is scripted after the exit code"
+)]
+fn scenario_cache_directory_failure_is_order_independent(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
     name = "Allow disabling cache directory creation"
 )]
 fn scenario_disable_cache_directory_creation(run_context_result: RunContextResult) {

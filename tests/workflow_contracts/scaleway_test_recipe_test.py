@@ -142,6 +142,13 @@ def test_a_spaced_tmpdir_still_delivers_the_phase_status(tmp_path: Path) -> None
     assert len(calls) == 3, calls
 
 
+def test_the_phase_launcher_checks_for_an_interrupt_before_starting() -> None:
+    """An interrupt recorded during setup must stop the command before it runs."""
+    text = MAKEFILE.read_text(encoding="utf-8")
+    assert "phase_interrupt_baseline" in text
+    assert 'sleep 0.2 ; if [ -e "$$stop_file" ]' in text
+
+
 def test_the_recipe_requires_setsid(tmp_path: Path) -> None:
     """A missing setsid must fail before any phase can be started."""
     result, calls = run_recipe(tmp_path, "no-setsid")
@@ -225,23 +232,32 @@ def test_reap_bounded_returns_when_a_grandchild_holds_the_pipes(
     import signal
     import time
 
+    ready = tmp_path / "grandchild"
     process = subprocess.Popen(
-        ["bash", "-c", "sleep 30 & wait"],
+        ["bash", "-c", f"sleep 30 & echo $! > '{ready}'; wait"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
     try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready.exists(), "the grandchild did not start"
+        grandchild = int(ready.read_text(encoding="utf-8").strip())
         process.kill()
+        with pytest.raises(subprocess.TimeoutExpired):
+            process.communicate(timeout=0.1)
         started = time.monotonic()
         reap_bounded(process, timeout=0.2)
         assert time.monotonic() - started < 5
+        # The grandchild is still alive, so an unbounded wait would have hung.
+        os.kill(grandchild, 0)
     finally:
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+            os.kill(grandchild, signal.SIGKILL)
+        except (NameError, ProcessLookupError):
             pass
-
 
 def test_failed_final_sweep_after_a_failed_test_reports_cleanup(tmp_path: Path) -> None:
     """The test failure is preserved, but the failed sweep is still reported."""

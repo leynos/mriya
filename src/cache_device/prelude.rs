@@ -309,9 +309,13 @@ pub(super) fn mount_source_helpers() -> String {
         // missing path. Only a plain false result means absent.
         "  sudo test -e \"$1\"\n",
         "  case \"$?\" in\n",
-        "    1) return 0 ;;\n",
+        "    1) ;;\n",
+        "    *) return 1 ;;\n",
         "  esac\n",
-        "  return 1\n",
+        // `test -e` is also false for a symlink loop; a symlink at the mount
+        // path is not an absent directory.
+        "  sudo test -L \"$1\" && return 1\n",
+        "  return 0\n",
         "}\n",
         "mriya_list_absent() {\n",
         "  while IFS= read -r mriya_entry; do\n",

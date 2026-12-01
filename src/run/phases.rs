@@ -36,8 +36,9 @@ fn format_timeout_budget(remaining: Duration) -> String {
     let seconds = remaining.as_secs();
     let millis = remaining.subsec_millis();
     if seconds == 0 && millis == 0 {
-        // `timeout 0` disables the bound entirely.
-        return String::from("0.001");
+        // Sub-millisecond budgets keep their precision in microseconds; a
+        // zero budget is handled before the probe is launched.
+        return format!("0.{:06}", remaining.subsec_micros());
     }
     format!("{seconds}.{millis:03}")
 }
@@ -288,6 +289,9 @@ where
 
         while Instant::now() <= deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.as_micros() == 0 {
+                break;
+            }
             // Keep the fractional remainder, truncated to milliseconds so it
             // cannot exceed the deadline the outer SSH timeout enforces.
             let budget_seconds = format_timeout_budget(remaining);

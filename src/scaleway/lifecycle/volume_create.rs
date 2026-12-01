@@ -62,6 +62,14 @@ struct CreateOutcome {
     body: String,
 }
 
+/// Reports whether a failed create may still have produced the volume.
+///
+/// A client error proves the request was refused; any other status, including
+/// an unreadable body after a gateway failure, leaves that open.
+pub(in crate::scaleway) fn may_have_created(status: reqwest::StatusCode) -> bool {
+    !status.is_client_error()
+}
+
 impl ScalewayBackend {
     /// Reports that a volume create may have allocated a resource whose
     /// identifier could not be learned.
@@ -164,7 +172,7 @@ impl ScalewayBackend {
             Err(error) => {
                 // A 4xx status is a definitive rejection even when its body is
                 // unreadable; only the other statuses may have been accepted.
-                if !status.is_client_error() {
+                if may_have_created(status) {
                     self.note_uncertain_volume(request);
                 }
                 return Err(self

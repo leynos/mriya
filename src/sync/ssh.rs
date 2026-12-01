@@ -16,12 +16,15 @@ use crate::backend::InstanceNetworking;
 /// time than remains. A sub-millisecond remainder becomes 1 ms, because
 /// `timeout 0` disables the timeout entirely rather than expiring at once.
 fn timeout_seconds(limit: Duration) -> String {
+    // GNU `timeout` accepts fractional seconds, so a positive remainder keeps
+    // its own precision; only a spent budget is special-cased by the caller.
     let seconds = limit.as_secs();
     let millis = limit.subsec_millis();
+    let micros = limit.subsec_micros();
     if seconds == 0 && millis == 0 {
-        // `timeout 0` disables the bound entirely, so a spent budget becomes
-        // the smallest positive value.
-        return String::from("0.001");
+        // Sub-millisecond budgets are expressed in microseconds so the bound
+        // is never rounded up past the deadline.
+        return format!("0.{micros:06}");
     }
     format!("{seconds}.{millis:03}")
 }
@@ -105,9 +108,10 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         limit: Duration,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        if limit.is_zero() {
-            // The deadline has already passed; report a timeout-shaped result
-            // rather than launching a process that can only overrun it.
+        if limit.as_micros() == 0 {
+            // The deadline has passed (or is below `timeout`'s resolution);
+            // report a timeout-shaped result rather than launching a process
+            // that can only overrun it.
             return Ok(RemoteCommandOutput {
                 exit_code: Some(124),
                 stdout: String::new(),
@@ -164,5 +168,27 @@ impl<R: CommandRunner> Syncer<R> {
             stdout: output.stdout,
             stderr: output.stderr,
         })
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    //! Unit tests for the fractional timeout argument.
+
+    use std::time::Duration;
+
+    use super::timeout_seconds;
+
+    #[test]
+    fn sub_millisecond_budgets_keep_their_precision() {
+        assert_eq!(timeout_seconds(Duration::from_micros(100)), "0.000100");
+        assert_eq!(timeout_seconds(Duration::from_micros(999)), "0.000999");
+    }
+
+    #[test]
+    fn millisecond_budgets_are_truncated_not_rounded_up() {
+        // 1.9 ms must not become 2 ms; the bound never exceeds the deadline.
+        assert_eq!(timeout_seconds(Duration::from_micros(1_900)), "0.001");
+        assert_eq!(timeout_seconds(Duration::from_millis(250)), "0.250");
     }
 }

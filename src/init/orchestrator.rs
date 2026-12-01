@@ -34,6 +34,20 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     pub(super) reporter: Option<Arc<dyn ProvisioningReporter>>,
 }
 
+/// Classifies a non-success format report, keeping its typed variant.
+///
+/// The formatter's stderr is appended only for a failed `mkfs.ext4`; a
+/// refusal such as `root-disk` must keep the variant `format_error` maps to a
+/// dedicated `InitError`.
+fn classify_format_failure(report: cache_device::CacheDeviceReport, stderr: &str) -> FormatFailure {
+    if report.status() == &cache_device::CacheDeviceStatus::FormatFailed && !stderr.is_empty() {
+        return FormatFailure::Protocol {
+            message: format!("format failed: {}; stderr: {stderr}", report.describe()),
+        };
+    }
+    FormatFailure::Report(report)
+}
+
 impl<B, R: CommandRunner, W> InitOrchestrator<B, R, W> {
     /// Returns the backend that owns the volume and formatter lifecycle.
     pub(super) const fn backend(&self) -> &B { &self.backend }
@@ -207,15 +221,35 @@ where
         if report.status() == &cache_device::CacheDeviceStatus::Formatted {
             return Ok(());
         }
-        // Surface the formatter's own diagnostic only for a failed format; a
-        // refusal such as `root-disk` must keep its typed error rather than
-        // becoming a generic format failure.
-        let stderr = output.stderr.trim();
-        if report.status() == &cache_device::CacheDeviceStatus::FormatFailed && !stderr.is_empty() {
-            return Err(FormatFailure::Protocol {
-                message: format!("format failed: {}; stderr: {stderr}", report.describe()),
-            });
-        }
-        Err(FormatFailure::Report(report))
+        Err(classify_format_failure(report, output.stderr.trim()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the formatter failure classifier.
+
+    use super::*;
+    use crate::cache_device::{CacheDeviceStatus, parse_report};
+
+    #[test]
+    fn a_refusal_keeps_its_variant_when_stderr_is_present() {
+        let report = parse_report("MRIYA_CACHE_STATUS=root-disk\n").expect("status parses");
+        let failure = classify_format_failure(report, "mkfs diagnostic");
+        assert!(matches!(
+            failure,
+            FormatFailure::Report(ref kept) if kept.status() == &CacheDeviceStatus::RootDisk
+        ));
+    }
+
+    #[test]
+    fn a_failed_format_includes_stderr() {
+        let report = parse_report("MRIYA_CACHE_STATUS=format-failed DEVICE=/dev/sdb\n")
+            .expect("status parses");
+        let failure = classify_format_failure(report, "write error at block 7");
+        let FormatFailure::Protocol { message } = failure else {
+            panic!("a failed format should carry its diagnostic");
+        };
+        assert!(message.contains("write error at block 7"), "{message}");
     }
 }
