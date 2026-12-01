@@ -143,21 +143,22 @@ pub(super) fn join_forwarder(
             // ID may have been reused; signalling it here could stop an
             // unrelated group. Detach the forwarder after a bounded grace
             // instead. A descendant that still holds the pipe can survive this
-            // path, which is a leak rather than a wrong-process kill.
-            let _forwarder = wait_for_forwarder(join_handle, wait);
+            // path, which is a leak rather than a wrong-process kill; the
+            // cleanup note reports that possibility.
+            let (_captured, stop_note) = wait_for_forwarder(join_handle, wait)?;
             return Err(SyncError::DeadlineExceeded {
                 program: wait.program.to_owned(),
-                stop_note: String::new(),
+                stop_note,
             });
         }
         let now = Instant::now();
         if now >= limit {
             // The direct child has already been reaped, so its process-group
             // ID may have been reused; see the branch above.
-            let _forwarder = wait_for_forwarder(join_handle, wait);
+            let (_captured, stop_note) = wait_for_forwarder(join_handle, wait)?;
             return Err(SyncError::DeadlineExceeded {
                 program: wait.program.to_owned(),
-                stop_note: String::new(),
+                stop_note,
             });
         }
         thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
@@ -177,21 +178,27 @@ pub(super) struct ForwarderWait<'a> {
 /// Waits a short, bounded time for a forwarder after its pipes were closed.
 ///
 /// A forwarder whose pipe is still held open is detached rather than joined:
-/// the call has already reached its deadline and must return.
+/// the call has already reached its deadline and must return. Returns the
+/// captured output and a cleanup note, which is non-empty when the forwarder
+/// had to be detached and a descendant may still hold the pipe.
 fn wait_for_forwarder(
     handle: thread::JoinHandle<Result<String, SyncError>>,
     wait: &ForwarderWait<'_>,
-) -> Result<String, SyncError> {
+) -> Result<(String, String), SyncError> {
     let deadline = Instant::now() + FORWARDER_CLEANUP_GRACE;
     while !handle.is_finished() && Instant::now() < deadline {
         thread::sleep(DEADLINE_POLL_INTERVAL);
     }
     if handle.is_finished() {
-        return handle
+        let captured = handle
             .join()
-            .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
+            .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))??;
+        return Ok((captured, String::new()));
     }
-    Ok(String::new())
+    Ok((
+        String::new(),
+        String::from(" (output forwarder did not finish; a descendant may remain alive)"),
+    ))
 }
 
 /// Builds the error a panicked forwarder reports.

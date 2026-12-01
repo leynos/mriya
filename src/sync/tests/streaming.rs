@@ -185,10 +185,13 @@ fn deadline_runner_returns_when_a_descendant_holds_the_output_pipe() {
         &[OsString::from("-c"), OsString::from("sleep 30 & exit 0")],
     );
 
-    assert!(
-        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
-        "{result:?}"
-    );
+    match result {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
+            stop_note.contains("descendant may remain alive"),
+            "detaching the forwarder must report the possible survivor: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "output collection must be bounded by the deadline, took {:?}",
