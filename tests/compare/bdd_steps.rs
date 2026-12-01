@@ -203,10 +203,17 @@ fn distinct_destinations(compare_context_result: &CompareContextResult) -> Resul
 fn alternating_order(compare_context_result: &CompareContextResult) -> Result<(), StepError> {
     let run = context(compare_context_result)?;
     let remote_path = run.sync_config.remote_path.as_str();
-    let actual = workload_payloads(run)
-        .iter()
-        .filter_map(|payload| arm_of(payload, remote_path))
-        .collect::<Vec<_>>();
+    let mut actual = Vec::new();
+    for payload in &workload_payloads(run) {
+        match arm_of(payload, remote_path) {
+            Some(arm) => actual.push(arm),
+            None => {
+                return Err(StepError::Assertion(format!(
+                    "a workload invocation named no known arm: {payload}"
+                )));
+            }
+        }
+    }
     let expected = vec![
         "baseline",
         "candidate",

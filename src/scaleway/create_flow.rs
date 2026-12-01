@@ -13,9 +13,10 @@ use crate::{
 impl ScalewayBackend {
     /// Creates and finishes an instance from an already resolved boot plan.
     ///
-    /// This is the part of [`Backend::create`] that follows catalogue and
-    /// image resolution, kept separate so a loopback test can drive the
-    /// lifecycle order without the SDK's image lookup.
+    /// This is the part of
+    /// [`Backend::create`](crate::backend::Backend::create) that follows
+    /// catalogue and image resolution, kept separate so a loopback test can
+    /// drive the lifecycle order without the SDK's image lookup.
     ///
     /// The steps run in an order that keeps cleanup safe. The provider creates
     /// the server powered off. When user-data is configured it is uploaded

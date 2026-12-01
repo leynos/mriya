@@ -78,6 +78,17 @@ where
         /// What the wrapper reported.
         message: String,
     },
+    /// Raised when the wrapper did not run the workload and teardown also
+    /// failed.
+    #[error("{reason} and teardown also failed: {message}")]
+    TeardownAfterWrapper {
+        /// Manifest-safe reason the workload did not run.
+        reason: String,
+        /// Status the stop records.
+        status: RunStatus,
+        /// Manifest-safe note about the failed teardown.
+        message: String,
+    },
     /// Raised when a comparison was asked to run with an unusable arm set.
     #[error("invalid comparison: {message}")]
     InvalidCompare {
@@ -98,18 +109,27 @@ where
     },
 }
 
+/// The manifest-safe reason a guest wrapper could not run the workload.
+pub(crate) const WRAPPER_FAILED_REASON: &str =
+    "the guest deadline wrapper could not run the workload";
+
+/// The manifest-safe note that an instance may still exist after a failed
+/// teardown.
+pub(crate) const TEARDOWN_FAILED_NOTE: &str = "the instance may still exist";
+
 /// Describes a synchronization failure without command output.
 ///
 /// The manifest must not carry stderr, which can include credentials a hook or
-/// tool printed. The full error remains available to the CLI's own reporter.
+/// tool printed, or a configured path that is not part of the run's identity.
+/// The full error remains available to the CLI's own reporter.
 pub(crate) fn sync_problem(err: &crate::sync::SyncError) -> String {
     use crate::sync::SyncError;
 
     match err {
         SyncError::InvalidConfig { field } => format!("invalid sync configuration: {field}"),
-        SyncError::HomeUnavailable { path, .. } => {
-            format!("cannot expand SSH identity file `{path}`")
-        }
+        SyncError::HomeUnavailable { .. } => String::from(
+            "cannot expand the SSH identity file: HOME is unavailable or not valid UTF-8",
+        ),
         SyncError::MissingSource { path } => format!("sync source missing: {path}"),
         SyncError::Spawn { program, .. } => format!("{program} could not start"),
         SyncError::DeadlineExceeded { .. } => String::from("stopped at the declared lifetime"),
@@ -133,7 +153,18 @@ where
     pub const fn status(&self) -> RunStatus {
         match self {
             Self::Interrupted { .. } => RunStatus::Interrupted,
-            Self::Expired { .. } => RunStatus::Expired,
+            Self::TeardownAfterWrapper { status, .. } => *status,
+            // A command the local runner stopped at the shared deadline is an
+            // expiry even when it reached the sync or remote-command layer.
+            Self::Expired { .. }
+            | Self::Sync {
+                source: crate::sync::SyncError::DeadlineExceeded { .. },
+                ..
+            }
+            | Self::Remote {
+                source: crate::sync::SyncError::DeadlineExceeded { .. },
+                ..
+            } => RunStatus::Expired,
             Self::Provision(_)
             | Self::Wait { .. }
             | Self::Provisioning { .. }
@@ -171,6 +202,9 @@ where
             Self::TeardownAfterWorkload { exit_code, message } => format!(
                 "the workload exited with status {exit_code} and teardown also failed: {message}"
             ),
+            Self::TeardownAfterWrapper {
+                reason, message, ..
+            } => format!("{reason}; teardown also failed: {message}"),
             Self::WrapperFailed { message }
             | Self::InvalidCompare { message }
             | Self::Interrupted { message }
@@ -259,7 +293,7 @@ mod tests {
                         program: String::from("rsync"),
                     },
                 },
-                status: RunStatus::Failed,
+                status: RunStatus::Expired,
                 fragment: "synchronization",
             },
             Case {
@@ -333,6 +367,10 @@ mod tests {
             },
             SyncError::MissingSource {
                 path: camino::Utf8PathBuf::from("/work"),
+            },
+            SyncError::HomeUnavailable {
+                path: String::from("/home/secret/id_ed25519"),
+                source: crate::sync::HomeUnavailable,
             },
             SyncError::Spawn {
                 program: String::from("ssh"),

@@ -14,11 +14,27 @@ use super::{RunError, RunOrchestrator, RunPhase, RunRecorder, RunStop, VolumePha
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
-    provenance::now_rfc3339,
     run::record::InvocationTiming,
     sync::{CommandRunner, RemoteCommandOutput, SyncError, create_cache_directories_command},
     teardown::append_teardown_note,
 };
+
+/// Returns the workload status and safe failure reason for one wrapper result.
+fn invocation_status(
+    wrapper: crate::sync::WrapperOutcome,
+    exit_code: Option<i32>,
+) -> (Option<i32>, Option<String>) {
+    match wrapper {
+        crate::sync::WrapperOutcome::WorkloadFinished => (exit_code, None),
+        crate::sync::WrapperOutcome::DeadlineExceeded => {
+            (None, Some(String::from("stopped at the declared lifetime")))
+        }
+        crate::sync::WrapperOutcome::WrapperFailed => (
+            None,
+            Some(String::from(crate::run::error::WRAPPER_FAILED_REASON)),
+        ),
+    }
+}
 
 /// Why cloud-init polling did not finish.
 enum CloudInitFailure {
@@ -28,6 +44,8 @@ enum CloudInitFailure {
     Timeout,
     /// The run gate fired during the wait.
     Stopped(RunStop),
+    /// The guest deadline wrapper could not run the probe.
+    WrapperFailed,
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -106,7 +124,7 @@ where
         match synced {
             Ok(()) => {
                 if let Some(active) = recorder.as_deref_mut() {
-                    active.record_synced();
+                    active.record_synced(self.clock);
                 }
                 Ok(())
             }
@@ -133,20 +151,23 @@ where
         phase: &RunPhase<'_>,
         mut recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        let started_at = now_rfc3339();
+        let started_at = self.clock.now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
             self.syncer
                 .run_remote(phase.networking, phase.remote_command)
         });
-        let finished_at = now_rfc3339();
+        let finished_at = self.clock.now_rfc3339();
         match result {
             Ok(output) => {
                 if let Some(active) = recorder.as_deref_mut() {
+                    // A wrapper sentinel is not a status the workload
+                    // reported, so it is recorded as a reason instead.
+                    let (exit_code, error) = invocation_status(output.wrapper, output.exit_code);
                     let invocation = active.single_invocation(InvocationTiming {
                         started_at,
                         finished_at,
-                        exit_code: output.exit_code,
-                        error: None,
+                        exit_code,
+                        error,
                     });
                     active.record_invocation(invocation);
                 }
@@ -283,6 +304,13 @@ where
                     .await;
                 Err(stop.into_error(message))
             }
+            Err(CloudInitFailure::WrapperFailed) => {
+                let reason = crate::run::error::WRAPPER_FAILED_REASON;
+                let message = self
+                    .destroy_with_note(phase.handle, &reason, recorder)
+                    .await;
+                Err(RunError::WrapperFailed { message })
+            }
         }
     }
 
@@ -303,7 +331,19 @@ where
                 return Err(CloudInitFailure::Stopped(stop));
             }
             let finished = match self.syncer.run_remote(networking, &command) {
-                Ok(output) => matches!(output.exit_code, Some(0)),
+                Ok(output) => match output.wrapper {
+                    // The guest stopped the probe at the lifetime; polling
+                    // again would only repeat the same stop.
+                    crate::sync::WrapperOutcome::DeadlineExceeded => {
+                        return Err(CloudInitFailure::Stopped(RunStop::Expired));
+                    }
+                    crate::sync::WrapperOutcome::WrapperFailed => {
+                        return Err(CloudInitFailure::WrapperFailed);
+                    }
+                    crate::sync::WrapperOutcome::WorkloadFinished => {
+                        matches!(output.exit_code, Some(0))
+                    }
+                },
                 Err(err) => return Err(CloudInitFailure::Command(err)),
             };
 
@@ -334,12 +374,22 @@ where
             .observe_async(PhaseKind::Teardown, self.backend.destroy(handle.clone()))
             .await
             .err();
-        if let Some(active) = recorder {
-            active.record_teardown(
-                teardown_error.is_none(),
-                teardown_error.as_ref().map(ToString::to_string),
-            );
+        // Provider text can quote a request or a response and must not reach
+        // the manifest, so it is reported on stderr and the manifest carries
+        // only a fixed note that the resource may remain.
+        if let Some(failure) = &teardown_error {
+            use std::io::Write as _;
+            drop(writeln!(
+                std::io::stderr(),
+                "mriya: instance teardown failed: {failure}"
+            ));
         }
-        append_teardown_note(err.to_string(), teardown_error.as_ref())
+        let note = teardown_error
+            .as_ref()
+            .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+        if let Some(active) = recorder {
+            active.record_teardown(teardown_error.is_none(), note.clone(), self.clock);
+        }
+        append_teardown_note(err.to_string(), note.as_ref())
     }
 }

@@ -43,6 +43,7 @@ pub use error::ProvenanceError;
 pub use git::{GitIdentity, GitProbe, probe_git_identity};
 pub use manifest::{
     CacheRecord,
+    Clock,
     CloudInitRecord,
     HostRecord,
     InstanceRecord,
@@ -52,8 +53,10 @@ pub use manifest::{
     RUN_MANIFEST_SCHEMA,
     RunManifest,
     RunStatus,
+    SYSTEM_CLOCK,
     SourceIdentity,
     SourceInput,
+    SystemClock,
     TeardownRecord,
 };
 pub use ref_stage::stage_ref;

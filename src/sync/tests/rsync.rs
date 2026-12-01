@@ -37,9 +37,15 @@ fn build_rsync_args_remote_includes_gitignore_filter(base_config: SyncConfig) {
         args_strs.iter().any(|arg| arg.starts_with("--rsh")),
         "expected --rsh wrapper"
     );
+    let rsh = args_strs
+        .windows(2)
+        .find(|pair| pair.first().is_some_and(|arg| arg == "--rsh"))
+        .and_then(|pair| pair.get(1));
     assert!(
-        args_strs.iter().any(|arg| arg.contains("ssh -p 2222")),
-        "expected ssh port in remote shell: {args_strs:?}"
+        rsh.is_some_and(|value| {
+            value.contains("'ssh'") && value.contains("'-p'") && value.contains("'2222'")
+        }),
+        "expected the rsync-quoted ssh command with its port: {args_strs:?}"
     );
 }
 
@@ -201,24 +207,20 @@ fn an_option_shaped_destination_follows_the_terminator() {
     let args = syncer
         .build_rsync_args(&source, &destination, RsyncFilter::Exact)
         .expect("args should build");
-    let operands = args
+    let suffix = args
         .iter()
         .skip_while(|arg| arg.to_string_lossy() != "--")
+        .map(|arg| arg.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
 
     assert_eq!(
-        operands
-            .first()
-            .map(|arg| arg.to_string_lossy().into_owned()),
-        Some(String::from("--")),
-        "the terminator must precede the operands: {args:?}"
-    );
-    assert_eq!(
-        operands
-            .last()
-            .map(|arg| arg.to_string_lossy().into_owned()),
-        Some(String::from("-edest")),
-        "the option-shaped destination must be the final operand: {args:?}"
+        suffix,
+        vec![
+            String::from("--"),
+            format!("{source}/"),
+            String::from("-edest")
+        ],
+        "nothing may follow the terminator except the two paths: {args:?}"
     );
 }
 
@@ -287,5 +289,44 @@ fn the_remote_shell_quotes_an_identity_path_with_spaces() {
     assert!(
         rsh.contains("'/home/user/My Keys/id_ed25519'"),
         "the identity path must stay one shell word: {rsh}"
+    );
+}
+
+#[test]
+fn the_remote_shell_uses_rsync_quoting_for_the_program_and_apostrophes() {
+    let mut config = base_config();
+    config.ssh_bin = String::from("/opt/My Keys/ssh");
+    config.ssh_identity_file = Some(String::from("/home/O'Brien/id_ed25519"));
+    let runner = ScriptedRunner::new();
+    let syncer = Syncer::new(config, runner).expect("config should validate");
+    let destination = SyncDestination::Remote {
+        user: String::from("ubuntu"),
+        host: String::from("1.2.3.4"),
+        port: 22,
+        path: Utf8PathBuf::from("/remote/path"),
+    };
+    let source_dir = TempDir::new().expect("temp dir");
+    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
+
+    let args = syncer
+        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
+        .expect("args should build");
+    let rsh = args
+        .windows(2)
+        .find(|pair| {
+            pair.first()
+                .is_some_and(|arg| arg.to_string_lossy() == "--rsh")
+        })
+        .and_then(|pair| pair.get(1))
+        .map(|value| value.to_string_lossy().into_owned())
+        .expect("the remote shell value");
+
+    assert!(
+        rsh.starts_with("'/opt/My Keys/ssh' "),
+        "the program path must stay one rsync token: {rsh}"
+    );
+    assert!(
+        rsh.contains("'/home/O''Brien/id_ed25519'"),
+        "an apostrophe must be doubled for rsync, not backslash-escaped: {rsh}"
     );
 }

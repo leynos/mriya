@@ -35,40 +35,32 @@ impl PairedArmSchedule {
     /// Returns the arm index of every invocation, round by round.
     #[must_use]
     pub fn order(pairs: u32) -> Vec<usize> {
-        let mut order =
-            Vec::with_capacity(usize::try_from(pairs.saturating_mul(2)).unwrap_or(usize::MAX));
-        let mut first_arm_is_zero = true;
-        for _ in 0..pairs {
-            if first_arm_is_zero {
-                order.push(0);
-                order.push(1);
-            } else {
-                order.push(1);
-                order.push(0);
-            }
-            first_arm_is_zero = !first_arm_is_zero;
-        }
-        order
+        Self::schedule(pairs)
+            .map(|invocation| invocation.arm_index)
+            .collect()
     }
 
-    /// Returns the full schedule with round and position labels.
-    #[must_use]
-    pub fn schedule(pairs: u32) -> Vec<ScheduledInvocation> {
-        let mut schedule =
-            Vec::with_capacity(usize::try_from(pairs.saturating_mul(2)).unwrap_or(usize::MAX));
-        let mut round = 0_u32;
-        for pair in Self::order(pairs).chunks(2) {
-            round = round.saturating_add(1);
-            for (offset, arm_index) in pair.iter().enumerate() {
-                let position = u32::try_from(offset).unwrap_or(0).saturating_add(1);
-                schedule.push(ScheduledInvocation {
-                    round,
-                    position,
-                    arm_index: *arm_index,
-                });
-            }
-        }
-        schedule
+    /// Yields the full schedule with round and position labels.
+    ///
+    /// Invocations are generated one at a time, so the memory a comparison
+    /// uses depends on the work it has performed rather than on the requested
+    /// pair count. A request for an enormous number of pairs therefore cannot
+    /// exhaust memory before the first invocation starts.
+    pub fn schedule(pairs: u32) -> impl Iterator<Item = ScheduledInvocation> {
+        (0..pairs).flat_map(|round| {
+            let arms = if round.is_multiple_of(2) {
+                [0_usize, 1]
+            } else {
+                [1, 0]
+            };
+            arms.into_iter()
+                .enumerate()
+                .map(move |(offset, arm_index)| ScheduledInvocation {
+                    round: round.saturating_add(1),
+                    position: u32::try_from(offset).unwrap_or(0).saturating_add(1),
+                    arm_index,
+                })
+        })
     }
 }
 
@@ -88,7 +80,7 @@ mod tests {
 
     #[test]
     fn schedule_labels_each_round_and_position() {
-        let schedule = PairedArmSchedule::schedule(5);
+        let schedule = PairedArmSchedule::schedule(5).collect::<Vec<_>>();
         assert_eq!(schedule.len(), 10);
 
         let first = schedule.first().expect("the first invocation");
@@ -109,7 +101,7 @@ mod tests {
 
     #[test]
     fn an_odd_number_of_pairs_gives_the_first_arm_more_first_positions() {
-        let schedule = PairedArmSchedule::schedule(5);
+        let schedule = PairedArmSchedule::schedule(5).collect::<Vec<_>>();
         let first_positions = schedule
             .iter()
             .filter(|invocation| invocation.position == 1)
@@ -117,5 +109,41 @@ mod tests {
             .count();
 
         assert_eq!(first_positions, 3);
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Every pair count keeps the alternation, labels and balance.
+        #[test]
+        fn every_pair_count_alternates_and_balances(pairs in 0_u32..64) {
+            let schedule = PairedArmSchedule::schedule(pairs).collect::<Vec<_>>();
+            prop_assert_eq!(
+                schedule.len(),
+                usize::try_from(pairs).unwrap_or(usize::MAX).saturating_mul(2)
+            );
+
+            let mut baseline_firsts = 0_usize;
+            let mut candidate_firsts = 0_usize;
+            for (index, round) in schedule.chunks(2).enumerate() {
+                let round_label = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
+                let (Some(first), Some(second)) = (round.first(), round.get(1)) else {
+                    prop_assert!(false, "every round holds two invocations: {round:?}");
+                    return Ok(());
+                };
+                let expected = if index.is_multiple_of(2) { (0, 1) } else { (1, 0) };
+                prop_assert_eq!(first.round, round_label);
+                prop_assert_eq!(second.round, round_label);
+                prop_assert_eq!(first.position, 1);
+                prop_assert_eq!(second.position, 2);
+                prop_assert_eq!((first.arm_index, second.arm_index), expected);
+                if expected.0 == 0 {
+                    baseline_firsts += 1;
+                } else {
+                    candidate_firsts += 1;
+                }
+            }
+            prop_assert!(baseline_firsts.abs_diff(candidate_firsts) <= 1);
+        }
     }
 }

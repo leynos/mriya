@@ -69,17 +69,23 @@ pub(super) struct InvocationOutcome<'a> {
 }
 
 /// Records one invocation's timing and outcome.
+///
+/// A wrapper stop or failure is recorded as a reason with no workload exit
+/// code: the wrapper's own sentinel is not a status the workload reported.
 pub(super) fn record_invocation(recorder: &mut RunRecorder<'_>, outcome: InvocationOutcome<'_>) {
-    let exit_code = outcome
-        .result
-        .as_ref()
-        .ok()
-        .and_then(|output| output.exit_code);
-    let error = outcome
-        .result
-        .as_ref()
-        .err()
-        .map(crate::run::error::sync_problem);
+    let (exit_code, error) = match outcome.result {
+        Ok(output) => match output.wrapper {
+            crate::sync::WrapperOutcome::WorkloadFinished => (output.exit_code, None),
+            crate::sync::WrapperOutcome::DeadlineExceeded => {
+                (None, Some(String::from("stopped at the declared lifetime")))
+            }
+            crate::sync::WrapperOutcome::WrapperFailed => (
+                None,
+                Some(String::from(crate::run::error::WRAPPER_FAILED_REASON)),
+            ),
+        },
+        Err(err) => (None, Some(crate::run::error::sync_problem(err))),
+    };
     recorder.record_invocation(InvocationRecord {
         arm: Some(outcome.arm.name.clone()),
         round: Some(outcome.scheduled.round),
@@ -105,9 +111,13 @@ pub(super) struct StopReport<'a> {
 pub(super) fn record_stop_without_instance(
     recorder: &mut RunRecorder<'_>,
     report: StopReport<'_>,
+    clock: &dyn crate::provenance::Clock,
 ) -> PairedOutcome {
     let message = report.stop.message(report.stage);
-    recorder.finish(report.stop.status(), Some(1), Some(message));
+    recorder.finish(
+        crate::provenance::OutcomeRecord::new(report.stop.status(), Some(1), Some(message)),
+        clock,
+    );
     PairedOutcome { exit_code: 1 }
 }
 
@@ -157,17 +167,94 @@ fn is_safe_arm_name(name: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
+/// Rejects an arm destination that overlaps the mounted cache volume.
+///
+/// An exact transfer deletes remote entries the arm does not contain, so an
+/// arm directory inside the cache mount would prune the retained cache.
+pub(super) fn validate_arm_destinations<E>(
+    config: &crate::sync::SyncConfig,
+    request: &InstanceRequest,
+    arms: &[PairedArm],
+) -> Result<(), RunError<E>>
+where
+    E: std::error::Error + 'static,
+{
+    if request.volume_id.is_none() {
+        return Ok(());
+    }
+    let mount = camino::Utf8Path::new(&config.volume_mount_path);
+    let remote = camino::Utf8Path::new(&config.remote_path);
+    for arm in arms {
+        let destination = remote.join(&arm.name);
+        if paths_overlap(mount, &destination) {
+            return Err(RunError::InvalidCompare {
+                message: format!(
+                    concat!(
+                        "arm `{arm}` would transfer to {destination}, which overlaps the cache ",
+                        "mount {mount}; choose a remote path outside the mount"
+                    ),
+                    arm = arm.name,
+                    destination = destination,
+                    mount = mount
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Reports whether one path equals or contains the other.
+fn paths_overlap(first: &camino::Utf8Path, second: &camino::Utf8Path) -> bool {
+    first == second || first.starts_with(second) || second.starts_with(first)
+}
+
+/// Rejects a comparison whose syncer deadline outlives the invocation bound.
+///
+/// The syncer wraps every remote command with its own deadline; if that
+/// deadline is later than the comparison's, the wrapper would let an
+/// invocation run past the lifetime the comparison declared.
+pub(super) fn validate_deadlines<E>(
+    syncer_deadline: Option<Instant>,
+    invocation_deadline: Option<Instant>,
+) -> Result<(), RunError<E>>
+where
+    E: std::error::Error + 'static,
+{
+    if let (Some(syncer), Some(invocation)) = (syncer_deadline, invocation_deadline)
+        && syncer > invocation
+    {
+        return Err(RunError::InvalidCompare {
+            message: String::from(
+                "the syncer command deadline is later than the comparison's declared lifetime",
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Converts the request's absolute expiry into a monotonic deadline.
-pub(super) fn request_deadline(request: &InstanceRequest) -> Option<Instant> {
-    let expires = Duration::from_secs(request.expires_at_unix_seconds?);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+///
+/// # Errors
+///
+/// Returns the clock failure's text when the system clock predates the Unix
+/// epoch. A caller must treat that as expired rather than as no bound.
+pub(super) fn request_deadline(request: &InstanceRequest) -> Result<Option<Instant>, String> {
+    let Some(expires_at) = request.expires_at_unix_seconds else {
+        return Ok(None);
+    };
+    let expires = Duration::from_secs(expires_at);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|err| format!("the system clock is unavailable: {err}"))?;
     if expires <= now {
         // A declaration that is already past must read as expired, not be
         // rounded up into a fresh one-second budget.
-        return Instant::now().checked_sub(Duration::from_secs(1));
+        return Ok(Instant::now().checked_sub(Duration::from_secs(1)));
     }
-    let remaining = expires.checked_sub(now)?;
-    Instant::now().checked_add(remaining)
+    let remaining = expires
+        .checked_sub(now)
+        .ok_or_else(|| String::from("the declared lifetime cannot be represented as a duration"))?;
+    Ok(Instant::now().checked_add(remaining))
 }
 
 /// Prints an attributable header for one invocation.
@@ -179,4 +266,31 @@ pub(super) fn announce(invocation: ScheduledInvocation, arm: &str) {
         invocation.round, invocation.position
     )
     .ok();
+}
+
+#[cfg(test)]
+mod tests {
+    //! Destination-overlap rules for paired arms.
+
+    use camino::Utf8Path;
+    use rstest::rstest;
+
+    use super::paths_overlap;
+
+    #[rstest]
+    #[case::same("/mriya", "/mriya", true)]
+    #[case::arm_below_mount("/mriya", "/mriya/cargo", true)]
+    #[case::mount_below_arm("/mriya/cargo", "/mriya", true)]
+    #[case::sibling("/mriya", "/work", false)]
+    #[case::shared_prefix("/mriya", "/mriya-other", false)]
+    fn overlap_is_component_wise(
+        #[case] first: &str,
+        #[case] second: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            paths_overlap(Utf8Path::new(first), Utf8Path::new(second)),
+            expected
+        );
+    }
 }

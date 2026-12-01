@@ -54,7 +54,7 @@ where
             .map_err(RunError::Provision)?;
         self.report_created(&handle, inputs.request);
         if let Some(active) = recorder.as_deref_mut() {
-            active.record_created(&handle);
+            active.record_created(&handle, |kind| self.backend.volume_type_name(kind));
         }
         if let Some(stop) = self.gate.stop() {
             let message = self
@@ -69,6 +69,11 @@ where
         let networking = self
             .wait_for_ready_or_destroy(&handle, recorder.as_deref_mut())
             .await?;
+        // Readiness is a fact the moment the wait succeeds, so it is recorded
+        // before a stop check or the probe can delay it.
+        if let Some(active) = recorder.as_deref_mut() {
+            active.record_ready(self.clock);
+        }
         // A signal during readiness must not be followed by a host probe.
         if let Some(stop) = self.gate.stop() {
             let message = self
@@ -82,7 +87,6 @@ where
         }
         if let Some(active) = recorder.as_deref_mut() {
             let probe = probe_host(&self.syncer, &networking);
-            active.record_ready();
             active.record_host(&probe);
         }
         let phase = RunPhase {

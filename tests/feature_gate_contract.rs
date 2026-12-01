@@ -209,10 +209,35 @@ fn guard_above<'a>(lines: &[&'a str], index: usize) -> Option<&'a str> {
 }
 
 /// Reports whether a trimmed line begins an item other than a `use`.
+///
+/// Visibility and item qualifiers are removed first, so `async fn`,
+/// `const fn`, `unsafe fn`, `extern "C" fn` and `pub(crate) fn` all count as
+/// boundaries. A reference inside such a function must therefore find its own
+/// guard rather than borrowing one from an earlier `use`.
 fn is_item_declaration(trimmed: &str) -> bool {
-    ["fn ", "pub fn ", "impl ", "mod "]
-        .iter()
-        .any(|prefix| trimmed.starts_with(prefix))
+    let mut text = trimmed;
+    if let Some(rest) = text.strip_prefix("pub(") {
+        let Some((_, tail)) = rest.split_once(')') else {
+            return false;
+        };
+        text = tail.trim_start();
+    } else if let Some(rest) = text.strip_prefix("pub ") {
+        text = rest.trim_start();
+    }
+    while let Some((qualifier, rest)) = text.split_once(' ') {
+        if !matches!(
+            qualifier,
+            "async" | "const" | "unsafe" | "extern" | "default"
+        ) {
+            break;
+        }
+        text = rest.trim_start();
+    }
+    [
+        "fn ", "impl ", "mod ", "trait ", "struct ", "enum ", "type ", "static ",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
 }
 
 #[test]
@@ -228,6 +253,15 @@ fn a_guarded_import_followed_by_a_function_reference_is_rejected() {
         "#[cfg(test)]\n",
         "use crate::test_backdoors::run;\n",
         "fn helper() { test_backdoors::run(); }\n"
+    ))));
+}
+
+#[test]
+fn a_guarded_import_followed_by_an_async_function_reference_is_rejected() {
+    assert!(!import_is_test_guarded(&Source::from_text(concat!(
+        "#[cfg(test)]\n",
+        "use crate::test_backdoors::run;\n",
+        "async fn helper() { test_backdoors::run(); }\n"
     ))));
 }
 

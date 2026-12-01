@@ -19,6 +19,26 @@ use super::{GitIdentity, PinnedInput, writer::now_rfc3339};
 /// Schema version of the manifest this crate writes.
 pub const RUN_MANIFEST_SCHEMA: u32 = 1;
 
+/// Supplies the wall-clock timestamps a manifest records.
+///
+/// Recording through a supplied clock lets a test assert the exact value a
+/// manifest carries, rather than only that a timestamp is present.
+pub trait Clock {
+    /// Returns the current time in RFC 3339.
+    fn now_rfc3339(&self) -> String;
+}
+
+/// The real system clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_rfc3339(&self) -> String { now_rfc3339() }
+}
+
+/// The process-wide system clock, usable where a `'static` source is needed.
+pub static SYSTEM_CLOCK: SystemClock = SystemClock;
+
 /// The kind of run a manifest describes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -150,9 +170,10 @@ pub struct CacheRecord {
     pub volume_id: Option<String>,
     /// Mount path used when the volume is attached.
     pub mount_path: String,
-    /// Whether build caches were routed into the volume.
+    /// Whether the run requested that build caches be routed into the volume.
     pub route_build_caches: bool,
-    /// Whether cache subdirectories were created after mounting.
+    /// Whether the run requested that cache subdirectories be created after
+    /// mounting.
     pub create_cache_directories: bool,
 }
 
@@ -200,6 +221,18 @@ pub struct OutcomeRecord {
     pub exit_code: Option<i32>,
     /// Human-readable failure description, when the run did not complete.
     pub message: Option<String>,
+}
+
+impl OutcomeRecord {
+    /// Creates one run outcome.
+    #[must_use]
+    pub const fn new(status: RunStatus, exit_code: Option<i32>, message: Option<String>) -> Self {
+        Self {
+            status,
+            exit_code,
+            message,
+        }
+    }
 }
 
 /// What happened during teardown.
@@ -286,11 +319,24 @@ impl RunManifest {
     /// ```
     #[must_use]
     pub fn new(run_id: impl Into<String>, mode: ManifestMode, request: RequestRecord) -> Self {
+        Self::new_at(run_id, mode, request, now_rfc3339())
+    }
+
+    /// Creates a manifest with a supplied creation timestamp.
+    ///
+    /// Tests use this to assert the exact value the document carries.
+    #[must_use]
+    pub fn new_at(
+        run_id: impl Into<String>,
+        mode: ManifestMode,
+        request: RequestRecord,
+        created_at: String,
+    ) -> Self {
         Self {
             schema: RUN_MANIFEST_SCHEMA,
             run_id: run_id.into(),
             mode,
-            created_at: now_rfc3339(),
+            created_at,
             ready_at: None,
             synced_at: None,
             finished_at: None,
@@ -323,11 +369,15 @@ impl RunManifest {
         exit_code: Option<i32>,
         message: Option<String>,
     ) {
-        self.outcome = OutcomeRecord {
-            status,
-            exit_code,
-            message,
-        };
-        self.finished_at = Some(now_rfc3339());
+        self.set_outcome_at(
+            OutcomeRecord::new(status, exit_code, message),
+            now_rfc3339(),
+        );
+    }
+
+    /// Records the final outcome at a supplied completion timestamp.
+    pub fn set_outcome_at(&mut self, outcome: OutcomeRecord, finished_at: String) {
+        self.outcome = outcome;
+        self.finished_at = Some(finished_at);
     }
 }

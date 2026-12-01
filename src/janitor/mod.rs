@@ -101,6 +101,12 @@ pub enum JanitorError {
         /// Stderr captured from the command.
         stderr: String,
     },
+    /// Raised when the system clock cannot be read.
+    #[error("the system clock is unavailable: {message}")]
+    Clock {
+        /// Underlying clock failure.
+        message: String,
+    },
     /// Raised when JSON output from the CLI cannot be parsed.
     #[error("failed to parse {resource} output: {message}")]
     Parse {

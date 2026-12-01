@@ -294,12 +294,9 @@ impl ScalewayConfig {
     /// project ID reports only the secret key, because the first failure
     /// returns immediately rather than collecting every problem.
     fn validate_required_fields(&self) -> Result<(), ConfigError> {
-        if !(1..=1440).contains(&self.max_lifetime_minutes) {
-            return Err(ConfigError::Parse(format!(
-                "max_lifetime_minutes must be between 1 and 1440, got {}",
-                self.max_lifetime_minutes
-            )));
-        }
+        // The lifetime's range belongs to the run and compare commands: an
+        // init helper does not provision a bounded run, so it must not fail
+        // because a run setting is outside its accepted range.
         Self::require_field(
             &self.secret_key,
             &FieldMetadata::new("Scaleway API secret key", "SCW_SECRET_KEY", "secret_key"),

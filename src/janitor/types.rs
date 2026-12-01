@@ -14,6 +14,11 @@ pub struct ScwServer {
     /// Tags on the server; absent in the JSON means none.
     #[serde(default)]
     pub(super) tags: Vec<String>,
+    /// Lifecycle state the provider reported, such as `running` or `stopped`.
+    ///
+    /// Absent means unknown, which is treated as still needing a stop.
+    #[serde(default)]
+    pub(super) state: Option<String>,
 }
 
 /// Scaleway Block Storage volume representation returned by `scw block volume list`.
@@ -28,13 +33,23 @@ pub struct ScwVolume {
     pub(super) tags: Vec<String>,
 }
 
+/// Which provider API addresses a root volume.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum RootKind {
+    /// The instance-volume API.
+    Local,
+    /// The Block Storage API, also used when the type is unknown.
+    #[default]
+    Block,
+}
+
 /// The volumes attached to one server, split into root and non-root.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ServerVolumes {
     /// Identifier of the volume the instance boots from, when reported.
     pub(super) root: Option<String>,
-    /// Provider type of the boot volume, when reported.
-    pub(super) root_type: Option<String>,
+    /// API that addresses the boot volume, when its type was reported.
+    pub(super) root_type: Option<RootKind>,
     /// Every other attached volume, in report order.
     pub(super) non_root: Vec<String>,
 }

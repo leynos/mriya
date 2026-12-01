@@ -105,6 +105,7 @@ fn capture_steps(steps: impl IntoIterator<Item = ReadStep>) -> Result<String, Sy
     forward_stream(reader, false, "scripted-reader", false)
         .join()
         .expect("forwarder thread should not panic")
+        .map(|forwarded| forwarded.text)
 }
 
 /// A zero-byte read is end of file, and the forwarder must stop there.

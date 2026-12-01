@@ -1,7 +1,5 @@
 //! Recorder field mapping tests.
 
-//! Recorder field mapping.
-
 #[cfg(test)]
 mod tests {
     //! Recorder field mapping.
@@ -63,22 +61,42 @@ mod tests {
             .expect("the request should build")
     }
 
+    /// A clock that always reports the same instant.
+    #[derive(Debug)]
+    struct FixedClock(&'static str);
+
+    impl crate::provenance::Clock for FixedClock {
+        fn now_rfc3339(&self) -> String { self.0.to_owned() }
+    }
+
+    static FIXED_CLOCK: FixedClock = FixedClock("2026-01-01T00:00:00Z");
+
+    /// Stands in for the backend's provider-vocabulary mapping.
+    fn provider_name(volume_type: BootVolumeType) -> String {
+        match volume_type {
+            BootVolumeType::Local => String::from("l_ssd"),
+            BootVolumeType::Sbs => String::from("sbs_volume"),
+        }
+    }
+
+    #[rstest::fixture]
     fn manifest() -> RunManifest {
         RunManifest::new(
             "run-1",
             ManifestMode::Run,
-            RequestRecord::from_request(&request()),
+            RequestRecord::from_request(&request(), provider_name),
         )
     }
 
-    #[test]
-    fn the_request_record_keeps_the_payload_out_but_digests_it() {
+    #[rstest::rstest]
+    fn the_request_record_keeps_the_payload_out_but_digests_it(
+        #[from(manifest)] mut manifest: RunManifest,
+    ) {
         let payload = String::from("#cloud-config\npackages: []\n");
         let request = request();
-        let mut manifest = manifest();
         {
             let mut recorder = RunRecorder::new(&mut manifest, vec![String::from("echo")]);
-            recorder.record_request(&request, &sync_config());
+            recorder.record_request(&request, &sync_config(), provider_name);
         }
 
         assert_eq!(manifest.request.instance_type, "DEV1-S");
@@ -102,8 +120,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_created_record_separates_submitted_and_reported_identity() {
+    #[rstest::rstest]
+    fn the_created_record_separates_submitted_and_reported_identity(
+        #[from(manifest)] mut manifest: RunManifest,
+    ) {
         let plan = BootVolumePlan::new(
             BootVolumeType::Local,
             20_000_000_000,
@@ -127,10 +147,9 @@ mod tests {
                 reported_commercial_type: Some(String::from("DEV1-S")),
             }),
         };
-        let mut manifest = manifest();
         {
             let mut recorder = RunRecorder::new(&mut manifest, vec![String::from("echo")]);
-            recorder.record_created(&handle);
+            recorder.record_created(&handle, provider_name);
         }
 
         let instance = manifest.instance.as_ref().expect("the instance record");
@@ -145,9 +164,8 @@ mod tests {
         assert_eq!(instance.reported_commercial_type.as_deref(), Some("DEV1-S"));
     }
 
-    #[test]
-    fn the_host_record_keeps_the_probe_failure() {
-        let mut manifest = manifest();
+    #[rstest::rstest]
+    fn the_host_record_keeps_the_probe_failure(#[from(manifest)] mut manifest: RunManifest) {
         {
             let mut recorder = RunRecorder::new(&mut manifest, vec![String::from("echo")]);
             let probe = HostProbe {
@@ -165,9 +183,10 @@ mod tests {
         assert_eq!(host.probe_error.as_deref(), Some("probe failed"));
     }
 
-    #[test]
-    fn recording_an_invocation_keeps_the_command_vector() {
-        let mut manifest = manifest();
+    #[rstest::rstest]
+    fn recording_an_invocation_keeps_the_command_vector(
+        #[from(manifest)] mut manifest: RunManifest,
+    ) {
         {
             let mut recorder = RunRecorder::new(
                 &mut manifest,
@@ -188,20 +207,30 @@ mod tests {
         assert!(recorded.arm.is_none());
     }
 
-    #[test]
-    fn finishing_records_the_status_and_completion_time() {
-        let mut manifest = manifest();
+    #[rstest::rstest]
+    fn finishing_records_the_status_and_completion_time(
+        #[from(manifest)] mut manifest: RunManifest,
+    ) {
         {
             let mut recorder = RunRecorder::new(&mut manifest, Vec::new());
+            recorder.record_teardown(true, None, &FIXED_CLOCK);
             recorder.finish(
-                RunStatus::CommandFailed,
-                Some(9),
-                Some(String::from("boom")),
+                crate::provenance::OutcomeRecord::new(
+                    RunStatus::CommandFailed,
+                    Some(9),
+                    Some(String::from("boom")),
+                ),
+                &FIXED_CLOCK,
             );
         }
 
         assert_eq!(manifest.outcome.status, RunStatus::CommandFailed);
         assert_eq!(manifest.outcome.exit_code, Some(9));
-        assert!(manifest.finished_at.is_some());
+        assert_eq!(
+            manifest.finished_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+        let teardown = manifest.teardown.as_ref().expect("the teardown record");
+        assert_eq!(teardown.finished_at, "2026-01-01T00:00:00Z");
     }
 }

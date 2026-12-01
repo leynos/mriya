@@ -5,15 +5,32 @@ use crate::test_support::ScriptedRunner;
 
 /// Queues one server listing containing the expired server.
 pub(super) fn queue_expired_server(runner: &ScriptedRunner, run: Option<&str>) {
-    let mut tags = vec!["mriya", "ephemeral", "mriya-expires-100"];
-    let run_tag;
+    queue_expired_server_in_state(runner, run, None);
+}
+
+/// Queues one expired server listing carrying a lifecycle `state`.
+pub(super) fn queue_expired_server_in_state(
+    runner: &ScriptedRunner,
+    run: Option<&str>,
+    state: Option<&str>,
+) {
+    let mut tags = vec![
+        String::from("mriya"),
+        String::from("ephemeral"),
+        String::from("mriya-expires-100"),
+    ];
     if let Some(run_id) = run {
-        run_tag = format!("mriya-run-{run_id}");
-        tags.push(run_tag.as_str());
+        tags.push(format!("mriya-run-{run_id}"));
     }
+    let tag_refs = tags.iter().map(String::as_str).collect::<Vec<_>>();
     runner.push_output(
         Some(0),
-        crate::test_support::json_servers(&[("srv-expired", "fr-par-1", &tags)]),
+        crate::test_support::json_servers_with_state(&[(
+            "srv-expired",
+            "fr-par-1",
+            &tag_refs,
+            state,
+        )]),
         "",
     );
 }

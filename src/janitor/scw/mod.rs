@@ -10,7 +10,7 @@ use super::{
     JanitorError,
     ResourceType,
     ScwServer,
-    types::{ServerDetail, ServerVolumes, WrappedServer},
+    types::{RootKind, ServerDetail, ServerVolumes, WrappedServer},
 };
 use crate::sync::{CommandOutput, CommandRunner};
 
@@ -234,6 +234,17 @@ pub(super) fn decode_server_volumes(stdout: &str) -> Result<ServerVolumes, Janit
     partition_volumes(volume_set)
 }
 
+/// Maps the provider's volume type to the API that addresses the volume.
+///
+/// This is the only place the provider's `l_ssd`/`scratch` vocabulary is
+/// interpreted; the sweep policy branches on the resulting kind.
+pub(super) fn root_kind(volume_type: Option<&str>) -> RootKind {
+    match volume_type {
+        Some("l_ssd" | "scratch") => RootKind::Local,
+        _ => RootKind::Block,
+    }
+}
+
 /// Splits a server's volume map into its root and non-root volumes.
 ///
 /// The provider's `boot` flag is preferred; index `"0"` is the documented
@@ -265,7 +276,10 @@ fn partition_volume_list(
         ));
     }
     let root = Some(root_entry.id.clone());
-    let root_type = root_entry.volume_type.clone();
+    let root_type = root_entry
+        .volume_type
+        .as_deref()
+        .map(|value| root_kind(Some(value)));
     let non_root = list
         .into_iter()
         .filter(|volume| Some(&volume.id) != root.as_ref())
@@ -302,7 +316,10 @@ fn partition_volume_map(
         ));
     };
     let root = Some(root_volume.id.clone());
-    let root_type = root_volume.volume_type.clone();
+    let root_type = root_volume
+        .volume_type
+        .as_deref()
+        .map(|value| root_kind(Some(value)));
     let non_root = entries
         .into_iter()
         .filter(|(_, volume)| Some(&volume.id) != root.as_ref())

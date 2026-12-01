@@ -68,7 +68,7 @@ fn recorded_run(
     let mut manifest = RunManifest::new(
         "run-1",
         ManifestMode::Run,
-        RequestRecord::from_request(&request),
+        RequestRecord::from_request(&request, |kind| kind.label().to_owned()),
     );
     let command_vector = command
         .split_whitespace()

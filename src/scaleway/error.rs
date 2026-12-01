@@ -339,7 +339,9 @@ impl From<ScalewayError> for ScalewayBackendError {
 impl From<BackendError> for ScalewayBackendError {
     fn from(value: BackendError) -> Self {
         match value {
-            BackendError::Validation(field) => Self::Validation(field),
+            BackendError::Validation(field) | BackendError::InvalidValue(field) => {
+                Self::Validation(field)
+            }
         }
     }
 }

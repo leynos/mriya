@@ -6,6 +6,7 @@ use clap::Parser as _;
 
 use crate::{
     Cli,
+    CliError,
     cli::OrderedArm,
     cli_args::{CompareArmSource, parse_compare_arms, validate_compare_pairs},
 };
@@ -125,31 +126,100 @@ fn compare_rejects_fewer_than_five_pairs() {
     assert_eq!(validate_compare_pairs(7).ok(), Some(7));
 }
 
-#[test]
-fn compare_rejects_duplicate_and_option_like_arms() {
+#[rstest::rstest]
+#[case::duplicate_names(
+    vec![OrderedArm::new("same=HEAD"), OrderedArm::new("same=HEAD~1")],
+    Vec::new(),
+    "compare",
+    "must be unique"
+)]
+#[case::option_like_ref(
+    vec![OrderedArm::new("arm=--help")],
+    vec![OrderedArm::new("other=.")],
+    "--ref",
+    "must not begin with '-'"
+)]
+#[case::one_arm(
+    vec![OrderedArm::new("arm=HEAD")],
+    Vec::new(),
+    "compare",
+    "exactly two arms"
+)]
+#[case::invalid_name(
+    vec![OrderedArm::new("bad name=HEAD")],
+    vec![OrderedArm::new("other=.")],
+    "--ref",
+    "only ASCII letters"
+)]
+fn compare_rejects_invalid_arms(
+    #[case] refs: Vec<OrderedArm>,
+    #[case] sources: Vec<OrderedArm>,
+    #[case] expected_field: &str,
+    #[case] expected_reason: &str,
+) {
+    let err = parse_compare_arms(&refs, &sources).expect_err("the arms must be rejected");
+
     assert!(
-        parse_compare_arms(
-            &[OrderedArm::new("same=HEAD"), OrderedArm::new("same=HEAD~1")],
-            &[],
-        )
-        .is_err()
+        matches!(
+            &err,
+            CliError::InvalidOverride { field, message }
+                if *field == expected_field && message.contains(expected_reason)
+        ),
+        "expected {expected_field} mentioning {expected_reason}, got: {err:?}"
     );
-    assert!(
-        parse_compare_arms(
-            &[OrderedArm::new("arm=--help")],
-            &[OrderedArm::new("other=.")]
-        )
-        .is_err()
-    );
-    assert!(
-        parse_compare_arms(&[OrderedArm::new("arm=HEAD")], &[]).is_err(),
-        "exactly two arms are required"
-    );
-    assert!(
-        parse_compare_arms(
-            &[OrderedArm::new("bad name=HEAD")],
-            &[OrderedArm::new("other=.")]
-        )
-        .is_err()
-    );
+}
+
+use proptest::prelude::*;
+
+/// Builds an arm flag carrying an explicit command-line position.
+fn arm_at(order: usize, text: &str) -> OrderedArm {
+    OrderedArm {
+        order,
+        text: text.to_owned(),
+    }
+}
+
+proptest! {
+    /// The earlier declaration becomes arm A whatever the value names.
+    #[test]
+    fn declaration_order_decides_the_first_ref_arm(
+        first in 0_usize..100,
+        second in 0_usize..100,
+    ) {
+        prop_assume!(first != second);
+        let refs = vec![arm_at(first, "left=HEAD"), arm_at(second, "right=HEAD")];
+
+        let arms = parse_compare_arms(&refs, &[]).expect("two distinct ref arms");
+
+        let expected = if first < second { "left" } else { "right" };
+        prop_assert_eq!(arms.first().map(|arm| arm.name.as_str()), Some(expected));
+    }
+
+    /// Duplicate names are rejected for every pair of positions.
+    #[test]
+    fn duplicate_names_are_always_rejected(
+        first in 0_usize..100,
+        second in 0_usize..100,
+    ) {
+        prop_assume!(first != second);
+        let refs = vec![arm_at(first, "same=HEAD"), arm_at(second, "same=HEAD~1")];
+
+        prop_assert!(parse_compare_arms(&refs, &[]).is_err());
+    }
+
+    /// Any non-whitespace character outside the safe alphabet is rejected.
+    #[test]
+    fn an_unsafe_character_in_a_name_is_rejected(
+        prefix in "[A-Za-z0-9_-]{0,5}",
+        bad in "[^A-Za-z0-9_=\\s-]",
+        suffix in "[A-Za-z0-9_-]{0,5}",
+        first in 0_usize..100,
+        second in 0_usize..100,
+    ) {
+        prop_assume!(first != second);
+        let name = format!("{prefix}{bad}{suffix}");
+        let refs = vec![arm_at(first, &format!("{name}=HEAD")), arm_at(second, "other=HEAD")];
+
+        prop_assert!(parse_compare_arms(&refs, &[]).is_err());
+    }
 }

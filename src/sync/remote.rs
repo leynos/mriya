@@ -7,7 +7,6 @@
 use std::ffi::OsString;
 
 use mockable::{DefaultEnv, Env};
-use shell_escape::unix::escape;
 
 use super::{
     Syncer,
@@ -216,11 +215,11 @@ impl<R: CommandRunner> Syncer<R> {
         port: u16,
         env: &impl Env,
     ) -> Result<String, SyncError> {
-        let mut parts = vec![self.config.ssh_bin.clone()];
+        let mut parts = vec![rsync_quote(&self.config.ssh_bin)];
         parts.extend(
             self.common_ssh_options(port, env)?
                 .into_iter()
-                .map(|arg| escape(arg.to_string_lossy().as_ref().into()).into_owned()),
+                .map(|arg| rsync_quote(&arg.to_string_lossy())),
         );
         Ok(parts.join(" "))
     }
@@ -234,3 +233,11 @@ impl<R: CommandRunner> Syncer<R> {
         )
     }
 }
+
+/// Quotes one `--rsh` token using rsync's own parsing rules.
+///
+/// rsync separates tokens on spaces and honours single and double quotes, but
+/// not backslash escapes. Shell escaping would therefore turn an apostrophe
+/// into `'\''`, which rsync hands to ssh literally. A single-quoted token with
+/// each embedded quote doubled keeps every byte intact.
+fn rsync_quote(token: &str) -> String { format!("'{}'", token.replace('\'', "''")) }

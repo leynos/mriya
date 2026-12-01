@@ -229,7 +229,7 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
     let mut manifest = RunManifest::new(
         "compare-1",
         ManifestMode::Compare,
-        RequestRecord::from_request(&context.request),
+        RequestRecord::from_request(&context.request, |kind| kind.label().to_owned()),
     );
     manifest.sources = arms
         .iter()

@@ -56,6 +56,40 @@ pub(crate) fn encode_bytes(bytes: &[u8]) -> (String, bool) {
     )
 }
 
+/// Decodes a manifest path back to its raw bytes.
+///
+/// This is the inverse of [`encode_bytes`]: text is its own bytes, while a hex
+/// encoding is parsed back to the original byte string. Returns `None` when
+/// the hex text is malformed.
+pub(super) fn decode_bytes(text: &str, is_hex: bool) -> Option<Vec<u8>> {
+    if !is_hex {
+        return Some(text.as_bytes().to_vec());
+    }
+    decode_hex(text)
+}
+
+/// Parses an even-length, lowercase or uppercase hexadecimal string.
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    let (pairs, remainder) = text.as_bytes().as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    pairs
+        .iter()
+        .map(|&[high, low]| Some((hex_value(high)? << 4) | hex_value(low)?))
+        .collect()
+}
+
+/// Returns the value of one hexadecimal digit.
+const fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Returns the raw bytes of an [`OsStr`].
 ///
 /// On Unix this is the operating system's own byte sequence. Other platforms
@@ -87,5 +121,47 @@ const fn hex_digit(nibble: u8) -> char {
     match nibble {
         0..=9 => (b'0' + nibble) as char,
         _ => (b'a' + (nibble - 10)) as char,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Lossless path encoding properties.
+
+    use proptest::prelude::*;
+
+    use super::{decode_bytes, encode_bytes};
+
+    proptest! {
+        /// Valid UTF-8 stays text; anything else is lowercase hex with the
+        /// marker set; every input round-trips through the decoder.
+        #[test]
+        fn encoding_is_lossless_for_arbitrary_bytes(
+            bytes in prop::collection::vec(any::<u8>(), 0..64),
+        ) {
+            let (text, is_hex) = encode_bytes(&bytes);
+            if let Ok(valid) = std::str::from_utf8(&bytes) {
+                prop_assert!(!is_hex);
+                prop_assert_eq!(text.as_str(), valid);
+            } else {
+                prop_assert!(is_hex);
+                prop_assert!(
+                    text.bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                );
+            }
+            let decoded = decode_bytes(&text, is_hex);
+            prop_assert_eq!(decoded.as_deref(), Some(bytes.as_slice()));
+        }
+
+        /// Distinct inputs never share an encoding.
+        #[test]
+        fn distinct_bytes_encode_distinctly(
+            first in prop::collection::vec(any::<u8>(), 0..32),
+            second in prop::collection::vec(any::<u8>(), 0..32),
+        ) {
+            prop_assume!(first != second);
+            prop_assert_ne!(encode_bytes(&first), encode_bytes(&second));
+        }
     }
 }

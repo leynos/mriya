@@ -204,6 +204,29 @@ pub fn json_servers(servers: &[(&str, &str, &[&str])]) -> String {
     )
 }
 
+/// Produces a server-list payload whose entries may carry a lifecycle state.
+#[must_use]
+pub fn json_servers_with_state(servers: &[(&str, &str, &[&str], Option<&str>)]) -> String {
+    let items = servers
+        .iter()
+        .map(|(id, zone, tags, state)| {
+            let tags_json = tags
+                .iter()
+                .map(|tag| format!("\"{tag}\""))
+                .collect::<Vec<_>>()
+                .join(",");
+            let state_json =
+                state.map_or_else(String::new, |value| format!(",\"state\":\"{value}\""));
+            format!("{{\"id\":\"{id}\",\"zone\":\"{zone}\"{state_json},\"tags\":[{tags_json}]}}")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"servers\":[{items}],\"total_count\":{}}}",
+        servers.len()
+    )
+}
+
 /// Produces a minimal JSON payload matching `scw block volume list -o json`.
 #[must_use]
 pub fn json_volumes(volumes: &[(&str, &str, &[&str])]) -> String {

@@ -170,4 +170,15 @@ impl CommandRunner for ProcessCommandRunner {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
+
+    fn run_captured_with_env(
+        &self,
+        program: &str,
+        args: &[OsString],
+        removed: &[&str],
+    ) -> Result<CommandOutput, SyncError> {
+        // `run_with_env` already captures rather than forwarding, so this
+        // keeps the removal list that the default method would discard.
+        self.run_with_env(program, args, removed)
+    }
 }

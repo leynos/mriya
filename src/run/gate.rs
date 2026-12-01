@@ -36,48 +36,7 @@ impl Cancellation {
     /// Returns whether cancellation was requested.
     #[must_use]
     pub fn is_cancelled(&self) -> bool { self.cancelled.load(Ordering::SeqCst) }
-
-    /// Spawns listeners for `Ctrl-C` and `SIGTERM` that set this flag.
-    ///
-    /// The listeners are detached: they only set a flag, so their lifetime
-    /// cannot change the run's outcome. On a platform without Unix signals the
-    /// terminate listener never resolves, and `Ctrl-C` remains the signal that
-    /// works.
-    pub fn install_signal_handlers(&self) {
-        let cancellation = self.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                () = terminate_signal() => {}
-            }
-            cancellation.cancel();
-            // A second interrupt must be able to end a step that is blocked
-            // in the parent process; the gate itself is only read between
-            // lifecycle steps.
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => std::process::exit(130),
-                () = terminate_signal() => std::process::exit(143),
-            }
-        });
-    }
 }
-
-/// Waits for `SIGTERM` on Unix.
-#[cfg(unix)]
-async fn terminate_signal() {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    match signal(SignalKind::terminate()) {
-        Ok(mut stream) => {
-            let _signal = stream.recv().await;
-        }
-        Err(_) => std::future::pending::<()>().await,
-    }
-}
-
-/// Never resolves where Unix signals are unavailable.
-#[cfg(not(unix))]
-async fn terminate_signal() { std::future::pending::<()>().await }
 
 /// Why a run stopped before finishing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,13 +119,15 @@ impl RunGate {
     ///
     /// Cancellation takes precedence over expiry so an operator's interrupt is
     /// reported as an interrupt rather than as an expiry that happened to be
-    /// close.
+    /// close. The deadline is observed first and the flag second: a signal
+    /// that arrives during the check is then still reported as an interrupt.
     #[must_use]
     pub fn stop(&self) -> Option<RunStop> {
+        let expired = self.deadline.is_some_and(|limit| Instant::now() >= limit);
         if self.is_cancelled() {
             return Some(RunStop::Interrupted);
         }
-        if self.deadline.is_some_and(|limit| Instant::now() >= limit) {
+        if expired {
             return Some(RunStop::Expired);
         }
         None

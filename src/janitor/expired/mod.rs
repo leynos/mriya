@@ -69,10 +69,10 @@ impl<R: CommandRunner> Janitor<R> {
     /// Reported caches are detached before the server is deleted, so their data
     /// survives.
     pub(super) fn sweep_expired(&self) -> Result<SweepSummary, JanitorError> {
-        let now = self
-            .config
-            .now_unix_seconds
-            .unwrap_or_else(current_unix_seconds);
+        let now = match self.config.now_unix_seconds {
+            Some(now) => now,
+            None => current_unix_seconds()?,
+        };
         let servers = self.list_servers()?;
         let matched = servers
             .iter()
@@ -214,21 +214,33 @@ impl<R: CommandRunner> Janitor<R> {
                 ),
             });
         }
-        self.stop_expired_server(server).map_err(|err| {
-            JanitorError::DeleteFailed {
-                resource_ids: vec![server_label(server)],
-                message: format!(
-                    "could not stop the server before detaching volumes: {err}; the server was                      skipped"
-                ),
-            }
-        })?;
+        // A partially failed earlier sweep can leave a server stopped and
+        // still tagged. The provider's stop action expects a running server,
+        // so repeating it would fail the sweep and skip the server forever.
+        if server.state.as_deref() != Some("stopped") {
+            self.stop_expired_server(server)
+                .map_err(|err| JanitorError::DeleteFailed {
+                    resource_ids: vec![server_label(server)],
+                    message: format!(
+                        concat!(
+                            "could not stop the server before detaching volumes: {err}; ",
+                            "the server was skipped"
+                        ),
+                        err = err
+                    ),
+                })?;
+        }
         for volume in volumes.non_root {
             self.detach_volume(server, &volume)
                 .map_err(|err| JanitorError::DeleteFailed {
                     resource_ids: vec![server_label(server)],
                     message: format!(
-                        "could not detach volume {volume}: {err}; the server was skipped so the \
-                         volume is not deleted with it"
+                        concat!(
+                            "could not detach volume {volume}: {err}; the server was skipped ",
+                            "so the volume is not deleted with it"
+                        ),
+                        volume = volume,
+                        err = err
                     ),
                 })?;
         }
@@ -241,7 +253,7 @@ impl<R: CommandRunner> Janitor<R> {
                 RootTagTarget {
                     server,
                     id: root_id,
-                    volume_type: volumes.root_type.as_deref(),
+                    kind: volumes.root_type,
                 },
                 &tags,
             )?;
@@ -269,18 +281,18 @@ impl<R: CommandRunner> Janitor<R> {
         let RootTagTarget {
             server,
             id: root_id,
-            volume_type,
+            kind,
         } = target;
         let volume = ScwVolume {
             id: root_id.to_owned(),
             zone: server.zone.clone(),
             tags: Vec::new(),
         };
-        // `sbs_volume` is Block Storage; every other known type is the
-        // instance-volume API. An unknown type is treated as Block Storage,
-        // which is the provider's newer default.
-        let tagged = match volume_type {
-            Some("l_ssd" | "scratch") => self.tag_local_volume(&volume, tags),
+        // The adapter has already mapped the provider's type name onto the
+        // API that addresses it; an unknown type is Block Storage, the
+        // provider's newer default.
+        let tagged = match kind {
+            Some(super::types::RootKind::Local) => self.tag_local_volume(&volume, tags),
             _ => self.tag_block_volume(&volume, tags),
         };
         tagged.map(|_output| ()).map_err(|err| JanitorError::DeleteFailed {
@@ -324,8 +336,8 @@ struct RootTagTarget<'a> {
     server: &'a ScwServer,
     /// Identifier of the boot volume.
     id: &'a str,
-    /// Provider volume type, when the detail reported one.
-    volume_type: Option<&'a str>,
+    /// API that addresses the boot volume, when its type was reported.
+    kind: Option<super::types::RootKind>,
 }
 
 /// Builds the ownership tags a reclaimed root must carry.
@@ -342,8 +354,17 @@ pub(super) fn ownership_tags(run: Option<&str>, now_unix_seconds: u64) -> Vec<St
 }
 
 /// Returns the current Unix time in seconds.
-fn current_unix_seconds() -> u64 {
+///
+/// # Errors
+///
+/// Returns [`JanitorError::Clock`] when the system clock predates the Unix
+/// epoch. A sweep must not guess its time: an earlier timestamp would leave
+/// expired resources behind.
+fn current_unix_seconds() -> Result<u64, JanitorError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
+        .map(|elapsed| elapsed.as_secs())
+        .map_err(|err| JanitorError::Clock {
+            message: err.to_string(),
+        })
 }

@@ -13,13 +13,7 @@ use std::{
 use super::{
     CommandOutput,
     CommandRunner,
-    streaming::{
-        DEADLINE_POLL_INTERVAL,
-        FORWARDER_CLEANUP_GRACE,
-        ForwarderWait,
-        forward_stream,
-        join_forwarder,
-    },
+    streaming::{DEADLINE_POLL_INTERVAL, ForwarderWait, forward_stream, join_forwarder},
 };
 use crate::sync::SyncError;
 
@@ -34,12 +28,32 @@ use crate::sync::SyncError;
 pub struct DeadlineCommandRunner {
     /// Absolute time by which every child must finish.
     deadline: Instant,
+    /// Whether children are placed in their own process group.
+    isolate_process_group: bool,
 }
 
 impl DeadlineCommandRunner {
     /// Creates a runner whose children must finish before `deadline`.
     #[must_use]
-    pub const fn new(deadline: Instant) -> Self { Self { deadline } }
+    pub const fn new(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            isolate_process_group: true,
+        }
+    }
+
+    /// Selects whether children get their own process group.
+    ///
+    /// Isolation lets the deadline stop every descendant, but it also takes
+    /// the child out of the terminal's foreground group. An interactive SSH
+    /// session that reads `/dev/tty`, such as a passphrase prompt, is then
+    /// stopped with `SIGTTIN`; a caller that wants interactive authentication
+    /// disables isolation and keeps only the direct-child bound.
+    #[must_use]
+    pub const fn with_process_group_isolation(mut self, isolate: bool) -> Self {
+        self.isolate_process_group = isolate;
+        self
+    }
 }
 
 impl DeadlineCommandRunner {
@@ -57,6 +71,7 @@ impl DeadlineCommandRunner {
                 deadline: Some(self.deadline),
                 forward: policy.forward,
                 removed_env: policy.removed_env,
+                isolate_process_group: self.isolate_process_group,
             },
         )
     }
@@ -148,6 +163,8 @@ pub(super) struct StreamOptions<'a> {
     pub(super) forward: bool,
     /// Environment variables removed from the child.
     pub(super) removed_env: &'a [&'a str],
+    /// Whether the child gets its own process group.
+    pub(super) isolate_process_group: bool,
 }
 
 /// Runs one child with the supplied deadline, forwarding and environment.
@@ -160,6 +177,7 @@ pub(super) fn run_streaming(
         deadline,
         forward,
         removed_env,
+        isolate_process_group,
     } = options;
     if deadline.is_some_and(|limit| Instant::now() >= limit) {
         return Err(SyncError::DeadlineExceeded {
@@ -175,14 +193,16 @@ pub(super) fn run_streaming(
         command.env_remove(name);
     }
     // A bounded command gets its own process group, so a timeout can stop the
-    // descendants it started rather than only the direct child.
+    // descendants it started rather than only the direct child. Interactive
+    // sessions keep the foreground group so SSH can read the terminal.
+    let isolated = deadline.is_some() && isolate_process_group;
     #[cfg(unix)]
-    if deadline.is_some() {
+    if isolated {
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
     }
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
-    let group = deadline.map(|_| child.id());
+    let group = isolated.then(|| child.id());
 
     let stdout_handle = child
         .stdout
@@ -193,9 +213,10 @@ pub(super) fn run_streaming(
         .take()
         .map(|stderr| forward_stream(stderr, true, program, forward));
 
-    let status = match deadline {
-        Some(limit) => wait_bounded(&mut child, limit, program, group)?,
-        None => child.wait().map_err(|err| spawn_error(program, &err))?,
+    let status = if let Some(limit) = deadline {
+        wait_bounded(child, limit, program, group)?
+    } else {
+        child.wait().map_err(|err| spawn_error(program, &err))?
     };
 
     let stdout = join_forwarder(
@@ -226,50 +247,89 @@ pub(super) fn run_streaming(
 
 /// Waits for `child`, killing it once `deadline` passes.
 ///
-/// A child that exits between the status check and the kill is harmless: the
-/// deadline has already passed, so the caller would discard the result anyway.
+/// The child is handed to a waiter thread, so its completion time is recorded
+/// independently of this polling thread. A status observed after the deadline
+/// is accepted only when the child actually finished before it. On expiry the
+/// caller returns immediately while the waiter reaps the child, so a process
+/// stuck in uninterruptible I/O cannot hold the run open.
 fn wait_bounded(
-    child: &mut Child,
+    mut child: Child,
     deadline: Instant,
     program: &str,
     group: Option<u32>,
 ) -> Result<ExitStatus, SyncError> {
+    let pid = child.id();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let outcome = child.wait();
+        let completed_at = Instant::now();
+        // The caller stops listening after a deadline, so a closed channel is
+        // expected rather than an error.
+        drop(sender.send((outcome, completed_at)));
+    });
     loop {
-        if let Some(status) = child.try_wait().map_err(|err| spawn_error(program, &err))? {
-            if Instant::now() < deadline {
-                return Ok(status);
-            }
-            kill_tree(child, group);
-            return Err(SyncError::DeadlineExceeded {
-                program: program.to_owned(),
-            });
-        }
         let now = Instant::now();
         if now >= deadline {
-            kill_tree(child, group);
+            kill_tree(pid, group);
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
             });
         }
-        thread::sleep((deadline - now).min(DEADLINE_POLL_INTERVAL));
+        match receiver.recv_timeout((deadline - now).min(DEADLINE_POLL_INTERVAL)) {
+            Ok((Ok(status), completed_at)) if completed_at < deadline => return Ok(status),
+            Ok((Ok(_), _)) => {
+                kill_tree(pid, group);
+                return Err(SyncError::DeadlineExceeded {
+                    program: program.to_owned(),
+                });
+            }
+            Ok((Err(err), _)) => return Err(spawn_error(program, &err)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(spawn_error(
+                    program,
+                    &std::io::Error::other("the command waiter ended without a status"),
+                ));
+            }
+        }
     }
 }
 
 /// Stops a bounded child and every descendant that stayed in its group.
-fn kill_tree(child: &mut Child, group: Option<u32>) {
+///
+/// The waiter thread owns the `Child` and reaps it, so this signals the
+/// process directly rather than through `Child::kill`.
+fn kill_tree(pid: u32, group: Option<u32>) {
     kill_group(group);
-    child.kill().ok();
-    // A child stuck in uninterruptible I/O may not exit immediately. Wait
-    // only briefly, then return: blocking the caller would defeat the
-    // deadline, and the process's exit reaps any remaining zombie.
-    let deadline = Instant::now() + FORWARDER_CLEANUP_GRACE;
-    while Instant::now() < deadline {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
-            Ok(None) => thread::sleep(DEADLINE_POLL_INTERVAL),
-        }
-    }
+    kill_process(pid);
 }
+
+/// Sends an immediate termination signal to one process.
+#[cfg(unix)]
+fn kill_process(pid: u32) {
+    Command::new("kill")
+        .arg("-KILL")
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok();
+}
+
+/// Terminates one process and its descendants on Windows.
+#[cfg(windows)]
+fn kill_process(pid: u32) {
+    Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok();
+}
+
+/// No portable way to signal a process the standard library does not own.
+#[cfg(not(any(unix, windows)))]
+fn kill_process(_pid: u32) {}
 /// Sends `SIGKILL` to the process group `group`, when one was created.
 #[cfg(unix)]
 pub(super) fn kill_group(group: Option<u32>) {

@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::InstanceRequest;
+use crate::{backend::InstanceRequest, boot_volume::BootVolumeType};
 
 /// The instance request as it was submitted.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -52,25 +52,25 @@ impl RequestRecord {
     ///     .project_id("project")
     ///     .architecture("x86_64")
     ///     .build()?;
-    /// let record = RequestRecord::from_request(&request);
+    /// let record = RequestRecord::from_request(&request, |kind| kind.label().to_owned());
     /// assert_eq!(record.instance_type, "DEV1-S");
     /// # Ok::<(), mriya::backend::BackendError>(())
     /// ```
     #[must_use]
-    pub fn from_request(request: &InstanceRequest) -> Self {
+    pub fn from_request(
+        request: &InstanceRequest,
+        volume_type_name: impl Fn(BootVolumeType) -> String,
+    ) -> Self {
         Self {
             image_label: request.image_label.clone(),
             instance_type: request.instance_type.clone(),
             zone: request.zone.clone(),
             architecture: request.architecture.clone(),
             cache_volume_id: request.volume_id.clone(),
-            boot_volume_type: request
-                .boot_volume
-                .volume_type
-                .map(|volume_type| crate::scaleway::provider_id(volume_type).to_owned()),
+            boot_volume_type: request.boot_volume.volume_type.map(volume_type_name),
             boot_volume_size_gb: request.boot_volume.size_gb,
             cloud_init_requested: request.cloud_init_user_data.is_some(),
-            run_id: request.run_id.clone(),
+            run_id: request.canonical_run_id(),
             expires_at_unix_seconds: request.expires_at_unix_seconds,
         }
     }

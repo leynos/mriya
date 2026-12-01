@@ -13,6 +13,7 @@ use super::{
         queue_detail,
         queue_empty_servers,
         queue_expired_server,
+        queue_expired_server_in_state,
         queue_no_volumes,
         queue_successes,
         queue_volumes,
@@ -336,6 +337,32 @@ fn a_later_sweep_reclaims_the_root_after_the_server_disappears() {
         .expect("the later sweep should reclaim the root");
 
     assert_eq!(second.deleted_volumes, 1);
+}
+
+#[test]
+fn an_already_stopped_server_is_not_stopped_again() {
+    let runner = ScriptedRunner::new();
+    queue_expired_server_in_state(&runner, None, Some("stopped"));
+    queue_detail(&runner);
+    // No response is queued for a stop: if the sweep tried one, it would
+    // consume the detach response and fail instead of deleting the server.
+    queue_successes(&runner, 3);
+    queue_empty_servers(&runner);
+    queue_no_volumes(&runner);
+
+    let summary = janitor(&runner)
+        .sweep()
+        .expect("the already-stopped server should be cleaned up");
+
+    assert_eq!(summary.deleted_servers, 1);
+    assert!(
+        !runner
+            .invocations()
+            .iter()
+            .any(|call| call.args.iter().any(|arg| arg.to_string_lossy() == "stop")),
+        "a stopped server must not receive another stop: {:?}",
+        runner.invocations()
+    );
 }
 
 /// Reports whether any invocation deleted a volume.

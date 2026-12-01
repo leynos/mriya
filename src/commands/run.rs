@@ -3,19 +3,30 @@
 use std::{io, sync::Arc};
 
 use mriya::{
+    Backend as _,
+    Cancellation,
     ManifestMode,
     RequestRecord,
+    RunGate,
     RunInputs,
     RunManifest,
     RunOrchestrator,
     RunRecorder,
-    RunStatus,
     SourceEnvironment,
     StderrReporter,
     provenance::stage_working_tree,
 };
 
-use super::{build_backend_and_request, build_syncer, current_directory, run_gate, write_manifest};
+use super::{
+    STAGING_FAILED_MESSAGE,
+    build_backend_and_request,
+    build_syncer,
+    current_directory,
+    install_signal_stop,
+    request_deadline,
+    staging_status,
+    write_manifest,
+};
 use crate::{
     CliError,
     cli::RunCommand,
@@ -74,21 +85,79 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     let source = current_directory()?;
     validate_command_args(&args.command)?;
     let remote_command = render_remote_command(&args.command);
+    // Signal listening and process exit are process-wide side effects, so the
+    // gate itself stays a pure value built from the declared deadline.
+    let cancellation = Cancellation::new();
+    install_signal_stop(&cancellation);
+    let gate = RunGate::new(request_deadline(&request)?, Some(cancellation));
 
-    let Some(manifest_path) = args.manifest.as_deref() else {
-        let orchestrator = RunOrchestrator::new(backend, syncer)
-            .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
-            .with_gate(run_gate(&request));
-        let inputs = RunInputs {
-            request: &request,
-            source: &source,
-            remote_command: &remote_command,
-            staged: false,
-        };
-        let output = orchestrator.execute(&inputs).await?;
-        return output.exit_code.ok_or(CliError::MissingExitCode);
+    let setup = RunSetup {
+        backend,
+        syncer,
+        request: &request,
+        gate,
+        source: &source,
+        remote_command: &remote_command,
     };
+    match args.manifest.as_deref() {
+        Some(manifest_path) => run_recorded(setup, &args, manifest_path).await,
+        None => run_unrecorded(setup).await,
+    }
+}
 
+/// The constructed backend, syncer and gate one command dispatches with.
+struct RunSetup<'a> {
+    /// The Scaleway adapter.
+    backend: mriya::ScalewayBackend,
+    /// The syncer bounded by the declared lifetime.
+    syncer: mriya::sync::Syncer<mriya::sync::DeadlineCommandRunner>,
+    /// The request that will create the instance.
+    request: &'a mriya::InstanceRequest,
+    /// The gate bounding the run and carrying its cancellation flag.
+    gate: mriya::RunGate,
+    /// The workspace to send.
+    source: &'a camino::Utf8Path,
+    /// The rendered remote command.
+    remote_command: &'a str,
+}
+
+/// Runs one command without recording a manifest.
+async fn run_unrecorded(setup: RunSetup<'_>) -> Result<i32, CliError> {
+    let RunSetup {
+        backend,
+        syncer,
+        request,
+        gate,
+        source,
+        remote_command,
+    } = setup;
+    let orchestrator = RunOrchestrator::new(backend, syncer)
+        .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
+        .with_gate(gate);
+    let inputs = RunInputs {
+        request,
+        source,
+        remote_command,
+        staged: false,
+    };
+    let output = orchestrator.execute(&inputs).await?;
+    output.exit_code.ok_or(CliError::MissingExitCode)
+}
+
+/// Runs one command while recording its provenance manifest.
+async fn run_recorded(
+    setup: RunSetup<'_>,
+    args: &RunCommand,
+    manifest_path: &str,
+) -> Result<i32, CliError> {
+    let RunSetup {
+        backend,
+        syncer,
+        request,
+        gate,
+        source,
+        remote_command,
+    } = setup;
     let run_id = request
         .run_id
         .clone()
@@ -96,9 +165,16 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     let mut manifest = RunManifest::new(
         run_id,
         ManifestMode::Run,
-        RequestRecord::from_request(&request),
+        RequestRecord::from_request(request, |kind| backend.volume_type_name(kind)),
     );
-    let staged = match stage_working_tree(&source, &syncer) {
+    // Resolved request facts, including the cloud-init digest, are known
+    // before staging and must survive a staging failure.
+    RunRecorder::new(&mut manifest, args.command.clone()).record_request(
+        request,
+        syncer.config(),
+        |kind| backend.volume_type_name(kind),
+    );
+    let staged = match stage_working_tree(source, &syncer) {
         Ok(staged) => staged,
         Err(err) => return Err(staging_failure(manifest_path, &mut manifest, &err)),
     };
@@ -109,11 +185,11 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
 
     let orchestrator = RunOrchestrator::new(backend, recorded_syncer)
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
-        .with_gate(run_gate(&request));
+        .with_gate(gate);
     let inputs = RunInputs {
-        request: &request,
+        request,
         source: &staged_root,
-        remote_command: &remote_command,
+        remote_command,
         staged: true,
     };
     let result = {
@@ -151,9 +227,9 @@ fn staging_failure(
     err: &mriya::ProvenanceError,
 ) -> CliError {
     manifest.set_outcome(
-        RunStatus::Failed,
+        staging_status(err),
         None,
-        Some(String::from("source staging failed")),
+        Some(String::from(STAGING_FAILED_MESSAGE)),
     );
     match write_manifest(manifest_path, manifest) {
         Ok(()) => CliError::Provenance(err.to_string()),

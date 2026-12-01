@@ -260,3 +260,40 @@ fn changing_the_root_mode_alone_changes_the_digest() {
 
     assert_ne!(private.digest, shared.digest);
 }
+
+use proptest::prelude::*;
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+
+    /// Any creation order of the same generated files yields one digest, and
+    /// changing one byte of content changes it.
+    #[test]
+    fn generated_file_sets_are_order_independent_and_content_sensitive(
+        files in prop::collection::vec(("[a-c]{1,3}\\.txt", "[a-c]{0,8}"), 1..5),
+    ) {
+        let forward = temp_dir();
+        let reverse = temp_dir();
+        // The index makes every generated name unique, so the creation order
+        // cannot be confused with the final contents.
+        let named = files
+            .iter()
+            .enumerate()
+            .map(|(index, (name, contents))| (format!("{index}-{name}"), contents))
+            .collect::<Vec<_>>();
+        for (name, contents) in &named {
+            write(forward.path(), name, contents);
+        }
+        for (name, contents) in named.iter().rev() {
+            write(reverse.path(), name, contents);
+        }
+        let left = digest_tree(&utf8(&forward)).expect("the first digest");
+        let right = digest_tree(&utf8(&reverse)).expect("the second digest");
+        prop_assert_eq!(&left.digest, &right.digest);
+
+        let (name, _) = named.first().expect("at least one file");
+        write(forward.path(), name, "z");
+        let changed = digest_tree(&utf8(&forward)).expect("the changed digest");
+        prop_assert_ne!(&left.digest, &changed.digest);
+    }
+}

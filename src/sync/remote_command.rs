@@ -45,10 +45,24 @@ pub(crate) fn build_remote_command_with_env(
     environment: Option<&SourceEnvironment>,
     remote_command: &str,
 ) -> String {
-    let escaped_path = escape(config.remote_path.as_str().into());
+    let escaped_path = escape(cd_operand(config.remote_path.as_str()).into());
     let environment_preamble = environment.map_or_else(String::new, SourceEnvironment::exports);
     let cache_preamble = cache_routing_preamble(config, None);
     format!("{environment_preamble}{cache_preamble}cd {escaped_path} && {remote_command}")
+}
+
+/// Returns a `cd` operand that cannot be resolved through `CDPATH`.
+///
+/// POSIX `cd` searches `CDPATH` for a relative operand, so `cd work/a` can
+/// land outside the SSH user's home even though rsync placed the tree there.
+/// A leading `./` keeps the lookup relative to the shell's working directory;
+/// absolute paths are already unambiguous.
+fn cd_operand(path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("./{path}")
+    }
 }
 
 /// Builds a remote command for one comparison arm.
@@ -72,7 +86,7 @@ pub(crate) struct ArmCommand<'a> {
 
 /// Builds a remote command for one comparison arm.
 pub(crate) fn build_arm_command(config: &SyncConfig, command: ArmCommand<'_>) -> String {
-    let escaped_dir = escape(command.arm_dir.as_str().into());
+    let escaped_dir = escape(cd_operand(command.arm_dir.as_str()).into());
     let cache_preamble = cache_routing_preamble(config, Some(command.target_dir.as_str()));
     let environment_preamble = command
         .environment
@@ -188,7 +202,58 @@ struct MarkerPair<'a> {
     failure: &'a str,
 }
 
+/// Returns the watchdog duration and `timeout` invocation for one budget.
+///
+/// The watchdog must record that the timer fired before `timeout` acts, so a
+/// 137 can be distinguished from an externally killed guest. In the TERM
+/// branch it fires when the TERM is sent, five seconds before the KILL; in
+/// the KILL-only branch it is advanced slightly so this shell's watchdog is
+/// not racing `timeout` itself.
+fn timeout_invocation(remaining: Duration) -> (String, String) {
+    let term = if remaining > Duration::from_secs(5) {
+        remaining
+            .checked_sub(Duration::from_secs(5))
+            .unwrap_or(Duration::ZERO)
+    } else {
+        remaining
+    };
+    let timer_duration = if remaining > Duration::from_secs(5) {
+        term
+    } else {
+        remaining.saturating_sub(Duration::from_millis(50))
+    };
+    let timer = timeout_duration(timer_duration);
+    let timeout = if remaining > Duration::from_secs(5) {
+        format!(
+            "timeout --signal=TERM --kill-after=5s {}",
+            timeout_duration(term)
+        )
+    } else {
+        format!("timeout --signal=KILL {}", timeout_duration(remaining))
+    };
+    (timer, timeout)
+}
+
+/// Rounds a duration up to a whole millisecond GNU `timeout` can accept.
+///
+/// GNU `timeout 0` disables the timer rather than expiring immediately, so a
+/// budget that would round down to zero becomes one millisecond instead of
+/// silently removing the bound.
+fn timeout_duration(duration: Duration) -> String {
+    let milliseconds = u64::try_from(duration.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1);
+    let rounded = Duration::from_millis(milliseconds);
+    format!("{}.{:03}s", rounded.as_secs(), rounded.subsec_millis())
+}
+
 /// Builds the wrapper text for one deadline and marker pair.
+///
+/// The wrapper keeps three independent pieces of evidence apart: the
+/// workload's own status file, a timer file the watchdog writes only when the
+/// deadline fires, and the wrapper's markers. A status of 124 is always the
+/// timer; 137 is the timer only when the timer file exists, because an
+/// externally killed guest also reports 137.
 fn bounded_command_inner(command: &str, deadline: Instant, markers: &MarkerPair<'_>) -> String {
     let deadline_marker = markers.deadline;
     let failure_marker = markers.failure;
@@ -200,45 +265,50 @@ fn bounded_command_inner(command: &str, deadline: Instant, markers: &MarkerPair<
             "printf '%s\n' '{deadline_marker}' >&2; exit {WRAPPER_TIMEOUT_EXIT_STATUS}"
         );
     }
-    let timeout = if remaining > Duration::from_secs(5) {
-        let term = remaining
-            .checked_sub(Duration::from_secs(5))
-            .unwrap_or(Duration::ZERO);
-        format!(
-            "timeout --signal=TERM --kill-after=5s {}.{:03}s",
-            term.as_secs(),
-            term.subsec_millis()
-        )
-    } else {
-        format!(
-            "timeout --signal=KILL {}.{:03}s",
-            remaining.as_secs(),
-            remaining.subsec_millis()
-        )
-    };
+    let (timer, timeout) = timeout_invocation(remaining);
     // The workload text is passed as a positional argument rather than
     // interpolated into the inner script, so its own quoting survives. The
-    // wrapper trusts its own marker file only: a marker line alone would let
-    // a workload that prints the same text masquerade as a deadline stop.
+    // inner shell consumes every positional argument before `eval`, so a
+    // workload that inspects `$#`, `$@` or `$1` sees what it would see
+    // without a wrapper. The wrapper trusts its own status and timer files
+    // only: a marker line alone would let a workload that prints the same
+    // text masquerade as a deadline stop.
     format!(
         concat!(
-            "__mriya_marker=$(mktemp) || {{ printf '%s\\n' '{failure}' >&2; exit {failure_status}; }}; ",
-            "{timeout} \"${{SHELL:-/bin/sh}}\" -c ",
-            "'( eval \"$1\" ); __mriya_status=$?; ",
-            "printf %s \"$__mriya_status\" > \"$2\"; ",
-            "exit \"$__mriya_status\"' _ {command} \"$__mriya_marker\"; ",
-            "__mriya_wrapper=$?; ",
+            "__mriya_dir=$(mktemp -d) || {{ printf '%s\\n' '{failure}' >&2; exit {failure_status}; }}; ",
+            "__mriya_marker=\"$__mriya_dir/status\"; __mriya_pg=\"$__mriya_dir/pgid\"; ",
+            "__mriya_timer=\"$__mriya_dir/timer\"; ",
+            "( __mriya_sleep=; ",
+            "trap 'kill \"$__mriya_sleep\" 2>/dev/null; exit 0' TERM; ",
+            "sleep {timer} & __mriya_sleep=$!; wait \"$__mriya_sleep\"; ",
+            ": > \"$__mriya_timer\" ) </dev/null >/dev/null 2>&1 & __mriya_watchdog=$!; ",
+            "{timeout} \"${{SHELL:-/bin/sh}}\" -c '",
+            "__mriya_cmd=$1; shift; ps -o pgid= -p $$ > \"$1\" 2>/dev/null; shift; ",
+            "__mriya_marker_path=$1; shift; ( eval \"$__mriya_cmd\" ); __mriya_status=$?; ",
+            "printf %s \"$__mriya_status\" > \"$__mriya_marker_path\"; exit \"$__mriya_status\"' ",
+            "_ {command} \"$__mriya_pg\" \"$__mriya_marker\"; ",
+            "__mriya_wrapper=$?; kill \"$__mriya_watchdog\" 2>/dev/null; ",
+            "wait \"$__mriya_watchdog\" 2>/dev/null; ",
+            "__mriya_pgid=$(tr -d ' ' < \"$__mriya_pg\" 2>/dev/null); ",
+            "case \"$__mriya_wrapper\" in 124|137) if [ -n \"$__mriya_pgid\" ]; then ",
+            "kill -KILL -\"$__mriya_pgid\" 2>/dev/null; __mriya_n=0; ",
+            "while kill -0 -\"$__mriya_pgid\" 2>/dev/null && [ \"$__mriya_n\" -lt 50 ]; do ",
+            "sleep 0.1; __mriya_n=$((__mriya_n + 1)); done; fi;; esac; ",
             "if [ -s \"$__mriya_marker\" ]; then ",
             "__mriya_status=$(cat \"$__mriya_marker\"); ",
-            "rm -f \"$__mriya_marker\"; exit \"$__mriya_status\"; fi; ",
-            "rm -f \"$__mriya_marker\"; ",
+            "rm -rf \"$__mriya_dir\"; exit \"$__mriya_status\"; fi; ",
+            "__mriya_fired=0; [ -f \"$__mriya_timer\" ] && __mriya_fired=1; ",
+            "rm -rf \"$__mriya_dir\"; ",
+            "if [ \"$__mriya_wrapper\" = 124 ] || ",
+            "{{ [ \"$__mriya_wrapper\" = 137 ] && [ \"$__mriya_fired\" -eq 1 ]; }}; then ",
+            "printf '%s\\n' '{marker}' >&2; exit {timeout_status}; fi; ",
             "case \"$__mriya_wrapper\" in ",
-            "124|137) printf '%s\\n' '{marker}' >&2; exit {timeout_status};; ",
             "125|126|127) printf '%s\\n' '{failure}' >&2; exit {failure_status};; ",
             "*) exit \"$__mriya_wrapper\";; esac"
         ),
         failure = failure_marker,
         failure_status = WRAPPER_FAILURE_EXIT_STATUS,
+        timer = timer,
         timeout = timeout,
         command = escape(command.into()),
         marker = deadline_marker,

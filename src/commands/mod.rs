@@ -8,11 +8,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use camino::Utf8PathBuf;
 use mriya::{
-    Cancellation,
     InstanceRequest,
     ManifestWriter,
-    RunGate,
     RunManifest,
+    RunStatus,
     ScalewayBackend,
     ScalewayConfig,
     SyncConfig,
@@ -25,10 +24,12 @@ use crate::{CliError, cli::RunOverrides, cli_args::parse_override};
 mod compare;
 mod init;
 mod run;
+mod signals;
 
 pub(crate) use compare::exec_compare;
 pub(crate) use init::exec_init;
 pub(crate) use run::exec_run;
+pub(crate) use signals::install_signal_stop;
 
 /// Builds the syncer with the request's lifetime as a per-command bound.
 pub(crate) fn build_syncer(
@@ -38,10 +39,14 @@ pub(crate) fn build_syncer(
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     // Every run and comparison carries an expiry, but a library-style request
     // without one still gets a generous bound rather than an unbounded child.
-    let deadline = request_deadline(request)
+    let deadline = request_deadline(request)?
         .unwrap_or_else(|| Instant::now() + Duration::from_secs(24 * 60 * 60));
-    let syncer = Syncer::new(sync_config, DeadlineCommandRunner::new(deadline))
-        .map_err(|err| CliError::Sync(err.to_string()))?;
+    // Interactive SSH may read the terminal for a passphrase, so it must stay
+    // in the foreground process group. Batch mode keeps full descendant
+    // cleanup under the deadline.
+    let runner = DeadlineCommandRunner::new(deadline)
+        .with_process_group_isolation(sync_config.ssh_batch_mode);
+    let syncer = Syncer::new(sync_config, runner).map_err(|err| CliError::Sync(err.to_string()))?;
     Ok(syncer.with_command_deadline(deadline))
 }
 
@@ -58,31 +63,55 @@ pub(crate) fn write_manifest(path: &str, manifest: &RunManifest) -> Result<(), C
         .map_err(|err| CliError::Manifest(err.to_string()))
 }
 
-/// Builds the gate that bounds a run and lets a signal stop it.
+/// The manifest-safe description of a staging failure.
 ///
-/// The signal listeners are installed here because the CLI is the only caller
-/// that wants an operator's interrupt to be observed; a library embedder can
-/// install its own gate instead.
-pub(crate) fn run_gate(request: &InstanceRequest) -> RunGate {
-    let cancellation = Cancellation::new();
-    cancellation.install_signal_handlers();
-    RunGate::new(request_deadline(request), Some(cancellation))
+/// A staging error can quote command output, which the manifest never stores.
+/// The full diagnostic belongs in the CLI error instead.
+pub(crate) const STAGING_FAILED_MESSAGE: &str = "source staging failed";
+
+/// Returns the manifest status a staging failure records.
+///
+/// A copy or extraction stopped by the attempt's declared lifetime is an
+/// expiry, not a failure, so it is recorded the same way a workload stopped
+/// for the same reason is.
+pub(crate) const fn staging_status(error: &mriya::provenance::ProvenanceError) -> RunStatus {
+    match error {
+        mriya::provenance::ProvenanceError::Sync(mriya::sync::SyncError::DeadlineExceeded {
+            ..
+        }) => RunStatus::Expired,
+        _ => RunStatus::Failed,
+    }
 }
 
 /// Converts the request's absolute expiry into a monotonic deadline.
 ///
 /// A request without an expiry, such as an `init` helper instance, is not
-/// bounded here.
-pub(crate) fn request_deadline(request: &InstanceRequest) -> Option<Instant> {
-    let expires = Duration::from_secs(request.expires_at_unix_seconds?);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+/// bounded here. A system clock that cannot be read is a visible error rather
+/// than an absent bound: silently returning `None` would remove the lifetime
+/// the operator asked for.
+///
+/// # Errors
+///
+/// Returns [`CliError::Config`] when the system clock predates the Unix epoch.
+pub(crate) fn request_deadline(request: &InstanceRequest) -> Result<Option<Instant>, CliError> {
+    let Some(expires_at) = request.expires_at_unix_seconds else {
+        return Ok(None);
+    };
+    let expires = Duration::from_secs(expires_at);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|err| CliError::Config(format!("the system clock is unavailable: {err}")))?;
     if expires <= now {
         // A declaration that is already past must read as expired, not be
         // rounded up into a fresh one-second budget.
-        return Instant::now().checked_sub(Duration::from_secs(1));
+        return Ok(Instant::now().checked_sub(Duration::from_secs(1)));
     }
-    let remaining = expires.checked_sub(now)?;
-    Instant::now().checked_add(remaining)
+    let remaining = expires.checked_sub(now).ok_or_else(|| {
+        CliError::Config(String::from(
+            "the declared lifetime cannot be represented as a duration",
+        ))
+    })?;
+    Ok(Instant::now().checked_add(remaining))
 }
 
 /// Builds the Scaleway backend and its default instance request, then
@@ -130,7 +159,7 @@ pub(crate) fn build_backend_and_request_with(
         .map_err(|err| CliError::Backend(err.to_string()))?;
     apply_instance_overrides_with(&mut request, overrides, env)?;
     let minutes = max_lifetime_minutes(scaleway_config, overrides.max_lifetime_minutes)?;
-    apply_expiry(&mut request, minutes);
+    apply_expiry(&mut request, minutes)?;
     Ok((backend, request))
 }
 
@@ -160,11 +189,16 @@ pub(crate) fn max_lifetime_minutes(
 /// carry it. The request's expiry is the deadline the local command gate
 /// enforces; `ScalewayBackend` adds a fixed grace period when it writes the
 /// provider tag, so a sweep cannot race the process's own teardown.
-pub(crate) fn apply_expiry(request: &mut InstanceRequest, minutes: u32) {
+/// # Errors
+///
+/// Returns [`CliError::Config`] when the system clock predates the Unix epoch.
+pub(crate) fn apply_expiry(request: &mut InstanceRequest, minutes: u32) -> Result<(), CliError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
+        .map_err(|err| CliError::Config(format!("the system clock is unavailable: {err}")))?
+        .as_secs();
     apply_expiry_at(request, minutes, now);
+    Ok(())
 }
 
 /// Applies the run identifier and expiry relative to `now_unix`.

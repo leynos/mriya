@@ -3,6 +3,7 @@
 //! exit codes.
 
 mod config;
+mod host_probe;
 mod remote;
 mod remote_command;
 mod syncer;
@@ -17,6 +18,7 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
+pub use host_probe::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};
 #[cfg(test)]
 pub(crate) use remote_command::WRAPPER_TIMEOUT_EXIT_STATUS;
 pub(crate) use remote_command::{

@@ -9,12 +9,16 @@
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
-    boot_volume::BootVolumePlan,
+    boot_volume::{BootVolumePlan, BootVolumeType},
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
 impl Backend for ScalewayBackend {
     type Error = ScalewayBackendError;
+
+    fn volume_type_name(&self, volume_type: BootVolumeType) -> String {
+        crate::scaleway::provider_id(volume_type).to_owned()
+    }
 
     fn preflight<'a>(
         &'a self,

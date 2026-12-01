@@ -8,20 +8,19 @@
 use super::host::HostProbe;
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
+    boot_volume::BootVolumeType,
     provenance::{
         CacheRecord,
+        Clock,
         CloudInitRecord,
         HostRecord,
         InstanceRecord,
         InvocationRecord,
         RequestRecord,
         RunManifest,
-        RunStatus,
         TeardownRecord,
-        now_rfc3339,
         sha256_bytes,
     },
-    scaleway::provider_id,
     sync::SyncConfig,
 };
 
@@ -96,22 +95,16 @@ impl<'a> RunRecorder<'a> {
     /// The cloud-init payload itself is never stored, because it can carry
     /// credentials; its length and digest are enough to tell two payloads
     /// apart.
-    pub fn record_request(&mut self, request: &InstanceRequest, sync: &SyncConfig) {
-        self.manifest.request = RequestRecord {
-            image_label: request.image_label.clone(),
-            instance_type: request.instance_type.clone(),
-            zone: request.zone.clone(),
-            architecture: request.architecture.clone(),
-            cache_volume_id: request.volume_id.clone(),
-            boot_volume_type: request
-                .boot_volume
-                .volume_type
-                .map(|volume_type| crate::scaleway::provider_id(volume_type).to_owned()),
-            boot_volume_size_gb: request.boot_volume.size_gb,
-            cloud_init_requested: request.cloud_init_user_data.is_some(),
-            run_id: request.run_id.clone(),
-            expires_at_unix_seconds: request.expires_at_unix_seconds,
-        };
+    pub fn record_request(
+        &mut self,
+        request: &InstanceRequest,
+        sync: &SyncConfig,
+        volume_type_name: impl Fn(BootVolumeType) -> String,
+    ) {
+        // The same constructor the CLI uses before staging, so a manifest
+        // written after a staging failure and one written by the orchestrator
+        // cannot disagree about the submitted request.
+        self.manifest.request = RequestRecord::from_request(request, volume_type_name);
         self.manifest.cache = Some(CacheRecord {
             volume_id: request.volume_id.clone(),
             mount_path: sync.volume_mount_path.clone(),
@@ -133,15 +126,18 @@ impl<'a> RunRecorder<'a> {
     }
 
     /// Records the identity of the instance the provider created.
-    pub fn record_created(&mut self, handle: &InstanceHandle) {
+    pub fn record_created(
+        &mut self,
+        handle: &InstanceHandle,
+        volume_type_name: impl Fn(BootVolumeType) -> String,
+    ) {
         let root = handle.boot_volume.as_ref();
         let provisioned = handle.provisioned.as_ref();
         self.manifest.instance = Some(InstanceRecord {
             id: handle.id.clone(),
             zone: handle.zone.clone(),
             root_volume_id: root.map(|allocation| allocation.root.id.clone()),
-            root_volume_type: root
-                .map(|allocation| provider_id(allocation.root.volume_type).to_owned()),
+            root_volume_type: root.map(|allocation| volume_type_name(allocation.root.volume_type)),
             root_volume_size_bytes: root.map(|allocation| allocation.root.size_bytes),
             submitted_image_id: provisioned.and_then(|details| details.submitted_image_id.clone()),
             provider_image_id: provisioned.and_then(|details| details.provider_image_id.clone()),
@@ -180,22 +176,26 @@ impl<'a> RunRecorder<'a> {
     }
 
     /// Records how teardown ended.
-    pub fn record_teardown(&mut self, succeeded: bool, message: Option<String>) {
+    pub fn record_teardown(&mut self, succeeded: bool, message: Option<String>, clock: &dyn Clock) {
         self.manifest.teardown = Some(TeardownRecord {
-            finished_at: now_rfc3339(),
+            finished_at: clock.now_rfc3339(),
             succeeded,
             message,
         });
     }
 
     /// Records the instant the instance reported ready.
-    pub fn record_ready(&mut self) { self.manifest.set_ready_at(now_rfc3339()); }
+    pub fn record_ready(&mut self, clock: &dyn Clock) {
+        self.manifest.set_ready_at(clock.now_rfc3339());
+    }
 
     /// Records the instant the staged source finished transferring.
-    pub fn record_synced(&mut self) { self.manifest.set_synced_at(now_rfc3339()); }
+    pub fn record_synced(&mut self, clock: &dyn Clock) {
+        self.manifest.set_synced_at(clock.now_rfc3339());
+    }
 
     /// Records the final outcome and completion timestamp.
-    pub fn finish(&mut self, status: RunStatus, exit_code: Option<i32>, message: Option<String>) {
-        self.manifest.set_outcome(status, exit_code, message);
+    pub fn finish(&mut self, outcome: crate::provenance::OutcomeRecord, clock: &dyn Clock) {
+        self.manifest.set_outcome_at(outcome, clock.now_rfc3339());
     }
 }

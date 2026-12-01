@@ -31,7 +31,7 @@ pub(super) fn forward_stream(
     is_stderr: bool,
     program: &str,
     forward: bool,
-) -> thread::JoinHandle<Result<String, SyncError>> {
+) -> thread::JoinHandle<Result<Forwarded, SyncError>> {
     let program_name = program.to_owned();
     thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
@@ -74,8 +74,20 @@ pub(super) fn forward_stream(
             })?;
         }
 
-        Ok(String::from_utf8_lossy(&captured).into_owned())
+        let finished_at = Instant::now();
+        Ok(Forwarded {
+            text: String::from_utf8_lossy(&captured).into_owned(),
+            finished_at,
+        })
     })
+}
+
+/// The text one forwarder captured and when it finished reading.
+pub(super) struct Forwarded {
+    /// Captured text, decoded lossily as UTF-8.
+    pub(super) text: String,
+    /// Instant the forwarder's stream reached end of file.
+    pub(super) finished_at: Instant,
 }
 
 /// Join a forwarder thread, mapping panics and stream errors to
@@ -87,40 +99,48 @@ pub(super) fn forward_stream(
 /// without a bound would let that descendant hold the attempt past its
 /// lifetime.
 pub(super) fn join_forwarder(
-    handle: Option<thread::JoinHandle<Result<String, SyncError>>>,
+    handle: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
     wait: &ForwarderWait<'_>,
 ) -> Result<String, SyncError> {
     let Some(join_handle) = handle else {
         return Ok(String::new());
     };
     let Some(limit) = wait.deadline else {
-        return join_unbounded(join_handle, wait);
+        return join_unbounded(join_handle, wait).map(|forwarded| forwarded.text);
     };
     join_bounded(join_handle, wait, limit)
 }
 
 /// Joins a forwarder that has no deadline.
 fn join_unbounded(
-    handle: thread::JoinHandle<Result<String, SyncError>>,
+    handle: thread::JoinHandle<Result<Forwarded, SyncError>>,
     wait: &ForwarderWait<'_>,
-) -> Result<String, SyncError> {
+) -> Result<Forwarded, SyncError> {
     handle
         .join()
         .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?
 }
 
-/// Joins a forwarder, refusing a completion that arrives after `limit`.
+/// Joins a forwarder, refusing a completion that arrived after `limit`.
+///
+/// The forwarder records when its stream reached end of file. A stream that
+/// finished before the deadline is accepted even when this thread only
+/// resumes after it, because the pipe was never held open past the bound.
 fn join_bounded(
-    handle: thread::JoinHandle<Result<String, SyncError>>,
+    handle: thread::JoinHandle<Result<Forwarded, SyncError>>,
     wait: &ForwarderWait<'_>,
     limit: Instant,
 ) -> Result<String, SyncError> {
     loop {
         if handle.is_finished() {
-            if Instant::now() >= limit {
-                return terminate_forwarder(handle, wait);
+            let forwarded = join_unbounded(handle, wait)?;
+            if forwarded.finished_at < limit {
+                return Ok(forwarded.text);
             }
-            return join_unbounded(handle, wait);
+            kill_group(wait.group);
+            return Err(SyncError::DeadlineExceeded {
+                program: wait.program.to_owned(),
+            });
         }
         let now = Instant::now();
         if now >= limit {
@@ -132,7 +152,7 @@ fn join_bounded(
 
 /// Stops a forwarder that outlived its deadline and reports the overrun.
 fn terminate_forwarder(
-    handle: thread::JoinHandle<Result<String, SyncError>>,
+    handle: thread::JoinHandle<Result<Forwarded, SyncError>>,
     wait: &ForwarderWait<'_>,
 ) -> Result<String, SyncError> {
     kill_group(wait.group);
@@ -159,19 +179,20 @@ pub(super) struct ForwarderWait<'a> {
 /// A forwarder whose pipe is still held open is detached rather than joined:
 /// the call has already reached its deadline and must return.
 pub(super) fn wait_for_forwarder(
-    handle: thread::JoinHandle<Result<String, SyncError>>,
+    handle: thread::JoinHandle<Result<Forwarded, SyncError>>,
     wait: &ForwarderWait<'_>,
-) -> Result<String, SyncError> {
+) -> Result<Option<Forwarded>, SyncError> {
     let deadline = Instant::now() + FORWARDER_CLEANUP_GRACE;
     while !handle.is_finished() && Instant::now() < deadline {
         thread::sleep(DEADLINE_POLL_INTERVAL);
     }
     if handle.is_finished() {
-        return handle
+        let joined = handle
             .join()
             .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?;
+        return joined.map(Some);
     }
-    Ok(String::new())
+    Ok(None)
 }
 
 /// Builds the error a panicked forwarder reports.
@@ -207,6 +228,7 @@ impl StreamingCommandRunner {
                 deadline: None,
                 forward,
                 removed_env: removed,
+                isolate_process_group: false,
             },
         )
     }

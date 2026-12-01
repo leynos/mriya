@@ -4,7 +4,7 @@ use std::{future::Future, net::IpAddr, pin::Pin};
 
 use thiserror::Error;
 
-use crate::boot_volume::{BootVolumeAllocation, BootVolumePlan};
+use crate::boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeType};
 
 mod request;
 
@@ -80,6 +80,9 @@ pub enum BackendError {
     /// Raised when a request is missing a required field.
     #[error("missing or empty field: {0}")]
     Validation(String),
+    /// Raised when a supplied field carries a value the backend rejects.
+    #[error("invalid value: {0}")]
+    InvalidValue(String),
 }
 
 /// Future returned by backend operations.
@@ -89,6 +92,19 @@ pub type BackendFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + S
 pub trait Backend {
     /// Provider specific error type returned by the backend.
     type Error: std::error::Error + Send + Sync + 'static;
+
+    /// Returns the provider's identifier for a boot-volume kind.
+    ///
+    /// Provenance manifests record the storage kind in the provider's own
+    /// vocabulary, so the adapter supplies the name rather than the run layer
+    /// importing a specific backend. The default is the provider-neutral
+    /// label; an adapter whose API uses different identifiers overrides it.
+    ///
+    /// For example, the Scaleway adapter answers `l_ssd` where the default
+    /// would answer `local`.
+    fn volume_type_name(&self, volume_type: BootVolumeType) -> String {
+        volume_type.label().to_owned()
+    }
 
     /// Resolves and validates the boot-volume plan without creating anything.
     ///

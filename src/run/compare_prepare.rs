@@ -7,15 +7,17 @@ use camino::Utf8PathBuf;
 use shell_escape::unix::escape;
 
 use super::{
+    PairedArm,
     RunError,
     RunOrchestrator,
     RunRecorder,
     VolumePhase,
-    compare_support::PairedResources,
+    compare_support::{PairedInvocation, PairedResources},
 };
 use crate::{
     backend::{Backend, InstanceRequest},
     bench::record::PhaseKind,
+    provenance::SourceEnvironment,
     sync::{CommandRunner, SyncConfig},
 };
 
@@ -145,7 +147,7 @@ where
                 });
             }
             if index + 1 == resources.arms.len() {
-                recorder.record_synced();
+                recorder.record_synced(self.clock);
             }
         }
         Ok(())
@@ -190,5 +192,45 @@ where
         self.syncer
             .run_remote_raw(resources.networking, &command)
             .map(|_| ())
+    }
+    /// Builds the wrapper channel for one arm invocation.
+    ///
+    /// When the syncer already applies the command deadline, its wrapper is
+    /// the one that classifies the result; otherwise compare wraps the arm
+    /// command itself and keeps the channel for classification.
+    pub(super) fn paired_wrapper(
+        &self,
+        invocation: &PairedInvocation<'_>,
+        arm: &PairedArm,
+    ) -> crate::sync::WrapperChannel {
+        let command = self.paired_command(invocation, arm);
+        match (self.syncer.has_command_deadline(), invocation.deadline) {
+            (false, Some(deadline)) => crate::sync::wrapper_channel(&command, deadline),
+            _ => crate::sync::unbounded_channel(&command),
+        }
+    }
+
+    /// Builds the arm command for one invocation.
+    pub(super) fn paired_command(
+        &self,
+        invocation: &PairedInvocation<'_>,
+        arm: &PairedArm,
+    ) -> String {
+        let config = self.syncer.config();
+        let remote_path = Utf8PathBuf::from(&config.remote_path);
+        let arm_dir = remote_path.join(&arm.name);
+        let target_dir = Utf8PathBuf::from(&config.volume_mount_path)
+            .join("target")
+            .join(&arm.name);
+        let environment = SourceEnvironment::from_identity(arm.source.identity());
+        crate::sync::build_arm_command(
+            config,
+            crate::sync::ArmCommand {
+                arm_dir: &arm_dir,
+                target_dir: &target_dir,
+                environment: Some(&environment),
+                remote_command: invocation.remote_command,
+            },
+        )
     }
 }

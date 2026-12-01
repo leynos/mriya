@@ -41,11 +41,13 @@ pub struct InstanceRequest {
     /// process, so the identifier is generated before provisioning rather than
     /// after a handle exists.
     pub run_id: Option<String>,
-    /// Unix timestamp after which the instance may be swept by `mriya-janitor
-    /// --expired`.
+    /// Unix timestamp at which this process stops the run.
     ///
-    /// The provider tag carries the same value, so the sweep can act without
-    /// the local manifest or process.
+    /// This is the local deadline recorded in the manifest and enforced by
+    /// the command gate. The provider's `mriya-expires-<seconds>` tag is
+    /// derived from it with a fixed grace period added by the backend, so a
+    /// sweep becomes eligible some minutes after the local deadline; the tag
+    /// lets the sweep act without the local manifest or process.
     pub expires_at_unix_seconds: Option<u64>,
 }
 
@@ -65,8 +67,8 @@ impl InstanceRequest {
     /// # Errors
     ///
     /// Returns [`BackendError::Validation`] when any required string field is
-    /// empty, when the boot size is zero, or when the cloud-init payload is
-    /// not valid user-data.
+    /// empty or the cloud-init payload is not valid user-data, and
+    /// [`BackendError::InvalidValue`] when a supplied expiry is zero.
     pub fn validate(&self) -> Result<(), BackendError> {
         let required = [
             ("image_label", self.image_label.as_str()),
@@ -108,11 +110,23 @@ impl InstanceRequest {
             return Err(BackendError::Validation(String::from("run_id")));
         }
         if self.expires_at_unix_seconds == Some(0) {
-            return Err(BackendError::Validation(String::from(
-                "expires_at_unix_seconds",
+            // `None` is valid: not every request declares a lifetime. A
+            // supplied zero is a value failure, not a missing field.
+            return Err(BackendError::InvalidValue(String::from(
+                "expires_at_unix_seconds must be non-zero when supplied",
             )));
         }
         Ok(())
+    }
+
+    /// Returns the run identifier with surrounding whitespace removed.
+    ///
+    /// The provider's `mriya-run-<id>` tag trims the identifier, so every
+    /// consumer that records it must apply the same rule or the manifest and
+    /// the tag can disagree.
+    #[must_use]
+    pub fn canonical_run_id(&self) -> Option<String> {
+        self.run_id.as_deref().map(str::trim).map(str::to_owned)
     }
 }
 
@@ -140,7 +154,7 @@ pub struct InstanceRequestBuilder {
     cloud_init_user_data: Option<String>,
     /// Optional run identifier; trimmed on build.
     run_id: Option<String>,
-    /// Optional sweep deadline; carried through unchanged.
+    /// Optional local deadline; the backend derives the sweep tag from it.
     expires_at_unix_seconds: Option<u64>,
 }
 
@@ -224,7 +238,10 @@ impl InstanceRequestBuilder {
         self
     }
 
-    /// Sets the Unix timestamp after which the instance may be swept.
+    /// Sets the Unix timestamp at which the local run stops.
+    ///
+    /// The backend adds its fixed grace period when it writes the provider's
+    /// expiry tag, so the sweep does not race the process's own teardown.
     #[must_use]
     pub const fn expires_at_unix_seconds(mut self, value: Option<u64>) -> Self {
         self.expires_at_unix_seconds = value;

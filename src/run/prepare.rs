@@ -79,9 +79,16 @@ where
             .await?;
         self.check_gate_or_destroy(phase, "after the workload", recorder.as_deref_mut())
             .await?;
-        let post_stdout = self
-            .run_hook_or_destroy(phase, self.post_workload_command.as_deref(), recorder)
-            .await?;
+        // A wrapper that never started the workload leaves nothing to
+        // measure, so the post-workload hook is skipped rather than reporting
+        // a probe against no run.
+        let workload_finished = output.wrapper == crate::sync::WrapperOutcome::WorkloadFinished;
+        let post_stdout = if workload_finished {
+            self.run_hook_or_destroy(phase, self.post_workload_command.as_deref(), recorder)
+                .await?
+        } else {
+            None
+        };
         Ok(ObservedRun {
             output,
             pre_stdout,
@@ -123,26 +130,46 @@ where
             return Ok(None);
         };
         match self.syncer.run_remote_raw(phase.networking, command) {
-            // A hook that exits non-zero has not done its job: its output may
-            // be a partial probe or no probe at all, and a benchmark must not
-            // record a measurement the hook did not make.
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
+            // The wrapper's own outcome is checked before the exit status:
+            // its sentinel is not a status the hook reported.
+            Ok(output) => match output.wrapper {
+                crate::sync::WrapperOutcome::DeadlineExceeded => {
+                    let reason = String::from("the hook stopped at the declared lifetime");
+                    let message = self
+                        .destroy_with_note(phase.handle, &reason, recorder)
+                        .await;
+                    Err(RunStop::Expired.into_error(message))
+                }
+                crate::sync::WrapperOutcome::WrapperFailed => {
+                    let reason = crate::run::error::WRAPPER_FAILED_REASON;
+                    let message = self
+                        .destroy_with_note(phase.handle, &reason, recorder)
+                        .await;
+                    Err(RunError::WrapperFailed { message })
+                }
+                // A hook that exits non-zero has not done its job: its output
+                // may be a partial probe or no probe at all, and a benchmark
+                // must not record a measurement the hook did not make.
+                crate::sync::WrapperOutcome::WorkloadFinished if output.exit_code == Some(0) => {
+                    Ok(Some(output.stdout))
+                }
+                crate::sync::WrapperOutcome::WorkloadFinished => {
+                    let status = output
+                        .exit_code
+                        .map_or_else(|| String::from("unknown"), |code| code.to_string());
+                    let err = SyncError::CommandFailure {
+                        program: self.syncer.config().ssh_bin.clone(),
+                        status: output.exit_code,
+                        status_text: status,
+                        stderr: output.stderr,
+                    };
+                    let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                    Err(RunError::Remote {
+                        message,
+                        source: err,
+                    })
+                }
+            },
             Err(err) => {
                 let stopped_at_deadline = matches!(&err, SyncError::DeadlineExceeded { .. });
                 let message = self.destroy_with_note(phase.handle, &err, recorder).await;

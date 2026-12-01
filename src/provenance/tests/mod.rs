@@ -12,6 +12,7 @@ mod digest;
 mod git;
 mod manifest;
 mod ref_errors;
+mod ref_paths;
 mod staging;
 
 /// Creates a temporary directory usable as a source tree.
@@ -104,13 +105,17 @@ pub(super) fn symlink(dir: &Path, link: &str, target: &str) {
 }
 
 /// Runs a Git command expected to succeed and returns trimmed standard output.
+///
+/// Repository selectors are removed from the child so an inherited absolute
+/// `GIT_DIR` cannot redirect the fixture at an unrelated repository, matching
+/// how the production probe isolates its children.
 pub(super) fn git(dir: &Utf8Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir.as_std_path())
-        .args(args)
-        .output()
-        .expect("git should start");
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(dir.as_std_path()).args(args);
+    for name in super::git::REPOSITORY_ENV {
+        command.env_remove(name);
+    }
+    let output = command.output().expect("git should start");
     assert!(
         output.status.success(),
         "git {args:?} failed: {}",

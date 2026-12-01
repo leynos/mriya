@@ -7,6 +7,7 @@
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
+mod builder;
 mod compare;
 mod compare_finish;
 mod compare_prepare;
@@ -23,6 +24,7 @@ pub mod record;
 #[path = "record_tests.rs"]
 mod record_tests;
 mod schedule;
+mod teardown_note;
 mod types;
 
 pub use compare::{PairedArm, PairedOutcome, PairedRequest};
@@ -36,7 +38,7 @@ pub(crate) use types::{RunPhase, VolumePhase};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceRequest},
-    bench::observe::{NoopObserver, RunObserver},
+    bench::observe::RunObserver,
     provenance::RunStatus,
     provisioning::ProvisioningReporter,
     sync::{CommandRunner, RemoteCommandOutput, Syncer},
@@ -59,7 +61,7 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     cloud_init_wait_timeout: Duration,
     /// Receives the phase timings of each run.
     ///
-    /// Defaults to [`NoopObserver`], so a caller that does not ask for
+    /// Defaults to [`crate::bench::observe::NoopObserver`], so a caller that does not ask for
     /// observation gets the same behaviour, the same return values, and the
     /// same phase order as before this field existed.
     observer: Box<dyn RunObserver>,
@@ -81,22 +83,11 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// The default gate never stops, so a benchmark or test orchestrator that
     /// does not declare a lifetime keeps its previous behaviour.
     gate: RunGate,
-}
-
-impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
-where
-    B: std::fmt::Debug,
-    R: CommandRunner + std::fmt::Debug,
-{
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("RunOrchestrator")
-            .field("backend", &self.backend)
-            .field("syncer", &self.syncer)
-            .field("cloud_init_poll_interval", &self.cloud_init_poll_interval)
-            .field("cloud_init_wait_timeout", &self.cloud_init_wait_timeout)
-            .finish_non_exhaustive()
-    }
+    /// Wall-clock source for every timestamp the run records.
+    ///
+    /// Production uses the system clock; a test can supply a fixed source so
+    /// it asserts the value a manifest carries rather than only its presence.
+    clock: &'static dyn crate::provenance::Clock,
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -105,22 +96,6 @@ where
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Creates a new orchestrator.
-    #[must_use]
-    pub fn new(backend: B, syncer: Syncer<R>) -> Self {
-        Self {
-            backend,
-            syncer,
-            cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
-            cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
-            observer: Box::new(NoopObserver),
-            pre_workload_command: None,
-            post_workload_command: None,
-            reporter: None,
-            gate: RunGate::default(),
-        }
-    }
-
     /// Installs the declared lifetime and cancellation state for this run.
     ///
     /// For example, a gate whose deadline is ten minutes away stops the run
@@ -283,10 +258,15 @@ where
         inputs: &RunInputs<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        recorder.record_request(inputs.request, self.syncer.config());
+        recorder.record_request(inputs.request, self.syncer.config(), |kind| {
+            self.backend.volume_type_name(kind)
+        });
         if let Some(stop) = self.gate.stop() {
             let message = stop.message("before provisioning");
-            recorder.finish(stop.status(), None, Some(message.clone()));
+            recorder.finish(
+                crate::provenance::OutcomeRecord::new(stop.status(), None, Some(message.clone())),
+                self.clock,
+            );
             return Err(stop.into_error(message));
         }
         let result = self.execute_inner(inputs, Some(&mut *recorder)).await;
@@ -300,13 +280,26 @@ where
                     crate::sync::WrapperOutcome::DeadlineExceeded => {
                         let stop = self.gate.stop().unwrap_or(RunStop::Expired);
                         let message = stop.message("during the workload");
-                        recorder.finish(stop.status(), Some(1), Some(message.clone()));
+                        recorder.finish(
+                            crate::provenance::OutcomeRecord::new(
+                                stop.status(),
+                                Some(1),
+                                Some(message.clone()),
+                            ),
+                            self.clock,
+                        );
                         return Err(stop.into_error(message));
                     }
                     crate::sync::WrapperOutcome::WrapperFailed => {
-                        let message =
-                            String::from("the guest deadline wrapper could not run the workload");
-                        recorder.finish(RunStatus::Failed, None, Some(message.clone()));
+                        let message = String::from(crate::run::error::WRAPPER_FAILED_REASON);
+                        recorder.finish(
+                            crate::provenance::OutcomeRecord::new(
+                                RunStatus::Failed,
+                                None,
+                                Some(message.clone()),
+                            ),
+                            self.clock,
+                        );
                         return Err(RunError::WrapperFailed { message });
                     }
                     crate::sync::WrapperOutcome::WorkloadFinished => {}
@@ -316,12 +309,22 @@ where
                 } else {
                     RunStatus::CommandFailed
                 };
-                recorder.finish(status, exit_code, None);
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(status, exit_code, None),
+                    self.clock,
+                );
                 Ok(observed.output)
             }
             Err(err) => {
                 let status = err.status();
-                recorder.finish(status, None, Some(err.manifest_message()));
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        status,
+                        None,
+                        Some(err.manifest_message()),
+                    ),
+                    self.clock,
+                );
                 Err(err)
             }
         }
@@ -339,15 +342,47 @@ where
         match self.teardown_observed(handle).await {
             Ok(()) => {
                 if let Some(active) = recorder.as_deref_mut() {
-                    active.record_teardown(true, None);
+                    active.record_teardown(true, None, self.clock);
                 }
                 Ok(observed)
             }
             Err(err) => {
+                // Provider text stays out of the manifest; the operator still
+                // sees it on stderr.
+                teardown_note::report_teardown_failure(&err);
+                let note = String::from(crate::run::error::TEARDOWN_FAILED_NOTE);
                 if let Some(active) = recorder {
-                    active.record_teardown(false, Some(err.to_string()));
+                    active.record_teardown(false, Some(note.clone()), self.clock);
                 }
-                Err(err)
+                match observed.output.wrapper {
+                    // A successful workload leaves the teardown as the only
+                    // failure worth reporting.
+                    crate::sync::WrapperOutcome::WorkloadFinished
+                        if observed.output.exit_code == Some(0) =>
+                    {
+                        Err(err)
+                    }
+                    crate::sync::WrapperOutcome::WorkloadFinished => {
+                        Err(RunError::TeardownAfterWorkload {
+                            exit_code: observed.output.exit_code.unwrap_or(1),
+                            message: note,
+                        })
+                    }
+                    crate::sync::WrapperOutcome::DeadlineExceeded => {
+                        Err(RunError::TeardownAfterWrapper {
+                            reason: String::from("the workload stopped at the declared lifetime"),
+                            status: RunStatus::Expired,
+                            message: note,
+                        })
+                    }
+                    crate::sync::WrapperOutcome::WrapperFailed => {
+                        Err(RunError::TeardownAfterWrapper {
+                            reason: String::from(crate::run::error::WRAPPER_FAILED_REASON),
+                            status: RunStatus::Failed,
+                            message: note,
+                        })
+                    }
+                }
             }
         }
     }

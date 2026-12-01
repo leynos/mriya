@@ -101,13 +101,27 @@ mod tests {
 mod cli_tests {
     //! Command-line parsing rules.
 
-    use clap::Parser as _;
+    use std::ffi::OsStr;
+
+    use clap::{CommandFactory as _, FromArgMatches as _};
+    use mriya::janitor::TEST_RUN_ID_ENV;
 
     use super::Cli;
 
+    /// Parses arguments with the test-run-id environment binding removed.
+    ///
+    /// Clap applies `env = TEST_RUN_ID_ENV` even to `try_parse_from`, so a
+    /// shell that exports the variable would otherwise change what these
+    /// tests assert. The production binding is checked separately below.
+    fn parse_without_env(args: &[&str]) -> Result<Cli, clap::Error> {
+        let mut command = Cli::command().mut_arg("test_run_id", |arg| arg.env(None::<&str>));
+        let matches = command.try_get_matches_from_mut(args)?;
+        Cli::from_arg_matches(&matches)
+    }
+
     #[test]
     fn an_expired_sweep_needs_no_test_run_id() {
-        let cli = Cli::try_parse_from(["mriya-janitor", "--project-id", "p", "--expired"])
+        let cli = parse_without_env(&["mriya-janitor", "--project-id", "p", "--expired"])
             .expect("an expired sweep should parse");
 
         assert!(cli.expired);
@@ -116,7 +130,7 @@ mod cli_tests {
 
     #[test]
     fn the_default_mode_requires_a_test_run_id() {
-        let err = Cli::try_parse_from(["mriya-janitor", "--project-id", "p"])
+        let err = parse_without_env(&["mriya-janitor", "--project-id", "p"])
             .expect_err("the default mode must require a test-run id");
 
         assert!(err.to_string().contains("test-run-id"), "{err}");
@@ -124,7 +138,7 @@ mod cli_tests {
 
     #[test]
     fn a_dry_run_requires_the_expired_mode() {
-        let err = Cli::try_parse_from([
+        let err = parse_without_env(&[
             "mriya-janitor",
             "--project-id",
             "p",
@@ -135,5 +149,16 @@ mod cli_tests {
         .expect_err("a dry run must be an expired sweep");
 
         assert!(err.to_string().contains("expired"), "{err}");
+    }
+
+    #[test]
+    fn the_test_run_id_still_reads_its_environment_variable() {
+        let command = Cli::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "test_run_id")
+            .expect("the test-run-id argument should exist");
+
+        assert_eq!(arg.get_env(), Some(OsStr::new(TEST_RUN_ID_ENV)));
     }
 }

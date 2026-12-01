@@ -17,6 +17,7 @@ use super::{
     StagedSource,
     digest_tree,
     git::{REPOSITORY_ENV, resolve_commit},
+    path::decode_bytes,
     staging::{StagedTree, assemble, staging_directory},
     utf8_path,
 };
@@ -123,7 +124,7 @@ fn repository_root<R: CommandRunner>(
             message: output.stderr.trim().to_owned(),
         });
     }
-    let root = output.stdout.trim();
+    let root = strip_git_line_ending(&output.stdout);
     if root.is_empty() {
         return Err(ProvenanceError::Git {
             operation: "rev-parse",
@@ -132,6 +133,18 @@ fn repository_root<R: CommandRunner>(
         });
     }
     Ok(Utf8PathBuf::from(root))
+}
+
+/// Removes the one line terminator Git appends to a single-line answer.
+///
+/// Only the terminator is removed: a repository path can contain leading or
+/// trailing spaces, and trimming the whole answer would address a different
+/// directory.
+fn strip_git_line_ending(text: &str) -> &str {
+    let without_newline = text.strip_suffix('\n').unwrap_or(text);
+    without_newline
+        .strip_suffix('\r')
+        .unwrap_or(without_newline)
 }
 
 /// Refuses a commit that contains gitlinks and returns its committed paths.
@@ -143,13 +156,18 @@ fn reject_gitlinks<R: CommandRunner>(
     runner: &R,
     repository: &Utf8Path,
     commit: &str,
-) -> Result<Vec<String>, ProvenanceError> {
+) -> Result<Vec<Vec<u8>>, ProvenanceError> {
+    // `core.quotePath` makes Git render every unusual byte as a C-style
+    // escape, so committed names that are not UTF-8 survive as ASCII and can
+    // be recovered exactly. With `-z` Git would emit the raw bytes, which the
+    // captured text output has already converted lossily.
     let args = vec![
         OsString::from("-C"),
         OsString::from(repository.as_str()),
+        OsString::from("-c"),
+        OsString::from("core.quotePath=true"),
         OsString::from("ls-tree"),
         OsString::from("-r"),
-        OsString::from("-z"),
         OsString::from("--full-tree"),
         OsString::from(commit),
     ];
@@ -169,11 +187,7 @@ fn reject_gitlinks<R: CommandRunner>(
     }
 
     let mut paths = Vec::new();
-    for record in output
-        .stdout
-        .split('\0')
-        .filter(|record| !record.is_empty())
-    {
+    for record in output.stdout.lines().filter(|line| !line.is_empty()) {
         if record.starts_with("160000 ") {
             return Err(ProvenanceError::Submodules {
                 repository: repository.to_path_buf(),
@@ -181,10 +195,65 @@ fn reject_gitlinks<R: CommandRunner>(
             });
         }
         if let Some((_, path)) = record.split_once('\t') {
-            paths.push(path.to_owned());
+            paths.push(unquote_git_path(path));
         }
     }
     Ok(paths)
+}
+
+/// Recovers the raw bytes of a path Git may have quoted.
+///
+/// Git quotes a path containing a quote, a backslash, a control character or
+/// (with `core.quotePath`) a byte outside ASCII, and renders the bytes as
+/// C-style escapes. An unquoted path is already plain ASCII and is used as
+/// written.
+fn unquote_git_path(path: &str) -> Vec<u8> {
+    let Some(inner) = path
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return path.as_bytes().to_vec();
+    };
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut characters = inner.as_bytes().iter();
+    while let Some(&character) = characters.next() {
+        if character != b'\\' {
+            bytes.push(character);
+            continue;
+        }
+        let Some(&escape) = characters.next() else {
+            break;
+        };
+        match escape {
+            b'a' => bytes.push(0x07),
+            b'b' => bytes.push(0x08),
+            b't' => bytes.push(b'\t'),
+            b'n' => bytes.push(b'\n'),
+            b'v' => bytes.push(0x0b),
+            b'f' => bytes.push(0x0c),
+            b'r' => bytes.push(b'\r'),
+            b'"' => bytes.push(b'"'),
+            b'\\' => bytes.push(b'\\'),
+            b'0'..=b'7' => push_octal(&mut bytes, escape, &mut characters),
+            other => bytes.push(other),
+        }
+    }
+    bytes
+}
+
+/// Consumes up to two more octal digits and appends the decoded byte.
+fn push_octal<'a>(bytes: &mut Vec<u8>, first: u8, characters: &mut impl Iterator<Item = &'a u8>) {
+    let mut value = first - b'0';
+    for _ in 0..2 {
+        let Some(&next) = characters.next() else {
+            break;
+        };
+        if !matches!(next, b'0'..=b'7') {
+            break;
+        }
+        value = (value << 3) | (next - b'0');
+    }
+    bytes.push(value);
 }
 
 /// Verifies that every committed path survived extraction.
@@ -194,19 +263,21 @@ fn reject_gitlinks<R: CommandRunner>(
 /// describe the commit, so an omission is refused rather than recorded.
 fn verify_committed_paths(
     entries: &[super::TreeEntry],
-    committed_paths: &[String],
+    committed_paths: &[Vec<u8>],
     repository: &Utf8Path,
     commit: &str,
 ) -> Result<(), ProvenanceError> {
-    let present: std::collections::BTreeSet<&str> = entries
+    // Both sides are compared as raw bytes: the digest records a non-UTF-8
+    // name as hex, and the committed path has been unquoted back to bytes.
+    let present: std::collections::BTreeSet<Vec<u8>> = entries
         .iter()
         .filter(|entry| entry.kind != super::EntryKind::Directory)
-        .map(|entry| entry.path.as_str())
+        .filter_map(|entry| decode_bytes(&entry.path, entry.path_is_hex))
         .collect();
     let missing = committed_paths
         .iter()
-        .filter(|path| !present.contains(path.as_str()))
-        .cloned()
+        .filter(|path| !present.contains(*path))
+        .map(|path| String::from_utf8_lossy(path).into_owned())
         .collect::<Vec<_>>();
     if missing.is_empty() {
         return Ok(());

@@ -10,6 +10,7 @@ use camino::Utf8Path;
 use mockable::DefaultEnv;
 
 use super::{
+    WrapperOutcome,
     config::SyncConfig,
     types::{CommandRunner, ProcessCommandRunner, RemoteCommandOutput, SyncDestination},
 };
@@ -103,6 +104,10 @@ impl<R: CommandRunner> Syncer<R> {
     #[must_use]
     pub const fn has_command_deadline(&self) -> bool { self.command_deadline.is_some() }
 
+    /// Returns the command deadline every remote command is wrapped with.
+    #[must_use]
+    pub const fn command_deadline(&self) -> Option<std::time::Instant> { self.command_deadline }
+
     /// Creates a remote directory before a transfer that needs it.
     ///
     /// This is used for comparison arms, whose parent path may not exist on
@@ -119,6 +124,22 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<(), SyncError> {
         let escaped = shell_escape::unix::escape(path.as_str().into());
         let output = self.run_remote_raw(networking, &format!("mkdir -p -- {escaped}"))?;
+        match output.wrapper {
+            WrapperOutcome::DeadlineExceeded => {
+                return Err(SyncError::DeadlineExceeded {
+                    program: String::from("mkdir"),
+                });
+            }
+            WrapperOutcome::WrapperFailed => {
+                return Err(SyncError::CommandFailure {
+                    program: String::from("mkdir"),
+                    status: output.exit_code,
+                    status_text: String::from("wrapper failed"),
+                    stderr: String::from("the guest deadline wrapper could not run mkdir"),
+                });
+            }
+            WrapperOutcome::WorkloadFinished => {}
+        }
         if output.exit_code == Some(0) {
             return Ok(());
         }

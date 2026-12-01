@@ -33,7 +33,10 @@ where
         let message = self
             .destroy_with_note(resources.handle, &stop_message, Some(&mut *recorder))
             .await;
-        recorder.finish(report.stop.status(), Some(1), Some(message));
+        recorder.finish(
+            crate::provenance::OutcomeRecord::new(report.stop.status(), Some(1), Some(message)),
+            self.clock,
+        );
         PairedOutcome { exit_code: 1 }
     }
 
@@ -46,22 +49,40 @@ where
     ) -> Result<PairedOutcome, RunError<B::Error>> {
         match self.teardown_observed(resources.handle.clone()).await {
             Ok(()) => {
-                recorder.record_teardown(true, None);
-                recorder.finish(RunStatus::CommandFailed, Some(exit_code), None);
+                recorder.record_teardown(true, None, self.clock);
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        RunStatus::CommandFailed,
+                        Some(exit_code),
+                        None,
+                    ),
+                    self.clock,
+                );
                 Ok(PairedOutcome { exit_code })
             }
             Err(err) => {
                 // The workload failed *and* teardown failed. Reporting only
                 // the workload's status would hide a resource that may still
-                // be billing, so the operator sees both.
-                recorder.record_teardown(false, Some(err.to_string()));
+                // be billing, so the operator sees both. Provider text stays
+                // on stderr; the manifest carries a fixed note.
+                super::teardown_note::report_teardown_failure(&err);
+                let note = String::from(crate::run::error::TEARDOWN_FAILED_NOTE);
+                recorder.record_teardown(false, Some(note.clone()), self.clock);
                 let message = format!(
-                    "the workload exited with status {exit_code}; additionally, teardown failed:                      {err}"
+                    concat!(
+                        "the workload exited with status {exit_code}; additionally, ",
+                        "teardown failed: {note}"
+                    ),
+                    exit_code = exit_code,
+                    note = note
                 );
                 recorder.finish(
-                    RunStatus::CommandFailed,
-                    Some(exit_code),
-                    Some(message.clone()),
+                    crate::provenance::OutcomeRecord::new(
+                        RunStatus::CommandFailed,
+                        Some(exit_code),
+                        Some(message.clone()),
+                    ),
+                    self.clock,
                 );
                 Err(RunError::TeardownAfterWorkload { exit_code, message })
             }
@@ -76,7 +97,10 @@ where
     ) -> Result<PairedOutcome, RunError<B::Error>> {
         self.teardown_after_schedule(resources.handle.clone(), recorder)
             .await?;
-        recorder.finish(RunStatus::Completed, Some(0), None);
+        recorder.finish(
+            crate::provenance::OutcomeRecord::new(RunStatus::Completed, Some(0), None),
+            self.clock,
+        );
         Ok(PairedOutcome { exit_code: 0 })
     }
 
@@ -88,12 +112,24 @@ where
     ) -> Result<(), RunError<B::Error>> {
         match self.teardown_observed(handle).await {
             Ok(()) => {
-                recorder.record_teardown(true, None);
+                recorder.record_teardown(true, None, self.clock);
                 Ok(())
             }
             Err(err) => {
-                recorder.record_teardown(false, Some(err.to_string()));
-                recorder.finish(err.status(), None, Some(err.manifest_message()));
+                super::teardown_note::report_teardown_failure(&err);
+                recorder.record_teardown(
+                    false,
+                    Some(String::from(crate::run::error::TEARDOWN_FAILED_NOTE)),
+                    self.clock,
+                );
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        err.status(),
+                        None,
+                        Some(err.manifest_message()),
+                    ),
+                    self.clock,
+                );
                 Err(err)
             }
         }

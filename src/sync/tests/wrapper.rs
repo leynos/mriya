@@ -16,6 +16,9 @@ fn run_channel(channel: &WrapperChannel) -> (Option<i32>, String, WrapperOutcome
     let output = Command::new("sh")
         .arg("-c")
         .arg(&channel.command)
+        // The generated wrapper selects `${SHELL:-/bin/sh}`; pin it so an
+        // operator's own shell choice cannot change what the test exercises.
+        .env("SHELL", "/bin/sh")
         .output()
         .expect("the wrapper should run");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -97,6 +100,31 @@ fn an_overrunning_workload_reports_the_wrapper_sentinel() {
     assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
     assert!(stderr.contains("command lifetime exceeded "), "{stderr}");
     assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
+}
+
+/// A TERM-ignoring descendant is still stopped at the deadline.
+///
+/// The descendant writes a marker only after the budget has passed. If the
+/// wrapper stopped just the workload shell, the descendant would outlive it
+/// and the marker would appear.
+#[test]
+fn the_deadline_stops_a_term_ignoring_descendant() {
+    let marker_dir = tempfile::TempDir::new().expect("a temporary directory");
+    let marker = marker_dir.path().join("survivor");
+    let command = format!(
+        "sh -c 'trap \"\" TERM; sleep 1; echo survived > {}' & wait",
+        marker.display()
+    );
+
+    let (status, _stderr, outcome) = run_wrapped(&command, Duration::from_millis(300));
+
+    assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
+    assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        !marker.exists(),
+        "a descendant that ignored TERM survived the deadline"
+    );
 }
 
 /// A missing `timeout` binary is a wrapper failure, not an expiry.
