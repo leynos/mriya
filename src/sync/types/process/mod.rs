@@ -121,12 +121,32 @@ pub(super) fn run_streaming(
     );
 
     match status {
-        Err(err) => Err(with_forwarder_cleanup(err, [&stdout, &stderr])),
-        Ok(exit_status) => Ok(CommandOutput {
-            code: exit_status.code(),
-            stdout: stdout?,
-            stderr: stderr?,
+        Err(err) => Err(with_forwarder_cleanup(
+            err,
+            [forwarder_note(&stdout), forwarder_note(&stderr)],
+        )),
+        Ok(exit_status) => collect_output(exit_status.code(), stdout, stderr),
+    }
+}
+
+/// Returns the captured output, or the first forwarder error with the other
+/// forwarder's cleanup warning merged in.
+///
+/// Both joins have already completed when this runs, so an error from one
+/// stream must not discard the other stream's warning.
+fn collect_output(
+    code: Option<i32>,
+    stdout: Result<String, SyncError>,
+    stderr: Result<String, SyncError>,
+) -> Result<CommandOutput, SyncError> {
+    match (stdout, stderr) {
+        (Ok(captured_out), Ok(captured_err)) => Ok(CommandOutput {
+            code,
+            stdout: captured_out,
+            stderr: captured_err,
         }),
+        (Err(err), other) => Err(with_forwarder_cleanup(err, [None, forwarder_note(&other)])),
+        (Ok(_), Err(err)) => Err(with_forwarder_cleanup(err, [None, None])),
     }
 }
 
@@ -134,21 +154,20 @@ pub(super) fn run_streaming(
 ///
 /// The child's own error stays the primary failure; a non-empty note from
 /// either forwarder is merged into it, without signalling any process group.
-fn with_forwarder_cleanup(
-    mut err: SyncError,
-    forwarders: [&Result<String, SyncError>; 2],
-) -> SyncError {
+fn with_forwarder_cleanup(mut err: SyncError, notes: [Option<&str>; 2]) -> SyncError {
     if let SyncError::DeadlineExceeded { stop_note, .. } = &mut err {
-        for result in forwarders {
-            let Some(note) = forwarder_note(result) else {
-                continue;
-            };
-            if !stop_note.contains(note) {
+        for note in notes.into_iter().flatten() {
+            if should_merge_note(note, stop_note) {
                 stop_note.push_str(note);
             }
         }
     }
     err
+}
+
+/// Returns whether `note` adds information the diagnostic does not have yet.
+fn should_merge_note(note: &str, stop_note: &str) -> bool {
+    !note.is_empty() && !stop_note.contains(note)
 }
 
 /// Returns the cleanup note a detached forwarder reported, if any.

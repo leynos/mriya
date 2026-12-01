@@ -50,6 +50,31 @@ fn deadline_runner_reports_a_descendant_holding_stderr() {
     }
 }
 
+/// A stderr survivor is reported even when stdout's join fails first.
+///
+/// The stdout holder exits shortly after the deadline (empty cleanup note),
+/// while the stderr holder outlives the grace period (non-empty note). The
+/// stderr note must survive the earlier stdout error.
+#[rstest]
+fn deadline_runner_merges_stderr_warning_when_stdout_finishes_first() {
+    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
+    let result = runner.run(
+        "sh",
+        &[
+            OsString::from("-c"),
+            OsString::from("sleep 0.2 2>/dev/null & sleep 30 >/dev/null 1>&2 & exit 0"),
+        ],
+    );
+
+    match result {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
+            stop_note.contains("descendant may remain alive"),
+            "the stderr cleanup note must survive the stdout error: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
+}
+
 #[rstest]
 fn deadline_runner_rejects_output_collection_after_the_deadline() {
     let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
