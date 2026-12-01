@@ -181,9 +181,10 @@ turned into a new unticked task or a reversed tick.
 ### 6.2. Timeouts and cancellation
 
 - [ ] Add configurable timeouts for VM creation, SSH readiness, and remote
-  command execution, plus SIGINT/SIGTERM handling that aborts the remote job
-  and destroys the VM; acceptance: manual Ctrl+C leaves no orphaned instances
-  or volumes.
+  command execution. `SIGINT`/`SIGTERM` handling between lifecycle steps is
+  implemented under [§8.3](#83-bounded-lifetimes); this item remains open for
+  the configurable per-phase timeouts. Acceptance: manual Ctrl+C leaves no
+  orphaned instances or volumes, and each phase honours its configured bound.
 
 ### 6.3. Progress visibility
 

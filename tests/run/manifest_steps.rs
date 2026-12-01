@@ -115,6 +115,7 @@ fn manifest_contains_success_facts(run_context_result: &RunContextResult) -> Res
         .ok_or_else(|| StepError::Assertion(String::from("no manifest was recorded")))?;
 
     check_instance_and_host(manifest)?;
+    check_timestamps(manifest)?;
     check_invocation(manifest)?;
     check_exact_transfer(run_context)?;
     check_completed(manifest)
@@ -139,6 +140,17 @@ fn check_instance_and_host(manifest: &RunManifest) -> Result<(), StepError> {
     if host.cpu_model.as_deref() != Some("Test CPU") {
         return Err(StepError::Assertion(format!(
             "unexpected host record: {host:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks the lifecycle timestamps a recorded run establishes.
+fn check_timestamps(manifest: &RunManifest) -> Result<(), StepError> {
+    if manifest.ready_at.is_none() || manifest.synced_at.is_none() {
+        return Err(StepError::Assertion(format!(
+            "the manifest must record ready and sync timestamps: ready={:?} synced={:?}",
+            manifest.ready_at, manifest.synced_at
         )));
     }
     Ok(())

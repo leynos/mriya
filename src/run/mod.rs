@@ -7,9 +7,8 @@
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
-use camino::Utf8Path;
-
 mod compare;
+mod compare_finish;
 mod compare_prepare;
 mod compare_support;
 mod error;
@@ -20,7 +19,11 @@ mod observation;
 mod phases;
 mod prepare;
 pub mod record;
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod record_tests;
 mod schedule;
+mod types;
 
 pub use compare::{PairedArm, PairedOutcome, PairedRequest};
 pub use error::RunError;
@@ -28,9 +31,11 @@ pub use gate::{Cancellation, RunGate, RunStop};
 pub use host::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};
 pub use record::RunRecorder;
 pub use schedule::{PairedArmSchedule, ScheduledInvocation};
+pub use types::{ObservedRun, RunInputs};
+pub(crate) use types::{RunPhase, VolumePhase};
 
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{Backend, InstanceHandle, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
     provenance::RunStatus,
     provisioning::ProvisioningReporter,
@@ -41,75 +46,6 @@ use crate::{
 const CLOUD_INIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Total time to wait for cloud-init to finish (ten minutes).
 const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// The inputs one run's phases need after readiness is established.
-///
-/// Grouped so the phase sequence takes one argument rather than five, and so a
-/// future phase cannot be added without deciding what it needs.
-struct RunPhase<'a> {
-    /// The instance the phases act on.
-    handle: &'a InstanceHandle,
-    /// How to reach it.
-    networking: &'a InstanceNetworking,
-    /// The request that created it.
-    request: &'a InstanceRequest,
-    /// The workspace to synchronize.
-    source: &'a Utf8Path,
-    /// The command to run.
-    remote_command: &'a str,
-    /// Whether the source is a staged tree that must be sent exactly.
-    sync_exact: bool,
-}
-
-/// The instance details a volume or provisioning phase needs.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct VolumePhase<'a> {
-    /// The instance the phase acts on.
-    pub(super) handle: &'a InstanceHandle,
-    /// How to reach it.
-    pub(super) networking: &'a InstanceNetworking,
-    /// The request that created it.
-    pub(super) request: &'a InstanceRequest,
-}
-
-impl<'a> RunPhase<'a> {
-    /// Returns the instance details a volume phase needs.
-    pub(super) const fn volume_phase(&self) -> VolumePhase<'a> {
-        VolumePhase {
-            handle: self.handle,
-            networking: self.networking,
-            request: self.request,
-        }
-    }
-}
-
-/// The request, source and command one run executes.
-#[derive(Clone, Copy, Debug)]
-pub struct RunInputs<'a> {
-    /// The instance request to submit.
-    pub request: &'a InstanceRequest,
-    /// The staged or working tree to synchronize.
-    pub source: &'a Utf8Path,
-    /// The remote command line.
-    pub remote_command: &'a str,
-    /// Whether `source` is a staged tree whose exact bytes should be sent.
-    ///
-    /// A recorded caller sets this after staging. An unstaged working tree
-    /// keeps the ordinary `.gitignore` filter, so an ignored file is never sent.
-    pub staged: bool,
-}
-
-/// The result of a run that also ran the optional benchmark probes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObservedRun {
-    /// The workload's own output, exactly as [`RunOrchestrator::execute`]
-    /// returns it.
-    pub output: RemoteCommandOutput,
-    /// Standard output of the pre-workload hook, when one was configured.
-    pub pre_stdout: Option<String>,
-    /// Standard output of the post-workload hook, when one was configured.
-    pub post_stdout: Option<String>,
-}
 
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
@@ -295,9 +231,12 @@ where
         &self,
         inputs: &RunInputs<'_>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        self.execute_observed(inputs)
-            .await
-            .map(|observed| observed.output)
+        let observed = self.execute_observed(inputs).await?;
+        if crate::sync::is_wrapper_timeout(observed.output.exit_code, &observed.output.stderr) {
+            let stop = self.gate.stop().unwrap_or(RunStop::Expired);
+            return Err(stop.into_error(stop.message("during the workload")));
+        }
+        Ok(observed.output)
     }
 
     /// Runs the workflow and returns the workload output with the two optional
@@ -346,6 +285,15 @@ where
         match result {
             Ok(observed) => {
                 let exit_code = observed.output.exit_code;
+                // The bounded wrapper reports a sentinel status when `timeout`
+                // stopped the workload, so recording that as the workload's
+                // own failure would blame the wrong party.
+                if crate::sync::is_wrapper_timeout(exit_code, &observed.output.stderr) {
+                    let stop = self.gate.stop().unwrap_or(RunStop::Expired);
+                    let message = stop.message("during the workload");
+                    recorder.finish(stop.status(), Some(1), Some(message.clone()));
+                    return Err(stop.into_error(message));
+                }
                 let status = if exit_code == Some(0) {
                     RunStatus::Completed
                 } else {

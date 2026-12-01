@@ -83,18 +83,50 @@ pub(crate) fn build_arm_command(config: &SyncConfig, command: ArmCommand<'_>) ->
     )
 }
 
+/// The exit status the bounded wrapper reports when *it* stopped the workload.
+///
+/// The wrapper writes the workload's own status to a marker file before it
+/// exits, so a workload that chooses any status, including this one, is still
+/// recorded as the workload's status. Only a timeout that killed the wrapper's
+/// shell leaves no marker; that case is reported as this status plus
+/// [`DEADLINE_MARKER`] on standard error, so a caller that sees the status
+/// without the marker still records a workload failure.
+pub(crate) const WRAPPER_TIMEOUT_EXIT_STATUS: i32 = 251;
+
+/// The standard-error line the bounded wrapper prints on a deadline stop.
+///
+/// The status alone would collide with a workload that chooses the same
+/// number, so the marker is what makes the wrapper's own stop distinguishable.
+pub(crate) const DEADLINE_MARKER: &str = "mriya: command lifetime exceeded";
+
+/// Reports whether a command result is a deadline stop reported by the wrapper.
+pub(crate) fn is_wrapper_timeout(code: Option<i32>, stderr: &str) -> bool {
+    code == Some(WRAPPER_TIMEOUT_EXIT_STATUS) && stderr.contains(DEADLINE_MARKER)
+}
+
+/// The exit status reported when the wrapper cannot create its marker file.
+const WRAPPER_SETUP_FAILURE_EXIT_STATUS: i32 = 252;
+
 /// Wraps `command` so the guest stops it once `deadline` passes.
 ///
 /// The remaining lifetime is read when the command is built, so successive
 /// invocations share one absolute budget rather than each receiving a fresh
-/// one. At least one second is always granted, because `timeout 0` would mean
-/// "no limit".
+/// one. The wrapper runs the workload in a subshell that records its status in
+/// a marker file. When `timeout` kills that subshell first, no marker exists
+/// and the wrapper reports [`WRAPPER_TIMEOUT_EXIT_STATUS`]; otherwise the
+/// workload's own status is reported unchanged. That is what keeps a deadline
+/// stop distinguishable from a workload that happens to exit 124.
+///
+/// A deadline that has already passed yields the sentinel status rather than a
+/// `timeout 0`, because `timeout 0` means "no limit".
 pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .unwrap_or(Duration::ZERO);
     if remaining.is_zero() {
-        return String::from("exit 124");
+        return format!(
+            "printf '%s\n' '{DEADLINE_MARKER}' >&2; exit {WRAPPER_TIMEOUT_EXIT_STATUS}"
+        );
     }
     let timeout = if remaining > Duration::from_secs(5) {
         let term = remaining
@@ -112,9 +144,27 @@ pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
             remaining.subsec_millis()
         )
     };
+    // The workload text is passed as a positional argument rather than
+    // interpolated into the inner script, so its own quoting survives.
     format!(
-        "{timeout} \"${{SHELL:-/bin/sh}}\" -c {command}",
-        command = escape(command.into())
+        concat!(
+            "__mriya_marker=$(mktemp) || exit {setup}; ",
+            "{timeout} \"${{SHELL:-/bin/sh}}\" -c ",
+            "'( eval \"$1\" ); __mriya_status=$?; ",
+            "printf %s \"$__mriya_status\" > \"$2\"; ",
+            "exit \"$__mriya_status\"' _ {command} \"$__mriya_marker\"; ",
+            "__mriya_wrapper=$?; ",
+            "if [ -s \"$__mriya_marker\" ]; then ",
+            "__mriya_status=$(cat \"$__mriya_marker\"); ",
+            "rm -f \"$__mriya_marker\"; exit \"$__mriya_status\"; fi; ",
+            "rm -f \"$__mriya_marker\"; ",
+            "printf '%s\\n' '{marker}' >&2; exit {timeout_status}"
+        ),
+        setup = WRAPPER_SETUP_FAILURE_EXIT_STATUS,
+        timeout = timeout,
+        command = escape(command.into()),
+        marker = DEADLINE_MARKER,
+        timeout_status = WRAPPER_TIMEOUT_EXIT_STATUS,
     )
 }
 

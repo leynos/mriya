@@ -61,6 +61,17 @@ where
     /// Raised when teardown fails after the primary operation succeeded.
     #[error("failed to destroy instance: {0}")]
     Teardown(#[source] BackendError),
+    /// Raised when teardown also fails after the workload already failed.
+    ///
+    /// Both outcomes are named so the operator sees the workload's status and
+    /// the resource that may still be billing.
+    #[error("the workload exited with status {exit_code} and teardown also failed: {message}")]
+    TeardownAfterWorkload {
+        /// Status the workload itself reported.
+        exit_code: i32,
+        /// Why teardown failed.
+        message: String,
+    },
     /// Raised when a comparison was asked to run with an unusable arm set.
     #[error("invalid comparison: {message}")]
     InvalidCompare {
@@ -124,6 +135,7 @@ where
             | Self::Sync { .. }
             | Self::Remote { .. }
             | Self::Teardown(_)
+            | Self::TeardownAfterWorkload { .. }
             | Self::InvalidCompare { .. } => RunStatus::Failed,
         }
     }
@@ -149,6 +161,9 @@ where
                 format!("remote command failed: {}", sync_problem(source))
             }
             Self::Teardown(_) => String::from("instance teardown failed"),
+            Self::TeardownAfterWorkload { exit_code, message } => format!(
+                "the workload exited with status {exit_code} and teardown also failed: {message}"
+            ),
             Self::InvalidCompare { message }
             | Self::Interrupted { message }
             | Self::Expired { message } => message.clone(),

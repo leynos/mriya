@@ -283,6 +283,11 @@ impl<R: CommandRunner> Syncer<R> {
         args.push(OsString::from("--exclude"));
         args.push(OsString::from(".git/"));
 
+        // `--` must follow every option and option value: an earlier
+        // terminator would make rsync read the remaining flags as operands.
+        // It must also immediately precede the paths, because a source or
+        // destination that begins with `-` would otherwise be parsed as an
+        // option and could silently transfer nothing.
         match destination {
             SyncDestination::Remote {
                 user,
@@ -298,10 +303,12 @@ impl<R: CommandRunner> Syncer<R> {
                 };
                 args.push(OsString::from("--rsh"));
                 args.push(OsString::from(remote_shell));
+                args.push(OsString::from("--"));
                 args.push(OsString::from(format!("{source}/")));
                 args.push(OsString::from(format!("{user}@{rsync_host}:{path}")));
             }
             SyncDestination::Local { path } => {
+                args.push(OsString::from("--"));
                 args.push(OsString::from(format!("{source}/")));
                 args.push(OsString::from(path));
             }

@@ -29,6 +29,15 @@ pub const RUN_TAG_PREFIX: &str = "mriya-run-";
 /// swept.
 pub const EXPIRY_TAG_PREFIX: &str = "mriya-expires-";
 
+/// Grace period between the local deadline and the provider expiry tag.
+///
+/// The tag is the backstop for a process that died, so it must not fire while
+/// the process is still tearing itself down: a sweep that raced the normal
+/// teardown could delete a server mid-delete or report a resource that was
+/// about to disappear. Ten minutes keeps the local path well ahead of the
+/// sweep while still bounding a leaked instance.
+pub const EXPIRY_TAG_GRACE_SECONDS: u64 = 10 * 60;
+
 /// Default Scaleway CLI binary name.
 pub const DEFAULT_SCW_BIN: &str = "scw";
 

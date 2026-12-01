@@ -18,7 +18,9 @@ mod digest;
 mod error;
 mod git;
 mod manifest;
+mod path;
 mod ref_stage;
+mod request_record;
 mod source_env;
 mod staging;
 mod walk;
@@ -48,7 +50,6 @@ pub use manifest::{
     ManifestMode,
     OutcomeRecord,
     RUN_MANIFEST_SCHEMA,
-    RequestRecord,
     RunManifest,
     RunStatus,
     SourceIdentity,
@@ -56,6 +57,7 @@ pub use manifest::{
     TeardownRecord,
 };
 pub use ref_stage::stage_ref;
+pub use request_record::RequestRecord;
 pub use source_env::SourceEnvironment;
 pub use staging::{StagedSource, stage_working_tree};
 pub use writer::{ManifestWriter, now_rfc3339, run_id};
@@ -82,10 +84,10 @@ fn utf8_path(path: &std::path::Path) -> Result<camino::Utf8PathBuf, ProvenanceEr
 /// # Errors
 ///
 /// Returns [`ProvenanceError::Walk`] when the directory cannot be opened.
-fn open_dir(path: &Utf8Path) -> Result<cap_std::fs_utf8::Dir, ProvenanceError> {
-    cap_std::fs_utf8::Dir::open_ambient_dir(path, cap_std::ambient_authority()).map_err(|err| {
+fn open_dir(path: &Utf8Path) -> Result<cap_std::fs::Dir, ProvenanceError> {
+    cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority()).map_err(|err| {
         ProvenanceError::Walk {
-            path: path.to_path_buf(),
+            path: path.to_string(),
             message: err.to_string(),
         }
     })

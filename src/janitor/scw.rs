@@ -152,6 +152,22 @@ impl<R: CommandRunner> Janitor<R> {
         self.run_scw(&args, ResourceType::Volumes)
     }
 
+    /// Deletes one instance (local) volume by the zone it reports.
+    pub(super) fn delete_local_volume(
+        &self,
+        volume: &ScwVolume,
+    ) -> Result<CommandOutput, JanitorError> {
+        let zone_arg = format!("zone={}", volume.zone);
+        let args = [
+            "instance",
+            "volume",
+            "delete",
+            volume.id.as_str(),
+            zone_arg.as_str(),
+        ];
+        self.run_scw(&args, ResourceType::LocalVolumes)
+    }
+
     /// Lists the instance (local) volumes the sweep may still find.
     ///
     /// A local root volume is not a Block Storage volume, so an expired sweep
@@ -272,9 +288,15 @@ pub(super) fn decode_server_volumes(stdout: &str) -> Result<ServerVolumes, Janit
             message: err.to_string(),
         })?
     };
-    Ok(detail
-        .volumes
-        .map_or_else(ServerVolumes::default, partition_volumes))
+    let Some(volume_set) = detail.volumes else {
+        return Err(JanitorError::Parse {
+            resource: String::from("server"),
+            message: String::from(
+                "the server detail carried no volumes field, so detachment cannot be verified",
+            ),
+        });
+    };
+    Ok(partition_volumes(volume_set))
 }
 
 /// Splits a server's volume map into its root and non-root volumes.

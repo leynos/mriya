@@ -71,6 +71,7 @@ where
             .await?;
         if let Some(active) = recorder.as_deref_mut() {
             let probe = probe_host(&self.syncer, &networking);
+            active.record_ready();
             active.record_host(&probe);
         }
         let phase = RunPhase {

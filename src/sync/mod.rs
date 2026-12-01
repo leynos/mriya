@@ -17,8 +17,15 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
-pub(crate) use remote_command::{ArmCommand, bounded_command, build_arm_command};
+pub(crate) use remote_command::{
+    ArmCommand,
+    bounded_command,
+    build_arm_command,
+    is_wrapper_timeout,
+};
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
+#[cfg(test)]
+pub(crate) use remote_command::{DEADLINE_MARKER, WRAPPER_TIMEOUT_EXIT_STATUS};
 pub use syncer::Syncer;
 pub use types::{
     CommandOutput,

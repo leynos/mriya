@@ -127,6 +127,7 @@ pub(super) fn assemble(
             SourceInput::WorkingTree { .. } => None,
         });
     let identity = SourceIdentity {
+        arm: None,
         input,
         commit,
         tree_digest: digest.digest,

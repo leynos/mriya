@@ -13,8 +13,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use super::request_record::RequestRecord;
 use super::{GitIdentity, PinnedInput, writer::now_rfc3339};
-use crate::backend::InstanceRequest;
 
 /// Schema version of the manifest this crate writes.
 pub const RUN_MANIFEST_SCHEMA: u32 = 1;
@@ -71,6 +71,13 @@ pub enum SourceInput {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceIdentity {
+    /// Arm name the source ran as, for a comparison; `None` for a single run.
+    ///
+    /// The name is what associates a staged tree with the arm labels its
+    /// invocations carry, so a reader can attribute each invocation to a
+    /// commit and digest even from a partial manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm: Option<String>,
     /// How the source was named and staged.
     pub input: SourceInput,
     /// Commit the source resolved to, when it is a Git source.
@@ -91,74 +98,6 @@ pub struct SourceIdentity {
     /// Why Git facts are absent; present only when `git` is `null`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_unavailable_reason: Option<String>,
-}
-
-/// The instance request as it was submitted.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RequestRecord {
-    /// Image label the caller requested.
-    pub image_label: String,
-    /// Commercial instance type the caller requested.
-    pub instance_type: String,
-    /// Availability zone the caller requested.
-    pub zone: String,
-    /// CPU architecture the caller requested.
-    pub architecture: String,
-    /// Retained cache volume the caller attached, when any.
-    pub cache_volume_id: Option<String>,
-    /// Boot-volume type the caller requested, as the provider names it.
-    pub boot_volume_type: Option<String>,
-    /// Boot-volume capacity the caller requested, in decimal gigabytes.
-    pub boot_volume_size_gb: Option<u32>,
-    /// Whether the request carried cloud-init user-data.
-    pub cloud_init_requested: bool,
-    /// Run identifier used for provider tagging.
-    pub run_id: Option<String>,
-    /// Unix timestamp after which the instance should be swept.
-    pub expires_at_unix_seconds: Option<u64>,
-}
-
-impl RequestRecord {
-    /// Builds the submitted-request section from an instance request.
-    ///
-    /// Cache configuration and the cloud-init digest are added later by the
-    /// recorder, which has the sync configuration that describes them.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use mriya::{InstanceRequest, provenance::RequestRecord};
-    ///
-    /// let request = InstanceRequest::builder()
-    ///     .image_label("ubuntu")
-    ///     .instance_type("DEV1-S")
-    ///     .zone("fr-par-1")
-    ///     .project_id("project")
-    ///     .architecture("x86_64")
-    ///     .build()?;
-    /// let record = RequestRecord::from_request(&request);
-    /// assert_eq!(record.instance_type, "DEV1-S");
-    /// # Ok::<(), mriya::backend::BackendError>(())
-    /// ```
-    #[must_use]
-    pub fn from_request(request: &InstanceRequest) -> Self {
-        Self {
-            image_label: request.image_label.clone(),
-            instance_type: request.instance_type.clone(),
-            zone: request.zone.clone(),
-            architecture: request.architecture.clone(),
-            cache_volume_id: request.volume_id.clone(),
-            boot_volume_type: request
-                .boot_volume
-                .volume_type
-                .map(|volume_type| crate::scaleway::provider_id(volume_type).to_owned()),
-            boot_volume_size_gb: request.boot_volume.size_gb,
-            cloud_init_requested: request.cloud_init_user_data.is_some(),
-            run_id: request.run_id.clone(),
-            expires_at_unix_seconds: request.expires_at_unix_seconds,
-        }
-    }
 }
 
 /// What the provider created and reported.
@@ -287,6 +226,12 @@ pub struct RunManifest {
     pub mode: ManifestMode,
     /// RFC 3339 timestamp when the record was created.
     pub created_at: String,
+    /// RFC 3339 timestamp when the instance reported ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_at: Option<String>,
+    /// RFC 3339 timestamp when the staged source finished transferring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_at: Option<String>,
     /// RFC 3339 timestamp when the run finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
@@ -346,6 +291,8 @@ impl RunManifest {
             run_id: run_id.into(),
             mode,
             created_at: now_rfc3339(),
+            ready_at: None,
+            synced_at: None,
             finished_at: None,
             request,
             sources: Vec::new(),
@@ -362,6 +309,12 @@ impl RunManifest {
             teardown: None,
         }
     }
+
+    /// Records the instant the instance reported ready.
+    pub fn set_ready_at(&mut self, at: String) { self.ready_at = Some(at); }
+
+    /// Records the instant the staged source finished transferring.
+    pub fn set_synced_at(&mut self, at: String) { self.synced_at = Some(at); }
 
     /// Records the final outcome and completion timestamp.
     pub fn set_outcome(

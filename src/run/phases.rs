@@ -94,7 +94,7 @@ where
         &self,
         phase: &RunPhase<'_>,
         dest: &crate::sync::SyncDestination,
-        recorder: Option<&mut RunRecorder<'_>>,
+        mut recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
         let synced = self.observe_sync(PhaseKind::Sync, || {
             if phase.sync_exact {
@@ -103,14 +103,21 @@ where
                 self.syncer.sync(phase.source, dest)
             }
         });
-        if let Err(err) = synced {
-            let message = self.destroy_with_note(phase.handle, &err, recorder).await;
-            return Err(RunError::Sync {
-                message,
-                source: err,
-            });
+        match synced {
+            Ok(()) => {
+                if let Some(active) = recorder.as_deref_mut() {
+                    active.record_synced();
+                }
+                Ok(())
+            }
+            Err(err) => {
+                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                Err(RunError::Sync {
+                    message,
+                    source: err,
+                })
+            }
         }
-        Ok(())
     }
 
     /// Runs `remote_command`, destroying the instance only if it could not be

@@ -34,7 +34,7 @@ use super::{
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::record::PhaseKind,
-    provenance::{RunStatus, SourceEnvironment, StagedSource, now_rfc3339},
+    provenance::{SourceEnvironment, StagedSource, now_rfc3339},
     sync::CommandRunner,
 };
 
@@ -95,6 +95,7 @@ where
             handle: &handle,
             networking: &networking,
             arms: spec.arms,
+            request: spec.request,
         };
         if let Err(err) = self
             .prepare_paired(spec.request, &resources, recorder)
@@ -132,6 +133,7 @@ where
                 .await;
             return Err(stop.into_error(message));
         }
+        recorder.record_ready();
         recorder.record_host(&probe_host(&self.syncer, &networking));
         Ok((handle, networking))
     }
@@ -178,6 +180,21 @@ where
                     return Err(err);
                 }
             }
+        }
+        // The last invocation can succeed while a signal arrives during it;
+        // the final boundary is what turns that into an interrupt rather than
+        // a completed comparison.
+        if let Some(stop) = self.stop_now(spec.request) {
+            return Ok(self
+                .record_stop_with_teardown(
+                    resources,
+                    recorder,
+                    StopReport {
+                        stop,
+                        stage: "after the final comparison invocation",
+                    },
+                )
+                .await);
         }
         self.finish_comparison(resources, recorder).await
     }
@@ -258,10 +275,13 @@ where
         match result {
             Ok(output) if output.exit_code == Some(0) => Ok(None),
             Ok(output) => {
-                let stopped_at_deadline = output.exit_code == Some(124)
-                    && invocation
-                        .deadline
-                        .is_some_and(|deadline| Instant::now() >= deadline);
+                // The wrapper reports its own sentinel status and a stderr
+                // marker when `timeout` stopped the workload, so a workload
+                // that exits with the same number is still a command failure.
+                // TERM is sent a few seconds before the absolute deadline, so
+                // the clock alone cannot make this distinction.
+                let stopped_at_deadline =
+                    crate::sync::is_wrapper_timeout(output.exit_code, &output.stderr);
                 if stopped_at_deadline {
                     let message = self
                         .destroy_with_note(
@@ -291,82 +311,12 @@ where
         }
     }
 
-    /// Tears the instance down and records a stop.
-    async fn record_stop_with_teardown(
-        &self,
-        resources: &PairedResources<'_>,
-        recorder: &mut RunRecorder<'_>,
-        report: StopReport<'_>,
-    ) -> PairedOutcome {
-        let stop_message = report.stop.message(report.stage);
-        let message = self
-            .destroy_with_note(resources.handle, &stop_message, Some(&mut *recorder))
-            .await;
-        recorder.finish(report.stop.status(), Some(1), Some(message));
-        PairedOutcome { exit_code: 1 }
-    }
-
-    /// Tears down after a command failure and records its status.
-    async fn finish_command_failure(
-        &self,
-        resources: &PairedResources<'_>,
-        recorder: &mut RunRecorder<'_>,
-        exit_code: i32,
-    ) -> Result<PairedOutcome, RunError<B::Error>> {
-        match self.teardown_observed(resources.handle.clone()).await {
-            Ok(()) => {
-                recorder.record_teardown(true, None);
-                recorder.finish(RunStatus::CommandFailed, Some(exit_code), None);
-            }
-            Err(err) => {
-                recorder.record_teardown(false, Some(err.to_string()));
-                recorder.finish(
-                    RunStatus::CommandFailed,
-                    Some(exit_code),
-                    Some(err.to_string()),
-                );
-            }
-        }
-        Ok(PairedOutcome { exit_code })
-    }
-
-    /// Tears down after every invocation succeeded and records completion.
-    async fn finish_comparison(
-        &self,
-        resources: &PairedResources<'_>,
-        recorder: &mut RunRecorder<'_>,
-    ) -> Result<PairedOutcome, RunError<B::Error>> {
-        self.teardown_after_schedule(resources.handle.clone(), recorder)
-            .await?;
-        recorder.finish(RunStatus::Completed, Some(0), None);
-        Ok(PairedOutcome { exit_code: 0 })
-    }
-
-    /// Tears down and records the result, returning a failure when it fails.
-    async fn teardown_after_schedule(
-        &self,
-        handle: InstanceHandle,
-        recorder: &mut RunRecorder<'_>,
-    ) -> Result<(), RunError<B::Error>> {
-        match self.teardown_observed(handle).await {
-            Ok(()) => {
-                recorder.record_teardown(true, None);
-                Ok(())
-            }
-            Err(err) => {
-                recorder.record_teardown(false, Some(err.to_string()));
-                recorder.finish(err.status(), None, Some(err.manifest_message()));
-                Err(err)
-            }
-        }
-    }
-
     /// Returns why the comparison should stop now, if it should.
     ///
     /// The orchestrator's gate owns cancellation and the configured deadline;
     /// the request's expiry is a fallback for a caller that built the
     /// orchestrator without a gate, so the schedule is bounded either way.
-    fn stop_now(&self, request: &InstanceRequest) -> Option<RunStop> {
+    pub(super) fn stop_now(&self, request: &InstanceRequest) -> Option<RunStop> {
         if let Some(stop) = self.gate.stop() {
             return Some(stop);
         }

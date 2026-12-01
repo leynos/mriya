@@ -176,6 +176,22 @@ fn tags_include_test_run_tag_only_for_nonblank_id(#[case] case: TagCase) {
     );
 }
 
+/// The expiry tag trails the local deadline by the sweep grace period.
+#[test]
+fn the_expiry_tag_carries_the_grace_period() {
+    let deadline = 1_800_000_000_u64;
+    let tags = ScalewayBackend::instance_tags(None, Some("run-1"), Some(deadline));
+
+    assert!(
+        tags.iter().any(|tag| tag == "mriya-expires-1800000600"),
+        "the expiry tag must add the grace period: {tags:?}"
+    );
+    assert!(
+        tags.iter().any(|tag| tag == "mriya-run-run-1"),
+        "the run tag must remain attributable: {tags:?}"
+    );
+}
+
 fn backend_config() -> crate::ScalewayConfig {
     crate::ScalewayConfig {
         access_key: None,

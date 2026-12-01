@@ -34,6 +34,7 @@ fn request() -> RequestRecord {
 fn manifest() -> RunManifest {
     let mut manifest = RunManifest::new("run-1", ManifestMode::Run, request());
     manifest.sources.push(SourceIdentity {
+        arm: None,
         input: SourceInput::WorkingTree {
             path: String::from("/work"),
         },

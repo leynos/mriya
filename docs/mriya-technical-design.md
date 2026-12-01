@@ -429,8 +429,10 @@ and recorded in a versioned JSON manifest.
 - **Canonical digest.** The staged tree is walked without following symlinks.
   Entries are sorted by raw path bytes and encoded as JSON; the digest is
   SHA-256 over that encoding. Each entry records its kind, Unix mode, size, the
-  SHA-256 of a regular file, and a symlink's target. Present top-level
-  lockfiles and toolchain files are recorded separately as pinned inputs.
+  SHA-256 of a regular file, and a symlink's target. A name that is not valid
+  UTF-8 is recorded as lowercase hex with `path_is_hex` set, so the digest is
+  lossless for every tree. Present top-level lockfiles and toolchain files are
+  recorded separately as pinned inputs.
 - **Exact transfer.** The staged tree is sent with `rsync -az --delete`,
   `.git/` excluded, and **no** `.gitignore` filter: the tree is already the
   filtered result, and re-filtering could drop a committed file that
@@ -441,13 +443,15 @@ and recorded in a versioned JSON manifest.
   `1`) and consists of a submitted-request section, one source record per arm,
   and nullable instance, host, cache, cloud-init and teardown sections. It
   records requested, resolved and provider-reported identity, the guest's CPU
-  model, CPU count, kernel, architecture and memory, every invocation's command
-  vector and timestamps, and the final outcome. The command vector is stored
-  verbatim, so a secret must not be passed as a command argument; configuration
-  values, secrets embedded in configuration, and command output are excluded,
-  and cloud-init is represented by a digest and length. The writer sets a
-  `0600` temporary file, syncs it, and renames it into place, so a reader sees
-  a complete document or the previous one.
+  model, CPU count, kernel, architecture and memory, the created, ready, synced
+  and finished timestamps, every invocation's command vector and timestamps,
+  and the final outcome. Each source record names the comparison arm it ran as,
+  so an arm label in an invocation resolves to exactly one commit and digest.
+  The command vector is stored verbatim, so a secret must not be passed as a
+  command argument; configuration values, secrets embedded in configuration,
+  and command output are excluded, and cloud-init is represented by a digest
+  and length. The writer sets a `0600` temporary file, syncs it, and renames it
+  into place, so a reader sees a complete document or the previous one.
 - **One-VM comparison.** `mriya compare` stages two named arms, provisions one
   instance, transfers each arm once to `<remote_path>/<arm>`, and runs an
   alternating schedule (odd rounds A/B, even rounds B/A) for at least five
@@ -465,11 +469,13 @@ and recorded in a versioned JSON manifest.
   selects past-expiry instances, stops the guest, detaches their non-root
   volumes so retained caches survive, deletes the server, and re-lists servers
   and root volumes, exiting non-zero on any residual resource. A server whose
-  root is the configured excluded volume is skipped. A root volume left by a
-  failed delete is reported by the sweep that attempted it; a later sweep does
-  not delete an unowned volume it cannot attribute, so the operator resolves
-  the reported identifier. `--dry-run` reports without deleting in either sweep
-  mode.
+  root is the configured excluded volume is skipped. A root volume that
+  survives the server delete is reclaimed by that sweep from the boot-volume
+  identifier it observed before deletion; a residual that cannot be reclaimed
+  is reported with the owning `mriya-run-<id>` tag. The provider expiry tag is
+  the local deadline plus a ten-minute grace period, so a scheduled sweep
+  cannot race the process's own teardown. `--dry-run` reports without deleting
+  in either sweep mode.
 
 ### Scaleway HTTP boundary decision (15 October 2026)
 
@@ -1367,16 +1373,16 @@ the connection which should terminate the remote shell).
 - For `wait_for_ssh`, we’ll cap how long we wait (maybe 2 minutes), after which
   we consider the VM initialization failed and destroy it.
 
-**Ctrl+C Handling (planned for v1.0, not implemented in the MVP):** We
-intercept SIGINT/SIGTERM on the Mriya process. If the user cancels, we want to
-**terminate the remote job and destroy the VM**. With the SSH library, if we
-drop the session, the remote process will terminate (as its controlling session
-ended). We then proceed to call `destroy_vm`. We should do this carefully to
-avoid leaving the VM if the process is killed forcibly. (We might not catch
-SIGKILL of course, but for Ctrl+C we can handle.)
-
-We will likely use the `ctrlc` crate to register a handler that triggers a
-graceful shutdown sequence.
+**Ctrl+C handling (implemented):** The run gate installs `tokio` listeners for
+`SIGINT` and `SIGTERM`. The first signal sets a cancellation flag that the
+orchestrator reads between lifecycle steps, so the normal teardown path runs
+before the process reports `interrupted`; a second signal exits immediately
+with status 130 or 143. The remote command is separately bounded in the guest by
+`timeout`, and the bounded wrapper records the workload's own status in a
+marker file and reports a sentinel status plus a standard-error marker only
+when it stopped the workload itself, so a deadline stop is never mistaken for a
+workload exit. A `SIGKILL` cannot be caught; the expiry tag and
+`mriya-janitor --expired` are the backstop for that case.
 
 **Logging:** By v1.0, we will refine logging output. The user should see:
 
@@ -1871,10 +1877,9 @@ and kills the job, we rely on our earlier point about catching kill signals –
 we may not catch a forced kill from a CI system, but hopefully CI will allow a
 grace period with SIGTERM first.
 
-**Example Failure Scenario Walk-through (planned; the MVP has no signal
-handler, so Ctrl+C currently exits without a delete):** Consider the scenario:
-user runs `mriya test` and nothing happens for a while, then they hit Ctrl+C.
-Once the v1.0 signal handling lands, Mriya’s signal handler will trigger:
+**Example failure scenario walk-through:** Consider the scenario: a user runs
+`mriya test`, nothing happens for a while, and they press Ctrl+C. The signal
+listener sets the cancellation flag and the gate triggers:
 
 - If VM was already created, we log “Cancelling… destroying instance” to
   inform user.

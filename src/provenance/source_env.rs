@@ -37,6 +37,7 @@ impl SourceEnvironment {
     /// use mriya::provenance::{SourceEnvironment, SourceIdentity, SourceInput};
     ///
     /// let identity = SourceIdentity {
+    ///     arm: None,
     ///     input: SourceInput::Ref {
     ///         repository: String::from("/repo"),
     ///         reference: String::from("HEAD"),
@@ -97,6 +98,7 @@ mod tests {
 
     fn identity(input: SourceInput, commit: Option<&str>, dirty: Option<bool>) -> SourceIdentity {
         SourceIdentity {
+            arm: None,
             input,
             commit: commit.map(str::to_owned),
             tree_digest: String::from("sha256:abc"),

@@ -62,6 +62,8 @@ pub struct CompareContext {
     pub outcome: Option<CompareOutcome>,
     /// The recorded manifest.
     pub manifest: Option<RunManifest>,
+    /// Whether the scenario cancels the run before provisioning.
+    pub cancel_before_run: bool,
 }
 
 /// Result type the fixture returns.
@@ -98,6 +100,7 @@ pub fn compare_context_result() -> CompareContextResult {
         sources: Arc::new(arm_sources()?),
         outcome: None,
         manifest: None,
+        cancel_before_run: false,
     })
 }
 
@@ -202,7 +205,12 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
 
     let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
         .map_err(|err| CompareTestError::Message(format!("could not build the syncer: {err}")))?;
-    let orchestrator = RunOrchestrator::new(context.backend.clone(), syncer);
+    let mut orchestrator = RunOrchestrator::new(context.backend.clone(), syncer);
+    if context.cancel_before_run {
+        let cancellation = mriya::Cancellation::new();
+        cancellation.cancel();
+        orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
+    }
     let mut manifest = RunManifest::new(
         "compare-1",
         ManifestMode::Compare,
@@ -210,7 +218,11 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
     );
     manifest.sources = arms
         .iter()
-        .map(|arm| arm.source.identity().clone())
+        .map(|arm| {
+            let mut identity = arm.source.identity().clone();
+            identity.arm = Some(arm.name.clone());
+            identity
+        })
         .collect();
 
     let runtime = tokio::runtime::Runtime::new()

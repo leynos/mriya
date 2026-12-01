@@ -4,39 +4,34 @@
 //! module records entries without following symlinks, and the parent module
 //! turns the sorted list into a digest.
 
-use std::io::Read;
+use std::{ffi::OsString, io::Read};
 
-use camino::Utf8Path;
-use cap_std::fs_utf8::Dir;
+use cap_std::fs::Dir;
 use sha2::{Digest as _, Sha256};
 
-use super::{EntryKind, ProvenanceError, TreeEntry, digest::hex};
+use super::{EntryKind, ProvenanceError, TreeEntry, digest::hex, path::TreePath};
 
-/// Recursively records every entry below `dir`.
+/// Recursively records every entry below `dir`, which `prefix` locates.
 pub(crate) fn walk(
     dir: &Dir,
-    prefix: &str,
+    prefix: &TreePath,
     entries: &mut Vec<TreeEntry>,
 ) -> Result<(), ProvenanceError> {
     let read_dir = dir.read_dir(".").map_err(|err| ProvenanceError::Walk {
-        path: Utf8Path::new(prefix).to_path_buf(),
+        path: prefix.display(),
         message: err.to_string(),
     })?;
 
     for entry_result in read_dir {
         let entry = entry_result.map_err(|err| ProvenanceError::Walk {
-            path: Utf8Path::new(prefix).to_path_buf(),
+            path: prefix.display(),
             message: err.to_string(),
-        })?;
-        let name = entry.file_name().map_err(|err| ProvenanceError::Walk {
-            path: Utf8Path::new(prefix).to_path_buf(),
-            message: format!("entry name is not valid UTF-8: {err}"),
         })?;
         record_entry(
             WalkEntry {
                 dir,
                 prefix,
-                name: &name,
+                name: entry.file_name(),
                 entry: &entry,
             },
             entries,
@@ -47,16 +42,16 @@ pub(crate) fn walk(
 }
 
 /// One directory entry the walk is recording.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct WalkEntry<'a> {
     /// Directory the entry belongs to.
     dir: &'a Dir,
     /// Path prefix shared by every entry in that directory.
-    prefix: &'a str,
-    /// Bare entry name.
-    name: &'a str,
+    prefix: &'a TreePath,
+    /// Bare entry name, as the operating system reported it.
+    name: OsString,
     /// The entry itself.
-    entry: &'a cap_std::fs_utf8::DirEntry,
+    entry: &'a cap_std::fs::DirEntry,
 }
 
 /// Records one entry, recursing into a directory after recording it.
@@ -64,8 +59,8 @@ fn record_entry(
     context: WalkEntry<'_>,
     entries: &mut Vec<TreeEntry>,
 ) -> Result<(), ProvenanceError> {
-    let relative = context.name.to_owned();
-    let path = join_prefix(context.prefix, &relative);
+    let relative = context.name;
+    let path = context.prefix.join(&relative);
 
     // `symlink_metadata` is the capability API's stat without following a
     // link, so a symlink is recorded as a link rather than as its target.
@@ -74,7 +69,7 @@ fn record_entry(
             .dir
             .symlink_metadata(&relative)
             .map_err(|err| ProvenanceError::Walk {
-                path: Utf8Path::new(&path).to_path_buf(),
+                path: path.display(),
                 message: err.to_string(),
             })?;
     let mode = permission_bits(&metadata);
@@ -95,7 +90,7 @@ fn record_entry(
             .dir
             .open_dir(&relative)
             .map_err(|err| ProvenanceError::Walk {
-                path: Utf8Path::new(&path).to_path_buf(),
+                path: path.display(),
                 message: err.to_string(),
             })?;
         walk(&subdir, &path, entries)?;
@@ -104,22 +99,13 @@ fn record_entry(
     Ok(())
 }
 
-/// Joins a parent prefix and a bare entry name into a tree path.
-fn join_prefix(prefix: &str, name: &str) -> String {
-    if prefix.is_empty() {
-        name.to_owned()
-    } else {
-        format!("{prefix}/{name}")
-    }
-}
-
 /// The facts about one entry that its digest record needs.
 #[derive(Clone, Copy)]
 struct EntryFacts<'a> {
     /// Bare name the entry has inside its directory.
-    relative: &'a str,
+    relative: &'a std::ffi::OsStr,
     /// Full path the record reports.
-    path: &'a str,
+    path: &'a TreePath,
     /// Kind established without following a symlink.
     kind: EntryKind,
     /// Permission bits, already masked to the portable range.
@@ -138,11 +124,13 @@ fn describe_entry(dir: &Dir, facts: EntryFacts<'_>) -> Result<TreeEntry, Provena
         kind,
         mode,
     } = facts;
+    let (encoded_path, path_is_hex) = path.encode();
     match kind {
         EntryKind::File => {
-            let (sha256, size) = hash_file(dir, relative)?;
+            let (sha256, size) = hash_file(dir, relative, path)?;
             Ok(TreeEntry {
-                path: path.to_owned(),
+                path: encoded_path,
+                path_is_hex,
                 kind,
                 mode,
                 size,
@@ -154,20 +142,23 @@ fn describe_entry(dir: &Dir, facts: EntryFacts<'_>) -> Result<TreeEntry, Provena
             let target = dir
                 .read_link_contents(relative)
                 .map_err(|err| ProvenanceError::Walk {
-                    path: Utf8Path::new(path).to_path_buf(),
+                    path: path.display(),
                     message: err.to_string(),
                 })?;
+            let target_bytes = target.as_os_str().to_string_lossy();
             Ok(TreeEntry {
-                path: path.to_owned(),
+                path: encoded_path,
+                path_is_hex,
                 kind,
                 mode,
-                size: u64::try_from(target.as_str().len()).unwrap_or(u64::MAX),
+                size: u64::try_from(target_bytes.len()).unwrap_or(u64::MAX),
                 sha256: None,
-                target: Some(target.into_string()),
+                target: Some(target_bytes.into_owned()),
             })
         }
         EntryKind::Directory | EntryKind::Other => Ok(TreeEntry {
-            path: path.to_owned(),
+            path: encoded_path,
+            path_is_hex,
             kind,
             mode,
             size: 0,
@@ -183,11 +174,11 @@ fn describe_entry(dir: &Dir, facts: EntryFacts<'_>) -> Result<TreeEntry, Provena
 /// rather than being guessed to be a file: its contents were never hashed, so
 /// calling it a file would overstate what the digest covers.
 fn entry_kind(
-    entry: &cap_std::fs_utf8::DirEntry,
-    path: &str,
+    entry: &cap_std::fs::DirEntry,
+    path: &TreePath,
 ) -> Result<EntryKind, ProvenanceError> {
     let file_type = entry.file_type().map_err(|err| ProvenanceError::Walk {
-        path: Utf8Path::new(path).to_path_buf(),
+        path: path.display(),
         message: err.to_string(),
     })?;
     if file_type.is_symlink() {
@@ -222,9 +213,13 @@ pub(super) fn permission_bits(metadata: &cap_std::fs::Metadata) -> u32 {
 /// The size comes from the opened handle rather than a separate stat, so a
 /// replacement between two lookups cannot pair one file's length with another
 /// file's digest.
-fn hash_file(dir: &Dir, path: &str) -> Result<(String, u64), ProvenanceError> {
-    let mut file = dir.open(path).map_err(|err| ProvenanceError::Walk {
-        path: Utf8Path::new(path).to_path_buf(),
+fn hash_file(
+    dir: &Dir,
+    relative: &std::ffi::OsStr,
+    path: &TreePath,
+) -> Result<(String, u64), ProvenanceError> {
+    let mut file = dir.open(relative).map_err(|err| ProvenanceError::Walk {
+        path: path.display(),
         message: err.to_string(),
     })?;
     let mut hasher = Sha256::new();
@@ -234,14 +229,14 @@ fn hash_file(dir: &Dir, path: &str) -> Result<(String, u64), ProvenanceError> {
         let read = file
             .read(&mut buffer)
             .map_err(|err| ProvenanceError::Walk {
-                path: Utf8Path::new(path).to_path_buf(),
+                path: path.display(),
                 message: err.to_string(),
             })?;
         if read == 0 {
             break;
         }
         let chunk = buffer.get(..read).ok_or_else(|| ProvenanceError::Walk {
-            path: Utf8Path::new(path).to_path_buf(),
+            path: path.display(),
             message: String::from("read reported more bytes than the buffer holds"),
         })?;
         hasher.update(chunk);

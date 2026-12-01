@@ -963,9 +963,12 @@ listing it. That is the extent of the guarantee:
   server was running, so that server stayed up. The unmodified revision fails
   earlier, at creation, so whether its teardown attempt would succeed is
   unverified ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya
-  does not handle `SIGINT` or `SIGTERM` either, so an interrupted process —
-  including Ctrl+C during a run — exits without sending the delete at all. The
-  roadmap lists that handling as unfinished.
+  now installs listeners for `SIGINT` and `SIGTERM`: the first signal sets a
+  cancellation flag that is checked between lifecycle steps, so the normal
+  teardown runs before the process reports `interrupted`; a second signal exits
+  immediately. The delete itself is still the raw request described above, so
+  ownership-aware cleanup remains the subject of
+  [issue #154](https://github.com/leynos/mriya/issues/154).
 - Ordinary teardown does not detach the cache volume before deleting the
   server. Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
@@ -976,8 +979,11 @@ listing it. That is the extent of the guarantee:
   keeps the server running when it cannot prove the detach.
 - Verification covers server disappearance only. Attached storage and public IP
   addresses are not inventoried, so a residual volume or address will not be
-  reported by Mriya. See
-  [issue #154](https://github.com/leynos/mriya/issues/154).
+  reported by this teardown path. See
+  [issue #154](https://github.com/leynos/mriya/issues/154). The expiry sweep
+  does inventory the root volume it observed: a root that survives the server
+  delete is deleted by that recorded identifier in the same sweep, and a
+  remaining root is reported with the run tag that owned it.
 - If provisioning fails after the create request succeeded, the backend
   attempts to delete the server before returning the error, including a
   root-volume verification failure. It deliberately keeps the server, and names

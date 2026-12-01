@@ -90,7 +90,10 @@ pub enum ProvenanceError {
     #[error("could not read {path}: {message}")]
     Walk {
         /// Path that could not be read.
-        path: Utf8PathBuf,
+        ///
+        /// A tree can contain a name that is not valid UTF-8, so this is an
+        /// encoded rendering rather than a filesystem path.
+        path: String,
         /// Underlying failure.
         message: String,
     },

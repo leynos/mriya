@@ -31,6 +31,33 @@ fn assert_canonical(digest: &TreeDigest) {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_not_utf8_is_recorded_losslessly() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+    use cap_std::{ambient_authority, fs::Dir};
+
+    let dir = temp_dir();
+    let root = Dir::open_ambient_dir(dir.path(), ambient_authority())
+        .expect("the fixture directory should open");
+    let name = OsStr::from_bytes(b"bad-\xff-name.txt");
+    root.write(name, b"contents")
+        .expect("the non-UTF-8 fixture file should write");
+
+    let digest = digest_tree(&utf8(&dir)).expect("the tree should digest");
+    let entry = digest
+        .entries
+        .iter()
+        .find(|entry| entry.path_is_hex)
+        .expect("the non-UTF-8 name must be recorded");
+
+    assert_eq!(entry.path, "6261642dff2d6e616d652e747874");
+    assert_eq!(entry.kind, EntryKind::File);
+    assert_eq!(entry.size, 8);
+    assert_eq!(digest.file_count, 1);
+}
+
 #[test]
 fn changing_a_files_contents_changes_the_digest() {
     let dir = temp_dir();

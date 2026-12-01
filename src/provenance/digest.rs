@@ -11,7 +11,52 @@ use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
-use super::{ProvenanceError, open_dir};
+use super::{ProvenanceError, open_dir, path::TreePath};
+
+/// Reports whether a flag is `false`, so serde omits it.
+///
+/// Serde's `skip_serializing_if` requires a predicate over `&bool`, which is
+/// what makes the signature look inefficient for a one-byte value.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde requires a `&bool` predicate"
+)]
+const fn is_false(value: &bool) -> bool { !*value }
+
+/// Returns the bytes an entry is sorted by.
+///
+/// A hex-encoded path sorts by the bytes it encodes, not by its textual form,
+/// so the digest order is the raw path order for every tree.
+fn sort_key(entry: &TreeEntry) -> Vec<u8> {
+    if entry.path_is_hex {
+        decode_hex(&entry.path).unwrap_or_else(|| entry.path.clone().into_bytes())
+    } else {
+        entry.path.clone().into_bytes()
+    }
+}
+
+/// Decodes lowercase hex back to bytes.
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    // An odd length cannot be a complete hex encoding.
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(text.len().div_ceil(2));
+    let mut chars = text.chars();
+    while let (Some(high), Some(low)) = (chars.next(), chars.next()) {
+        bytes.push(hex_nibble(high)? << 4 | hex_nibble(low)?);
+    }
+    Some(bytes)
+}
+
+/// Returns the value of one lowercase hex digit.
+const fn hex_nibble(digit: char) -> Option<u8> {
+    match digit {
+        '0'..='9' => Some(digit as u8 - b'0'),
+        'a'..='f' => Some(digit as u8 - b'a' + 10),
+        _ => None,
+    }
+}
 
 /// Names treated as the project's dependency lockfile inputs.
 const LOCKFILE_NAMES: &[&str] = &[
@@ -57,7 +102,14 @@ pub enum EntryKind {
 #[serde(deny_unknown_fields)]
 pub struct TreeEntry {
     /// Path relative to the staged root, with `/` separators.
+    ///
+    /// Valid UTF-8 is stored as text. A path that is not valid UTF-8 is stored
+    /// as lowercase hex, with [`TreeEntry::path_is_hex`] set, so the exact
+    /// bytes remain recoverable.
     pub path: String,
+    /// Whether `path` is hex-encoded raw bytes rather than text.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub path_is_hex: bool,
     /// What the entry is.
     pub kind: EntryKind,
     /// Unix permission bits, or `0` on a platform that does not expose them.
@@ -136,13 +188,16 @@ pub struct TreeDigest {
 pub fn digest_tree(root: &Utf8Path) -> Result<TreeDigest, ProvenanceError> {
     let dir = open_dir(root)?;
     let mut entries = Vec::new();
-    super::walk::walk(&dir, "", &mut entries)?;
-    entries.sort_by(|left, right| left.path.as_bytes().cmp(right.path.as_bytes()));
+    super::walk::walk(&dir, &TreePath::root(), &mut entries)?;
+    // Entries are sorted before encoding so the order is by raw path bytes,
+    // which is what makes the digest independent of filesystem enumeration
+    // order even for names that are not valid UTF-8.
+    entries.sort_by_key(sort_key);
 
     let root_metadata = dir
         .symlink_metadata(".")
         .map_err(|err| ProvenanceError::Walk {
-            path: root.to_path_buf(),
+            path: root.to_string(),
             message: err.to_string(),
         })?;
     let root_mode = super::walk::permission_bits(&root_metadata);
@@ -200,7 +255,10 @@ fn collect_pins(
 ) {
     for name in names {
         let Some(entry) = entries.iter().find(|entry| {
-            entry.path == *name && entry.kind == EntryKind::File && entry.sha256.is_some()
+            entry.path == *name
+                && !entry.path_is_hex
+                && entry.kind == EntryKind::File
+                && entry.sha256.is_some()
         }) else {
             continue;
         };

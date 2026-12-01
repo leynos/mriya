@@ -47,11 +47,13 @@ pub(super) struct WrappedServer {
 /// The subset of a server's detail this sweep reads.
 #[derive(Debug, Deserialize)]
 pub(super) struct ServerDetail {
-    /// Attached volumes; absent when the provider sent none.
+    /// Attached volumes.
     ///
-    /// The CLI emits the capitalized `Volumes` key in some releases; both
-    /// spellings are accepted so a routine sweep cannot silently skip cache
-    /// detachment.
+    /// Kept optional so an absent field can be refused rather than read as an
+    /// empty inventory; `None` means the provider said nothing about
+    /// attachments, which the sweep treats as an error. The CLI emits the
+    /// capitalized `Volumes` key in some releases; both spellings are
+    /// accepted so a routine sweep cannot silently skip cache detachment.
     #[serde(default, alias = "Volumes")]
     pub(super) volumes: Option<VolumeSet>,
 }

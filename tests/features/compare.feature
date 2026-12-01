@@ -29,6 +29,23 @@ Feature: Paired comparison on one VM
     And the manifest status is "failed"
     And teardown is recorded as failed
 
+  Scenario: Report a workload failure and a teardown failure together
+    Given a comparison backend and two staged working-tree arms
+    And the comparison runner records every invocation
+    And the comparison runner fails workload "3" with exit code "7"
+    And the comparison backend fails during teardown
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison failed
+    And the manifest status is "command-failed"
+    And teardown is recorded as failed
+
+  Scenario: Cancel before provisioning
+    Given a comparison backend and two staged working-tree arms
+    And the comparison is cancelled before provisioning
+    When I run a five-pair comparison for "echo ok"
+    Then no instance was created or destroyed
+    And the manifest status is "interrupted"
+
   Scenario: Expire before provisioning
     Given a comparison backend and two staged working-tree arms
     And the comparison request expires before provisioning

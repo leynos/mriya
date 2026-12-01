@@ -38,8 +38,28 @@ where
             networking: resources.networking,
             request,
         };
+        self.check_paired_gate(resources, recorder, "before mounting the cache")
+            .await?;
         self.mount_volume_if_needed(&volume, Some(&mut *recorder))
             .await?;
+        self.check_paired_gate(resources, recorder, "before preparing arm targets")
+            .await?;
+        self.prepare_targets_or_destroy(resources, recorder).await?;
+        self.check_paired_gate(resources, recorder, "before transferring the arms")
+            .await?;
+        self.sync_paired_arms(resources, recorder).await?;
+        self.check_paired_gate(resources, recorder, "before the cloud-init wait")
+            .await?;
+        self.wait_for_paired_cloud_init(request, &volume, recorder)
+            .await
+    }
+
+    /// Creates the per-arm target directories, destroying on failure.
+    async fn prepare_targets_or_destroy(
+        &self,
+        resources: &PairedResources<'_>,
+        recorder: &mut RunRecorder<'_>,
+    ) -> Result<(), RunError<B::Error>> {
         if let Err(err) = self.prepare_arm_targets(resources) {
             let message = self
                 .destroy_with_note(resources.handle, &err, Some(&mut *recorder))
@@ -49,12 +69,40 @@ where
                 source: err,
             });
         }
-        self.sync_paired_arms(resources, recorder).await?;
+        Ok(())
+    }
+
+    /// Waits for cloud-init only when the request supplied user-data.
+    async fn wait_for_paired_cloud_init(
+        &self,
+        request: &InstanceRequest,
+        volume: &VolumePhase<'_>,
+        recorder: &mut RunRecorder<'_>,
+    ) -> Result<(), RunError<B::Error>> {
         if request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(&volume, Some(&mut *recorder))
-                .await?;
+            self.wait_for_cloud_init(volume, Some(recorder)).await?;
         }
         Ok(())
+    }
+
+    /// Stops a comparison whose gate has fired, tearing the instance down.
+    ///
+    /// Checking at each boundary is what keeps a signal during one preparation
+    /// step from letting the next one start before teardown.
+    async fn check_paired_gate(
+        &self,
+        resources: &PairedResources<'_>,
+        recorder: &mut RunRecorder<'_>,
+        stage: &str,
+    ) -> Result<(), RunError<B::Error>> {
+        let Some(stop) = self.stop_now(resources.request) else {
+            return Ok(());
+        };
+        let stop_message = stop.message(stage);
+        let message = self
+            .destroy_with_note(resources.handle, &stop_message, Some(&mut *recorder))
+            .await;
+        Err(stop.into_error(message))
     }
 
     /// Transfers each arm once into its own remote directory.
@@ -76,7 +124,13 @@ where
                 source: err,
             });
         }
-        for arm in resources.arms {
+        for (index, arm) in resources.arms.iter().enumerate() {
+            if index > 0 {
+                // A signal during the first transfer must not start the
+                // second one; the caller cannot observe cancellation otherwise.
+                self.check_paired_gate_between_arms(resources, recorder)
+                    .await?;
+            }
             let destination = self
                 .syncer
                 .arm_destination_for(resources.networking, &arm.name);
@@ -92,8 +146,27 @@ where
                     source: err,
                 });
             }
+            if index + 1 == resources.arms.len() {
+                recorder.record_synced();
+            }
         }
         Ok(())
+    }
+
+    /// Stops the comparison before the second arm transfer, if it should stop.
+    async fn check_paired_gate_between_arms(
+        &self,
+        resources: &PairedResources<'_>,
+        recorder: &mut RunRecorder<'_>,
+    ) -> Result<(), RunError<B::Error>> {
+        let Some(stop) = self.gate.stop() else {
+            return Ok(());
+        };
+        let stop_message = stop.message("between the two arm transfers");
+        let message = self
+            .destroy_with_note(resources.handle, &stop_message, Some(&mut *recorder))
+            .await;
+        Err(stop.into_error(message))
     }
 
     /// Creates the per-arm Cargo target directories when cache routing is on.

@@ -30,6 +30,22 @@ fn scenario_teardown_failure(compare_context_result: CompareContextResult) {
 
 #[scenario(
     path = "tests/features/compare.feature",
+    name = "Report a workload failure and a teardown failure together"
+)]
+fn scenario_combined_failure(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Cancel before provisioning"
+)]
+fn scenario_cancel_before_provisioning(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
     name = "Expire before provisioning"
 )]
 fn scenario_expire_before_provisioning(compare_context_result: CompareContextResult) {

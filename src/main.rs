@@ -21,6 +21,8 @@ mod cli;
 mod cli_args;
 mod commands;
 #[cfg(test)]
+mod main_compare_tests;
+#[cfg(test)]
 mod main_request_tests;
 #[cfg(test)]
 mod main_tests;
@@ -31,14 +33,7 @@ use cli::Cli;
 #[cfg(test)]
 use cli::{RunCommand, RunOverrides};
 #[cfg(test)]
-use cli_args::{
-    CompareArmSource,
-    parse_compare_arms,
-    parse_override,
-    render_remote_command,
-    validate_command_args,
-    validate_compare_pairs,
-};
+use cli_args::{parse_override, render_remote_command, validate_command_args};
 #[cfg(test)]
 use commands::{
     apply_instance_overrides_with,

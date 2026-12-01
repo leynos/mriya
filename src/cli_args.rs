@@ -9,7 +9,7 @@
 use camino::Utf8PathBuf;
 use shell_escape::unix::escape;
 
-use crate::CliError;
+use crate::{CliError, cli::OrderedArm};
 
 /// Trims `value`, rejecting it when nothing remains.
 ///
@@ -69,9 +69,8 @@ pub(crate) enum CompareArmSource {
 /// Parses the repeatable `--ref NAME=REF` and `--source NAME=PATH` flags into
 /// exactly two uniquely named arms.
 ///
-/// Refs are emitted before sources, each in declaration order. The two flag
-/// families are separate clap collections, so the original interleaving cannot
-/// be recovered; documenting the fixed order keeps the schedule predictable.
+/// Both flag families are merged by the position each value was declared at,
+/// because that order defines which arm is A and which is B for the schedule.
 ///
 /// # Errors
 ///
@@ -79,29 +78,37 @@ pub(crate) enum CompareArmSource {
 /// name is empty or contains a character that is unsafe in a remote directory,
 /// a ref is empty or begins with `-`, or the total is not exactly two.
 pub(crate) fn parse_compare_arms(
-    refs: &[String],
-    sources: &[String],
+    refs: &[OrderedArm],
+    sources: &[OrderedArm],
 ) -> Result<Vec<CompareArmSpec>, CliError> {
-    let mut arms = Vec::with_capacity(refs.len() + sources.len());
-    for entry in refs {
-        let (name, reference) = split_named_arm("--ref", entry)?;
-        if reference.starts_with('-') {
-            return Err(CliError::InvalidOverride {
-                field: "--ref",
-                message: String::from("the ref must not begin with '-'"),
-            });
-        }
-        arms.push(CompareArmSpec {
-            name,
-            source: CompareArmSource::Ref(reference),
-        });
-    }
-    for entry in sources {
-        let (name, path) = split_named_arm("--source", entry)?;
-        arms.push(CompareArmSpec {
-            name,
-            source: CompareArmSource::WorkingTree(Utf8PathBuf::from(path)),
-        });
+    let mut declared = refs
+        .iter()
+        .map(|arm| (arm.order, DeclaredKind::Ref, arm.text.as_str()))
+        .chain(
+            sources
+                .iter()
+                .map(|arm| (arm.order, DeclaredKind::Source, arm.text.as_str())),
+        )
+        .collect::<Vec<_>>();
+    declared.sort_by_key(|(order, ..)| *order);
+
+    let mut arms = Vec::with_capacity(declared.len());
+    for (_, kind, text) in declared {
+        let field = kind.field();
+        let (name, value) = split_named_arm(field, text)?;
+        let source = match kind {
+            DeclaredKind::Ref => {
+                if value.starts_with('-') {
+                    return Err(CliError::InvalidOverride {
+                        field: "--ref",
+                        message: String::from("the ref must not begin with '-'"),
+                    });
+                }
+                CompareArmSource::Ref(value)
+            }
+            DeclaredKind::Source => CompareArmSource::WorkingTree(Utf8PathBuf::from(value)),
+        };
+        arms.push(CompareArmSpec { name, source });
     }
 
     if arms.len() != 2 {
@@ -125,6 +132,25 @@ pub(crate) fn parse_compare_arms(
         });
     }
     Ok(arms)
+}
+
+/// Which arm flag a declaration used, before its value is validated.
+#[derive(Clone, Copy)]
+enum DeclaredKind {
+    /// A `--ref NAME=REF` declaration.
+    Ref,
+    /// A `--source NAME=PATH` declaration.
+    Source,
+}
+
+impl DeclaredKind {
+    /// Returns the flag name used in validation messages.
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Ref => "--ref",
+            Self::Source => "--source",
+        }
+    }
 }
 
 /// Splits one `NAME=VALUE` arm entry and validates the name.

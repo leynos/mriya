@@ -157,7 +157,9 @@ pub(crate) fn max_lifetime_minutes(
 /// Generates the run identifier and absolute expiry the provider tags carry.
 ///
 /// The identifier is created before provisioning so the create request can
-/// carry it; the expiry is the same instant the local command deadline uses.
+/// carry it. The request's expiry is the deadline the local command gate
+/// enforces; `ScalewayBackend` adds a fixed grace period when it writes the
+/// provider tag, so a sweep cannot race the process's own teardown.
 pub(crate) fn apply_expiry(request: &mut InstanceRequest, minutes: u32) {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -166,6 +168,9 @@ pub(crate) fn apply_expiry(request: &mut InstanceRequest, minutes: u32) {
 }
 
 /// Applies the run identifier and expiry relative to `now_unix`.
+///
+/// `expires_at_unix_seconds` is the deadline the local process enforces; the
+/// provider tag carries that value plus the adapter's grace period.
 pub(crate) fn apply_expiry_at(request: &mut InstanceRequest, minutes: u32, now_unix: u64) {
     let expires = now_unix.saturating_add(u64::from(minutes).saturating_mul(60));
     request.run_id = Some(mriya::provenance::run_id());

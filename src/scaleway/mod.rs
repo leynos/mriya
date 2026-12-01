@@ -14,7 +14,13 @@ use backend_impl::{PROVIDER_NAME, may_have_created};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     config::ScalewayConfig,
-    janitor::{EXPIRY_TAG_PREFIX, RUN_TAG_PREFIX, TEST_RUN_ID_ENV, TEST_RUN_TAG_PREFIX},
+    janitor::{
+        EXPIRY_TAG_GRACE_SECONDS,
+        EXPIRY_TAG_PREFIX,
+        RUN_TAG_PREFIX,
+        TEST_RUN_ID_ENV,
+        TEST_RUN_TAG_PREFIX,
+    },
 };
 
 /// Port assumed for SSH readiness probes and the returned networking details.
@@ -275,7 +281,7 @@ impl ScalewayBackend {
     ///         String::from("mriya"),
     ///         String::from("ephemeral"),
     ///         String::from("mriya-run-run-1"),
-    ///         String::from("mriya-expires-1800000000"),
+    ///         String::from("mriya-expires-1800000600"),
     ///     ]
     /// );
     /// ```
@@ -292,7 +298,10 @@ impl ScalewayBackend {
             tags.push(format!("{RUN_TAG_PREFIX}{request_run_id}"));
         }
         if let Some(expires) = expires_at_unix_seconds {
-            tags.push(format!("{EXPIRY_TAG_PREFIX}{expires}"));
+            // The tag trails the local deadline by a grace period, so a sweep
+            // cannot race the process's own teardown.
+            let swept_after = expires.saturating_add(EXPIRY_TAG_GRACE_SECONDS);
+            tags.push(format!("{EXPIRY_TAG_PREFIX}{swept_after}"));
         }
         tags
     }

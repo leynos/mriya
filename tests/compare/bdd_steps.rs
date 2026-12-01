@@ -67,6 +67,15 @@ fn expire_before_provisioning(
     Ok(Ok(run))
 }
 
+#[given("the comparison is cancelled before provisioning")]
+fn cancel_before_provisioning(
+    compare_context_result: CompareContextResult,
+) -> Result<CompareContextResult, StepError> {
+    let mut run = compare_context_result?;
+    run.cancel_before_run = true;
+    Ok(Ok(run))
+}
+
 #[when("I run a five-pair comparison for \"{command}\"")]
 fn run_five_pairs(
     compare_context_result: CompareContextResult,
@@ -201,6 +210,19 @@ fn manifest_invocations(compare_context_result: &CompareContextResult) -> Result
         "baseline",
         "candidate",
     ];
+    if manifest.ready_at.is_none() || manifest.synced_at.is_none() {
+        return Err(StepError::Assertion(format!(
+            "the manifest must record ready and sync timestamps: ready={:?} synced={:?}",
+            manifest.ready_at, manifest.synced_at
+        )));
+    }
+    for source in &manifest.sources {
+        if source.arm.is_none() {
+            return Err(StepError::Assertion(format!(
+                "a staged source is not bound to an arm: {source:?}"
+            )));
+        }
+    }
     for (round_index, (pair, expected_pair)) in manifest
         .invocations
         .chunks(2)

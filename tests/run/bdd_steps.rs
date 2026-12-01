@@ -226,7 +226,9 @@ where
         mriya::RunError::ProvisioningTimeout { .. } => RunFailureKind::ProvisioningTimeout,
         mriya::RunError::Sync { .. } => RunFailureKind::Sync,
         mriya::RunError::Remote { .. } => RunFailureKind::Remote,
-        mriya::RunError::Teardown(_) => RunFailureKind::Teardown,
+        mriya::RunError::Teardown(_) | mriya::RunError::TeardownAfterWorkload { .. } => {
+            RunFailureKind::Teardown
+        }
         mriya::RunError::InvalidCompare { .. }
         | mriya::RunError::Interrupted { .. }
         | mriya::RunError::Expired { .. } => RunFailureKind::Other,

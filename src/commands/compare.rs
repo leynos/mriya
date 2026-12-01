@@ -11,6 +11,7 @@ use mriya::{
     RunManifest,
     RunOrchestrator,
     RunRecorder,
+    RunStatus,
     StderrReporter,
     Syncer,
     provenance::stage_working_tree,
@@ -48,7 +49,6 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
     let pairs = validate_compare_pairs(args.pairs)?;
     let arm_specs = parse_compare_arms(&args.refs, &args.sources)?;
     let repository = Utf8PathBuf::from(&args.repo);
-    let staged = stage_compare_arms(&arm_specs, &syncer, &repository)?;
     let remote_command = render_remote_command(&args.command);
 
     let run_id = request
@@ -60,11 +60,22 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
         ManifestMode::Compare,
         RequestRecord::from_request(&request),
     );
-    manifest.sources = staged
-        .iter()
-        .map(|arm| arm.source.identity().clone())
-        .collect();
+    // The manifest exists before staging so an invalid ref or missing source
+    // still leaves a record of the failure it caused.
+    let staged = match stage_compare_arms(&arm_specs, &syncer, &repository, &mut manifest) {
+        Ok(staged) => staged,
+        Err(err) => {
+            manifest.set_outcome(RunStatus::Failed, Some(1), Some(err.to_string()));
+            return match write_manifest(&args.manifest, &manifest) {
+                Ok(()) => Err(err),
+                Err(manifest_err) => Err(CliError::Manifest(format!(
+                    "{err}; additionally, the manifest could not be written: {manifest_err}"
+                ))),
+            };
+        }
+    };
 
+    RunRecorder::new(&mut manifest, args.command.clone()).record_request(&request, syncer.config());
     let orchestrator = RunOrchestrator::new(backend, syncer)
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
         .with_gate(run_gate(&request));
@@ -103,21 +114,27 @@ fn stage_compare_arms(
     arms: &[CompareArmSpec],
     syncer: &Syncer<DeadlineCommandRunner>,
     repository: &camino::Utf8Path,
+    manifest: &mut RunManifest,
 ) -> Result<Vec<PairedArm>, CliError> {
-    arms.iter()
-        .map(|arm| {
-            let source = match &arm.source {
-                CompareArmSource::Ref(reference) => {
-                    mriya::provenance::stage_ref(repository, reference, syncer.runner())
-                        .map_err(|err| CliError::Provenance(err.to_string()))?
-                }
-                CompareArmSource::WorkingTree(path) => stage_working_tree(path, syncer)
-                    .map_err(|err| CliError::Provenance(err.to_string()))?,
-            };
-            Ok(PairedArm {
-                name: arm.name.clone(),
-                source,
-            })
-        })
-        .collect()
+    let mut staged = Vec::with_capacity(arms.len());
+    for arm in arms {
+        let source = match &arm.source {
+            CompareArmSource::Ref(reference) => {
+                mriya::provenance::stage_ref(repository, reference, syncer.runner())
+                    .map_err(|err| CliError::Provenance(err.to_string()))?
+            }
+            CompareArmSource::WorkingTree(path) => stage_working_tree(path, syncer)
+                .map_err(|err| CliError::Provenance(err.to_string()))?,
+        };
+        // Record each completed arm as it finishes, so a failure on the
+        // second arm still leaves the first arm's facts in the manifest.
+        let mut identity = source.identity().clone();
+        identity.arm = Some(arm.name.clone());
+        manifest.sources.push(identity);
+        staged.push(PairedArm {
+            name: arm.name.clone(),
+            source,
+        });
+    }
+    Ok(staged)
 }

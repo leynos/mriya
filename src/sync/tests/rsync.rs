@@ -183,6 +183,79 @@ fn a_failed_remote_directory_creation_is_an_error() {
     assert!(error.to_string().contains("not a directory"), "{error}");
 }
 
+/// A destination that begins with `-` must follow the operand terminator.
+///
+/// Without `--`, rsync reads such a path as an option and can exit zero
+/// without transferring anything, which would make the recorded digest
+/// describe a tree that never reached the instance.
+#[test]
+fn an_option_shaped_destination_follows_the_terminator() {
+    let runner = ScriptedRunner::new();
+    let syncer = Syncer::new(base_config(), runner).expect("config should validate");
+    let source_dir = TempDir::new().expect("temp dir");
+    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("-edest"),
+    };
+
+    let args = syncer
+        .build_rsync_args(&source, &destination, RsyncFilter::Exact)
+        .expect("args should build");
+    let operands = args
+        .iter()
+        .skip_while(|arg| arg.to_string_lossy() != "--")
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        operands
+            .first()
+            .map(|arg| arg.to_string_lossy().into_owned()),
+        Some(String::from("--")),
+        "the terminator must precede the operands: {args:?}"
+    );
+    assert_eq!(
+        operands
+            .last()
+            .map(|arg| arg.to_string_lossy().into_owned()),
+        Some(String::from("-edest")),
+        "the option-shaped destination must be the final operand: {args:?}"
+    );
+}
+
+/// A remote transfer must put its operand terminator immediately before the
+/// paths, after `--rsh` and its value.
+#[test]
+fn a_remote_transfer_terminates_options_after_the_remote_shell() {
+    let runner = ScriptedRunner::new();
+    let syncer = Syncer::new(base_config(), runner).expect("config should validate");
+    let source_dir = TempDir::new().expect("temp dir");
+    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
+    let destination = SyncDestination::Remote {
+        user: String::from("ubuntu"),
+        host: String::from("1.2.3.4"),
+        port: 22,
+        path: Utf8PathBuf::from("/remote/path"),
+    };
+
+    let args = syncer
+        .build_rsync_args(&source, &destination, RsyncFilter::Exact)
+        .expect("args should build");
+    let values = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+
+    let rsh_index = values
+        .iter()
+        .position(|arg| arg == "--rsh")
+        .expect("the remote shell flag");
+    assert_eq!(
+        values.get(rsh_index + 2).map(String::as_str),
+        Some("--"),
+        "the terminator must follow the remote shell value: {values:?}"
+    );
+}
+
 #[test]
 fn the_remote_shell_quotes_an_identity_path_with_spaces() {
     let mut config = base_config();

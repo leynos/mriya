@@ -3,7 +3,54 @@
 //! This module centralizes the clap parser structures so both the main binary
 //! and the build script can reuse them when generating the manual page.
 
+use std::{
+    convert::Infallible,
+    str::FromStr,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
 use clap::{Args, Parser};
+
+/// One arm flag value together with the position it appeared at.
+///
+/// The two arm flags are separate clap collections, so clap does not preserve
+/// their interleaving. Each value is stamped with a monotonic position as it is
+/// parsed, which restores the declaration order the plan makes meaningful:
+/// that order decides which arm is A and which is B.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct OrderedArm {
+    /// Position of this flag among every arm flag on the command line.
+    pub(crate) order: usize,
+    /// The raw `NAME=VALUE` text.
+    pub(crate) text: String,
+}
+
+impl OrderedArm {
+    /// Wraps `text` with the next position, for tests and programmatic callers.
+    #[must_use]
+    pub(crate) fn new(text: impl Into<String>) -> Self {
+        Self {
+            order: next_arm_position(),
+            text: text.into(),
+        }
+    }
+}
+
+impl FromStr for OrderedArm {
+    type Err = Infallible;
+
+    /// Records the declaration position of one `NAME=VALUE` arm flag.
+    ///
+    /// Nothing is rejected here: a malformed body becomes the named override
+    /// error from `parse_compare_arms` rather than a clap usage message.
+    fn from_str(text: &str) -> Result<Self, Self::Err> { Ok(Self::new(text)) }
+}
+
+/// Returns the next position in the command-line arm sequence.
+fn next_arm_position() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Top-level CLI for the `mriya` binary.
 #[derive(Debug, Parser)]
@@ -79,11 +126,14 @@ pub(crate) struct CompareCommand {
     #[command(flatten)]
     pub(crate) overrides: RunOverrides,
     /// Add a Git-ref arm as `NAME=REF`; supply exactly two arms in total.
+    ///
+    /// The order of `--ref` and `--source` flags together defines arm A and
+    /// arm B, so the schedule alternates in the order the caller declared.
     #[arg(long = "ref", value_name = "NAME=REF")]
-    pub(crate) refs: Vec<String>,
+    pub(crate) refs: Vec<OrderedArm>,
     /// Add a working-tree arm as `NAME=PATH`; supply exactly two arms in total.
     #[arg(long = "source", value_name = "NAME=PATH")]
-    pub(crate) sources: Vec<String>,
+    pub(crate) sources: Vec<OrderedArm>,
     /// Repository used to resolve `--ref` arms.
     #[arg(long, value_name = "PATH", default_value = ".")]
     pub(crate) repo: String,
