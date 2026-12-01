@@ -273,6 +273,8 @@ mod create_flow;
 
 mod create_flow_recovery;
 
+mod create_flow_user_data;
+
 mod create_from_image;
 
 mod create_power;

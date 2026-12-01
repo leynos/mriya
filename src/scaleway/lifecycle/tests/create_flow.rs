@@ -26,7 +26,7 @@ use crate::{
 pub(super) const REQUEST_ZONE: &str = "fr-par-2";
 
 /// A request for a 20 GB Block Storage root in [`REQUEST_ZONE`].
-fn request() -> InstanceRequest {
+pub(super) fn request() -> InstanceRequest {
     InstanceRequest::builder()
         .image_label("Ubuntu 24.04 Noble Numbat")
         .instance_type("DEV1-S")
@@ -88,7 +88,7 @@ pub(super) fn image_page() -> Reply {
 pub(super) fn empty_image_page() -> Reply { Reply::new(200, String::from(r#"{"images":[]}"#)) }
 
 /// The recorded SBS-rooted create response.
-fn created_response() -> Reply {
+pub(super) fn created_response() -> Reply {
     Reply::new(
         201,
         include_str!("fixtures/create-server-sbs-recorded.json").to_owned(),
@@ -126,7 +126,7 @@ pub(super) fn truncated_create_response() -> Reply {
 }
 
 /// The Block Storage read for the recorded root.
-fn block_volume_reply() -> Reply {
+pub(super) fn block_volume_reply() -> Reply {
     Reply::new(
         200,
         String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
@@ -134,7 +134,7 @@ fn block_volume_reply() -> Reply {
 }
 
 /// The power-on response.
-fn power_on_reply() -> Reply { Reply::new(202, String::from("{}")) }
+pub(super) fn power_on_reply() -> Reply { Reply::new(202, String::from("{}")) }
 
 /// The delete response for a cleanup outcome.
 pub(super) fn delete_reply(status: u16) -> Reply {
