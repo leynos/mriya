@@ -179,6 +179,68 @@ fn an_orphan_attached_to_a_surviving_server_is_not_reclaimed() {
 }
 
 #[test]
+fn an_orphan_attached_to_a_non_expired_server_is_not_reclaimed() {
+    let runner = ScriptedRunner::new();
+    // The only server is a live Mriya instance, so nothing is deleted.
+    runner.push_output(
+        Some(0),
+        crate::test_support::json_servers(&[(
+            "srv-live",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-9999"],
+        )]),
+        "",
+    );
+    runner.push_output(
+        Some(0),
+        crate::test_support::json_servers(&[(
+            "srv-live",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-9999"],
+        )]),
+        "",
+    );
+    queue_detail(&runner);
+    queue_volumes(
+        &runner,
+        &[
+            (
+                "vol-root",
+                "fr-par-1",
+                &["mriya", "ephemeral", "mriya-expires-100"],
+            ),
+            (
+                "vol-orphan",
+                "fr-par-1",
+                &["mriya", "ephemeral", "mriya-expires-100"],
+            ),
+        ],
+    );
+    queue_volumes(&runner, &[]);
+    runner.push_success();
+    queue_no_volumes(&runner);
+
+    let summary = janitor(&runner)
+        .sweep()
+        .expect("the unrelated orphan should be reclaimed");
+
+    assert_eq!(summary.matched_volumes, 1);
+    assert_eq!(summary.deleted_volumes, 1);
+    assert!(
+        !runner.invocations().iter().any(|call| call
+            .args
+            .iter()
+            .any(|arg| arg.to_string_lossy() == "vol-root")
+            && call
+                .args
+                .iter()
+                .any(|arg| arg.to_string_lossy() == "delete")),
+        "a volume attached to a live server must not be deleted: {:?}",
+        runner.invocations()
+    );
+}
+
+#[test]
 fn a_later_sweep_reports_the_owner_from_the_volume_tag() {
     let runner = ScriptedRunner::new();
     queue_empty_servers(&runner);

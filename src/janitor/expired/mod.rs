@@ -104,12 +104,21 @@ impl<R: CommandRunner> Janitor<R> {
             }
         }
 
-        let remaining_list = self.remaining_expired_servers(now)?;
-        let remaining_servers = remaining_list.iter().map(server_label).collect::<Vec<_>>();
-        // A tagged root can belong to a server whose deletion failed or was
-        // interrupted. Read the survivors' attachments so an unrelated tagged
+        let after = self.list_servers()?;
+        let remaining_servers = after
+            .iter()
+            .filter(|server| is_expired_server(server, now))
+            .map(server_label)
+            .collect::<Vec<_>>();
+        // A tagged root can belong to any surviving Mriya server, not only an
+        // expired one: read every survivor's attachments so an unrelated
         // orphan can still be reclaimed while an attached root is protected.
-        let (attached, attachments_known) = self.attached_volumes(&remaining_list);
+        let protected = after
+            .iter()
+            .filter(|server| has_tag(&server.tags, "mriya"))
+            .cloned()
+            .collect::<Vec<_>>();
+        let (attached, attachments_known) = self.attached_volumes(&protected);
         let context = ReclaimContext {
             roots: &root_volumes,
             attached: &attached,
@@ -169,18 +178,6 @@ impl<R: CommandRunner> Janitor<R> {
             resource_ids,
             message,
         })
-    }
-
-    /// Lists the expired servers that survived the sweep.
-    fn remaining_expired_servers(
-        &self,
-        now_unix_seconds: u64,
-    ) -> Result<Vec<ScwServer>, JanitorError> {
-        Ok(self
-            .list_servers()?
-            .into_iter()
-            .filter(|server| is_expired_server(server, now_unix_seconds))
-            .collect())
     }
 
     /// Detaches the cache volumes then deletes one expired server.
