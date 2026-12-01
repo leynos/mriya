@@ -106,7 +106,7 @@ pub use run::{
     RunStop,
     ScheduledInvocation,
 };
-pub use scaleway::{ScalewayBackend, ScalewayBackendError};
+pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,
@@ -120,3 +120,5 @@ pub use sync::{
     Syncer,
 };
 pub use volume::{VolumeBackend, VolumeHandle, VolumeRequest};
+// weave: run 'weave explain src/lib.rs' for per-hunk detail, 'weave check' to verify your
+// resolution

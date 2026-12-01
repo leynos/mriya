@@ -1,10 +1,12 @@
 //! Scaleway backend implementation of the instance lifecycle.
 
 mod backend_impl;
+mod boot_volume_mismatch;
 mod create_flow;
 mod error;
 mod lifecycle;
 mod types;
+mod unreadable_create;
 mod volume;
 mod volume_type;
 
@@ -32,6 +34,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub use error::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails, ScalewayBackendError};
+pub use unreadable_create::UnreadableCreateResponseDetails;
 pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider_id};
 
 /// Backend that provisions instances through the Scaleway Instances API.

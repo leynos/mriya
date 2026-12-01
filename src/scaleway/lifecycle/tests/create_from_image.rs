@@ -24,10 +24,10 @@ const IMAGE_BYTES: u64 = 1_000_000_000;
 
 /// A successful create response the decoder accepts.
 fn created_reply() -> Reply {
-    Reply {
-        status: 201,
-        body: String::from(r#"{"server":{"id":"srv-1","state":"stopped"}}"#),
-    }
+    Reply::new(
+        201,
+        String::from(r#"{"server":{"id":"srv-1","state":"stopped"}}"#),
+    )
 }
 
 /// Scenario: an image kind selects a storage type that the POST carries.

@@ -33,7 +33,7 @@ fn request_with_cache() -> InstanceRequest {
 }
 
 /// A stopped local-server response that the provider will power on.
-fn power_on_server() -> Result<crate::scaleway::lifecycle::created_server::CreatedServer> {
+fn power_on_server() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
     serde_json::from_value(serde_json::json!({
         "id": "srv-1",
         "state": "stopped",
@@ -60,26 +60,16 @@ fn local_plan() -> BootVolumePlan {
 }
 
 /// A successful reply with an empty body.
-fn ok() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from("{}"),
-    }
-}
+fn ok() -> Reply { Reply::new(200, String::from("{}")) }
 
 /// A provider rejection.
-fn rejected() -> Reply {
-    Reply {
-        status: 500,
-        body: String::from(r#"{"message":"boom"}"#),
-    }
-}
+fn rejected() -> Reply { Reply::new(500, String::from(r#"{"message":"boom"}"#)) }
 
 /// The instance read the detach performs to preserve the root entry.
 fn instance_read() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+    Reply::new(
+        200,
+        serde_json::json!({
             "server": {
                 "id": "srv-1",
                 "state": "stopped",
@@ -94,7 +84,7 @@ fn instance_read() -> Reply {
             }
         })
         .to_string(),
-    }
+    )
 }
 
 /// Scenario: the provider refuses the power-on after the cache is attached.

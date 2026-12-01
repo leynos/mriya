@@ -3,18 +3,16 @@
 //!
 //! Keeping the endpoint private lets tests substitute a loopback API without
 //! altering global environment variables or calling the live provider. The
-//! instance read, list, delete, power-on, create, and volume paths all format
-//! their URL from `instance_api_base` for the same reason: the SDK's own
-//! helpers hard-code the production host, which leaves the caller unreachable
-//! from a test. Image lookup is the one exception; it still delegates to
-//! `ScalewayListInstanceImagesBuilder` on the SDK client and is covered by the
-//! pure selection cases instead.
+//! instance read, list, delete, power-on, create, image lookup, and volume
+//! paths all format their URL from `instance_api_base` for the same reason:
+//! the SDK's own helpers hard-code the production host, which leaves the
+//! caller unreachable from a test.
 
 use reqwest::{RequestBuilder, Response};
 use scaleway_rs::{ScalewayApiError, ScalewayError};
 use serde::Deserialize;
 
-use super::created_server::CreatedServer;
+use super::create::CreatedServer;
 use crate::{
     backend::InstanceHandle,
     scaleway::{ScalewayBackend, ScalewayBackendError, types::Zone},
@@ -22,9 +20,10 @@ use crate::{
 
 /// Response page from the list-servers call.
 ///
-/// Servers are decoded with the same minimal model creation uses, because the
-/// SDK's `ScalewayInstance` requires a non-optional size on every volume entry
-/// and the provider reports a null size for an attached Block Storage volume.
+/// Servers are decoded with the same local model creation uses. The SDK's
+/// `ScalewayInstance` requires a `name` and a numeric `size` on every volume
+/// entry, but an SBS root omits `name` and reports `size: null`; the local
+/// model keeps volume entries raw until a caller selects the one it needs.
 ///
 /// # Examples
 ///

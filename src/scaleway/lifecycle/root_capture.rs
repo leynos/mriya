@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::super::{BootVolumeMismatchDetails, ScalewayBackend, ScalewayBackendError};
 use crate::{
     boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeType, RootVolume},
-    scaleway::lifecycle::created_server::CreatedServer,
+    scaleway::lifecycle::create::CreatedServer,
 };
 
 /// The subset of a Block Storage volume that root capture reads.
@@ -44,12 +44,12 @@ impl ScalewayBackend {
     ///
     /// # Errors
     ///
-    /// Returns [`ScalewayBackendError::VolumeNotFound`] when the response
+    /// Returns [`ScalewayBackendError::BootVolumeMismatch`] when the response
     /// carries no bootable volume, an
-    /// [`ScalewayBackendError::BootVolumeInvalid`] when the reported type is
-    /// not one this backend models, or
-    /// [`ScalewayBackendError::BlockVolumeReadFailed`] when the Block Storage
-    /// read fails.
+    /// [`ScalewayBackendError::BootVolumeInvalid`] when the selected entry
+    /// cannot be decoded or its reported type is not one this backend models,
+    /// or [`ScalewayBackendError::BlockVolumeReadFailed`] when the Block
+    /// Storage read fails.
     ///
     /// For example, a local 10 GB root yields that identifier, `l_ssd`, and
     /// `10_000_000_000` bytes.
@@ -59,13 +59,22 @@ impl ScalewayBackend {
         server: &CreatedServer,
     ) -> Result<RootVolume, ScalewayBackendError> {
         let instance_id = server.id.as_str();
-        let (_, volume) = server.boot_volume().ok_or_else(|| {
-            ScalewayBackendError::BootVolumeMismatch(Box::new(BootVolumeMismatchDetails::Missing {
-                instance_id: instance_id.to_owned(),
-            }))
-        })?;
+        let (_, volume) = server
+            .boot_volume()
+            .map_err(|error| ScalewayBackendError::BootVolumeInvalid {
+                message: format!(
+                    "instance {instance_id} boot volume could not be decoded: {error}"
+                ),
+            })?
+            .ok_or_else(|| {
+                ScalewayBackendError::BootVolumeMismatch(Box::new(
+                    BootVolumeMismatchDetails::Missing {
+                        instance_id: instance_id.to_owned(),
+                    },
+                ))
+            })?;
 
-        let volume_type = super::create::reported_volume_type(volume).ok_or_else(|| {
+        let volume_type = super::create::reported_volume_type(&volume).ok_or_else(|| {
             ScalewayBackendError::BootVolumeInvalid {
                 message: format!(
                     "instance {instance_id} root volume {} reports unknown type {:?}",
