@@ -121,11 +121,19 @@ impl WrapperChannel {
     /// Classifies one result produced by this wrapper.
     pub fn classify(&self, code: Option<i32>, stderr: &str) -> crate::sync::WrapperOutcome {
         // Only the wrapper's own nonce is trusted; the status alone is not
-        // enough because a workload can choose any status it likes.
-        if stderr.contains(&self.failure_marker) {
+        // enough because a workload can choose any status it likes. An
+        // unbounded channel has no markers, and an empty needle must never
+        // match every result.
+        if !self.failure_marker.is_empty() && stderr.contains(&self.failure_marker) {
             return crate::sync::WrapperOutcome::WrapperFailed;
         }
-        if code == Some(WRAPPER_TIMEOUT_EXIT_STATUS) && stderr.contains(&self.deadline_marker) {
+        if code != Some(WRAPPER_TIMEOUT_EXIT_STATUS) {
+            return crate::sync::WrapperOutcome::WorkloadFinished;
+        }
+        if self.deadline_marker.is_empty() {
+            return crate::sync::WrapperOutcome::WorkloadFinished;
+        }
+        if stderr.contains(&self.deadline_marker) {
             return crate::sync::WrapperOutcome::DeadlineExceeded;
         }
         crate::sync::WrapperOutcome::WorkloadFinished

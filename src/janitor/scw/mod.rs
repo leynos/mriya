@@ -258,16 +258,19 @@ fn partition_volumes(volume_set: super::types::VolumeSet) -> ServerVolumes {
     match volume_set {
         super::types::VolumeSet::Map(by_index) => partition_volume_map(by_index),
         super::types::VolumeSet::List(list) => {
-            let root = list
-                .iter()
-                .find(|volume| volume.boot)
-                .map(|volume| volume.id.clone());
+            let root_entry = list.iter().find(|volume| volume.boot);
+            let root = root_entry.map(|volume| volume.id.clone());
+            let root_type = root_entry.and_then(|volume| volume.volume_type.clone());
             let non_root = list
                 .into_iter()
                 .filter(|volume| Some(&volume.id) != root.as_ref())
                 .map(|volume| volume.id)
                 .collect();
-            ServerVolumes { root, non_root }
+            ServerVolumes {
+                root,
+                root_type,
+                non_root,
+            }
         }
     }
 }
@@ -278,17 +281,22 @@ fn partition_volume_map(
 ) -> ServerVolumes {
     let mut entries: Vec<(String, super::types::VolumeRef)> = volumes.into_iter().collect();
     entries.sort_by(|left, right| compare_indexes(&left.0, &right.0));
-    let root = entries
+    let root_entry = entries
         .iter()
         .find(|(_, volume)| volume.boot)
-        .or_else(|| entries.iter().find(|(index, _)| index == "0"))
-        .map(|(_, volume)| volume.id.clone());
+        .or_else(|| entries.iter().find(|(index, _)| index == "0"));
+    let root = root_entry.map(|(_, volume)| volume.id.clone());
+    let root_type = root_entry.and_then(|(_, volume)| volume.volume_type.clone());
     let non_root = entries
         .into_iter()
         .filter(|(_, volume)| Some(&volume.id) != root.as_ref())
         .map(|(_, volume)| volume.id)
         .collect();
-    ServerVolumes { root, non_root }
+    ServerVolumes {
+        root,
+        root_type,
+        non_root,
+    }
 }
 
 /// Orders attachment indexes numerically, with non-numeric keys last.

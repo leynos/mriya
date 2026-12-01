@@ -232,9 +232,17 @@ where
         inputs: &RunInputs<'_>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
         let observed = self.execute_observed(inputs).await?;
-        if observed.output.wrapper == crate::sync::WrapperOutcome::DeadlineExceeded {
-            let stop = self.gate.stop().unwrap_or(RunStop::Expired);
-            return Err(stop.into_error(stop.message("during the workload")));
+        match observed.output.wrapper {
+            crate::sync::WrapperOutcome::DeadlineExceeded => {
+                let stop = self.gate.stop().unwrap_or(RunStop::Expired);
+                return Err(stop.into_error(stop.message("during the workload")));
+            }
+            crate::sync::WrapperOutcome::WrapperFailed => {
+                return Err(RunError::WrapperFailed {
+                    message: String::from("the guest deadline wrapper could not run the workload"),
+                });
+            }
+            crate::sync::WrapperOutcome::WorkloadFinished => {}
         }
         Ok(observed.output)
     }
@@ -285,14 +293,23 @@ where
         match result {
             Ok(observed) => {
                 let exit_code = observed.output.exit_code;
-                // The bounded wrapper reports a sentinel status when `timeout`
-                // stopped the workload, so recording that as the workload's
-                // own failure would blame the wrong party.
-                if observed.output.wrapper == crate::sync::WrapperOutcome::DeadlineExceeded {
-                    let stop = self.gate.stop().unwrap_or(RunStop::Expired);
-                    let message = stop.message("during the workload");
-                    recorder.finish(stop.status(), Some(1), Some(message.clone()));
-                    return Err(stop.into_error(message));
+                // The bounded wrapper reports its own outcome separately from
+                // the workload's status, so neither a deadline stop nor a
+                // wrapper failure is recorded as the workload's failure.
+                match observed.output.wrapper {
+                    crate::sync::WrapperOutcome::DeadlineExceeded => {
+                        let stop = self.gate.stop().unwrap_or(RunStop::Expired);
+                        let message = stop.message("during the workload");
+                        recorder.finish(stop.status(), Some(1), Some(message.clone()));
+                        return Err(stop.into_error(message));
+                    }
+                    crate::sync::WrapperOutcome::WrapperFailed => {
+                        let message =
+                            String::from("the guest deadline wrapper could not run the workload");
+                        recorder.finish(RunStatus::Failed, None, Some(message.clone()));
+                        return Err(RunError::WrapperFailed { message });
+                    }
+                    crate::sync::WrapperOutcome::WorkloadFinished => {}
                 }
                 let status = if exit_code == Some(0) {
                     RunStatus::Completed

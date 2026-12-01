@@ -72,6 +72,12 @@ where
         /// Why teardown failed.
         message: String,
     },
+    /// Raised when the guest-side deadline wrapper could not run the workload.
+    #[error("the guest deadline wrapper failed: {message}")]
+    WrapperFailed {
+        /// What the wrapper reported.
+        message: String,
+    },
     /// Raised when a comparison was asked to run with an unusable arm set.
     #[error("invalid comparison: {message}")]
     InvalidCompare {
@@ -136,6 +142,7 @@ where
             | Self::Remote { .. }
             | Self::Teardown(_)
             | Self::TeardownAfterWorkload { .. }
+            | Self::WrapperFailed { .. }
             | Self::InvalidCompare { .. } => RunStatus::Failed,
         }
     }
@@ -164,9 +171,32 @@ where
             Self::TeardownAfterWorkload { exit_code, message } => format!(
                 "the workload exited with status {exit_code} and teardown also failed: {message}"
             ),
-            Self::InvalidCompare { message }
+            Self::WrapperFailed { message }
+            | Self::InvalidCompare { message }
             | Self::Interrupted { message }
             | Self::Expired { message } => message.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Error classification.
+
+    use super::RunError;
+    use crate::provenance::RunStatus;
+
+    #[test]
+    fn a_wrapper_failure_is_a_failed_run() {
+        let err: RunError<crate::backend::BackendError> = RunError::WrapperFailed {
+            message: String::from("the deadline wrapper could not start"),
+        };
+
+        assert_eq!(err.status(), RunStatus::Failed);
+        assert!(
+            err.manifest_message().contains("could not start"),
+            "{}",
+            err.manifest_message()
+        );
     }
 }

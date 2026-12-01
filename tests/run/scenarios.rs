@@ -10,6 +10,11 @@ use super::test_helpers::{RunContextResult, run_context_result};
 )]
 fn scenario_propagate_exit_codes(run_context_result: RunContextResult) { drop(run_context_result); }
 
+#[scenario(path = "tests/features/run.feature", name = "Cancel during readiness")]
+fn scenario_cancel_during_readiness(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
 #[scenario(
     path = "tests/features/run.feature",
     name = "Surface sync failures and still teardown"

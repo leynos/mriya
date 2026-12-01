@@ -33,6 +33,8 @@ pub struct ScwVolume {
 pub(super) struct ServerVolumes {
     /// Identifier of the volume the instance boots from, when reported.
     pub(super) root: Option<String>,
+    /// Provider type of the boot volume, when reported.
+    pub(super) root_type: Option<String>,
     /// Every other attached volume, in report order.
     pub(super) non_root: Vec<String>,
 }
@@ -73,6 +75,9 @@ pub(super) enum VolumeSet {
 pub(super) struct VolumeRef {
     /// Provider identifier of the volume.
     pub(super) id: String,
+    /// Provider volume type, when reported.
+    #[serde(default)]
+    pub(super) volume_type: Option<String>,
     /// True for the entry the instance boots from.
     #[serde(default)]
     pub(super) boot: bool,

@@ -46,6 +46,15 @@ fn host_probe_reports_a_cpu(
     Ok(Ok(run_context))
 }
 
+#[given("the run is cancelled during readiness")]
+fn cancel_during_readiness(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let mut run = run_context_result?;
+    run.cancel_on_ready = true;
+    Ok(Ok(run))
+}
+
 #[when("I orchestrate a recorded run for \"{command}\"")]
 fn recorded_run(
     run_context_result: RunContextResult,
@@ -97,6 +106,11 @@ fn orchestrator_for(
         .map_err(StepError::from)?;
     let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
         RunOrchestrator::new(run_context.backend.clone(), syncer);
+    if run_context.cancel_on_ready {
+        let cancellation = mriya::Cancellation::new();
+        run_context.backend.cancel_on_ready(cancellation.clone());
+        orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
+    }
     if let Some(interval) = run_context.cloud_init_poll_interval_override {
         orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
     }
@@ -224,6 +238,37 @@ fn check_completed(manifest: &RunManifest) -> Result<(), StepError> {
     } else {
         Err(StepError::Assertion(String::from(
             "teardown was recorded as failed",
+        )))
+    }
+}
+
+#[then("the recorded manifest status is \"{status}\"")]
+fn recorded_manifest_status(
+    run_context_result: &RunContextResult,
+    status: String,
+) -> Result<(), StepError> {
+    let expected = match status.as_str() {
+        "interrupted" => RunStatus::Interrupted,
+        "expired" => RunStatus::Expired,
+        "completed" => RunStatus::Completed,
+        "failed" => RunStatus::Failed,
+        other => {
+            return Err(StepError::Assertion(format!(
+                "unknown manifest status `{other}`"
+            )));
+        }
+    };
+    let run_context = context(run_context_result)?;
+    let manifest = run_context
+        .manifest
+        .as_ref()
+        .ok_or_else(|| StepError::Assertion(String::from("no manifest was recorded")))?;
+    if manifest.outcome.status == expected {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected manifest status {expected:?}, got {:?}",
+            manifest.outcome.status
         )))
     }
 }

@@ -69,6 +69,17 @@ where
         let networking = self
             .wait_for_ready_or_destroy(&handle, recorder.as_deref_mut())
             .await?;
+        // A signal during readiness must not be followed by a host probe.
+        if let Some(stop) = self.gate.stop() {
+            let message = self
+                .destroy_with_note(
+                    &handle,
+                    &stop.message("after readiness"),
+                    recorder.as_deref_mut(),
+                )
+                .await;
+            return Err(stop.into_error(message));
+        }
         if let Some(active) = recorder.as_deref_mut() {
             let probe = probe_host(&self.syncer, &networking);
             active.record_ready();

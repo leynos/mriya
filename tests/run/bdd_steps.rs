@@ -192,6 +192,11 @@ fn orchestrator_for(
         .map_err(StepError::from)?;
     let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
         RunOrchestrator::new(run_context.backend.clone(), syncer);
+    if run_context.cancel_on_ready {
+        let cancellation = mriya::Cancellation::new();
+        run_context.backend.cancel_on_ready(cancellation.clone());
+        orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
+    }
     if let Some(interval) = run_context.cloud_init_poll_interval_override {
         orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
     }
@@ -229,7 +234,8 @@ where
         mriya::RunError::Teardown(_) | mriya::RunError::TeardownAfterWorkload { .. } => {
             RunFailureKind::Teardown
         }
-        mriya::RunError::InvalidCompare { .. }
+        mriya::RunError::WrapperFailed { .. }
+        | mriya::RunError::InvalidCompare { .. }
         | mriya::RunError::Interrupted { .. }
         | mriya::RunError::Expired { .. } => RunFailureKind::Other,
     }

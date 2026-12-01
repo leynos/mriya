@@ -314,6 +314,20 @@ where
         match result {
             Ok(output) if output.exit_code == Some(0) => Ok(None),
             Ok(output) => {
+                if output.wrapper == crate::sync::WrapperOutcome::WrapperFailed {
+                    let reason = format!(
+                        "the guest deadline wrapper failed with status {:?}",
+                        output.exit_code
+                    );
+                    let message = self
+                        .destroy_with_note(
+                            invocation.resources.handle,
+                            &reason,
+                            Some(&mut *recorder),
+                        )
+                        .await;
+                    return Err(RunError::WrapperFailed { message });
+                }
                 // The wrapper reports its own sentinel status and a stderr
                 // marker when `timeout` stopped the workload, so a workload
                 // that exits with the same number is still a command failure.

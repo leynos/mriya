@@ -469,13 +469,16 @@ and recorded in a versioned JSON manifest.
   selects past-expiry instances, stops the guest, detaches their non-root
   volumes so retained caches survive, deletes the server, and re-lists servers
   and root volumes, exiting non-zero on any residual resource. A server whose
-  root is the configured excluded volume is skipped. A root volume that
-  survives the server delete is reclaimed by that sweep from the boot-volume
-  identifier it observed before deletion; a residual that cannot be reclaimed
-  is reported with the owning `mriya-run-<id>` tag. The provider expiry tag is
-  the local deadline plus a ten-minute grace period, so a scheduled sweep
-  cannot race the process's own teardown. `--dry-run` reports without deleting
-  in either sweep mode.
+  root is the configured excluded volume is skipped. The boot volume is tagged
+  with the run's ownership tags before the server is deleted, and a later sweep
+  reclaims any tagged orphan volume it lists even when the server is gone. A
+  root volume that survives the server delete is reclaimed by that sweep from
+  the boot-volume identifier it observed; a residual that cannot be reclaimed
+  is reported with the owning `mriya-run-<id>` tag. The excluded volume is
+  never selected, and a dry run reports the orphan volumes it would delete. The
+  provider expiry tag is the local deadline plus a ten-minute grace period, so
+  a scheduled sweep cannot race the process's own teardown. `--dry-run` reports
+  without deleting in either sweep mode.
 
 ### Scaleway HTTP boundary decision (15 October 2026)
 

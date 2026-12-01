@@ -33,6 +33,8 @@ fn script_successful_expired_sweep(runner: &ScriptedRunner) {
     runner.push_output(Some(0), expired_server_detail(), "");
     runner.push_success();
     runner.push_success();
+    // Tag the root before the server is deleted.
+    runner.push_success();
     runner.push_success();
     runner.push_output(Some(0), json_servers(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
@@ -49,10 +51,11 @@ fn assert_stopped_then_detached_before_delete(runner: &ScriptedRunner) {
     };
     let stop = position_of("stop").expect("a stop call");
     let detach = position_of("detach-volume").expect("a detach call");
+    let tag = position_of("update").expect("a root tag call");
     let delete = position_of("delete").expect("a delete call");
     assert!(
-        stop < detach && detach < delete,
-        "expected stop, detach, delete order, got {stop}, {detach}, {delete}"
+        stop < detach && detach < tag && tag < delete,
+        "expected stop, detach, tag, delete order, got {stop}, {detach}, {tag}, {delete}"
     );
     assert!(
         invocations.get(detach).is_some_and(|call| call
@@ -204,14 +207,55 @@ fn expired_sweep_dry_run_reports_without_deleting() {
         )]),
         "",
     );
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
 
     let janitor = Janitor::new(cfg, runner.clone());
     let summary = janitor.sweep().expect("the dry run should succeed");
 
     assert_eq!(summary.matched_servers, 1);
     assert_eq!(summary.deleted_servers, 0);
+    assert_eq!(summary.matched_volumes, 0);
     assert!(summary.dry_run);
-    assert_eq!(runner.invocations().len(), 1, "a dry run only lists");
+    assert_eq!(
+        runner.invocations().len(),
+        3,
+        "a dry run lists servers and both volume families"
+    );
+}
+
+#[test]
+fn a_dry_run_reports_tagged_orphan_volumes_without_deleting() {
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000)
+        .with_dry_run(true);
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(
+        Some(0),
+        json_volumes(&[(
+            "vol-orphan",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )]),
+        "",
+    );
+    runner.push_output(Some(0), json_volumes(&[]), "");
+
+    let janitor = Janitor::new(cfg, runner.clone());
+    let summary = janitor.sweep().expect("the dry run should succeed");
+
+    assert_eq!(summary.matched_servers, 0);
+    assert_eq!(summary.matched_volumes, 1);
+    assert!(summary.dry_run);
+    assert!(
+        !runner.invocations().iter().any(|call| call
+            .args
+            .iter()
+            .any(|arg| arg.to_string_lossy() == "delete")),
+        "a dry run must not delete the orphan"
+    );
 }
 
 #[test]

@@ -124,6 +124,25 @@ fn a_successful_workload_reports_zero() {
     assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
 }
 
+/// An unbounded command has no markers and must never be a wrapper failure.
+#[test]
+fn an_unbounded_result_is_a_workload_result() {
+    let channel = crate::sync::unbounded_channel("true");
+
+    assert_eq!(
+        channel.classify(Some(0), ""),
+        WrapperOutcome::WorkloadFinished
+    );
+    assert_eq!(
+        channel.classify(Some(252), "mriya: deadline wrapper failed"),
+        WrapperOutcome::WorkloadFinished
+    );
+    assert_eq!(
+        channel.classify(Some(251), "mriya: command lifetime exceeded "),
+        WrapperOutcome::WorkloadFinished
+    );
+}
+
 /// An exhausted budget starts no workload at all.
 #[test]
 fn an_expired_deadline_starts_nothing() {

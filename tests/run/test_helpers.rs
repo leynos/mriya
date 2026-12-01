@@ -34,6 +34,8 @@ pub struct RunContext {
     pub requested_command: Option<String>,
     /// The manifest a recorded scenario produced.
     pub manifest: Option<RunManifest>,
+    /// Whether the scenario cancels the run when readiness succeeds.
+    pub cancel_on_ready: bool,
     /// Keeps the staged source directory alive for the whole scenario.
     #[expect(dead_code, reason = "held only to keep the temporary directory alive")]
     pub(crate) source_tmp: std::sync::Arc<TempDir>,
@@ -113,6 +115,7 @@ pub fn build_run_context() -> RunContextResult {
         outcome: None,
         requested_command: None,
         manifest: None,
+        cancel_on_ready: false,
         source_tmp: std::sync::Arc::new(tmp_dir),
     })
 }

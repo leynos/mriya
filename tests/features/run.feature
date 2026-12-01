@@ -7,6 +7,13 @@ Feature: Remote execution via mriya run
     Then the run result exit code is "7"
     And the instance is destroyed
 
+  Scenario: Cancel during readiness
+    Given a ready backend and sync pipeline
+    And the run is cancelled during readiness
+    When I orchestrate a recorded run for "echo ok"
+    Then the recorded manifest status is "interrupted"
+    And the instance is destroyed
+
   Scenario: Surface sync failures and still teardown
     Given a ready backend and sync pipeline
     And sync fails with status "12"

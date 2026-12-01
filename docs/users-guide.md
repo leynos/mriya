@@ -745,7 +745,11 @@ survive, deletes the server with `with-ip=true`, `with-volumes=all`,
 exits non-zero if anything remains. A server whose root volume is the
 configured excluded volume is skipped rather than deleted. A server whose cache
 cannot be detached is skipped and reported rather than deleted with the cache.
-`--dry-run` reports the matched servers without deleting anything.
+Before a server is deleted, its boot volume is tagged with the run's ownership
+tags, so a root that survives (or a sweep that is interrupted after deleting
+the server) is still attributable; later sweeps reclaim tagged orphan volumes
+they list. `--dry-run` reports the matched servers and orphan volumes without
+deleting anything.
 
 <!-- tested-example: janitor-expired -->
 
@@ -981,9 +985,10 @@ listing it. That is the extent of the guarantee:
   addresses are not inventoried, so a residual volume or address will not be
   reported by this teardown path. See
   [issue #154](https://github.com/leynos/mriya/issues/154). The expiry sweep
-  does inventory the root volume it observed: a root that survives the server
-  delete is deleted by that recorded identifier in the same sweep, and a
-  remaining root is reported with the run tag that owned it.
+  does inventory the root volume it observed: the boot volume is tagged before
+  the server is deleted, a root that survives is deleted by that recorded
+  identifier in the same sweep, and a residual or later tagged orphan is
+  reported with the run tag that owned it.
 - If provisioning fails after the create request succeeded, the backend
   attempts to delete the server before returning the error, including a
   root-volume verification failure. It deliberately keeps the server, and names

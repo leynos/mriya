@@ -71,6 +71,8 @@ pub struct SweepSummary {
     pub deleted_servers: usize,
     /// Number of Block Storage volumes deleted during the sweep.
     pub deleted_volumes: usize,
+    /// Number of orphan volumes the sweep matched, deleted or reported.
+    pub matched_volumes: usize,
     /// Number of matched servers skipped because a volume could not be
     /// detached.
     pub skipped_servers: usize,
