@@ -53,8 +53,18 @@ fn store_for(dir: &TempDir) -> Result<ConfigStore, String> {
         .dotfile_name(DOTFILE_NAME)
         .project_file_name(PROJECT_FILE_NAME)
         .clear_project_roots()
-        .add_project_root(root)
+        .add_project_root(root.clone())
         .build();
+    // Prove confinement rather than assuming it: every candidate the store
+    // could select must sit inside the temporary directory, so a forced write
+    // cannot replace a developer's configuration.
+    for candidate in discovery.utf8_candidates() {
+        if !candidate.starts_with(&root) {
+            return Err(format!(
+                "discovery candidate escapes the fixture: {candidate}"
+            ));
+        }
+    }
     Ok(ConfigStore::with_discovery(discovery))
 }
 
