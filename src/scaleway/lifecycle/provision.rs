@@ -265,20 +265,85 @@ fn detach_hint(
             target.volume_id, target.zone
         )
     };
-    let Some(reference) = references
+    // Only an instance server can be asked to detach; use the first server
+    // reference that actually carries an ID, since an earlier blank one
+    // cannot name a command.
+    if let Some(reference) = references
         .iter()
-        .find(|reference| reference.resource_type.contains("server"))
-    else {
-        // Only an instance server can be asked to detach; a non-server
-        // reference cannot produce a runnable command.
-        return lookup();
-    };
-    if reference.resource_id.trim().is_empty() {
-        // A server reference without an ID cannot name a detach command.
-        return lookup();
+        .filter(|reference| reference.resource_type.contains("server"))
+        .find(|reference| !reference.resource_id.trim().is_empty())
+    {
+        return format!(
+            "detach it with `scw instance server detach-volume server-id={} volume-id={} zone={}`",
+            reference.resource_id, target.volume_id, target.zone
+        );
     }
-    format!(
-        "detach it with `scw instance server detach-volume server-id={} volume-id={} zone={}`",
-        reference.resource_id, target.volume_id, target.zone
-    )
+    lookup()
+}
+
+#[cfg(test)]
+mod hint_tests {
+    //! Unit tests for the attachment recovery hint.
+
+    use super::{PreflightTarget, detach_hint};
+    use crate::volume::VolumeReference;
+
+    /// Builds one reference.
+    fn reference(resource_type: &str, resource_id: &str) -> VolumeReference {
+        VolumeReference {
+            id: String::from("ref"),
+            resource_type: String::from(resource_type),
+            resource_id: String::from(resource_id),
+            status: String::from("attached"),
+        }
+    }
+
+    /// The target used by every case.
+    fn target() -> PreflightTarget<'static> {
+        PreflightTarget {
+            volume_id: "vol-1",
+            zone: "fr-par-1",
+            project_id: "project",
+        }
+    }
+
+    #[test]
+    fn a_missing_server_id_falls_back_to_the_lookup() {
+        let hint = detach_hint(&[reference("instance_server", "")], &target());
+        assert!(hint.contains("scw block volume get vol-1"), "{hint}");
+        assert!(!hint.contains("detach-volume"), "{hint}");
+    }
+
+    #[test]
+    fn a_non_server_reference_also_falls_back_to_the_lookup() {
+        let hint = detach_hint(&[reference("unknown_resource", "res-1")], &target());
+        assert!(hint.contains("scw block volume get vol-1"), "{hint}");
+    }
+
+    #[test]
+    fn the_first_usable_server_reference_names_the_command() {
+        let hint = detach_hint(
+            &[
+                reference("instance_server", ""),
+                reference("instance_server", "srv-1"),
+            ],
+            &target(),
+        );
+        assert!(
+            hint.contains("detach-volume server-id=srv-1 volume-id=vol-1"),
+            "{hint}"
+        );
+    }
+
+    #[test]
+    fn a_mixed_list_prefers_the_server_reference() {
+        let hint = detach_hint(
+            &[
+                reference("unknown_resource", "res-1"),
+                reference("instance_server", "srv-2"),
+            ],
+            &target(),
+        );
+        assert!(hint.contains("server-id=srv-2"), "{hint}");
+    }
 }

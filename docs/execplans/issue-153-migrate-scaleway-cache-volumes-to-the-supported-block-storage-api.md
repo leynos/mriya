@@ -1103,12 +1103,12 @@ Revision 43 (1 December 2026) records the third repair round. Timeout budgets
 now keep sub-millisecond precision in microseconds and a spent budget returns
 exit 124 without launching SSH, with unit tests for both; the phase launcher
 takes its interrupt baseline before the pre-test guard and the sentinel refuses
-to start a stopped command, covered by a recipe contract test; the absence probe
-also rejects a symlink at the mount path; a backslash is escaped only when the
-rsync pattern contains a wildcard, with a combined backslash-and-bracket case;
-a create failure is classified by status through a tested helper; attach and
-detach have loopback tests for a rootless report; the formatter classifier has
-unit tests; the flow helper keeps the original error's source when teardown
-fails; the locale test requires both sorts; and the reversed-order scenario is
-registered. The macOS ACL exposure and the architecture port extraction remain
-the recorded deferred items.
+to start a stopped command, covered by a recipe contract test; the absence
+probe also rejects a symlink at the mount path; a backslash is escaped only
+when the rsync pattern contains a wildcard, with a combined
+backslash-and-bracket case; a create failure is classified by status through a
+tested helper; attach and detach have loopback tests for a rootless report; the
+formatter classifier has unit tests; the flow helper keeps the original error's
+source when teardown fails; the locale test requires both sorts; and the
+reversed-order scenario is registered. The macOS ACL exposure and the
+architecture port extraction remain the recorded deferred items.
