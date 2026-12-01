@@ -309,6 +309,11 @@ fn the_recovery_example_matches_the_error_message() {
 /// path, so each command stops at configuration validation. That still proves
 /// the documented options and subcommands are accepted by the parser, which a
 /// syntax check alone cannot.
+///
+/// This case links the binary into a capability directory and builds a POSIX
+/// `PATH`, so it is Unix-only. The remaining tests still load every fence and
+/// check its syntax on any platform.
+#[cfg(unix)]
 #[test]
 fn user_guide_mriya_examples_are_accepted_by_the_cli() {
     let binary = env!("CARGO_BIN_EXE_mriya");

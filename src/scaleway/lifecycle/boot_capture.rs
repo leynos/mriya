@@ -19,7 +19,7 @@ use crate::{
             boot_plan::{ImageFacts, Resolution, resolve_boot_volume},
             create::CreatedServer,
         },
-        volume::{ExpectedVolumeMap, ServerVolumeEntry},
+        volume::{ExpectedVolumeMap, ServerVolumeEntry, has_usable_root},
     },
     teardown::append_teardown_note,
 };
@@ -295,6 +295,26 @@ impl ScalewayBackend {
                 message,
             })
         })?;
+        // The detach path requires index "0" to survive, so the create path
+        // must attach only when that entry names the root just captured. A
+        // boot-flagged entry at another index would otherwise be accepted by
+        // the create response and by attachment verification, yet leave a
+        // later detach refusing the server it cannot verify.
+        let root_at_zero = expected
+            .get("0")
+            .is_some_and(|entry| entry.id.trim() == root.id.trim());
+        if !root_at_zero || !has_usable_root(&expected, cache_volume_id) {
+            return Err(fail(ScalewayBackendError::VolumeAttachmentFailed {
+                volume_id: cache_volume_id.to_owned(),
+                instance_id: handle.id.clone(),
+                status: 0,
+                message: concat!(
+                    "the create response did not identify the captured root volume at index 0, ",
+                    "so the cache could not be attached safely"
+                )
+                .to_owned(),
+            }));
+        }
         self.attach_volume(handle, cache_volume_id, &expected)
             .await
             .map_err(|error| Self::classify_attachment_failure(handle, cache_volume_id, error))

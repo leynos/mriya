@@ -15,6 +15,7 @@ use super::{
             AttachServerVolumeRequest,
             ExpectedVolumeMap,
             ServerVolumesResponse,
+            has_usable_root,
             verify_attached,
         },
     },
@@ -84,10 +85,7 @@ impl ScalewayBackend {
         // real root at index "0": a boot-flagged entry elsewhere, or a target
         // already occupying the root index, would leave root survival
         // unverified.
-        let has_root = expected
-            .get("0")
-            .is_some_and(|entry| !entry.id.trim().is_empty() && entry.id != volume_id);
-        if !has_root {
+        if !has_usable_root(&expected, volume_id) {
             return Err(ScalewayBackendError::VolumeAttachmentFailed {
                 volume_id: volume_id.to_owned(),
                 instance_id: handle.id.clone(),

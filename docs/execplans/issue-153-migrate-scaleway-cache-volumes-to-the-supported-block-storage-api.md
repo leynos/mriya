@@ -1166,3 +1166,21 @@ helper, removing the CodeScene duplication advisory. Two follow-ups are
 recorded as issues #305 (native macOS ACL clearing on configuration rewrites)
 and #306 (the janitor must exempt a tagged server's disposable SBS boot volume
 from its retained-cache refusal).
+
+Revision 47 (1 December 2026) records the repairs from the c7e4639 assessments.
+The create path now requires index `"0"` to name the root that root capture
+recorded and shares `has_usable_root` with the attach and detach baselines, so
+a boot-flagged root at another index cannot be attached only to make a later
+detach retain the server; a create-path loopback test covers it. The ambiguous
+Block Storage 404 now names the legacy `b_ssd` possibility and points at the
+migration guide alongside the same-zone requirement. The user guide no longer
+claims `[init]` and `[scaleway]` are wholly ignored: it names the two legacy
+exceptions and the precedence that applies. The Unix-only CLI example test is
+platform-guarded. The migration contract tests were split into
+`cache_migration_manifest_test.py`, `cache_migration_transfer_test.py` and
+`cache_migration_support.py` so each file stays under 400 lines; all 15
+contracts pass. The Release dry run failed while downloading cargo-binstall for
+aarch64 with `curl: (22) ... error: 618`, an external download failure, and the
+dependent builds were cancelled; the next head re-runs it. Native macOS ACL
+clearing remains tracked in issue #305 and needs a maintainer decision before
+the assessments can call it resolved.

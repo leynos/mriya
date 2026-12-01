@@ -42,15 +42,17 @@ ssh_user = "ubuntu"
 ```
 
 Configuration file keys are root-level and use the Rust field names, matching
-`ortho-config`'s file layer. Do not wrap them in `[scaleway]`, `[sync]`, or
-`[init]` tables: those sections are not read, so their values are silently
-ignored.
+`ortho-config`'s file layer. Do not wrap them in `[scaleway]` or `[sync]`
+tables: those sections are not read as a group, so keys other than the two
+legacy exceptions below are silently ignored.
 
-One exception reads a legacy section: `mriya init` still detects
-`default_volume_id` inside a `[scaleway]` table for its overwrite guard, even
-though `mriya run` ignores the table. If `init` reports an existing volume ID
-that is not at the root, look for that legacy key, move it to the root, or
-rerun with `--force`.
+Two legacy exceptions remain. `mriya init` reads `volume_size_gb` and
+`volume_tier` from an `[init]` table, with an environment variable still
+winning. The volume-ID overlay reads `default_volume_id` from a `[scaleway]`
+table when neither the command line nor `SCW_DEFAULT_VOLUME_ID` supplies one, so
+`mriya run` and the init guard see that legacy value; a root-level
+`default_volume_id` wins over it. Move these keys to the root when convenient,
+and rerun `mriya init` with `--force` to replace a volume ID you no longer want.
 
 ## Configuration validation
 

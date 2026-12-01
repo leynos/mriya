@@ -14,6 +14,7 @@ use super::{
             DetachServerVolumeRequest,
             ExpectedVolumeMap,
             ServerVolumesResponse,
+            has_usable_root,
             verify_detached,
         },
     },
@@ -21,16 +22,6 @@ use super::{
     create::CreatedServer,
 };
 use crate::{backend::InstanceHandle, volume::VolumeStatus};
-
-/// Reports whether index "0" names a non-blank root other than the cache.
-///
-/// The post-detach check requires that same entry, so a boot flag on another
-/// index is not a usable baseline.
-fn has_usable_root(expected: &ExpectedVolumeMap, volume_id: &str) -> bool {
-    expected
-        .get("0")
-        .is_some_and(|root| !root.id.trim().is_empty() && root.id != volume_id)
-}
 
 /// Builds the pre-detach baseline, refusing a report without a usable root.
 ///

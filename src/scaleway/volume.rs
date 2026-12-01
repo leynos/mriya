@@ -78,6 +78,18 @@ pub(crate) struct ServerVolumeEntry {
 /// Snapshot of the volume map taken before an attachment.
 pub(crate) type ExpectedVolumeMap = BTreeMap<String, ServerVolumeEntry>;
 
+/// Reports whether index `"0"` names a non-blank root other than the cache.
+///
+/// Both the pre-attachment baseline and the pre-detachment baseline require
+/// this entry. A boot-flagged volume at another index is not usable: the
+/// detach response check requires index `"0"` to survive, so accepting another
+/// index would attach a cache that a later teardown cannot safely detach.
+pub(crate) fn has_usable_root(volumes: &ServerVolumeMap, volume_id: &str) -> bool {
+    volumes
+        .get("0")
+        .is_some_and(|root| !root.id.trim().is_empty() && root.id != volume_id)
+}
+
 /// Verifies that an attachment added the cache without disturbing the map.
 ///
 /// # Errors

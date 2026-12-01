@@ -251,8 +251,13 @@ pub enum ScalewayBackendError {
         zone: String,
     },
     /// Raised when a volume lookup finds nothing in the requested zone.
+    ///
+    /// The Block Storage API may also answer 404 for a legacy `b_ssd` volume,
+    /// which it does not list, so the message names both possibilities rather
+    /// than sending an operator to look in other zones for a volume this API
+    /// cannot see.
     #[error(
-        "volume {volume_id} was not found in zone {zone}; the volume and the instance must be in the same Availability Zone"
+        "volume {volume_id} was not found in zone {zone}; the volume and the instance must be in the same Availability Zone. If the identifier names a legacy b_ssd volume, this API does not list it: migrate it with the snapshot export/import steps in docs/cache-volume-migration.md"
     )]
     VolumeNotInZone {
         /// Volume identifier that was looked up.

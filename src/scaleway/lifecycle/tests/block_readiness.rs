@@ -75,7 +75,12 @@ async fn get_volume_maps_a_404_to_the_zone_error(backend_fixture: ScalewayBacken
             zone: String::from("zone"),
         }
     );
-    assert!(error.to_string().contains("same Availability Zone"));
+    let message = error.to_string();
+    assert!(message.contains("same Availability Zone"));
+    // A 404 is also what a legacy b_ssd volume can produce, so the refusal
+    // must name that possibility and point at the migration guide.
+    assert!(message.contains("legacy b_ssd volume"));
+    assert!(message.contains("docs/cache-volume-migration.md"));
     Ok(())
 }
 

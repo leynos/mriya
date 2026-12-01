@@ -53,6 +53,28 @@ fn power_on_server() -> Result<crate::scaleway::lifecycle::create::CreatedServer
     .context("the power-on fixture should decode")
 }
 
+/// A create response whose boot-flagged root sits at index "1".
+///
+/// Root capture selects the boot flag, so this response is accepted as a
+/// created instance; the attachment baseline must still refuse it because the
+/// later detach check requires index "0".
+fn root_outside_index_zero() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
+    serde_json::from_value(serde_json::json!({
+        "id": "srv-1",
+        "state": "stopped",
+        "allowed_actions": ["poweron"],
+        "volumes": {
+            "1": {
+                "id": "vol-root",
+                "size": 20_000_000_000_u64,
+                "volume_type": "l_ssd",
+                "boot": true,
+            }
+        }
+    }))
+    .context("the misplaced-root fixture should decode")
+}
+
 /// The 20 GB local plan the fixture's root matches.
 fn local_plan() -> BootVolumePlan {
     BootVolumePlan::new(
@@ -264,5 +286,51 @@ async fn a_failed_detach_keeps_the_server_running(backend_fixture: ScalewayBacke
         "the power-on rejection must be preserved as the source: {source:?}"
     );
     assert_eq!(requests.len(), 5, "{requests:?}");
+    Ok(())
+}
+
+/// Scenario: the created root is not the entry at index "0".
+///
+/// Invariant: the cache is refused before any attach request is sent, because
+/// a later detach would require index "0" and retain the server when it is
+/// missing. Nothing was attached, so the server stays deletable.
+#[rstest]
+#[tokio::test]
+async fn a_root_outside_index_zero_refuses_the_cache_before_attaching(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let server = root_outside_index_zero()?;
+    let plan = local_plan();
+    let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
+        let request = request_with_cache();
+        let failure = backend
+            .finish_created_server(CreatedInstance {
+                request: &request,
+                server: &server,
+                plan: &plan,
+                handle: handle(),
+            })
+            .await
+            .expect_err("a root outside index zero must refuse the cache");
+        Ok::<_, ScalewayBackendError>(failure)
+    })
+    .await?;
+
+    let failure = result.expect("the refusal should be reported");
+    assert!(
+        !failure.keep_server,
+        "no attachment was attempted, so the server is deletable"
+    );
+    let ScalewayBackendError::VolumeAttachmentFailed {
+        status: 0, message, ..
+    } = failure.error
+    else {
+        panic!("expected a pre-request refusal, got {:?}", failure.error);
+    };
+    assert!(message.contains("index 0"), "{message}");
+    assert!(
+        requests.is_empty(),
+        "no attach POST may be sent: {requests:?}"
+    );
     Ok(())
 }

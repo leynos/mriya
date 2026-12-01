@@ -463,11 +463,12 @@ cache-volume work added these boundaries:
   text, and `src/init_composition.rs` keeps the environment scan at the adapter
   boundary. `src/run/` splits phases, steps, observation and error mapping.
   `src/backend/` splits request validation from the port definition.
-- `scripts/cache-manifest.sh` emits the NUL-delimited migration manifest, and
-  `tests/workflow_contracts/cache_migration_manifest_test.py` pins its format
-  and the guide's transfer blocks. It needs `sha256sum`; the ext4 image cases
-  need `mkfs.ext4`, `debugfs` and `e2fsck` and are skipped when those are
-  absent.
+- `scripts/cache-manifest.sh` emits the NUL-delimited migration manifest.
+  `tests/workflow_contracts/cache_migration_manifest_test.py` pins its format,
+  `cache_migration_transfer_test.py` pins the guide's transfer blocks, and
+  `cache_migration_support.py` holds their shared extraction and fake-tool
+  helpers. They need `sha256sum`; the ext4 image cases need `mkfs.ext4`,
+  `debugfs` and `e2fsck` and are skipped when those are absent.
 
 - `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
   `parse_override` trims a command-line override and rejects a blank one,
