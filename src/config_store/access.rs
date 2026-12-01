@@ -133,6 +133,35 @@ pub(super) fn preserve_access_controls(
     Ok(())
 }
 
+/// Removes inherited macOS ACL entries from a new replacement file.
+///
+/// macOS stores access ACLs in the `com.apple.system.Security` extended
+/// attribute. A file created in a directory with a default ACL inherits those
+/// entries, and a mode of `0600` does not remove them. A freshly created
+/// replacement carries only inherited entries, so deleting the attribute
+/// leaves the owner mode as the sole access rule before any credential is
+/// written.
+///
+/// # Errors
+///
+/// Returns an I/O error when the attribute exists but cannot be removed, so a
+/// write never publishes credentials whose readers cannot be established.
+#[cfg(target_os = "macos")]
+pub(super) fn clear_macos_acl(
+    file: impl std::os::fd::AsFd,
+    path: &Utf8Path,
+) -> Result<(), ConfigStoreError> {
+    use rustix::io::Errno;
+
+    match rustix::fs::fremovexattr(file.as_fd(), "com.apple.system.Security") {
+        Ok(()) | Err(Errno::NOATTR | Errno::NOTSUP) => Ok(()),
+        Err(err) => Err(ConfigStoreError::Io {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        }),
+    }
+}
+
 /// Copies the target's access ACL onto the replacement.
 ///
 /// A configuration holding a secret key may use an ACL to grant one named

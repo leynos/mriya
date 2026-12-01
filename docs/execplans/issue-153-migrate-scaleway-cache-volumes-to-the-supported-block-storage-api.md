@@ -1184,6 +1184,8 @@ contracts pass. The create-failure cleanup methods moved to
 one constructor, restoring both the Whitaker module budget and the CodeScene
 delta. The Release dry run failed while downloading cargo-binstall for aarch64
 with `curl: (22) ... error: 618`, an external download failure, and the
-dependent builds were cancelled; the next head re-runs it. Native macOS ACL
-clearing remains tracked in issue #305 and needs a maintainer decision before
-the assessments can call it resolved.
+dependent builds were cancelled; the next head re-runs it. Inherited macOS ACL
+entries are now removed from the replacement file with
+`fremovexattr("com.apple.system.Security")` before any credential is written,
+failing closed when the attribute cannot be removed; issue #305 stays open for
+a macOS-host behavioural test of that path.

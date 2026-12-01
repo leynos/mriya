@@ -1,11 +1,15 @@
 //! Atomic replacement of the configuration document.
 
 use std::io::Write;
+#[cfg(target_os = "macos")]
+use std::os::fd::AsFd;
 
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs::OpenOptions, fs_utf8::Dir};
 use ortho_config::toml;
 
+#[cfg(target_os = "macos")]
+use super::access::clear_macos_acl;
 use super::{
     ConfigStoreError,
     access::{Names, ensure_owner, inherit_permissions, refuse_symlink},
@@ -169,6 +173,16 @@ fn write_private(
                 path: path.to_path_buf(),
                 message: err.to_string(),
             })?;
+    // Clear inherited macOS ACL entries before any credential reaches the
+    // file, so the owner mode is the only access rule during and after the
+    // write. A failure refuses the update rather than publishing a file whose
+    // readers cannot be established.
+    #[cfg(target_os = "macos")]
+    if let Err(error) = clear_macos_acl(file.as_fd(), path) {
+        drop(file);
+        drop(dir.remove_file(names.replacement));
+        return Err(error);
+    }
     if let Err(error) = file.write_all(contents) {
         drop(file);
         // A partial document can hold credentials; never leave it behind.
