@@ -1148,3 +1148,22 @@ commit `5add681`: 1324 nextest tests plus the single UI contract, 73 doctests,
 126 workflow contracts, `make lint` (Clippy and Whitaker), `make check-fmt`,
 `make markdownlint`, `make nixie`, and a passing CodeScene delta at health
 9.38 with one advisory duplication note in `volume_reconcile.rs`.
+
+Revision 46 (1 December 2026) records the repairs from the review round on
+head `7c526c4`, plus the merge at `5add681`. The CLI volume-ID flag is now
+detected by a pure helper that stops at the `--` separator and is unit-tested
+for both flag spellings, while `with_file_volume_id` documents that an
+explicit CLI value is kept above the file. The round-trip fixture encodes
+`XDG_CONFIG_DIRS` with `std::env::join_paths`, so a colon on Unix and a
+semicolon on Windows cannot introduce a candidate outside the temporary
+directory; tests cover the platform separator, a Windows drive path and a
+Windows semicolon path. Both directory-failure BDD scenarios now assert that
+the unmount ran, exited zero and printed `MRIYA_CACHE_STATUS=unmounted`,
+without requiring a remote command. The published `mriya run` override
+example is parsed from the user guide by a unit test that builds the request
+through the real Clap parser and asserts the documented instance type and
+image. The reconciliation tests share one failure helper, removing the
+CodeScene duplication advisory. Two follow-ups are recorded as issues #305
+(native macOS ACL clearing on configuration rewrites) and #306 (the janitor
+must exempt a tagged server's disposable SBS boot volume from its
+retained-cache refusal).

@@ -127,6 +127,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo build"
     Then the run error kind is "cache-mount"
     And the run error reports no unusable unmount
+    And the cache unmount reports "unmounted"
     And the instance is destroyed
 
   Scenario: Fail when the directory failure is scripted after the exit code
@@ -138,6 +139,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo build"
     Then the run error kind is "cache-mount"
     And the run error reports no unusable unmount
+    And the cache unmount reports "unmounted"
     And the instance is destroyed
 
   Scenario: Allow disabling cache directory creation

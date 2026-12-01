@@ -1,5 +1,7 @@
 //! Configuration loading via `ortho-config`.
 
+use std::ffi::OsStr;
+
 use ortho_config::OrthoConfig;
 use serde::Deserialize;
 
@@ -108,6 +110,30 @@ fn default_image() -> String { String::from("Ubuntu 24.04 Noble Numbat") }
 /// Default architecture, matching the `ortho_config` default.
 fn default_architecture() -> String { String::from("x86_64") }
 
+/// Reports whether `args` name the volume ID on the command line.
+///
+/// Only the presence of the flag matters here; the derived loader has already
+/// parsed and validated its value. Arguments after a `--` separator belong to
+/// the remote command, so they are not options for this process even when they
+/// spell the same flag.
+///
+/// For example, `["mriya", "run", "--default-volume-id", "id"]` and
+/// `["mriya", "run", "--default-volume-id=id"]` both report `true`, while
+/// `["mriya", "run", "--", "--default-volume-id", "id"]` reports `false`.
+fn volume_id_flag_present<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    args.into_iter()
+        .skip(1)
+        .take_while(|argument| argument.as_ref() != OsStr::new("--"))
+        .any(|argument| {
+            let argument = argument.as_ref().to_string_lossy();
+            argument == VOLUME_ID_CLI_FLAG || argument.starts_with(VOLUME_ID_CLI_FLAG_EQ)
+        })
+}
+
 impl ScalewayConfig {
     /// Loads configuration using the `ortho-config` derive. Values merge
     /// defaults, configuration files, environment variables, and CLI flags in
@@ -123,19 +149,8 @@ impl ScalewayConfig {
         config.with_file_volume_id(
             &ConfigStore::new(),
             &mockable::DefaultEnv,
-            Self::cli_supplied_volume_id(),
+            volume_id_flag_present(std::env::args_os()),
         )
-    }
-
-    /// Reports whether the process arguments name the volume ID explicitly.
-    ///
-    /// Only the presence of the flag matters here; the loader has already
-    /// parsed and validated its value.
-    fn cli_supplied_volume_id() -> bool {
-        std::env::args_os().skip(1).any(|raw| {
-            let argument = raw.to_string_lossy();
-            argument == VOLUME_ID_CLI_FLAG || argument.starts_with(VOLUME_ID_CLI_FLAG_EQ)
-        })
     }
 
     /// Loads configuration without attempting to parse CLI arguments. Values
@@ -159,6 +174,12 @@ impl ScalewayConfig {
     /// next run kept the root-level value. The section is the documented
     /// location, so it wins over a root-level value. An environment value
     /// keeps the loader's precedence over both.
+    ///
+    /// A `cli_supplied` value is kept as-is: the derived loader has already
+    /// merged an explicit `--default-volume-id` above the environment and file
+    /// values, so applying the section here would silently replace the
+    /// caller's choice. Passing `true` with a value the loader did not derive
+    /// from that flag is therefore not meaningful.
     ///
     /// # Errors
     ///
@@ -374,3 +395,6 @@ impl ScalewayConfig {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

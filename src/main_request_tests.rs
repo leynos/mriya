@@ -184,8 +184,29 @@ fn run_request_reads_cloud_init_user_data_from_a_file() {
     );
 }
 
+/// The published override example's values reach the request a run sends.
+///
+/// The fence assertion keeps the fixture below tied to the documentation: if
+/// the example's flags or values change, this test fails until the parsed
+/// fixture is updated. The request is then built through the real Clap parser
+/// and the run request builder, so the documented effect is observed without a
+/// provider.
 #[test]
-fn run_request_applies_instance_type_and_image_overrides() {
+fn run_request_applies_the_documented_instance_type_and_image_overrides() {
+    let guide = include_str!("../docs/users-guide.md");
+    let command = guide
+        .split("<!-- tested-example: users-guide-instance-override -->")
+        .nth(1)
+        .and_then(|rest| rest.split("```bash").nth(1))
+        .and_then(|rest| rest.split("```").next())
+        .expect("the published override example should exist")
+        .trim();
+    assert_eq!(
+        command,
+        "mriya run --instance-type DEV1-M --image \"Ubuntu 24.04 Noble Numbat\" -- cargo test",
+        "update the fixture below when the published example changes"
+    );
+
     let request = request_from_args(
         &default_config(),
         &[
@@ -194,14 +215,15 @@ fn run_request_applies_instance_type_and_image_overrides() {
             "--instance-type",
             "DEV1-M",
             "--image",
-            "Debian 12 Bookworm",
+            "Ubuntu 24.04 Noble Numbat",
             "--",
-            "echo",
+            "cargo",
+            "test",
         ],
     );
 
     assert_eq!(request.instance_type, "DEV1-M");
-    assert_eq!(request.image_label, "Debian 12 Bookworm");
+    assert_eq!(request.image_label, "Ubuntu 24.04 Noble Numbat");
 }
 
 /// Boot-storage settings from the profile reach the request the run would send.

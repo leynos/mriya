@@ -222,6 +222,40 @@ fn unmount_after_remote_command(run_context_result: &RunContextResult) -> Result
     }
 }
 
+/// The unmount must have run and reported a usable status.
+///
+/// A directory failure happens before the remote command, so an ordering
+/// assertion that names the remote command cannot apply. This step instead
+/// checks the unmount invocation itself: exit status zero and the report the
+/// teardown parser consumes. A recorded call alone is not enough, because a
+/// failed unmount also leaves an invocation behind.
+#[then("the cache unmount reports \"{status}\"")]
+fn unmount_reports_status(
+    run_context_result: &RunContextResult,
+    status: String,
+) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let ssh_bin = run_context.sync_config.ssh_bin.as_str();
+    let requested = run_context.requested_command.as_deref().unwrap_or_default();
+    let unmount = run_context
+        .runner
+        .invocations()
+        .into_iter()
+        .find(|invocation| {
+            classify_invocation(invocation, ssh_bin, requested) == InvocationRole::Unmount
+        })
+        .ok_or_else(|| StepError::Assertion(String::from("missing unmount invocation")))?;
+    let expected = format!("MRIYA_CACHE_STATUS={status}");
+    if unmount.exit_code == Some(0) && unmount.stdout.contains(&expected) {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "the unmount should report {expected} with exit 0, got {:?}: {}",
+            unmount.exit_code, unmount.stdout
+        )))
+    }
+}
+
 /// Reports whether this SSH invocation is a cloud-init readiness poll.
 fn is_cloud_init_check(invocation: &CommandInvocation) -> bool {
     last_arg(invocation).is_some_and(|payload| payload.contains("boot-finished"))

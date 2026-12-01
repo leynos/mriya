@@ -31,22 +31,19 @@ const PROJECT_FILE_NAME: &str = "mriya.toml";
 fn store_for(dir: &TempDir) -> Result<ConfigStore, String> {
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
         .map_err(|path| format!("temp path is not UTF-8: {}", path.display()))?;
-    // `XDG_CONFIG_DIRS` is colon-separated on Unix, so a colon in the
-    // temporary path could introduce a candidate outside the fixture. A
-    // Windows drive path legitimately contains one.
-    #[cfg(unix)]
-    if root.as_str().contains(':') {
-        return Err(format!(
-            "the temporary path must not contain a colon: {root}"
-        ));
-    }
     let config_dir = root.join("config");
     let config_home = root.join("home");
+    // `XDG_CONFIG_DIRS` is a platform-separated list, so a separator in the
+    // temporary path could introduce a candidate outside the fixture.
+    // `join_paths` encodes the list and refuses such a path: a colon on Unix,
+    // a semicolon on Windows. A Windows drive path is accepted because a colon
+    // is not the Windows separator.
+    let config_dirs = config_dirs_for(config_dir.as_std_path())?;
     let env = std::sync::Arc::new(
         ortho_config::MapEnv::new()
             .with_current_dir(root.as_std_path())
             .with_var("XDG_CONFIG_HOME", config_home.as_std_path())
-            .with_var("XDG_CONFIG_DIRS", config_dir.as_std_path())
+            .with_var("XDG_CONFIG_DIRS", config_dirs)
             .with_var("HOME", root.join("home").as_std_path()),
     );
     let discovery = ConfigDiscovery::builder(APP_NAME)
@@ -59,6 +56,15 @@ fn store_for(dir: &TempDir) -> Result<ConfigStore, String> {
         .add_project_root(root)
         .build();
     Ok(ConfigStore::with_discovery(discovery))
+}
+
+/// Encodes one directory as an `XDG_CONFIG_DIRS` list.
+///
+/// The list is platform-separated, so an entry that contains the separator
+/// would be split into a different candidate; `join_paths` refuses instead.
+fn config_dirs_for(dir: &std::path::Path) -> Result<std::ffi::OsString, String> {
+    std::env::join_paths([dir])
+        .map_err(|error| format!("XDG_CONFIG_DIRS cannot encode {}: {error}", dir.display()))
 }
 
 /// Builds a Scaleway configuration with no volume ID.
@@ -282,4 +288,34 @@ fn the_complete_loader_prefers_the_root_value_over_the_legacy_section() {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// The platform list separator cannot appear inside a fixture path.
+#[test]
+fn config_dirs_refuse_the_platform_separator() {
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    let path = std::path::Path::new(separator);
+    assert!(
+        config_dirs_for(path).is_err(),
+        "a path containing the list separator must be refused"
+    );
+}
+
+/// A Windows drive path contains a colon, which is not the list separator
+/// there, so it is accepted unchanged.
+#[cfg(windows)]
+#[test]
+fn config_dirs_accept_a_windows_drive_path() {
+    let path = std::path::Path::new(r"C:\Temp\mriya");
+    let encoded = config_dirs_for(path).expect("a drive path has no list separator");
+    assert_eq!(encoded, std::ffi::OsString::from(r"C:\Temp\mriya"));
+}
+
+/// A semicolon is the Windows list separator, so a path containing one is
+/// refused rather than silently split.
+#[cfg(windows)]
+#[test]
+fn config_dirs_refuse_a_windows_semicolon_path() {
+    let path = std::path::Path::new(r"C:\Temp;outside");
+    assert!(config_dirs_for(path).is_err());
 }

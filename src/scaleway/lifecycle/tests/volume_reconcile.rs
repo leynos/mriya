@@ -50,6 +50,20 @@ fn attempt_tag(create: &str) -> Result<String> {
         .with_context(|| format!("create body has no attempt tag: {body}"))
 }
 
+/// Runs a reconciliation whose listing is `listing` and reports its failure.
+///
+/// Returns the attempt tag and the rendered error, so a case can assert both
+/// without repeating the captured-request lookup.
+async fn reconcile_failure(backend: ScalewayBackend, listing: Reply) -> Result<(String, String)> {
+    let (result, requests) = reconcile_against(backend, listing).await?;
+    let create = requests.get(1).context("create request missing")?;
+    let tag = attempt_tag(create)?;
+    let error = result
+        .expect_err("the reconciliation should fail")
+        .to_string();
+    Ok((tag, error))
+}
+
 /// A listing that contains the fixture volume carrying the attempt tag.
 fn listing_with_the_volume() -> Reply {
     let fixture = include_str!("fixtures/block-volume-available.json").replace(
@@ -164,14 +178,9 @@ async fn create_volume_reconciles_a_server_error(backend_fixture: ScalewayBacken
 async fn create_volume_reports_an_unverifiable_reconciliation(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let (result, requests) =
-        reconcile_against(backend_fixture, Reply::new(500, String::from("{}"))).await?;
+    let (tag, error) =
+        reconcile_failure(backend_fixture, Reply::new(500, String::from("{}"))).await?;
 
-    let create = requests.get(1).context("create request missing")?;
-    let tag = attempt_tag(create)?;
-    let error = result
-        .expect_err("an unverifiable reconciliation must fail")
-        .to_string();
     assert!(error.contains(&tag), "{error}");
     assert!(error.contains("named cache"), "{error}");
     Ok(())
@@ -210,14 +219,9 @@ async fn create_volume_reports_an_in_flight_create(backend_fixture: ScalewayBack
 async fn create_volume_treats_an_incomplete_listing_as_unverified(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let (result, requests) =
-        reconcile_against(backend_fixture, volume_reply("{\"total_count\":1}")).await?;
+    let (tag, error) =
+        reconcile_failure(backend_fixture, volume_reply("{\"total_count\":1}")).await?;
 
-    let create = requests.get(1).context("create request missing")?;
-    let tag = attempt_tag(create)?;
-    let error = result
-        .expect_err("an incomplete listing must fail")
-        .to_string();
     assert!(error.contains("could not verify"), "{error}");
     assert!(error.contains(&tag), "{error}");
     Ok(())
