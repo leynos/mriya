@@ -3,20 +3,16 @@
 use std::{fmt::Display, sync::Arc};
 
 use camino::Utf8PathBuf;
+use format::{FormatFailure, format_failure_message, format_spawn_failure};
 use helpers::{format_command, volume_name_for_project, volume_size_bytes};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     config_store::{ConfigStoreError, ConfigWriter},
     provisioning::ProvisioningReporter,
+    sync::{CommandRunner, SshReadinessPolicy, Syncer},
     teardown::append_teardown_note,
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
-    sync::{CommandRunner, SshReadinessPolicy, Syncer},
-};
-
-use format::{FormatFailure, format_failure_message, format_spawn_failure};
-
-//! Volume initialization orchestration for `mriya init`.
 };
 
 mod config;

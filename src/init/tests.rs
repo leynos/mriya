@@ -11,21 +11,12 @@ use super::{
     InitRequest,
     InitRequestInputs,
     VolumeIdSource,
-    format_failure_message,
     format::{FormatFailure, format_failure_message, format_spawn_failure},
 };
 use crate::{
     ScalewayConfig,
     sync::{RemoteCommandOutput, SyncError},
     teardown::append_teardown_note,
-};
-
-
-//! Unit tests for init configuration validation and mkfs failure messages.
-//!
-//! Kills the init validation and mkfs failure-message survivors tracked in
-//! #56.
-};
 };
 
 /// A valid Scaleway configuration that carries `volume_id`, if any.
