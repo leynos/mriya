@@ -269,41 +269,15 @@ where
             );
             return Err(stop.into_error(message));
         }
-        let result = self.execute_inner(inputs, Some(&mut *recorder)).await;
-        match result {
+        match self.execute_inner(inputs, Some(&mut *recorder)).await {
             Ok(observed) => {
-                let exit_code = observed.output.exit_code;
                 // The bounded wrapper reports its own outcome separately from
                 // the workload's status, so neither a deadline stop nor a
                 // wrapper failure is recorded as the workload's failure.
-                match observed.output.wrapper {
-                    crate::sync::WrapperOutcome::DeadlineExceeded => {
-                        let stop = self.gate.stop().unwrap_or(RunStop::Expired);
-                        let message = stop.message("during the workload");
-                        recorder.finish(
-                            crate::provenance::OutcomeRecord::new(
-                                stop.status(),
-                                Some(1),
-                                Some(message.clone()),
-                            ),
-                            self.clock,
-                        );
-                        return Err(stop.into_error(message));
-                    }
-                    crate::sync::WrapperOutcome::WrapperFailed => {
-                        let message = String::from(crate::run::error::WRAPPER_FAILED_REASON);
-                        recorder.finish(
-                            crate::provenance::OutcomeRecord::new(
-                                RunStatus::Failed,
-                                None,
-                                Some(message.clone()),
-                            ),
-                            self.clock,
-                        );
-                        return Err(RunError::WrapperFailed { message });
-                    }
-                    crate::sync::WrapperOutcome::WorkloadFinished => {}
+                if let Some(error) = self.record_wrapper_outcome(recorder, &observed.output) {
+                    return Err(error);
                 }
+                let exit_code = observed.output.exit_code;
                 let status = if exit_code == Some(0) {
                     RunStatus::Completed
                 } else {
@@ -330,6 +304,46 @@ where
         }
     }
 
+    /// Records the wrapper's own outcome, returning the error it implies.
+    ///
+    /// A workload result leaves no error; a deadline stop or wrapper failure
+    /// is recorded against the run and returned so the caller does not report
+    /// the wrapper's sentinel as the workload's exit status.
+    fn record_wrapper_outcome(
+        &self,
+        recorder: &mut RunRecorder<'_>,
+        output: &RemoteCommandOutput,
+    ) -> Option<RunError<B::Error>> {
+        match output.wrapper {
+            crate::sync::WrapperOutcome::WorkloadFinished => None,
+            crate::sync::WrapperOutcome::DeadlineExceeded => {
+                let stop = self.gate.stop().unwrap_or(RunStop::Expired);
+                let message = stop.message("during the workload");
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        stop.status(),
+                        Some(1),
+                        Some(message.clone()),
+                    ),
+                    self.clock,
+                );
+                Some(stop.into_error(message))
+            }
+            crate::sync::WrapperOutcome::WrapperFailed => {
+                let message = String::from(crate::run::error::WRAPPER_FAILED_REASON);
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        RunStatus::Failed,
+                        None,
+                        Some(message.clone()),
+                    ),
+                    self.clock,
+                );
+                Some(RunError::WrapperFailed { message })
+            }
+        }
+    }
+
     /// Runs the phases and tears down, optionally recording both halves.
     async fn execute_inner(
         &self,
@@ -352,37 +366,9 @@ where
                 teardown_note::report_teardown_failure(&err);
                 let note = String::from(crate::run::error::TEARDOWN_FAILED_NOTE);
                 if let Some(active) = recorder {
-                    active.record_teardown(false, Some(note.clone()), self.clock);
+                    active.record_teardown(false, Some(note), self.clock);
                 }
-                match observed.output.wrapper {
-                    // A successful workload leaves the teardown as the only
-                    // failure worth reporting.
-                    crate::sync::WrapperOutcome::WorkloadFinished
-                        if observed.output.exit_code == Some(0) =>
-                    {
-                        Err(err)
-                    }
-                    crate::sync::WrapperOutcome::WorkloadFinished => {
-                        Err(RunError::TeardownAfterWorkload {
-                            exit_code: observed.output.exit_code.unwrap_or(1),
-                            message: note,
-                        })
-                    }
-                    crate::sync::WrapperOutcome::DeadlineExceeded => {
-                        Err(RunError::TeardownAfterWrapper {
-                            reason: String::from("the workload stopped at the declared lifetime"),
-                            status: RunStatus::Expired,
-                            message: note,
-                        })
-                    }
-                    crate::sync::WrapperOutcome::WrapperFailed => {
-                        Err(RunError::TeardownAfterWrapper {
-                            reason: String::from(crate::run::error::WRAPPER_FAILED_REASON),
-                            status: RunStatus::Failed,
-                            message: note,
-                        })
-                    }
-                }
+                Err(teardown_note::teardown_failure_error(err, &observed.output))
             }
         }
     }

@@ -253,12 +253,41 @@ pub(super) fn run_streaming(
 /// caller returns immediately while the waiter reaps the child, so a process
 /// stuck in uninterruptible I/O cannot hold the run open.
 fn wait_bounded(
-    mut child: Child,
+    child: Child,
     deadline: Instant,
     program: &str,
     group: Option<u32>,
 ) -> Result<ExitStatus, SyncError> {
     let pid = child.id();
+    let receiver = spawn_waiter(child);
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return expired(pid, group, program);
+        }
+        match next_waiter_event(&receiver, deadline, program) {
+            Some(WaiterEvent::Finished(status)) => return Ok(status),
+            Some(WaiterEvent::FinishedLate) => return expired(pid, group, program),
+            Some(WaiterEvent::Lost(error)) => return Err(error),
+            None => {}
+        }
+    }
+}
+
+/// One observation from the waiter thread, or a poll tick with none.
+enum WaiterEvent {
+    /// The child finished before the deadline.
+    Finished(ExitStatus),
+    /// The child finished, but only after the deadline.
+    FinishedLate,
+    /// Waiting failed before a status was available.
+    Lost(SyncError),
+}
+
+/// Spawns the thread that reaps `child` and reports when it finished.
+fn spawn_waiter(
+    mut child: Child,
+) -> std::sync::mpsc::Receiver<(std::io::Result<ExitStatus>, Instant)> {
     let (sender, receiver) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let outcome = child.wait();
@@ -267,32 +296,40 @@ fn wait_bounded(
         // expected rather than an error.
         drop(sender.send((outcome, completed_at)));
     });
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            kill_tree(pid, group);
-            return Err(SyncError::DeadlineExceeded {
-                program: program.to_owned(),
-            });
+    receiver
+}
+
+/// Waits one poll interval for the waiter, classifying what it reported.
+fn next_waiter_event(
+    receiver: &std::sync::mpsc::Receiver<(std::io::Result<ExitStatus>, Instant)>,
+    deadline: Instant,
+    program: &str,
+) -> Option<WaiterEvent> {
+    let wait = deadline
+        .saturating_duration_since(Instant::now())
+        .min(DEADLINE_POLL_INTERVAL);
+    match receiver.recv_timeout(wait) {
+        Ok((Ok(status), completed_at)) if completed_at < deadline => {
+            Some(WaiterEvent::Finished(status))
         }
-        match receiver.recv_timeout((deadline - now).min(DEADLINE_POLL_INTERVAL)) {
-            Ok((Ok(status), completed_at)) if completed_at < deadline => return Ok(status),
-            Ok((Ok(_), _)) => {
-                kill_tree(pid, group);
-                return Err(SyncError::DeadlineExceeded {
-                    program: program.to_owned(),
-                });
-            }
-            Ok((Err(err), _)) => return Err(spawn_error(program, &err)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(spawn_error(
-                    program,
-                    &std::io::Error::other("the command waiter ended without a status"),
-                ));
-            }
+        Ok((Ok(_), _)) => Some(WaiterEvent::FinishedLate),
+        Ok((Err(err), _)) => Some(WaiterEvent::Lost(spawn_error(program, &err))),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Some(WaiterEvent::Lost(spawn_error(
+                program,
+                &std::io::Error::other("the command waiter ended without a status"),
+            )))
         }
     }
+}
+
+/// Stops the bounded child and reports the expiry.
+fn expired(pid: u32, group: Option<u32>, program: &str) -> Result<ExitStatus, SyncError> {
+    kill_tree(pid, group);
+    Err(SyncError::DeadlineExceeded {
+        program: program.to_owned(),
+    })
 }
 
 /// Stops a bounded child and every descendant that stayed in its group.

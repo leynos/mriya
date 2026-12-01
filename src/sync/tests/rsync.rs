@@ -258,10 +258,8 @@ fn a_remote_transfer_terminates_options_after_the_remote_shell() {
     );
 }
 
-#[test]
-fn the_remote_shell_quotes_an_identity_path_with_spaces() {
-    let mut config = base_config();
-    config.ssh_identity_file = Some(String::from("/home/user/My Keys/id_ed25519"));
+/// Builds one remote transfer with `config` and returns its `--rsh` value.
+fn remote_shell_value(config: SyncConfig) -> String {
     let runner = ScriptedRunner::new();
     let syncer = Syncer::new(config, runner).expect("config should validate");
     let destination = SyncDestination::Remote {
@@ -272,19 +270,25 @@ fn the_remote_shell_quotes_an_identity_path_with_spaces() {
     };
     let source_dir = TempDir::new().expect("temp dir");
     let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
-
     let args = syncer
         .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
         .expect("args should build");
-    let rsh = args
-        .windows(2)
+    args.windows(2)
         .find(|pair| {
             pair.first()
                 .is_some_and(|arg| arg.to_string_lossy() == "--rsh")
         })
         .and_then(|pair| pair.get(1))
         .map(|value| value.to_string_lossy().into_owned())
-        .expect("the remote shell value");
+        .expect("the remote shell value")
+}
+
+#[test]
+fn the_remote_shell_quotes_an_identity_path_with_spaces() {
+    let mut config = base_config();
+    config.ssh_identity_file = Some(String::from("/home/user/My Keys/id_ed25519"));
+
+    let rsh = remote_shell_value(config);
 
     assert!(
         rsh.contains("'/home/user/My Keys/id_ed25519'"),
@@ -297,29 +301,8 @@ fn the_remote_shell_uses_rsync_quoting_for_the_program_and_apostrophes() {
     let mut config = base_config();
     config.ssh_bin = String::from("/opt/My Keys/ssh");
     config.ssh_identity_file = Some(String::from("/home/O'Brien/id_ed25519"));
-    let runner = ScriptedRunner::new();
-    let syncer = Syncer::new(config, runner).expect("config should validate");
-    let destination = SyncDestination::Remote {
-        user: String::from("ubuntu"),
-        host: String::from("1.2.3.4"),
-        port: 22,
-        path: Utf8PathBuf::from("/remote/path"),
-    };
-    let source_dir = TempDir::new().expect("temp dir");
-    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
 
-    let args = syncer
-        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
-        .expect("args should build");
-    let rsh = args
-        .windows(2)
-        .find(|pair| {
-            pair.first()
-                .is_some_and(|arg| arg.to_string_lossy() == "--rsh")
-        })
-        .and_then(|pair| pair.get(1))
-        .map(|value| value.to_string_lossy().into_owned())
-        .expect("the remote shell value");
+    let rsh = remote_shell_value(config);
 
     assert!(
         rsh.starts_with("'/opt/My Keys/ssh' "),

@@ -125,17 +125,19 @@ pub trait CommandRunner {
 
     /// Runs `program` quietly after removing `removed` from its environment.
     ///
+    /// The default delegates to [`CommandRunner::run_with_env`], so a runner
+    /// that removes the selectors there keeps doing so for a captured call.
+    ///
     /// # Errors
     ///
-    /// Returns the same failures as [`CommandRunner::run_captured`].
+    /// Returns the same failures as [`CommandRunner::run_with_env`].
     fn run_captured_with_env(
         &self,
         program: &str,
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        let _ = removed;
-        self.run_captured(program, args)
+        self.run_with_env(program, args, removed)
     }
 }
 
@@ -169,16 +171,5 @@ impl CommandRunner for ProcessCommandRunner {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
-    }
-
-    fn run_captured_with_env(
-        &self,
-        program: &str,
-        args: &[OsString],
-        removed: &[&str],
-    ) -> Result<CommandOutput, SyncError> {
-        // `run_with_env` already captures rather than forwarding, so this
-        // keeps the removal list that the default method would discard.
-        self.run_with_env(program, args, removed)
     }
 }

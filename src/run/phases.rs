@@ -19,6 +19,25 @@ use crate::{
     teardown::append_teardown_note,
 };
 
+/// Reports whether one cloud-init probe found the completion marker.
+///
+/// The guest stopping the probe at the lifetime ends the wait immediately:
+/// polling again would only repeat the same stop.
+fn cloud_init_finished(
+    result: Result<RemoteCommandOutput, SyncError>,
+) -> Result<bool, CloudInitFailure> {
+    match result {
+        Ok(output) if output.wrapper == crate::sync::WrapperOutcome::DeadlineExceeded => {
+            Err(CloudInitFailure::Stopped(RunStop::Expired))
+        }
+        Ok(output) if output.wrapper == crate::sync::WrapperOutcome::WrapperFailed => {
+            Err(CloudInitFailure::WrapperFailed)
+        }
+        Ok(output) => Ok(output.exit_code == Some(0)),
+        Err(err) => Err(CloudInitFailure::Command(err)),
+    }
+}
+
 /// Returns the workload status and safe failure reason for one wrapper result.
 fn invocation_status(
     wrapper: crate::sync::WrapperOutcome,
@@ -330,27 +349,9 @@ where
             if let Some(stop) = self.gate.stop() {
                 return Err(CloudInitFailure::Stopped(stop));
             }
-            let finished = match self.syncer.run_remote(networking, &command) {
-                Ok(output) => match output.wrapper {
-                    // The guest stopped the probe at the lifetime; polling
-                    // again would only repeat the same stop.
-                    crate::sync::WrapperOutcome::DeadlineExceeded => {
-                        return Err(CloudInitFailure::Stopped(RunStop::Expired));
-                    }
-                    crate::sync::WrapperOutcome::WrapperFailed => {
-                        return Err(CloudInitFailure::WrapperFailed);
-                    }
-                    crate::sync::WrapperOutcome::WorkloadFinished => {
-                        matches!(output.exit_code, Some(0))
-                    }
-                },
-                Err(err) => return Err(CloudInitFailure::Command(err)),
-            };
-
-            if finished {
+            if cloud_init_finished(self.syncer.run_remote(networking, &command))? {
                 return Ok(());
             }
-
             sleep(self.cloud_init_poll_interval).await;
         }
 
