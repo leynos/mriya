@@ -1099,6 +1099,20 @@ literal-backslash exclusion, and a directory-failure scenario whose Given runs
 after the exit-code step. macOS ACL support remains the recorded deferred
 follow-up.
 
+Revision 44 (1 December 2026) records the merge of `origin/main` at `7646290`,
+which brought the ortho_config 0.10 migration and root-level configuration
+keys, the cloud-init user-data upload (#176), dependency bumps and a toolchain
+bump. The merge kept this branch's Block Storage cache lifecycle and adopted
+the composition root, root-level volume document handling, user-data rollback
+helpers and main's create-workflow tests (adapted to the dedicated attach
+endpoint). The provider error enum gained a nested boot-volume size error, and
+the configuration-store tests split into a submodule, so every module stays
+within its 400-line budget. The environment-supplied volume ID is now refused
+outright, so the obsolete environment-override warning scenarios were removed.
+Evidence at the merge commit: 1256 nextest tests, 17 CLI tests, the trybuild UI
+contract, 73 doctests, 126 workflow contracts, `make lint`, `make check-fmt`,
+`make markdownlint` and a clean CodeScene delta.
+
 Revision 43 (1 December 2026) records the third repair round. Timeout budgets
 now keep sub-millisecond precision in microseconds and a spent budget returns
 exit 124 without launching SSH, with unit tests for both; the phase launcher
