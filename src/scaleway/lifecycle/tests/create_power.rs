@@ -35,45 +35,25 @@ fn request_with_cache() -> InstanceRequest {
         .expect("a complete request should build")
 }
 
-/// A stopped local-server response carrying exactly `volumes`.
-fn server_with_volumes(
-    volumes: serde_json::Value,
-) -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
+/// A stopped local server whose boot-flagged local root sits at `index`.
+fn server_with_root_at(index: &str) -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
+    let mut volumes = serde_json::Map::new();
+    volumes.insert(
+        index.to_owned(),
+        serde_json::json!({
+            "id": "vol-root",
+            "size": 20_000_000_000_u64,
+            "volume_type": "l_ssd",
+            "boot": true,
+        }),
+    );
     serde_json::from_value(serde_json::json!({
         "id": "srv-1",
         "state": "stopped",
         "allowed_actions": ["poweron"],
-        "volumes": volumes,
+        "volumes": serde_json::Value::Object(volumes),
     }))
     .context("the server fixture should decode")
-}
-
-/// A stopped local-server response that the provider will power on.
-fn power_on_server() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
-    server_with_volumes(serde_json::json!({
-        "0": {
-            "id": "vol-root",
-            "size": 20_000_000_000_u64,
-            "volume_type": "l_ssd",
-            "boot": true,
-        }
-    }))
-}
-
-/// A create response whose boot-flagged root sits at index "1".
-///
-/// Root capture selects the boot flag, so this response is accepted as a
-/// created instance; the attachment baseline must still refuse it because the
-/// later detach check requires index "0".
-fn root_outside_index_zero() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
-    server_with_volumes(serde_json::json!({
-        "1": {
-            "id": "vol-root",
-            "size": 20_000_000_000_u64,
-            "volume_type": "l_ssd",
-            "boot": true,
-        }
-    }))
 }
 
 /// The 20 GB local plan the fixture's root matches.
@@ -173,7 +153,7 @@ fn instance_read() -> Reply {
 #[rstest]
 #[tokio::test]
 async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend) -> Result<()> {
-    let server = power_on_server()?;
+    let server = server_with_root_at("0")?;
     let plan = local_plan();
     let replies = vec![
         attached_map(),
@@ -244,7 +224,7 @@ async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend)
 #[rstest]
 #[tokio::test]
 async fn a_failed_detach_keeps_the_server_running(backend_fixture: ScalewayBackend) -> Result<()> {
-    let server = power_on_server()?;
+    let server = server_with_root_at("0")?;
     let plan = local_plan();
     let replies = vec![
         attached_map(),
@@ -300,7 +280,7 @@ async fn a_failed_detach_keeps_the_server_running(backend_fixture: ScalewayBacke
 async fn a_root_outside_index_zero_refuses_the_cache_before_attaching(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let server = root_outside_index_zero()?;
+    let server = server_with_root_at("1")?;
     let plan = local_plan();
     let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
         let request = request_with_cache();
