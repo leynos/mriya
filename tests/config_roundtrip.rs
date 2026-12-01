@@ -204,27 +204,53 @@ fn a_forced_init_replaces_a_root_level_volume_id() {
     assert_eq!(updated.default_volume_id.as_deref(), Some("new-root-value"));
 }
 
-#[test]
-fn init_settings_load_from_the_documented_section() {
+/// Loads `[init]` settings from `contents`, starting from the loader's
+/// root-level values, so a case can observe what the section overlay changes.
+fn init_settings_with(contents: &str, root_size: u32, root_tier: &str) -> InitConfig {
     let dir = TempDir::new().expect("tempdir");
     let store = store_for(&dir).expect("store");
-    write_config(
-        &dir,
+    write_config(&dir, contents).expect("write config");
+    InitConfig {
+        volume_size_gb: root_size,
+        volume_tier: root_tier.to_owned(),
+    }
+    .with_file_settings(&store, &empty_env())
+    .expect("load init config")
+}
+
+#[test]
+fn init_settings_load_from_the_documented_section() {
+    let loaded = init_settings_with(
         concat!(
             "[init]\n",
             "volume_size_gb = 42\n",
             "volume_tier = \"sbs_15k\"\n",
         ),
-    )
-    .expect("write config");
+        20,
+        "sbs_5k",
+    );
+    assert_eq!(loaded.volume_size_gb, 42);
+    assert_eq!(loaded.volume_tier, "sbs_15k");
+}
 
-    let env = empty_env();
-    let loaded = InitConfig {
-        volume_size_gb: 20,
-        volume_tier: String::from("sbs_5k"),
-    }
-    .with_file_settings(&store, &env)
-    .expect("load init config");
+/// The `[init]` section wins over a root-level value when both are present.
+///
+/// The loader supplies the root value; the overlay then applies the section,
+/// matching the documented legacy precedence. An environment value keeps the
+/// value the loader gave it, which the next test covers.
+#[test]
+fn an_init_section_value_wins_over_a_root_value() {
+    let loaded = init_settings_with(
+        concat!(
+            "volume_size_gb = 30\n",
+            "volume_tier = \"sbs_5k\"\n",
+            "[init]\n",
+            "volume_size_gb = 42\n",
+            "volume_tier = \"sbs_15k\"\n",
+        ),
+        30,
+        "sbs_5k",
+    );
     assert_eq!(loaded.volume_size_gb, 42);
     assert_eq!(loaded.volume_tier, "sbs_15k");
 }

@@ -38,9 +38,12 @@ pub(super) fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), C
             message: err.to_string(),
         })?;
     // macOS passes access ACLs outside the mode and their native form is not
-    // copied here, so an existing target that grants group or other access is
-    // refused; a new file or an owner-only target is safe by mode.
-    if cfg!(target_os = "macos") && !macos_target_is_private(&dir, file_name) {
+    // copied here, so a target or parent directory carrying any ACL is
+    // refused, as is an existing target that grants group or other access. A
+    // new file in a directory without ACLs inherits none, so its owner-only
+    // mode fully describes its readers.
+    #[cfg(target_os = "macos")]
+    if !macos_target_is_private(&dir, file_name, path)? {
         return Err(ConfigStoreError::AccessControlUnsupported {
             path: path.to_path_buf(),
         });
@@ -83,21 +86,51 @@ pub(super) fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), C
     sync_directory(parent, path)
 }
 
-/// Reports whether an existing macOS target is owner-only or absent.
+/// Reports whether a macOS write can establish a safe access-control state.
+///
+/// A parent directory carrying an ACL may pass inherited entries to a new
+/// replacement, and an existing target carrying an ACL would lose its entries
+/// because they are not copied. Both cases are refused. An existing target
+/// must also be owner-only by mode, so restoring its mode cannot widen group
+/// or other access.
+///
+/// # Errors
+///
+/// Returns an I/O error when the target's metadata or an ACL attribute cannot
+/// be read, because an unknown access-control state is not treated as safe.
 #[cfg(target_os = "macos")]
-fn macos_target_is_private(dir: &Dir, file_name: &str) -> bool {
+fn macos_target_is_private(
+    dir: &Dir,
+    file_name: &str,
+    path: &Utf8Path,
+) -> Result<bool, ConfigStoreError> {
+    use std::os::fd::AsFd;
+
     use cap_std::fs::PermissionsExt;
 
-    match dir.metadata(file_name) {
-        Ok(metadata) => metadata.permissions().mode() & 0o077 == 0,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
-        Err(_) => false,
+    if super::access::has_macos_acl(dir.as_fd(), path)? {
+        return Ok(false);
+    }
+    match dir.open(file_name) {
+        Ok(file) => {
+            if super::access::has_macos_acl(file.as_fd(), path)? {
+                return Ok(false);
+            }
+            let metadata = dir
+                .metadata(file_name)
+                .map_err(|err| ConfigStoreError::Io {
+                    path: path.to_path_buf(),
+                    message: err.to_string(),
+                })?;
+            Ok(metadata.permissions().mode() & 0o077 == 0)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(err) => Err(ConfigStoreError::Io {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        }),
     }
 }
-
-/// Treats every target as safe on platforms with POSIX ACL handling.
-#[cfg(not(target_os = "macos"))]
-const fn macos_target_is_private(_dir: &Dir, _file_name: &str) -> bool { true }
 
 /// Flushes a directory entry to disk.
 ///
@@ -173,16 +206,6 @@ fn write_private(
                 path: path.to_path_buf(),
                 message: err.to_string(),
             })?;
-    // Clear inherited macOS ACL entries before any credential reaches the
-    // file, so the owner mode is the only access rule during and after the
-    // write. A failure refuses the update rather than publishing a file whose
-    // readers cannot be established.
-    #[cfg(target_os = "macos")]
-    if let Err(error) = clear_macos_acl(file.as_fd(), path) {
-        drop(file);
-        drop(dir.remove_file(names.replacement));
-        return Err(error);
-    }
     if let Err(error) = file.write_all(contents) {
         drop(file);
         // A partial document can hold credentials; never leave it behind.

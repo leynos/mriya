@@ -1184,8 +1184,14 @@ contracts pass. The create-failure cleanup methods moved to
 one constructor, restoring both the Whitaker module budget and the CodeScene
 delta. The Release dry run failed while downloading cargo-binstall for aarch64
 with `curl: (22) ... error: 618`, an external download failure, and the
-dependent builds were cancelled; the next head re-runs it. Inherited macOS ACL
-entries are now removed from the replacement file with
-`fremovexattr("com.apple.system.Security")` before any credential is written,
-failing closed when the attribute cannot be removed; issue #305 stays open for
-a macOS-host behavioural test of that path.
+dependent builds were cancelled; the next head re-runs it. A macOS write now
+refuses a parent directory or an existing target that carries a native ACL, and
+still refuses an existing target whose mode grants group or other access: the
+writer cannot preserve an explicit target grant, and a parent ACL could pass
+inherited entries to a new file, so neither state is guessed at. Issue #305
+stays open for native ACL preservation and a macOS-host behavioural test. The
+user guide's stale claim that the create request still sends `stopped` and
+`cloud_init` was replaced with the separate-upload description, the
+configuration comments now state decimal cache units and root-level volume-ID
+precedence, and an `[init]` value's precedence over a root-level value is both
+documented and covered by a loader test.

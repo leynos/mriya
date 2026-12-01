@@ -47,12 +47,14 @@ tables: those sections are not read as a group, so keys other than the two
 legacy exceptions below are silently ignored.
 
 Two legacy exceptions remain. `mriya init` reads `volume_size_gb` and
-`volume_tier` from an `[init]` table, with an environment variable still
-winning. The volume-ID overlay reads `default_volume_id` from a `[scaleway]`
-table when neither the command line nor `SCW_DEFAULT_VOLUME_ID` supplies one, so
-`mriya run` and the init guard see that legacy value; a root-level
-`default_volume_id` wins over it. Move these keys to the root when convenient,
-and rerun `mriya init` with `--force` to replace a volume ID you no longer want.
+`volume_tier` from an `[init]` table; when both an `[init]` value and a
+root-level value are present, the `[init]` value wins, and an environment
+variable wins over both. The volume-ID overlay reads `default_volume_id` from a
+`[scaleway]` table when neither the command line nor `SCW_DEFAULT_VOLUME_ID`
+supplies one, so `mriya run` and the init guard see that legacy value; a usable
+root-level `default_volume_id` wins over it. Move these keys to the root when
+convenient, and rerun `mriya init` with `--force` to replace a volume ID you no
+longer want.
 
 ## Configuration validation
 
@@ -412,10 +414,12 @@ attached volume before routing any build cache. A configured cache is required:
 a mount that cannot be verified fails the run and tears the VM down rather than
 silently writing build output to the root filesystem.
 
-> Important: no live run of this revision has been recorded. Server creation
-> itself is rejected because the create request still sends `stopped` and
-> `cloud_init` ([issue #176](https://github.com/leynos/mriya/issues/176)). The
-> earlier report also failed to parse responses for SBS-rooted servers
+> Important: no live run of this revision has been recorded. The create
+> request omits `stopped` and `cloud_init`, which the Instances API rejects,
+> and configured user-data is uploaded separately while the server is stopped;
+> that earlier rejection is recorded in
+> [issue #176](https://github.com/leynos/mriya/issues/176). The earlier report
+> also failed to parse responses for SBS-rooted servers
 > ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
 > model accepts that shape but has not been verified live. The reports are from
 > 7 November 2026 against an earlier revision. Everything below is exercised by

@@ -133,28 +133,29 @@ pub(super) fn preserve_access_controls(
     Ok(())
 }
 
-/// Removes inherited macOS ACL entries from a new replacement file.
+/// Reports whether a macOS file descriptor carries native ACL entries.
 ///
-/// macOS stores access ACLs in the `com.apple.system.Security` extended
-/// attribute. A file created in a directory with a default ACL inherits those
-/// entries, and a mode of `0600` does not remove them. A freshly created
-/// replacement carries only inherited entries, so deleting the attribute
-/// leaves the owner mode as the sole access rule before any credential is
-/// written.
+/// macOS stores ACLs in the `com.apple.system.Security` extended attribute.
+/// Only the attribute's presence is inspected: a caller refuses a file or
+/// directory that carries any ACL rather than trying to interpret, preserve or
+/// rewrite it, because the current capability surface cannot do so faithfully.
+/// The zero-length read asks for the attribute's size without fetching it.
 ///
 /// # Errors
 ///
-/// Returns an I/O error when the attribute exists but cannot be removed, so a
-/// write never publishes credentials whose readers cannot be established.
+/// Returns an I/O error when the attribute's presence cannot be determined, so
+/// a write never proceeds past an unreadable access-control state.
 #[cfg(target_os = "macos")]
-pub(super) fn clear_macos_acl(
-    file: impl std::os::fd::AsFd,
+pub(super) fn has_macos_acl(
+    fd: impl std::os::fd::AsFd,
     path: &Utf8Path,
-) -> Result<(), ConfigStoreError> {
+) -> Result<bool, ConfigStoreError> {
     use rustix::io::Errno;
 
-    match rustix::fs::fremovexattr(file.as_fd(), "com.apple.system.Security") {
-        Ok(()) | Err(Errno::NOATTR | Errno::NOTSUP) => Ok(()),
+    let mut buffer = Vec::new();
+    match rustix::fs::fgetxattr(fd, "com.apple.system.Security", &mut buffer) {
+        Ok(_size) => Ok(true),
+        Err(Errno::NOATTR) => Ok(false),
         Err(err) => Err(ConfigStoreError::Io {
             path: path.to_path_buf(),
             message: err.to_string(),
@@ -162,7 +163,8 @@ pub(super) fn clear_macos_acl(
     }
 }
 
-/// Copies the target's access ACL onto the replacement.
+/// Copies the target's access ACL onto the replacement./// Copies the target's access ACL onto the
+/// replacement.
 ///
 /// A configuration holding a secret key may use an ACL to grant one named
 /// user access while denying the owning group. Publishing a replacement

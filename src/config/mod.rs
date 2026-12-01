@@ -82,8 +82,8 @@ pub struct ScalewayConfig {
     /// Set it through `SCW_BOOT_VOLUME_SIZE_GB` or the root-level
     /// `boot_volume_size_gb` key in `mriya.toml`. When unset, the backend
     /// applies its documented compatibility default and reports that it did
-    /// so. Note that this unit differs from the cache volume's
-    /// `volume_size_gb`, which is binary gibibytes.
+    /// so. This is the same decimal gigabyte unit the cache volume's
+    /// `volume_size_gb` uses.
     pub boot_volume_size_gb: Option<u32>,
     /// Optional cloud-init user-data payload (cloud-config YAML or script).
     #[serde(default)]
@@ -169,11 +169,11 @@ impl ScalewayConfig {
     ///
     /// The derived loader merges the file at its root and does not read TOML
     /// sections (issue #195). A root-level `default_volume_id` is therefore
-    /// visible to the loader while the value written by `mriya init` under
-    /// `[scaleway]` is not, and a forced init could report success while the
-    /// next run kept the root-level value. The section is the documented
-    /// location, so it wins over a root-level value. An environment value
-    /// keeps the loader's precedence over both.
+    /// visible to the loader while a value an earlier release wrote under
+    /// `[scaleway]` is not. The store prefers a usable root-level value and
+    /// falls back to the legacy section, so an earlier release's ID is still
+    /// honoured when the root holds none. An environment or CLI value keeps
+    /// the loader's precedence over both.
     ///
     /// A `cli_supplied` value is kept as-is: the derived loader has already
     /// merged an explicit `--default-volume-id` above the environment and file

@@ -12,6 +12,7 @@ use std::{collections::BTreeSet, process::Command};
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use mriya::ScalewayBackendError;
+#[cfg(unix)]
 use tempfile::TempDir;
 
 #[path = "doc_example_support/checks.rs"]
