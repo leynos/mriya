@@ -335,8 +335,10 @@ where
                 // the clock alone cannot make this distinction.
                 let stopped_at_deadline = output.wrapper
                     == crate::sync::WrapperOutcome::DeadlineExceeded
-                    || channel.classify(output.exit_code, &output.stderr)
-                        == crate::sync::WrapperOutcome::DeadlineExceeded;
+                    || channel.classify(crate::sync::CommandResult {
+                        code: output.exit_code,
+                        stderr: &output.stderr,
+                    }) == crate::sync::WrapperOutcome::DeadlineExceeded;
                 if stopped_at_deadline {
                     let message = self
                         .destroy_with_note(

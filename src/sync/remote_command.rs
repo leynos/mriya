@@ -117,9 +117,19 @@ pub struct WrapperChannel {
     pub(crate) failure_marker: String,
 }
 
+/// The exit status and standard error of one command.
+#[derive(Clone, Copy)]
+pub struct CommandResult<'a> {
+    /// Exit status, when the process reported one.
+    pub code: Option<i32>,
+    /// Captured standard error.
+    pub stderr: &'a str,
+}
+
 impl WrapperChannel {
     /// Classifies one result produced by this wrapper.
-    pub fn classify(&self, code: Option<i32>, stderr: &str) -> crate::sync::WrapperOutcome {
+    pub fn classify(&self, result: CommandResult<'_>) -> crate::sync::WrapperOutcome {
+        let CommandResult { code, stderr } = result;
         // Only the wrapper's own nonce is trusted; the status alone is not
         // enough because a workload can choose any status it likes. An
         // unbounded channel has no markers, and an empty needle must never
@@ -157,7 +167,11 @@ pub(crate) fn wrapper_channel(command: &str, deadline: Instant) -> WrapperChanne
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let deadline_marker = format!("{DEADLINE_MARKER_PREFIX}{nonce}");
     let failure_marker = format!("{WRAPPER_FAILURE_MARKER_PREFIX}{nonce}");
-    let wrapped = bounded_command_inner(command, deadline, &deadline_marker, &failure_marker);
+    let markers = MarkerPair {
+        deadline: &deadline_marker,
+        failure: &failure_marker,
+    };
+    let wrapped = bounded_command_inner(command, deadline, &markers);
     WrapperChannel {
         command: wrapped,
         deadline_marker,
@@ -165,13 +179,19 @@ pub(crate) fn wrapper_channel(command: &str, deadline: Instant) -> WrapperChanne
     }
 }
 
+/// The two marker lines one wrapper prints.
+#[derive(Clone, Copy)]
+struct MarkerPair<'a> {
+    /// Marker printed on a deadline stop.
+    deadline: &'a str,
+    /// Marker printed when the wrapper itself failed.
+    failure: &'a str,
+}
+
 /// Builds the wrapper text for one deadline and marker pair.
-fn bounded_command_inner(
-    command: &str,
-    deadline: Instant,
-    deadline_marker: &str,
-    failure_marker: &str,
-) -> String {
+fn bounded_command_inner(command: &str, deadline: Instant, markers: &MarkerPair<'_>) -> String {
+    let deadline_marker = markers.deadline;
+    let failure_marker = markers.failure;
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .unwrap_or(Duration::ZERO);

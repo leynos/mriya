@@ -101,7 +101,10 @@ impl<R: CommandRunner> Syncer<R> {
 
         // The wrapper's own result is classified from the marker it generated
         // for this command, so a workload cannot spoof a deadline stop.
-        let wrapper = bounded.classify(output.code, &output.stderr);
+        let wrapper = bounded.classify(remote_command::CommandResult {
+            code: output.code,
+            stderr: &output.stderr,
+        });
         Ok(RemoteCommandOutput {
             exit_code: output.code,
             stdout: output.stdout,

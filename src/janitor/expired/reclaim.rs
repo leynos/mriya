@@ -93,16 +93,16 @@ impl<R: CommandRunner> Janitor<R> {
         if self.is_excluded(&volume.id) {
             return false;
         }
-        // A recorded root belonged to a server this sweep deleted, so nothing
-        // can still be attached to it. An orphan from an earlier sweep is
-        // reclaimed only when every surviving server's inventory was read and
-        // none lists the volume.
+        // Every root is protected until no surviving server lists it as
+        // attached. That includes a root recorded after its delete command:
+        // the command can succeed while the server and its root remain.
+        if !context.attachments_known || context.attached.contains(volume.id.as_str()) {
+            return false;
+        }
         if context.roots.contains_key(volume.id.as_str()) {
             return true;
         }
-        context.attachments_known
-            && !context.attached.contains(volume.id.as_str())
-            && is_expired_orphan(volume, context.now_unix_seconds)
+        is_expired_orphan(volume, context.now_unix_seconds)
     }
 
     /// Reads the volumes attached to the servers that survived the sweep.

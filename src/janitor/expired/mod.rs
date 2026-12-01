@@ -119,30 +119,52 @@ impl<R: CommandRunner> Janitor<R> {
         let (remaining_roots, matched_volumes, deleted_volumes) =
             self.reclaim_and_report(&context)?;
 
-        let no_resources = remaining_servers.is_empty() && remaining_roots.is_empty();
-        if no_resources && failures.is_empty() {
-            return Ok(SweepSummary {
+        Self::finish_sweep(
+            SweepCounts {
                 matched_servers: matched.len(),
                 deleted_servers,
-                deleted_volumes,
-                matched_volumes,
                 skipped_servers,
+                matched_volumes,
+                deleted_volumes,
+            },
+            SweepRemainder {
+                servers: remaining_servers,
+                roots: remaining_roots,
+                failures,
+            },
+        )
+    }
+
+    /// Records a clean sweep, or reports every resource that remains.
+    fn finish_sweep(
+        counts: SweepCounts,
+        remainder: SweepRemainder,
+    ) -> Result<SweepSummary, JanitorError> {
+        let no_resources = remainder.servers.is_empty() && remainder.roots.is_empty();
+        if no_resources && remainder.failures.is_empty() {
+            return Ok(SweepSummary {
+                matched_servers: counts.matched_servers,
+                deleted_servers: counts.deleted_servers,
+                deleted_volumes: counts.deleted_volumes,
+                matched_volumes: counts.matched_volumes,
+                skipped_servers: counts.skipped_servers,
                 dry_run: false,
             });
         }
 
+        let failures = if remainder.failures.is_empty() {
+            String::from("none")
+        } else {
+            remainder.failures.join("; ")
+        };
         let message = format!(
-            "servers remaining: {remaining_servers:?}; root volumes remaining: \
-             {remaining_roots:?}; per-server failures: {}",
-            if failures.is_empty() {
-                String::from("none")
-            } else {
-                failures.join("; ")
-            }
+            "servers remaining: {:?}; root volumes remaining: {:?}; per-server failures: \
+             {failures}",
+            remainder.servers, remainder.roots
         );
-        let mut resource_ids = remaining_servers;
-        resource_ids.extend(remaining_roots);
-        resource_ids.extend(failures.iter().cloned());
+        let mut resource_ids = remainder.servers;
+        resource_ids.extend(remainder.roots);
+        resource_ids.extend(remainder.failures);
         Err(JanitorError::NotClean {
             resource_ids,
             message,
@@ -212,7 +234,11 @@ impl<R: CommandRunner> Janitor<R> {
                 &tags,
             )?;
         }
-        self.delete_expired_server(server)?;
+        self.server_action(
+            server,
+            "delete",
+            &["with-ip=true", "with-volumes=all", "force-shutdown=true"],
+        )?;
         // Record the root only after the server delete succeeded: a server
         // skipped because it could not be stopped or its cache detached is
         // still running, and its boot volume must not be deleted underneath it.
@@ -252,6 +278,31 @@ impl<R: CommandRunner> Janitor<R> {
             ),
         })
     }
+}
+
+/// Counts one sweep reports, before deciding whether it is clean.
+#[derive(Clone, Copy)]
+struct SweepCounts {
+    /// Servers the sweep matched.
+    matched_servers: usize,
+    /// Servers deleted.
+    deleted_servers: usize,
+    /// Servers skipped after a failure.
+    skipped_servers: usize,
+    /// Volumes the reclamation policy selected.
+    matched_volumes: usize,
+    /// Volumes actually deleted.
+    deleted_volumes: usize,
+}
+
+/// Resources a sweep could not clear.
+struct SweepRemainder {
+    /// Expired servers still listed.
+    servers: Vec<String>,
+    /// Root or orphan volumes still listed.
+    roots: Vec<String>,
+    /// Per-server failures.
+    failures: Vec<String>,
 }
 
 /// The server and boot volume a tag attempt addresses.

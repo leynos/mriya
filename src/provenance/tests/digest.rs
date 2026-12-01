@@ -87,10 +87,15 @@ fn a_name_that_is_not_utf8_is_recorded_losslessly() {
         .find(|entry| entry.path_is_hex)
         .expect("the non-UTF-8 name must be recorded");
 
-    assert_eq!(entry.path, "6261642dff2d6e616d652e747874");
-    assert_eq!(entry.kind, EntryKind::File);
-    assert_eq!(entry.size, 8);
-    assert_eq!(digest.file_count, 1);
+    assert_eq!(
+        (
+            entry.path.as_str(),
+            entry.kind,
+            entry.size,
+            digest.file_count
+        ),
+        ("6261642dff2d6e616d652e747874", EntryKind::File, 8, 1)
+    );
 }
 
 #[test]

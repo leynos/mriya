@@ -21,6 +21,7 @@ pub use config::{
 pub(crate) use remote_command::WRAPPER_TIMEOUT_EXIT_STATUS;
 pub(crate) use remote_command::{
     ArmCommand,
+    CommandResult,
     WrapperChannel,
     build_arm_command,
     unbounded_channel,

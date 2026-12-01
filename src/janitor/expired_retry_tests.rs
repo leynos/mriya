@@ -1,52 +1,45 @@
 //! Retry and surviving-server tests for the expiry sweep.
 //!
 //! Tagging happens before deletion, so these tests prove a root is only
-//! reclaimed once no expired server remains that could still own it, and that
-//! a later sweep picks the work up after a failed or interrupted first one.
+//! reclaimed once no surviving server still lists it, and that a later sweep
+//! picks the work up after a failed or interrupted first one.
 
 use super::{
     DEFAULT_SCW_BIN,
     Janitor,
     JanitorConfig,
     JanitorError,
-    expired_tests_support::expired_server_detail,
+    expired_tests_support::{
+        queue_detail,
+        queue_empty_servers,
+        queue_expired_server,
+        queue_no_volumes,
+        queue_successes,
+        queue_volumes,
+    },
 };
-use crate::test_support::{ScriptedRunner, json_servers, json_volumes};
+use crate::test_support::ScriptedRunner;
 
-#[test]
-fn a_tag_failure_skips_the_server_instead_of_losing_the_root() {
+/// Builds a janitor whose sweep time is fixed.
+fn janitor(runner: &ScriptedRunner) -> Janitor<ScriptedRunner> {
     let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
         .expect("config")
         .with_now_unix_seconds(1_000);
-    let runner = ScriptedRunner::new();
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_success();
-    runner.push_success();
-    runner.push_failure(1);
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    Janitor::new(cfg, runner.clone())
+}
 
-    let janitor = Janitor::new(cfg, runner.clone());
-    let err = janitor
+#[test]
+fn a_tag_failure_skips_the_server_instead_of_losing_the_root() {
+    let runner = ScriptedRunner::new();
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_successes(&runner, 2);
+    runner.push_failure(1);
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_no_volumes(&runner);
+
+    let err = janitor(&runner)
         .sweep()
         .expect_err("the tag failure must fail the sweep");
 
@@ -65,163 +58,82 @@ fn a_tag_failure_skips_the_server_instead_of_losing_the_root() {
 
 #[test]
 fn a_second_sweep_deletes_a_server_whose_root_could_not_be_tagged() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
     let runner = ScriptedRunner::new();
-    // First sweep: the root tag fails, so the server is skipped.
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_success();
-    runner.push_success();
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_successes(&runner, 2);
     runner.push_failure(1);
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    // Second sweep: the same server is still tagged and is deleted.
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_success();
-    runner.push_success();
-    runner.push_success();
-    runner.push_success();
-    runner.push_output(Some(0), json_servers(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_no_volumes(&runner);
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_successes(&runner, 4);
+    queue_empty_servers(&runner);
+    queue_no_volumes(&runner);
 
-    let janitor = Janitor::new(cfg, runner);
-    let first = janitor.sweep();
+    let janitor = janitor(&runner);
     assert!(
-        first.is_err(),
+        janitor.sweep().is_err(),
         "the first sweep must report the tag failure"
     );
     let second = janitor.sweep().expect("the second sweep should succeed");
+
     assert_eq!(second.deleted_servers, 1);
 }
 
-#[test]
-fn a_tagged_root_is_not_reclaimed_while_its_server_remains() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
+#[rstest::rstest]
+#[case::tag_failure(true)]
+#[case::delete_reported_success(false)]
+fn a_root_is_not_reclaimed_while_its_server_remains(#[case] tag_fails: bool) {
     let runner = ScriptedRunner::new();
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_success();
-    runner.push_success();
-    runner.push_success();
-    // The server delete fails after the root was tagged.
-    runner.push_failure(1);
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_successes(&runner, if tag_fails { 3 } else { 4 });
+    if tag_fails {
+        runner.push_failure(1);
+    }
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_volumes(&runner, &[("vol-root", "fr-par-1", &[])]);
+    queue_volumes(&runner, &[]);
 
-    let janitor = Janitor::new(cfg, runner.clone());
-    let err = janitor
+    let err = janitor(&runner)
         .sweep()
-        .expect_err("the failed delete must fail the sweep");
+        .expect_err("the surviving server must fail the sweep");
 
     assert!(matches!(err, JanitorError::NotClean { .. }), "{err:?}");
     assert!(
-        !runner.invocations().iter().any(|call| call
-            .args
-            .iter()
-            .any(|arg| arg.to_string_lossy() == "volume")
-            && call
-                .args
-                .iter()
-                .any(|arg| arg.to_string_lossy() == "delete")),
-        "a root under a surviving server must not be deleted: {:?}",
+        !deletes_volume(&runner),
+        "a root attached to a surviving server must not be deleted: {:?}",
         runner.invocations()
     );
 }
 
 #[test]
 fn an_unrelated_orphan_is_reclaimed_while_a_server_survives() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
     let runner = ScriptedRunner::new();
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
     runner.push_success();
     runner.push_failure(1);
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_output(
-        Some(0),
-        json_volumes(&[(
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_volumes(
+        &runner,
+        &[(
             "vol-orphan",
             "fr-par-1",
             &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
+        )],
     );
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_volumes(&runner, &[]);
     runner.push_success();
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_no_volumes(&runner);
 
-    let janitor = Janitor::new(cfg, runner.clone());
-    let err = janitor.sweep().expect_err("the surviving server must fail");
+    let err = janitor(&runner)
+        .sweep()
+        .expect_err("the surviving server must fail");
 
     assert!(err.to_string().contains("srv-expired"), "{err}");
     assert!(
@@ -236,58 +148,31 @@ fn an_unrelated_orphan_is_reclaimed_while_a_server_survives() {
 
 #[test]
 fn an_orphan_attached_to_a_surviving_server_is_not_reclaimed() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
     let runner = ScriptedRunner::new();
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
     runner.push_success();
     runner.push_failure(1);
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_output(
-        Some(0),
-        json_volumes(&[(
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_volumes(
+        &runner,
+        &[(
             "vol-root",
             "fr-par-1",
             &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
+        )],
     );
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_volumes(&runner, &[]);
+    queue_no_volumes(&runner);
 
-    let janitor = Janitor::new(cfg, runner.clone());
-    let err = janitor.sweep().expect_err("the surviving server must fail");
+    let err = janitor(&runner)
+        .sweep()
+        .expect_err("the surviving server must fail");
 
     assert!(matches!(err, JanitorError::NotClean { .. }), "{err:?}");
     assert!(
-        !runner.invocations().iter().any(|call| call
-            .args
-            .iter()
-            .any(|arg| arg.to_string_lossy() == "vol-root")
-            && call
-                .args
-                .iter()
-                .any(|arg| arg.to_string_lossy() == "delete")),
+        !deletes_volume(&runner),
         "an attached root must not be deleted: {:?}",
         runner.invocations()
     );
@@ -295,36 +180,32 @@ fn an_orphan_attached_to_a_surviving_server_is_not_reclaimed() {
 
 #[test]
 fn a_later_sweep_reports_the_owner_from_the_volume_tag() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
     let runner = ScriptedRunner::new();
-    runner.push_output(Some(0), json_servers(&[]), "");
-    runner.push_output(Some(0), json_servers(&[]), "");
-    runner.push_output(
-        Some(0),
-        json_volumes(&[(
+    queue_empty_servers(&runner);
+    queue_empty_servers(&runner);
+    queue_volumes(
+        &runner,
+        &[(
             "vol-orphan",
             "fr-par-1",
             &["mriya", "ephemeral", "mriya-expires-100", "mriya-run-run-7"],
-        )]),
-        "",
+        )],
     );
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_volumes(&runner, &[]);
     runner.push_failure(1);
-    runner.push_output(
-        Some(0),
-        json_volumes(&[(
+    queue_volumes(
+        &runner,
+        &[(
             "vol-orphan",
             "fr-par-1",
             &["mriya", "ephemeral", "mriya-expires-100", "mriya-run-run-7"],
-        )]),
-        "",
+        )],
     );
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_volumes(&runner, &[]);
 
-    let janitor = Janitor::new(cfg, runner);
-    let err = janitor.sweep().expect_err("the failed delete must fail");
+    let err = janitor(&runner)
+        .sweep()
+        .expect_err("the failed delete must fail");
 
     assert!(
         err.to_string().contains("(run run-7)"),
@@ -334,58 +215,31 @@ fn a_later_sweep_reports_the_owner_from_the_volume_tag() {
 
 #[test]
 fn a_later_sweep_reclaims_the_root_after_the_server_disappears() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
     let runner = ScriptedRunner::new();
-    // First sweep: the delete fails but the root is already tagged.
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_success();
-    runner.push_success();
-    runner.push_success();
+    queue_expired_server(&runner, Some("run-9"));
+    queue_detail(&runner);
+    queue_successes(&runner, 3);
     runner.push_failure(1);
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    // Second sweep: the server is gone, the tagged root is reclaimed.
-    runner.push_output(Some(0), json_servers(&[]), "");
-    runner.push_output(Some(0), json_servers(&[]), "");
-    runner.push_output(
-        Some(0),
-        json_volumes(&[(
+    queue_expired_server(&runner, None);
+    queue_detail(&runner);
+    queue_no_volumes(&runner);
+    queue_empty_servers(&runner);
+    queue_empty_servers(&runner);
+    queue_volumes(
+        &runner,
+        &[(
             "vol-root",
             "fr-par-1",
             &["mriya", "ephemeral", "mriya-expires-100", "mriya-run-run-9"],
-        )]),
-        "",
+        )],
     );
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_volumes(&runner, &[]);
     runner.push_success();
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    queue_no_volumes(&runner);
 
-    let janitor = Janitor::new(cfg, runner.clone());
-    let first = janitor.sweep();
+    let janitor = janitor(&runner);
     assert!(
-        first.is_err(),
+        janitor.sweep().is_err(),
         "the first sweep must report the delete failure"
     );
     let second = janitor
@@ -393,4 +247,17 @@ fn a_later_sweep_reclaims_the_root_after_the_server_disappears() {
         .expect("the later sweep should reclaim the root");
 
     assert_eq!(second.deleted_volumes, 1);
+}
+
+/// Reports whether any invocation deleted a volume.
+fn deletes_volume(runner: &ScriptedRunner) -> bool {
+    runner.invocations().iter().any(|call| {
+        call.args
+            .iter()
+            .any(|arg| arg.to_string_lossy() == "volume")
+            && call
+                .args
+                .iter()
+                .any(|arg| arg.to_string_lossy() == "delete")
+    })
 }

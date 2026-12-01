@@ -19,7 +19,10 @@ fn run_channel(channel: &WrapperChannel) -> (Option<i32>, String, WrapperOutcome
         .output()
         .expect("the wrapper should run");
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let outcome = channel.classify(output.status.code(), &stderr);
+    let outcome = channel.classify(crate::sync::CommandResult {
+        code: output.status.code(),
+        stderr: &stderr,
+    });
     (output.status.code(), stderr, outcome)
 }
 
@@ -129,16 +132,17 @@ fn a_successful_workload_reports_zero() {
 fn an_unbounded_result_is_a_workload_result() {
     let channel = crate::sync::unbounded_channel("true");
 
+    let result = |code, stderr| crate::sync::CommandResult { code, stderr };
     assert_eq!(
-        channel.classify(Some(0), ""),
+        channel.classify(result(Some(0), "")),
         WrapperOutcome::WorkloadFinished
     );
     assert_eq!(
-        channel.classify(Some(252), "mriya: deadline wrapper failed"),
+        channel.classify(result(Some(252), "mriya: deadline wrapper failed")),
         WrapperOutcome::WorkloadFinished
     );
     assert_eq!(
-        channel.classify(Some(251), "mriya: command lifetime exceeded "),
+        channel.classify(result(Some(251), "mriya: command lifetime exceeded ")),
         WrapperOutcome::WorkloadFinished
     );
 }

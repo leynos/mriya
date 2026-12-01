@@ -13,6 +13,50 @@ use crate::{
     sync::{CommandOutput, CommandRunner},
 };
 
+/// What a volume command does to the addressed volume.
+#[derive(Clone, Copy)]
+enum VolumeAction<'a> {
+    /// Delete the volume.
+    Delete,
+    /// Replace the volume's tags.
+    Update(&'a [String]),
+}
+
+/// One volume command.
+#[derive(Clone, Copy)]
+struct VolumeCommand<'a> {
+    /// Provider command path before the action.
+    prefix: &'static [&'static str],
+    /// Resource the error names.
+    resource: ResourceType,
+    /// Volume to address.
+    volume: &'a ScwVolume,
+    /// What to do with it.
+    action: VolumeAction<'a>,
+}
+
+impl<'a> VolumeCommand<'a> {
+    /// Addresses a Block Storage volume.
+    const fn block(volume: &'a ScwVolume, action: VolumeAction<'a>) -> Self {
+        Self {
+            prefix: &["block", "volume"],
+            resource: ResourceType::Volumes,
+            volume,
+            action,
+        }
+    }
+
+    /// Addresses an instance (local) volume.
+    const fn local(volume: &'a ScwVolume, action: VolumeAction<'a>) -> Self {
+        Self {
+            prefix: &["instance", "volume"],
+            resource: ResourceType::LocalVolumes,
+            volume,
+            action,
+        }
+    }
+}
+
 impl<R: CommandRunner> Janitor<R> {
     /// Lists the Block Storage volumes the janitor may sweep in its zone.
     ///
@@ -30,15 +74,7 @@ impl<R: CommandRunner> Janitor<R> {
         &self,
         volume: &ScwVolume,
     ) -> Result<CommandOutput, JanitorError> {
-        let zone_arg = format!("zone={}", volume.zone);
-        let args = [
-            "block",
-            "volume",
-            "delete",
-            volume.id.as_str(),
-            zone_arg.as_str(),
-        ];
-        self.run_scw(&args, ResourceType::Volumes)
+        self.run_volume(VolumeCommand::block(volume, VolumeAction::Delete))
     }
 
     /// Applies ownership tags to one Block Storage volume.
@@ -47,12 +83,7 @@ impl<R: CommandRunner> Janitor<R> {
         volume: &ScwVolume,
         tags: &[String],
     ) -> Result<CommandOutput, JanitorError> {
-        self.update_volume_tags(VolumeTagCommand {
-            prefix: &["block", "volume"],
-            volume,
-            tags,
-            resource: ResourceType::Volumes,
-        })
+        self.run_volume(VolumeCommand::block(volume, VolumeAction::Update(tags)))
     }
 
     /// Applies ownership tags to one instance (local) volume.
@@ -61,30 +92,7 @@ impl<R: CommandRunner> Janitor<R> {
         volume: &ScwVolume,
         tags: &[String],
     ) -> Result<CommandOutput, JanitorError> {
-        self.update_volume_tags(VolumeTagCommand {
-            prefix: &["instance", "volume"],
-            volume,
-            tags,
-            resource: ResourceType::LocalVolumes,
-        })
-    }
-
-    /// Replaces one volume's tags through the provider's update command.
-    fn update_volume_tags(
-        &self,
-        command: VolumeTagCommand<'_>,
-    ) -> Result<CommandOutput, JanitorError> {
-        let zone_arg = format!("zone={}", command.volume.zone);
-        let mut args = command.prefix.to_vec();
-        args.extend(["update", command.volume.id.as_str(), zone_arg.as_str()]);
-        let tag_args = command
-            .tags
-            .iter()
-            .enumerate()
-            .map(|(index, tag)| format!("tags.{index}={tag}"))
-            .collect::<Vec<_>>();
-        args.extend(tag_args.iter().map(String::as_str));
-        self.run_scw(&args, command.resource)
+        self.run_volume(VolumeCommand::local(volume, VolumeAction::Update(tags)))
     }
 
     /// Deletes one instance (local) volume by the zone it reports.
@@ -92,15 +100,7 @@ impl<R: CommandRunner> Janitor<R> {
         &self,
         volume: &ScwVolume,
     ) -> Result<CommandOutput, JanitorError> {
-        let zone_arg = format!("zone={}", volume.zone);
-        let args = [
-            "instance",
-            "volume",
-            "delete",
-            volume.id.as_str(),
-            zone_arg.as_str(),
-        ];
-        self.run_scw(&args, ResourceType::LocalVolumes)
+        self.run_volume(VolumeCommand::local(volume, VolumeAction::Delete))
     }
 
     /// Lists the instance (local) volumes the sweep may still find.
@@ -110,17 +110,34 @@ impl<R: CommandRunner> Janitor<R> {
     pub(in crate::janitor) fn list_local_volumes(&self) -> Result<Vec<ScwVolume>, JanitorError> {
         self.list_scw_resources(&["instance", "volume"], ResourceType::LocalVolumes)
     }
-}
 
-/// One volume tag update.
-#[derive(Clone, Copy)]
-struct VolumeTagCommand<'a> {
-    /// Provider command path before `update`.
-    prefix: &'a [&'a str],
-    /// Volume to update.
-    volume: &'a ScwVolume,
-    /// Replacement tags.
-    tags: &'a [String],
-    /// Resource the error names.
-    resource: ResourceType,
+    /// Runs one delete or tag command against a volume.
+    fn run_volume(&self, command: VolumeCommand<'_>) -> Result<CommandOutput, JanitorError> {
+        let VolumeCommand {
+            prefix,
+            resource,
+            volume,
+            action,
+        } = command;
+        let zone_arg = format!("zone={}", volume.zone);
+        let mut args = prefix
+            .iter()
+            .map(|part| (*part).to_owned())
+            .collect::<Vec<_>>();
+        match action {
+            VolumeAction::Delete => args.push(String::from("delete")),
+            VolumeAction::Update(_) => args.push(String::from("update")),
+        }
+        args.push(volume.id.clone());
+        args.push(zone_arg);
+        if let VolumeAction::Update(tags) = action {
+            args.extend(
+                tags.iter()
+                    .enumerate()
+                    .map(|(index, tag)| format!("tags.{index}={tag}")),
+            );
+        }
+        let refs = args.iter().map(String::as_str).collect::<Vec<_>>();
+        self.run_scw(&refs, resource)
+    }
 }

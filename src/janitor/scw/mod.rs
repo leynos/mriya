@@ -174,27 +174,11 @@ impl<R: CommandRunner> Janitor<R> {
         self.server_action(server, "stop", &[])
     }
 
-    /// Deletes an expired server and the volumes still attached to it.
-    ///
-    /// Non-root volumes are detached before this runs, so `with-volumes=all`
-    /// removes only the root disk. The retained caches are already detached and
-    /// therefore survive.
-    pub(super) fn delete_expired_server(
-        &self,
-        server: &ScwServer,
-    ) -> Result<CommandOutput, JanitorError> {
-        self.server_action(
-            server,
-            "delete",
-            &["with-ip=true", "with-volumes=all", "force-shutdown=true"],
-        )
-    }
-
     /// Runs one `instance server <subcommand>` action against `server`.
     ///
     /// Every server action addresses the server's own zone and waits for the
     /// provider to report completion, so those two facts live in one place.
-    fn server_action(
+    pub(in crate::janitor) fn server_action(
         &self,
         server: &ScwServer,
         subcommand: &str,
