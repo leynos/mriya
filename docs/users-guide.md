@@ -34,22 +34,32 @@ to override discovery.
 Example `mriya.toml`:
 
 ```toml
-[scaleway]
 secret_key = "scw-secret-key-here"
 default_project_id = "11111111-2222-3333-4444-555555555555"
-
-[sync]
 ssh_identity_file = "~/.ssh/id_ed25519"
 ssh_user = "ubuntu"
 ```
+
+Configuration file keys are root-level and use the Rust field names, matching
+`ortho-config`'s file layer. Do not wrap them in `[scaleway]`, `[sync]`, or
+`[init]` tables: those sections are not read, so their values are silently
+ignored.
+
+One exception reads a legacy section: `mriya init` still detects
+`default_volume_id` inside a `[scaleway]` table for its overwrite guard, even
+though `mriya run` ignores the table. If `init` reports an existing volume ID
+that is not at the root, look for that legacy key, move it to the root, or
+rerun with `--force`.
 
 ## Configuration validation
 
 Mriya validates all required fields at startup. If a required field is missing,
 the error message includes guidance on how to provide the value:
 
+<!-- tested-example: users-config-missing-field -->
+
 ```text
-missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to [scaleway] in mriya.toml
+missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to mriya.toml
 ```
 
 Required fields for Scaleway credentials: `secret_key`, `default_project_id`,
@@ -248,8 +258,7 @@ Set the boot volume through the environment:
 - `SCW_BOOT_VOLUME_TYPE` — `l_ssd` (local SSD) or `sbs_volume` (Block Storage).
 - `SCW_BOOT_VOLUME_SIZE_GB` — capacity in **decimal gigabytes** (10^9 bytes).
 
-The matching keys in `[scaleway]` are accepted by the schema but not yet read
-by the loader (issue #195); use the environment variables until that gap closes:
+The matching root-level keys in `mriya.toml` set the same values:
 
 ```toml
 boot_volume_type = "l_ssd"
@@ -425,7 +434,7 @@ Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 - `SCW_CLOUD_INIT_USER_DATA_FILE` — path to a file containing cloud-init
   user-data (optional).
 
-In `mriya.toml`, configure one of the following under `[scaleway]`:
+In `mriya.toml`, configure one of the following root-level keys:
 
 - `cloud_init_user_data = "..."` (inline)
 - `cloud_init_user_data_file = "./cloud-init.yml"` (file-based)
@@ -526,7 +535,7 @@ The steps are:
    so builds write to the root disk instead.
 2. Record its ID in configuration, either by exporting
    `SCW_DEFAULT_VOLUME_ID` with the volume's UUID as its value, or by setting
-   `default_volume_id` under `[scaleway]` in `mriya.toml`.
+   root-level `default_volume_id` in `mriya.toml`.
 3. Run the build command on the remote host, for example
    `mriya run -- cargo build`.
 
@@ -541,24 +550,34 @@ the unmodified revision fails earlier, at server creation.
 
 ### Create and format a volume with `mriya init`
 
+`mriya init` edits only TOML configuration files. If discovery selects a YAML
+(`.yaml`, `.yml`) or JSON5 (`.json`, `.json5`) file, the command refuses it
+with an error naming the file and its format. Supply a `mriya.toml`. If
+`MRIYA_CONFIG_PATH` points at the rejected file, update or unset that override
+as well: while it stays in place, discovery keeps selecting the non-TOML file
+and the command refuses again.
+
 `mriya init` is intended to create and format a volume in the configured zone
 and write the new volume ID into `mriya.toml`, but its creation call does not
 currently succeed against Scaleway, as described above. Use
-`mriya init --force` to replace an existing configured volume ID. Once the
-formatter instance handle exists, any later failure — including the instance
-read it performs before detaching the volume — makes the command attempt to
-destroy that instance before reporting the error, and adds a note when the
-teardown also fails. A teardown failure leaves the server's final state
-unknown: the delete may have succeeded before the poll failed, or the server
-may still exist and be billable, so check the provider console. A failure
-during instance creation itself, after the server request succeeds but before a
-handle is returned, is attempted as a cleanup when the response still names the
-server. The server is deliberately retained when the cache may still be
-attached or a detach fails, and the cleanup itself can fail; a response whose
-identifier cannot be recovered can also leave one behind. `mriya init` never
-deletes the volume it created either: a failed run can leave an unrecorded
-volume that only manual cleanup removes, because the janitor sweeps only
-resources carrying a `mriya-test-run-<id>` tag.
+`mriya init --force` to replace an existing configured volume ID. If
+`SCW_DEFAULT_VOLUME_ID` is set, the environment value overrides the file on
+every run, so `init` refuses even with `--force`; unset the variable and rerun
+to replace the recorded volume. A variable that is set but blank is rejected
+rather than treated as unset. Once the formatter instance handle exists, any
+later failure — including the instance read it performs before detaching the
+volume — makes the command attempt to destroy that instance before reporting
+the error, and adds a note when the teardown also fails. A teardown failure
+leaves the server's final state unknown: the delete may have succeeded before
+the poll failed, or the server may still exist and be billable, so check the
+provider console. A failure during instance creation itself, after the server
+request succeeds but before a handle is returned, is attempted as a cleanup
+when the response still names the server. The server is deliberately retained
+when the cache may still be attached or a detach fails, and the cleanup itself
+can fail; a response whose identifier cannot be recovered can also leave one
+behind. `mriya init` never deletes the volume it created either: a failed run
+can leave an unrecorded volume that only manual cleanup removes, because the
+janitor sweeps only resources carrying a `mriya-test-run-<id>` tag.
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has
@@ -598,18 +617,19 @@ separately and keep root ownership.
 ### Volume size units
 
 `mriya init` uses a temporary formatter instance and runs `mkfs.ext4` against
-the new volume. `MRIYA_INIT_VOLUME_SIZE_GB` and `[init].volume_size_gb` default
-to `20`, and Mriya multiplies that number by 1024³ (1,073,741,824). The default
-is therefore **20 GiB**, or 21,474,836,480 bytes — not 20 decimal gigabytes.
-The configured number is always a count of gibibytes.
+the new volume. `MRIYA_INIT_VOLUME_SIZE_GB` and root-level `volume_size_gb`
+default to `20`, and Mriya multiplies that number by 1024³ (1,073,741,824). The
+default is therefore **20 GiB**, or 21,474,836,480 bytes — not 20 decimal
+gigabytes. The configured number is always a count of gibibytes.
 
 Zero is rejected at validation time. `mriya init` has no size flag, so the size
 comes from configuration or the environment only.
 
 The example below is illustrative: it requests 50 GiB, or 53,687,091,200 bytes.
 
+<!-- tested-example: users-init-volume-size -->
+
 ```toml
-[init]
 volume_size_gb = 50
 ```
 
@@ -1213,7 +1233,9 @@ Linux development build needs `mold` and a compiler that accepts
 `-fuse-ld=mold`: GCC 12.1 or newer, or clang. `make install-build-tools`
 installs the pinned `mold` and toolchain, and `make check-build-tools` reports
 what is missing; a development target stops with that report instead of falling
-back to another linker.
+back to another linker. The application builds on Rust 1.89.0; running the full
+test suite needs Rust 1.95. See
+[the developers' guide](developers-guide.md#compiler-floor).
 
 The preflight requires `mold` at exactly the version in `tools/mold/VERSION`
 (`2.41.0`) and fails on any other version, so an older distribution release
@@ -1268,7 +1290,9 @@ decoded, because its signature carries no error. Prefer `home_from_env` when
 you need to tell those two cases apart or report the cause; the error type
 implements `std::error::Error`, so `?` propagates it in a program whose error
 type accepts it. Everything to change when upgrading a dependent is listed in
-[Migrating to 0.2.0](migration-0.2.0.md).
+[Migrating to 0.2.0](migration-0.2.0.md), including the root-level
+configuration shape, the `mriya init` volume-ID rules, and the library API
+changes introduced by the volume-ID source type.
 
 [^1]: Scaleway, "Billing FAQ",
     <https://www.scaleway.com/en/docs/billing/faq/>, reviewed 9 September 2025.

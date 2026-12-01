@@ -171,7 +171,8 @@ For configuration, credentials, and detailed usage:
   volume setup, cost and resource lifetime, and the backend's verified
   behaviour.
 - [Migrating to 0.2.0](docs/migration-0.2.0.md) – Install the pinned build
-  tools and put the prefix on `PATH`.
+  tools, put the prefix on `PATH`, and move configuration keys to the root-level
+  `mriya.toml` shape.
 - [Roadmap](docs/roadmap.md) – Phased development plan.
 
 ## Requirements

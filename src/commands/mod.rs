@@ -39,7 +39,7 @@ pub(crate) fn build_syncer(
     // Every run and comparison carries an expiry, but a library-style request
     // without one still gets a generous bound rather than an unbounded child.
     let deadline =
-        request_deadline(request).unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
+        request_deadline(request).unwrap_or_else(|| Instant::now() + Duration::from_secs(24 * 60 * 60));
     let syncer = Syncer::new(sync_config, DeadlineCommandRunner::new(deadline))
         .map_err(|err| CliError::Sync(err.to_string()))?;
     Ok(syncer.with_command_deadline(deadline))

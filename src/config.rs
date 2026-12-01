@@ -10,9 +10,6 @@ use crate::{
     cloud_init::{CloudInitError, resolve_cloud_init_user_data_with_env},
 };
 
-/// TOML section name for Scaleway configuration.
-const SCALEWAY_SECTION: &str = "scaleway";
-
 /// Scaleway specific configuration derived from environment variables,
 /// configuration files, and CLI flags.
 #[derive(Clone, Debug, Deserialize, OrthoConfig, PartialEq, Eq)]
@@ -58,19 +55,17 @@ pub struct ScalewayConfig {
     /// Boot-volume storage type: `l_ssd` (local SSD) or `sbs_volume` (Block
     /// Storage).
     ///
-    /// Set it through `SCW_BOOT_VOLUME_TYPE`; the matching `boot_volume_type`
-    /// key in `[scaleway]` is accepted by the schema but not yet read by the
-    /// loader (issue #195). When unset, the backend applies its documented
-    /// compatibility default and reports that it did so.
+    /// Set it through `SCW_BOOT_VOLUME_TYPE` or the root-level
+    /// `boot_volume_type` key in `mriya.toml`. When unset, the backend applies
+    /// its documented compatibility default and reports that it did so.
     pub boot_volume_type: Option<String>,
     /// Boot-volume capacity in decimal gigabytes (10^9 bytes).
     ///
-    /// Set it through `SCW_BOOT_VOLUME_SIZE_GB`; the matching
-    /// `boot_volume_size_gb` key in `[scaleway]` is accepted by the schema but
-    /// not yet read by the loader (issue #195). When unset, the backend applies
-    /// its documented compatibility default and reports that it did so. Note
-    /// that this unit differs from the cache volume's `volume_size_gb`, which
-    /// is binary gibibytes.
+    /// Set it through `SCW_BOOT_VOLUME_SIZE_GB` or the root-level
+    /// `boot_volume_size_gb` key in `mriya.toml`. When unset, the backend
+    /// applies its documented compatibility default and reports that it did
+    /// so. Note that this unit differs from the cache volume's
+    /// `volume_size_gb`, which is binary gibibytes.
     pub boot_volume_size_gb: Option<u32>,
     /// Optional cloud-init user-data payload (cloud-config YAML or script).
     pub cloud_init_user_data: Option<String>,
@@ -94,33 +89,24 @@ struct FieldMetadata {
     env_var: &'static str,
     /// TOML key the message tells the user to add.
     toml_key: &'static str,
-    /// Section name quoted in the message, in `[section]` form.
-    section: &'static str,
 }
 
 impl FieldMetadata {
-    /// Bundles the four strings that make up a missing-field message.
+    /// Bundles the three strings that make up a missing-field message.
     ///
     /// For example, the metadata for the secret key describes it as the
     /// "Scaleway API secret key" and names `SCW_SECRET_KEY` and the
     /// `secret_key` TOML key. A later `MissingField` message therefore names
     /// the environment variable and tells the user to add `secret_key` to
-    /// `[scaleway]`.
+    /// `mriya.toml`.
     ///
-    /// The message wording promises that section, but the loader does not yet
-    /// read it; issue #195 tracks that gap, so the environment variable is the
-    /// route that currently works.
-    const fn new(
-        description: &'static str,
-        env_var: &'static str,
-        toml_key: &'static str,
-        section: &'static str,
-    ) -> Self {
+    /// The loader reads configuration files as root-level keys, so the message
+    /// names the file rather than a section the loader would never read.
+    const fn new(description: &'static str, env_var: &'static str, toml_key: &'static str) -> Self {
         Self {
             description,
             env_var,
             toml_key,
-            section,
         }
     }
 }
@@ -134,8 +120,8 @@ impl ScalewayConfig {
     fn require_field(value: &str, metadata: &FieldMetadata) -> Result<(), ConfigError> {
         if value.trim().is_empty() {
             return Err(ConfigError::MissingField(format!(
-                "missing {}: set {} or add {} to [{}] in mriya.toml",
-                metadata.description, metadata.env_var, metadata.toml_key, metadata.section
+                "missing {}: set {} or add {} to mriya.toml",
+                metadata.description, metadata.env_var, metadata.toml_key
             )));
         }
         Ok(())
@@ -205,9 +191,8 @@ impl ScalewayConfig {
     /// Resolves the boot-volume settings, refusing values the backend cannot
     /// request.
     ///
-    /// Each failure names the environment variable that currently works. The
-    /// matching `[scaleway]` keys are accepted by the schema but not read by
-    /// the loader until issue #195 closes.
+    /// Each failure names the environment variable that supplies the value,
+    /// and the root-level configuration key maps to the same field.
     ///
     /// For example, `boot_volume_type = "l_ssd"` with a size of 20 yields a
     /// fully explicit request, while `"b_ssd"` is refused by name because the
@@ -262,16 +247,16 @@ impl ScalewayConfig {
             CloudInitError::BothProvided => ConfigError::CloudInit(String::from(concat!(
                 "cloud-init user-data can be provided either inline or via a file, not both; ",
                 "set only one of SCW_CLOUD_INIT_USER_DATA or SCW_CLOUD_INIT_USER_DATA_FILE ",
-                "(or cloud_init_user_data / cloud_init_user_data_file in [scaleway])"
+                "(or cloud_init_user_data / cloud_init_user_data_file in mriya.toml)"
             ))),
             CloudInitError::InlineEmpty => ConfigError::CloudInit(String::from(concat!(
                 "cloud-init user-data must not be empty; set SCW_CLOUD_INIT_USER_DATA ",
-                "(or cloud_init_user_data in [scaleway])"
+                "(or cloud_init_user_data in mriya.toml)"
             ))),
             CloudInitError::FilePathEmpty | CloudInitError::FileEmpty => {
                 ConfigError::CloudInit(String::from(concat!(
                     "cloud-init user-data file must not be empty; set SCW_CLOUD_INIT_USER_DATA_FILE ",
-                    "(or cloud_init_user_data_file in [scaleway])"
+                    "(or cloud_init_user_data_file in mriya.toml)"
                 )))
             }
             CloudInitError::FileRead { path, message } => ConfigError::CloudInitFileRead {
@@ -317,12 +302,7 @@ impl ScalewayConfig {
         }
         Self::require_field(
             &self.secret_key,
-            &FieldMetadata::new(
-                "Scaleway API secret key",
-                "SCW_SECRET_KEY",
-                "secret_key",
-                SCALEWAY_SECTION,
-            ),
+            &FieldMetadata::new("Scaleway API secret key", "SCW_SECRET_KEY", "secret_key"),
         )?;
         Self::require_field(
             &self.default_project_id,
@@ -330,17 +310,11 @@ impl ScalewayConfig {
                 "Scaleway project ID",
                 "SCW_DEFAULT_PROJECT_ID",
                 "default_project_id",
-                SCALEWAY_SECTION,
             ),
         )?;
         Self::require_field(
             &self.default_image,
-            &FieldMetadata::new(
-                "VM image",
-                "SCW_DEFAULT_IMAGE",
-                "default_image",
-                SCALEWAY_SECTION,
-            ),
+            &FieldMetadata::new("VM image", "SCW_DEFAULT_IMAGE", "default_image"),
         )?;
         Self::require_field(
             &self.default_instance_type,
@@ -348,17 +322,11 @@ impl ScalewayConfig {
                 "instance type",
                 "SCW_DEFAULT_INSTANCE_TYPE",
                 "default_instance_type",
-                SCALEWAY_SECTION,
             ),
         )?;
         Self::require_field(
             &self.default_zone,
-            &FieldMetadata::new(
-                "availability zone",
-                "SCW_DEFAULT_ZONE",
-                "default_zone",
-                SCALEWAY_SECTION,
-            ),
+            &FieldMetadata::new("availability zone", "SCW_DEFAULT_ZONE", "default_zone"),
         )?;
         Self::require_field(
             &self.default_architecture,
@@ -366,7 +334,6 @@ impl ScalewayConfig {
                 "CPU architecture",
                 "SCW_DEFAULT_ARCHITECTURE",
                 "default_architecture",
-                SCALEWAY_SECTION,
             ),
         )?;
         Ok(())

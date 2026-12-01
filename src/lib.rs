@@ -11,6 +11,8 @@ pub mod cloud_init;
 pub mod config;
 pub mod config_store;
 pub mod init;
+
+mod init_composition;
 pub mod janitor;
 pub mod provenance;
 pub mod provisioning;
@@ -42,7 +44,21 @@ pub use boot_volume::{
 };
 pub use config::ScalewayConfig;
 pub use config_store::{ConfigStore, ConfigStoreError, ConfigWriter};
-pub use init::{InitConfig, InitError, InitOrchestrator, InitOutcome, InitRequest};
+pub use init::{
+    InitConfig,
+    InitError,
+    InitOrchestrator,
+    InitOutcome,
+    InitRequest,
+    InitRequestInputs,
+    VolumeIdSource,
+};
+pub use init_composition::{
+    InitCompositionError,
+    VOLUME_ID_ENV_VAR,
+    environment_volume_id,
+    request_from_loaded_config,
+};
 pub use janitor::{
     EXPIRY_TAG_PREFIX,
     Janitor,

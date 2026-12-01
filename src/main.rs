@@ -152,3 +152,5 @@ type RunHook =
 
 #[cfg(test)]
 static RUN_COMMAND_HOOK: Mutex<Option<Box<RunHook>>> = Mutex::const_new(None);
+// weave: run 'weave explain src/main.rs' for per-hunk detail, 'weave check' to verify your
+// resolution
