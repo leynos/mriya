@@ -25,90 +25,74 @@ pub(super) const CACHE_ID: &str = "11111111-1111-1111-1111-111111111111";
 
 /// A successful server creation carrying one root volume.
 pub(super) fn created_server() -> Reply {
-    Reply {
-        status: 201,
-        body: include_str!("fixtures/create-instance.json").to_owned(),
-    }
+    Reply::new(
+        201,
+        include_str!("fixtures/create-instance.json").to_owned(),
+    )
 }
 
 /// The Block Storage status before attachment.
 pub(super) fn available_volume() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/block-volume-available.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-available.json").to_owned(),
+    )
 }
 
 /// The Block Storage status after attachment.
 pub(super) fn in_use_volume() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/block-volume-in-use.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-in-use.json").to_owned(),
+    )
 }
 
 /// The single-server instance fixture with root and cache volumes attached.
 pub(super) fn attached_instance() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/detach-instance.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/detach-instance.json").to_owned(),
+    )
 }
 
 /// A successful server deletion.
-pub(super) fn deleted() -> Reply {
-    Reply {
-        status: 204,
-        body: String::new(),
-    }
-}
+pub(super) fn deleted() -> Reply { Reply::new(204, String::new()) }
 
 /// A successful attach response carrying the cache at index "1".
 pub(super) fn attached_server() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/attach-server.json").to_owned(),
-    }
+    Reply::new(200, include_str!("fixtures/attach-server.json").to_owned())
 }
 
 /// A successful detach response keeping only the root volume.
 pub(super) fn detached_server() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/detach-server.json").to_owned(),
-    }
+    Reply::new(200, include_str!("fixtures/detach-server.json").to_owned())
 }
 
 /// A successful server action.
-pub(super) fn action_ok() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"task":{}}"#),
-    }
-}
+pub(super) fn action_ok() -> Reply { Reply::new(200, String::from(r#"{"task":{}}"#)) }
 
 /// A rejected power-on action.
 pub(super) fn action_rejected() -> Reply {
-    Reply {
-        status: 400,
-        body: String::from(r#"{"type":"invalid_arguments","message":"poweron rejected"}"#),
-    }
+    Reply::new(
+        400,
+        String::from(r#"{"type":"invalid_arguments","message":"poweron rejected"}"#),
+    )
 }
 
 /// A rejected attach request.
 pub(super) fn attach_rejected() -> Reply {
-    Reply {
-        status: 400,
-        body: String::from(r#"{"type":"invalid_arguments","message":"volume is busy"}"#),
-    }
+    Reply::new(
+        400,
+        String::from(r#"{"type":"invalid_arguments","message":"volume is busy"}"#),
+    )
 }
 
 /// A rejected detach request.
 pub(super) fn detach_rejected() -> Reply {
-    Reply {
-        status: 400,
-        body: String::from(r#"{"type":"invalid_arguments","message":"volume is busy"}"#),
-    }
+    Reply::new(
+        400,
+        String::from(r#"{"type":"invalid_arguments","message":"volume is busy"}"#),
+    )
 }
 
 /// A local root matching the create fixture.
@@ -142,10 +126,7 @@ fn with_object(mutate: impl FnOnce(&mut serde_json::Map<String, serde_json::Valu
     if let Some(object) = value.as_object_mut() {
         mutate(object);
     }
-    Reply {
-        status: 200,
-        body: value.to_string(),
-    }
+    Reply::new(200, value.to_string())
 }
 
 /// Builds a volume reply whose project differs from the configured one.

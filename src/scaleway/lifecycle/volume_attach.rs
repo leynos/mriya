@@ -72,7 +72,14 @@ impl ScalewayBackend {
         let instance = self.get_instance(handle).await?;
         // Without a baseline the attachment map can only be checked for the
         // cache itself, so a lost or replaced root volume would go unnoticed.
-        let expected = expected_map(&instance);
+        let expected = expected_map(&instance).map_err(|message| {
+            ScalewayBackendError::VolumeAttachmentFailed {
+                volume_id: volume_id.to_owned(),
+                instance_id: handle.id.clone(),
+                status: 0,
+                message,
+            }
+        })?;
         // The response check compares against this map, so it must contain the
         // real root at index "0": a boot-flagged entry elsewhere, or a target
         // already occupying the root index, would leave root survival

@@ -29,9 +29,34 @@ pub(super) struct StubApi {
     task: JoinHandle<Result<Vec<String>>>,
 }
 
+#[derive(Default)]
 pub(super) struct Reply {
     pub(super) status: u16,
     pub(super) body: String,
+    /// Bytes the stub advertises beyond `body`, so the client sees an
+    /// incomplete transfer.
+    ///
+    /// Zero for every ordinary reply. A positive value is how a case proves
+    /// the backend keeps bytes from a body read that fails part-way.
+    pub(super) withheld: usize,
+}
+
+impl Reply {
+    /// An ordinary reply carrying `body`.
+    pub(super) fn new(status: u16, body: impl Into<String>) -> Self {
+        Self {
+            status,
+            body: body.into(),
+            withheld: 0,
+        }
+    }
+
+    /// This reply delivered as a body that promises `count` bytes it never
+    /// sends, so the client fails mid-body after receiving everything here.
+    pub(super) fn interrupted(mut self, count: usize) -> Self {
+        self.withheld = count;
+        self
+    }
 }
 
 impl StubApi {
@@ -92,15 +117,7 @@ async fn serve(
     }
     if let Some(mut stream) = next_stream(&listener, &mut stop).await? {
         let request = read_request(&mut stream).await?;
-        write_reply(
-            &mut stream,
-            &Reply {
-                status: 500,
-                body: String::from("{}"),
-            },
-            &request,
-        )
-        .await?;
+        write_reply(&mut stream, &Reply::new(500, String::from("{}")), &request).await?;
         bail!("lifecycle sent a request after the script ended: {request}");
     }
     Ok(requests)
@@ -154,7 +171,7 @@ async fn write_reply(stream: &mut TcpStream, reply: &Reply, request: &str) -> Re
     let response = format!(
         "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         reply.status,
-        body.len(),
+        body.len() + reply.withheld,
         body,
     );
     stream.write_all(response.as_bytes()).await?;

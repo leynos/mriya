@@ -599,11 +599,12 @@ compatibility and storage cost, are documented in
 > Instances API rejected as extra keys
 > ([issue #176](https://github.com/leynos/mriya/issues/176)), and the provider
 > returns a newly created server stopped. Configured user-data is uploaded
-> separately before attachment and power-on. An earlier revision also failed
-> to parse SBS-rooted server responses
-> ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
-> model no longer requires the missing field and accepts a null size, but no
-> live run of this revision has confirmed it.
+> separately before attachment and power-on. SBS-rooted create and list
+> responses are decoded with a local model that tolerates their missing volume
+> `name` and null size ([issue
+> #177](https://github.com/leynos/mriya/issues/177)); the tests use
+> reconstructed fixtures, and no live run of this revision has confirmed the
+> shape because this environment has no Scaleway credentials.
 
 - Reads the zone's product catalogue, then resolves an image by label,
   architecture, and zone using the order described under
@@ -824,7 +825,7 @@ sends.
 Root volumes are billed as storage for as long as they exist. The investigation
 recorded in [issue #154](https://github.com/leynos/mriya/issues/154), also made
 with the #176/#177 scratch patches, observed an SBS root volume surviving
-server deletion and remaining billable. The unmodified revision does not reach
+server deletion and remaining billable. With #176 landed this revision reaches
 that path. Explicit boot storage is implemented here; ownership-aware deletion
 is tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
 
@@ -973,7 +974,15 @@ listing it. That is the extent of the guarantee:
   it in the error, when the cache volume may still be attached: an ambiguous
   attachment failure (5xx or a transport error) or a failed detach. A 2xx
   response whose body cannot be decoded and whose identifier cannot be
-  recovered can still leave a server behind.
+  recovered can still leave a server behind. attachment failure (5xx or a
+  transport error) or a failed detach. When a 2xx response cannot be decoded
+  but still names its server, the error carries that identifier and zone and a
+  delete is attempted. Two cases can still leave a server behind: a response
+  whose body cannot be read at all, and one whose identifier cannot be
+  recovered. Neither can be addressed, so Mriya says the server was not cleaned
+  up instead of guessing a target. An SBS root volume can also outlive a
+  deleted server; that remains tracked in
+  [issue #154](https://github.com/leynos/mriya/issues/154).
 - A failed `mriya init` rolls back the formatter and the volume it created,
   deleting the volume once the formatter is confirmed gone and keeping it with
   the manual stop-and-detach steps otherwise; a rollback failure can leave

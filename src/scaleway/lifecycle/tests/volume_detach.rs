@@ -235,49 +235,79 @@ async fn teardown_instance_retains_the_server_when_the_cache_survives(
 
 /// A running single-server listing.
 fn running_instance() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/listed-instance.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/listed-instance.json").to_owned(),
+    )
 }
 
 /// An empty server listing, reported once the server is gone.
-fn empty_list() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from("{\"servers\":[]}"),
-    }
-}
+fn empty_list() -> Reply { Reply::new(200, String::from("{\"servers\":[]}")) }
 
 /// A stopped single-server listing.
 fn stopped_instance() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/listed-stopped-instance.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/listed-stopped-instance.json").to_owned(),
+    )
 }
 
-/// Scenario: the instance report omits its root volume.
+/// Scenario: the instance report's root entry is absent or malformed.
 ///
 /// Invariant: detach refuses before sending the POST, so the response check
-/// cannot accept an unrelated root.
+/// cannot accept an unrelated root and a malformed entry is not misreported
+/// as absence.
 #[rstest]
+#[case::absent(serde_json::json!({}), "usable root volume")]
+#[case::malformed(
+    serde_json::json!({"boot": true}),
+    "could not be decoded"
+)]
 #[tokio::test]
-async fn detach_volume_refuses_a_report_without_a_root(
+async fn detach_volume_refuses_an_unusable_root_report(
     backend_fixture: ScalewayBackend,
     handle: InstanceHandle,
+    #[case] volumes: serde_json::Value,
+    #[case] needle: &str,
 ) -> Result<()> {
     let (result, requests) = with_stub(
         backend_fixture,
-        vec![server_with(&serde_json::json!({}))],
+        vec![server_with(&volumes)],
         async |backend| backend.detach_volume(&handle, CACHE_ID).await,
     )
     .await?;
 
-    assert!(matches!(
-        result.expect_err("a rootless report must be refused"),
-        ScalewayBackendError::VolumeDetachFailed { status: 0, .. }
-    ));
+    let error = result.expect_err("an unusable root report must be refused");
+    let ScalewayBackendError::VolumeDetachFailed {
+        status: 0, message, ..
+    } = error
+    else {
+        panic!("expected a pre-request refusal, got {error:?}");
+    };
+    assert!(message.contains(needle), "{message}");
     assert_eq!(requests.len(), 1, "no POST may follow the refusal");
+    Ok(())
+}
+
+/// Scenario: the provider rejects the instance read.
+///
+/// Invariant: the read's denial is reported as a provider error and no POST
+/// follows, so a caller that cannot see the instance never detaches blindly.
+#[rstest]
+#[tokio::test]
+async fn detach_volume_reports_a_rejected_instance_read(
+    backend_fixture: ScalewayBackend,
+    handle: InstanceHandle,
+) -> Result<()> {
+    let (result, requests) = with_stub(backend_fixture, vec![rejected()], async |backend| {
+        backend.detach_volume(&handle, CACHE_ID).await
+    })
+    .await?;
+
+    assert!(matches!(
+        result.expect_err("a rejected read cannot be detached"),
+        ScalewayBackendError::Provider { .. }
+    ));
+    assert_eq!(requests.len(), 1, "no POST may follow a rejected read");
     Ok(())
 }

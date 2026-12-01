@@ -52,21 +52,21 @@ impl PreflightCase {
     /// The single reply the preflight lookup receives.
     fn reply(self) -> Reply {
         match self {
-            Self::MissingZone => Reply {
-                status: 404,
-                body: String::from(r#"{"type":"not_found","message":"no such volume"}"#),
-            },
+            Self::MissingZone => Reply::new(
+                404,
+                String::from(r#"{"type":"not_found","message":"no such volume"}"#),
+            ),
             Self::ProjectMismatch => with_project("other-project"),
             Self::BlankProject => with_project(""),
-            Self::Legacy => Reply {
-                status: 200,
-                body: include_str!("fixtures/block-volume-legacy.json").to_owned(),
-            },
+            Self::Legacy => Reply::new(
+                200,
+                include_str!("fixtures/block-volume-legacy.json").to_owned(),
+            ),
             Self::Attached => in_use_volume(),
-            Self::Creating => Reply {
-                status: 200,
-                body: include_str!("fixtures/block-volume-creating.json").to_owned(),
-            },
+            Self::Creating => Reply::new(
+                200,
+                include_str!("fixtures/block-volume-creating.json").to_owned(),
+            ),
             Self::TooSmall => with_size(4_000_000_000),
             Self::ReferencesUnknown => without_references(),
         }

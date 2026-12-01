@@ -79,20 +79,31 @@ pub(in crate::scaleway) struct CreateFailure {
 /// For example, a server with only its root sends a map with one entry, while
 /// a server reporting no `volumes` object yields an empty map rather than an
 /// error.
-pub(in crate::scaleway) fn expected_map(server: &CreatedServer) -> ExpectedVolumeMap {
+///
+/// # Errors
+///
+/// Returns the decoding failure for an entry that does not carry the
+/// identifier this backend reads. An entry is decoded only when a caller
+/// builds this map, so an unfamiliar shape cannot fail the create response
+/// itself; once the map is needed for verification, an unreadable entry is
+/// refused rather than silently dropped.
+pub(in crate::scaleway) fn expected_map(
+    server: &CreatedServer,
+) -> Result<ExpectedVolumeMap, String> {
     let Some(volumes) = server.volumes.as_ref() else {
-        return ExpectedVolumeMap::new();
+        return Ok(ExpectedVolumeMap::new());
     };
     volumes
         .iter()
-        .map(|(index, volume)| {
-            (
-                index.clone(),
-                ServerVolumeEntry {
-                    id: volume.id.clone(),
-                    volume_type: volume.volume_type.clone(),
-                },
-            )
+        .map(|(index, raw)| {
+            serde_json::from_value::<ServerVolumeEntry>(raw.clone())
+                .map(|entry| (index.clone(), entry))
+                .map_err(|error| {
+                    format!(
+                        "instance {} volume {index} could not be decoded: {error}",
+                        server.id
+                    )
+                })
         })
         .collect()
 }
@@ -276,7 +287,14 @@ impl ScalewayBackend {
                 })
             })?;
         Self::validate_cache_volume_id(cache_volume_id, &root.id, handle).map_err(fail)?;
-        let expected = expected_map(server);
+        let expected = expected_map(server).map_err(|message| {
+            fail(ScalewayBackendError::VolumeAttachmentFailed {
+                volume_id: cache_volume_id.to_owned(),
+                instance_id: handle.id.clone(),
+                status: 0,
+                message,
+            })
+        })?;
         self.attach_volume(handle, cache_volume_id, &expected)
             .await
             .map_err(|error| Self::classify_attachment_failure(handle, cache_volume_id, error))

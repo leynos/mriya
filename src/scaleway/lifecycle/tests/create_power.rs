@@ -64,9 +64,9 @@ fn local_plan() -> BootVolumePlan {
 
 /// A successful attach response carrying root and cache entries.
 fn attached_map() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+    Reply::new(
+        200,
+        serde_json::json!({
             "server": {
                 "volumes": {
                     "0": {
@@ -81,30 +81,30 @@ fn attached_map() -> Reply {
             }
         })
         .to_string(),
-    }
+    )
 }
 
 /// The cache report after a successful attachment.
 fn in_use_volume() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/block-volume-in-use.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-in-use.json").to_owned(),
+    )
 }
 
 /// The cache report after a successful detachment.
 fn available_volume() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/block-volume-available.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-available.json").to_owned(),
+    )
 }
 
 /// A successful detach response keeping only the root entry.
 fn detached_map() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+    Reply::new(
+        200,
+        serde_json::json!({
             "server": {
                 "volumes": {
                     "0": {
@@ -115,22 +115,17 @@ fn detached_map() -> Reply {
             }
         })
         .to_string(),
-    }
+    )
 }
 
 /// A provider rejection.
-fn rejected() -> Reply {
-    Reply {
-        status: 500,
-        body: String::from(r#"{"message":"boom"}"#),
-    }
-}
+fn rejected() -> Reply { Reply::new(500, String::from(r#"{"message":"boom"}"#)) }
 
 /// The instance read the detach performs to preserve the root entry.
 fn instance_read() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+    Reply::new(
+        200,
+        serde_json::json!({
             "server": {
                 "id": "srv-1",
                 "state": "stopped",
@@ -145,7 +140,7 @@ fn instance_read() -> Reply {
             }
         })
         .to_string(),
-    }
+    )
 }
 
 /// Scenario: the provider refuses the power-on after the cache is attached.

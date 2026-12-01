@@ -6,9 +6,11 @@
 //! retired new Block Storage creation through the Instances API in April 2025.
 
 mod backend_impl;
+mod boot_volume_mismatch;
 mod error;
 mod lifecycle;
 mod types;
+mod unreadable_create;
 mod volume;
 mod volume_type;
 
@@ -35,6 +37,7 @@ pub use error::{
     ImageStorageIncompatibleDetails,
     ScalewayBackendError,
 };
+pub use unreadable_create::UnreadableCreateResponseDetails;
 pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider_id};
 
 /// Backend that provisions instances through the Scaleway Instances API and

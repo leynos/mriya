@@ -27,10 +27,7 @@ async fn reconcile_against(
         backend,
         vec![
             volume_types(),
-            Reply {
-                status: 200,
-                body: String::from("not a volume"),
-            },
+            Reply::new(200, String::from("not a volume")),
             listing,
         ],
         async |stubbed| {
@@ -83,15 +80,9 @@ async fn create_volume_reconciles_a_malformed_success(
         backend_fixture,
         vec![
             volume_types(),
-            Reply {
-                status: 200,
-                body: String::from("not a volume"),
-            },
+            Reply::new(200, String::from("not a volume")),
             listing_with_the_volume(),
-            Reply {
-                status: 204,
-                body: String::new(),
-            },
+            Reply::new(204, String::new()),
         ],
         async |backend| {
             backend
@@ -141,15 +132,9 @@ async fn create_volume_reconciles_a_server_error(backend_fixture: ScalewayBacken
         backend_fixture,
         vec![
             volume_types(),
-            Reply {
-                status: 500,
-                body: String::from("{}"),
-            },
+            Reply::new(500, String::from("{}")),
             listing_with_the_volume(),
-            Reply {
-                status: 204,
-                body: String::new(),
-            },
+            Reply::new(204, String::new()),
         ],
         async |backend| {
             backend
@@ -179,14 +164,8 @@ async fn create_volume_reconciles_a_server_error(backend_fixture: ScalewayBacken
 async fn create_volume_reports_an_unverifiable_reconciliation(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let (result, requests) = reconcile_against(
-        backend_fixture,
-        Reply {
-            status: 500,
-            body: String::from("{}"),
-        },
-    )
-    .await?;
+    let (result, requests) =
+        reconcile_against(backend_fixture, Reply::new(500, String::from("{}"))).await?;
 
     let create = requests.get(1).context("create request missing")?;
     let tag = attempt_tag(create)?;
@@ -255,10 +234,7 @@ async fn create_volume_refuses_a_foreign_listing(backend_fixture: ScalewayBacken
         backend_fixture,
         vec![
             volume_types(),
-            Reply {
-                status: 200,
-                body: String::from("not a volume"),
-            },
+            Reply::new(200, String::from("not a volume")),
             listing_with_a_foreign_volume(),
         ],
         async |backend| {

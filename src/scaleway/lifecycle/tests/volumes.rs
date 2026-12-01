@@ -26,12 +26,7 @@ use crate::{
 };
 
 /// A provider reply carrying a volume fixture.
-pub(super) fn volume_reply(fixture: &str) -> Reply {
-    Reply {
-        status: 200,
-        body: fixture.to_owned(),
-    }
-}
+pub(super) fn volume_reply(fixture: &str) -> Reply { Reply::new(200, fixture.to_owned()) }
 
 /// The zone's volume-type listing, including both SBS tiers.
 pub(super) fn volume_types() -> Reply { volume_reply(include_str!("fixtures/volume-types.json")) }
@@ -48,10 +43,10 @@ pub(super) fn created_volume() -> Reply {
 
 /// A structured provider denial shared by the rejection cases.
 pub(super) fn rejected() -> Reply {
-    Reply {
-        status: 404,
-        body: String::from(r#"{"type":"not_found","message":"no such volume"}"#),
-    }
+    Reply::new(
+        404,
+        String::from(r#"{"type":"not_found","message":"no such volume"}"#),
+    )
 }
 
 /// Builds a volume state directly for the polling-loop cases.

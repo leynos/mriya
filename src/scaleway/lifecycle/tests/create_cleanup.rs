@@ -5,9 +5,10 @@
 //! of those must still leave the account without a billing server, and the
 //! original reason must survive the cleanup.
 //!
-//! `create` itself cannot be driven end-to-end here because image lookup goes
-//! through the SDK against the production host, so these cases drive the
-//! follow-up step directly.
+//! `create` itself is reachable end-to-end through the loopback stub, and the
+//! create-flow cases cover that path. These cases drive the follow-up step
+//! directly so each cleanup rule stays isolated from catalogue and image
+//! lookups.
 
 use anyhow::Result;
 use rstest::rstest;
@@ -50,12 +51,7 @@ fn handle() -> crate::backend::InstanceHandle {
 }
 
 /// A successful delete response.
-fn deleted() -> Reply {
-    Reply {
-        status: 204,
-        body: String::new(),
-    }
-}
+fn deleted() -> Reply { Reply::new(204, String::new()) }
 
 /// Scenario: a post-POST failure destroys the server it created.
 ///
@@ -118,10 +114,7 @@ async fn a_failed_cleanup_reports_both_outcomes(backend_fixture: ScalewayBackend
         10_000_000_000,
         CompatibilityDefault::default(),
     );
-    let rejection = Reply {
-        status: 500,
-        body: String::from(r#"{"message":"boom"}"#),
-    };
+    let rejection = Reply::new(500, String::from(r#"{"message":"boom"}"#));
 
     let (result, _) = with_stub(backend_fixture, vec![rejection], async |backend| {
         let request = request();

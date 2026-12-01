@@ -27,10 +27,7 @@ fn dev1_s_entry() -> serde_json::Value {
 
 /// One catalogue page carrying `servers`.
 fn page(servers: &serde_json::Value) -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({ "servers": servers }).to_string(),
-    }
+    Reply::new(200, serde_json::json!({ "servers": servers }).to_string())
 }
 
 /// Scenario: the requested type is the only well-formed entry.

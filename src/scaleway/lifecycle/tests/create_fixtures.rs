@@ -73,10 +73,7 @@ pub(super) fn create_reply_with_actions(state: &str, allowed_actions: &[&str]) -
             }
         }),
     )?;
-    Ok(Reply {
-        status: 201,
-        body: serde_json::to_string(&instance)?,
-    })
+    Ok(Reply::new(201, serde_json::to_string(&instance)?))
 }
 
 /// Replaces one field on the fixture's server object by JSON pointer.
@@ -92,18 +89,13 @@ fn replace_field(
 }
 
 /// The empty 2xx response the user-data endpoint documents.
-pub(super) fn accepted() -> Reply {
-    Reply {
-        status: 204,
-        body: String::new(),
-    }
-}
+pub(super) fn accepted() -> Reply { Reply::new(204, String::new()) }
 
 /// A successful attach response keeping the root and adding the cache.
 pub(super) fn attached() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+    Reply::new(
+        200,
+        serde_json::json!({
             "server": {
                 "id": "srv-1",
                 "state": "stopped",
@@ -117,73 +109,50 @@ pub(super) fn attached() -> Reply {
             }
         })
         .to_string(),
-    }
+    )
 }
 
 /// The Block Storage status after attachment.
 pub(super) fn cache_in_use() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/block-volume-in-use.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-in-use.json").to_owned(),
+    )
 }
 
 /// A successful lifecycle action response.
-pub(super) fn action_accepted() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from("{}"),
-    }
-}
+pub(super) fn action_accepted() -> Reply { Reply::new(200, String::from("{}")) }
 
 /// A successful power-on response.
 pub(super) fn powered_on() -> Reply { action_accepted() }
 
 /// A list reply reporting one server in `state`.
 pub(super) fn instance_list(state: &str) -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+    Reply::new(
+        200,
+        serde_json::json!({
             "servers": [{
                 "id": "srv-1",
                 "state": state,
             }]
         })
         .to_string(),
-    }
+    )
 }
 
 /// A successful delete response.
-pub(super) fn deleted() -> Reply {
-    Reply {
-        status: 204,
-        body: String::new(),
-    }
-}
+pub(super) fn deleted() -> Reply { Reply::new(204, String::new()) }
 
 /// An empty instance listing, proving the rollback finished.
-pub(super) fn empty_list() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"servers":[]}"#),
-    }
-}
+pub(super) fn empty_list() -> Reply { Reply::new(200, String::from(r#"{"servers":[]}"#)) }
 
 /// A provider rejection of the user-data upload.
 pub(super) fn rejected_upload() -> Reply {
-    Reply {
-        status: 400,
-        body: String::from(r#"{"message":"invalid user data"}"#),
-    }
+    Reply::new(400, String::from(r#"{"message":"invalid user data"}"#))
 }
 
 /// A provider failure during the rollback delete.
-pub(super) fn rejected_delete() -> Reply {
-    Reply {
-        status: 500,
-        body: String::from(r#"{"message":"boom"}"#),
-    }
-}
+pub(super) fn rejected_delete() -> Reply { Reply::new(500, String::from(r#"{"message":"boom"}"#)) }
 
 /// A request carrying a cache volume and a cloud-init payload.
 pub(super) fn request_with_user_data() -> InstanceRequest {

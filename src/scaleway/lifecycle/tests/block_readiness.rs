@@ -187,10 +187,7 @@ async fn delete_volume_accepts_success_and_not_found(
         id: String::from("11111111-1111-1111-1111-111111111111"),
         zone: String::from("zone"),
     };
-    let reply = Reply {
-        status,
-        body: body.to_owned(),
-    };
+    let reply = Reply::new(status, body.to_owned());
     let (result, requests) = with_stub(backend_fixture, vec![reply], async |backend| {
         backend.delete_volume(&handle).await
     })
@@ -217,10 +214,7 @@ async fn delete_volume_reports_a_rejection(backend_fixture: ScalewayBackend) -> 
         id: String::from("11111111-1111-1111-1111-111111111111"),
         zone: String::from("zone"),
     };
-    let reply = Reply {
-        status: 400,
-        body: String::from(r#"{"message":"volume is in use"}"#),
-    };
+    let reply = Reply::new(400, String::from(r#"{"message":"volume is in use"}"#));
     let (result, _) = with_stub(backend_fixture, vec![reply], async |backend| {
         backend.delete_volume(&handle).await
     })

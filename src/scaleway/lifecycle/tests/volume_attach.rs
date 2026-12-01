@@ -40,51 +40,45 @@ pub(super) fn expected_map() -> ExpectedVolumeMap {
 
 /// A successful attach response carrying the cache at index "1".
 pub(super) fn attached_server() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/attach-server.json").to_owned(),
-    }
+    Reply::new(200, include_str!("fixtures/attach-server.json").to_owned())
 }
 
 /// A successful detach response keeping only the root volume.
 pub(super) fn detached_server() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/detach-server.json").to_owned(),
-    }
+    Reply::new(200, include_str!("fixtures/detach-server.json").to_owned())
 }
 
 /// The Block Storage status after a successful attachment.
 pub(super) fn in_use_volume() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/block-volume-in-use.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-in-use.json").to_owned(),
+    )
 }
 
 /// The Block Storage status after a successful detachment.
 pub(super) fn available_volume() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/block-volume-available.json").to_owned(),
-    }
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-available.json").to_owned(),
+    )
 }
 
 /// A structured provider denial shared by the rejection cases.
 pub(super) fn rejected() -> Reply {
-    Reply {
-        status: 400,
-        body: String::from(r#"{"type":"invalid_arguments","message":"volume is busy"}"#),
-    }
+    Reply::new(
+        400,
+        String::from(r#"{"type":"invalid_arguments","message":"volume is busy"}"#),
+    )
 }
 
 /// Builds an attach response with an arbitrary volume map body.
 pub(super) fn server_with(volumes: &serde_json::Value) -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({"server": {"id": "id", "state": "stopped", "volumes": volumes}})
+    Reply::new(
+        200,
+        serde_json::json!({"server": {"id": "id", "state": "stopped", "volumes": volumes}})
             .to_string(),
-    }
+    )
 }
 
 /// Scenario: attaching the cache to a stopped instance.
@@ -274,10 +268,7 @@ async fn attach_volume_treats_a_server_error_as_unverified(
     backend_fixture: ScalewayBackend,
     handle: InstanceHandle,
 ) -> Result<()> {
-    let reply = Reply {
-        status: 503,
-        body: String::from(r#"{"message":"gateway unavailable"}"#),
-    };
+    let reply = Reply::new(503, String::from(r#"{"message":"gateway unavailable"}"#));
     let (result, requests) = with_stub(backend_fixture, vec![reply], async |backend| {
         backend
             .attach_volume(&handle, CACHE_ID, &expected_map())

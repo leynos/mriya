@@ -32,9 +32,9 @@ fn request() -> InstanceRequest {
 
 /// A catalogue page returning `DEV1-S` with both storage kinds.
 fn catalogue_reply() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+    Reply::new(
+        200,
+        serde_json::json!({
             "servers": {
                 "DEV1-S": {
                     "volumes_constraint": {
@@ -53,14 +53,14 @@ fn catalogue_reply() -> Reply {
             }
         })
         .to_string(),
-    }
+    )
 }
 
 /// One available local image matching the request.
 fn images_reply() -> Reply {
-    Reply {
-        status: 200,
-        body: serde_json::json!({
+    Reply::new(
+        200,
+        serde_json::json!({
             "images": [{
                 "id": "img-1",
                 "arch": "x86_64",
@@ -73,16 +73,11 @@ fn images_reply() -> Reply {
             }]
         })
         .to_string(),
-    }
+    )
 }
 
 /// The end of the image list.
-fn empty_images() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"images":[]}"#),
-    }
-}
+fn empty_images() -> Reply { Reply::new(200, String::from(r#"{"images":[]}"#)) }
 
 /// Scenario: a successful preflight.
 ///

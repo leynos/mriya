@@ -2,10 +2,13 @@
 
 use std::{sync::LazyLock, time::Duration};
 
+use serde::Deserialize;
+
 mod block_volume;
 mod boot_capture;
 mod boot_plan;
 mod create;
+mod create_request;
 mod create_response;
 mod http;
 mod image;
@@ -14,6 +17,7 @@ mod image_source;
 mod products;
 mod provision;
 mod root_capture;
+mod server_id;
 mod teardown;
 mod user_data;
 mod user_data_rollback;
@@ -40,6 +44,30 @@ pub(super) const SCALEWAY_INSTANCE_API_BASE: &str = "https://api.scaleway.com/in
 /// Production base URL for the Block Storage v1 API, used as the default for
 /// `ScalewayBackend::block_api_base`.
 pub(super) const SCALEWAY_BLOCK_API_BASE: &str = "https://api.scaleway.com/block/v1";
+
+/// Reads a missing or `null` value as the type's default.
+///
+/// The provider uses `null` for fields that are absent in other responses, so
+/// a field with a safe default treats the two the same way. Fields without a
+/// safe default stay required.
+///
+/// # Examples
+///
+/// ```ignore
+/// // A null action list is empty; a null boot flag is false.
+/// assert!(serde_json::from_str::<CreatedServer>(
+///     r#"{"id":"srv-1","state":"stopped","allowed_actions":null}"#,
+/// )?
+/// .allowed_actions
+/// .is_empty());
+/// ```
+pub(super) fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Shared HTTP client for direct Instances API calls.
 ///

@@ -69,7 +69,7 @@ pub use janitor::{
 };
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use run::{ObservedRun, RunError, RunOrchestrator};
-pub use scaleway::{ScalewayBackend, ScalewayBackendError};
+pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,
