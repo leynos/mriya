@@ -221,6 +221,64 @@ pub(super) fn request_body(request: &str) -> Result<serde_json::Value> {
     serde_json::from_str(body).context("request body is not JSON")
 }
 
+/// A header the lifecycle tests inspect on captured requests.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum RequestHeader {
+    /// The authentication header, `X-Auth-Token`.
+    AuthToken,
+    /// The body media type, `Content-Type`.
+    ContentType,
+}
+
+impl RequestHeader {
+    /// The lower-case wire name matched against captured headers.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::AuthToken => "x-auth-token",
+            Self::ContentType => "content-type",
+        }
+    }
+}
+
+/// A captured request whose body and headers are inspected as text.
+///
+/// User-data is sent as plain text, so parsing every body as JSON would fail
+/// even when the provider would accept it. The accessors live on this type so
+/// the module keeps its helper functions small and strongly typed.
+///
+/// For example, a `text/plain` PATCH carrying a cloud-config document yields
+/// that document byte for byte from [`Self::raw_body`].
+pub(super) struct CapturedRequest<'a>(
+    /// The complete request text captured by the stub.
+    pub(super) &'a str,
+);
+
+impl<'a> CapturedRequest<'a> {
+    /// Returns the raw body without interpreting it.
+    pub(super) fn raw_body(&self) -> Result<&'a str> {
+        let (_, body) = self
+            .0
+            .split_once("\r\n\r\n")
+            .context("request body missing")?;
+        Ok(body)
+    }
+
+    /// Returns a header value, matched case-insensitively.
+    ///
+    /// For example, a request sent with `X-Auth-Token: secret` yields `secret`
+    /// when asked for [`RequestHeader::AuthToken`], while an absent header
+    /// yields `None`.
+    pub(super) fn header(&self, header: RequestHeader) -> Option<&'a str> {
+        let (headers, _) = self.0.split_once("\r\n\r\n")?;
+        headers.lines().skip(1).find_map(|line| {
+            let (header_name, value) = line.split_once(':')?;
+            header_name
+                .eq_ignore_ascii_case(header.name())
+                .then_some(value.trim())
+        })
+    }
+}
+
 /// Reads one complete HTTP request, rejecting premature close and oversized
 /// input.
 async fn read_request(stream: &mut TcpStream) -> Result<String> {

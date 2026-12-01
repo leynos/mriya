@@ -5,7 +5,7 @@ use std::{fmt::Display, sync::Arc};
 use super::{
     error::InitError,
     format::{FormatFailure, format_spawn_failure},
-    request::{InitOutcome, InitRequest},
+    request::InitRequest,
 };
 use crate::{
     backend::{Backend, InstanceNetworking},
@@ -15,6 +15,18 @@ use crate::{
     sync::{CommandRunner, Syncer},
     volume::VolumeBackend,
 };
+
+/// Outcome returned after successfully preparing a cache volume.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InitOutcome {
+    /// Identifier of the newly created volume.
+    pub volume_id: String,
+    /// Configuration file path that was updated.
+    pub config_path: camino::Utf8PathBuf,
+    /// Warning to show the user, such as an environment ID that will override
+    /// the newly written file value.
+    pub warning: Option<String>,
+}
 
 /// Coordinates volume creation, formatting, and configuration updates.
 #[derive(Debug)]
@@ -146,25 +158,11 @@ where
         request: &InitRequest,
         file_volume_id: Option<&str>,
     ) -> Result<(), InitError<B::Error>> {
+        super::refuse_environment_source(request)?;
+        super::refuse_file_source(request)?;
         if request.overwrite_existing_volume_id {
             return Ok(());
         }
-
-        // The environment wins over the file for `mriya run`, so report it
-        // first: rerunning with `--force` would not make the new volume the one
-        // a run uses.
-        if let Some(environment) = request
-            .environment_volume_id
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        {
-            return Err(InitError::Config(
-                ConfigStoreError::EffectiveVolumeConfigured {
-                    volume_id: environment.to_owned(),
-                },
-            ));
-        }
-
         if let Some(existing) = file_volume_id {
             return Err(InitError::Config(
                 ConfigStoreError::VolumeAlreadyConfigured {
@@ -172,20 +170,6 @@ where
                 },
             ));
         }
-
-        // A merged value whose source is neither the writer's file nor the
-        // environment still overrides a new volume, but the refusal cannot
-        // name a variable the user should unset.
-        if let Some(effective) = request
-            .effective_volume_id
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        {
-            return Err(InitError::Config(ConfigStoreError::VolumeIdInEffect {
-                volume_id: effective.to_owned(),
-            }));
-        }
-
         Ok(())
     }
 

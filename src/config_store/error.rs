@@ -54,6 +54,18 @@ pub enum ConfigStoreError {
         /// Value found under the lock.
         actual: Option<String>,
     },
+    /// Raised when the discovered configuration file is not TOML.
+    ///
+    /// The loader can read YAML and JSON5, but this store only edits TOML, so
+    /// it refuses rather than parsing another format as TOML and reporting a
+    /// misleading syntax error.
+    #[error("cannot update {path}: only TOML configuration files are supported (found {format})")]
+    UnsupportedFormat {
+        /// Configuration file that would have been edited.
+        path: Utf8PathBuf,
+        /// File extension the store found.
+        format: String,
+    },
     /// Raised when a configured volume uses the retired `b_ssd` class.
     #[error(
         "configured volume {volume_id} uses the legacy b_ssd storage class, which this version cannot reuse; {guidance}"

@@ -35,14 +35,22 @@ Example `mriya.toml`:
 
 <!-- tested-example: users-guide-config-file -->
 ```toml
-[scaleway]
 secret_key = "scw-secret-key-here"
 default_project_id = "11111111-2222-3333-4444-555555555555"
-
-[sync]
 ssh_identity_file = "~/.ssh/id_ed25519"
 ssh_user = "ubuntu"
 ```
+
+Configuration file keys are root-level and use the Rust field names, matching
+`ortho-config`'s file layer. Do not wrap them in `[scaleway]`, `[sync]`, or
+`[init]` tables: those sections are not read, so their values are silently
+ignored.
+
+One exception reads a legacy section: `mriya init` still detects
+`default_volume_id` inside a `[scaleway]` table for its overwrite guard, even
+though `mriya run` ignores the table. If `init` reports an existing volume ID
+that is not at the root, look for that legacy key, move it to the root, or
+rerun with `--force`.
 
 ## Configuration validation
 
@@ -51,7 +59,7 @@ the error message includes guidance on how to provide the value:
 
 <!-- tested-example: users-guide-validation-error -->
 ```text
-missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to [scaleway] in mriya.toml
+missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to mriya.toml
 ```
 
 Required fields for Scaleway credentials: `secret_key`, `default_project_id`,
@@ -158,8 +166,7 @@ Set the boot volume through the environment:
 - `SCW_BOOT_VOLUME_TYPE` — `l_ssd` (local SSD) or `sbs_volume` (Block Storage).
 - `SCW_BOOT_VOLUME_SIZE_GB` — capacity in **decimal gigabytes** (10^9 bytes).
 
-The matching keys in `[scaleway]` are accepted by the schema but not yet read
-by the loader (issue #195); use the environment variables until that gap closes:
+The matching root-level keys in `mriya.toml` set the same values:
 
 <!-- tested-example: users-guide-boot-volume-settings -->
 ```toml
@@ -276,7 +283,9 @@ impossible boot configuration leaves no volume behind.
 ## Cloud-init provisioning
 
 Mriya can pass a cloud-init *user-data* payload through to the provider when
-creating the VM. This allows installation of system packages or other
+creating the VM. The payload is uploaded after the server is created and before
+the server is attached to a cache volume or powered on, so cloud-init applies
+it on the very first boot. This allows installation of system packages or other
 first-boot provisioning before the remote command starts.
 
 Provide user-data either inline or via a local file:
@@ -316,10 +325,24 @@ SSH, and reports the same cause rather than a bare volume-format failure.
 
 When cloud-init user-data is configured, Mriya:
 
+- uploads the payload while the newly created server is stopped, before the
+  cache volume is attached and before power-on
 - syncs the workspace as usual
 - waits for cloud-init to finish (by checking
   `/var/lib/cloud/instance/boot-finished`)
 - only then executes the remote command
+
+If the create response does not report `stopped`, or the provider rejects the
+upload, Mriya attempts to roll the server back and reports the failure. An
+already stopped server is deleted directly. A server whose create response is
+not `stopped` is powered off with an advertised action and confirmed stopped
+before the delete, because the raw delete is rejected while it runs; it is not
+necessarily in the `running` state. The rollback then polls until the server is
+gone. If the server disappears while the shutdown is being confirmed, no delete
+is sent. If no stop action is advertised or the shutdown times out, the server
+is left in place and may remain billable; the error reports
+`PowerOffNotAllowed` or the timeout, and a failed rollback reports both the
+user-data failure (state check or upload) and the cleanup failure.
 
 Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 
@@ -327,7 +350,7 @@ Cloud-init settings use `ortho-config` layering with the `SCW_` prefix:
 - `SCW_CLOUD_INIT_USER_DATA_FILE` — path to a file containing cloud-init
   user-data (optional).
 
-In `mriya.toml`, configure one of the following under `[scaleway]`:
+In `mriya.toml`, configure one of the following root-level keys:
 
 - `cloud_init_user_data = "..."` (inline)
 - `cloud_init_user_data_file = "./cloud-init.yml"` (file-based)
@@ -370,11 +393,15 @@ Sync settings use `ortho-config` layering with the `MRIYA_SYNC_` prefix:
 ## Persistent cache volume
 
 Mriya can attach a Block Storage volume to the ephemeral VM for caching build
-artefacts between runs. The volume is created and managed through the Block
-Storage API (`/block/v1/zones/{zone}/volumes`), while attachment and detachment
-use the Instances API's dedicated `attach-volume` and `detach-volume` endpoints
-with the `sbs_volume` type. Scaleway retired new Block Storage creation through
-the Instances API on 30 April 2025.
+artefacts between runs. When configured, Mriya uploads any cloud-init
+user-data, attaches the volume to the newly created, stopped server, and then
+powers it on; after boot it attempts to mount the volume at `/mriya`. The
+volume is created and managed through the Block Storage API
+(`/block/v1/zones/{zone}/volumes`), while attachment and detachment use the
+Instances API's dedicated `attach-volume` and `detach-volume` endpoints with the
+`sbs_volume` type. Scaleway retired new Block Storage creation through the
+Instances API on 30 April 2025. Place build caches (such as Cargo's target
+directory) on this volume to persist compiled dependencies across runs.
 
 When a volume is configured, Mriya attaches it to the newly created, stopped
 server, waits for it to report `in_use`, and then powers the server on. After
@@ -394,6 +421,12 @@ silently writing build output to the root filesystem.
 
 ### Use an existing volume
 
+> Important: server creation omits the `stopped` and `cloud_init` fields the
+> Instances API rejects, and configured user-data is uploaded separately while
+> the server is stopped. Responses for SBS-rooted servers previously failed to
+> parse ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
+> local model accepts the shape, but no live run of this revision has
+> confirmed it.
 An existing, formatted volume can be configured without running `mriya init`.
 The steps are:
 
@@ -412,8 +445,8 @@ The steps are:
    temporary instance, and check that its boot volume and any public IP it held
    are gone too; a leftover instance, volume, or address stays billable.
 2. Record its ID in configuration, either by exporting `SCW_DEFAULT_VOLUME_ID`
-   with the volume's UUID as its value, or by setting `default_volume_id` under
-   `[scaleway]` in `mriya.toml`.
+   with the volume's UUID as its value, or by setting the root-level
+   `default_volume_id` key in `mriya.toml`.
 3. Run the build command on the remote host, for example
    `mriya run -- cargo build`.
 
@@ -440,26 +473,12 @@ existing file value or an effective `SCW_DEFAULT_VOLUME_ID` names a legacy
 `b_ssd` volume: the error directs you to migrate that volume's data first,
 instead of silently recording an empty replacement.
 
-The formatter resolves the guest disk by the new volume's `volume-<uuid>`
-serial, refuses the root disk and any ancestor, and refuses a device that
-already carries a filesystem signature. Formatting erases the volume.
-
-A failure after the volume exists rolls the command back: it attempts to
-destroy the formatter and then delete the owned volume, and reports any cleanup
-that also fails with the command to run by hand. One case is deliberately
-different. If teardown fails before the formatter is destroyed, the volume may
-still be attached, so it is kept and the report names the stop-and-detach steps
-instead of deleting it. A teardown failure leaves the formatter's final state
-unknown: the delete may have succeeded before the poll failed, or the server
-may still exist and be billable, so check the provider console. A failure
-during instance creation itself, after the server request succeeds but before a
-handle is returned, is attempted as a cleanup when the response still names the
-server. The server is deliberately retained when the cache may still be
-attached or a detach fails, and the cleanup itself can fail; a response whose
-identifier cannot be recovered can also leave one behind. A failed `mriya init`
-rolls back the formatter and deletes the volume it created; when the formatter
-may still hold that volume, it keeps the volume and names the stop-and-detach
-steps instead.
+`mriya init` edits only TOML configuration files. If discovery selects a YAML
+(`.yaml`, `.yml`) or JSON5 (`.json`, `.json5`) file, the command refuses it
+with an error naming the file and its format. Supply a `mriya.toml`. If
+`MRIYA_CONFIG_PATH` points at the rejected file, update or unset that override
+as well: while it stays in place, discovery keeps selecting the non-TOML file
+and the command refuses again.
 
 ### Storage tier and location
 
@@ -514,7 +533,6 @@ environment only. The example below is illustrative: it requests 50 GB, or
 
 <!-- tested-example: users-guide-init-size -->
 ```toml
-[init]
 volume_size_gb = 50
 ```
 
@@ -577,11 +595,11 @@ compatibility and storage cost, are documented in
 
 ## What the Scaleway backend does now
 
-> Important: the code below exists, but live provisioning is currently blocked.
-> The create request still sends `stopped` and, when configured, `cloud_init`,
-> and the Instances API rejects both
-> ([issue #176](https://github.com/leynos/mriya/issues/176)). The reports are
-> from 7 November 2026 against an earlier revision. That revision also failed
+> Important: the create request omits `stopped` and `cloud_init`, which the
+> Instances API rejected as extra keys
+> ([issue #176](https://github.com/leynos/mriya/issues/176)), and the provider
+> returns a newly created server stopped. Configured user-data is uploaded
+> separately before attachment and power-on. An earlier revision also failed
 > to parse SBS-rooted server responses
 > ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
 > model no longer requires the missing field and accepts a null size, but no
@@ -600,6 +618,14 @@ compatibility and storage cost, are documented in
   `available`. A refusal happens before any server exists.
 - Creates an instance with a routed public IPv4 address, an explicit
   `volumes["0"]` boot entry, and tags `mriya` and `ephemeral`.
+- Uploads configured cloud-init user-data as raw text to the instance's
+  `cloud-init` key when the create response reports `stopped`, before
+  attachment and power-on. An already-stopped server with a rejected upload is
+  deleted directly. A create response that is not `stopped` is rolled back by
+  powering the server off with an advertised action, confirming it stopped,
+  deleting it, and polling until it is gone; a server that disappears during
+  the shutdown is not deleted, and a server with no stop action or a timed-out
+  shutdown is left in place. A failed rollback reports both errors.
 - Reads the root volume back — the size of a Block Storage root comes from the
   Block Storage API — and compares it with the plan.
 - Creates the server first and, when `SCW_DEFAULT_VOLUME_ID` is configured,
@@ -743,10 +769,11 @@ From the moment the create-server request is accepted, a run can involve:
 - For `mriya init`, a short-lived formatter instance plus the new volume.
 
 Setup and teardown count. The remote command is only one stage of a longer
-sequence: create the stopped server, attach the cache volume, power on, wait
-for a public IP and SSH, mount, sync, wait for cloud-init, run the command,
-request deletion, and poll for the server to disappear. The readiness and
-cloud-init deadlines are polling budgets, not durations to budget for.
+sequence: create the stopped server, upload user-data when configured, attach
+the cache volume, power on, wait for a public IP and SSH, mount, sync, wait for
+cloud-init, run the command, request deletion, and poll for the server to
+disappear. The readiness and cloud-init deadlines are polling budgets, not
+durations to budget for.
 
 ### Billing minima and granularity
 
@@ -990,7 +1017,9 @@ Linux development build needs `mold` and a compiler that accepts
 `-fuse-ld=mold`: GCC 12.1 or newer, or clang. `make install-build-tools`
 installs the pinned `mold` and toolchain, and `make check-build-tools` reports
 what is missing; a development target stops with that report instead of falling
-back to another linker.
+back to another linker. The application builds on Rust 1.89.0; running the full
+test suite needs Rust 1.95. See
+[the developers' guide](developers-guide.md#compiler-floor).
 
 The preflight requires `mold` at exactly the version in `tools/mold/VERSION`
 (`2.41.0`) and fails on any other version, so an older distribution release
@@ -1048,7 +1077,9 @@ decoded, because its signature carries no error. Prefer `home_from_env` when
 you need to tell those two cases apart or report the cause; the error type
 implements `std::error::Error`, so `?` propagates it in a program whose error
 type accepts it. Everything to change when upgrading a dependent is listed in
-[Migrating to 0.2.0](migration-0.2.0.md).
+[Migrating to 0.2.0](migration-0.2.0.md), including the root-level
+configuration shape, the `mriya init` volume-ID rules, and the library API
+changes introduced by the volume-ID source type.
 
 [^1]: Scaleway, "Billing FAQ",
     <https://www.scaleway.com/en/docs/billing/faq/>, reviewed 9 September 2025.

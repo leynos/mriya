@@ -119,6 +119,52 @@ impl ScalewayBackend {
         })
         .await
     }
+
+    /// Polls the provider until the instance reports `stopped` or disappears.
+    ///
+    /// A running server rejects the raw delete used by teardown, so a rollback
+    /// that has asked the provider to stop the server must wait here before
+    /// deleting it. The outcome distinguishes a stopped server from one that
+    /// vanished during the wait, because only the former still needs a delete.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScalewayBackendError::Timeout`] when the instance neither
+    /// stops nor disappears before the backend's wait deadline, and a provider
+    /// error when the state cannot be read.
+    ///
+    /// For example, a snapshot that reports `stopping` and then `stopped`
+    /// yields [`ShutdownOutcome::Stopped`], while one that disappears yields
+    /// [`ShutdownOutcome::Gone`].
+    pub(in crate::scaleway) async fn wait_until_stopped(
+        &self,
+        handle: &InstanceHandle,
+    ) -> Result<ShutdownOutcome, ScalewayBackendError> {
+        let deadline = Instant::now() + self.wait_timeout;
+        while Instant::now() <= deadline {
+            match self.fetch_instance(handle).await? {
+                Some(server) if server.state.as_str() == "stopped" => {
+                    return Ok(ShutdownOutcome::Stopped);
+                }
+                None => return Ok(ShutdownOutcome::Gone),
+                Some(_) => sleep(self.poll_interval).await,
+            }
+        }
+
+        Err(ScalewayBackendError::Timeout {
+            action: String::from("wait_until_stopped"),
+            instance_id: handle.id.clone(),
+        })
+    }
+}
+
+/// How a shutdown wait ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::scaleway) enum ShutdownOutcome {
+    /// The provider reports the instance stopped and ready for deletion.
+    Stopped,
+    /// The instance is no longer listed, so it needs no delete.
+    Gone,
 }
 
 /// Timing and port parameters for the readiness polling loop.

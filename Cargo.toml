@@ -5,6 +5,11 @@ members = [".", "crates/mriya-test-macros"]
 name = "mriya"
 version = "0.1.0"
 edition = "2024"
+# The application and its build script build on Rust 1.89.0, the highest
+# `rust-version` in the locked non-development graph. The full test suite needs
+# Rust 1.95 because the pinned `typos-cli` dev-dependency requires it; see
+# docs/developers-guide.md.
+rust-version = "1.89.0"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive", "env"] }
@@ -35,7 +40,7 @@ mockable = { version = "3.0.0", default-features = false }
 [dev-dependencies]
 tokio = { version = "1.41", features = ["test-util"] }
 anyhow = "1.0"
-rstest = "0.28"
+rstest = "0.29"
 rstest-bdd = "0.6.0"
 rstest-bdd-macros = "0.6.0"
 assert_cmd = "2.0"

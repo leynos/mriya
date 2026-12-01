@@ -83,8 +83,9 @@ Implemented in code:
 
 - Provisioning a Scaleway instance with a configurable type and image, from
   configuration defaults or per-run `--instance-type` / `--image` overrides.
-- Inline and file-based cloud-init user-data, with Mriya waiting for cloud-init
-  to finish before the remote command runs.
+- Inline and file-based cloud-init user-data, uploaded while the instance is
+  stopped and before power-on, with Mriya waiting for cloud-init to finish
+  before the remote command runs.
 - Creating a Block Storage volume through the Block Storage API, attaching and
   detaching it with `volume_type: sbs_volume`, resolving the guest device by its
   `volume-<uuid>` serial, and routing language caches only after the mount is
@@ -94,24 +95,22 @@ Implemented in code:
 - Git-aware rsync sync, streamed output, exit-code preservation, and attempted
   teardown.
 
-Implemented but **not currently functional against Scaleway**:
+Implemented but **unverified against Scaleway, or known to be incomplete**:
 
-- **Live provisioning is blocked at server creation.** The create request still
-  sends `stopped` and, when configured, `cloud_init`;
-  [issue #176](https://github.com/leynos/mriya/issues/176) reports the
-  Instances API rejecting both fields, so every `mriya run` and `mriya init`
-  that reaches creation fails. An earlier revision's responses for SBS-rooted
-  servers also failed to parse
+- **Live provisioning is unverified in this revision.** The create request no
+  longer sends `stopped` or `cloud_init`, and configured user-data is uploaded
+  separately while the server is stopped
+  ([issue #176](https://github.com/leynos/mriya/issues/176)). Responses for
+  SBS-rooted servers previously failed to parse after the server exists
   ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
-  local response model accepts that shape but has not been verified live. Both
-  reports are from 7 November 2026 against an earlier revision, not from a live
-  run of this revision.
+  local model accepts the shape, but the reports are from 7 November 2026 and
+  no live run of this revision has confirmed provisioning.
 - **A running server could not be deleted in the reported probe.**
   [Issue #154](https://github.com/leynos/mriya/issues/154) reports that the raw
   `DELETE /servers/{id}` Mriya sends was rejected with `precondition_failed`
   while the server was running, leaving it up. That probe used scratch patches
-  for #176 and #177 to reach teardown, and the unmodified revision fails
-  earlier, so the current revision's own teardown result is unverified.
+  for #176 and #177 to reach teardown; the #176 behaviour is now in the code,
+  but teardown of a running server remains unverified while #154 is open.
 
 Planned, not implemented:
 
@@ -168,7 +167,8 @@ For configuration, credentials, and detailed usage:
   volume setup, cost and resource lifetime, and the backend's verified
   behaviour.
 - [Migrating to 0.2.0](docs/migration-0.2.0.md) – Install the pinned build
-  tools and put the prefix on `PATH`.
+  tools, put the prefix on `PATH`, and move configuration keys to the root-level
+  `mriya.toml` shape.
 - [Roadmap](docs/roadmap.md) – Phased development plan.
 
 ## Requirements

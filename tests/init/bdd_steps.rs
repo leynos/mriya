@@ -1,6 +1,6 @@
 //! BDD step definitions for the `mriya init` workflow.
 
-use mriya::{InitOrchestrator, sync::Syncer};
+use mriya::{InitOrchestrator, VolumeIdSource, sync::Syncer};
 use rstest_bdd_macros::{given, then, when};
 use tokio::runtime::Runtime;
 
@@ -117,15 +117,25 @@ fn config_contains_volume_id(
     Ok(Ok(init_context))
 }
 
-#[given("an environment volume ID \"{volume_id}\" is effective")]
-fn environment_volume_id(
+#[given("the environment supplies volume id \"{volume_id}\"")]
+fn environment_supplies_volume_id(
     init_context_result: InitContextResult,
     volume_id: String,
 ) -> Result<InitContextResult, StepError> {
     let mut init_context = init_context_result?;
-    let override_id = volume_id.trim().to_owned();
-    init_context.request.effective_volume_id = Some(override_id.clone());
-    init_context.request.environment_volume_id = Some(override_id);
+    let source = VolumeIdSource::Environment {
+        variable: mriya::VOLUME_ID_ENV_VAR,
+        value: volume_id,
+    };
+    // Rebuild through the public constructor; the source setters are
+    // crate-private so the domain cannot be mutated past its invariants.
+    let request = &init_context.request;
+    init_context.request = mriya::InitRequest::new(
+        request.volume.clone(),
+        request.instance_request.clone(),
+        request.overwrite_existing_volume_id,
+        source,
+    );
     Ok(Ok(init_context))
 }
 
@@ -159,9 +169,7 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
     let request_clone = request.clone();
     let result = runtime.block_on(async move { orchestrator.execute(&request_clone).await });
     let outcome = match result {
-        Ok(outcome) => InitResult::Success {
-            warning: outcome.warning,
-        },
+        Ok(_outcome) => InitResult::Success,
         Err(err) => InitResult::Failure(InitFailure {
             kind: map_failure_kind(&err),
             message: err.to_string(),
@@ -184,7 +192,7 @@ fn init_success(init_context_result: &InitContextResult) -> Result<(), StepError
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
     match init_context.outcome {
-        Some(InitResult::Success { .. }) => Ok(()),
+        Some(InitResult::Success) => Ok(()),
         Some(InitResult::Failure(ref failure)) => Err(StepError::Assertion(format!(
             "expected success, got failure: {}",
             failure.message
@@ -290,28 +298,6 @@ fn volume_not_created(init_context_result: &InitContextResult) -> Result<(), Ste
         |count| count == 0,
         "volume should not be created",
     )
-}
-
-#[then("the init warning names the environment override")]
-fn init_warning_names_environment(
-    init_context_result: &InitContextResult,
-) -> Result<(), StepError> {
-    let init_context = init_context_result
-        .as_ref()
-        .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let expected = init_context
-        .request
-        .environment_volume_id
-        .as_deref()
-        .map_or_else(String::new, |id| format!("SCW_DEFAULT_VOLUME_ID={id}"));
-    match &init_context.outcome {
-        Some(InitResult::Success {
-            warning: Some(warning),
-        }) if !expected.is_empty() && warning.contains(&expected) => Ok(()),
-        other => Err(StepError::Assertion(format!(
-            "expected a warning naming {expected}, got {other:?}"
-        ))),
-    }
 }
 
 #[then("the init error names the retained volume")]

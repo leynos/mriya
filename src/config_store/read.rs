@@ -6,7 +6,7 @@ use camino::Utf8Path;
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use ortho_config::toml;
 
-use super::{ConfigStoreError, SCALEWAY_SECTION, VOLUME_KEY};
+use super::ConfigStoreError;
 
 /// Splits `path` into its directory (`.` when there is none) and file name.
 ///
@@ -97,45 +97,5 @@ pub(super) fn parse_toml(path: &Utf8Path, contents: &str) -> Result<toml::Value,
     toml::from_str(contents).map_err(|err| ConfigStoreError::Parse {
         path: path.to_path_buf(),
         message: err.to_string(),
-    })
-}
-
-/// Extracts `scaleway.default_volume_id`, trimmed, from the parsed document.
-///
-/// Returns `None` when the section or key is absent.
-///
-/// # Errors
-///
-/// Returns `InvalidStructure` when the root or section is not a table or
-/// the key is not a string.
-pub(super) fn read_volume_id(
-    path: &Utf8Path,
-    value: &toml::Value,
-) -> Result<Option<String>, ConfigStoreError> {
-    let table = value
-        .as_table()
-        .ok_or_else(|| ConfigStoreError::InvalidStructure {
-            path: path.to_path_buf(),
-            message: String::from("configuration root is not a table"),
-        })?;
-
-    let Some(section) = table.get(SCALEWAY_SECTION) else {
-        return Ok(None);
-    };
-
-    let section_table = section
-        .as_table()
-        .ok_or_else(|| ConfigStoreError::InvalidStructure {
-            path: path.to_path_buf(),
-            message: format!("[{SCALEWAY_SECTION}] must be a table"),
-        })?;
-
-    section_table.get(VOLUME_KEY).map_or(Ok(None), |raw| {
-        raw.as_str()
-            .map(|id| Some(id.trim().to_owned()))
-            .ok_or_else(|| ConfigStoreError::InvalidStructure {
-                path: path.to_path_buf(),
-                message: format!("{SCALEWAY_SECTION}.{VOLUME_KEY} must be a string"),
-            })
     })
 }

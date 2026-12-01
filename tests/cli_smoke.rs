@@ -65,7 +65,8 @@ fn init_refuses_an_environment_volume_id_without_force() -> Result<(), String> {
     cmd.env("SCW_DEFAULT_VOLUME_ID", ENV_VOLUME_ID)
         .assert()
         .failure()
-        .stderr(contains(format!("SCW_DEFAULT_VOLUME_ID={ENV_VOLUME_ID}")));
+        .stderr(contains("set by SCW_DEFAULT_VOLUME_ID"))
+        .stderr(contains("unset it before running init"));
     if !read_config(&dir)?.is_empty() {
         return Err(String::from("the guard must not write the config"));
     }
@@ -111,8 +112,7 @@ fn init_reports_the_environment_override_before_the_file() -> Result<(), String>
     cmd.env("SCW_DEFAULT_VOLUME_ID", ENV_VOLUME_ID)
         .assert()
         .failure()
-        .stderr(contains(format!(
-            "SCW_DEFAULT_VOLUME_ID={ENV_VOLUME_ID} is already in effect"
-        )));
+        .stderr(contains("set by SCW_DEFAULT_VOLUME_ID"))
+        .stderr(contains("unset it before running init"));
     Ok(())
 }

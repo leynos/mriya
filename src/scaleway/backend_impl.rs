@@ -6,6 +6,8 @@
 //! the two volume operations. Observation events are emitted around the calls
 //! that have provider consequences.
 
+#[cfg(test)]
+use super::lifecycle::{CreatedInstance, ResolvedBoot};
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -19,6 +21,95 @@ use crate::{
         VolumeStatus,
     },
 };
+
+impl ScalewayBackend {
+    /// Creates and finishes an instance from an already resolved boot plan.
+    ///
+    /// This is the part of [`Backend::create`] that follows catalogue and
+    /// image resolution, kept separate so a loopback test can drive the
+    /// lifecycle order without the SDK's image lookup.
+    ///
+    /// The steps run in an order that keeps cleanup safe. The provider creates
+    /// the server powered off. When user-data is configured it is uploaded
+    /// before the cache volume is attached, so a failure can delete a server
+    /// that holds nothing persistent. Attachment follows, and power-on is
+    /// last.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of the first step that fails. A user-data failure
+    /// is rolled back by destroying the server; the original error is returned
+    /// when that succeeds, or a combined rollback error when it does not.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // A stopped server is uploaded, attached, powered on, and returned.
+    /// let handle = backend.create_with_resolved_image(&request, &resolved).await?;
+    /// assert_eq!(handle.id, "srv-1");
+    ///
+    /// // A running server cannot take user-data before boot, so it is rolled back.
+    /// let err = backend
+    ///     .create_with_resolved_image(&request, &resolved)
+    ///     .await
+    ///     .unwrap_err();
+    /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));
+    /// ```
+    #[cfg(test)]
+    pub(in crate::scaleway) async fn create_with_resolved_image(
+        &self,
+        request: &InstanceRequest,
+        resolved: &ResolvedBoot,
+    ) -> Result<InstanceHandle, ScalewayBackendError> {
+        let server = self
+            .create_instance_stopped_observed(request, &resolved.image_id, &resolved.plan)
+            .await?;
+
+        let handle = InstanceHandle {
+            id: server.id.clone(),
+            zone: request.zone.clone(),
+            boot_volume: None,
+        };
+
+        if let Some(user_data) = request.cloud_init_user_data.as_deref() {
+            self.apply_user_data_before_boot(&server, &handle, user_data)
+                .await?;
+        }
+
+        // The user-data step above is the only path that performs the full
+        // destroy-and-poll rollback. Attachment and power-on failures keep the
+        // existing cleanup path because the cache volume may then be attached;
+        // broader recovery for those paths is tracked in issue #154.
+        //
+        // A server that exists but cannot be finished is still a resource that
+        // will bill. Report the failure as an uncertain allocation so the
+        // benchmark records an identifier to look for, then attempt cleanup
+        // before returning the original reason.
+        let created = CreatedInstance {
+            request,
+            server: &server,
+            plan: &resolved.plan,
+            handle,
+        };
+        match self.finish_created_server(created).await {
+            Ok(finished) => Ok(finished),
+            Err(failure) => {
+                self.notify_lifecycle(
+                    &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                        provider: String::from(PROVIDER_NAME),
+                        location: failure.handle.zone.clone(),
+                        reason: format!(
+                            "instance {} was created but could not be finished: {}",
+                            failure.handle.id, failure.error
+                        ),
+                        resource_id: Some(failure.handle.id.clone()),
+                    },
+                );
+                Err(self.clean_up_after_failed_create(failure).await)
+            }
+        }
+    }
+}
 
 impl Backend for ScalewayBackend {
     type Error = ScalewayBackendError;
@@ -163,39 +254,5 @@ pub(super) const fn may_have_created(err: &ScalewayBackendError) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Tests for allocation-uncertainty classification.
-
-    use super::{ScalewayBackendError, may_have_created};
-
-    #[test]
-    fn only_an_uncertain_provider_failure_may_have_created_a_resource() {
-        assert!(may_have_created(&ScalewayBackendError::Provider {
-            message: String::from("connection reset"),
-        }));
-    }
-
-    #[test]
-    fn a_validation_rejection_cannot_have_created_a_resource() {
-        assert!(!may_have_created(&ScalewayBackendError::Validation(
-            String::from("zone")
-        )));
-        assert!(!may_have_created(&ScalewayBackendError::Rejected {
-            message: String::from("no such image"),
-        }));
-        assert!(!may_have_created(
-            &ScalewayBackendError::InstanceTypeUnavailable {
-                instance_type: String::from("DEV1-XL"),
-                zone: String::from("fr-par-1"),
-            }
-        ));
-    }
-
-    #[test]
-    fn a_definite_rejection_says_the_provider_refused() {
-        let error = ScalewayBackendError::Rejected {
-            message: String::from("no such image"),
-        };
-        assert!(error.to_string().contains("rejected"), "{error}");
-    }
-}
+#[path = "backend_impl_tests.rs"]
+mod tests;

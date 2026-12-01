@@ -97,6 +97,25 @@ pub(super) async fn checked_response(
 }
 
 impl ScalewayBackend {
+    /// Builds the URL for one server resource in the handle's zone.
+    ///
+    /// For example, a handle for `srv-1` in `zone` yields
+    /// `{base}/zones/zone/servers/srv-1`.
+    fn instance_url(&self, handle: &InstanceHandle) -> String {
+        format!(
+            "{}/zones/{}/servers/{}",
+            self.instance_api_base, handle.zone, handle.id,
+        )
+    }
+
+    /// Adds the provider authentication header to a request.
+    ///
+    /// For example, a GET, DELETE, and action POST to the same server share
+    /// this header while differing only in method and body.
+    fn authenticated(&self, request: RequestBuilder) -> RequestBuilder {
+        request.header("X-Auth-Token", &self.config.secret_key)
+    }
+
     /// Reads one instance through the substitutable HTTP boundary.
     ///
     /// For example, a `{"server": {...}}` response yields that server, while a
@@ -105,16 +124,8 @@ impl ScalewayBackend {
         &self,
         handle: &InstanceHandle,
     ) -> Result<CreatedServer, ScalewayBackendError> {
-        let url = format!(
-            "{}/zones/{}/servers/{}",
-            self.instance_api_base, handle.zone, handle.id,
-        );
-        let response = checked_response(
-            super::HTTP_CLIENT
-                .get(&url)
-                .header("X-Auth-Token", &self.config.secret_key),
-        )
-        .await?;
+        let url = self.instance_url(handle);
+        let response = checked_response(self.authenticated(super::HTTP_CLIENT.get(&url))).await?;
         let result = response
             .json::<GetInstanceResponse>()
             .await
@@ -135,9 +146,7 @@ impl ScalewayBackend {
         let mut last_server = None;
         loop {
             let response = checked_response(
-                super::HTTP_CLIENT
-                    .get(&url)
-                    .header("X-Auth-Token", &self.config.secret_key)
+                self.authenticated(super::HTTP_CLIENT.get(&url))
                     .query(&[("servers", handle.id.as_str()), ("per_page", "1")])
                     .query(&[("page", page)]),
             )
@@ -162,14 +171,24 @@ impl ScalewayBackend {
         &self,
         handle: &InstanceHandle,
     ) -> Result<(), ScalewayBackendError> {
-        let url = format!(
-            "{}/zones/{}/servers/{}",
-            self.instance_api_base, handle.zone, handle.id,
-        );
+        let url = self.instance_url(handle);
+        checked_response(self.authenticated(super::HTTP_CLIENT.delete(&url))).await?;
+        Ok(())
+    }
+
+    /// Issues a lifecycle action through the substitutable HTTP boundary.
+    ///
+    /// For example, a successful power-off response returns `Ok(())`, while an
+    /// API error retains its provider message.
+    pub(in crate::scaleway) async fn send_instance_action(
+        &self,
+        handle: &InstanceHandle,
+        action: &str,
+    ) -> Result<(), ScalewayBackendError> {
+        let url = format!("{}/action", self.instance_url(handle));
         checked_response(
-            super::HTTP_CLIENT
-                .delete(&url)
-                .header("X-Auth-Token", &self.config.secret_key),
+            self.authenticated(super::HTTP_CLIENT.post(&url))
+                .json(&serde_json::json!({"action": action})),
         )
         .await?;
         Ok(())
@@ -184,10 +203,10 @@ impl ScalewayBackend {
         zone: &Zone,
         instance_id: &str,
     ) -> Result<(), ScalewayBackendError> {
-        self.send_server_action(zone, instance_id, "poweron").await
+        self.instance_action(zone, instance_id, "poweron").await
     }
 
-    /// Issues a power-off action through the same substitutable HTTP boundary.
+    /// Issues a power-off action through the same substitutable boundary.
     ///
     /// Detaching a Block Storage volume requires a stopped server, so teardown
     /// powers the instance off before it detaches the cache.
@@ -200,29 +219,22 @@ impl ScalewayBackend {
         zone: &Zone,
         instance_id: &str,
     ) -> Result<(), ScalewayBackendError> {
-        self.send_server_action(zone, instance_id, "poweroff").await
+        self.instance_action(zone, instance_id, "poweroff").await
     }
 
-    /// Sends one server action and checks the response.
-    async fn send_server_action(
+    /// Sends one lifecycle action to a server named by zone and ID.
+    async fn instance_action(
         &self,
         zone: &Zone,
         instance_id: &str,
         action: &str,
     ) -> Result<(), ScalewayBackendError> {
-        let url = format!(
-            "{}/zones/{}/servers/{instance_id}/action",
-            self.instance_api_base,
-            zone.as_str(),
-        );
-        checked_response(
-            super::HTTP_CLIENT
-                .post(&url)
-                .header("X-Auth-Token", &self.config.secret_key)
-                .json(&serde_json::json!({ "action": action })),
-        )
-        .await?;
-        Ok(())
+        let handle = InstanceHandle {
+            id: instance_id.to_owned(),
+            zone: zone.as_str().to_owned(),
+            boot_volume: None,
+        };
+        self.send_instance_action(&handle, action).await
     }
 }
 

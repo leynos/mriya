@@ -350,10 +350,11 @@ Unverified values, recorded rather than assumed:
 - **Lifecycle contract:** Creation reads the zone product catalogue, validates
   the boot-volume plan against it and the image, resolves the freshest image ID
   matching the requested label and architecture in the target zone, sends the
-  plan as an explicit boot entry, reads the root volume back and verifies it,
-  then requests a public routed IP so SSH is reachable. Readiness polling runs
-  every 5 seconds, using a 5-minute polling deadline, and requires a `running`
-  state with a parseable public IP.
+  plan as an explicit boot entry, uploads configured cloud-init user-data while
+  the server is stopped, reads the root volume back and verifies it, attaches
+  the cache volume, and powers the server on with a public routed IP so SSH is
+  reachable. Readiness polling runs every 5 seconds, using a 5-minute polling
+  deadline, and requires a `running` state with a parseable public IP.
 - **Teardown verification:** Destruction calls the Instances API delete
   endpoint then polls until the server stops being listed, failing the
   integration test if the server is still listed at the deadline. Volumes and
@@ -367,29 +368,40 @@ Unverified values, recorded rather than assumed:
   value the program cannot decode is an error naming the file it was needed
   for, not a silent pass-through.
 
-#### Status notes (26 November 2026)
+#### Status notes (30 November 2026)
 
-- **Live provisioning is blocked at server creation:** the create-server body
-  still sends `stopped` and, when configured, `cloud_init`. A live report on
-  7 November 2026 found the Instances API rejecting both fields, so every run
-  and every `mriya init` that reaches creation fails
-  ([issue #176](https://github.com/leynos/mriya/issues/176)). The earlier
-  revision also failed to parse SBS-rooted server responses after creation
+- **Create and user-data follow the provider contract:** the create-server body
+  omits `stopped` and `cloud_init`, which a live report on 7 November 2026
+  found the Instances API rejecting as extra keys
+  ([issue #176](https://github.com/leynos/mriya/issues/176)). A server created
+  without `stopped` is returned powered off. Cloud-init user-data is uploaded
+  through `PATCH /instance/v1/zones/{zone}/servers/{id}/user_data/cloud-init`
+  with `Content-Type: text/plain` after creation and before the cache volume is
+  attached or power-on is requested. A create response that is not `stopped` is
+  rolled back by powering the server off with an advertised action, confirming
+  the `stopped` state, deleting it, and polling until it is gone; a rejected
+  upload on an already-stopped server skips the power-off and deletes directly.
+  A server that disappears during the shutdown is not deleted, and one with no
+  advertised stop action or a timed-out shutdown is left in place. A failed
+  rollback reports both errors. The earlier revision also failed to parse
+  SBS-rooted server responses after creation
   ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
   local model does not require the previously missing field and accepts a null
-  size, but live verification of this revision is outstanding. The same report
-  notes that removing `stopped` still produced a stopped server, so
-  attach-before-boot remained possible in the probe.
+  size, but live verification of this revision is outstanding.
 - **The reported probe could not delete a running server:** the live report in
   [issue #154](https://github.com/leynos/mriya/issues/154) found the raw
   `DELETE /servers/{id}` rejected with `precondition_failed` while the server
   was running. The delete succeeded on a stopped server, and an SBS root volume
   survived in both cases. The probe used scratch patches for #176 and #177 so
-  that a server could be created first; the unmodified revision fails earlier,
-  so its own teardown result is unverified.
-- **Cache survival through teardown was unverified (before the #153
-  migration):** `destroy` did not detach the cache volume before deleting the
-  server. Scaleway's
+  that a server could be created first; the #176 behaviour is now in the code,
+  but teardown of a running server remains unverified while #154 is open.
+- **Cache survival through teardown:** `destroy` detaches the cache volume
+  before deleting the server, and the scripted tests assert that order.
+  Scaleway's
+  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
+  warns that an API deletion can delete attached volumes and advises detaching
+  before termination, which is why the migration put the detach first. No live
+  run of this revision has observed the delete yet.
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
   warns that an API deletion can delete attached volumes and advises detaching
   before termination. That risk is why the migration in
@@ -911,9 +923,9 @@ might contain an `ssh_authorized_keys:` section with the key from config, or
 simply rely on the provider’s key injection.
 
 **Backend Changes:** Our `Backend::create_vm` will take an optional user_data
-string. Scaleway API accepts user data (the Scaleway SDK or API likely has a
-field for cloud-init script on instance creation). We pass the blob through.
-For other providers:
+string. Scaleway accepts user data through its separate user-data endpoint, so
+the blob is applied after creation and before power-on rather than in the
+create request. For other providers:
 
 - DO allows a `user_data` in droplet create.
 
@@ -967,16 +979,20 @@ Mriya code path.
 
 - Accept cloud-init user-data either inline or file-based, using
   `ortho-config` layering under the `SCW_` prefix:
-  - `SCW_CLOUD_INIT_USER_DATA` / `cloud_init_user_data` in `[scaleway]`
-  - `SCW_CLOUD_INIT_USER_DATA_FILE` / `cloud_init_user_data_file` in
-    `[scaleway]`
+  - `SCW_CLOUD_INIT_USER_DATA` / the root-level `cloud_init_user_data` key in
+    `mriya.toml`
+  - `SCW_CLOUD_INIT_USER_DATA_FILE` / the root-level
+    `cloud_init_user_data_file` key in `mriya.toml`
   - CLI flags `mriya run --cloud-init` and `--cloud-init-file` override the
     configured defaults.
 - Pass the payload through the abstraction as
   `InstanceRequest.cloud_init_user_data`.
-- For Scaleway, supply the payload in the server create request using the
-  `cloud_init` field and ensure the VM stays stopped (`stopped=true`) until
-  after creation, so cloud-init consumes it on the very first boot.
+- For Scaleway, upload the payload after the server is created and before it
+  is attached to a cache volume or powered on. The create endpoint rejects
+  `cloud_init`, so the payload is sent as raw text to
+  `PATCH /instance/v1/zones/{zone}/servers/{id}/user_data/cloud-init`. The
+  provider returns a newly created server stopped, so cloud-init consumes the
+  payload on the very first boot.
 - Treat “SSH readiness” as “port 22 is reachable” by probing the TCP socket
   after the instance reaches `running` and exposes a public IP.
 - Ensure remote commands do not start until cloud-init finishes by checking for
@@ -1007,9 +1023,10 @@ setup required for caching.
   cloud-init to run the format command automatically).
 
 - **Update `mriya.toml`:** Record the new volume’s ID in the config so that
-  subsequent `mriya run` (test runs) know to attach this volume. For example,
-  we might add `volume_id = "<uuid>"` under the profile or under a per-project
-  config section. This ties the volume to the project.
+  subsequent `mriya run` (test runs) know to attach this volume. The ID is
+  written as the root-level `default_volume_id = "<uuid>"` key, because the
+  loader reads root-level keys rather than section tables. This ties the volume
+  to the project.
 
 #### Volume init decisions (November 2026)
 
@@ -1023,18 +1040,11 @@ setup required for caching.
   cache-device script, which resolves the serial, guards the root disk, refuses
   an existing signature, writes an ext4 filesystem labelled `mriya-cache`, and
   relies on `mkfs.ext4` to flush its writes and report write errors through its
-  exit status.
+  exit status. User cloud-init is not passed to the formatter.
 - Default the size to 20 decimal GB with a 5 GB minimum, configurable via
   `MRIYA_INIT_VOLUME_SIZE_GB` or `[init].volume_size_gb`. Default the tier to
   `sbs_5k`, with `sbs_15k` accepted, via `MRIYA_INIT_VOLUME_TIER` or
   `[init].volume_tier`.
-- If an effective volume ID is already configured (in the file or through
-  `SCW_DEFAULT_VOLUME_ID`), fail unless `--force` is supplied. With `--force`,
-  warn when the environment ID will still override the newly written file value.
-- On failure after the volume exists, tear the formatter down and delete only
-  the volume this run created. Report a failed deletion with the volume ID and
-  the `scw block volume delete` command for recovery.
-- User cloud-init is not passed through to the formatter.
 
 **Mounting Convention:** We decide on a standard mount point (like `/mnt/mriya`
 or `/home`). For Scaleway, perhaps we mount at `/mnt/mriya` and then in
@@ -1746,8 +1756,8 @@ ensure that we don’t leak resources:
   A timed-out create response, or a post-create volume or power-on failure, can
   leave a server behind; see the status notes above and
   [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
-  is currently blocked before that point by
-  [issue #176](https://github.com/leynos/mriya/issues/176).
+  on this head is unverified; the status notes above record the create-request
+  and user-data contract.
 
 - If VM created but we fail to SSH (maybe cloud-init misconfigured the key, or
   network issue), Mriya will **destroy the VM** and report the error. We will

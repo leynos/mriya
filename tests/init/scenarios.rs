@@ -42,9 +42,17 @@ fn scenario_existing_volume_never_deleted(init_context_result: InitContextResult
 
 #[scenario(
     path = "tests/features/init.feature",
-    name = "Warn when an environment volume ID overrides the new file value"
+    name = "Refuse to replace a volume ID the environment supplies"
 )]
-fn scenario_environment_override_warning(init_context_result: InitContextResult) {
+fn scenario_environment_volume_rejected(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Refuse to replace a volume ID the environment and file both supply"
+)]
+fn scenario_environment_and_file_volume_rejected(init_context_result: InitContextResult) {
     drop(init_context_result);
 }
 

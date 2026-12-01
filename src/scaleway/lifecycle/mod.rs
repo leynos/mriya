@@ -15,6 +15,8 @@ mod products;
 mod provision;
 mod root_capture;
 mod teardown;
+mod user_data;
+mod user_data_rollback;
 mod volume_attach;
 mod volume_create;
 mod volume_detach;
@@ -23,7 +25,10 @@ mod wait;
 #[cfg(test)]
 pub(super) use boot_capture::CreateFailure;
 pub(super) use boot_capture::CreatedInstance;
+#[cfg(test)]
+pub(super) use boot_capture::ResolvedBoot;
 pub(super) use create::CreatedServer;
+pub(super) use wait::ShutdownOutcome;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
 

@@ -20,6 +20,7 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 
 mod cli;
+
 #[cfg(test)]
 mod test_backdoors;
 
@@ -28,9 +29,8 @@ use mriya::{
     ConfigStore,
     InitConfig,
     InitError,
-    InitOptions,
     InitOrchestrator,
-    InitRequest,
+    InitRequestInputs,
     InstanceRequest,
     RunError,
     RunOrchestrator,
@@ -41,6 +41,7 @@ use mriya::{
     StreamingCommandRunner,
     SyncConfig,
     Syncer,
+    request_from_loaded_config,
 };
 #[cfg(test)]
 use test_backdoors::{run_fake_outcome, select_fake_outcome};
@@ -230,13 +231,17 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
         .map_err(|path| CliError::Config(path.display().to_string()))?;
     let project_name = cwd_path.file_name().unwrap_or("mriya");
 
-    let request = InitRequest::from_config(
-        &scaleway_config,
-        &init_config,
-        InitOptions {
+    // The environment overrides any file value on every run, so the request
+    // records it separately; `init` refuses to replace it even with `--force`.
+    let scan = ortho_config::process_scan_env_source();
+    let request = request_from_loaded_config(
+        InitRequestInputs {
+            scaleway: &scaleway_config,
+            init_config: &init_config,
             project_name,
             overwrite_existing_volume_id: args.force,
         },
+        scan.as_ref(),
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
 

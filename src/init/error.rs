@@ -61,6 +61,48 @@ where
     /// Raised when configuration updates fail.
     #[error("configuration update failed: {0}")]
     Config(#[from] ConfigStoreError),
+    /// Raised when the environment supplies a volume ID that a file write
+    /// cannot replace.
+    #[error(
+        "volume ID {value} is set by {variable}; unset it before running init, \
+         because init can only update the configuration file"
+    )]
+    EnvironmentVolumeIdSource {
+        /// Environment variable that supplied the value.
+        variable: &'static str,
+        /// Identifier the environment supplies.
+        value: String,
+    },
+    /// Raised when the volume-ID source is present but holds no value.
+    #[error("{variable} is set but blank; unset it or give it a volume ID")]
+    BlankVolumeIdSource {
+        /// Environment variable that supplied the blank value.
+        variable: &'static str,
+    },
+    /// Raised when a file-backed volume ID is configured and overwriting was
+    /// not requested.
+    ///
+    /// Environment-supplied values take the separate path above, where
+    /// `--force` cannot help because a file write cannot replace them.
+    #[error(
+        "default volume ID already configured as {volume_id} in the configuration file; \
+         rerun with --force to replace the file-backed value"
+    )]
+    FileVolumeAlreadyConfigured {
+        /// Identifier recorded in the configuration file.
+        volume_id: String,
+    },
+    /// Raised when a request claims a file-backed volume-ID source but records
+    /// no configured ID.
+    ///
+    /// Only [`crate::InitRequest::new`] can produce that combination; the
+    /// request is malformed rather than merely unforced, so the guard refuses
+    /// it before anything is created, whatever `--force` says.
+    #[error(
+        "init request records a file-backed volume-ID source but carries no configured \
+         volume ID; build it with InitRequest::from_config_with_source or record the environment source"
+    )]
+    FileVolumeIdSourceWithoutId,
     /// Raised when volume creation fails.
     #[error("failed to create volume: {0}")]
     Volume(#[source] Box<BackendError>),

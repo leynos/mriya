@@ -190,6 +190,10 @@ fn provision_and_teardown(
     let mut request =
         base_request.unwrap_or_else(|| skip!("Scaleway base request fixture unavailable"));
     request.image_label = image;
+    // This scenario exercises the ordinary lifecycle. The cloud-init scenario
+    // covers the payload path, so an ambient configuration cannot turn this
+    // run into a second, unintended test of it.
+    request.cloud_init_user_data = None;
     provision_and_cleanup(backend, &request)
 }
 

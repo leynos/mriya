@@ -8,7 +8,11 @@ pub(super) fn map_failure_kind(
     err: &InitError<super::test_doubles::ScriptedVolumeBackendError>,
 ) -> InitFailureKind {
     match err {
-        InitError::Config(_) => InitFailureKind::Config,
+        InitError::Config(_)
+        | InitError::EnvironmentVolumeIdSource { .. }
+        | InitError::BlankVolumeIdSource { .. }
+        | InitError::FileVolumeIdSourceWithoutId
+        | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
         InitError::Volume(_) | InitError::VolumeReady { .. } => InitFailureKind::Volume,
         InitError::Provision(_) => InitFailureKind::Provision,
         InitError::Wait { .. } => InitFailureKind::Wait,

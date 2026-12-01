@@ -2,7 +2,7 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use ortho_config::{ConfigDiscovery, toml};
+use ortho_config::ConfigDiscovery;
 
 mod access;
 mod error;
@@ -12,23 +12,29 @@ mod write;
 
 pub use error::ConfigStoreError;
 pub use init::InitSettings;
-use read::{parse_toml, read_config, read_config_if_present, read_volume_id, split_config_path};
+use read::{parse_toml, read_config, read_config_if_present, split_config_path};
 use write::write_config;
+
+mod volume;
+
+#[cfg(test)]
+pub(crate) use volume::{LEGACY_SCALEWAY_SECTION, VOLUME_KEY};
+use volume::{read_volume_id, write_volume_id_value};
 
 /// Application name that seeds `OrthoConfig` discovery paths.
 const APP_NAME: &str = "mriya";
+
 /// Environment variable that overrides the configuration file location.
 const CONFIG_ENV_VAR: &str = "MRIYA_CONFIG_PATH";
+
 /// File name searched for in the user and system configuration directories.
 const CONFIG_FILE_NAME: &str = "mriya.toml";
+
 /// Hidden file name searched for in the home directory.
 const DOTFILE_NAME: &str = ".mriya.toml";
+
 /// File name searched for in the project (working) directory.
 const PROJECT_FILE_NAME: &str = "mriya.toml";
-/// TOML table that holds the volume setting that this store reads and writes.
-const SCALEWAY_SECTION: &str = "scaleway";
-/// Key within the table that records the cache volume ID.
-const VOLUME_KEY: &str = "default_volume_id";
 /// TOML table that holds the initialization settings.
 const INIT_SECTION: &str = "init";
 /// Key within the init table that records the volume size.
@@ -122,20 +128,23 @@ impl ConfigStore {
     ///
     /// # Errors
     ///
-    /// Returns `NoCandidates` when discovery yields nothing, or `Io` when an
-    /// existence check fails.
+    /// Returns `NoCandidates` when discovery yields no TOML candidate, `Io`
+    /// when an existence check fails, or `UnsupportedFormat` when a discovered
+    /// file is not TOML.
     fn resolve_target(&self) -> Result<ConfigTarget, ConfigStoreError> {
         let candidates = self.discovery.utf8_candidates();
         for candidate in &candidates {
             if read::path_exists(candidate)? {
-                return Ok(ConfigTarget {
-                    path: candidate.clone(),
-                    exists: true,
-                });
+                return existing_target(candidate);
             }
         }
 
-        let Some(fallback) = candidates.last().cloned() else {
+        let Some(fallback) = candidates
+            .iter()
+            .rev()
+            .find(|path| parses_as_toml(path))
+            .cloned()
+        else {
             return Err(ConfigStoreError::NoCandidates);
         };
         Ok(ConfigTarget {
@@ -143,6 +152,35 @@ impl ConfigStore {
             exists: false,
         })
     }
+}
+
+/// The target for a discovered file that exists, refusing a non-TOML format.
+fn existing_target(path: &Utf8Path) -> Result<ConfigTarget, ConfigStoreError> {
+    if parses_as_toml(path) {
+        return Ok(ConfigTarget {
+            path: path.to_path_buf(),
+            exists: true,
+        });
+    }
+    Err(ConfigStoreError::UnsupportedFormat {
+        path: path.to_path_buf(),
+        format: path.extension().unwrap_or("unknown").to_owned(),
+    })
+}
+
+/// Whether the loader parses `path` as TOML.
+///
+/// `ortho_config` selects YAML for `yaml`/`yml` and JSON5 for `json`/`json5`;
+/// every other extension, including none, is parsed as TOML. The store mirrors
+/// that classification so it refuses exactly the files it cannot edit.
+fn parses_as_toml(path: &Utf8Path) -> bool {
+    const NON_TOML: [&str; 4] = ["json", "json5", "yaml", "yml"];
+    let Some(extension) = path.extension() else {
+        return true;
+    };
+    !NON_TOML
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
 }
 
 impl Default for ConfigStore {
@@ -252,43 +290,6 @@ fn lock_config(dir: &Dir, path: &Utf8Path) -> Result<cap_std::fs_utf8::File, Con
 /// Leaves updates unserialized where advisory locks are unavailable.
 #[cfg(not(unix))]
 fn lock_config(_dir: &Dir, _path: &Utf8Path) -> Result<(), ConfigStoreError> { Ok(()) }
-
-/// Sets `scaleway.default_volume_id` (trimmed) in `value`, creating the
-/// section when needed and leaving other keys alone.
-///
-/// # Errors
-///
-/// Returns `InvalidStructure` when the root or section is not a table.
-fn write_volume_id_value(
-    path: &Utf8Path,
-    value: &mut toml::Value,
-    volume_id: &str,
-) -> Result<(), ConfigStoreError> {
-    let table = value
-        .as_table_mut()
-        .ok_or_else(|| ConfigStoreError::InvalidStructure {
-            path: path.to_path_buf(),
-            message: String::from("configuration root is not a table"),
-        })?;
-
-    let section = table
-        .entry(String::from(SCALEWAY_SECTION))
-        .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
-
-    let section_table =
-        section
-            .as_table_mut()
-            .ok_or_else(|| ConfigStoreError::InvalidStructure {
-                path: path.to_path_buf(),
-                message: format!("[{SCALEWAY_SECTION}] must be a table"),
-            })?;
-
-    section_table.insert(
-        String::from(VOLUME_KEY),
-        toml::Value::String(volume_id.trim().to_owned()),
-    );
-    Ok(())
-}
 
 #[cfg(test)]
 mod tests;

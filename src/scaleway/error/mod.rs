@@ -4,6 +4,7 @@ use thiserror::Error;
 
 use crate::volume::{VolumeRequestError, VolumeTier};
 
+mod boot_size;
 mod details;
 
 /// Errors raised by the Scaleway backend.
@@ -69,53 +70,9 @@ pub enum ScalewayBackendError {
         /// Why the combination is refused.
         reason: String,
     },
-    /// Raised when the requested size cannot hold the image.
-    #[error(
-        "boot volume of {size_bytes} bytes is smaller than the image's \
-         {image_size_bytes} byte root volume, which a {volume_type} boot disk \
-         on instance type '{instance_type}' must cover; increase \
-         SCW_BOOT_VOLUME_SIZE_GB"
-    )]
-    BootVolumeBelowImageSize {
-        /// Requested commercial type.
-        instance_type: String,
-        /// Storage type being planned.
-        volume_type: String,
-        /// Requested size in bytes.
-        size_bytes: u64,
-        /// Image root size in bytes.
-        image_size_bytes: u64,
-    },
-    /// Raised when the requested size falls outside the accepted range.
-    #[error(
-        "boot volume of {size_bytes} bytes is outside the {min_size}..={max_size} \
-         byte range instance type '{instance_type}' accepts for {volume_type}; \
-         set SCW_BOOT_VOLUME_SIZE_GB inside that range"
-    )]
-    BootVolumeSizeOutOfBounds {
-        /// Requested commercial type.
-        instance_type: String,
-        /// Storage type being planned.
-        volume_type: String,
-        /// Requested size in bytes.
-        size_bytes: u64,
-        /// Smallest accepted size in bytes.
-        min_size: u64,
-        /// Largest accepted size in bytes.
-        max_size: u64,
-    },
-    /// Raised when a computed size is not a multiple of the provider's
-    /// 512-byte increment.
-    #[error(
-        "boot volume size {size_bytes} is not a multiple of {alignment} bytes; \
-         set SCW_BOOT_VOLUME_SIZE_GB to a whole-gigabyte size"
-    )]
-    BootVolumeSizeUnaligned {
-        /// Size that failed alignment.
-        size_bytes: u64,
-        /// Required increment in bytes.
-        alignment: u64,
-    },
+    /// Raised when the requested boot-volume size is unusable.
+    #[error(transparent)]
+    BootVolumeSize(#[from] BootVolumeSizeError),
     /// Raised when converting a configured size fails.
     #[error("invalid boot volume setting: {message}")]
     BootVolumeInvalid {
@@ -184,11 +141,35 @@ pub enum ScalewayBackendError {
         /// Current state reported by the provider.
         state: String,
     },
-    /// Wrapper for provider level failures that leave the outcome uncertain.
-    ///
-    /// A transport, response-read, or response-parse failure may have reached
-    /// the provider, so a create that returns this variant may still have
-    /// allocated a resource.
+    /// Raised when cloud-init user-data cannot be set on a created instance.
+    /// No cache volume is attached yet, so deleting the server is safe.
+    #[error("failed to set cloud-init user-data on instance {instance_id}: {message}")]
+    UserDataFailed {
+        /// Provider instance identifier.
+        instance_id: String,
+        /// Why the provider refused the upload, or the state that made it unsafe.
+        message: String,
+    },
+    /// Raised when a server cannot be stopped before rollback deletion.
+    #[error("instance {instance_id} in state {state} offers no action to stop it")]
+    PowerOffNotAllowed {
+        /// Provider instance identifier.
+        instance_id: String,
+        /// Current state reported by the provider.
+        state: String,
+    },
+    /// Raised when a user-data failure was followed by a failed rollback.
+    /// The primary error is kept as the source for classification.
+    #[error("{primary} (cleanup also failed: {cleanup})")]
+    UserDataRollbackFailed {
+        /// The original user-data failure.
+        #[source]
+        primary: Box<Self>,
+        /// The failure from the rollback delete.
+        cleanup: Box<Self>,
+    },
+    /// Wrapper for provider failures that may have reached the provider, so a
+    /// create returning this variant may still have allocated a resource.
     #[error("provider error: {message}")]
     Provider {
         /// Message returned by the provider SDK.
@@ -205,9 +186,7 @@ pub enum ScalewayBackendError {
     },
     /// Raised when a volume cannot be attached to an instance.
     ///
-    /// The status is kept because it decides whether the change can have
-    /// applied: a client error means the provider rejected the request, while
-    /// a server error or a transport failure does not.
+    /// The status decides whether the change can have applied.
     #[error(
         "failed to attach volume {volume_id} to instance {instance_id} \
          (status {status}): {message}"
@@ -397,4 +376,5 @@ pub enum ScalewayBackendError {
     },
 }
 
+pub use boot_size::BootVolumeSizeError;
 pub use details::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails};

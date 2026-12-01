@@ -165,8 +165,8 @@ fn an_explicit_cli_volume_id_is_not_overwritten_by_the_file() {
 fn a_forced_init_replaces_a_root_level_volume_id() {
     let dir = TempDir::new().expect("tempdir");
     let store = store_for(&dir).expect("store");
-    // The derived loader can read a root-level key, so a user may already have
-    // one there. `mriya init` writes the documented section instead.
+    // The derived loader reads the root-level key, so a user may already have
+    // one there; `mriya init` replaces that same key.
     write_config(&dir, "default_volume_id = \"old-root-value\"\n").expect("write config");
     // This is the value the derived loader produces from the root-level key.
     let mut root_config = config_without_volume();
@@ -180,15 +180,12 @@ fn a_forced_init_replaces_a_root_level_volume_id() {
     );
 
     store
-        .write_volume_id("new-section-value", true, None)
+        .write_volume_id("new-root-value", true, None)
         .expect("write volume id");
     let updated = config_without_volume()
         .with_file_volume_id(&store, &empty_env(), false)
         .expect("load config");
-    assert_eq!(
-        updated.default_volume_id.as_deref(),
-        Some("new-section-value")
-    );
+    assert_eq!(updated.default_volume_id.as_deref(), Some("new-root-value"));
 }
 
 #[test]
@@ -241,14 +238,14 @@ const CHILD_MARKER: &str = "MRIYA_CONFIG_ROUNDTRIP_CHILD";
 
 /// Scenario: the complete loader reads a file with both volume locations.
 ///
-/// Invariant: the documented `[scaleway]` value wins over a root-level key, so
-/// the loader the CLI uses selects what `mriya init` wrote. The probe runs in
-/// a child process because the loader reads the process environment.
+/// Invariant: the root-level value the loader reads wins over the legacy
+/// `[scaleway]` section an earlier release wrote. The probe runs in a child
+/// process because the loader reads the process environment.
 #[test]
-fn the_complete_loader_prefers_the_section_over_a_root_value() {
+fn the_complete_loader_prefers_the_root_value_over_the_legacy_section() {
     if std::env::var_os(CHILD_MARKER).is_some() {
         let loaded = ScalewayConfig::load_without_cli_args().expect("child config loads");
-        assert_eq!(loaded.default_volume_id.as_deref(), Some("section-value"));
+        assert_eq!(loaded.default_volume_id.as_deref(), Some("root-value"));
         return;
     }
 
@@ -266,7 +263,7 @@ fn the_complete_loader_prefers_the_section_over_a_root_value() {
     let output = std::process::Command::new(exe)
         .args([
             "--exact",
-            "the_complete_loader_prefers_the_section_over_a_root_value",
+            "the_complete_loader_prefers_the_root_value_over_the_legacy_section",
             "--nocapture",
         ])
         .env(CHILD_MARKER, "1")

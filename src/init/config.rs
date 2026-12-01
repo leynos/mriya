@@ -37,6 +37,15 @@ pub struct InitConfig {
     pub volume_tier: String,
 }
 
+impl Default for InitConfig {
+    fn default() -> Self {
+        Self {
+            volume_size_gb: 20,
+            volume_tier: String::from("sbs_5k"),
+        }
+    }
+}
+
 impl InitConfig {
     /// Loads init configuration without parsing CLI arguments.
     ///

@@ -204,8 +204,8 @@ where
         let mut checked = Vec::new();
         for id in [
             file_volume_id,
-            request.environment_volume_id.as_deref(),
-            request.effective_volume_id.as_deref(),
+            request.environment_volume_id(),
+            request.effective_volume_id(),
         ]
         .into_iter()
         .flatten()
@@ -325,8 +325,7 @@ where
         request: &InitRequest,
     ) -> Option<String> {
         request
-            .environment_volume_id
-            .as_deref()
+            .environment_volume_id()
             .filter(|effective| *effective != volume.id)
             .map(|effective| {
                 format!(

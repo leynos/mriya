@@ -29,7 +29,12 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Overall budget for each readiness or teardown wait (five minutes).
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub use error::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails, ScalewayBackendError};
+pub use error::{
+    BootVolumeMismatchDetails,
+    BootVolumeSizeError,
+    ImageStorageIncompatibleDetails,
+    ScalewayBackendError,
+};
 pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider_id};
 
 /// Backend that provisions instances through the Scaleway Instances API and

@@ -55,6 +55,12 @@ impl ScalewayBackend {
             zone: request.zone.clone(),
             boot_volume: None,
         };
+        // User-data is uploaded before the cache is attached, so a failure
+        // can delete a server that holds nothing persistent.
+        if let Some(user_data) = request.cloud_init_user_data.as_deref() {
+            self.apply_user_data_before_boot(&server, &handle, user_data)
+                .await?;
+        }
         let created = CreatedInstance {
             request,
             server: &server,

@@ -34,25 +34,6 @@ Feature: mriya init prepares a cache volume
     Then the init error kind is "config"
     And the volume is not created
 
-  Scenario: Warn when an environment volume ID overrides the new file value
-    Given a ready init workflow
-    And an environment volume ID "vol-env" is effective
-    And force overwrite is enabled
-    And the formatter succeeds
-    When I prepare the cache volume
-    Then the init result is successful
-    And the init warning names the environment override
-
-  Scenario: Warn when the environment repeats the file volume ID
-    Given a ready init workflow
-    And configuration already contains a volume id
-    And an environment volume ID "vol-existing" is effective
-    And force overwrite is enabled
-    And the formatter succeeds
-    When I prepare the cache volume
-    Then the init result is successful
-    And the init warning names the environment override
-
   Scenario: Allow overwriting an existing volume ID with force
     Given a ready init workflow
     And configuration already contains a volume id
@@ -68,6 +49,23 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "provision"
     And the boot-volume preflight ran before the cache allocation
+    And the volume is not created
+
+  Scenario: Refuse to replace a volume ID the environment supplies
+    Given a ready init workflow
+    And the environment supplies volume id "env-volume"
+    And force overwrite is enabled
+    When I prepare the cache volume
+    Then the init error kind is "config"
+    And the volume is not created
+
+  Scenario: Refuse to replace a volume ID the environment and file both supply
+    Given a ready init workflow
+    And configuration already contains a volume id
+    And the environment supplies volume id "vol-existing"
+    And force overwrite is enabled
+    When I prepare the cache volume
+    Then the init error kind is "config"
     And the volume is not created
 
   Scenario: Surface volume creation failures

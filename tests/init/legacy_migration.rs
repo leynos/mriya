@@ -89,30 +89,29 @@ fn an_unforced_init_keeps_the_offline_configured_id_refusal() {
 #[test]
 fn a_forced_init_refuses_a_legacy_environment_volume() {
     let mut context = context();
-    context.request.environment_volume_id = Some(String::from(LEGACY_ID));
-    context.request.effective_volume_id = Some(String::from(LEGACY_ID));
+    let request = &context.request;
+    context.request = mriya::InitRequest::new(
+        request.volume.clone(),
+        request.instance_request.clone(),
+        true,
+        mriya::VolumeIdSource::Environment {
+            variable: mriya::VOLUME_ID_ENV_VAR,
+            value: String::from(LEGACY_ID),
+        },
+    );
     context.backend.with_legacy_volume();
     let store = MemoryConfigStore::new();
 
-    let error = run(&context, &store).expect_err("a legacy volume must be refused");
-    assert_legacy_refusal(&error);
+    let error = run(&context, &store).expect_err("an environment ID must be refused");
+    assert!(
+        matches!(error, InitError::EnvironmentVolumeIdSource { .. }),
+        "an environment-supplied ID is refused before any lookup: {error:?}"
+    );
     assert_eq!(
         context.backend.create_volume_calls(),
         0,
         "no replacement may be created"
     );
-}
-
-#[test]
-fn a_forced_init_refuses_a_legacy_root_level_effective_volume() {
-    let mut context = context();
-    context.request.effective_volume_id = Some(String::from(LEGACY_ID));
-    context.backend.with_legacy_volume();
-    let store = MemoryConfigStore::new();
-
-    let error = run(&context, &store).expect_err("a legacy volume must be refused");
-    assert_legacy_refusal(&error);
-    assert_eq!(context.backend.create_volume_calls(), 0);
 }
 
 #[test]
