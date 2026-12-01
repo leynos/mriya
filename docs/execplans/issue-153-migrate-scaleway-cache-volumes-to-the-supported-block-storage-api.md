@@ -1126,3 +1126,25 @@ formatter classifier has unit tests; the flow helper keeps the original error's
 source when teardown fails; the locale test requires both sorts; and the
 reversed-order scenario is registered. The macOS ACL exposure and the
 architecture port extraction remain the recorded deferred items.
+
+Revision 45 (1 December 2026) records the second merge of `origin/main`, at
+`a158773`, which brought the SBS-rooted create-response parsing work (#177):
+raw volume entries on the local response model, streaming recovery of an
+allocation identifier from an unreadable or truncated response, recorded SBS
+fixtures, and a split create/decode test suite. The merge kept this branch's
+dedicated attach and detach endpoints. The verification map now decodes each
+raw entry when it is built, so an unfamiliar non-root entry cannot fail the
+create response, while an unreadable entry refuses attachment or detachment
+rather than being silently dropped; the detach baseline returns the decoded
+map so a malformed root and an absent root stay distinguishable. Main's
+PATCH-based `volumes` and `volumes_detach` cases were superseded by
+`volume_attach.rs` and `volume_detach.rs`; the malformed-root and
+rejected-instance-read detach cases were ported to the latter. The stub gained
+main's interrupted-body support while keeping this branch's stop channel, and
+every scripted reply literal moved to `Reply::new`. One observed flake was
+hardened: the two-poll shutdown case now overrides the fixture's five
+millisecond budget instead of racing it under load. Evidence at the merge
+commit `5add681`: 1324 nextest tests plus the single UI contract, 73 doctests,
+126 workflow contracts, `make lint` (Clippy and Whitaker), `make check-fmt`,
+`make markdownlint`, `make nixie`, and a passing CodeScene delta at health
+9.38 with one advisory duplication note in `volume_reconcile.rs`.
