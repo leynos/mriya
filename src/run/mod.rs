@@ -232,7 +232,7 @@ where
         inputs: &RunInputs<'_>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
         let observed = self.execute_observed(inputs).await?;
-        if crate::sync::is_wrapper_timeout(observed.output.exit_code, &observed.output.stderr) {
+        if observed.output.wrapper == crate::sync::WrapperOutcome::DeadlineExceeded {
             let stop = self.gate.stop().unwrap_or(RunStop::Expired);
             return Err(stop.into_error(stop.message("during the workload")));
         }
@@ -288,7 +288,7 @@ where
                 // The bounded wrapper reports a sentinel status when `timeout`
                 // stopped the workload, so recording that as the workload's
                 // own failure would blame the wrong party.
-                if crate::sync::is_wrapper_timeout(exit_code, &observed.output.stderr) {
+                if observed.output.wrapper == crate::sync::WrapperOutcome::DeadlineExceeded {
                     let stop = self.gate.stop().unwrap_or(RunStop::Expired);
                     let message = stop.message("during the workload");
                     recorder.finish(stop.status(), Some(1), Some(message.clone()));

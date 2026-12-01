@@ -36,12 +36,7 @@ impl TreePath {
     /// hex with the marker returned as `true`, so a reader can recover the
     /// exact bytes and a textual path can never be confused with an encoded
     /// one.
-    pub(crate) fn encode(&self) -> (String, bool) {
-        std::str::from_utf8(&self.bytes).map_or_else(
-            |_| (hex_bytes(&self.bytes), true),
-            |text| (text.to_owned(), false),
-        )
-    }
+    pub(crate) fn encode(&self) -> (String, bool) { encode_bytes(&self.bytes) }
 
     /// Renders this path for a human-readable error.
     pub(crate) fn display(&self) -> String {
@@ -50,16 +45,32 @@ impl TreePath {
     }
 }
 
-/// Returns the raw bytes of an [`OsStr`] on Unix.
-#[cfg(unix)]
-fn os_bytes(value: &OsStr) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt as _;
-    value.as_bytes().to_vec()
+/// Encodes raw bytes losslessly for the manifest.
+///
+/// Valid UTF-8 becomes text; anything else becomes lowercase hex with `true`
+/// as the marker. The same rule applies to a path and to a symlink target.
+pub(crate) fn encode_bytes(bytes: &[u8]) -> (String, bool) {
+    std::str::from_utf8(bytes).map_or_else(
+        |_| (hex_bytes(bytes), true),
+        |text| (text.to_owned(), false),
+    )
 }
 
-/// Returns the best textual form of an [`OsStr`] on other platforms.
-#[cfg(not(unix))]
-fn os_bytes(value: &OsStr) -> Vec<u8> { value.to_string_lossy().into_owned().into_bytes() }
+/// Returns the raw bytes of an [`OsStr`].
+///
+/// On Unix this is the operating system's own byte sequence. Other platforms
+/// have no byte-level path API, so they use the lossy textual form.
+pub(crate) fn os_bytes(value: &OsStr) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        value.as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        value.to_string_lossy().into_owned().into_bytes()
+    }
+}
 
 /// Renders bytes as lowercase hex.
 fn hex_bytes(bytes: &[u8]) -> String {

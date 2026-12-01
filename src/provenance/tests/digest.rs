@@ -33,6 +33,41 @@ fn assert_canonical(digest: &TreeDigest) {
 
 #[cfg(unix)]
 #[test]
+fn distinct_non_utf8_symlink_targets_change_the_digest() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+    use cap_std::{ambient_authority, fs::Dir};
+
+    let first = temp_dir();
+    let second = temp_dir();
+    for (dir, byte) in [(&first, 0xff_u8), (&second, 0xfe_u8)] {
+        let root = Dir::open_ambient_dir(dir.path(), ambient_authority())
+            .expect("the fixture directory should open");
+        std::os::unix::fs::symlink(
+            OsStr::from_bytes(&[b't', b'a', b'r', b'g', b'e', b't', b'-', byte]),
+            dir.path().join("link"),
+        )
+        .expect("the non-UTF-8 symlink should be created");
+        drop(root);
+    }
+
+    let left = digest_tree(&utf8(&first)).expect("the first tree should digest");
+    let right = digest_tree(&utf8(&second)).expect("the second tree should digest");
+    let target = |digest: &crate::provenance::TreeDigest| {
+        digest
+            .entries
+            .iter()
+            .find(|entry| entry.kind == EntryKind::Symlink)
+            .and_then(|entry| entry.target.clone())
+            .expect("the symlink target")
+    };
+
+    assert_ne!(target(&left), target(&right));
+    assert_ne!(left.digest, right.digest);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_name_that_is_not_utf8_is_recorded_losslessly() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
 

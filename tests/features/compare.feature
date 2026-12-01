@@ -46,6 +46,14 @@ Feature: Paired comparison on one VM
     Then no instance was created or destroyed
     And the manifest status is "interrupted"
 
+  Scenario: Cancel during preparation
+    Given a comparison backend and two staged working-tree arms
+    And the comparison is cancelled during preparation
+    When I run a five-pair comparison for "echo ok"
+    Then one instance was created and one destroyed
+    And no arm was transferred
+    And the manifest status is "interrupted"
+
   Scenario: Expire before provisioning
     Given a comparison backend and two staged working-tree arms
     And the comparison request expires before provisioning

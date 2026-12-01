@@ -1379,10 +1379,11 @@ orchestrator reads between lifecycle steps, so the normal teardown path runs
 before the process reports `interrupted`; a second signal exits immediately
 with status 130 or 143. The remote command is separately bounded in the guest by
 `timeout`, and the bounded wrapper records the workload's own status in a
-marker file and reports a sentinel status plus a standard-error marker only
-when it stopped the workload itself, so a deadline stop is never mistaken for a
-workload exit. A `SIGKILL` cannot be caught; the expiry tag and
-`mriya-janitor --expired` are the backstop for that case.
+marker file and reports a sentinel status plus a per-invocation nonce marker
+only when its own `timeout` stopped the workload. A workload cannot print that
+nonce, so a deadline stop is never mistaken for a workload exit. A `SIGKILL`
+cannot be caught; the expiry tag and `mriya-janitor --expired` are the backstop
+for that case.
 
 **Logging:** By v1.0, we will refine logging output. The user should see:
 

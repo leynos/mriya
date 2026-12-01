@@ -10,7 +10,6 @@ use super::{
     JanitorError,
     ResourceType,
     ScwServer,
-    ScwVolume,
     types::{ServerDetail, ServerVolumes, WrappedServer},
 };
 use crate::sync::{CommandOutput, CommandRunner};
@@ -126,54 +125,6 @@ impl<R: CommandRunner> Janitor<R> {
             "delete",
             &["with-ip=true", "with-volumes=none", "force-shutdown=true"],
         )
-    }
-
-    /// Lists the Block Storage volumes the janitor may sweep in its zone.
-    ///
-    /// Volumes are listed separately from servers because a leaked volume can
-    /// outlive the instance that held it.
-    pub(super) fn list_volumes(&self) -> Result<Vec<ScwVolume>, JanitorError> {
-        self.list_scw_resources(&["block", "volume"], ResourceType::Volumes)
-    }
-
-    /// Deletes `volume` in the zone the volume itself reports.
-    ///
-    /// Sending the volume's own zone is what lets a sweep remove a volume that
-    /// was attached to an instance before the instance was destroyed.
-    pub(super) fn delete_volume(&self, volume: &ScwVolume) -> Result<CommandOutput, JanitorError> {
-        let zone_arg = format!("zone={}", volume.zone);
-        let args = [
-            "block",
-            "volume",
-            "delete",
-            volume.id.as_str(),
-            zone_arg.as_str(),
-        ];
-        self.run_scw(&args, ResourceType::Volumes)
-    }
-
-    /// Deletes one instance (local) volume by the zone it reports.
-    pub(super) fn delete_local_volume(
-        &self,
-        volume: &ScwVolume,
-    ) -> Result<CommandOutput, JanitorError> {
-        let zone_arg = format!("zone={}", volume.zone);
-        let args = [
-            "instance",
-            "volume",
-            "delete",
-            volume.id.as_str(),
-            zone_arg.as_str(),
-        ];
-        self.run_scw(&args, ResourceType::LocalVolumes)
-    }
-
-    /// Lists the instance (local) volumes the sweep may still find.
-    ///
-    /// A local root volume is not a Block Storage volume, so an expired sweep
-    /// checks both listings before declaring its root volumes gone.
-    pub(super) fn list_local_volumes(&self) -> Result<Vec<ScwVolume>, JanitorError> {
-        self.list_scw_resources(&["instance", "volume"], ResourceType::LocalVolumes)
     }
 
     /// Reads the volumes attached to one server.
@@ -349,3 +300,5 @@ fn compare_indexes(left_index: &str, right_index: &str) -> std::cmp::Ordering {
         (Err(_), Err(_)) => left_index.cmp(right_index),
     }
 }
+
+mod volume;

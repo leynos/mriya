@@ -143,6 +143,8 @@ pub struct RecordingRunner {
     workload_count: Rc<RefCell<usize>>,
     /// Payload fragment that identifies the workload invocation.
     workload_marker: Rc<RefCell<Option<String>>>,
+    /// Cancellation flag to set when a directory-creation command runs.
+    cancel_on_directory: Rc<RefCell<Option<mriya::Cancellation>>>,
 }
 
 impl RecordingRunner {
@@ -157,6 +159,11 @@ impl RecordingRunner {
     /// Makes the `at`-th workload invocation (counting from one) exit `code`.
     pub fn fail_workload_at(&self, at: usize, code: i32) {
         *self.fail_workload_at.borrow_mut() = Some((at, code));
+    }
+
+    /// Cancels `cancellation` when a directory-creation command runs.
+    pub fn cancel_on_directory(&self, cancellation: mriya::Cancellation) {
+        *self.cancel_on_directory.borrow_mut() = Some(cancellation);
     }
 
     /// Returns every invocation recorded so far.
@@ -184,6 +191,14 @@ impl CommandRunner for RecordingRunner {
             program: program.to_owned(),
             args: args.to_vec(),
         });
+
+        let creates_directory = args
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains("mkdir -p"));
+        if creates_directory && let Some(cancellation) = self.cancel_on_directory.borrow().as_ref()
+        {
+            cancellation.cancel();
+        }
 
         if self.is_workload(program, args) {
             let mut count = self.workload_count.borrow_mut();

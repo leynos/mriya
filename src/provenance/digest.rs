@@ -120,8 +120,14 @@ pub struct TreeEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     /// Target of a symbolic link.
+    ///
+    /// Valid UTF-8 is stored as text; a target that is not valid UTF-8 is
+    /// stored as lowercase hex with [`TreeEntry::target_is_hex`] set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// Whether `target` is hex-encoded raw bytes rather than text.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub target_is_hex: bool,
 }
 
 /// Whether a pinned input is a lockfile or a toolchain description.

@@ -88,44 +88,88 @@ pub(crate) fn build_arm_command(config: &SyncConfig, command: ArmCommand<'_>) ->
 /// The wrapper writes the workload's own status to a marker file before it
 /// exits, so a workload that chooses any status, including this one, is still
 /// recorded as the workload's status. Only a timeout that killed the wrapper's
-/// shell leaves no marker; that case is reported as this status plus
-/// [`DEADLINE_MARKER`] on standard error, so a caller that sees the status
-/// without the marker still records a workload failure.
+/// shell leaves no status file; that case is reported as this status plus a
+/// nonce marker on standard error, which the caller checks against the nonce
+/// it generated.
 pub(crate) const WRAPPER_TIMEOUT_EXIT_STATUS: i32 = 251;
 
-/// The standard-error line the bounded wrapper prints on a deadline stop.
+/// The prefix of the standard-error line the bounded wrapper prints.
 ///
 /// The status alone would collide with a workload that chooses the same
-/// number, so the marker is what makes the wrapper's own stop distinguishable.
-pub(crate) const DEADLINE_MARKER: &str = "mriya: command lifetime exceeded";
+/// number, and so would fixed text a workload could copy. Each wrapper is
+/// therefore given a random nonce, which it prints only on its own exit path;
+/// the nonce is not part of the workload's command text, so a workload cannot
+/// print it. The caller compares the marker it generated with the command it
+/// sent and trusts only the wrapper's own channel.
+pub(crate) const DEADLINE_MARKER_PREFIX: &str = "mriya: command lifetime exceeded ";
 
-/// Reports whether a command result is a deadline stop reported by the wrapper.
-pub(crate) fn is_wrapper_timeout(code: Option<i32>, stderr: &str) -> bool {
-    code == Some(WRAPPER_TIMEOUT_EXIT_STATUS) && stderr.contains(DEADLINE_MARKER)
+/// The prefix of the wrapper's own failure marker.
+pub(crate) const WRAPPER_FAILURE_MARKER_PREFIX: &str = "mriya: deadline wrapper failed ";
+
+/// The wrapper result a built command can produce, with its marker nonces.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WrapperChannel {
+    /// The command text to send.
+    pub(crate) command: String,
+    /// The exact marker line a deadline stop prints.
+    pub(crate) deadline_marker: String,
+    /// The exact marker line a wrapper failure prints.
+    pub(crate) failure_marker: String,
 }
 
-/// The exit status reported when the wrapper cannot create its marker file.
-const WRAPPER_SETUP_FAILURE_EXIT_STATUS: i32 = 252;
+impl WrapperChannel {
+    /// Classifies one result produced by this wrapper.
+    pub fn classify(&self, code: Option<i32>, stderr: &str) -> crate::sync::WrapperOutcome {
+        // Only the wrapper's own nonce is trusted; the status alone is not
+        // enough because a workload can choose any status it likes.
+        if stderr.contains(&self.failure_marker) {
+            return crate::sync::WrapperOutcome::WrapperFailed;
+        }
+        if code == Some(WRAPPER_TIMEOUT_EXIT_STATUS) && stderr.contains(&self.deadline_marker) {
+            return crate::sync::WrapperOutcome::DeadlineExceeded;
+        }
+        crate::sync::WrapperOutcome::WorkloadFinished
+    }
+}
 
-/// Wraps `command` so the guest stops it once `deadline` passes.
-///
-/// The remaining lifetime is read when the command is built, so successive
-/// invocations share one absolute budget rather than each receiving a fresh
-/// one. The wrapper runs the workload in a subshell that records its status in
-/// a marker file. When `timeout` kills that subshell first, no marker exists
-/// and the wrapper reports [`WRAPPER_TIMEOUT_EXIT_STATUS`]; otherwise the
-/// workload's own status is reported unchanged. That is what keeps a deadline
-/// stop distinguishable from a workload that happens to exit 124.
-///
-/// A deadline that has already passed yields the sentinel status rather than a
-/// `timeout 0`, because `timeout 0` means "no limit".
-pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
+/// The exit status reported when the wrapper itself could not run the workload.
+pub(crate) const WRAPPER_FAILURE_EXIT_STATUS: i32 = 252;
+
+/// Wraps a command with no deadline, so every result is a workload result.
+pub(crate) fn unbounded_channel(command: &str) -> WrapperChannel {
+    WrapperChannel {
+        command: command.to_owned(),
+        deadline_marker: String::new(),
+        failure_marker: String::new(),
+    }
+}
+
+/// Builds a bounded command together with the markers it prints.
+pub(crate) fn wrapper_channel(command: &str, deadline: Instant) -> WrapperChannel {
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let deadline_marker = format!("{DEADLINE_MARKER_PREFIX}{nonce}");
+    let failure_marker = format!("{WRAPPER_FAILURE_MARKER_PREFIX}{nonce}");
+    let wrapped = bounded_command_inner(command, deadline, &deadline_marker, &failure_marker);
+    WrapperChannel {
+        command: wrapped,
+        deadline_marker,
+        failure_marker,
+    }
+}
+
+/// Builds the wrapper text for one deadline and marker pair.
+fn bounded_command_inner(
+    command: &str,
+    deadline: Instant,
+    deadline_marker: &str,
+    failure_marker: &str,
+) -> String {
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .unwrap_or(Duration::ZERO);
     if remaining.is_zero() {
         return format!(
-            "printf '%s\n' '{DEADLINE_MARKER}' >&2; exit {WRAPPER_TIMEOUT_EXIT_STATUS}"
+            "printf '%s\n' '{deadline_marker}' >&2; exit {WRAPPER_TIMEOUT_EXIT_STATUS}"
         );
     }
     let timeout = if remaining > Duration::from_secs(5) {
@@ -145,10 +189,12 @@ pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
         )
     };
     // The workload text is passed as a positional argument rather than
-    // interpolated into the inner script, so its own quoting survives.
+    // interpolated into the inner script, so its own quoting survives. The
+    // wrapper trusts its own marker file only: a marker line alone would let
+    // a workload that prints the same text masquerade as a deadline stop.
     format!(
         concat!(
-            "__mriya_marker=$(mktemp) || exit {setup}; ",
+            "__mriya_marker=$(mktemp) || {{ printf '%s\\n' '{failure}' >&2; exit {failure_status}; }}; ",
             "{timeout} \"${{SHELL:-/bin/sh}}\" -c ",
             "'( eval \"$1\" ); __mriya_status=$?; ",
             "printf %s \"$__mriya_status\" > \"$2\"; ",
@@ -158,12 +204,16 @@ pub(crate) fn bounded_command(command: &str, deadline: Instant) -> String {
             "__mriya_status=$(cat \"$__mriya_marker\"); ",
             "rm -f \"$__mriya_marker\"; exit \"$__mriya_status\"; fi; ",
             "rm -f \"$__mriya_marker\"; ",
-            "printf '%s\\n' '{marker}' >&2; exit {timeout_status}"
+            "case \"$__mriya_wrapper\" in ",
+            "124|137) printf '%s\\n' '{marker}' >&2; exit {timeout_status};; ",
+            "125|126|127) printf '%s\\n' '{failure}' >&2; exit {failure_status};; ",
+            "*) exit \"$__mriya_wrapper\";; esac"
         ),
-        setup = WRAPPER_SETUP_FAILURE_EXIT_STATUS,
+        failure = failure_marker,
+        failure_status = WRAPPER_FAILURE_EXIT_STATUS,
         timeout = timeout,
         command = escape(command.into()),
-        marker = DEADLINE_MARKER,
+        marker = deadline_marker,
         timeout_status = WRAPPER_TIMEOUT_EXIT_STATUS,
     )
 }

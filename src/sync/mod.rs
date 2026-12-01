@@ -17,15 +17,16 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
+#[cfg(test)]
+pub(crate) use remote_command::WRAPPER_TIMEOUT_EXIT_STATUS;
 pub(crate) use remote_command::{
     ArmCommand,
-    bounded_command,
+    WrapperChannel,
     build_arm_command,
-    is_wrapper_timeout,
+    unbounded_channel,
+    wrapper_channel,
 };
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
-#[cfg(test)]
-pub(crate) use remote_command::{DEADLINE_MARKER, WRAPPER_TIMEOUT_EXIT_STATUS};
 pub use syncer::Syncer;
 pub use types::{
     CommandOutput,
@@ -35,6 +36,7 @@ pub use types::{
     RemoteCommandOutput,
     StreamingCommandRunner,
     SyncDestination,
+    WrapperOutcome,
 };
 pub use util::{
     HomeUnavailable,

@@ -92,17 +92,21 @@ impl<R: CommandRunner> Syncer<R> {
         captured: bool,
     ) -> Result<RemoteCommandOutput, SyncError> {
         let bounded = self.bound_remote_command(command);
-        let args = self.build_ssh_args(networking, &bounded, &DefaultEnv)?;
+        let args = self.build_ssh_args(networking, &bounded.command, &DefaultEnv)?;
         let output = if captured {
             self.runner.run_captured(&self.config.ssh_bin, &args)?
         } else {
             self.runner.run(&self.config.ssh_bin, &args)?
         };
 
+        // The wrapper's own result is classified from the marker it generated
+        // for this command, so a workload cannot spoof a deadline stop.
+        let wrapper = bounded.classify(output.code, &output.stderr);
         Ok(RemoteCommandOutput {
             exit_code: output.code,
             stdout: output.stdout,
             stderr: output.stderr,
+            wrapper,
         })
     }
 
@@ -111,11 +115,13 @@ impl<R: CommandRunner> Syncer<R> {
     /// The bound is enforced by the guest's `timeout`, which is part of
     /// coreutils on the supported Ubuntu image. The remaining lifetime is
     /// read at invocation time, so a sequence of commands shares one budget.
-    fn bound_remote_command(&self, command: &str) -> String {
+    /// An unbounded command gets an empty marker channel that classifies
+    /// every result as a workload result.
+    fn bound_remote_command(&self, command: &str) -> remote_command::WrapperChannel {
         let Some(deadline) = self.command_deadline else {
-            return command.to_owned();
+            return remote_command::unbounded_channel(command);
         };
-        remote_command::bounded_command(command, deadline)
+        remote_command::wrapper_channel(command, deadline)
     }
 
     /// Builds the `ssh` argument list for one remote command.

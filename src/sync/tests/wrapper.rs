@@ -9,72 +9,119 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::sync::{DEADLINE_MARKER, WRAPPER_TIMEOUT_EXIT_STATUS, bounded_command};
+use crate::sync::{WRAPPER_TIMEOUT_EXIT_STATUS, WrapperChannel, WrapperOutcome, wrapper_channel};
 
-/// Runs `command` under the bounded wrapper and returns its status and stderr.
-fn run_wrapped(command: &str, budget: Duration) -> (Option<i32>, String) {
+/// Runs one wrapper channel and returns its status, stderr and classification.
+fn run_channel(channel: &WrapperChannel) -> (Option<i32>, String, WrapperOutcome) {
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(&channel.command)
+        .output()
+        .expect("the wrapper should run");
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let outcome = channel.classify(output.status.code(), &stderr);
+    (output.status.code(), stderr, outcome)
+}
+
+/// Runs `command` under a fresh wrapper and returns its classification.
+fn run_wrapped(command: &str, budget: Duration) -> (Option<i32>, String, WrapperOutcome) {
     let deadline = Instant::now()
         .checked_add(budget)
         .expect("the deadline should be representable");
-    let wrapped = bounded_command(command, deadline);
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(wrapped)
-        .output()
-        .expect("the wrapper should run");
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+    run_channel(&wrapper_channel(command, deadline))
 }
 
 /// A workload that exits with a status of its own keeps that status.
 #[test]
 fn a_failing_workload_keeps_its_own_status() {
-    let (status, stderr) = run_wrapped("exit 3", Duration::from_secs(30));
+    let (status, stderr, outcome) = run_wrapped("exit 3", Duration::from_secs(30));
 
     assert_eq!(status, Some(3));
-    assert!(!stderr.contains(DEADLINE_MARKER), "{stderr}");
+    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
+    assert!(!stderr.contains("lifetime exceeded"), "{stderr}");
 }
 
 /// A workload that chooses the wrapper's dead status is not misreported.
 #[test]
 fn a_workload_exit_of_124_is_not_a_deadline_stop() {
-    let (status, stderr) = run_wrapped("exit 124", Duration::from_secs(30));
+    let (status, _stderr, outcome) = run_wrapped("exit 124", Duration::from_secs(30));
 
     assert_eq!(status, Some(124));
-    assert!(!stderr.contains(DEADLINE_MARKER), "{stderr}");
+    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
 }
 
-/// A workload that exits with the wrapper's sentinel status is still its own
-/// failure, because it wrote the marker file and never printed the marker.
+/// A workload that exits with the wrapper's sentinel status is its own failure.
 #[test]
 fn a_workload_exit_of_the_sentinel_status_is_not_a_deadline_stop() {
-    let (status, stderr) = run_wrapped(
+    let (status, _stderr, outcome) = run_wrapped(
         &format!("exit {WRAPPER_TIMEOUT_EXIT_STATUS}"),
         Duration::from_secs(30),
     );
 
     assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
-    assert!(!stderr.contains(DEADLINE_MARKER), "{stderr}");
+    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
 }
 
-/// A workload exceeding its budget reports the wrapper's sentinel and marker.
+/// A workload cannot spoof the deadline marker, because it does not know the
+/// per-invocation nonce the wrapper prints.
 #[test]
-fn an_overrunning_workload_reports_the_wrapper_sentinel() {
-    let (status, stderr) = run_wrapped("sleep 10", Duration::from_millis(300));
+fn a_workload_cannot_spoof_the_deadline_marker() {
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(30))
+        .expect("the deadline should be representable");
+    let channel = wrapper_channel(
+        &format!(
+            "printf 'mriya: command lifetime exceeded\\n' >&2; exit {WRAPPER_TIMEOUT_EXIT_STATUS}"
+        ),
+        deadline,
+    );
+
+    let (status, stderr, outcome) = run_channel(&channel);
 
     assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
-    assert!(stderr.contains(DEADLINE_MARKER), "{stderr}");
+    assert!(
+        !stderr.contains(&channel.deadline_marker),
+        "the workload must not be able to print the nonce: {stderr}"
+    );
+    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
+}
+
+/// A workload exceeding its budget reports the wrapper's deadline marker.
+#[test]
+fn an_overrunning_workload_reports_the_wrapper_sentinel() {
+    let (status, stderr, outcome) = run_wrapped("sleep 10", Duration::from_millis(300));
+
+    assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
+    assert!(stderr.contains("command lifetime exceeded "), "{stderr}");
+    assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
+}
+
+/// A missing `timeout` binary is a wrapper failure, not an expiry.
+#[test]
+fn a_missing_timeout_binary_is_a_wrapper_failure() {
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(30))
+        .expect("the deadline should be representable");
+    let channel = wrapper_channel("true", deadline);
+    // Replace the real `timeout` with one that cannot start.
+    let command = channel
+        .command
+        .replace("timeout --signal", "definitely-not-timeout --signal");
+    let broken = WrapperChannel { command, ..channel };
+
+    let (status, _stderr, outcome) = run_channel(&broken);
+
+    assert_eq!(outcome, WrapperOutcome::WrapperFailed);
+    assert_ne!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
 }
 
 /// A successful workload reports zero.
 #[test]
 fn a_successful_workload_reports_zero() {
-    let (status, stderr) = run_wrapped("true", Duration::from_secs(30));
+    let (status, _stderr, outcome) = run_wrapped("true", Duration::from_secs(30));
 
     assert_eq!(status, Some(0));
-    assert!(!stderr.contains(DEADLINE_MARKER), "{stderr}");
+    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
 }
 
 /// An exhausted budget starts no workload at all.
@@ -83,14 +130,11 @@ fn an_expired_deadline_starts_nothing() {
     let past = Instant::now()
         .checked_sub(Duration::from_secs(1))
         .expect("a past instant");
-    let wrapped = bounded_command("exit 7", past);
+    let channel = wrapper_channel("exit 7", past);
 
-    assert!(wrapped.contains(DEADLINE_MARKER), "{wrapped}");
-    assert_eq!(
-        run_wrapped("exit 7", Duration::ZERO),
-        (
-            Some(WRAPPER_TIMEOUT_EXIT_STATUS),
-            format!("{DEADLINE_MARKER}\n")
-        )
-    );
+    let (status, stderr, outcome) = run_channel(&channel);
+
+    assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
+    assert!(stderr.contains(&channel.deadline_marker), "{stderr}");
+    assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
 }

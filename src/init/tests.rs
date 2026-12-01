@@ -45,6 +45,7 @@ fn format_failure_message_covers_every_arm(
         exit_code,
         stdout: String::new(),
         stderr: stderr.to_owned(),
+        wrapper: crate::sync::WrapperOutcome::WorkloadFinished,
     };
     assert_eq!(format_failure_message(&output), expected);
 }

@@ -46,6 +46,14 @@ fn scenario_cancel_before_provisioning(compare_context_result: CompareContextRes
 
 #[scenario(
     path = "tests/features/compare.feature",
+    name = "Cancel during preparation"
+)]
+fn scenario_cancel_during_preparation(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
     name = "Expire before provisioning"
 )]
 fn scenario_expire_before_provisioning(compare_context_result: CompareContextResult) {

@@ -125,12 +125,10 @@ where
             });
         }
         for (index, arm) in resources.arms.iter().enumerate() {
-            if index > 0 {
-                // A signal during the first transfer must not start the
-                // second one; the caller cannot observe cancellation otherwise.
-                self.check_paired_gate_between_arms(resources, recorder)
-                    .await?;
-            }
+            // Checked after the remote directory exists and between transfers,
+            // so a signal during either step stops the next one.
+            self.check_paired_gate(resources, recorder, "before an arm transfer")
+                .await?;
             let destination = self
                 .syncer
                 .arm_destination_for(resources.networking, &arm.name);
@@ -151,22 +149,6 @@ where
             }
         }
         Ok(())
-    }
-
-    /// Stops the comparison before the second arm transfer, if it should stop.
-    async fn check_paired_gate_between_arms(
-        &self,
-        resources: &PairedResources<'_>,
-        recorder: &mut RunRecorder<'_>,
-    ) -> Result<(), RunError<B::Error>> {
-        let Some(stop) = self.gate.stop() else {
-            return Ok(());
-        };
-        let stop_message = stop.message("between the two arm transfers");
-        let message = self
-            .destroy_with_note(resources.handle, &stop_message, Some(&mut *recorder))
-            .await;
-        Err(stop.into_error(message))
     }
 
     /// Creates the per-arm Cargo target directories when cache routing is on.

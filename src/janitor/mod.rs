@@ -322,6 +322,10 @@ impl<R: CommandRunner> Janitor<R> {
 fn has_tag(tags: &[String], tag: &str) -> bool { tags.iter().any(|existing| existing == tag) }
 
 #[cfg(test)]
+mod expired_residual_tests;
+#[cfg(test)]
 mod expired_tests;
+#[cfg(test)]
+mod expired_tests_support;
 #[cfg(test)]
 mod tests;

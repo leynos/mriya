@@ -102,7 +102,7 @@ impl<R: CommandRunner> Janitor<R> {
             .filter(|server| is_expired_server(server, now))
             .map(|server| server_label(&server))
             .collect::<Vec<_>>();
-        let remaining_roots = self.remaining_root_ids(&root_volumes)?;
+        let remaining_roots = self.reclaim_and_report(&root_volumes, now)?;
 
         let no_resources = remaining_servers.is_empty() && remaining_roots.is_empty();
         if no_resources && failures.is_empty() {
@@ -140,16 +140,16 @@ impl<R: CommandRunner> Janitor<R> {
         root_volumes: &mut BTreeMap<String, Option<String>>,
     ) -> Result<(), JanitorError> {
         let volumes = self.server_volumes(server)?;
-        if let Some(root) = &volumes.root {
-            if self.config.excluded_volume_id.as_deref() == Some(root.as_str()) {
-                return Err(JanitorError::DeleteFailed {
-                    resource_ids: vec![server_label(server)],
-                    message: format!(
-                        "the root volume {root} is excluded from deletion; the server was skipped"
-                    ),
-                });
-            }
-            root_volumes.insert(root.clone(), run_tag(&server.tags));
+        let root = volumes.root.clone();
+        if let Some(root_id) = &root
+            && self.config.excluded_volume_id.as_deref() == Some(root_id.as_str())
+        {
+            return Err(JanitorError::DeleteFailed {
+                resource_ids: vec![server_label(server)],
+                message: format!(
+                    "the root volume {root_id} is excluded from deletion; the server was skipped"
+                ),
+            });
         }
         self.stop_expired_server(server).map_err(|err| {
             JanitorError::DeleteFailed {
@@ -170,37 +170,72 @@ impl<R: CommandRunner> Janitor<R> {
                 })?;
         }
         self.delete_expired_server(server)?;
+        // Record the root only after the server delete succeeded: a server
+        // skipped because it could not be stopped or its cache detached is
+        // still running, and its boot volume must not be deleted underneath it.
+        if let Some(root_id) = root {
+            root_volumes.insert(root_id, run_tag(&server.tags));
+        }
         Ok(())
     }
 
-    /// Returns the recorded root volumes still present, deleting them first.
+    /// Applies the ownership tags to one recorded residual root.
+    fn tag_root(
+        &self,
+        kind: RootKind,
+        volume: &ScwVolume,
+        tags: &[String],
+    ) -> Result<(), JanitorError> {
+        match kind {
+            RootKind::Local => self.tag_local_volume(volume, tags),
+            RootKind::Block => self.tag_block_volume(volume, tags),
+        }
+        .map(|_output| ())
+    }
+
+    /// Deletes recorded roots and previously tagged orphan roots, then reports
+    /// whatever is still present.
     ///
-    /// A root that survived the server delete is still owned by the run, and
-    /// this sweep is the last place that attribution is available. Deleting it
-    /// by the identifier observed before the server went away is what keeps a
-    /// residual from becoming unattributable on a later sweep. A delete that
-    /// fails is reported with the run that owned it.
-    fn remaining_root_ids(
+    /// A root that survived the server delete is tagged with the run's
+    /// ownership tags before any delete attempt, so a later sweep that lists
+    /// volumes can still find it. The same listing also reclaims volumes that
+    /// an earlier sweep tagged but could not delete.
+    fn reclaim_and_report(
         &self,
         root_volumes: &BTreeMap<String, Option<String>>,
+        now_unix_seconds: u64,
     ) -> Result<Vec<String>, JanitorError> {
-        if root_volumes.is_empty() {
-            return Ok(Vec::new());
-        }
         let local = self.list_local_volumes()?;
         let block = self.list_volumes()?;
-        let present = local
+        let targets = local
             .iter()
             .map(|volume| (RootKind::Local, volume))
             .chain(block.iter().map(|volume| (RootKind::Block, volume)))
-            .filter(|(_, volume)| root_volumes.contains_key(volume.id.as_str()))
+            .filter(|(_, volume)| {
+                root_volumes.contains_key(volume.id.as_str())
+                    || is_expired_orphan(volume, now_unix_seconds)
+            })
             .collect::<Vec<_>>();
-        if present.is_empty() {
+        if targets.is_empty() {
             return Ok(Vec::new());
         }
 
         let mut failures = Vec::new();
-        for (kind, volume) in &present {
+        for (kind, volume) in &targets {
+            let tag_result = if root_volumes.contains_key(volume.id.as_str()) {
+                let tags = owner_tags(root_volumes, &volume.id, now_unix_seconds);
+                self.tag_root(*kind, volume, &tags)
+            } else {
+                Ok(())
+            };
+            if let Err(err) = tag_result {
+                failures.push(format!(
+                    "{} (run {}): could not tag the residual root before deletion: {err}",
+                    volume_label(volume),
+                    owning_run(root_volumes, &volume.id)
+                ));
+                continue;
+            }
             let deleted = match kind {
                 RootKind::Local => self.delete_local_volume(volume),
                 RootKind::Block => self.delete_volume(volume),
@@ -215,21 +250,48 @@ impl<R: CommandRunner> Janitor<R> {
         }
 
         // Re-list so the result describes what is present now, not what was
-        // present before the delete request.
+        // present before the delete requests.
         let after_local = self.list_local_volumes()?;
         let after_block = self.list_volumes()?;
         let mut remaining = after_local
             .iter()
             .chain(after_block.iter())
-            .filter(|volume| root_volumes.contains_key(volume.id.as_str()))
+            .filter(|volume| {
+                root_volumes.contains_key(volume.id.as_str())
+                    || is_expired_orphan(volume, now_unix_seconds)
+            })
             .map(|volume| match root_volumes.get(volume.id.as_str()) {
                 Some(Some(run)) => format!("{} (run {run})", volume_label(volume)),
-                _ => volume_label(volume),
+                _ => format!("{} (tagged orphan)", volume_label(volume)),
             })
             .collect::<Vec<_>>();
         remaining.append(&mut failures);
         Ok(remaining)
     }
+}
+
+/// Reports whether a volume carries the expired ephemeral ownership tags.
+fn is_expired_orphan(volume: &ScwVolume, now_unix_seconds: u64) -> bool {
+    has_tag(&volume.tags, "mriya")
+        && has_tag(&volume.tags, "ephemeral")
+        && expiry_second(&volume.tags).is_some_and(|expires| expires <= now_unix_seconds)
+}
+
+/// Builds the ownership tags a reclaimed root must carry.
+fn owner_tags(
+    root_volumes: &BTreeMap<String, Option<String>>,
+    volume_id: &str,
+    now_unix_seconds: u64,
+) -> Vec<String> {
+    let mut tags = vec![
+        String::from("mriya"),
+        String::from("ephemeral"),
+        format!("{EXPIRY_TAG_PREFIX}{now_unix_seconds}"),
+    ];
+    if let Some(Some(run)) = root_volumes.get(volume_id) {
+        tags.push(format!("{RUN_TAG_PREFIX}{run}"));
+    }
+    tags
 }
 
 /// Which provider listing reported a root volume.

@@ -76,6 +76,15 @@ fn cancel_before_provisioning(
     Ok(Ok(run))
 }
 
+#[given("the comparison is cancelled during preparation")]
+fn cancel_during_preparation(
+    compare_context_result: CompareContextResult,
+) -> Result<CompareContextResult, StepError> {
+    let mut run = compare_context_result?;
+    run.cancel_on_directory = true;
+    Ok(Ok(run))
+}
+
 #[when("I run a five-pair comparison for \"{command}\"")]
 fn run_five_pairs(
     compare_context_result: CompareContextResult,
@@ -113,6 +122,24 @@ fn check_lifecycle_calls(
         Err(StepError::Assertion(format!(
             "expected {expected_creates} creates and {expected_destroys} destroys, \
              got {creates} and {destroys}"
+        )))
+    }
+}
+
+#[then("no arm was transferred")]
+fn no_arm_transferred(compare_context_result: &CompareContextResult) -> Result<(), StepError> {
+    let run = context(compare_context_result)?;
+    let transfers = run
+        .runner
+        .invocations()
+        .into_iter()
+        .filter(|invocation| invocation.program == run.sync_config.rsync_bin)
+        .count();
+    if transfers == 0 {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected no arm transfer after the interrupt, got {transfers}"
         )))
     }
 }

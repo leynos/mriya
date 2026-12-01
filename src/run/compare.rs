@@ -38,6 +38,14 @@ use crate::{
     sync::CommandRunner,
 };
 
+/// One invocation's raw result and the wrapper channel that produced it.
+struct InvocationExecution<'a> {
+    /// What the runner returned.
+    result: Result<crate::sync::RemoteCommandOutput, crate::sync::SyncError>,
+    /// The wrapper channel the command was built with.
+    channel: &'a crate::sync::WrapperChannel,
+}
+
 /// One named source in a comparison.
 #[derive(Debug)]
 pub struct PairedArm {
@@ -119,6 +127,19 @@ where
             .map_err(RunError::Provision)?;
         self.report_created(&handle, request);
         recorder.record_created(&handle);
+
+        // A signal between the create response and readiness must stop the
+        // comparison before it waits on a guest that may never be ready.
+        if let Some(stop) = self.stop_now(request) {
+            let message = self
+                .destroy_with_note(
+                    &handle,
+                    &stop.message("after provisioning"),
+                    Some(&mut *recorder),
+                )
+                .await;
+            return Err(stop.into_error(message));
+        }
 
         let networking = self
             .wait_for_ready_or_destroy(&handle, Some(&mut *recorder))
@@ -215,13 +236,13 @@ where
                 message: format!("schedule named arm {}", invocation.scheduled.arm_index),
             });
         };
-        let bounded = self.paired_command(invocation, arm);
+        let channel = self.paired_wrapper(invocation, arm);
         announce(invocation.scheduled, &arm.name);
 
         let started_at = now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
             self.syncer
-                .run_remote_raw(invocation.resources.networking, &bounded)
+                .run_remote_raw(invocation.resources.networking, &channel.command)
         });
         let finished_at = now_rfc3339();
         record_invocation(
@@ -234,11 +255,35 @@ where
                 result: &result,
             },
         );
-        self.classify_invocation_result(invocation, recorder, result)
-            .await
+        self.classify_invocation_result(
+            invocation,
+            recorder,
+            InvocationExecution {
+                result,
+                channel: &channel,
+            },
+        )
+        .await
     }
 
-    /// Builds the bounded command for one arm.
+    /// Builds the wrapper channel for one arm invocation.
+    ///
+    /// When the syncer already applies the command deadline, its wrapper is
+    /// the one that classifies the result; otherwise compare wraps the arm
+    /// command itself and keeps the channel for classification.
+    fn paired_wrapper(
+        &self,
+        invocation: &PairedInvocation<'_>,
+        arm: &PairedArm,
+    ) -> crate::sync::WrapperChannel {
+        let command = self.paired_command(invocation, arm);
+        match (self.syncer.has_command_deadline(), invocation.deadline) {
+            (false, Some(deadline)) => crate::sync::wrapper_channel(&command, deadline),
+            _ => crate::sync::unbounded_channel(&command),
+        }
+    }
+
+    /// Builds the arm command for one invocation.
     fn paired_command(&self, invocation: &PairedInvocation<'_>, arm: &PairedArm) -> String {
         let config = self.syncer.config();
         let remote_path = Utf8PathBuf::from(&config.remote_path);
@@ -247,7 +292,7 @@ where
             .join("target")
             .join(&arm.name);
         let environment = SourceEnvironment::from_identity(arm.source.identity());
-        let command = crate::sync::build_arm_command(
+        crate::sync::build_arm_command(
             config,
             crate::sync::ArmCommand {
                 arm_dir: &arm_dir,
@@ -255,14 +300,7 @@ where
                 environment: Some(&environment),
                 remote_command: invocation.remote_command,
             },
-        );
-        if self.syncer.has_command_deadline() {
-            command
-        } else if let Some(deadline) = invocation.deadline {
-            crate::sync::bounded_command(&command, deadline)
-        } else {
-            command
-        }
+        )
     }
 
     /// Classifies one invocation's result, tearing down on a stop or error.
@@ -270,8 +308,9 @@ where
         &self,
         invocation: &PairedInvocation<'_>,
         recorder: &mut RunRecorder<'_>,
-        result: Result<crate::sync::RemoteCommandOutput, crate::sync::SyncError>,
+        execution: InvocationExecution<'_>,
     ) -> Result<Option<i32>, RunError<B::Error>> {
+        let InvocationExecution { result, channel } = execution;
         match result {
             Ok(output) if output.exit_code == Some(0) => Ok(None),
             Ok(output) => {
@@ -280,8 +319,10 @@ where
                 // that exits with the same number is still a command failure.
                 // TERM is sent a few seconds before the absolute deadline, so
                 // the clock alone cannot make this distinction.
-                let stopped_at_deadline =
-                    crate::sync::is_wrapper_timeout(output.exit_code, &output.stderr);
+                let stopped_at_deadline = output.wrapper
+                    == crate::sync::WrapperOutcome::DeadlineExceeded
+                    || channel.classify(output.exit_code, &output.stderr)
+                        == crate::sync::WrapperOutcome::DeadlineExceeded;
                 if stopped_at_deadline {
                     let message = self
                         .destroy_with_note(

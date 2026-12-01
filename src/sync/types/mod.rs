@@ -43,6 +43,12 @@ pub struct RemoteCommandOutput {
     pub stdout: String,
     /// Captured standard error stream.
     pub stderr: String,
+    /// How the guest-side deadline wrapper ended.
+    ///
+    /// The wrapper's own result is captured separately from the workload's
+    /// status, so a workload that exits with the wrapper's sentinel status or
+    /// prints its marker text is still recorded as a workload exit.
+    pub wrapper: WrapperOutcome,
 }
 
 /// Result of running an external command.
@@ -60,6 +66,18 @@ impl CommandOutput {
     /// Returns `true` when the exit code equals zero.
     #[must_use]
     pub const fn is_success(&self) -> bool { matches!(self.code, Some(0)) }
+}
+
+/// How the guest-side deadline wrapper itself ended.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WrapperOutcome {
+    /// The wrapper ran the workload; `exit_code` is the workload's status.
+    #[default]
+    WorkloadFinished,
+    /// `timeout` stopped the workload at the deadline.
+    DeadlineExceeded,
+    /// The wrapper could not run the workload at all.
+    WrapperFailed,
 }
 
 /// Abstraction over command execution to support fakes in tests.

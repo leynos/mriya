@@ -136,6 +136,7 @@ fn describe_entry(dir: &Dir, facts: EntryFacts<'_>) -> Result<TreeEntry, Provena
                 size,
                 sha256: Some(sha256),
                 target: None,
+                target_is_hex: false,
             })
         }
         EntryKind::Symlink => {
@@ -145,15 +146,17 @@ fn describe_entry(dir: &Dir, facts: EntryFacts<'_>) -> Result<TreeEntry, Provena
                     path: path.display(),
                     message: err.to_string(),
                 })?;
-            let target_bytes = target.as_os_str().to_string_lossy();
+            let raw_target = super::path::os_bytes(target.as_os_str());
+            let (encoded_target, target_is_hex) = super::path::encode_bytes(&raw_target);
             Ok(TreeEntry {
                 path: encoded_path,
                 path_is_hex,
                 kind,
                 mode,
-                size: u64::try_from(target_bytes.len()).unwrap_or(u64::MAX),
+                size: u64::try_from(raw_target.len()).unwrap_or(u64::MAX),
                 sha256: None,
-                target: Some(target_bytes.into_owned()),
+                target: Some(encoded_target),
+                target_is_hex,
             })
         }
         EntryKind::Directory | EntryKind::Other => Ok(TreeEntry {
@@ -164,6 +167,7 @@ fn describe_entry(dir: &Dir, facts: EntryFacts<'_>) -> Result<TreeEntry, Provena
             size: 0,
             sha256: None,
             target: None,
+            target_is_hex: false,
         }),
     }
 }

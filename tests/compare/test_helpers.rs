@@ -64,6 +64,8 @@ pub struct CompareContext {
     pub manifest: Option<RunManifest>,
     /// Whether the scenario cancels the run before provisioning.
     pub cancel_before_run: bool,
+    /// Whether the scenario cancels after the remote directory is created.
+    pub cancel_on_directory: bool,
 }
 
 /// Result type the fixture returns.
@@ -101,6 +103,7 @@ pub fn compare_context_result() -> CompareContextResult {
         outcome: None,
         manifest: None,
         cancel_before_run: false,
+        cancel_on_directory: false,
     })
 }
 
@@ -206,9 +209,13 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
     let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
         .map_err(|err| CompareTestError::Message(format!("could not build the syncer: {err}")))?;
     let mut orchestrator = RunOrchestrator::new(context.backend.clone(), syncer);
+    let cancellation = mriya::Cancellation::new();
     if context.cancel_before_run {
-        let cancellation = mriya::Cancellation::new();
         cancellation.cancel();
+        orchestrator =
+            orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation.clone())));
+    } else if context.cancel_on_directory {
+        context.runner.cancel_on_directory(cancellation.clone());
         orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
     }
     let mut manifest = RunManifest::new(
