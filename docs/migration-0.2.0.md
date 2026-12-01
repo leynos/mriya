@@ -21,11 +21,10 @@ Set the environment variables:
   Storage);
 - `SCW_BOOT_VOLUME_SIZE_GB` — capacity in decimal gigabytes (10^9 bytes).
 
-The matching `boot_volume_type` and `boot_volume_size_gb` keys in `[scaleway]`
-are accepted by the schema but not yet read by the loader (issue #195); use the
-environment variables until that gap closes. The size unit is decimal
-gigabytes, not the binary gibibytes used by the cache volume's `volume_size_gb`
-setting; the two are not interchangeable.
+The matching root-level `boot_volume_type` and `boot_volume_size_gb` keys in
+`mriya.toml` set the same fields. The size unit is decimal gigabytes, not the
+binary gibibytes used by the cache volume's `volume_size_gb` setting; the two
+are not interchangeable.
 
 A profile that names only one setting has the other defaulted, and the run
 output records which settings were defaulted. An impossible combination is
@@ -64,6 +63,93 @@ names the variable rather than assuming the default:
 export PATH="${BUILD_TOOLS_PREFIX:-$HOME/.local}/bin:$PATH"
 ```
 
+## Configuration files use root-level keys
+
+Mriya's configuration loader reads `mriya.toml` as a flat document. Section
+tables were never read, so a file written in the old shape silently supplied
+nothing. Write the keys at the root instead:
+
+```toml
+# Before: these tables were ignored
+[scaleway]
+secret_key = "scw-secret"
+default_project_id = "11111111-2222-3333-4444-555555555555"
+default_volume_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+[sync]
+ssh_identity_file = "~/.ssh/id_ed25519"
+
+[init]
+volume_size_gb = 20
+```
+
+```toml
+# After: root-level keys
+secret_key = "scw-secret"
+default_project_id = "11111111-2222-3333-4444-555555555555"
+default_volume_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+ssh_identity_file = "~/.ssh/id_ed25519"
+volume_size_gb = 20
+```
+
+`mriya init` now writes `default_volume_id` at the root. To migrate a legacy
+`[scaleway] default_volume_id`, move the value to the root key, or rerun
+`mriya init --force` to replace it with a new volume in the selected TOML
+configuration file.
+
+The store edits TOML only. If discovery selects a YAML or JSON5 file,
+`mriya init` refuses it with an error naming the format rather than parsing it
+as TOML. Supply a `mriya.toml`. If `MRIYA_CONFIG_PATH` points at the rejected
+file, update or unset that override as well: while it stays in place, discovery
+keeps selecting the non-TOML file and the command refuses again.
+
+`mriya init` refuses to replace a volume ID supplied by
+`SCW_DEFAULT_VOLUME_ID`, even with `--force`, because the environment overrides
+the file on every run. A variable that is set but blank is rejected too. To
+replace such a volume, unset `SCW_DEFAULT_VOLUME_ID` and rerun
+`mriya init --force`; the new ID is then recorded in the selected TOML
+configuration file, which discovery may place at an explicit path, a home
+dotfile, or `mriya.toml`.
+
+## Library API changes
+
+- `mriya::init::InitRequest` can no longer be built with a struct literal
+  outside the crate: its provenance fields are private, so the earlier public
+  field list is no longer enough. `volume`, `instance_request`, and
+  `overwrite_existing_volume_id` remain public. The private state is
+  `configured_volume_id`, read through `configured_volume_id()`, and
+  `volume_id_source`, read through `volume_id_source()`. Build the request with
+  `InitRequest::new(volume, instance_request, overwrite, source)` when the
+  parts are already known, or with
+  `InitRequest::from_config_with_source(inputs, source)`, where `inputs` is an
+  `InitRequestInputs` carrying `scaleway`, `init_config`, `project_name`, and
+  `overwrite_existing_volume_id`. Every public constructor takes an explicit
+  `VolumeIdSource`; no public path guesses provenance after construction.
+  `from_config_with_source` turns `VolumeIdSource::None` into `File` when the
+  resolved configuration carries a usable ID, because an absent environment
+  scan means the value came from the configuration layer. Code that has not
+  scanned the environment, and so cannot rule out an environment-merged ID,
+  must call `request_from_loaded_config(...)`, which scans it and passes the
+  result into the constructor; `main.rs` does this.
+- `InitRequest::new` accepts every source. A `File` source with no configured
+  ID is malformed, and the orchestrator refuses it with
+  `InitError::FileVolumeIdSourceWithoutId` before allocating anything, even with
+  `--force`.
+- `VolumeIdSource` is new: `None`, `File`, or
+  `Environment { variable, value }`, where an empty `value` means the variable
+  was present but blank.
+- `ConfigStoreError` gains `UnsupportedFormat { path, format }`; add a match
+  arm to exhaustive matches.
+- `InitError` gains `EnvironmentVolumeIdSource { variable, value }`,
+  `BlankVolumeIdSource { variable }`,
+  `FileVolumeAlreadyConfigured { volume_id }`, and
+  `FileVolumeIdSourceWithoutId`; add match arms to exhaustive matches.
+- `InitCompositionError` is new, wraps `InitRequestError`, and adds
+  `NonUtf8VolumeId { variable }`; the composition helpers return it.
+- New public re-exports: `VolumeIdSource`, `InitRequestInputs`,
+  `InitCompositionError`, `VOLUME_ID_ENV_VAR`, `environment_volume_id`, and
+  `request_from_loaded_config`.
+
 ## What did not change
 
 - macOS and Windows keep their platform linker; the preflight skips the linker
@@ -77,8 +163,13 @@ export PATH="${BUILD_TOOLS_PREFIX:-$HOME/.local}/bin:$PATH"
 Production code no longer reads environment variables through `std::env`: it
 reads them through `mockable::Env`, and `DefaultEnv` is injected at each entry
 point. Reads that are not environment variables are unaffected; `main.rs` still
-calls `std::env::current_dir`, which has no `Env` equivalent. Library users
-keep every existing entry point and gain injectable ones beside them:
+calls `std::env::current_dir`, which has no `Env` equivalent. `mriya init` also
+scans for any spelling of `SCW_DEFAULT_VOLUME_ID` through
+`ortho_config::process_scan_env_source`, the boundary the loader itself scans,
+because `mockable` cannot enumerate variables; tests inject an
+`ortho_config::MapEnv` for that check. Every named read stays on
+`mockable::Env`. Library users keep every existing entry point and gain
+injectable ones beside them:
 
 - `mriya::sync::expand_tilde(path)` is unchanged in name, signature and
   arity, and still returns the path unchanged when `HOME` is absent. Its one
@@ -101,8 +192,10 @@ downstream exhaustive `match` over either enum needs a new arm; code that only
 formats the error is unaffected, and the message names the file.
 
 `mockable` 3.0.0 with default features off is now a regular and build
-dependency, and `temp-env` 0.3.6 is a dev-dependency. The decision and its
-rationale are recorded in [ADR 002](adrs/adr-0002-environment-access.md).
+dependency. `temp-env` was removed: no test mutates the process environment.
+The decision and its rationale are recorded in
+[ADR 002](adrs/adr-0002-environment-access.md), including the later addendum
+that records the volume-ID scan exception.
 
 ### Behaviour changes
 
@@ -115,6 +208,7 @@ rationale are recorded in [ADR 002](adrs/adr-0002-environment-access.md).
   so for it the undecodable case returns the path unchanged, exactly as an
   absent `HOME` does.
 - The test-support `EnvGuard` and `ENV_LOCK` are gone from the public
-  `test_support` module. A test that needs the live environment should use
-  `temp_env::with_var` for the process, or `Command::env` for a spawned child;
-  a test of production logic should inject a `mockable::MockEnv`.
+  `test_support` module. A test of production logic injects a
+  `mockable::MockEnv`, a `Command::env` for a spawned child, or an
+  `ortho_config::MapEnv` where the loader's own boundary is being exercised. No
+  test mutates the process environment.

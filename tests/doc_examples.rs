@@ -1,0 +1,160 @@
+//! Executes the marked examples in the user guide.
+//!
+//! The documentation style guide requires every tested fence to carry a stable
+//! `tested-example` identifier and to be exercised from the shipped text. This
+//! module is the loader for the user guide: it extracts each marked fence,
+//! rejects a duplicate or unterminated one, and exercises the two examples the
+//! migration changed instead of trusting a copied fixture.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Context as _, bail, ensure};
+use mriya::{InitConfig, ScalewayConfig};
+
+/// The user guide as shipped.
+const USER_GUIDE: &str = include_str!("../docs/users-guide.md");
+
+/// One fenced example preceded by a `tested-example` marker.
+struct Example {
+    /// Stable identifier from the marker comment.
+    identifier: String,
+    /// Language tag after the opening fence.
+    language: String,
+    /// Fence contents, one line per element.
+    body: String,
+}
+
+/// Returns the identifier when `line` is a tested-example marker.
+fn marker_identifier(line: &str) -> Option<&str> {
+    line.strip_prefix("<!-- tested-example: ")
+        .and_then(|rest| rest.strip_suffix(" -->"))
+}
+
+/// Reads the opening fence, skipping the blank line Markdown requires.
+fn opening_fence<'a, I>(lines: &mut I, identifier: &str) -> anyhow::Result<&'a str>
+where
+    I: Iterator<Item = &'a str>,
+{
+    loop {
+        let candidate = lines
+            .next()
+            .with_context(|| format!("marker {identifier} should be followed by a fence"))?;
+        if !candidate.trim().is_empty() {
+            return Ok(candidate);
+        }
+    }
+}
+
+/// Reads a fenced body until the closing fence.
+fn fenced_body<'a, I>(lines: &mut I, identifier: &str) -> anyhow::Result<String>
+where
+    I: Iterator<Item = &'a str>,
+{
+    let mut body = String::new();
+    for content in lines {
+        if content == "```" {
+            return Ok(body);
+        }
+        body.push_str(content);
+        body.push('\n');
+    }
+    bail!("unterminated fence for {identifier}")
+}
+
+/// Extracts every marked fence, rejecting duplicates and unterminated fences.
+fn marked_examples(markdown: &str) -> anyhow::Result<Vec<Example>> {
+    let mut examples = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut lines = markdown.lines();
+    while let Some(line) = lines.next() {
+        let Some(identifier) = marker_identifier(line) else {
+            continue;
+        };
+        ensure!(
+            seen.insert(identifier.to_owned()),
+            "duplicate tested-example identifier {identifier}"
+        );
+        let fence = opening_fence(&mut lines, identifier)?;
+        let language = fence.strip_prefix("```").with_context(|| {
+            format!("marker {identifier} should be followed by a fence, got {fence:?}")
+        })?;
+        let body = fenced_body(&mut lines, identifier)?;
+        examples.push(Example {
+            identifier: identifier.to_owned(),
+            language: language.to_owned(),
+            body,
+        });
+    }
+    Ok(examples)
+}
+
+/// Finds one marked example by identifier.
+fn example<'a>(examples: &'a [Example], identifier: &str) -> anyhow::Result<&'a Example> {
+    examples
+        .iter()
+        .find(|candidate| candidate.identifier == identifier)
+        .with_context(|| format!("missing tested-example {identifier}"))
+}
+
+/// A configuration whose only invalid field is the blank secret key.
+fn blank_secret_key_config() -> ScalewayConfig {
+    ScalewayConfig {
+        access_key: None,
+        secret_key: String::new(),
+        default_organization_id: None,
+        default_project_id: String::from("project"),
+        default_zone: String::from("fr-par-1"),
+        default_instance_type: String::from("DEV1-S"),
+        default_image: String::from("ubuntu"),
+        default_architecture: String::from("x86_64"),
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
+        default_volume_id: None,
+        cloud_init_user_data: None,
+        cloud_init_user_data_file: None,
+    }
+}
+
+#[test]
+fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
+    let examples = marked_examples(USER_GUIDE)?;
+    ensure!(
+        !examples.is_empty(),
+        "the guide should carry marked examples"
+    );
+
+    let missing = example(&examples, "users-config-missing-field")?;
+    ensure!(
+        missing.language == "text",
+        "the missing-field example should be text, got {:?}",
+        missing.language
+    );
+    let Err(err) = blank_secret_key_config().validate() else {
+        bail!("a blank secret key should fail validation");
+    };
+    ensure!(
+        err.to_string().trim().ends_with(missing.body.trim()),
+        "the rendered error should end with the documented guidance: doc={:?} rendered={:?}",
+        missing.body.trim(),
+        err.to_string().trim()
+    );
+
+    let size = example(&examples, "users-init-volume-size")?;
+    ensure!(
+        size.language == "toml",
+        "the volume-size example should be TOML, got {:?}",
+        size.language
+    );
+    let config: InitConfig =
+        ortho_config::toml::from_str(&size.body).context("the example should parse as TOML")?;
+    ensure!(
+        config.volume_size_gb == 50,
+        "the example should request 50 GiB, got {}",
+        config.volume_size_gb
+    );
+    ensure!(
+        config.validate().is_ok(),
+        "the documented size should validate"
+    );
+    Ok(())
+}

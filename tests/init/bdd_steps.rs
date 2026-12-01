@@ -1,6 +1,6 @@
 //! BDD step definitions for the `mriya init` workflow.
 
-use mriya::{InitError, InitOrchestrator, sync::Syncer};
+use mriya::{InitError, InitOrchestrator, VolumeIdSource, sync::Syncer};
 use rstest_bdd_macros::{given, then, when};
 use tokio::runtime::Runtime;
 
@@ -107,6 +107,28 @@ fn config_contains_volume_id(
 ) -> Result<InitContextResult, StepError> {
     let mut init_context = init_context_result?;
     init_context.config_store = MemoryConfigStore::with_existing("vol-existing");
+    Ok(Ok(init_context))
+}
+
+#[given("the environment supplies volume id \"{volume_id}\"")]
+fn environment_supplies_volume_id(
+    init_context_result: InitContextResult,
+    volume_id: String,
+) -> Result<InitContextResult, StepError> {
+    let mut init_context = init_context_result?;
+    let source = VolumeIdSource::Environment {
+        variable: mriya::VOLUME_ID_ENV_VAR,
+        value: volume_id,
+    };
+    // Rebuild through the public constructor; the source setters are
+    // crate-private so the domain cannot be mutated past its invariants.
+    let request = &init_context.request;
+    init_context.request = mriya::InitRequest::new(
+        request.volume.clone(),
+        request.instance_request.clone(),
+        request.overwrite_existing_volume_id,
+        source,
+    );
     Ok(Ok(init_context))
 }
 
@@ -274,7 +296,11 @@ const fn map_failure_kind(
     err: &InitError<super::test_doubles::ScriptedVolumeBackendError>,
 ) -> InitFailureKind {
     match err {
-        InitError::Config(_) => InitFailureKind::Config,
+        InitError::Config(_)
+        | InitError::EnvironmentVolumeIdSource { .. }
+        | InitError::BlankVolumeIdSource { .. }
+        | InitError::FileVolumeIdSourceWithoutId
+        | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
         InitError::Volume(_) => InitFailureKind::Volume,
         InitError::Provision(_) => InitFailureKind::Provision,
         InitError::Wait { .. } => InitFailureKind::Wait,
