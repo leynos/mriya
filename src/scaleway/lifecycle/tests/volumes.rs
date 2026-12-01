@@ -1,19 +1,21 @@
-//! Tests through the real volume lifecycle wrappers and a loopback Scaleway
-//! API.
+//! Attach and create cases through the real volume lifecycle wrappers and a
+//! loopback Scaleway API.
 //!
 //! Each case points the backend at [`StubApi`] and asserts the request the
 //! provider would receive, so a hard-coded API base or a wrong index in the
 //! attachment payload fails here rather than in a live account. The payload
 //! assertions are the contract: index `"0"` keeps the root volume bootable and
-//! index `"1"` claims the cache volume without boot.
+//! index `"1"` claims the cache volume without boot. Detach cases live in the
+//! sibling `volumes_detach` module.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rstest::rstest;
 
 use super::{
     backend_fixture,
     handle,
     http_stub::{Reply, only_request, request_body, request_url, with_stub},
+    volumes_detach::attached_instance,
 };
 use crate::{
     backend::InstanceHandle,
@@ -32,52 +34,22 @@ fn local_root() -> RootVolume {
 }
 
 /// A provider response confirming a volume patch.
-fn patched() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from("{}"),
-    }
-}
+pub(super) fn patched() -> Reply { Reply::new(200, String::from("{}")) }
 
 /// A provider response confirming a volume creation.
 fn created_volume() -> Reply {
-    Reply {
-        status: 201,
-        body: String::from(r#"{"volume":{"id":"vol-created","zone":"zone"}}"#),
-    }
+    Reply::new(
+        201,
+        String::from(r#"{"volume":{"id":"vol-created","zone":"zone"}}"#),
+    )
 }
 
 /// A structured provider denial shared by the rejection cases.
-fn rejected() -> Reply {
-    Reply {
-        status: 404,
-        body: String::from(r#"{"type":"denied","message":"no such volume"}"#),
-    }
-}
-
-/// The single-server instance fixture whose `"0"` index is the root volume.
-fn attached_instance() -> Reply {
-    Reply {
-        status: 200,
-        body: include_str!("fixtures/detach-instance.json").to_owned(),
-    }
-}
-
-/// The same instance with every volume index removed.
-fn rootless_instance() -> Result<Reply> {
-    let mut instance: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/detach-instance.json"))
-            .context("detach fixture is not JSON")?;
-    let volumes = instance
-        .pointer_mut("/server/volumes")
-        .context("detach fixture has no volumes")?
-        .as_object_mut()
-        .context("detach fixture volumes are not an object")?;
-    volumes.clear();
-    Ok(Reply {
-        status: 200,
-        body: serde_json::to_string(&instance)?,
-    })
+pub(super) fn rejected() -> Reply {
+    Reply::new(
+        404,
+        String::from(r#"{"type":"denied","message":"no such volume"}"#),
+    )
 }
 
 /// Scenario: attaching a cache volume to a stopped instance.
@@ -238,102 +210,6 @@ async fn rejected_volume_operations_report_the_operation_error(
     let error = result.expect_err("a rejected operation must fail");
     assert_eq!(error, rejection.expected());
     assert_eq!(requests.len(), rejection.script().len());
-    Ok(())
-}
-
-/// Scenario: detaching a cache volume.
-///
-/// Invariant: the backend reads the instance to find its current root volume,
-/// then patches only index `"0"`, so detaching cannot drop the root volume.
-#[rstest]
-#[tokio::test]
-async fn detach_volume_keeps_only_the_root_index(
-    backend_fixture: ScalewayBackend,
-    handle: InstanceHandle,
-) -> Result<()> {
-    let (result, requests) = with_stub(
-        backend_fixture,
-        vec![attached_instance(), patched()],
-        async |backend| backend.detach_volume(&handle, "vol-cache").await,
-    )
-    .await?;
-    result?;
-    assert_eq!(requests.len(), 2);
-    let read = requests.first().context("instance read missing")?;
-    assert!(read.starts_with("GET "), "{read}");
-    // The read is a real provider call, so it must authenticate: a loopback
-    // request without the token would pass a URL-only assertion while the
-    // live path returned 401.
-    assert!(
-        read.contains("x-auth-token: dummy"),
-        "instance read must carry the configured token: {read}"
-    );
-    assert_eq!(
-        request_url(read)?.path(),
-        "/instance/v1/zones/zone/servers/id"
-    );
-    let patch = requests.get(1).context("detachment patch missing")?;
-    assert!(patch.starts_with("PATCH "), "{patch}");
-    assert_eq!(
-        request_body(patch)?,
-        serde_json::json!({
-            "volumes": { "0": {"id": "vol-root", "boot": true} }
-        })
-    );
-    Ok(())
-}
-
-/// Scenario: detaching when the provider rejects the instance read.
-///
-/// Invariant: the read's denial is reported as a provider error and no PATCH
-/// follows, so a caller that cannot see the instance never rewrites its
-/// volumes from an empty payload.
-#[rstest]
-#[tokio::test]
-async fn detach_volume_reports_a_rejected_instance_read(
-    backend_fixture: ScalewayBackend,
-    handle: InstanceHandle,
-) -> Result<()> {
-    let (result, requests) = with_stub(backend_fixture, vec![rejected()], async |backend| {
-        backend.detach_volume(&handle, "vol-cache").await
-    })
-    .await?;
-    let error = result.expect_err("a rejected read cannot be detached");
-    // The read's denial is a provider error, not a detachment error: the PATCH
-    // never ran, so reporting `VolumeDetachFailed` would blame the wrong call.
-    assert_eq!(
-        error,
-        ScalewayBackendError::Provider {
-            message: String::from("Api: denied - no such volume"),
-        }
-    );
-    assert_eq!(requests.len(), 1, "no PATCH may follow a rejected read");
-    assert!(only_request(&requests)?.starts_with("GET "));
-    Ok(())
-}
-
-/// Scenario: detaching when the instance reports no root volume.
-///
-/// Invariant: the detach stops with `VolumeNotFound` after the read and before
-/// the PATCH, so an unexpected provider shape cannot clear every index.
-#[rstest]
-#[tokio::test]
-async fn detach_volume_rejects_an_instance_without_a_root_volume(
-    backend_fixture: ScalewayBackend,
-    handle: InstanceHandle,
-) -> Result<()> {
-    let (result, requests) = with_stub(
-        backend_fixture,
-        vec![rootless_instance()?],
-        async |backend| backend.detach_volume(&handle, "vol-cache").await,
-    )
-    .await?;
-    let error = result.expect_err("an instance without a root volume cannot be detached");
-    assert!(
-        matches!(error, ScalewayBackendError::VolumeNotFound { ref volume_id, .. } if volume_id == "0"),
-        "{error:?}"
-    );
-    assert_eq!(requests.len(), 1);
     Ok(())
 }
 

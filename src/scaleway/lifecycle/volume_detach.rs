@@ -8,6 +8,7 @@ use super::{
         ScalewayBackendError,
         volume::{UpdateInstanceVolumesRequest, VolumeAttachment},
     },
+    create::CreatedVolume,
     volume_attach::VolumePatchContext,
 };
 use crate::backend::InstanceHandle;
@@ -23,9 +24,11 @@ impl ScalewayBackend {
     /// # Errors
     ///
     /// Returns [`ScalewayBackendError::VolumeNotFound`] when the instance
-    /// reports no root volume, and [`ScalewayBackendError::VolumeDetachFailed`]
-    /// when the API rejects the detachment request. A request that fails before
-    /// producing a response, such as a connection error, returns
+    /// reports no root volume at index `"0"`,
+    /// [`ScalewayBackendError::BootVolumeInvalid`] when index `"0"` cannot be
+    /// decoded, and [`ScalewayBackendError::VolumeDetachFailed`] when the API
+    /// rejects the detachment request. A request that fails before producing a
+    /// response, such as a connection error, returns
     /// [`ScalewayBackendError::Provider`] instead, so a caller must not assume
     /// every failure carries the detach variant.
     ///
@@ -39,6 +42,10 @@ impl ScalewayBackend {
     /// // An instance reporting no volume at index "0" is rejected up front.
     /// let err = backend.detach_volume(&handle, "vol-cache").await.unwrap_err();
     /// assert!(matches!(err, ScalewayBackendError::VolumeNotFound { .. }));
+    ///
+    /// // A malformed index "0" is reported as a decode failure, not as absence.
+    /// let err = backend.detach_volume(&handle, "vol-cache").await.unwrap_err();
+    /// assert!(matches!(err, ScalewayBackendError::BootVolumeInvalid { .. }));
     /// ```
     pub(in crate::scaleway) async fn detach_volume(
         &self,
@@ -47,21 +54,29 @@ impl ScalewayBackend {
     ) -> Result<(), ScalewayBackendError> {
         let instance = self.get_instance(handle).await?;
 
-        let root = instance
+        let Some(raw) = instance
             .volumes
             .as_ref()
             .and_then(|volumes| volumes.get("0"))
-            .map(|volume| {
-                let volume_type = volume
-                    .volume_type
-                    .as_deref()
-                    .and_then(|value| crate::scaleway::parse_volume_type(value).ok());
-                (volume.id.clone(), volume_type)
-            })
-            .ok_or_else(|| ScalewayBackendError::VolumeNotFound {
+        else {
+            return Err(ScalewayBackendError::VolumeNotFound {
                 volume_id: String::from("0"),
                 zone: handle.zone.clone(),
-            })?;
+            });
+        };
+        let volume = serde_json::from_value::<CreatedVolume>(raw.clone()).map_err(|error| {
+            ScalewayBackendError::BootVolumeInvalid {
+                message: format!(
+                    "instance {} volume 0 in zone {} could not be decoded: {error}",
+                    handle.id, handle.zone
+                ),
+            }
+        })?;
+        let volume_type = volume
+            .volume_type
+            .as_deref()
+            .and_then(|value| crate::scaleway::parse_volume_type(value).ok());
+        let root = (volume.id, volume_type);
 
         let mut volumes = HashMap::new();
         volumes.insert(

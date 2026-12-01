@@ -11,117 +11,28 @@
 //! attached to a cache volume or powered on. The `user_data` lifecycle module
 //! owns that call.
 //!
-//! The response is decoded with a local minimal model rather than the SDK's
-//! `ScalewayInstance`. The SDK type drops the `boot` flag on volume entries,
-//! which is exactly the field that identifies the root volume, so it cannot
-//! answer the question this module asks.
+//! The response is decoded with a local model rather than the SDK's
+//! `ScalewayInstance`. That type requires every volume entry to carry a
+//! `name` and a numeric `size`, but an SBS root entry omits `name` and reports
+//! `size: null`. The local model requires only the server fields lifecycle
+//! decisions read, and keeps volume entries as raw JSON until a caller selects
+//! the one it needs.
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{
     super::{ScalewayBackend, ScalewayBackendError},
     InstanceSnapshot,
+    create_request::{CreateBootVolume, CreateServerRequest},
 };
 use crate::{
     backend::InstanceRequest,
     boot_volume::{BootVolumePlan, BootVolumeType},
-    scaleway::{
-        provider_id,
-        types::{Action, Zone},
-    },
+    scaleway::types::{Action, Zone},
 };
-
-/// Suffix `boot` carries on the single volume entry the create request sends.
-const BOOT_VOLUME_INDEX: &str = "0";
-
-/// JSON body for the create-server call.
-///
-/// This mirrors what the code sends: the explicit boot volume and the optional
-/// organization. `stopped` and `cloud_init` are deliberately absent, because
-/// the provider rejects both as extra keys; user-data is uploaded separately
-/// once the server exists.
-///
-/// # Examples
-///
-/// ```ignore
-/// // An unset organization is omitted from the body, while the boot volume is
-/// // always present at index "0".
-/// let body = CreateServerRequest { .. };
-/// let json = serde_json::to_value(&body)?;
-/// assert!(json.get("organization").is_none());
-/// assert_eq!(json["volumes"]["0"]["boot"], true);
-/// ```
-#[derive(Serialize)]
-struct CreateServerRequest {
-    /// Generated instance name, `mriya-` followed by a random UUID.
-    name: String,
-    /// Instance type to provision, such as `DEV1-S`.
-    commercial_type: String,
-    /// Identifier of the image to boot from.
-    image: String,
-    /// Project that will own the instance.
-    project: String,
-    /// Requests a routed IP address for the instance.
-    routed_ip_enabled: bool,
-    /// Requests that a dynamic public IP address be allocated.
-    dynamic_ip_required: bool,
-    /// Tags for identifying and cleaning up mriya-created instances.
-    tags: Vec<String>,
-    /// Optional organization identifier, omitted from the body when unset.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization: Option<String>,
-    /// The boot volume, always at index `"0"`.
-    volumes: HashMap<String, CreateBootVolume>,
-}
-
-/// The `volumes["0"]` template for the boot disk.
-///
-/// `name` and `base_snapshot` are omitted: the provider derives the snapshot
-/// from the `image` field, and the documented "create a volume from a snapshot
-/// of an image" case leaves both optional.
-///
-/// # Examples
-///
-/// ```ignore
-/// let template = CreateBootVolume {
-///     volume_type: String::from("l_ssd"),
-///     size: 20_000_000_000,
-///     boot: true,
-/// };
-/// let json = serde_json::to_value(&template)?;
-/// assert_eq!(json, serde_json::json!({
-///     "volume_type": "l_ssd", "size": 20_000_000_000u64, "boot": true,
-/// }));
-/// ```
-#[derive(Serialize)]
-struct CreateBootVolume {
-    /// Provider volume type, such as `l_ssd` or `sbs_volume`.
-    volume_type: String,
-    /// Disk size in bytes, aligned to the provider's 512-byte increment.
-    size: u64,
-    /// Marks this entry as the volume the instance boots from.
-    boot: bool,
-}
-
-impl CreateBootVolume {
-    /// Builds the boot entry from a resolved plan.
-    ///
-    /// For example, a 20 GB local plan yields `l_ssd`, `20_000_000_000`, and
-    /// `boot: true`.
-    fn from_plan(plan: &BootVolumePlan) -> Self {
-        Self {
-            volume_type: provider_id(plan.volume_type).to_owned(),
-            size: plan.size_bytes,
-            boot: true,
-        }
-    }
-
-    /// The single index the boot entry occupies.
-    const fn index() -> &'static str { BOOT_VOLUME_INDEX }
-}
 
 /// Wrapper for the server object returned by a successful create call.
 ///
@@ -151,7 +62,7 @@ pub(in crate::scaleway) struct CreatedServer {
     /// Provider-reported state, normally `stopped`.
     pub(in crate::scaleway) state: String,
     /// Actions the provider currently permits.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) allowed_actions: Vec<String>,
     /// Public IPv4 address, if one was allocated.
     #[serde(default)]
@@ -161,16 +72,18 @@ pub(in crate::scaleway) struct CreatedServer {
     ///
     /// The distinction matters: an absent object is not evidence that nothing
     /// is attached, and a caller that treated it as such could conclude a cache
-    /// volume was detached when it was not.
+    /// volume was detached when it was not. Entries stay raw until a caller
+    /// selects one, so an unfamiliar non-root entry cannot fail the response.
     #[serde(default)]
-    pub(in crate::scaleway) volumes: Option<HashMap<String, CreatedVolume>>,
+    pub(in crate::scaleway) volumes: Option<HashMap<String, serde_json::Value>>,
 }
 
 /// The public address object the provider nests under `public_ip`.
 #[derive(Debug, Deserialize)]
 pub(in crate::scaleway) struct CreatedPublicIp {
-    /// Dotted-quad address.
-    pub(in crate::scaleway) address: String,
+    /// Dotted-quad address, absent when the provider routed no address.
+    #[serde(default)]
+    pub(in crate::scaleway) address: Option<String>,
 }
 
 /// One volume entry on a created server.
@@ -185,37 +98,52 @@ pub(in crate::scaleway) struct CreatedVolume {
     #[serde(default)]
     pub(in crate::scaleway) volume_type: Option<String>,
     /// True for the entry the instance boots from.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) boot: bool,
 }
 
 impl CreatedServer {
-    /// Finds the volume the instance boots from.
+    /// Finds and decodes the volume the instance boots from.
     ///
-    /// Prefers the entry the provider marks `boot`, and falls back to index
-    /// `"0"` when no entry carries the flag. That fallback matters because the
-    /// documented create response does not promise the flag on every provider
-    /// version.
+    /// Selects the entry whose raw `boot` flag is `true`, and falls back to
+    /// index `"0"` when no entry carries the flag. That fallback matters
+    /// because the documented create response does not promise the flag on
+    /// every provider version.
+    ///
+    /// Only the selected entry is decoded, so a malformed volume the caller
+    /// does not use cannot fail the response. The caller decides whether a
+    /// decode failure means missing or invalid root storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns the decoding failure when the selected entry is not the volume
+    /// shape this backend reads.
     ///
     /// For example, a server whose only volume is at `"0"` with `boot: false`
     /// still yields that volume.
-    pub(in crate::scaleway) fn boot_volume(&self) -> Option<(&str, &CreatedVolume)> {
-        let volumes = self.volumes.as_ref()?;
-        volumes
+    pub(in crate::scaleway) fn boot_volume(
+        &self,
+    ) -> Result<Option<(&str, CreatedVolume)>, serde_json::Error> {
+        let Some(volumes) = self.volumes.as_ref() else {
+            return Ok(None);
+        };
+        let selected = volumes
             .iter()
-            .find(|(_, volume)| volume.boot)
-            .map(|(index, volume)| (index.as_str(), volume))
-            .or_else(|| {
-                volumes
-                    .get_key_value(CreateBootVolume::index())
-                    .map(|(index, volume)| (index.as_str(), volume))
+            .find(|(_, raw)| raw.get("boot").and_then(serde_json::Value::as_bool) == Some(true))
+            .or_else(|| volumes.get_key_value(CreateBootVolume::index()));
+        selected
+            .map(|(index, raw)| {
+                serde_json::from_value::<CreatedVolume>(raw.clone())
+                    .map(|volume| (index.as_str(), volume))
             })
+            .transpose()
     }
 
     /// Builds the snapshot `power_on_if_needed` consumes.
     ///
     /// Borrows rather than consumes because the volumes map is still needed
-    /// for root capture when the snapshot is used.
+    /// for root capture when the snapshot is used. A missing address stays
+    /// `None`, which the readiness poll treats as "not ready yet".
     ///
     /// For example, a stopped server offering `poweron` yields that state and
     /// action.
@@ -229,7 +157,7 @@ impl CreatedServer {
                 .cloned()
                 .map(Action::from)
                 .collect(),
-            public_ip: self.public_ip.as_ref().map(|ip| ip.address.clone()),
+            public_ip: self.public_ip.as_ref().and_then(|ip| ip.address.clone()),
         }
     }
 }
@@ -343,33 +271,53 @@ impl ScalewayBackend {
             })?;
 
         let status = response.status();
-        let body = response.bytes().await.map_err(|err| {
-            let message = if status.is_success() {
-                format!(
-                    "the provider reported {status} but its response body could not be read \
-                     ({err}); a server may exist and was not cleaned up"
-                )
-            } else {
-                err.to_string()
-            };
-            ScalewayBackendError::Provider { message }
-        })?;
+        let (body, read_error) = Self::read_body(response).await;
 
-        if status.is_success() {
-            return self.finish_create_response(request, &body).await;
+        if !status.is_success() {
+            return Err(Self::rejected_create_error(request, &body));
         }
 
-        let message = String::from_utf8_lossy(&body).into_owned();
-        if let Ok(api_err) = serde_json::from_slice::<scaleway_rs::ScalewayApiError>(&body)
+        // On a success status the provider may have created a server, and the
+        // bytes received before a read failure can still name it, so the same
+        // recovery runs whether or not the read completed.
+        if let Some(err) = read_error {
+            return Err(self
+                .finish_interrupted_create_response(request, &body, &err)
+                .await);
+        }
+
+        self.finish_create_response(request, &body).await
+    }
+
+    /// Reads a response body, keeping every byte received before a failure.
+    ///
+    /// `Response::bytes` discards whatever arrived before an interrupted read,
+    /// which would lose a server identifier that had already been received. The
+    /// chunk loop keeps those bytes and reports the failure separately.
+    async fn read_body(mut response: reqwest::Response) -> (Vec<u8>, Option<String>) {
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                Ok(None) => return (body, None),
+                Err(error) => return (body, Some(error.to_string())),
+            }
+        }
+    }
+
+    /// Turns a non-success create response into the matching error.
+    fn rejected_create_error(request: &InstanceRequest, body: &[u8]) -> ScalewayBackendError {
+        let message = String::from_utf8_lossy(body).into_owned();
+        if let Ok(api_err) = serde_json::from_slice::<scaleway_rs::ScalewayApiError>(body)
             && Self::is_instance_type_error(&api_err, request)
         {
-            return Err(ScalewayBackendError::InstanceTypeUnavailable {
+            return ScalewayBackendError::InstanceTypeUnavailable {
                 instance_type: request.instance_type.clone(),
                 zone: request.zone.clone(),
-            });
+            };
         }
 
-        Err(ScalewayBackendError::Rejected { message })
+        ScalewayBackendError::Rejected { message }
     }
 }
 

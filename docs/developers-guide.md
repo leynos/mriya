@@ -242,7 +242,10 @@ user-data `PATCH` to `user_data/cloud-init`, the volume `POST`, and the
 attachment `PATCH` that both attach and detach send. The rollback's
 stopped-state polling reuses the paginated list `GET`, so it reaches the same
 stub. Those tests exercise the backend's `create`, `wait_for_ready`, `destroy`,
-and volume paths, including the SDK's full server response type, authentication
+and volume paths through the local minimal response model rather than the SDK's
+full server response type: the model requires only the fields the lifecycle
+reads, keeps volume entries as raw JSON until one is selected, and tolerates a
+missing volume `name` or a null size. They also cover the authentication
 header, query parameters, pagination, and provider error handling. A loopback
 SSH listener covers readiness through the SSH check. The shared HTTP client
 applies a 30-second per-request timeout to these calls; the SDK's own helpers
@@ -264,13 +267,18 @@ response.
 The loopback stub exposes a `CapturedRequest` newtype with `raw_body` and
 `header` accessors. Headers are selected with the typed `RequestHeader` enum
 (`AuthToken`, `ContentType`), so a plain-text user-data body is asserted
-verbatim instead of being parsed as JSON.
+verbatim instead of being parsed as JSON. `Reply::new` builds an ordinary
+scripted response, and `Reply::interrupted(n)` advertises `n` more bytes than
+it sends so a case can prove the backend keeps the bytes received before a body
+read fails. The fixture directory under
+`src/scaleway/lifecycle/tests/fixtures/` holds the synthetic and reconstructed
+SBS-shaped responses, with capture provenance and the refresh procedure in its
+README.
 
-Image lookup is the one remaining SDK helper that does not honour
-`instance_api_base`: `resolve_image_id` calls
-`ScalewayListInstanceImagesBuilder`, which hard-codes the production host. That
-path is covered by the pure selection and filtering cases rather than by a
-loopback script.
+Image lookup also honours `instance_api_base`: `resolve_image_id` reads every
+page of the label-and-architecture query through the shared HTTP boundary, so
+the loopback stub covers the request path as well as the pure selection and
+filtering cases.
 
 ### Behavioural test support
 
@@ -452,6 +460,60 @@ distinct boundary, and each publishes only what its parent needs:
   text, and maps a transport failure to `Provider`. Keeping the upload out of
   `create.rs` is what lets the create body stay free of the keys the provider
   rejects.
+
+- `src/scaleway/lifecycle/create_request.rs` holds the create-request bodies:
+  `CreateServerRequest`, which carries only the fields the provider accepts, and
+  `CreateBootVolume::from_plan`. `create.rs` builds them; separating the
+  request shape from the response model lets the latter evolve for SBS-rooted
+  responses without changing the wire contract.
+
+- `src/scaleway/lifecycle/server_id.rs` owns recovery of `server.id` from a
+  create response that cannot be decoded. It streams the document, records the
+  identifier as soon as it completes, and returns a value only when exactly one
+  `server` object carries exactly one `id` field with one usable path segment.
+  `is_usable_server_id` is the shared rule; blank, padded, ambiguous or unsafe
+  values are unrecoverable, so no DELETE is aimed at them.
+
+- `src/scaleway/unreadable_create.rs` defines
+  `UnreadableCreateResponseDetails`, the boxed payload of the
+  `ScalewayBackendError::UnreadableCreateResponse` variant. It carries the
+  recovered `server_id`, `zone`, decoding `message`, optional
+  `teardown_failure`, and the decoding error as `source`, and is re-exported
+  from the crate root.
+
+- `src/scaleway/boot_volume_mismatch.rs` holds `BootVolumeMismatchDetails` and
+  its conversion from the domain's `BootVolumeMismatch`, moved out of
+  `error.rs` to keep the error enum inside the module budget. The rendering
+  keeps the provider identifiers and report units used in operator messages.
+
+- `src/scaleway/lifecycle/create_response.rs` keeps the two side-effecting
+  hand-offs: `finish_create_response` for a body that was read, and
+  `finish_interrupted_create_response` for a success response whose body read
+  failed part-way. Both emit one uncertain allocation before the best-effort
+  DELETE, and the error keeps the decoding failure as its source.
+
+- `null_as_default` in `src/scaleway/lifecycle/mod.rs` is the shared serde
+  helper that reads a missing or null field as its default. It is used only for
+  fields with a safe default; `id` and `state` stay required.
+
+- `src/scaleway/lifecycle/root_capture.rs` decodes only the selected boot
+  entry. A selected entry that cannot be decoded maps to `BootVolumeInvalid`; a
+  response with no boot entry maps to `BootVolumeMismatch::Missing`. The
+  failure happens after the handle exists, so the create compensation path
+  attempts to delete the server. That delete is best-effort: a failed DELETE is
+  reported as a cleanup failure and the server can remain.
+
+- `src/scaleway/lifecycle/volume_detach.rs` decodes only index `"0"`. An
+  absent entry returns `VolumeNotFound`; a malformed one returns
+  `BootVolumeInvalid` with the decoding reason. Both stop before the PATCH, so
+  an unexpected shape cannot clear every index or be misreported as absence.
+
+- `CreatedServer` in `src/scaleway/lifecycle/create.rs` holds `volumes` as raw
+  `serde_json::Value` entries. `boot_volume()` selects the first entry with
+  `boot: true`, otherwise index `"0"`, and returns a `Result`: it decodes only
+  the selected entry and reports a malformed one. `CreatedPublicIp.address` is
+  an `Option<String>`, so a routed response without an address maps to no
+  address.
 
 - `src/janitor/scw.rs` holds the `scw` command runner, JSON list parsing, and
   the four resource operations `list_servers`, `delete_server`, `list_volumes`,
@@ -961,11 +1023,13 @@ supplying the documented defaults so the cases read no process environment.
 
 - A test is warned after 60 s and terminated after five warning periods
   (300 s); the whole run is bounded at 30 minutes.
-- The `cli_run`, `cli_smoke`, `cloud_init_behaviour` and
-  `instance_overrides_behaviour` binaries start a child Cargo, which contends
-  for the package-cache lock and for build parallelism, so they run one at a
-  time in the `nested-cargo-builds` group. Each gets ten warning periods (600
-  s), because a cold build looks like a hang.
+- The `cli_run`, `cli_smoke`, `cloud_init_behaviour`,
+  `instance_overrides_behaviour`, `feature_gate_contract` and `ui` binaries
+  start a child Cargo, which contends for the package-cache lock and for build
+  parallelism, so they run one at a time in the `nested-cargo-builds` group.
+  Each gets twenty warning periods (1,200 s), because a cold build looks like a
+  hang and a nested build can wait behind a shared compiler-admission queue
+  before it starts.
 - Documentation tests are outside nextest's limits: `make test` runs them
   separately with `cargo test --doc`, and the coverage action does the same.
 

@@ -22,20 +22,10 @@ use crate::{
 const USER_DATA: &str = "#cloud-config\npackages:\n  - jq\n";
 
 /// The empty 2xx response the endpoint documents.
-fn accepted() -> Reply {
-    Reply {
-        status: 204,
-        body: String::new(),
-    }
-}
+fn accepted() -> Reply { Reply::new(204, String::new()) }
 
 /// A provider rejection carrying a JSON message.
-fn rejected() -> Reply {
-    Reply {
-        status: 400,
-        body: String::from(r#"{"message":"invalid user data"}"#),
-    }
-}
+fn rejected() -> Reply { Reply::new(400, String::from(r#"{"message":"invalid user data"}"#)) }
 
 /// Scenario: uploading user-data to a created instance.
 ///
@@ -110,10 +100,7 @@ async fn upload_reports_an_empty_rejection(
     backend_fixture: ScalewayBackend,
     handle: InstanceHandle,
 ) -> Result<()> {
-    let empty = Reply {
-        status: 400,
-        body: String::new(),
-    };
+    let empty = Reply::new(400, String::new());
     let (result, _) = with_stub(backend_fixture, vec![empty], async |backend| {
         backend.set_cloud_init_user_data(&handle, USER_DATA).await
     })
