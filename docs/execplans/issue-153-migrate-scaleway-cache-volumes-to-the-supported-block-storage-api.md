@@ -1179,8 +1179,11 @@ exceptions and the precedence that applies. The Unix-only CLI example test is
 platform-guarded. The migration contract tests were split into
 `cache_migration_manifest_test.py`, `cache_migration_transfer_test.py` and
 `cache_migration_support.py` so each file stays under 400 lines; all 15
-contracts pass. The Release dry run failed while downloading cargo-binstall for
-aarch64 with `curl: (22) ... error: 618`, an external download failure, and the
+contracts pass. The create-failure cleanup methods moved to
+`lifecycle/create_cleanup.rs`, and the two create-power server fixtures share
+one constructor, restoring both the Whitaker module budget and the CodeScene
+delta. The Release dry run failed while downloading cargo-binstall for aarch64
+with `curl: (22) ... error: 618`, an external download failure, and the
 dependent builds were cancelled; the next head re-runs it. Native macOS ACL
 clearing remains tracked in issue #305 and needs a maintainer decision before
 the assessments can call it resolved.

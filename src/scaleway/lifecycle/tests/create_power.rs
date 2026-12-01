@@ -35,22 +35,29 @@ fn request_with_cache() -> InstanceRequest {
         .expect("a complete request should build")
 }
 
-/// A stopped local-server response that the provider will power on.
-fn power_on_server() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
+/// A stopped local-server response carrying exactly `volumes`.
+fn server_with_volumes(
+    volumes: serde_json::Value,
+) -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
     serde_json::from_value(serde_json::json!({
         "id": "srv-1",
         "state": "stopped",
         "allowed_actions": ["poweron"],
-        "volumes": {
-            "0": {
-                "id": "vol-root",
-                "size": 20_000_000_000_u64,
-                "volume_type": "l_ssd",
-                "boot": true,
-            }
+        "volumes": volumes,
+    }))
+    .context("the server fixture should decode")
+}
+
+/// A stopped local-server response that the provider will power on.
+fn power_on_server() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
+    server_with_volumes(serde_json::json!({
+        "0": {
+            "id": "vol-root",
+            "size": 20_000_000_000_u64,
+            "volume_type": "l_ssd",
+            "boot": true,
         }
     }))
-    .context("the power-on fixture should decode")
 }
 
 /// A create response whose boot-flagged root sits at index "1".
@@ -59,20 +66,14 @@ fn power_on_server() -> Result<crate::scaleway::lifecycle::create::CreatedServer
 /// created instance; the attachment baseline must still refuse it because the
 /// later detach check requires index "0".
 fn root_outside_index_zero() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
-    serde_json::from_value(serde_json::json!({
-        "id": "srv-1",
-        "state": "stopped",
-        "allowed_actions": ["poweron"],
-        "volumes": {
-            "1": {
-                "id": "vol-root",
-                "size": 20_000_000_000_u64,
-                "volume_type": "l_ssd",
-                "boot": true,
-            }
+    server_with_volumes(serde_json::json!({
+        "1": {
+            "id": "vol-root",
+            "size": 20_000_000_000_u64,
+            "volume_type": "l_ssd",
+            "boot": true,
         }
     }))
-    .context("the misplaced-root fixture should decode")
 }
 
 /// The 20 GB local plan the fixture's root matches.
