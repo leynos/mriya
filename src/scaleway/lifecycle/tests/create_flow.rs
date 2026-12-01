@@ -16,7 +16,7 @@ use super::{
     http_stub::{Reply, request_url, with_stub},
 };
 use crate::{
-    backend::{Backend, InstanceRequest},
+    backend::{Backend, InstanceHandle, InstanceRequest},
     bench::lifecycle::{LifecycleEvent, RecordingSink},
     boot_volume::{BootVolumeRequest, BootVolumeType},
     scaleway::{ScalewayBackend, ScalewayBackendError},
@@ -189,21 +189,42 @@ async fn create_returns_a_handle_for_the_recorded_sbs_root(
 
     let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
     let handle = result?;
+    assert_recorded_handle(&handle);
+    assert_verified_sbs_root(&handle);
+    assert_create_request(&requests);
+    assert_one_created_event(&events);
+    Ok(())
+}
+
+/// Asserts the handle names the recorded server in the request zone.
+fn assert_recorded_handle(handle: &InstanceHandle) {
     assert_eq!(handle.id, "srv-sbs-recorded");
     assert_eq!(handle.zone, REQUEST_ZONE);
+}
+
+/// Asserts the handle carries the verified SBS root.
+fn assert_verified_sbs_root(handle: &InstanceHandle) {
     let allocation = handle
         .boot_volume
-        .context("the handle should carry the verified boot allocation")?;
+        .as_ref()
+        .expect("the handle should carry the verified boot allocation");
     assert_eq!(allocation.root.id, "vol-sbs-root-recorded");
     assert_eq!(allocation.root.volume_type, BootVolumeType::Sbs);
     assert_eq!(allocation.root.size_bytes, 20_000_000_000);
+}
 
+/// Asserts the fourth request is the create POST for the request zone.
+fn assert_create_request(requests: &[String]) {
     assert_eq!(requests.len(), 6);
-    let create = requests.get(3).context("create request missing")?;
+    let create = requests.get(3).expect("create request missing");
     assert_eq!(
-        request_url(create)?.path(),
+        request_url(create).expect("create request URL").path(),
         "/instance/v1/zones/fr-par-2/servers"
     );
+}
+
+/// Asserts the sink reported exactly the created server.
+fn assert_one_created_event(events: &[LifecycleEvent]) {
     assert_eq!(
         events,
         vec![LifecycleEvent::ResourceCreated {
@@ -213,7 +234,6 @@ async fn create_returns_a_handle_for_the_recorded_sbs_root(
             product: String::from("DEV1-S"),
         }]
     );
-    Ok(())
 }
 
 /// Scenario: the provider creates a server but answers with a body that does
