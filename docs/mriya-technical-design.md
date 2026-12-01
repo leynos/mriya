@@ -452,10 +452,13 @@ and recorded in a versioned JSON manifest.
 - **Canonical digest.** The staged tree is walked without following symlinks.
   Entries are sorted by raw path bytes and encoded as JSON; the digest is
   SHA-256 over that encoding. Each entry records its kind, Unix mode, size, the
-  SHA-256 of a regular file, and a symlink's target. A name that is not valid
-  UTF-8 is recorded as lowercase hex with `path_is_hex` set, so the digest is
-  lossless for every tree. Present top-level lockfiles and toolchain files are
-  recorded separately as pinned inputs.
+  SHA-256 of a regular file, and a symlink's target. A path that is valid UTF-8
+  is recorded as text and any other path as lowercase hex with `path_is_hex`
+  set; a symlink target follows the same rule with `target_is_hex`. Present
+  top-level lockfiles and toolchain files are recorded separately as pinned
+  inputs. The encoding is lossless on Unix. On other platforms,
+  `src/provenance/path.rs` falls back to `to_string_lossy()`, so distinct
+  invalid-Unicode names can collapse to one text path and share digest input.
 - **Exact transfer.** The staged tree is sent with `rsync -az --delete`,
   `.git/` excluded, and **no** `.gitignore` filter: the tree is already the
   filtered result, and re-filtering could drop a committed file that

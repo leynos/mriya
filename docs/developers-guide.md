@@ -515,13 +515,46 @@ distinct boundary, and each publishes only what its parent needs:
   an `Option<String>`, so a routed response without an address maps to no
   address.
 
-- `src/janitor/scw.rs` holds the `scw` command runner, JSON list parsing, and
-  the four resource operations `list_servers`, `delete_server`, `list_volumes`,
-  and `delete_volume`, all `pub(super)`. `janitor/mod.rs` keeps the sweep
-  policy and re-exports nothing, so a caller still reaches a sweep only through
-  `Janitor`. The delete operations take their zone from the listed resource
-  rather than from configuration, which is what lets one sweep remove a server
-  and a volume that report different zones.
+- `src/janitor/scw/mod.rs` holds the `scw` command runner, JSON list decoding,
+  the server operations, and `decode_server_volumes`. The Block Storage and
+  local volume operations live in `src/janitor/scw/volume.rs`. The operations
+  are `pub(super)` or `pub(in crate::janitor)`. `janitor/mod.rs` keeps the
+  sweep policy and re-exports nothing, so a caller still reaches a sweep only
+  through `Janitor`. The delete operations take their zone from the listed
+  resource rather than from configuration, which is what lets one sweep remove
+  a server and a volume that report different zones.
+
+- `src/janitor/config.rs` validates the inputs for the two sweep modes: a
+  test-run sweep needs a run identifier, while an expiry sweep does not.
+  `src/janitor/expired/` implements the expiry sweep in `mod.rs` and its
+  orphan-volume reclamation in `reclaim.rs`.
+
+- `src/provenance/` owns source identity and the run manifest. `staging.rs`
+  freezes a working tree, `ref_stage.rs` materializes a committed ref,
+  `digest.rs` computes the canonical tree digest, `git.rs` reads Git identity,
+  `manifest.rs` defines the versioned schema, and `writer.rs` writes it
+  atomically with owner-only permissions.
+
+- `src/commands/` holds the CLI commands: `run.rs`, `compare.rs` and `init.rs`,
+  with `mod.rs` carrying the helpers they share, such as backend and syncer
+  construction, the run gate, expiry application and manifest writing.
+
+- `src/run/compare.rs` runs the paired comparison on one instance, with
+  `compare_prepare.rs` for allocation and arm transfer and `compare_finish.rs`
+  for teardown and its recorded outcome; `compare_support.rs` holds their
+  shared values and helpers. `src/run/gate.rs` owns `Cancellation`, `RunGate`
+  and `RunStop`, the declared-lifetime and signal gate checked between
+  lifecycle steps. `src/run/record.rs` writes run facts into the manifest, and
+  `src/run/schedule.rs` is the pure alternating arm schedule. Run orchestration
+  is driven by `RunInputs`: `RunOrchestrator::execute` and `execute_observed`
+  take `&RunInputs`, and `RunInputs.staged` selects exact (checksum) transfer
+  for a staged tree.
+
+- `src/sync/syncer.rs` owns the rsync transfer policy and destination
+  construction. `src/sync/remote.rs` owns SSH execution, the lifetime bound and
+  the cache-routing preamble, while `src/sync/types/deadline.rs` and
+  `src/sync/types/streaming.rs` hold the deadline-bounded runner and the
+  stream-forwarding machinery it uses.
 - `src/init/request.rs` holds `InitRequest`, the value that describes a
   volume preparation, and `VolumeIdSource`, the required statement of where the
   volume ID comes from (`None`, `File`, or `Environment(value)`). The module

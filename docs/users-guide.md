@@ -233,10 +233,22 @@ other caches remain shared; the manifest records that cache configuration.
 ### Bounded lifetimes
 
 `max_lifetime_minutes` (default 120, valid 1–1440) bounds every run and
-comparison. Set it in `[scaleway]` or through `SCW_MAX_LIFETIME_MINUTES`, or
-override it for one invocation with `--max-lifetime-minutes`. Before
-provisioning, Mriya computes an expiry and a run identifier and sends them as
-`mriya-expires-<unix-seconds>` and `mriya-run-<id>` tags.
+comparison. Set the root-level key in `mriya.toml`, or through
+`SCW_MAX_LIFETIME_MINUTES`, or override it for one invocation with
+`--max-lifetime-minutes`:
+
+```toml
+max_lifetime_minutes = 60
+```
+
+Before provisioning, Mriya computes a local cancellation deadline and a run
+identifier. The manifest records that deadline as `expires_at_unix_seconds`,
+and the process gate enforces it. The provider expiry tag is later: the backend
+writes the `mriya-expires-<unix-seconds>` tag as the local expiry plus
+`EXPIRY_TAG_GRACE_SECONDS` (600 seconds), so the tag is ten minutes later than
+the requested expiry and expiry-based cleanup becomes eligible ten minutes
+after the requested expiry. The run identifier is sent as an `mriya-run-<id>`
+tag.
 
 The local process stops at the next lifecycle step once the lifetime expires or
 `Ctrl-C`/`SIGTERM` arrives, then tears the instance down and records `expired`
