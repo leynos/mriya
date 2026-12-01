@@ -9,7 +9,7 @@
 use super::super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
-    scaleway::lifecycle::create_model::{CreateServerResponse, CreatedServer},
+    scaleway::lifecycle::created_server::{CreateServerResponse, CreatedServer},
     teardown::append_teardown_note,
 };
 

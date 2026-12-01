@@ -1,6 +1,7 @@
 //! Scaleway backend implementation of the instance lifecycle.
 
 mod backend_impl;
+mod create_flow;
 mod error;
 mod lifecycle;
 mod types;

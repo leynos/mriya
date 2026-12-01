@@ -16,7 +16,7 @@ use crate::{
     boot_volume::{BootVolumePlan, ImageStorage},
     scaleway::lifecycle::{
         boot_plan::{ImageFacts, Resolution, resolve_boot_volume},
-        create_model::CreatedServer,
+        created_server::CreatedServer,
     },
     teardown::append_teardown_note,
 };

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::super::{BootVolumeMismatchDetails, ScalewayBackend, ScalewayBackendError};
 use crate::{
     boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeType, RootVolume},
-    scaleway::lifecycle::create_model::CreatedServer,
+    scaleway::lifecycle::created_server::CreatedServer,
 };
 
 /// The subset of a Block Storage volume that root capture reads.

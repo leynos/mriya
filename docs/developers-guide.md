@@ -236,16 +236,35 @@ different observation orderings. This is sampled coverage, not a formal proof.
 The private `instance_api_base` field defaults to Scaleway's official Instance
 API. Tests replace it with a loopback HTTP script; every Instance API path the
 backend formats itself uses it: the single-instance `GET`, the paginated list
-and snapshot `GET`, instance `DELETE`, power-on `POST`, server `POST` during
-creation, the volume `POST`, and the attachment `PATCH` that both attach and
-detach send. Those tests exercise the backend's `create`, `wait_for_ready`,
-`destroy`, and volume paths, including the SDK's full server response type,
-authentication header, query parameters, pagination, and provider error
-handling. A loopback SSH listener covers readiness through the SSH check. The
-shared HTTP client applies a 30-second per-request timeout to these calls; the
-SDK's own helpers apply none, so a detachment read that stays on the SDK could
-wait indefinitely. The base URL is an internal test seam, not a user
-configuration option.
+and snapshot `GET`, instance `DELETE`, the lifecycle action `POST` used for
+power-on and the rollback's power-off, server `POST` during creation, the
+user-data `PATCH` to `user_data/cloud-init`, the volume `POST`, and the
+attachment `PATCH` that both attach and detach send. The rollback's
+stopped-state polling reuses the paginated list `GET`, so it reaches the same
+stub. Those tests exercise the backend's `create`, `wait_for_ready`, `destroy`,
+and volume paths, including the SDK's full server response type, authentication
+header, query parameters, pagination, and provider error handling. A loopback
+SSH listener covers readiness through the SSH check. The shared HTTP client
+applies a 30-second per-request timeout to these calls; the SDK's own helpers
+apply none, so a detachment read that stays on the SDK could wait indefinitely.
+The base URL is an internal test seam, not a user configuration option.
+
+Configured user-data is uploaded after creation and before cache attachment and
+power-on. A rejected upload on a create response that is already `stopped`
+skips shutdown and deletes the server directly. If the create response is not
+`stopped`, the rollback selects a provider-advertised `poweroff` (preferred) or
+`stop` action and polls `wait_until_stopped`: `ShutdownOutcome::Stopped` leads
+to the delete and a disappearance poll, while `ShutdownOutcome::Gone` returns
+without sending a DELETE. If no stop action is advertised or the wait times
+out, no delete is sent and `UserDataRollbackFailed` preserves both the
+user-data failure and the cleanup failure. Do not assume every non-stopped
+state is `running`; the state and advertised actions come from the create
+response.
+
+The loopback stub exposes a `CapturedRequest` newtype with `raw_body` and
+`header` accessors. Headers are selected with the typed `RequestHeader` enum
+(`AuthToken`, `ContentType`), so a plain-text user-data body is asserted
+verbatim instead of being parsed as JSON.
 
 Image lookup is the one remaining SDK helper that does not honour
 `instance_api_base`: `resolve_image_id` calls
@@ -273,6 +292,14 @@ item only one suite needs belongs in that suite.
   `instance_overrides` suites both need beyond that: the step-parameter
   newtypes and `check_run_failed_with`, whose failure message reports both
   streams so a run that fails before writing to stderr still explains itself.
+- `tests/common/operand_source.rs` supplies the option-shaped source fixture
+  (`option_shaped_source`, `OptionShapedSource`) and the operand-terminator
+  assertions (`assert_operands_follow_terminator` and
+  `assert_remote_operands_follow_terminator`) shared by
+  `tests/sync/rsync_operands.rs` and `tests/run/rsync_operands.rs`. It creates a
+  `-e`-prefixed directory in the process working directory with a marker file,
+  and its assertions require `--` immediately before the source and destination
+  operands, including the ordering of the remote `--rsh` option.
 - `tests/sync/rsync_simulator.rs` derives `RsyncFlags` from the real argument
   vector the sync code built. `--delete` and `--filter=:- .gitignore` are
   matched exactly, so a scenario fails when production stops passing either
@@ -395,8 +422,8 @@ case, without touching the process environment.
 
 ### Internal module boundaries
 
-Three sibling modules exist to keep their parents inside the 400-line budget
-without changing behaviour, and each publishes only what its parent needs:
+Sibling modules keep their parents inside the 400-line budget or separate a
+distinct boundary, and each publishes only what its parent needs:
 
 - `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
   `parse_override` trims a command-line override and rejects a blank one,
@@ -411,6 +438,14 @@ without changing behaviour, and each publishes only what its parent needs:
   are reachable from the real run path, unlike the test-backdoor scaffolding
   below, so they are **not** listed in `.cargo/mutants.toml`: an exclusion
   there would hide mutants a production path can reach.
+
+- `src/scaleway/lifecycle/user_data.rs` owns the separate cloud-init upload.
+  It sends the caller's payload verbatim with `Content-Type: text/plain` to the
+  v1 `user_data/cloud-init` endpoint, accepts any 2xx without reading the body,
+  maps a non-2xx response to `UserDataFailed` with the instance and response
+  text, and maps a transport failure to `Provider`. Keeping the upload out of
+  `create.rs` is what lets the create body stay free of the keys the provider
+  rejects.
 
 - `src/janitor/scw.rs` holds the `scw` command runner, JSON list parsing, and
   the four resource operations `list_servers`, `delete_server`, `list_volumes`,

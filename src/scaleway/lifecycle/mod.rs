@@ -5,14 +5,15 @@ use std::{sync::LazyLock, time::Duration};
 mod boot_capture;
 mod boot_plan;
 mod create;
-mod create_model;
 mod create_response;
+mod created_server;
 mod http;
 mod image;
 mod image_model;
 mod image_source;
 mod products;
 mod root_capture;
+mod user_data;
 mod volume_attach;
 mod volume_create;
 mod volume_detach;
@@ -20,8 +21,9 @@ mod wait;
 
 #[cfg(test)]
 pub(super) use boot_capture::CreateFailure;
-pub(super) use boot_capture::CreatedInstance;
-pub(super) use create_model::CreatedServer;
+pub(super) use boot_capture::{CreatedInstance, ResolvedBoot};
+pub(super) use created_server::CreatedServer;
+pub(super) use wait::ShutdownOutcome;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
 

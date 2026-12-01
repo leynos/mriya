@@ -8,16 +8,8 @@
 
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
-    backend::{
-        Backend,
-        BackendFuture,
-        InstanceHandle,
-        InstanceNetworking,
-        InstanceRequest,
-        ProvisionedDetails,
-    },
+    backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
     boot_volume::BootVolumePlan,
-    scaleway::lifecycle::CreatedInstance,
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
@@ -41,52 +33,7 @@ impl Backend for ScalewayBackend {
             // so a provider change between the two calls can still alter the
             // plan or fail the create.
             let resolved = self.resolve_plan_and_image(request).await?;
-            let submitted_image_id = resolved.image_id.clone();
-            let plan = resolved.plan;
-
-            let server = self
-                .create_instance_stopped_observed(request, &submitted_image_id, &plan)
-                .await?;
-
-            let handle = InstanceHandle {
-                id: server.id.clone(),
-                zone: request.zone.clone(),
-                boot_volume: None,
-                provisioned: Some(ProvisionedDetails {
-                    submitted_image_id: Some(submitted_image_id),
-                    provider_image_id: server.image.as_ref().map(|image| image.id.clone()),
-                    provider_image_name: server.image.as_ref().and_then(|image| image.name.clone()),
-                    reported_commercial_type: server.commercial_type.clone(),
-                }),
-            };
-
-            // A server that exists but cannot be finished is still a resource
-            // that will bill. Report the failure as an uncertain allocation so
-            // the benchmark records an identifier to look for, then attempt
-            // cleanup before returning the original reason.
-            let created = CreatedInstance {
-                request,
-                server: &server,
-                plan: &plan,
-                handle,
-            };
-            match self.finish_created_server(created).await {
-                Ok(finished) => Ok(finished),
-                Err(failure) => {
-                    self.notify_lifecycle(
-                        &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
-                            provider: String::from(PROVIDER_NAME),
-                            location: failure.handle.zone.clone(),
-                            reason: format!(
-                                "instance {} was created but could not be finished: {}",
-                                failure.handle.id, failure.error
-                            ),
-                            resource_id: Some(failure.handle.id.clone()),
-                        },
-                    );
-                    Err(self.clean_up_after_failed_create(failure).await)
-                }
-            }
+            self.create_with_resolved_image(request, &resolved).await
         })
     }
 
@@ -169,39 +116,7 @@ pub(super) const fn may_have_created(err: &ScalewayBackendError) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Tests for allocation-uncertainty classification.
-
-    use super::{ScalewayBackendError, may_have_created};
-
-    #[test]
-    fn only_an_uncertain_provider_failure_may_have_created_a_resource() {
-        assert!(may_have_created(&ScalewayBackendError::Provider {
-            message: String::from("connection reset"),
-        }));
-    }
-
-    #[test]
-    fn a_validation_rejection_cannot_have_created_a_resource() {
-        assert!(!may_have_created(&ScalewayBackendError::Validation(
-            String::from("zone")
-        )));
-        assert!(!may_have_created(&ScalewayBackendError::Rejected {
-            message: String::from("no such image"),
-        }));
-        assert!(!may_have_created(
-            &ScalewayBackendError::InstanceTypeUnavailable {
-                instance_type: String::from("DEV1-XL"),
-                zone: String::from("fr-par-1"),
-            }
-        ));
-    }
-
-    #[test]
-    fn a_definite_rejection_says_the_provider_refused() {
-        let error = ScalewayBackendError::Rejected {
-            message: String::from("no such image"),
-        };
-        assert!(error.to_string().contains("rejected"), "{error}");
-    }
-}
+#[path = "backend_impl_tests.rs"]
+mod tests;
+// weave: run 'weave explain src/scaleway/backend_impl.rs' for per-hunk detail, 'weave check' to
+// verify your resolution

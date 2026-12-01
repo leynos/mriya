@@ -2,9 +2,10 @@
 //! API.
 //!
 //! Creation must reach the substitutable API base rather than the SDK's
-//! hard-coded production host, and the server it posts must start stopped so
-//! cloud-init user-data is in place before first boot. A hard-coded base or a
-//! dropped `stopped` flag therefore fails here instead of in a live account.
+//! hard-coded production host, and the body must contain only fields the
+//! provider accepts. A hard-coded base, a reintroduced `stopped` flag, or a
+//! `cloud_init` payload smuggled into the create body therefore fails here
+//! instead of in a live account.
 
 use anyhow::{Context, Result};
 use rstest::rstest;
@@ -49,11 +50,11 @@ fn local_plan() -> BootVolumePlan {
 /// Scenario: creating an instance before its cache volume is attached.
 ///
 /// Invariant: the POST targets the configured zone on the substitutable base
-/// and sends a stopped server tagged as ephemeral, and the provider's server
-/// is returned to the caller.
+/// and sends only accepted fields, tagged as ephemeral, and the provider's
+/// server is returned to the caller.
 #[rstest]
 #[tokio::test]
-async fn create_instance_stopped_posts_a_stopped_server(
+async fn create_instance_stopped_posts_the_accepted_fields(
     backend_fixture: ScalewayBackend,
     base_request: InstanceRequest,
 ) -> Result<()> {
@@ -96,7 +97,6 @@ async fn create_instance_stopped_posts_a_stopped_server(
             "routed_ip_enabled": true,
             "dynamic_ip_required": true,
             "tags": ["mriya", "ephemeral"],
-            "stopped": true,
             "volumes": {
                 "0": {
                     "volume_type": "l_ssd",
@@ -105,6 +105,48 @@ async fn create_instance_stopped_posts_a_stopped_server(
                 }
             },
         })
+    );
+    assert!(
+        body.get("stopped").is_none(),
+        "the provider rejects `stopped` on the create body: {body}"
+    );
+    assert!(
+        body.get("cloud_init").is_none(),
+        "the provider rejects `cloud_init` on the create body: {body}"
+    );
+    Ok(())
+}
+
+/// Scenario: a request configured with cloud-init reaches the create call.
+///
+/// Invariant: the create body still carries neither `stopped` nor
+/// `cloud_init`; the payload is uploaded by the separate user-data call that
+/// the workflow tests cover, never smuggled into the create request.
+#[rstest]
+#[tokio::test]
+async fn create_instance_stopped_keeps_user_data_out_of_the_body(
+    backend_fixture: ScalewayBackend,
+    mut base_request: InstanceRequest,
+) -> Result<()> {
+    base_request.cloud_init_user_data = Some(String::from("#cloud-config\npackages: [jq]\n"));
+
+    let (result, requests) =
+        with_stub(backend_fixture, vec![created_instance()], async |backend| {
+            backend
+                .create_instance_stopped(&base_request, "img-test", &local_plan())
+                .await
+        })
+        .await?;
+    result?;
+
+    let body = request_body(only_request(&requests)?)?;
+    assert!(
+        body.get("stopped").is_none(),
+        "the provider rejects `stopped` on the create body: {body}"
+    );
+    assert!(
+        body.get("cloud_init").is_none(),
+        "the provider rejects `cloud_init` on the create body: {body}"
     );
     Ok(())
 }
