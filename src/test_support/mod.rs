@@ -113,6 +113,13 @@ impl ScriptedRunner {
     #[must_use]
     pub fn invocations(&self) -> Vec<CommandInvocation> { self.invocations.borrow().clone() }
 
+    /// Keeps only the first `count` queued responses.
+    ///
+    /// A scenario that scripts a later failure can call this to discard
+    /// responses queued for steps that the failure prevents, making the
+    /// scenario independent of the order in which its Givens run.
+    pub fn truncate_responses(&self, count: usize) { self.responses.borrow_mut().truncate(count); }
+
     /// Pushes a successful exit status.
     pub fn push_success(&self) {
         self.responses

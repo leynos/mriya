@@ -23,16 +23,19 @@ fn cache_directory_creation_fails(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
     let mut run_context = run_context_result?;
-    // The mount response is queued first; this failure is consumed by the
-    // cache-directory command that follows it. The command after it never
-    // runs, so the scenario queues its unmount response immediately.
+    // The verified mount response is the only response this failure depends
+    // on. Dropping anything queued after it makes the scenario independent of
+    // whether the scripted exit step ran before this one; the directory and
+    // remote command never run, so their responses are replaced by this
+    // failure and the unmount that follows the failure.
+    run_context.runner.truncate_responses(1);
     run_context
         .runner
         .push_output(Some(1), "", "mkdir: permission denied");
     run_context.cache_directory_creation_failed = true;
     run_context
         .runner
-        .push_output(Some(0), "MRIYA_CACHE_STATUS=unmounted PATH=/mriya\n", "");
+        .push_output(Some(0), "MRIYA_CACHE_STATUS=unmounted\n", "");
     Ok(Ok(run_context))
 }
 

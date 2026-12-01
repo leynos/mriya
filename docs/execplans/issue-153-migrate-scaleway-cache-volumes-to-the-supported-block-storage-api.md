@@ -1079,3 +1079,22 @@ pre-merge checks. Architectures proposed by the pre-merge checks are proposed
 as follow-ups, not applied. The plan's own revision-40 note is included in the
 same commit, so the plan blob at this head is `03bb1aab` before this sentence
 and the follow-up commit records the final blob.
+
+Revision 42 (1 December 2026) records the second repair round at head `f4cd34e`
+and the order-independent directory-failure scenario that follows it.
+CodeRabbit confirmed 24 of the 38 inline findings outright and withdrew two
+(the SSH-255 classification and the claim that the test-local panic closures
+blocked `make lint`). The remaining points it raised were fixed: index `"0"`
+must name the root baseline before attach and detach, a 4xx create body read
+failure is not an uncertain allocation, typed formatter refusals keep their
+variant when stderr is present, the absence probe runs `test -e` as root,
+timeout budgets are truncated to integer milliseconds, a literal backslash is
+left unescaped in the rsync filter, a server reference without an ID falls back
+to the volume lookup, a forced write may require an absent prior value, the
+phase interrupt snapshot precedes status-file creation, the retained-volume
+error keeps its source chain, the teardown ID is compared with the created
+volume, and the temporary round-trip path refuses a colon. Regression tests
+cover the locale pin, the bounded reap, the terminated PTTYPE probe, the
+literal-backslash exclusion, and a directory-failure scenario whose Given runs
+after the exit-code step. macOS ACL support remains the recorded deferred
+follow-up.

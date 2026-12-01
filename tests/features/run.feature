@@ -129,6 +129,17 @@ Feature: Remote execution via mriya run
     And the run error reports no unusable unmount
     And the instance is destroyed
 
+  Scenario: Fail when the directory failure is scripted after the exit code
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command succeeds
+    And the scripted runner returns exit code "0"
+    And cache directory creation fails
+    When I orchestrate a remote run for "cargo build"
+    Then the run error kind is "cache-mount"
+    And the run error reports no unusable unmount
+    And the instance is destroyed
+
   Scenario: Allow disabling cache directory creation
     Given a ready backend and sync pipeline
     And cache directory creation is disabled
