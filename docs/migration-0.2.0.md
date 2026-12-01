@@ -23,9 +23,10 @@ Set the environment variables:
 
 The matching `boot_volume_type` and `boot_volume_size_gb` keys in `[scaleway]`
 are accepted by the schema but not yet read by the loader (issue #195); use the
-environment variables until that gap closes. The size unit is decimal
-gigabytes, not the binary gibibytes used by the cache volume's `volume_size_gb`
-setting; the two are not interchangeable.
+environment variables until that gap closes. Both the boot-volume size and the
+cache volume's `volume_size_gb` are counts of decimal gigabytes (10^9 bytes),
+but they are separate settings: the boot disk belongs to one instance and is
+not retained, while `default_volume_id` names a retained cache volume.
 
 A profile that names only one setting has the other defaulted, and the run
 output records which settings were defaulted. An impossible combination is
@@ -35,6 +36,24 @@ it creates a cache volume, so a bad boot configuration leaves no volume behind.
 The boot volume is not the retained cache volume: `default_volume_id` still
 names the cache, and a run reports the boot and cache allocations on separate
 lines.
+
+## Cache volumes move to Block Storage
+
+Scaleway retired the Instances API volume contract this project used for its
+cache. The cache is now created, looked up, waited on and deleted through the
+Block Storage v1 API, and attached to the instance with
+`volume_type: sbs_volume`.
+
+- A legacy `b_ssd` cache volume is refused. Migrate it before upgrading; see
+  [Migrating a legacy cache volume](cache-volume-migration.md).
+- The supported classes are `sbs_5k` (the default) and `sbs_15k`. Set
+  `MRIYA_INIT_VOLUME_TIER` or `[init].volume_tier`.
+- `volume_size_gb` and `MRIYA_INIT_VOLUME_SIZE_GB` count decimal gigabytes
+  (10^9 bytes), not binary gibibytes. The default is 20, the minimum is 5 GB
+  and the maximum is 15,000 GB; review any configured size.
+- `mriya init --force` replaces a configured volume only after the replacement
+  is ready. A legacy effective volume ID blocks replacement until its data is
+  migrated, even with `--force`.
 
 ## Install the pinned tools
 

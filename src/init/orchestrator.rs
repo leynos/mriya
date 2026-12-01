@@ -110,7 +110,9 @@ where
         let handle = self.provision_formatter(request, &volume).await?;
         self.teardown_formatter(&handle, &volume).await?;
 
-        let config_path = self.write_volume_id(&volume, request).await?;
+        let config_path = self
+            .write_volume_id(&volume, request, file_volume_id.as_deref())
+            .await?;
         let warning = Self::environment_override_warning(&volume, request);
 
         Ok(InitOutcome {
@@ -199,9 +201,21 @@ where
             }
         })?;
 
-        if report.status().is_success() {
+        // Only the formatter's own success token proves a format happened; a
+        // verified or unmounted record would come from a different script and
+        // must not be accepted here.
+        if report.status() == &cache_device::CacheDeviceStatus::Formatted {
             return Ok(());
         }
-        Err(FormatFailure::Report(report))
+        // Surface the formatter's own diagnostic, which it writes to stderr,
+        // so a failed `mkfs.ext4` reports why rather than only where.
+        let stderr = output.stderr.trim();
+        Err(if stderr.is_empty() {
+            FormatFailure::Report(report)
+        } else {
+            FormatFailure::Protocol {
+                message: format!("format failed: {}; stderr: {stderr}", report.describe()),
+            }
+        })
     }
 }

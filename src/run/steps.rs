@@ -25,6 +25,17 @@ struct MountTarget<'a> {
     device: &'a str,
 }
 
+/// A cache setup failure, carried until its observation has finished.
+///
+/// Teardown runs only after the cache-restore phase is closed, so the phase's
+/// duration never includes cleanup attributed to its own phase.
+struct MountFailure {
+    /// Human-readable description of the failure.
+    message: String,
+    /// Underlying sync error, when the failure came from the transport.
+    source: Option<crate::sync::SyncError>,
+}
+
 impl<B, R> RunOrchestrator<B, R>
 where
     B: crate::backend::Backend + VolumeBackend,
@@ -73,14 +84,19 @@ where
                 crate::bench::record::PhaseKind::CacheRestore,
             ));
         let started = std::time::Instant::now();
-        let result = self.mount_cache_volume(context, volume_id).await;
+        let result = self.mount_cache_volume(context, volume_id);
         self.observer
             .observe(crate::bench::observe::Observation::PhaseFinished {
                 phase: crate::bench::record::PhaseKind::CacheRestore,
                 duration: started.elapsed(),
                 succeeded: result.is_ok(),
             });
-        result.map(|device| Some(VerifiedCache { device }))
+        match result {
+            Ok(device) => Ok(Some(VerifiedCache { device })),
+            Err(failure) => Err(self
+                .cache_failure(context, failure.message, failure.source)
+                .await),
+        }
     }
 
     /// Mounts the configured cache volume and verifies the mount source.
@@ -98,11 +114,11 @@ where
     ///
     /// Returns the guest device path reported by the verified mount, which the
     /// remote-command preamble re-checks immediately before the user command.
-    async fn mount_cache_volume(
+    fn mount_cache_volume(
         &self,
         context: StepContext<'_>,
         volume_id: &str,
-    ) -> Result<String, RunError<B::Error>> {
+    ) -> Result<String, MountFailure> {
         let config = self.syncer.config();
         let mount_path = config.volume_mount_path.clone();
         let script = cache_device::mount_script(volume_id, &mount_path, &config.ssh_user);
@@ -110,30 +126,39 @@ where
         let output = match self.syncer.run_remote_raw(context.networking, &script) {
             Ok(output) => output,
             Err(err) => {
-                let message = err.to_string();
-                return Err(self.cache_failure(context, message, Some(err)).await);
+                return Err(MountFailure {
+                    message: err.to_string(),
+                    source: Some(err),
+                });
             }
         };
 
         let report = match cache_device::parse_report(&output.stdout) {
             Ok(report) => report,
             Err(error) => {
-                let failure = format!("cache mount script produced no usable status: {error}");
-                return Err(self.cache_failure(context, failure, None).await);
+                return Err(MountFailure {
+                    message: format!("cache mount script produced no usable status: {error}"),
+                    source: None,
+                });
             }
         };
 
         if report.status() != &CacheDeviceStatus::Verified {
-            let failure = format!(
-                "cache volume {volume_id} was not verified: {}",
-                report.describe()
-            );
-            return Err(self.cache_failure(context, failure, None).await);
+            return Err(MountFailure {
+                message: format!(
+                    "cache volume {volume_id} was not verified: {}",
+                    report.describe()
+                ),
+                source: None,
+            });
         }
         let Some(device) = report.device() else {
-            let failure =
-                format!("cache volume {volume_id} was verified without reporting a device");
-            return Err(self.cache_failure(context, failure, None).await);
+            return Err(MountFailure {
+                message: format!(
+                    "cache volume {volume_id} was verified without reporting a device"
+                ),
+                source: None,
+            });
         };
         let verified_device = device.to_owned();
 
@@ -142,7 +167,7 @@ where
                 path: &mount_path,
                 device: &verified_device,
             };
-            self.create_cache_directories(context, &target).await?;
+            self.create_cache_directories(context, &target)?;
         }
 
         Ok(verified_device)
@@ -163,11 +188,11 @@ where
 
     /// Creates the cache subdirectories and requires the remote command to
     /// succeed.
-    async fn create_cache_directories(
+    fn create_cache_directories(
         &self,
         context: StepContext<'_>,
         target: &MountTarget<'_>,
-    ) -> Result<(), RunError<B::Error>> {
+    ) -> Result<(), MountFailure> {
         let MountTarget { path, device } = *target;
         // The cache was verified before this call, so a path that is now
         // unmounted or backed by another device was replaced; fail rather than
@@ -185,20 +210,24 @@ where
         let output = match self.syncer.run_remote_raw(context.networking, &command) {
             Ok(output) => output,
             Err(err) => {
-                let message = err.to_string();
-                return Err(self.cache_failure(context, message, Some(err)).await);
+                return Err(MountFailure {
+                    message: err.to_string(),
+                    source: Some(err),
+                });
             }
         };
         if output.exit_code == Some(0) {
             return Ok(());
         }
-        let failure = format!(
-            "creating cache directories under {} exited with {:?}: {}",
-            target.path,
-            output.exit_code,
-            output.stderr.trim()
-        );
-        Err(self.cache_failure(context, failure, None).await)
+        Err(MountFailure {
+            message: format!(
+                "creating cache directories under {} exited with {:?}: {}",
+                target.path,
+                output.exit_code,
+                output.stderr.trim()
+            ),
+            source: None,
+        })
     }
 
     /// Unmounts the cache path when a volume was configured.

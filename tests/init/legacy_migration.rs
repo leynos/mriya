@@ -118,7 +118,7 @@ fn a_forced_init_refuses_a_legacy_root_level_effective_volume() {
 #[test]
 fn a_failed_legacy_lookup_is_not_read_as_safe_to_replace() {
     let context = context();
-    context.backend.fail_volume_ready();
+    context.backend.fail_volume_lookup();
     let store = MemoryConfigStore::with_existing(LEGACY_ID);
 
     let error = run(&context, &store).expect_err("an unreadable volume must be refused");
@@ -137,4 +137,27 @@ fn a_forced_init_replaces_a_supported_volume() {
     run(&context, &store).expect("an sbs volume may be replaced with --force");
     assert_eq!(context.backend.create_volume_calls(), 1);
     assert_eq!(store.write_calls(), 1);
+}
+
+#[test]
+fn a_non_durable_write_keeps_the_created_volume() {
+    // A file that was renamed but not flushed may already name the new volume,
+    // so deleting the volume would leave a stale identifier pointing at
+    // nothing. The write error is surfaced instead of rolling back.
+    let context = context();
+    let store = MemoryConfigStore::new();
+    store.fail_not_durable();
+    let error = run(&context, &store).expect_err("an unflushed write must fail");
+    assert!(
+        matches!(
+            error,
+            InitError::Config(ConfigStoreError::NotDurable { .. })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        context.backend.delete_volume_calls(),
+        0,
+        "the created volume must not be rolled back after a non-durable write"
+    );
 }

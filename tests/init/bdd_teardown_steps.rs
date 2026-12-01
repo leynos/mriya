@@ -5,8 +5,18 @@ use rstest_bdd_macros::then;
 use super::{
     bdd_steps::{StepError, assert_counter_condition},
     doubles_support::LifecycleEvent,
-    test_helpers::InitContextResult,
+    test_helpers::{InitContext, InitContextResult},
 };
+
+/// Reports whether teardown ran, targeted the created cache and completed.
+fn teardown_targeted_the_created_cache(init_context: &InitContext) -> bool {
+    init_context.backend.teardown_calls() > 0
+        && init_context.backend.teardown_volume_id().is_some()
+        && init_context
+            .backend
+            .events()
+            .contains(&LifecycleEvent::TeardownCompleted)
+}
 
 #[then("the formatter is torn down")]
 fn formatter_torn_down(init_context_result: &InitContextResult) -> Result<(), StepError> {
@@ -14,13 +24,14 @@ fn formatter_torn_down(init_context_result: &InitContextResult) -> Result<(), St
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
     let events = init_context.backend.events();
-    let attempted = init_context.backend.teardown_calls() > 0;
-    if attempted && events.contains(&LifecycleEvent::TeardownCompleted) {
+    if teardown_targeted_the_created_cache(init_context) {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "the ordered teardown should complete; calls: {}, events: {events:?}",
-            init_context.backend.teardown_calls()
+            "the ordered teardown should complete against the created cache; \
+             calls: {}, cache: {:?}, events: {events:?}",
+            init_context.backend.teardown_calls(),
+            init_context.backend.teardown_volume_id()
         )))
     }
 }

@@ -71,6 +71,7 @@ fn outcome(
         cloud_init_poll_interval_override,
         cloud_init_wait_timeout_override,
         event_log,
+        cache_directory_creation_failed,
         source_tmp,
         ..
     } = run_context;
@@ -117,6 +118,7 @@ fn outcome(
         outcome: Some(result_enum),
         event_log,
         requested_command: Some(requested_command),
+        cache_directory_creation_failed,
         source_tmp,
     }))
 }
@@ -231,6 +233,22 @@ pub fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepE
                 "missing ssh invocation carrying the requested command",
             ))
         })
+}
+
+#[then("the run error reports no unusable unmount")]
+fn no_unusable_unmount(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let Some(result) = &run_context.outcome else {
+        return Err(StepError::Assertion(String::from("missing outcome")));
+    };
+    match result {
+        RunResult::Failure(failure) if !failure.message.contains("produced no usable status") => {
+            Ok(())
+        }
+        other => Err(StepError::Assertion(format!(
+            "the unmount report should have been parsed: {other:?}"
+        ))),
+    }
 }
 
 #[then("the run error kind is \"{kind}\"")]

@@ -48,7 +48,7 @@ impl ScalewayBackend {
         let response = super::http::send_raw(
             super::HTTP_CLIENT
                 .get(&url)
-                .query(&[("tags", tag)])
+                .query(&[("tags", tag), ("include_deleted", "false")])
                 .header("X-Auth-Token", &self.config.secret_key),
         )
         .await?;

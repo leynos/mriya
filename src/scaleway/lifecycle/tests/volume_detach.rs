@@ -10,8 +10,8 @@ use rstest::rstest;
 use super::{
     backend_fixture,
     handle,
-    http_stub::{request_body, request_url, with_stub},
-    provision::attached_instance,
+    http_stub::{Reply, request_body, request_url, with_stub},
+    provision::{action_ok, attached_instance, deleted},
     volume_attach::{CACHE_ID, available_volume, detached_server, rejected, server_with},
 };
 use crate::{
@@ -56,41 +56,6 @@ async fn detach_volume_posts_the_id_and_waits_for_available(
     Ok(())
 }
 
-/// Scenario: the cache survives a detachment response.
-///
-/// Invariant: the mismatch fails as `VolumeDetachFailed` and no status read
-/// follows, so a still-attached cache cannot look detached.
-#[rstest]
-#[tokio::test]
-async fn detach_volume_rejects_a_map_that_still_holds_the_cache(
-    backend_fixture: ScalewayBackend,
-    handle: InstanceHandle,
-) -> Result<()> {
-    let reply = server_with(&serde_json::json!({
-        "0": {"id": "root-id", "volume_type": "sbs_volume"},
-        "1": {"id": CACHE_ID, "volume_type": "sbs_volume"},
-    }));
-    let (result, requests) = with_stub(
-        backend_fixture,
-        vec![attached_instance(), reply],
-        async |backend| backend.detach_volume(&handle, CACHE_ID).await,
-    )
-    .await?;
-
-    let error = result.expect_err("a surviving cache entry must fail");
-    let rendered = format!("{error:?}");
-    assert!(
-        matches!(
-            error,
-            ScalewayBackendError::VolumeDetachFailed { ref message, .. }
-                if message.contains("still present")
-        ),
-        "{rendered}"
-    );
-    assert_eq!(requests.len(), 2);
-    Ok(())
-}
-
 /// Scenario: the provider rejects a detachment.
 ///
 /// Invariant: the error names both resources and carries the provider body.
@@ -119,33 +84,175 @@ async fn detach_volume_reports_a_provider_rejection(
     Ok(())
 }
 
-/// Scenario: a detach response without a root entry.
+/// Scenario: a detachment response violates the contract.
 ///
-/// Invariant: the contract failure names the missing root rather than treating
-/// an empty map as success.
+/// Invariant: a surviving cache entry or a missing root fails as
+/// `VolumeDetachFailed` with a message naming the violated rule.
 #[rstest]
+#[case::surviving_cache(
+    serde_json::json!({
+        "0": {"id": "root-id", "volume_type": "sbs_volume"},
+        "1": {"id": CACHE_ID, "volume_type": "sbs_volume"},
+    }),
+    "still present",
+)]
+#[case::missing_root(serde_json::json!({}), "root volume")]
 #[tokio::test]
-async fn detach_volume_rejects_a_missing_root_entry(
+async fn detach_volume_rejects_an_invalid_response(
     backend_fixture: ScalewayBackend,
     handle: InstanceHandle,
+    #[case] body: serde_json::Value,
+    #[case] needle: &str,
 ) -> Result<()> {
-    let reply = server_with(&serde_json::json!({}));
-    let (result, _) = with_stub(
+    let (result, requests) = with_stub(
         backend_fixture,
-        vec![attached_instance(), reply],
+        vec![attached_instance(), server_with(&body)],
         async |backend| backend.detach_volume(&handle, CACHE_ID).await,
     )
     .await?;
 
-    let error = result.expect_err("a missing root must fail");
+    let error = result.expect_err("an invalid detach response must fail");
     let rendered = format!("{error:?}");
     assert!(
         matches!(
             error,
             ScalewayBackendError::VolumeDetachFailed { ref message, .. }
-                if message.contains("root volume")
+                if message.contains(needle)
         ),
         "{rendered}"
     );
+    assert_eq!(requests.len(), 2);
     Ok(())
+}
+
+/// Scenario: ordered teardown of a server with a cache volume.
+///
+/// Invariant: the server is powered off, the cache is detached, the volume is
+/// confirmed `available`, and only then is the server deleted. A backend that
+/// deleted the server first would destroy the attached volume.
+#[rstest]
+#[tokio::test]
+async fn teardown_instance_stops_detaches_waits_and_then_deletes(
+    backend_fixture: ScalewayBackend,
+    handle: InstanceHandle,
+) -> Result<()> {
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![
+            running_instance(),
+            empty_list(),
+            action_ok(),
+            stopped_instance(),
+            empty_list(),
+            attached_instance(),
+            detached_server(),
+            available_volume(),
+            deleted(),
+            empty_list(),
+        ],
+        async |backend| {
+            backend
+                .teardown_instance(&handle, Some(CACHE_ID))
+                .await
+                .map_err(|failure| failure.source)
+        },
+    )
+    .await?;
+    result?;
+
+    let paths = requests
+        .iter()
+        .map(|request| -> Result<String> {
+            let method = request.split_whitespace().next().unwrap_or_default();
+            Ok(format!("{method} {}", request_url(request)?.path()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(
+        paths,
+        vec![
+            "GET /instance/v1/zones/zone/servers".to_owned(),
+            "GET /instance/v1/zones/zone/servers".to_owned(),
+            "POST /instance/v1/zones/zone/servers/id/action".to_owned(),
+            "GET /instance/v1/zones/zone/servers".to_owned(),
+            "GET /instance/v1/zones/zone/servers".to_owned(),
+            "GET /instance/v1/zones/zone/servers/id".to_owned(),
+            "POST /instance/v1/zones/zone/servers/id/detach-volume".to_owned(),
+            format!("GET /block/v1/zones/zone/volumes/{CACHE_ID}"),
+            "DELETE /instance/v1/zones/zone/servers/id".to_owned(),
+            "GET /instance/v1/zones/zone/servers".to_owned(),
+        ]
+    );
+    Ok(())
+}
+
+/// Scenario: a detach response still holding the cache.
+///
+/// Invariant: teardown fails as `VolumeDetachRetainsServer` and sends no
+/// DELETE, so the server protects the attached volume.
+#[rstest]
+#[tokio::test]
+async fn teardown_instance_retains_the_server_when_the_cache_survives(
+    backend_fixture: ScalewayBackend,
+    handle: InstanceHandle,
+) -> Result<()> {
+    let survivals = server_with(&serde_json::json!({
+        "0": {"id": "root", "volume_type": "sbs_volume"},
+        "1": {"id": CACHE_ID, "volume_type": "sbs_volume"},
+    }));
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![
+            running_instance(),
+            empty_list(),
+            action_ok(),
+            stopped_instance(),
+            empty_list(),
+            attached_instance(),
+            survivals,
+        ],
+        async |backend| {
+            backend
+                .teardown_instance(&handle, Some(CACHE_ID))
+                .await
+                .map_err(|failure| failure.source)
+        },
+    )
+    .await?;
+
+    let failure = result.expect_err("a surviving cache must retain the server");
+    assert!(matches!(
+        failure,
+        ScalewayBackendError::VolumeDetachRetainsServer { .. }
+    ));
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.starts_with("DELETE ")),
+        "no DELETE may follow a failed detach: {requests:?}"
+    );
+    Ok(())
+}
+
+/// A running single-server listing.
+fn running_instance() -> Reply {
+    Reply {
+        status: 200,
+        body: include_str!("fixtures/listed-instance.json").to_owned(),
+    }
+}
+
+/// An empty server listing, reported once the server is gone.
+fn empty_list() -> Reply {
+    Reply {
+        status: 200,
+        body: String::from("{\"servers\":[]}"),
+    }
+}
+
+/// A stopped single-server listing.
+fn stopped_instance() -> Reply {
+    Reply {
+        status: 200,
+        body: include_str!("fixtures/listed-stopped-instance.json").to_owned(),
+    }
 }

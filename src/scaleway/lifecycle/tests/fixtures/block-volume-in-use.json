@@ -19,6 +19,6 @@
   "parent_snapshot_id": null,
   "status": "in_use",
   "tags": ["mriya", "cache"],
-  "specs": {"perf_iops": 5000, "class": "sbs"},
+  "specs": {"class": "sbs"},
   "zone": "zone"
 }

@@ -3,13 +3,14 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use ortho_config::{ConfigDiscovery, toml};
-use thiserror::Error;
 
 mod access;
+mod error;
 mod init;
 mod read;
 mod write;
 
+pub use error::ConfigStoreError;
 pub use init::InitSettings;
 use read::{parse_toml, read_config, read_config_if_present, read_volume_id, split_config_path};
 use write::write_config;
@@ -41,111 +42,6 @@ const INIT_TIER_KEY: &str = "volume_tier";
 #[cfg(unix)]
 const LOCK_FILE: &str = ".mriya-config.lock";
 
-/// Errors raised while updating the configuration file.
-#[derive(Debug, Error)]
-pub enum ConfigStoreError {
-    /// Raised when no configuration candidates are available.
-    #[error("no configuration file candidates were discovered")]
-    NoCandidates,
-    /// Raised when file system operations fail.
-    #[error("failed to access {path}: {message}")]
-    Io {
-        /// Path that could not be accessed.
-        path: Utf8PathBuf,
-        /// Human-readable error message.
-        message: String,
-    },
-    /// Raised when parsing existing TOML content fails.
-    #[error("failed to parse {path}: {message}")]
-    Parse {
-        /// Path that could not be parsed.
-        path: Utf8PathBuf,
-        /// Human-readable error message.
-        message: String,
-    },
-    /// Raised when existing TOML has an unexpected structure.
-    #[error("invalid configuration in {path}: {message}")]
-    InvalidStructure {
-        /// Path that had invalid content.
-        path: Utf8PathBuf,
-        /// Human-readable error message.
-        message: String,
-    },
-    /// Raised when a volume ID is already configured and overwrite is disabled.
-    #[error(
-        "default volume ID already configured as {volume_id}; rerun with --force to replace it"
-    )]
-    VolumeAlreadyConfigured {
-        /// Volume identifier already present in configuration.
-        volume_id: String,
-    },
-    /// Raised when a configured volume uses the retired `b_ssd` class.
-    #[error(
-        "configured volume {volume_id} uses the legacy b_ssd storage class, which this version cannot reuse; {guidance}"
-    )]
-    LegacyVolumeConfigured {
-        /// Volume identifier already configured.
-        volume_id: String,
-        /// How to migrate the cache without losing its data.
-        guidance: String,
-    },
-    /// Raised when replacing the file would change its owner.
-    #[error("refusing to replace {path}: the update would change the file's owner")]
-    OwnershipChanged {
-        /// Configuration path whose owner would change.
-        path: Utf8PathBuf,
-    },
-    /// Raised when replacing the file would change its group and drop access.
-    #[error(
-        "refusing to replace {path}: the update would change the file's group and drop existing group access"
-    )]
-    GroupChanged {
-        /// Configuration path whose group would change.
-        path: Utf8PathBuf,
-    },
-    /// Raised when the written configuration could not be flushed to disk.
-    #[error(
-        "the configuration at {path} was written but could not be flushed to disk; verify it before relying on the new volume ID"
-    )]
-    NotDurable {
-        /// Configuration path that may not be durable.
-        path: Utf8PathBuf,
-    },
-    /// Raised when native ACLs cannot be preserved on this platform.
-    #[error(
-        "refusing to replace {path}: ACLs cannot be preserved here while the file grants group or other access"
-    )]
-    AccessControlUnsupported {
-        /// Configuration path whose ACLs would be lost.
-        path: Utf8PathBuf,
-    },
-    /// Raised when the configuration path is a symbolic link.
-    #[error(
-        "refusing to update {path}: it is a symbolic link; point the discovery path at the real file"
-    )]
-    Symlinked {
-        /// Configuration path that is a symbolic link.
-        path: Utf8PathBuf,
-    },
-    /// Raised when a volume ID is in effect from a source other than the file
-    /// or the environment.
-    #[error(
-        "volume ID {volume_id} is already in effect; unset it or rerun with --force to create and record a new volume"
-    )]
-    VolumeIdInEffect {
-        /// Volume identifier already in effect.
-        volume_id: String,
-    },
-    /// Raised when the environment supplies an effective volume ID.
-    #[error(
-        "SCW_DEFAULT_VOLUME_ID={volume_id} is already in effect and overrides mriya.toml; unset it or rerun with --force to create and record a new volume"
-    )]
-    EffectiveVolumeConfigured {
-        /// Volume identifier supplied by the environment.
-        volume_id: String,
-    },
-}
-
 /// Abstraction over configuration writers for dependency injection.
 pub trait ConfigWriter {
     /// Returns the currently configured volume ID, if present.
@@ -158,14 +54,20 @@ pub trait ConfigWriter {
 
     /// Writes the volume ID to the configuration file.
     ///
+    /// When `expected_previous` is set, the write proceeds only if the file
+    /// still holds that value under the lock. The caller uses this to bind a
+    /// forced replacement to the volume its legacy check inspected, so a
+    /// concurrent edit cannot slip an unchecked volume past the writer.
+    ///
     /// # Errors
     ///
     /// Returns [`ConfigStoreError`] when reading or updating configuration
-    /// content fails.
+    /// content fails, or when the file no longer holds `expected_previous`.
     fn write_volume_id(
         &self,
         volume_id: &str,
         force: bool,
+        expected_previous: Option<&str>,
     ) -> Result<Utf8PathBuf, ConfigStoreError>;
 }
 
@@ -262,6 +164,7 @@ impl ConfigWriter for ConfigStore {
         &self,
         volume_id: &str,
         force: bool,
+        expected_previous: Option<&str>,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
         let target = self.resolve_target()?;
         let (parent, _) = split_config_path(&target.path)?;
@@ -287,11 +190,21 @@ impl ConfigWriter for ConfigStore {
         let contents = read_config_if_present(&target.path)?.unwrap_or_default();
 
         let mut value = parse_toml(&target.path, &contents)?;
-        if let Some(existing) = read_volume_id(&target.path, &value)?
+        let existing = read_volume_id(&target.path, &value)?;
+        if let Some(expected) = expected_previous
+            && existing.as_deref() != Some(expected)
+        {
+            return Err(ConfigStoreError::VolumeChangedSinceCheck {
+                path: target.path.clone(),
+                expected: expected.to_owned(),
+                actual: existing,
+            });
+        }
+        if let Some(configured) = existing
             && !force
         {
             return Err(ConfigStoreError::VolumeAlreadyConfigured {
-                volume_id: existing,
+                volume_id: configured,
             });
         }
 

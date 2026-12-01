@@ -22,6 +22,38 @@ use super::{
 };
 use crate::{backend::InstanceHandle, volume::VolumeStatus};
 
+/// Classifies a failed attachment from its HTTP status.
+///
+/// A 4xx rejection proves the request never took effect. Any other status may
+/// have attached the volume, so it must stay detachable and the caller retains
+/// the server.
+struct AttachmentFailure;
+
+impl AttachmentFailure {
+    /// Builds the error that matches `status`.
+    fn from_status(
+        handle: &InstanceHandle,
+        volume_id: &str,
+        status: reqwest::StatusCode,
+        message: String,
+    ) -> ScalewayBackendError {
+        if status.is_client_error() {
+            ScalewayBackendError::VolumeAttachmentFailed {
+                volume_id: volume_id.to_owned(),
+                instance_id: handle.id.clone(),
+                status: status.as_u16(),
+                message,
+            }
+        } else {
+            ScalewayBackendError::VolumeAttachmentUnverified {
+                volume_id: volume_id.to_owned(),
+                instance_id: handle.id.clone(),
+                message,
+            }
+        }
+    }
+}
+
 impl ScalewayBackend {
     /// Attaches a volume to the server's current volume map.
     ///
@@ -38,7 +70,21 @@ impl ScalewayBackend {
         volume_id: &str,
     ) -> Result<(), ScalewayBackendError> {
         let instance = self.get_instance(handle).await?;
+        // Without a baseline the attachment map can only be checked for the
+        // cache itself, so a lost or replaced root volume would go unnoticed.
         let expected = expected_map(&instance);
+        if expected.is_empty() {
+            return Err(ScalewayBackendError::VolumeAttachmentFailed {
+                volume_id: volume_id.to_owned(),
+                instance_id: handle.id.clone(),
+                status: 0,
+                message: concat!(
+                    "the instance report did not list its volumes, so the root ",
+                    "volume could not be recorded before attachment"
+                )
+                .to_owned(),
+            });
+        }
         self.attach_volume(handle, volume_id, &expected).await
     }
 
@@ -81,32 +127,32 @@ impl ScalewayBackend {
         .await?;
 
         let status = response.status();
-        let body = response
-            .text()
-            .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
+        // The status decides the classification, so it is captured before the
+        // body: losing the body of a definitive 4xx must not turn a refusal
+        // into an uncertain attachment that retains the server.
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(err) => {
+                return Err(AttachmentFailure::from_status(
+                    handle,
+                    volume_id,
+                    status,
+                    format!("attach-volume returned {status}; body unreadable: {err}"),
+                ));
+            }
+        };
 
         if !status.is_success() {
-            // A 4xx rejection proves the request was refused before it took
-            // effect. A 5xx or gateway status does not: the provider may have
-            // attached the volume before the failure, so that case must stay
-            // detachable.
-            return Err(if status.is_client_error() {
-                ScalewayBackendError::VolumeAttachmentFailed {
-                    volume_id: volume_id.to_owned(),
-                    instance_id: handle.id.clone(),
-                    status: status.as_u16(),
-                    message: body,
-                }
+            // A refusal carries the provider's own body; an uncertain failure
+            // also names the status so the retention reason is visible.
+            let message = if status.is_client_error() {
+                body
             } else {
-                ScalewayBackendError::VolumeAttachmentUnverified {
-                    volume_id: volume_id.to_owned(),
-                    instance_id: handle.id.clone(),
-                    message: format!("attach-volume returned {status}: {body}"),
-                }
-            });
+                format!("attach-volume returned {status}: {body}")
+            };
+            return Err(AttachmentFailure::from_status(
+                handle, volume_id, status, message,
+            ));
         }
 
         let parsed: ServerVolumesResponse = serde_json::from_str(&body).map_err(|err| {

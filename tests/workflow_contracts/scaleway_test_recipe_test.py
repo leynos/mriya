@@ -10,6 +10,7 @@ Run via ``make test-workflow-contracts``.
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -28,6 +29,7 @@ from scaleway_test_recipe_support import (
     start_recipe,
     wait_for_calls,
     stop_recipe,
+    reap_bounded,
     interrupt_recipe,
     finished_recipe,
     assert_child_stopped,
@@ -223,7 +225,7 @@ def test_failed_final_sweep_after_a_failed_test_reports_cleanup(tmp_path: Path) 
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate()
+            reap_bounded(process)
     recorded = calls.read_text(encoding="utf-8").splitlines()
     assert process.returncode == 7, recorded
     assert "post-test janitor sweep failed" in stderr, stderr
@@ -244,7 +246,7 @@ def test_failed_final_sweep_after_an_interrupted_test_reports_cleanup(
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate()
+            reap_bounded(process)
     recorded = calls.read_text(encoding="utf-8").splitlines()
     assert process.returncode == 143, recorded
     assert "post-test janitor sweep failed" in stderr, stderr

@@ -61,6 +61,7 @@ def mount_check_script(placeholder: str = "<legacy-device>") -> str:
     block = (
         block.replace("sudo dumpe2fs", "dumpe2fs")
         .replace("sudo e2fsck", "e2fsck")
+        .replace("sudo mkdir", "mkdir")
         .replace("sudo mount", "mount")
     )
     for placeholder in ("<legacy-device>", "<replacement-device>"):
@@ -90,6 +91,7 @@ def run_mount_check(
                 else ""
             )
         ),
+        "mkdir": "#!/bin/sh\nexit 0\n",
         "e2fsck": (
             "#!/bin/sh\n"
             "printf 'e2fsck\\n' >> \"$FAKE_TOOL_LOG\"\n"

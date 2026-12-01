@@ -148,6 +148,10 @@ impl ScalewayBackend {
         {
             Ok(response) => response,
             Err(error) => {
+                // The headers never arrived, so the provider may still have
+                // accepted the request; record the same uncertainty as the
+                // other ambiguous outcomes before reconciling.
+                self.note_uncertain_volume(request);
                 return Err(self
                     .reconcile_ambiguous_create(request, &attempt_tag, error.to_string())
                     .await);

@@ -283,11 +283,20 @@ where
         &self,
         volume: &VolumeHandle,
         request: &InitRequest,
+        checked_file_volume_id: Option<&str>,
     ) -> Result<camino::Utf8PathBuf, InitError<B::Error>> {
-        match self
-            .config_writer
-            .write_volume_id(&volume.id, request.overwrite_existing_volume_id)
-        {
+        // Bind a forced replacement to the file value that passed the legacy
+        // check, so a concurrent edit cannot make the writer publish over an
+        // unchecked volume.
+        let expected_previous = request
+            .overwrite_existing_volume_id
+            .then_some(checked_file_volume_id)
+            .flatten();
+        match self.config_writer.write_volume_id(
+            &volume.id,
+            request.overwrite_existing_volume_id,
+            expected_previous,
+        ) {
             Ok(path) => Ok(path),
             Err(error) => {
                 let init_error = InitError::Config(error);

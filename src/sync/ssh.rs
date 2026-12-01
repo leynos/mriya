@@ -10,6 +10,15 @@ use mockable::DefaultEnv;
 use super::{CacheRouting, CommandRunner, RemoteCommandOutput, SyncError, Syncer};
 use crate::backend::InstanceNetworking;
 
+/// Formats a remaining duration as the argument GNU `timeout` accepts.
+///
+/// A zero or sub-millisecond remainder becomes a tiny positive bound, because
+/// `timeout 0` disables the timeout entirely rather than expiring at once.
+fn timeout_seconds(limit: Duration) -> String {
+    let seconds = limit.as_secs_f64().max(0.001);
+    format!("{seconds:.3}")
+}
+
 impl<R: CommandRunner> Syncer<R> {
     /// Executes `remote_command` over SSH and returns the remote exit code.
     ///
@@ -90,7 +99,9 @@ impl<R: CommandRunner> Syncer<R> {
         limit: Duration,
     ) -> Result<RemoteCommandOutput, SyncError> {
         let args = self.build_ssh_args(networking, remote_command, &DefaultEnv)?;
-        let seconds = limit.as_secs().max(1).to_string();
+        // A fractional bound preserves the remaining budget; rounding up to a
+        // whole second would let a call overrun its deadline by up to a second.
+        let seconds = timeout_seconds(limit);
         let mut bounded = Vec::with_capacity(args.len() + 2);
         bounded.push(OsString::from(seconds));
         bounded.push(OsString::from(&self.config.ssh_bin));

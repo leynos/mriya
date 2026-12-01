@@ -1004,3 +1004,70 @@ return of every contract module to within the 400-line budget.
 
 Revision 37 (30 November 2026) records the explicit source-copy retry rule and
 the clarified scope of the 400-line module budget.
+
+Revision 38 (30 November 2026) records the first formal CodeRabbit review of
+the ready pull request at head `94e6f2f`: 38 inline findings, one outside-diff
+documentation finding, and six pre-merge checks reported as failed. The review
+is `CHANGES_REQUESTED`; every finding is being verified against the current
+source before any repair, and each will receive an individual disposition reply
+on the thread.
+
+Review 6115684822, submitted 30 November 2026 16:01 UTC against
+`94e6f2f1a04e90a888dd76f4454bd887c132e5d7`, listed 38 actionable inline
+comments and one outside-diff comment. Inline findings by file:
+`src/cache_device/` (4), `src/config_store/write.rs` (1), `src/config/mod.rs`
+(1), `src/init/` (5), `src/run/steps.rs` (1), `src/scaleway/lifecycle/` (8),
+`src/scaleway/types.rs` (3), `src/sync/` (3), `tests/` (9), `docs/` (4),
+`Makefile` (1), `scripts/cache-manifest.sh` (1). The outside-diff finding asks
+for the stale "binary gibibytes" claim about `volume_size_gb` to be removed from
+`docs/migration-0.2.0.md` and `docs/users-guide.md`; that claim is confirmed
+stale, because the cache setting is decimal GB.
+
+Pre-merge checks reported failed: Testing (Overall), User-Facing Documentation,
+Developer Documentation, Testing (Property / Proof), Unit Architecture, and
+Domain Architecture. The architecture checks request moving Scaleway
+guest-device and shell concerns behind ports; that is a larger restructure than
+the issue scopes, so each will be dispositioned on its evidence rather than
+applied wholesale.
+
+Revision 39 (30 November 2026) records the repair round for review
+`6115684822`. Confirmed source defects fixed: the mount script now treats only
+a completed `blkid` probe as interpretable and confirms absence from a
+directory listing rather than `test -e`; `mkfs.ext4` diagnostics are preserved
+on stderr; status lines no longer carry a space-splittable `PATH=` field; the
+attach path rejects an empty baseline map and classifies a 4xx from its status
+even when the body is unreadable; detach requires a valid root baseline; the
+create path notifies `AllocationUncertain` when headers are lost and the tag
+listing sends `include_deleted=false`; the detach hint requires a non-blank
+server ID; `volume_types` is no longer defaulted; the cache exclusion is scoped
+to the remote destination and escapes rsync wildcards; the timeout budget keeps
+its fractional part; an explicit CLI volume ID survives the file lookup; a
+forced write is bound to the value that passed the legacy check; the cache
+device fake exposes `cat`; round-trip discovery is confined to the temporary
+directory; the init teardown double records the cache identifier; the directory
+failure scenario queues its unmount response; the phase launcher closes the
+interrupt-during-setup window; `.doc_examples` markers require their closing
+delimiter and the panicking `unwrap_or_else` closures are explicit matches; the
+manifest pins `LC_ALL=C`; the guide creates both mount targets; and the
+technical design names the real `mkfs.ext4` flush contract. New tests cover the
+volume-size boundaries, the attachment and detachment map invariants as
+property tests, the forced-write conflict, symlink refusal, ordered teardown,
+and the terminated-probe and unreadable-absence cases.
+
+Dispositioned without code change: the macOS ACL inheritance finding is the
+already-recorded deferred follow-up (native ACL support), and the SSH-exit-255
+finding is invalid because a `formatted` line can only be printed after
+`mkfs.ext4` exits zero. The architecture pre-merge checks propose moving the
+guest-device and sync concerns behind ports; that restructure is outside
+[issue #153](https://github.com/leynos/mriya/issues/153)'s accepted scope and
+is proposed as a follow-up rather than applied here
+
+Revision 40 (1 December 2026) records the verified repair evidence: 1155
+nextest tests pass with the trybuild UI contract excluded, and that contract
+passes separately through `cargo test -p mriya-test-macros --test ui` in 750
+seconds (over nextest's 600-second cap only because compile admission was
+saturated); 73 doctests and 123 workflow contract tests pass. The new tests'
+first runs exposed an inverted forced-write expectation, an over-strict symlink
+fixture, a missing page-two response for `list_instance`, and an over-broad
+exclusion lookup in a new argv test; each was corrected before the passing run,
+and the corrected expectations are the ones reported here.

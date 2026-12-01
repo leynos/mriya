@@ -50,6 +50,27 @@ pub struct Syncer<R: CommandRunner> {
     runner: R,
 }
 
+/// Builds the rsync exclusion for a cache mounted below the remote destination.
+///
+/// Returns `None` when the mount is not below `remote_path` or is the
+/// destination itself. Rsync reads the result as a filter pattern, so the
+/// literal wildcard characters are escaped; otherwise a mount such as
+/// `cache[1]` would protect a different name and leave the real cache exposed
+/// to `--delete`.
+fn cache_exclusion(volume_mount_path: &str, remote_path: &Utf8Path) -> Option<String> {
+    let workspace = format!("{}/", remote_path.as_str().trim_end_matches('/'));
+    let relative = volume_mount_path
+        .strip_prefix(&workspace)
+        .filter(|relative| !relative.is_empty())?
+        .trim_end_matches('/');
+    let escaped = relative
+        .replace('\\', "\\\\")
+        .replace('*', "\\*")
+        .replace('?', "\\?")
+        .replace('[', "\\[");
+    Some(format!("/{escaped}"))
+}
+
 impl Syncer<ProcessCommandRunner> {
     /// Convenience constructor that wires the real process runner.
     ///
@@ -155,21 +176,16 @@ impl<R: CommandRunner> Syncer<R> {
             OsString::from("--exclude"),
             OsString::from(".git/"),
         ];
-        // A cache mounted inside the workspace must not be descended into or
-        // have its entries deleted, but the rest of the project must still
-        // transfer normally.
-        let workspace = format!("{}/", self.config.remote_path.trim_end_matches('/'));
-        if let Some(relative) = self
-            .config
-            .volume_mount_path
-            .strip_prefix(&workspace)
-            .filter(|relative| !relative.is_empty())
+        // A cache mounted inside the destination must not be descended into
+        // or have its entries deleted, but the rest of the project must still
+        // transfer normally. The exclusion belongs to the destination being
+        // written, not to the configured workspace, so a sync to an unrelated
+        // path does not drop a directory that happens to share the name.
+        if let SyncDestination::Remote { path, .. } = destination
+            && let Some(exclusion) = cache_exclusion(&self.config.volume_mount_path, path)
         {
             args.push(OsString::from("--exclude"));
-            args.push(OsString::from(format!(
-                "/{}",
-                relative.trim_end_matches('/')
-            )));
+            args.push(OsString::from(exclusion));
         }
 
         // `--` must follow every option and option value: an earlier

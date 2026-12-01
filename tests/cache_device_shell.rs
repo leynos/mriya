@@ -224,6 +224,24 @@ fn mount_refuses_an_untraceable_root_chain() -> Result<()> {
 }
 
 #[test]
+fn a_terminated_probe_is_refused() -> Result<()> {
+    // A signal death or wrapper failure is not a clean negative: only a
+    // completed probe may be interpreted.
+    let completed = Guest::new()?;
+    completed.set(StateFile::SignatureType("code=2\n"))?;
+    ensure!(mount_case(&completed)? == "not-ext4");
+    let terminated = Guest::new()?;
+    terminated.set(StateFile::SignatureType("code=143\n"))?;
+    ensure!(mount_case(&terminated)? == "probe-failed");
+    ensure!(
+        !terminated.log()?.contains("mount -o defaults"),
+        "{}",
+        terminated.log()?
+    );
+    Ok(())
+}
+
+#[test]
 fn unmount_reports_flush_and_command_outcomes() -> Result<()> {
     for (sync_exit, expected) in [("0", "unmounted"), ("1", "unmount-failed")] {
         let guest = Guest::new()?;
@@ -280,10 +298,62 @@ fn unmount_reports_a_path_that_stays_mounted_without_a_source() -> Result<()> {
 }
 
 #[test]
+fn unmount_reports_an_absent_path_as_unmounted() -> Result<()> {
+    let guest = Guest::new()?;
+    // `mountpoint` reports 1 for a missing path; the listing confirms the
+    // path is genuinely absent rather than unreadable.
+    guest.set(StateFile::MountpointExit("1"))?;
+    ensure!(unmount_status(&guest)? == "unmounted");
+    ensure!(!guest.log()?.contains("umount"), "{}", guest.log()?);
+    Ok(())
+}
+
+#[test]
+fn unmount_refuses_an_unreadable_absence_probe() -> Result<()> {
+    let guest = Guest::new()?;
+    // An unreadable parent also makes `mountpoint` report 1. That must not be
+    // read as "nothing mounted": the volume would be detached under a live
+    // filesystem.
+    guest.set(StateFile::MountpointExit("1"))?;
+    guest.set(StateFile::LsExit("1"))?;
+    ensure!(unmount_status(&guest)? == "query-failed");
+    ensure!(!guest.log()?.contains("umount"), "{}", guest.log()?);
+    Ok(())
+}
+
+#[test]
+fn unmount_refuses_a_listed_path_that_is_not_a_mount() -> Result<()> {
+    let guest = Guest::new()?;
+    guest.set(StateFile::MountpointExit("1"))?;
+    guest.set(StateFile::LsListing("mriya"))?;
+    ensure!(unmount_status(&guest)? == "query-failed");
+    ensure!(!guest.log()?.contains("umount"), "{}", guest.log()?);
+    Ok(())
+}
+
+#[test]
 fn unmount_reports_a_failure() -> Result<()> {
     let guest = Guest::new()?;
     guest.set(StateFile::MountSource("/dev/sdb"))?;
     guest.set(StateFile::UmountExit("1"))?;
     ensure!(status_of(&unmount_script(VOLUME_ID, MOUNT_PATH), &guest)? == "unmount-failed");
+    Ok(())
+}
+
+#[test]
+fn a_mount_path_containing_a_field_cannot_rewrite_the_device() -> Result<()> {
+    // The path travels on its own line, so a path that contains `DEVICE=...`
+    // must not split into fields that overwrite the reported device.
+    let guest = Guest::new()?;
+    guest.set(StateFile::SignatureType("ext4"))?;
+    let path = "/srv/build DEVICE=cache";
+    let script = mriya::cache_device::mount_script(VOLUME_ID, path, "ubuntu");
+    let (stdout, code) = guest.run(&script)?;
+    ensure!(code == Some(0), "script exited {code:?}: {stdout}");
+    let report = mriya::cache_device::parse_report(&stdout)
+        .map_err(|error| anyhow::anyhow!("{error}: {stdout}"))?;
+    ensure!(report.status().as_str() == "verified", "{stdout}");
+    ensure!(report.device() == Some("/dev/sdb"), "{stdout}");
+    ensure!(report.path() == Some(path), "{stdout}");
     Ok(())
 }

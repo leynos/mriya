@@ -21,6 +21,7 @@ struct State {
     create_volume_calls: u32,
     delete_volume_calls: u32,
     teardown_calls: u32,
+    teardown_volume_id: Option<String>,
     destroy_calls: u32,
     events: Vec<LifecycleEvent>,
 }
@@ -83,6 +84,9 @@ impl ScriptedVolumeBackend {
     pub fn fail_create_volume(&self) { self.set_failure(FailureMode::CreateVolume); }
 
     pub fn fail_volume_ready(&self) { self.set_failure(FailureMode::VolumeReady); }
+
+    /// Fails the legacy lookup while the readiness wait still succeeds.
+    pub fn fail_volume_lookup(&self) { self.set_failure(FailureMode::VolumeLookup); }
 
     pub fn fail_delete_volume(&self) { self.set_failure(FailureMode::DeleteVolume); }
 
@@ -150,13 +154,26 @@ impl ScriptedVolumeBackend {
             .teardown_calls
     }
 
+    /// Returns the cache identifier supplied to the last teardown.
+    pub fn teardown_volume_id(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .teardown_volume_id
+            .clone()
+    }
+
     /// Records one ordered-teardown attempt and reports its scripted failure.
-    fn run_teardown(&self) -> Result<(), TeardownFailure<ScriptedVolumeBackendError>> {
+    fn run_teardown(
+        &self,
+        volume_id: Option<&str>,
+    ) -> Result<(), TeardownFailure<ScriptedVolumeBackendError>> {
         let mut state = self.state.lock().map_err(|err| TeardownFailure {
             stage: TeardownStage::Stopping,
             source: ScriptedVolumeBackendError::Lock(format!("lock poisoned in teardown: {err}")),
         })?;
         state.teardown_calls += 1;
+        state.teardown_volume_id = volume_id.map(str::to_owned);
         state.events.push(LifecycleEvent::Teardown);
 
         // A detach failure means the destroy is never attempted, so the

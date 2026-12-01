@@ -237,15 +237,22 @@ The private `instance_api_base` field defaults to Scaleway's official Instance
 API. Tests replace it with a loopback HTTP script; every Instance API path the
 backend formats itself uses it: the single-instance `GET`, the paginated list
 and snapshot `GET`, instance `DELETE`, power-on `POST`, server `POST` during
-creation, the volume `POST`, and the attachment `PATCH` that both attach and
-detach send. Those tests exercise the backend's `create`, `wait_for_ready`,
-`destroy`, and volume paths, including the SDK's full server response type,
-authentication header, query parameters, pagination, and provider error
-handling. A loopback SSH listener covers readiness through the SSH check. The
-shared HTTP client applies a 30-second per-request timeout to these calls; the
-SDK's own helpers apply none, so a detachment read that stays on the SDK could
-wait indefinitely. The base URL is an internal test seam, not a user
-configuration option.
+creation, and the dedicated `attach-volume` and `detach-volume` `POST`s. Volume
+creation, lookup, listing and deletion use the separate private
+`block_api_base`, which points at Block Storage v1. The loopback tests in
+`src/scaleway/lifecycle/tests/` exercise both seams: `volumes.rs`,
+`volume_create.rs`, `volume_attach.rs`, `volume_detach.rs`,
+`volume_reconcile.rs` and `block_readiness.rs` cover the Block Storage paths,
+while `instances.rs`, `create_*.rs`, `root_volume.rs` and `wait.rs` cover the
+Instances paths. They check the SDK's full server response type, authentication
+header, query parameters, pagination, and provider error handling.
+`cache_device_shell.rs` runs the generated guest scripts against fake tools, and
+`scaleway_cache_volume_support/flow.rs` drives the opt-in three-VM suite. A
+loopback SSH listener covers readiness through the SSH check. The shared HTTP
+client applies a 30-second per-request timeout to these calls; the SDK's own
+helpers apply none, so a detachment read that stays on the SDK could wait
+indefinitely. The base URLs are internal test seams, not user configuration
+options.
 
 Image lookup is the one remaining SDK helper that does not honour
 `instance_api_base`: `resolve_image_id` calls
@@ -403,8 +410,30 @@ case, without touching the process environment.
 
 ### Internal module boundaries
 
-Three sibling modules exist to keep their parents inside the 400-line budget
-without changing behaviour, and each publishes only what its parent needs:
+Several sibling modules exist to keep their parents inside the 400-line budget
+without changing behaviour, and each publishes only what its parent needs. The
+cache-volume work added these boundaries:
+
+- `src/volume/` holds the provider-neutral `VolumeBackend` port, `VolumeTier`
+  and `VolumeState`, and the ordered `TeardownStage`. `src/volume/tests/`
+  covers the request boundaries and the tier parser.
+- `src/cache_device/` builds the guest shell scripts that resolve, format,
+  mount and unmount the cache, and parses their single status line.
+  `tests/cache_device_shell.rs` executes each script against fake tools;
+  `tests/cache_device_support/` holds the guest sandbox and case tables.
+- `src/config_store/` splits discovery, access checks, reading and writing.
+  `tests/config_roundtrip.rs` writes through the store and reads back through
+  the loader overlay.
+- `src/init/` splits the orchestrator from its steps, rollback and recovery
+  text; `src/run/` splits phases, steps, observation and error mapping.
+- `src/backend/` splits request validation from the port definition.
+- `scripts/cache-manifest.sh` emits the NUL-delimited migration manifest, and
+  `tests/workflow_contracts/cache_migration_manifest_test.py` pins its format
+  and the guide's transfer blocks. It needs `sha256sum`; the ext4 image cases
+  need `mkfs.ext4`, `debugfs` and `e2fsck` and are skipped when those are
+  absent.
+
+Three further sibling modules predate that work:
 
 - `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
   `parse_override` trims a command-line override and rejects a blank one,
@@ -755,6 +784,13 @@ every gap in one pass:
 - `cc` links a trivial program with `-fuse-ld=mold` (GCC 12.1 or newer, or
   clang; `clang` itself is not required);
 - the toolchain pinned in `rust-toolchain.toml` is installed.
+
+`make scaleway-test` additionally requires `setsid`, because each live phase
+runs in its own session so a stop can be delivered to the whole process group.
+`SETSID_BIN` overrides the executable. The check lives in the recipe rather than
+`scripts/check-build-tools.sh`: the preflight runs for every build, and only
+the live suite needs a session leader, so failing a plain `make build` on a
+missing `setsid` would be a false negative.
 
 A missing tool stops the route with an installation hint. There is no fallback
 to another linker. `release` has no preflight, because it needs none of these

@@ -126,7 +126,12 @@ fn marker_id(
     let Some(rest) = line.trim().strip_prefix("<!-- tested-example:") else {
         return Ok(None);
     };
-    let id = rest.trim().trim_end_matches("-->").trim().to_owned();
+    let Some(closed) = rest.trim().strip_suffix("-->") else {
+        return Err(format!(
+            "line {line_number}: the marker is missing its closing -->"
+        ));
+    };
+    let id = closed.trim().to_owned();
     if id.is_empty() {
         return Err(format!("line {line_number}: the marker has no identifier"));
     }
@@ -193,21 +198,41 @@ fn every_user_guide_fence_is_marked_and_unique() {
     }
 }
 
+/// Parses one TOML fence, naming the example on failure.
+fn parse_toml_fence(fence: &Fence) -> toml::Value {
+    match toml::from_str(&fence.body) {
+        Ok(value) => value,
+        Err(error) => panic!("example {} is not TOML: {error}", fence.id),
+    }
+}
+
+/// Checks the `[init]` table of one example and returns its match count.
+fn check_init_table(fence: &Fence, init: &toml::map::Map<String, toml::Value>) -> usize {
+    match check_init_example(fence, init) {
+        Ok(found) => usize::from(found),
+        Err(error) => panic!("example {}: {error}", fence.id),
+    }
+}
+
+/// Checks the `[scaleway]` table of one example and returns its match count.
+fn check_scaleway_table(fence: &Fence, scaleway: &toml::map::Map<String, toml::Value>) -> usize {
+    match check_scaleway_example(fence, scaleway) {
+        Ok(found) => usize::from(found),
+        Err(error) => panic!("example {}: {error}", fence.id),
+    }
+}
+
 #[test]
 fn user_guide_toml_examples_match_the_configuration_types() {
     let mut checked = 0;
     let examples = user_guide_examples().expect("the user guide examples should load");
     for fence in examples.iter().filter(|fence| fence.language == "toml") {
-        let value: toml::Value = toml::from_str(&fence.body)
-            .unwrap_or_else(|error| panic!("example {} is not TOML: {error}", fence.id));
+        let value = parse_toml_fence(fence);
         if let Some(init) = value.get("init").and_then(toml::Value::as_table) {
-            let found = check_init_example(fence, init).unwrap_or_else(|error| panic!("{error}"));
-            checked += usize::from(found);
+            checked += check_init_table(fence, init);
         }
         if let Some(scaleway) = value.get("scaleway").and_then(toml::Value::as_table) {
-            let found =
-                check_scaleway_example(fence, scaleway).unwrap_or_else(|error| panic!("{error}"));
-            checked += usize::from(found);
+            checked += check_scaleway_table(fence, scaleway);
         }
     }
     assert!(
@@ -226,12 +251,15 @@ fn user_guide_shell_examples_are_syntactically_valid() {
         .iter()
         .filter(|fence| matches!(fence.language.as_str(), "bash" | "sh"))
     {
-        let status = Command::new("bash")
+        let status = match Command::new("bash")
             .arg("-n")
             .arg("-c")
             .arg(&fence.body)
             .status()
-            .unwrap_or_else(|error| panic!("running bash -n for {}: {error}", fence.id));
+        {
+            Ok(status) => status,
+            Err(error) => panic!("running bash -n for {}: {error}", fence.id),
+        };
         assert!(status.success(), "example {} is not valid shell", fence.id);
     }
 }
@@ -293,7 +321,7 @@ fn user_guide_mriya_examples_are_accepted_by_the_cli() {
         .iter()
         .filter(|fence| fence.language == "bash" && fence.body.trim_start().starts_with("mriya "))
     {
-        let output = Command::new("bash")
+        let output = match Command::new("bash")
             .arg("-c")
             .arg(&fence.body)
             .env_clear()
@@ -301,7 +329,10 @@ fn user_guide_mriya_examples_are_accepted_by_the_cli() {
             .env("HOME", temp.path())
             .env("MRIYA_CONFIG_PATH", &config)
             .output()
-            .unwrap_or_else(|error| panic!("running example {}: {error}", fence.id));
+        {
+            Ok(output) => output,
+            Err(error) => panic!("running example {}: {error}", fence.id),
+        };
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_ne!(
             output.status.code(),

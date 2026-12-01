@@ -33,7 +33,7 @@ impl Guest {
     fn write_base_state() -> Result<Self> {
         let sandbox = Sandbox::new().map_err(anyhow::Error::msg)?;
         sandbox
-            .link_tools(&["bash", "awk"])
+            .link_tools(&["bash", "awk", "cat"])
             .map_err(anyhow::Error::msg)?;
         let guest = Self { sandbox };
         for state in [
@@ -142,6 +142,10 @@ pub(super) enum StateFile<'a> {
     SignatureUuid(&'a str),
     /// The exit status the `chown` fake returns.
     ChownExit(&'a str),
+    /// The exit status the `ls` fake returns, for the absence probe.
+    LsExit(&'a str),
+    /// Entries the `ls` fake prints, one per line.
+    LsListing(&'a str),
 }
 
 impl<'a> StateFile<'a> {
@@ -177,6 +181,8 @@ impl<'a> StateFile<'a> {
             "signature-PTTYPE" => Self::SignaturePartitionTable(value),
             "signature-UUID" => Self::SignatureUuid(value),
             "chown-exit" => Self::ChownExit(value),
+            "ls-exit" => Self::LsExit(value),
+            "ls-listing" => Self::LsListing(value),
             _ => return None,
         })
     }
@@ -210,6 +216,8 @@ impl<'a> StateFile<'a> {
             Self::SignaturePartitionTable(_) => "signature-PTTYPE",
             Self::SignatureUuid(_) => "signature-UUID",
             Self::ChownExit(_) => "chown-exit",
+            Self::LsExit(_) => "ls-exit",
+            Self::LsListing(_) => "ls-listing",
         }
     }
 
@@ -241,7 +249,9 @@ impl<'a> StateFile<'a> {
             | Self::SignatureType(value)
             | Self::SignaturePartitionTable(value)
             | Self::SignatureUuid(value)
-            | Self::ChownExit(value) => {
+            | Self::ChownExit(value)
+            | Self::LsExit(value)
+            | Self::LsListing(value) => {
                 if value.ends_with('\n') {
                     (*value).to_owned()
                 } else {

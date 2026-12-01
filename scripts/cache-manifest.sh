@@ -8,6 +8,10 @@
 # Usage: cache-manifest.sh <directory>
 set -euo pipefail
 
+# Pin collation so two guests with different locales order identical entries
+# identically; the manifests are compared byte for byte.
+export LC_ALL=C
+
 directory=${1:?usage: cache-manifest.sh <directory>}
 cd "$directory"
 

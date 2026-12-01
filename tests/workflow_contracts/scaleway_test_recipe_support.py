@@ -196,6 +196,19 @@ def _release_sentinel(tmp_path: Path) -> None:
         except (ProcessLookupError, ValueError):
             pass
 
+def reap_bounded(process: subprocess.Popen[str], timeout: float = 15.0) -> None:
+    """Reap a killed recipe without waiting on its surviving phase sessions.
+
+    A phase runs in its own session and keeps the inherited pipes open, so an
+    unbounded ``communicate`` would block until that phase exits. The sentinel
+    reaps the phase group; this only collects the recipe process itself.
+    """
+    try:
+        process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def start_recipe(mode: str, tmp_path: Path) -> tuple[subprocess.Popen[str], Path]:
     """Start the recipe in its own session and return it with the calls file."""
     script, env, calls = prepare_recipe(tmp_path, mode)
@@ -268,7 +281,7 @@ def interrupt_recipe(
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate()
+            reap_bounded(process)
     return status, calls.read_text(encoding="utf-8").splitlines(), stderr
 
 def finished_recipe(tmp_path: Path, mode: str) -> tuple[int, list[str], str]:
@@ -279,7 +292,7 @@ def finished_recipe(tmp_path: Path, mode: str) -> tuple[int, list[str], str]:
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate()
+            reap_bounded(process)
     recorded = calls.read_text(encoding="utf-8").splitlines()
     child_pid = (tmp_path / "child-pid").read_text(encoding="utf-8")
     return process.returncode or 0, recorded, child_pid
@@ -321,5 +334,5 @@ def replacement_recipe(
     finally:
         if process.poll() is None:
             process.kill()
-            process.communicate()
+            reap_bounded(process)
     return process.returncode or 0, calls.read_text(encoding="utf-8").splitlines(), stderr

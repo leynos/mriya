@@ -102,7 +102,13 @@ where
             let unmount_note = guest.unmount(&networking).err();
             let teardown = harness.backend.teardown(&handle, Some(&volume.id)).await;
             Err(match teardown {
-                Ok(()) => error,
+                Ok(()) => match unmount_note {
+                    Some(note) => error.context(format!(
+                        "the cache unmount also failed, so its writes may not have \
+                         reached the volume: {note}"
+                    )),
+                    None => error,
+                },
                 Err(teardown_error) => anyhow::anyhow!(
                     "{error}; teardown after the failed step also failed: {teardown_error}; server {} may need manual cleanup{}",
                     handle.id,

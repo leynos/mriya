@@ -274,3 +274,54 @@ impl InstanceRequestBuilder {
         Ok(request)
     }
 }
+
+#[cfg(test)]
+mod property_tests {
+    //! Property tests for canonical UUID validation.
+    //!
+    //! A canonical value is the hyphenated 8-4-4-4-12 form. The accepted
+    //! generator supplies a witness for every position class, so a check that
+    //! rejected every value could not pass.
+
+    use proptest::prelude::*;
+
+    use super::is_canonical_uuid;
+
+    /// Builds the canonical form from thirty-two hexadecimal digits.
+    fn canonical(digits: &[u8; 32]) -> String {
+        let mut hex = String::with_capacity(36);
+        let mut remaining = digits
+            .iter()
+            .map(|byte| char::from_digit(u32::from(byte & 0x0f), 16).unwrap_or('0'));
+        for (group, length) in [8, 4, 4, 4, 12].into_iter().enumerate() {
+            if group > 0 {
+                hex.push('-');
+            }
+            for digit in remaining.by_ref().take(length) {
+                hex.push(digit);
+            }
+        }
+        hex
+    }
+
+    proptest! {
+        #[test]
+        fn any_canonical_form_is_accepted(digits in any::<[u8; 32]>()) {
+            prop_assert!(is_canonical_uuid(&canonical(&digits)));
+        }
+
+        #[test]
+        fn a_wrong_separator_position_is_rejected(digits in any::<[u8; 32]>()) {
+            let mut value = canonical(&digits);
+            // Move the first hyphen one position later.
+            value.replace_range(7..9, "-0");
+            prop_assert!(!is_canonical_uuid(&value), "{}", value);
+        }
+
+        #[test]
+        fn a_value_of_another_length_is_rejected(value in ".{0,40}") {
+            prop_assume!(value.len() != 36);
+            prop_assert!(!is_canonical_uuid(&value), "{}", value);
+        }
+    }
+}

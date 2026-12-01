@@ -50,7 +50,7 @@ impl VolumeCall {
             },
             Self::Get => OperationSpec {
                 context: "get_volume",
-                failure_mode: FailureMode::VolumeReady,
+                failure_mode: FailureMode::VolumeLookup,
                 error: ScriptedVolumeBackendError::VolumeReady,
             },
             Self::WaitReady => OperationSpec {
@@ -175,8 +175,8 @@ impl VolumeBackend for ScriptedVolumeBackend {
     fn teardown<'a>(
         &'a self,
         _handle: &'a InstanceHandle,
-        _volume_id: Option<&'a str>,
+        volume_id: Option<&'a str>,
     ) -> BackendFuture<'a, (), TeardownFailure<Self::Error>> {
-        Box::pin(async move { self.run_teardown() })
+        Box::pin(async move { self.run_teardown(volume_id) })
     }
 }

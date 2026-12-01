@@ -255,6 +255,7 @@ def filesystem_check_script(device_placeholder: str) -> str:
         index
         for index in range(start, len(lines))
         if "sudo mount -o ro,noload" in lines[index]
+        or "sudo mkdir" in lines[index]
     )
     block = "\n".join(line.strip() for line in lines[start:end])
     return block.replace(

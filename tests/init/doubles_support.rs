@@ -15,6 +15,8 @@ pub(super) enum FailureMode {
     ProvisionRetained,
     /// Boot-plan preflight fails before anything is allocated.
     Preflight,
+    /// The legacy lookup fails while the later readiness wait would succeed.
+    VolumeLookup,
 }
 
 impl FailureMode {
@@ -29,6 +31,7 @@ impl FailureMode {
             Self::DeleteVolume => 0b0100_0000,
             Self::ProvisionRetained => 0b1000_0000,
             Self::Preflight => 0b1_0000_0000,
+            Self::VolumeLookup => 0b10_0000_0000,
         }
     }
 }

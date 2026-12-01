@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! MRIYA_CACHE_PATH=/mriya
-//! MRIYA_CACHE_STATUS=<status> DEVICE=/dev/sdb PATH=/mriya
+//! MRIYA_CACHE_STATUS=<status> DEVICE=/dev/sdb
 //! ```
 //!
 //! The path has its own line because it may contain spaces, which the
@@ -75,7 +75,10 @@ pub fn format_script(volume_id: &str) -> String {
     format!(
         concat!(
             "{prelude}",
-            "if ! sudo mkfs.ext4 -F -L {label} \"$mriya_device\" >/dev/null 2>&1; then\n",
+            // `mkfs.ext4` writes its diagnostics to stderr; keep them there so
+            // the status protocol stays one line, and let the caller surface
+            // them when the format fails.
+            "if ! sudo mkfs.ext4 -F -L {label} \"$mriya_device\" >/dev/null; then\n",
             "  echo \"{prefix}format-failed DEVICE=$mriya_device\"\n",
             "  exit 0\n",
             "fi\n",
@@ -150,39 +153,39 @@ pub fn mount_script(volume_id: &str, mount_path: &str, owner: &str) -> String {
             "fi\n",
             "mriya_mount_source \"$mriya_path\"\n",
             "if mriya_source_failed; then\n",
-            "  echo \"{prefix}query-failed PATH=$mriya_path CODE=$mriya_source_code\"\n",
+            "  echo \"{prefix}query-failed CODE=$mriya_source_code\"\n",
             "  exit 0\n",
             "fi\n",
             "if [ -n \"$mriya_source\" ] && [ \"$mriya_source\" != \"$mriya_device\" ]; then\n",
-            "  echo \"{prefix}mount-occupied PATH=$mriya_path SOURCE=$mriya_source\"\n",
+            "  echo \"{prefix}mount-occupied SOURCE=$mriya_source\"\n",
             "  exit 0\n",
             "fi\n",
             "if [ -z \"$mriya_source\" ]; then\n",
             // A failed query with no source could still be an occupied path;
             // mounting over it would hide the existing filesystem.
             "  if ! mriya_not_mounted \"$mriya_path\"; then\n",
-            "    echo \"{prefix}query-failed PATH=$mriya_path CODE=$mriya_source_code\"\n",
+            "    echo \"{prefix}query-failed CODE=$mriya_source_code\"\n",
             "    exit 0\n",
             "  fi\n",
             "  if ! sudo mkdir -p \"$mriya_path\" >/dev/null 2>&1; then\n",
-            "    echo \"{prefix}mount-failed PATH=$mriya_path DEVICE=$mriya_device\"\n",
+            "    echo \"{prefix}mount-failed DEVICE=$mriya_device\"\n",
             "    exit 0\n",
             "  fi\n",
             "  if ! sudo mount -o defaults \"$mriya_device\" \"$mriya_path\" >/dev/null 2>&1; then\n",
-            "    echo \"{prefix}mount-failed PATH=$mriya_path DEVICE=$mriya_device\"\n",
+            "    echo \"{prefix}mount-failed DEVICE=$mriya_device\"\n",
             "    exit 0\n",
             "  fi\n",
             "fi\n",
             "mriya_mount_source \"$mriya_path\"\n",
             "if [ \"$mriya_source\" != \"$mriya_device\" ]; then\n",
-            "  echo \"{prefix}wrong-source PATH=$mriya_path EXPECTED=$mriya_device ACTUAL=$mriya_source\"\n",
+            "  echo \"{prefix}wrong-source EXPECTED=$mriya_device ACTUAL=$mriya_source\"\n",
             "  exit 0\n",
             "fi\n",
             "if ! sudo chown \"$mriya_owner\" \"$mriya_path\" >/dev/null 2>&1; then\n",
-            "  echo \"{prefix}ownership-failed PATH=$mriya_path OWNER=$mriya_owner\"\n",
+            "  echo \"{prefix}ownership-failed OWNER=$mriya_owner\"\n",
             "  exit 0\n",
             "fi\n",
-            "echo \"{prefix}verified DEVICE=$mriya_device PATH=$mriya_path\"\n",
+            "echo \"{prefix}verified DEVICE=$mriya_device\"\n",
         ),
         prelude = prelude,
         path = quoted(mount_path),
@@ -226,7 +229,7 @@ pub fn unmount_script(volume_id: &str, mount_path: &str) -> String {
             "{source}",
             "mriya_mount_source \"$mriya_path\"\n",
             "if mriya_source_failed; then\n",
-            "  echo \"{prefix}query-failed PATH=$mriya_path CODE=$mriya_source_code\"\n",
+            "  echo \"{prefix}query-failed CODE=$mriya_source_code\"\n",
             "  exit 0\n",
             "fi\n",
             "if [ -z \"$mriya_source\" ]; then\n",
@@ -234,10 +237,10 @@ pub fn unmount_script(volume_id: &str, mount_path: &str) -> String {
             // resolved must not be reported as unmounted: detaching the volume
             // under a live filesystem loses unflushed cache writes.
             "  if mriya_not_mounted \"$mriya_path\"; then\n",
-            "    echo \"{prefix}unmounted PATH=$mriya_path\"\n",
+            "    echo \"{prefix}unmounted\"\n",
             "    exit 0\n",
             "  fi\n",
-            "  echo \"{prefix}query-failed PATH=$mriya_path CODE=unknown\"\n",
+            "  echo \"{prefix}query-failed CODE=unknown\"\n",
             "  exit 0\n",
             "fi\n",
             "{resolver}",
@@ -245,11 +248,11 @@ pub fn unmount_script(volume_id: &str, mount_path: &str) -> String {
             // before it may be stale.
             "mriya_mount_source \"$mriya_path\"\n",
             "if mriya_source_failed; then\n",
-            "  echo \"{prefix}query-failed PATH=$mriya_path CODE=$mriya_source_code\"\n",
+            "  echo \"{prefix}query-failed CODE=$mriya_source_code\"\n",
             "  exit 0\n",
             "fi\n",
             "if [ \"$mriya_source\" != \"$mriya_device\" ]; then\n",
-            "  echo \"{prefix}wrong-source PATH=$mriya_path EXPECTED=$mriya_device ACTUAL=$mriya_source\"\n",
+            "  echo \"{prefix}wrong-source EXPECTED=$mriya_device ACTUAL=$mriya_source\"\n",
             "  exit 0\n",
             "fi\n",
             // A bare `sync` cannot report per-filesystem write errors, so the
@@ -259,12 +262,12 @@ pub fn unmount_script(volume_id: &str, mount_path: &str) -> String {
             "if ! sudo sync -f \"$mriya_path\" >/dev/null 2>&1; then mriya_flush_failed=1; fi\n",
             "if sudo umount \"$mriya_path\" >/dev/null 2>&1; then\n",
             "  if [ \"$mriya_flush_failed\" -eq 1 ]; then\n",
-            "    echo \"{prefix}unmount-failed PATH=$mriya_path FLUSH=1\"\n",
+            "    echo \"{prefix}unmount-failed FLUSH=1\"\n",
             "  else\n",
-            "    echo \"{prefix}unmounted PATH=$mriya_path\"\n",
+            "    echo \"{prefix}unmounted\"\n",
             "  fi\n",
             "else\n",
-            "  echo \"{prefix}unmount-failed PATH=$mriya_path SOURCE=$mriya_source\"\n",
+            "  echo \"{prefix}unmount-failed SOURCE=$mriya_source\"\n",
             "fi\n",
         ),
         path = quoted(mount_path),

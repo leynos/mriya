@@ -273,9 +273,11 @@ where
 
         while Instant::now() <= deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let budget_seconds = remaining.as_secs().max(1);
+            // Keep the fractional remainder so the inner bound cannot exceed
+            // the deadline the outer SSH timeout enforces.
+            let budget_seconds = remaining.as_secs_f64().max(0.001);
             let command =
-                format!("timeout {budget_seconds} sudo test -f {cloud_init_finished_marker}");
+                format!("timeout {budget_seconds:.3} sudo test -f {cloud_init_finished_marker}");
             let finished = match self
                 .syncer
                 .run_remote_with_timeout(networking, &command, remaining)

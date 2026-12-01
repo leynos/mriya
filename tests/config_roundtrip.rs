@@ -22,11 +22,27 @@ const DOTFILE_NAME: &str = ".mriya.toml";
 const PROJECT_FILE_NAME: &str = "mriya.toml";
 
 /// Builds a store whose discovery is confined to `dir`.
+///
+/// The environment is injected and empty, and the platform and home base
+/// directories point inside the temporary directory. Discovery otherwise reads
+/// the live environment and can select a real `~/.config/mriya/mriya.toml`, so
+/// a forced write would replace the developer's own configuration instead of
+/// the fixture.
 fn store_for(dir: &TempDir) -> Result<ConfigStore, String> {
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
         .map_err(|path| format!("temp path is not UTF-8: {}", path.display()))?;
+    let config_dir = root.join("config");
+    let config_home = root.join("home");
+    let env = std::sync::Arc::new(
+        ortho_config::MapEnv::new()
+            .with_current_dir(root.as_std_path())
+            .with_var("XDG_CONFIG_HOME", config_home.as_std_path())
+            .with_var("XDG_CONFIG_DIRS", config_dir.as_std_path())
+            .with_var("HOME", root.join("home").as_std_path()),
+    );
     let discovery = ConfigDiscovery::builder(APP_NAME)
         .env_var(CONFIG_ENV_VAR)
+        .env_source(env)
         .config_file_name(CONFIG_FILE_NAME)
         .dotfile_name(DOTFILE_NAME)
         .project_file_name(PROJECT_FILE_NAME)
@@ -78,12 +94,16 @@ fn volume_id_written_by_init_loads_for_run() {
     let volume_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
     store
-        .write_volume_id(volume_id, true)
+        .write_volume_id(volume_id, true, None)
         .expect("write volume id");
+    assert!(
+        dir.path().join(CONFIG_FILE_NAME).is_file(),
+        "the forced write must stay inside the temporary directory"
+    );
 
     let env = empty_env();
     let loaded = config_without_volume()
-        .with_file_volume_id(&store, &env)
+        .with_file_volume_id(&store, &env, false)
         .expect("load config");
     assert_eq!(loaded.default_volume_id.as_deref(), Some(volume_id));
 }
@@ -93,7 +113,7 @@ fn an_environment_volume_id_wins_over_the_file() {
     let dir = TempDir::new().expect("tempdir");
     let store = store_for(&dir).expect("store");
     store
-        .write_volume_id("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", true)
+        .write_volume_id("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", true, None)
         .expect("write volume id");
 
     let mut env = mockable::MockEnv::new();
@@ -104,11 +124,31 @@ fn an_environment_volume_id_wins_over_the_file() {
     let mut config = config_without_volume();
     config.default_volume_id = Some(String::from("ffffffff-1111-2222-3333-444444444444"));
     let loaded = config
-        .with_file_volume_id(&store, &env)
+        .with_file_volume_id(&store, &env, false)
         .expect("load config");
     assert_eq!(
         loaded.default_volume_id.as_deref(),
         Some("ffffffff-1111-2222-3333-444444444444")
+    );
+}
+
+#[test]
+fn an_explicit_cli_volume_id_is_not_overwritten_by_the_file() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = store_for(&dir).expect("store");
+    store
+        .write_volume_id("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", true, None)
+        .expect("write volume id");
+
+    let mut config = config_without_volume();
+    config.default_volume_id = Some(String::from("ffffffff-1111-2222-3333-444444444444"));
+    let loaded = config
+        .with_file_volume_id(&store, &empty_env(), true)
+        .expect("load config");
+    assert_eq!(
+        loaded.default_volume_id.as_deref(),
+        Some("ffffffff-1111-2222-3333-444444444444"),
+        "the documented CLI precedence must survive the file lookup"
     );
 }
 
@@ -123,7 +163,7 @@ fn a_forced_init_replaces_a_root_level_volume_id() {
     let mut root_config = config_without_volume();
     root_config.default_volume_id = Some(String::from("old-root-value"));
     let root_loaded = root_config
-        .with_file_volume_id(&store, &empty_env())
+        .with_file_volume_id(&store, &empty_env(), false)
         .expect("load config");
     assert_eq!(
         root_loaded.default_volume_id.as_deref(),
@@ -131,10 +171,10 @@ fn a_forced_init_replaces_a_root_level_volume_id() {
     );
 
     store
-        .write_volume_id("new-section-value", true)
+        .write_volume_id("new-section-value", true, None)
         .expect("write volume id");
     let updated = config_without_volume()
-        .with_file_volume_id(&store, &empty_env())
+        .with_file_volume_id(&store, &empty_env(), false)
         .expect("load config");
     assert_eq!(
         updated.default_volume_id.as_deref(),

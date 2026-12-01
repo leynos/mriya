@@ -94,6 +94,11 @@ pub struct ScalewayConfig {
     pub cloud_init_user_data_file: Option<String>,
 }
 
+/// Long CLI flag generated for `default_volume_id`.
+const VOLUME_ID_CLI_FLAG: &str = "--default-volume-id";
+/// The same flag with an inline value.
+const VOLUME_ID_CLI_FLAG_EQ: &str = "--default-volume-id=";
+
 /// Default availability zone, matching the `ortho_config` default.
 fn default_zone() -> String { String::from("fr-par-1") }
 
@@ -116,7 +121,24 @@ impl ScalewayConfig {
     /// Returns [`ConfigError::Parse`] when the loader fails to merge sources.
     pub fn load_from_sources() -> Result<Self, ConfigError> {
         let config = Self::load().map_err(|err| ConfigError::Parse(err.to_string()))?;
-        config.with_file_volume_id(&ConfigStore::new(), &mockable::DefaultEnv)
+        // The derive gives `--default-volume-id` the highest precedence, so
+        // the file section must not overwrite an explicit CLI value.
+        config.with_file_volume_id(
+            &ConfigStore::new(),
+            &mockable::DefaultEnv,
+            Self::cli_supplied_volume_id(),
+        )
+    }
+
+    /// Reports whether the process arguments name the volume ID explicitly.
+    ///
+    /// Only the presence of the flag matters here; the loader has already
+    /// parsed and validated its value.
+    fn cli_supplied_volume_id() -> bool {
+        std::env::args_os().skip(1).any(|raw| {
+            let argument = raw.to_string_lossy();
+            argument == VOLUME_ID_CLI_FLAG || argument.starts_with(VOLUME_ID_CLI_FLAG_EQ)
+        })
     }
 
     /// Loads configuration without attempting to parse CLI arguments. Values
@@ -128,7 +150,7 @@ impl ScalewayConfig {
     pub fn load_without_cli_args() -> Result<Self, ConfigError> {
         let config = Self::load_from_iter([std::ffi::OsString::from("mriya")])
             .map_err(|err| ConfigError::Parse(err.to_string()))?;
-        config.with_file_volume_id(&ConfigStore::new(), &mockable::DefaultEnv)
+        config.with_file_volume_id(&ConfigStore::new(), &mockable::DefaultEnv, false)
     }
 
     /// Applies the volume ID from the documented `[scaleway]` table.
@@ -149,8 +171,9 @@ impl ScalewayConfig {
         mut self,
         store: &ConfigStore,
         env: &impl mockable::Env,
+        cli_supplied: bool,
     ) -> Result<Self, ConfigError> {
-        if env.raw(VOLUME_ID_ENV_VAR).is_ok() {
+        if cli_supplied || env.raw(VOLUME_ID_ENV_VAR).is_ok() {
             return Ok(self);
         }
         if let Some(volume_id) = store

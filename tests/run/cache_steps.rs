@@ -22,12 +22,17 @@ fn cache_routing_disabled(
 fn cache_directory_creation_fails(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
-    let run_context = run_context_result?;
+    let mut run_context = run_context_result?;
     // The mount response is queued first; this failure is consumed by the
-    // cache-directory command that follows it.
+    // cache-directory command that follows it. The command after it never
+    // runs, so the scenario queues its unmount response immediately.
     run_context
         .runner
         .push_output(Some(1), "", "mkdir: permission denied");
+    run_context.cache_directory_creation_failed = true;
+    run_context
+        .runner
+        .push_output(Some(0), "MRIYA_CACHE_STATUS=unmounted PATH=/mriya\n", "");
     Ok(Ok(run_context))
 }
 

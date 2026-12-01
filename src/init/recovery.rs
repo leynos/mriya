@@ -21,8 +21,8 @@ pub(super) fn recovery_steps(
             handle.id, volume.id, volume.zone
         ),
         TeardownStage::Detaching => format!(
-            "detach volume {} from server {} with `scw instance server detach-volume server-id={} volume-id={} zone={}`",
-            volume.id, handle.id, handle.id, volume.id, volume.zone
+            "check the attachments of server {} and, if volume {} is still attached, detach it with `scw instance server detach-volume server-id={} volume-id={} zone={}`; then confirm the volume is `available` before deleting either resource",
+            handle.id, volume.id, handle.id, volume.id, volume.zone
         ),
         TeardownStage::Destroying => format!(
             "the volume was detached; remove the formatter with `scw instance server delete {} zone={}`",

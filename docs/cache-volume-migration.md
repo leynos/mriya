@@ -44,6 +44,10 @@ old volume is left untouched, and Mriya never reformats it.
     echo "the legacy filesystem needs recovery; recover it, unmount cleanly and re-snapshot" >&2
     exit 1
   }
+  sudo mkdir -p /mnt/legacy || {
+    echo "cannot create the legacy mount point; do not continue" >&2
+    exit 1
+  }
   sudo mount -o ro,noload /dev/disk/by-id/<legacy-device> /mnt/legacy || {
     echo "the legacy volume did not mount; do not continue" >&2
     exit 1
@@ -277,6 +281,10 @@ case " $features " in
 esac
 sudo e2fsck -fn /dev/disk/by-id/<replacement-device> || {
   echo "the replacement filesystem needs recovery; recover it and repeat the replacement creation" >&2
+  exit 1
+}
+sudo mkdir -p /mnt/migrated || {
+  echo "cannot create the replacement mount point; do not continue" >&2
   exit 1
 }
 sudo mount -o ro,noload /dev/disk/by-id/<replacement-device> /mnt/migrated || {

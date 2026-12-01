@@ -196,8 +196,11 @@ pub(super) fn shared_prelude(volume_id: &str) -> String {
 /// Builds the `blkid` probe used by the mount script.
 ///
 /// `mriya_probe <tag>` leaves the value in `mriya_probe_value` and the exit
-/// status in `mriya_probe_code`. Statuses 4 and 8 are ambiguous or failed
-/// results, never an absent signature.
+/// status in `mriya_probe_code`. Only a completed probe is interpretable, so
+/// every other status is treated as a failure rather than as an absent
+/// signature: a signal death or wrapper failure can otherwise look like a
+/// clean negative. `blkid` reports 2 when the tag is absent, which is the
+/// documented "no such value" result and is not a failure.
 pub(super) fn probe_helpers() -> String {
     concat!(
         "mriya_probe() {\n",
@@ -206,9 +209,9 @@ pub(super) fn probe_helpers() -> String {
         "}\n",
         "mriya_probe_failed() {\n",
         "  case \"$1\" in\n",
-        "    4|8) return 0 ;;\n",
+        "    0|2) return 1 ;;\n",
         "  esac\n",
-        "  return 1\n",
+        "  return 0\n",
         "}\n",
     )
     .to_owned()
@@ -287,15 +290,38 @@ pub(super) fn mount_source_helpers() -> String {
         "  return 1\n",
         "}\n",
         // `mountpoint -q` reports 32 for an existing path that is not a mount
-        // point, and 1 for a missing path or a failed stat. Treat 1 as "not
-        // mounted" only when the path is confirmed absent.
+        // point, and 1 for a missing path or a failed stat. `test -e` is also
+        // false when a parent directory cannot be traversed, so an unreadable
+        // path would otherwise look absent and let the volume be detached
+        // under a live filesystem. Confirm absence from a directory listing
+        // instead, which fails visibly when the parent is unreadable.
         "mriya_not_mounted() {\n",
         "  mountpoint -q \"$1\" 2>/dev/null\n",
         "  case \"$?\" in\n",
         "    32) return 0 ;;\n",
-        "    1) [ ! -e \"$1\" ] && return 0 ;;\n",
+        "    1) mriya_absent \"$1\" && return 0 ;;\n",
         "  esac\n",
         "  return 1\n",
+        "}\n",
+        "mriya_absent() {\n",
+        // Split the path with parameter expansion so the guard does not depend
+        // on external `dirname` or `basename` binaries.
+        "  case \"$1\" in\n",
+        "    */*) mriya_parent=${1%/*} ; [ -n \"$mriya_parent\" ] || mriya_parent=/ ;;\n",
+        "    *) mriya_parent=. ;;\n",
+        "  esac\n",
+        "  mriya_name=${1##*/}\n",
+        "  [ -d \"$mriya_parent\" ] || return 1\n",
+        "  mriya_listing=$(sudo ls -A -- \"$mriya_parent\" 2>/dev/null) || return 1\n",
+        // A separate process compares the listing, so this function can stay a
+        // single exit-status query with no loop-scoped state.
+        "  printf '%s\\n' \"$mriya_listing\" | mriya_list_absent \"$mriya_name\"\n",
+        "}\n",
+        "mriya_list_absent() {\n",
+        "  while IFS= read -r mriya_entry; do\n",
+        "    if [ \"$mriya_entry\" = \"$1\" ]; then return 1; fi\n",
+        "  done\n",
+        "  return 0\n",
         "}\n",
     )
     .to_owned()

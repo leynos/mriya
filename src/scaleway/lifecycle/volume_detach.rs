@@ -13,8 +13,44 @@ use super::{
         volume::{DetachServerVolumeRequest, ServerVolumesResponse, verify_detached},
     },
     boot_capture::expected_map,
+    create::CreatedServer,
 };
 use crate::{backend::InstanceHandle, volume::VolumeStatus};
+
+/// Refuses a detach when the report does not identify a usable root.
+///
+/// The response check alone would accept any non-blank root, including a
+/// different volume, so the baseline must be established before the POST.
+fn require_root_baseline(
+    instance: &CreatedServer,
+    handle: &InstanceHandle,
+    volume_id: &str,
+) -> Result<(), ScalewayBackendError> {
+    let Some((root_index, root)) = instance.boot_volume() else {
+        return Err(ScalewayBackendError::VolumeDetachFailed {
+            volume_id: volume_id.to_owned(),
+            instance_id: handle.id.clone(),
+            status: 0,
+            message: concat!(
+                "the instance report did not identify its root volume, so the ",
+                "detach cannot be verified"
+            )
+            .to_owned(),
+        });
+    };
+    if root.id.trim().is_empty() || root.id == volume_id {
+        return Err(ScalewayBackendError::VolumeDetachFailed {
+            volume_id: volume_id.to_owned(),
+            instance_id: handle.id.clone(),
+            status: 0,
+            message: format!(
+                "the reported root volume at index {root_index} is not a valid \
+                 baseline for detaching {volume_id}"
+            ),
+        });
+    }
+    Ok(())
+}
 
 impl ScalewayBackend {
     /// Detaches a volume from a stopped instance and waits for `available`.
@@ -40,6 +76,7 @@ impl ScalewayBackend {
         volume_id: &str,
     ) -> Result<(), ScalewayBackendError> {
         let instance = self.get_instance(handle).await?;
+        require_root_baseline(&instance, handle, volume_id)?;
         let mut expected = expected_map(&instance);
         expected.retain(|_, entry| entry.id != volume_id);
 

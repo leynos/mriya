@@ -74,13 +74,6 @@ newtype!(Action);
 pub(crate) struct SbsVolume {
     /// Volume UUID.
     pub(crate) id: String,
-    /// Human-friendly name; absent only in malformed provider responses.
-    ///
-    /// Retained because the provider contract defines it; the orchestrator
-    /// acts on identifiers and status only.
-    #[serde(default)]
-    #[expect(dead_code, reason = "provider contract field kept for completeness")]
-    pub(crate) name: Option<String>,
     /// Provider volume type, such as `sbs_5k` or the legacy `b_ssd`.
     #[serde(rename = "type")]
     pub(crate) volume_type: String,
@@ -134,10 +127,6 @@ impl SbsVolume {
 /// Commercial specifications attached to a Block Storage volume.
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct SbsVolumeSpecs {
-    /// Provisioned IOPS, for example `5000`.
-    #[serde(default)]
-    #[expect(dead_code, reason = "provider contract field kept for completeness")]
-    pub(crate) perf_iops: Option<u32>,
     /// Storage class, `sbs` or `bssd`.
     #[serde(default)]
     pub(crate) class: Option<String>,
@@ -176,7 +165,10 @@ impl SbsVolumeReference {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct VolumeTypesResponse {
     /// Volume types currently in stock for the zone.
-    #[serde(default)]
+    ///
+    /// A response that omits the field is a contract failure, not an empty
+    /// catalogue: treating it as empty would report the tier as unavailable
+    /// when the provider never said which tiers it stocks.
     pub(crate) volume_types: Vec<SbsVolumeType>,
 }
 

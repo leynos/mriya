@@ -18,6 +18,8 @@ pub const MAX_VOLUME_SIZE_GB: u64 = 15_000;
 
 mod state;
 mod teardown;
+#[cfg(test)]
+mod tests;
 mod tier;
 
 pub use state::{VolumeReference, VolumeState, VolumeStatus};

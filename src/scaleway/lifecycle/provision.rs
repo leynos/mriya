@@ -259,10 +259,11 @@ fn detach_hint(
     references: &[crate::volume::VolumeReference],
     target: &PreflightTarget<'_>,
 ) -> String {
-    if let Some(reference) = references
-        .iter()
-        .find(|reference| reference.resource_type.contains("server"))
-    {
+    // A reference without an identifier cannot yield a runnable command, so
+    // search for one that does before falling back to a lookup instruction.
+    if let Some(reference) = references.iter().find(|reference| {
+        reference.resource_type.contains("server") && !reference.resource_id.trim().is_empty()
+    }) {
         return format!(
             "detach it with `scw instance server detach-volume server-id={} volume-id={} zone={}`",
             reference.resource_id, target.volume_id, target.zone
@@ -276,9 +277,16 @@ fn detach_hint(
             )
         },
         |reference| {
+            let resource = reference.resource_id.trim();
+            if resource.is_empty() {
+                return format!(
+                    "find the attaching resource with `scw block volume get {} zone={}`",
+                    target.volume_id, target.zone
+                );
+            }
             format!(
-                "volume {} is attached to {}:{} in zone {}; inspect that resource to detach it",
-                target.volume_id, reference.resource_type, reference.resource_id, target.zone
+                "volume {} is attached to {}:{resource} in zone {}; inspect that resource to detach it",
+                target.volume_id, reference.resource_type, target.zone
             )
         },
     )

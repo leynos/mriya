@@ -20,8 +20,13 @@ fn scripted_exit(
 ) -> Result<RunContextResult, StepError> {
     let run_context = run_context_result?;
     // A configured cache creates its subdirectories in a separate SSH call
-    // between the verified mount and rsync, unless that step is disabled.
+    // between the verified mount and rsync, unless that step is disabled or a
+    // scenario has already scripted its failure. The remote command is not
+    // reached after a directory failure, so neither response is queued then.
     let has_volume = run_context.request.volume_id.is_some();
+    if run_context.cache_directory_creation_failed {
+        return Ok(Ok(run_context));
+    }
     if has_volume && run_context.sync_config.create_cache_directories {
         run_context.runner.push_success();
     }

@@ -36,6 +36,9 @@ pub struct RunContext {
     /// Steps assert against this instead of matching a literal, so a scenario
     /// that changes its command cannot keep passing on a stale text search.
     pub requested_command: Option<String>,
+    /// Set when a scenario scripts a cache-directory creation failure, so the
+    /// later response queue skips the work that failure prevents.
+    pub cache_directory_creation_failed: bool,
     pub(crate) source_tmp: std::sync::Arc<TempDir>,
 }
 
@@ -97,6 +100,7 @@ pub fn build_run_context() -> RunContextResult {
         outcome: None,
         event_log,
         requested_command: None,
+        cache_directory_creation_failed: false,
         source_tmp: std::sync::Arc::new(tmp_dir),
     })
 }

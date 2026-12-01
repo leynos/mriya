@@ -1022,7 +1022,8 @@ setup required for caching.
   short-lived formatter with the volume attached. Format through the generated
   cache-device script, which resolves the serial, guards the root disk, refuses
   an existing signature, writes an ext4 filesystem labelled `mriya-cache`, and
-  flushes with `sync`.
+  relies on `mkfs.ext4` to flush its writes and report write errors through its
+  exit status.
 - Default the size to 20 decimal GB with a 5 GB minimum, configurable via
   `MRIYA_INIT_VOLUME_SIZE_GB` or `[init].volume_size_gb`. Default the tier to
   `sbs_5k`, with `sbs_15k` accepted, via `MRIYA_INIT_VOLUME_TIER` or

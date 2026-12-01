@@ -15,6 +15,7 @@ pub struct MemoryConfigStore {
 struct ConfigState {
     existing_volume_id: Option<String>,
     write_calls: u32,
+    fail_not_durable: bool,
 }
 
 impl MemoryConfigStore {
@@ -32,6 +33,14 @@ impl MemoryConfigStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .existing_volume_id = Some(volume_id.to_owned());
         store
+    }
+
+    /// Makes the next write report a published-but-unflushed file.
+    pub fn fail_not_durable(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fail_not_durable = true;
     }
 
     pub fn write_calls(&self) -> u32 {
@@ -64,8 +73,18 @@ impl ConfigWriter for MemoryConfigStore {
         &self,
         volume_id: &str,
         force: bool,
+        expected_previous: Option<&str>,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
         let mut state = self.lock_state("write_volume_id")?;
+        if let Some(expected) = expected_previous
+            && state.existing_volume_id.as_deref() != Some(expected)
+        {
+            return Err(ConfigStoreError::VolumeChangedSinceCheck {
+                path: Utf8PathBuf::from("mriya.toml"),
+                expected: expected.to_owned(),
+                actual: state.existing_volume_id.clone(),
+            });
+        }
         if let Some(existing) = state.existing_volume_id.as_ref()
             && !force
         {
@@ -73,8 +92,16 @@ impl ConfigWriter for MemoryConfigStore {
                 volume_id: existing.clone(),
             });
         }
-        state.existing_volume_id = Some(volume_id.to_owned());
         state.write_calls += 1;
+        if state.fail_not_durable {
+            // The file may already name the new volume, so the caller must not
+            // roll back the volume it just created.
+            state.existing_volume_id = Some(volume_id.to_owned());
+            return Err(ConfigStoreError::NotDurable {
+                path: Utf8PathBuf::from("mriya.toml"),
+            });
+        }
+        state.existing_volume_id = Some(volume_id.to_owned());
         Ok(Utf8PathBuf::from("mriya.toml"))
     }
 }

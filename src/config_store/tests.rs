@@ -59,7 +59,7 @@ fn write_volume_id_creates_config_file(
     let ConfigFixture { path, store, .. } = config_fixture?;
 
     let written_path = store
-        .write_volume_id("vol-123", true)
+        .write_volume_id("vol-123", true, None)
         .context("write volume id should succeed")?;
 
     ensure!(written_path == path, "written path should match fixture");
@@ -80,10 +80,10 @@ fn write_volume_id_rejects_existing_without_force(
     let fixture = config_fixture?;
     fixture
         .store
-        .write_volume_id("vol-123", true)
+        .write_volume_id("vol-123", true, None)
         .context("seed config should succeed")?;
 
-    let Err(err) = fixture.store.write_volume_id("vol-456", false) else {
+    let Err(err) = fixture.store.write_volume_id("vol-456", false, None) else {
         bail!("overwrite should fail without force");
     };
 
@@ -101,12 +101,12 @@ fn write_volume_id_overwrites_when_forced(
     let fixture = config_fixture?;
     fixture
         .store
-        .write_volume_id("vol-123", true)
+        .write_volume_id("vol-123", true, None)
         .context("seed config should succeed")?;
 
     fixture
         .store
-        .write_volume_id("vol-456", true)
+        .write_volume_id("vol-456", true, None)
         .context("overwrite config should succeed")?;
 
     let contents = read_config(&fixture.path).context("read config should succeed")?;
@@ -117,6 +117,91 @@ fn write_volume_id_overwrites_when_forced(
         volume_id == Some(String::from("vol-456")),
         "forced overwrite should replace the volume id"
     );
+    Ok(())
+}
+
+#[rstest]
+fn a_forced_write_refuses_a_value_that_changed_after_the_check(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    // Another writer publishes a different volume after the legacy check.
+    fixture
+        .store
+        .write_volume_id("vol-other", true, None)
+        .context("seed the changed volume")?;
+
+    let Err(err) = fixture
+        .store
+        .write_volume_id("vol-new", true, Some("vol-checked"))
+    else {
+        bail!("a changed file must not be replaced");
+    };
+    let ConfigStoreError::VolumeChangedSinceCheck { expected, .. } = err else {
+        bail!("expected a change conflict, got {err:?}");
+    };
+    ensure!(
+        expected == "vol-checked",
+        "unexpected expected value {expected}"
+    );
+    let current = fixture
+        .store
+        .current_volume_id()
+        .context("read volume id")?;
+    ensure!(
+        current.as_deref() == Some("vol-other"),
+        "current {current:?}"
+    );
+    Ok(())
+}
+
+#[rstest]
+fn a_forced_write_accepts_the_value_that_was_checked(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    fixture
+        .store
+        .write_volume_id("vol-checked", true, None)
+        .context("seed the checked volume")?;
+    fixture
+        .store
+        .write_volume_id("vol-new", true, Some("vol-checked"))
+        .context("an unchanged value may be replaced")?;
+    let current = fixture
+        .store
+        .current_volume_id()
+        .context("read volume id")?;
+    ensure!(current.as_deref() == Some("vol-new"), "current {current:?}");
+    Ok(())
+}
+
+/// A symlinked target is refused and its referent is left untouched.
+#[cfg(unix)]
+#[rstest]
+fn a_symlinked_target_is_refused() -> anyhow::Result<()> {
+    use cap_std::{ambient_authority, fs_utf8::Dir};
+
+    use super::access::{Names, refuse_symlink};
+
+    let tmp = TempDir::new().context("tempdir")?;
+    let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf())
+        .map_err(|path| anyhow::anyhow!("non-UTF-8 path: {}", path.display()))?;
+    Dir::open_ambient_dir(&root, ambient_authority())?.write("referent.toml", "kept\n")?;
+    std::os::unix::fs::symlink("referent.toml", root.join("mriya.toml").as_std_path())?;
+    let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
+    let names = Names {
+        target: "mriya.toml",
+        replacement: "replacement.tmp",
+    };
+
+    let Err(err) = refuse_symlink(&dir, &names, &root.join("mriya.toml")) else {
+        bail!("a symlinked target must be refused");
+    };
+    let ConfigStoreError::Symlinked { path } = err else {
+        bail!("expected a symlink refusal, got {err:?}");
+    };
+    ensure!(path == root.join("mriya.toml"), "unexpected path {path}");
     Ok(())
 }
 
@@ -189,7 +274,7 @@ fn current_volume_id_round_trips_written_id(
     let fixture = config_fixture?;
     fixture
         .store
-        .write_volume_id("vol-123", false)
+        .write_volume_id("vol-123", false, None)
         .context("write volume id should succeed")?;
 
     let volume_id = fixture
@@ -231,7 +316,7 @@ fn path_exists_reports_non_directory_parent(
     // as an Io error rather than being swallowed as "does not exist".
     fixture
         .store
-        .write_volume_id("vol-123", true)
+        .write_volume_id("vol-123", true, None)
         .context("seed config should succeed")?;
     let nested = fixture.path.join("mriya.toml");
 

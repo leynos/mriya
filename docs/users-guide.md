@@ -181,13 +181,14 @@ Three different units appear on this path, and they are not interchangeable:
 - Mriya's reports state both: `20 GB (20000000000 bytes)`.
 
 The persistent cache volume's `MRIYA_INIT_VOLUME_SIZE_GB` / `volume_size_gb`
-setting is a *different* setting and still uses binary gibibytes (1024^3
-bytes). Keep the two apart: the boot disk belongs to one instance and is not
-retained across runs, while `default_volume_id` names a retained cache volume.
-Instance teardown is attempted after every run, but removal of the boot volume
-is not yet guaranteed: Scaleway's documentation disagrees about whether a Block
-Storage root survives a server delete, and ownership-aware cleanup is tracked
-in issue #154.
+setting is a *different* setting, but it also counts decimal gigabytes (10^9
+bytes); see [Volume size units](#volume-size-units). Keep the two apart: the
+boot disk belongs to one instance and is not retained across runs, while
+`default_volume_id` names a retained cache volume. Instance teardown is
+attempted after every run, but removal of the boot volume is not yet
+guaranteed: Scaleway's documentation disagrees about whether a Block Storage
+root survives a server delete, and ownership-aware cleanup is tracked in
+[issue #154](https://github.com/leynos/mriya/issues/154).
 
 ### Compatibility default
 
@@ -534,11 +535,9 @@ When the volume is mounted, Mriya:
 1. Creates cache subdirectories under the mount point so toolchains can write
    immediately (`cargo`, `rustup`, `target`, `go/pkg/mod`, `go/build-cache`,
    `pip/cache`, `npm/cache`, `yarn/cache`, `pnpm/store`). Creation is attempted
-   only: it runs under the mount-point guard, discards errors, and tolerates a
-   read-only or full filesystem, so a toolchain must still cope with a missing
-   directory. The directories are created with `sudo mkdir -p` and given to the
-   configured `ssh_user`. Creation must succeed: a read-only or full filesystem
-   fails the cache step rather than leaving a toolchain to write somewhere else.
+   with `sudo mkdir -p`, and each is given to the configured `ssh_user`.
+   Creation must succeed: a read-only or full filesystem fails the cache step
+   rather than leaving a toolchain to write somewhere else.
 2. Exports environment variables in the remote session to route common language
    caches to the volume. These include `CARGO_HOME`, `RUSTUP_HOME`, and
    `CARGO_TARGET_DIR` (Rust/Cargo); `GOMODCACHE` and `GOCACHE` (Go);

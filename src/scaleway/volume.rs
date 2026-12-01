@@ -245,3 +245,100 @@ fn verify_root_present(returned: &ServerVolumeMap) -> Result<(), String> {
         )),
     }
 }
+
+#[cfg(test)]
+mod property_tests {
+    //! Property tests for the attachment and detachment map checks.
+    //!
+    //! Each property states the documented invariant independently and then
+    //! asserts the verifier agrees with it. The generator includes a known
+    //! good map so the accepted branch is reachable, and mutating one aspect
+    //! at a time ensures every rejection has a producing case.
+
+    use proptest::prelude::*;
+
+    use super::{
+        ExpectedVolumeMap,
+        SBS_VOLUME_TYPE,
+        ServerVolumeEntry,
+        ServerVolumeMap,
+        verify_attached,
+        verify_detached,
+    };
+
+    const CACHE: &str = "cache-id";
+    const ROOT: &str = "root-id";
+
+    /// Builds one map entry.
+    fn entry(id: &str, volume_type: Option<&str>) -> ServerVolumeEntry {
+        ServerVolumeEntry {
+            id: id.to_owned(),
+            volume_type: volume_type.map(str::to_owned),
+        }
+    }
+
+    /// The pre-attachment baseline: only the root at index `0`.
+    fn expected() -> ExpectedVolumeMap {
+        ExpectedVolumeMap::from([(String::from("0"), entry(ROOT, Some("sbs_volume")))])
+    }
+
+    proptest! {
+        /// Acceptance matches three independent conditions exactly.
+        #[test]
+        fn attachment_acceptance_matches_the_documented_invariants(
+            root_changed in any::<bool>(),
+            root_missing in any::<bool>(),
+            duplicate_cache in any::<bool>(),
+            cache_type in prop::option::of("[a-z_]{1,12}"),
+        ) {
+            let mut returned = ServerVolumeMap::new();
+            if !root_missing {
+                let id = if root_changed { "other-root" } else { ROOT };
+                returned.insert(String::from("0"), entry(id, Some("sbs_volume")));
+            }
+            returned.insert(
+                String::from("1"),
+                entry(CACHE, cache_type.as_deref()),
+            );
+            if duplicate_cache {
+                returned.insert(String::from("2"), entry(CACHE, cache_type.as_deref()));
+            }
+
+            let should_accept = !root_changed
+                && !root_missing
+                && !duplicate_cache
+                && cache_type.as_deref() == Some(SBS_VOLUME_TYPE);
+            prop_assert_eq!(
+                verify_attached(&returned, CACHE, &expected()).is_ok(),
+                should_accept,
+                "returned {:?}",
+                returned
+            );
+        }
+
+        /// Detachment acceptance matches the surviving-map rules exactly.
+        #[test]
+        fn detachment_acceptance_matches_the_documented_invariants(
+            cache_survives in any::<bool>(),
+            root_changed in any::<bool>(),
+            root_missing in any::<bool>(),
+        ) {
+            let mut returned = ServerVolumeMap::new();
+            if !root_missing {
+                let id = if root_changed { "other-root" } else { ROOT };
+                returned.insert(String::from("0"), entry(id, Some("sbs_volume")));
+            }
+            if cache_survives {
+                returned.insert(String::from("1"), entry(CACHE, Some(SBS_VOLUME_TYPE)));
+            }
+
+            let should_accept = !cache_survives && !root_changed && !root_missing;
+            prop_assert_eq!(
+                verify_detached(&returned, CACHE, &expected()).is_ok(),
+                should_accept,
+                "returned {:?}",
+                returned
+            );
+        }
+    }
+}

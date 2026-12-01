@@ -373,7 +373,7 @@ pub enum ScalewayBackendError {
     },
     /// Raised when a volume cannot be detached, so the server is retained.
     #[error(
-        "failed to detach volume {volume_id} from instance {instance_id}: {message}; the server was retained to protect the cache. Recover with: scw instance server detach-volume server-id={instance_id} volume-id={volume_id} zone={zone}"
+        "failed to detach volume {volume_id} from instance {instance_id}: {message}; the server was retained to protect the cache. Check the server's attachments and, if the cache is still attached, detach it with `scw instance server detach-volume server-id={instance_id} volume-id={volume_id} zone={zone}`; then confirm the volume is available before deleting either resource"
     )]
     VolumeDetachRetainsServer {
         /// Volume identifier that could not be detached.
