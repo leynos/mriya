@@ -30,7 +30,9 @@ use super::{
 use crate::sync::CommandRunner;
 
 /// A server's `id@zone`, used in messages and error identifiers.
-fn server_label(server: &ScwServer) -> String { format!("{}@{}", server.id, server.zone) }
+pub(super) fn server_label(server: &ScwServer) -> String {
+    format!("{}@{}", server.id, server.zone)
+}
 
 /// Returns the run tag a server carries, when it names one.
 pub(super) fn run_tag(tags: &[String]) -> Option<String> {
@@ -113,20 +115,15 @@ impl<R: CommandRunner> Janitor<R> {
         // A tagged root can belong to any surviving Mriya server, not only an
         // expired one: read every survivor's attachments so an unrelated
         // orphan can still be reclaimed while an attached root is protected.
-        let protected = after
-            .iter()
-            .filter(|server| has_tag(&server.tags, "mriya"))
-            .cloned()
-            .collect::<Vec<_>>();
-        let (attached, attachments_known) = self.attached_volumes(&protected);
+        let (attached, inventory_failures) = self.attached_volumes(&after);
         let context = ReclaimContext {
             roots: &root_volumes,
             attached: &attached,
-            attachments_known,
+            attachments_known: inventory_failures.is_empty(),
             now_unix_seconds: now,
         };
         let (remaining_roots, matched_volumes, deleted_volumes) =
-            self.reclaim_and_report(&context)?;
+            self.reclaim_and_report(&context, &inventory_failures)?;
 
         Self::finish_sweep(
             SweepCounts {

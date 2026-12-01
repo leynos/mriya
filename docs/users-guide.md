@@ -776,10 +776,10 @@ within that one invocation. It is not a lock: nothing prevents a second
 `make scaleway-test`, or a concurrent `mriya run` that shares a cache volume,
 from running at the same time.
 
-The janitor sweeps only resources whose tag matches the current test run. It
-deletes tagged servers with `with-volumes=none`, then tagged Block Storage
-volumes, and re-lists both to confirm the sweep is clean; IP addresses are not
-listed or checked.
+In its default test-run mode, the janitor sweeps only resources whose tag
+matches the current test run. It deletes tagged servers with
+`with-volumes=none`, then tagged Block Storage volumes, and re-lists both to
+confirm the sweep is clean; IP addresses are not listed or checked.
 
 `mriya-janitor --expired` is the independent backstop for instances whose
 process died. It selects servers tagged `mriya`, `ephemeral` and an expiry tag
@@ -793,8 +793,12 @@ Before a server is deleted, its boot volume is tagged with the run's ownership
 tags, so a root that survives (or a sweep that is interrupted after deleting
 the server) is still attributable; later sweeps reclaim tagged orphan volumes
 that no surviving server still lists as attached, and report the owning run
-from the volume tag even when the original server is gone. `--dry-run` reports
-the matched servers and orphan volumes without deleting anything.
+from the volume tag even when the original server is gone. This differs from
+the default test-run mode's `with-volumes=none`: the expiry sweep removes the
+root volume too, after detaching the retained caches. If a surviving server's
+attached volumes cannot be read, the sweep protects every volume and exits
+non-zero rather than reporting success. `--dry-run` reports the matched servers
+and orphan volumes without deleting anything.
 
 <!-- tested-example: janitor-expired -->
 

@@ -179,25 +179,17 @@ fn an_orphan_attached_to_a_surviving_server_is_not_reclaimed() {
 }
 
 #[test]
-fn an_orphan_attached_to_a_non_expired_server_is_not_reclaimed() {
+fn an_orphan_attached_to_an_untagged_server_is_not_reclaimed() {
     let runner = ScriptedRunner::new();
-    // The only server is a live Mriya instance, so nothing is deleted.
+    // The only server carries no Mriya tag, so nothing is deleted.
     runner.push_output(
         Some(0),
-        crate::test_support::json_servers(&[(
-            "srv-live",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-9999"],
-        )]),
+        crate::test_support::json_servers(&[("srv-live", "fr-par-1", &[])]),
         "",
     );
     runner.push_output(
         Some(0),
-        crate::test_support::json_servers(&[(
-            "srv-live",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-9999"],
-        )]),
+        crate::test_support::json_servers(&[("srv-live", "fr-par-1", &[])]),
         "",
     );
     queue_detail(&runner);
@@ -235,7 +227,42 @@ fn an_orphan_attached_to_a_non_expired_server_is_not_reclaimed() {
                 .args
                 .iter()
                 .any(|arg| arg.to_string_lossy() == "delete")),
-        "a volume attached to a live server must not be deleted: {:?}",
+        "a volume attached to an untagged server must not be deleted: {:?}",
+        runner.invocations()
+    );
+}
+
+#[test]
+fn an_unreadable_attachment_inventory_fails_the_sweep() {
+    let runner = ScriptedRunner::new();
+    queue_empty_servers(&runner);
+    runner.push_output(
+        Some(0),
+        crate::test_support::json_servers(&[("srv-live", "fr-par-1", &[])]),
+        "",
+    );
+    runner.push_failure(1);
+    queue_volumes(
+        &runner,
+        &[(
+            "vol-orphan",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )],
+    );
+    queue_volumes(&runner, &[]);
+
+    let err = janitor(&runner)
+        .sweep()
+        .expect_err("an unreadable inventory must fail the sweep");
+
+    assert!(
+        err.to_string().contains("could not read attached volumes"),
+        "{err}"
+    );
+    assert!(
+        !deletes_volume(&runner),
+        "no volume may be deleted while an inventory is unknown: {:?}",
         runner.invocations()
     );
 }

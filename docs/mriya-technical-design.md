@@ -302,9 +302,9 @@ Unverified values, recorded rather than assumed:
   `mriya-test-run-<id>`.
 - The janitor uses the Scaleway CLI (`scw`) to list candidate servers (scoped
   to the configured project) and deletes only those that include the test run
-  tag. Server deletion is performed with `with-volumes=none` to avoid deleting
-  user-managed persistent cache volumes; tagged volumes (if any are created in
-  future phases) are deleted separately.
+  tag. In the default test-run mode, server deletion is performed with
+  `with-volumes=none` to avoid deleting user-managed persistent cache volumes;
+  tagged volumes (if any are created in future phases) are deleted separately.
 - The Makefile target `make scaleway-test` runs a pre-sweep, executes the
   Scaleway integration suite, and ensures a post-sweep runs via a shell `trap`
   so cleanup executes even when tests fail.

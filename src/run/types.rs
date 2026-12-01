@@ -70,8 +70,9 @@ pub struct RunInputs<'a> {
 /// The result of a run that also ran the optional benchmark probes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedRun {
-    /// The workload's own output, exactly as [`RunOrchestrator::execute`]
-    /// returns it.
+    /// The workload's own output, exactly as
+    /// [`RunOrchestrator::execute`](crate::RunOrchestrator::execute) returns
+    /// it.
     pub output: RemoteCommandOutput,
     /// Standard output of the pre-workload hook, when one was configured.
     pub pre_stdout: Option<String>,

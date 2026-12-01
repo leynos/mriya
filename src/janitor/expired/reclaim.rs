@@ -5,7 +5,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Janitor, JanitorError, ScwServer, ScwVolume, expiry_second, run_tag, volume_label};
+use super::{
+    Janitor,
+    JanitorError,
+    ScwServer,
+    ScwVolume,
+    expiry_second,
+    run_tag,
+    server_label,
+    volume_label,
+};
 use crate::{janitor::has_tag, sync::CommandRunner};
 
 /// The root map and survivor inventory one reclamation pass consults.
@@ -40,6 +49,7 @@ impl<R: CommandRunner> Janitor<R> {
     pub(super) fn reclaim_and_report(
         &self,
         context: &ReclaimContext<'_>,
+        inventory_failures: &[String],
     ) -> Result<(Vec<String>, usize, usize), JanitorError> {
         let local = self.list_local_volumes()?;
         let block = self.list_volumes()?;
@@ -50,10 +60,12 @@ impl<R: CommandRunner> Janitor<R> {
             .filter(|(_, volume)| self.is_reclaimable(context, volume))
             .collect::<Vec<_>>();
         if targets.is_empty() {
-            return Ok((Vec::new(), 0, 0));
+            // An unreadable inventory still has to fail the sweep, even when
+            // there is nothing this pass can safely delete.
+            return Ok((inventory_failures.to_vec(), 0, 0));
         }
 
-        let mut failures = Vec::new();
+        let mut failures = inventory_failures.to_vec();
         let mut deleted_volumes = 0;
         for (kind, volume) in &targets {
             let deleted = match kind {
@@ -107,22 +119,28 @@ impl<R: CommandRunner> Janitor<R> {
 
     /// Reads the volumes attached to the servers that survived the sweep.
     ///
-    /// An unreadable inventory makes every orphan uncertain, so the caller
-    /// protects all orphans in that case; recorded roots remain safe because
-    /// their servers are gone.
-    pub(super) fn attached_volumes(&self, servers: &[ScwServer]) -> (BTreeSet<String>, bool) {
+    /// An unreadable inventory makes every volume uncertain, so the caller
+    /// protects all volumes and reports the failure rather than claiming a
+    /// clean sweep.
+    pub(super) fn attached_volumes(
+        &self,
+        servers: &[ScwServer],
+    ) -> (BTreeSet<String>, Vec<String>) {
         let mut attached = BTreeSet::new();
-        let mut known = true;
+        let mut failures = Vec::new();
         for server in servers {
             match self.server_volumes(server) {
                 Ok(volumes) => {
                     attached.extend(volumes.root);
                     attached.extend(volumes.non_root);
                 }
-                Err(_) => known = false,
+                Err(err) => failures.push(format!(
+                    "{}: could not read attached volumes: {err}",
+                    server_label(server)
+                )),
             }
         }
-        (attached, known)
+        (attached, failures)
     }
 
     /// Reports whether `volume_id` is the configured excluded volume.
