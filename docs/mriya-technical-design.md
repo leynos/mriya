@@ -351,10 +351,12 @@ proceed into rsync and fail with `Permission denied (publickey)`.
   stderr.
 - Run the same gate in `mriya init` before `mkfs.ext4`, so a helper instance is
   not used before its configured user can authenticate.
-- Classify the cache mount by its own exit status. A remote 255 is mapped to 1
-  in the remote payload so the SSH client's reserved status remains
-  unambiguous. Ordinary non-zero mount statuses are best-effort; 255 or a
-  missing status aborts the run and destroys the instance.
+- Classify the cache mount by its own exit status inside the sync adapter.
+  `Syncer::mount_cache` returns a typed `CacheMountOutcome`, and a remote 255
+  is mapped to 1 in the remote payload so the SSH client's reserved status
+  remains unambiguous. Ordinary non-zero mount statuses are best-effort; 255 or
+  a missing status aborts the run and destroys the instance. The run layer
+  observes the typed outcome and never matches a raw SSH status.
 
 The resulting provisioning order is:
 

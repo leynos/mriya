@@ -3,10 +3,11 @@
 use std::{
     ffi::OsString,
     fmt::Write as _,
-    path::Path,
+    process::Command,
     time::{Duration, Instant},
 };
 
+use cap_std::{ambient_authority, fs::Dir};
 use rstest::rstest;
 use shell_escape::unix::escape;
 use tempfile::TempDir;
@@ -46,72 +47,100 @@ fn deadline_runner_rejects_output_collection_after_the_deadline() {
     );
 }
 
-/// A descendant holding either stream open is reported after the child exits.
+/// A descendant holding either stream open ends the bounded call.
 ///
 /// Each case leaves only one stream's pipe open, so the completed stream's
-/// handle is joined alongside the detached one and the survivor is reported.
-/// The absolute deadline can expire before the child is spawned on a loaded
-/// host; the runner documents that as a valid `DeadlineExceeded` with an empty
-/// note. The marker file distinguishes that permitted outcome from losing the
-/// warning. The warning itself is proven deterministically by the controlled
-/// forwarder tests in `sync::types::tests`.
+/// handle is joined alongside the detached one. The absolute deadline may
+/// expire before the child is spawned or before output collection starts, so
+/// both an empty cleanup note and the survivor warning are permitted here; the
+/// warning itself, and its merge across the two streams, are proven
+/// deterministically by the controlled forwarder tests in `sync::types::tests`.
 #[rstest]
 #[case::stdout_holder("sleep 30 2>/dev/null & exit 0")]
 #[case::stderr_holder("sleep 30 >/dev/null 1>&2 & exit 0")]
 fn deadline_runner_reports_a_descendant_holding_a_stream(#[case] holder: &str) {
-    assert_holder_is_reported("", holder);
+    assert_bounded_hold_open(holder);
 }
 
 /// Runs a script whose descendant holds a stream open past the deadline.
 ///
-/// `prefix` starts any background work that must finish before the survivor,
-/// and `holder` is the command that keeps one stream's pipe open. The marker
-/// file proves the child started.
-fn assert_holder_is_reported(prefix: &str, holder: &str) {
-    let sandbox = TempDir::new().expect("the sandbox should be created");
-    let marker = sandbox.path().join("spawned");
-    let script = format!(
-        ": > {marker}; {prefix}{holder}",
-        marker = escape(marker.to_string_lossy())
-    );
+/// `script` leaves one stream's pipe open in a background descendant. Either
+/// an empty cleanup note (the deadline expired before collection) or the
+/// survivor warning is accepted.
+fn assert_bounded_hold_open(script: &str) {
     let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_millis(150));
 
     let result = runner.run("sh", &[OsString::from("-c"), OsString::from(script)]);
 
-    assert_survivor_or_pre_spawn_expiry(result, &marker);
+    match result {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
+            stop_note.is_empty() || stop_note.contains("descendant may remain alive"),
+            "an empty note or the survivor warning is permitted: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
 }
 
-/// Accepts the survivor warning, or the documented pre-spawn expiry.
+/// A bounded call kills the descendant it also detaches from.
 ///
-/// A non-empty note must name the survivor. An empty note is accepted only
-/// when the marker file was never created, which proves the child never ran.
-fn assert_survivor_or_pre_spawn_expiry(result: Result<CommandOutput, SyncError>, marker: &Path) {
-    match result {
-        Err(SyncError::DeadlineExceeded { stop_note, .. })
-            if stop_note.contains("descendant may remain alive") => {}
-        Err(SyncError::DeadlineExceeded { stop_note, .. })
-            if stop_note.is_empty() && !marker.exists() =>
-        {
-            // The deadline expired before the child was spawned, which the
-            // runner permits; there is nothing to warn about.
-        }
-        other => panic!(
-            "expected a survivor warning, or a pre-spawn expiry with no marker; got {other:?}"
-        ),
+/// The shell records the background `sleep`'s pid, then outlives the deadline
+/// in its own foreground sleep. The process-group kill must reach both, so the
+/// recorded descendant cannot still be alive after the call returns. Replacing
+/// `kill_group` with a no-op makes this test fail.
+#[rstest]
+fn deadline_runner_kills_the_descendant_it_detaches_from() {
+    let sandbox = TempDir::new().expect("the sandbox should be created");
+    let dir = Dir::open_ambient_dir(sandbox.path(), ambient_authority())
+        .expect("the sandbox should open");
+    let pid_file = sandbox.path().join("descendant.pid");
+    let script = format!(
+        "sleep 30 & echo $! > {pid}; sleep 30",
+        pid = escape(pid_file.to_string_lossy())
+    );
+    let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_secs(1));
+
+    let result = runner.run("sh", &[OsString::from("-c"), OsString::from(script)]);
+    assert!(
+        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
+        "the foreground sleep must hit the deadline: {result:?}"
+    );
+
+    let recorded = dir
+        .read_to_string("descendant.pid")
+        .expect("the shell should record the descendant pid");
+    let descendant: u32 = recorded
+        .trim()
+        .parse()
+        .expect("the recorded pid should parse");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while process_is_alive(descendant) {
+        assert!(
+            Instant::now() < deadline,
+            "descendant {descendant} survived the bounded call"
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Reports whether `pid` can still be signalled.
+fn process_is_alive(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// A stderr survivor is reported even when stdout's join fails first.
 ///
 /// The stdout holder exits shortly after the deadline (empty cleanup note),
 /// while the stderr holder outlives the grace period (non-empty note). The
-/// stderr note must survive the earlier stdout error.
+/// stderr note must survive the earlier stdout error; the merge itself is
+/// proven by `collect_output_merges_the_other_streams_cleanup_note`.
 #[rstest]
 fn deadline_runner_merges_stderr_warning_when_stdout_finishes_first() {
-    assert_holder_is_reported(
-        "sleep 0.2 2>/dev/null & ",
-        "sleep 30 >/dev/null 1>&2 & exit 0",
-    );
+    assert_bounded_hold_open("sleep 0.2 2>/dev/null & sleep 30 >/dev/null 1>&2 & exit 0");
 }
 
 #[rstest]

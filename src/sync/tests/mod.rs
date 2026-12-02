@@ -7,6 +7,8 @@ mod config;
 mod fixtures;
 #[cfg(unix)]
 mod mount_shell;
+#[cfg(unix)]
+mod raw_until;
 mod readiness;
 mod remote;
 mod rsync;

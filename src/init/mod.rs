@@ -381,10 +381,3 @@ where
 
 #[cfg(test)]
 mod tests;
-// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your
-// resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to
-// verify your resolution
-// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your
-// resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to
-// verify your resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave
-// check' to verify your resolution

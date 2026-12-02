@@ -2,7 +2,7 @@
 //! `.gitignore` filters and wrapping SSH commands while preserving remote
 //! exit codes.
 
-use std::{ffi::OsString, time::Instant};
+use std::ffi::OsString;
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
@@ -10,8 +10,10 @@ use mockable::{DefaultEnv, Env};
 use crate::backend::InstanceNetworking;
 
 mod config;
+mod mount_outcome;
 mod readiness;
 mod remote_command;
+mod ssh;
 mod types;
 mod util;
 
@@ -23,6 +25,7 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
+pub(crate) use mount_outcome::{CacheMountOutcome, CacheMountTransportFailure};
 pub use readiness::{
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,
@@ -67,18 +70,6 @@ impl Syncer<ProcessCommandRunner> {
     pub fn with_process_runner(config: SyncConfig) -> Result<Self, SyncError> {
         Self::new(config, ProcessCommandRunner)
     }
-}
-
-/// How one SSH invocation bounds the child it starts.
-#[derive(Clone, Copy, Debug)]
-enum SshBound {
-    /// Wait for the child to finish on its own.
-    Unbounded,
-    /// Stop the child at this absolute deadline.
-    Until {
-        /// Absolute time by which the child must finish.
-        deadline: Instant,
-    },
 }
 
 impl<R: CommandRunner> Syncer<R> {
@@ -175,80 +166,6 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<RemoteCommandOutput, SyncError> {
         let remote_cmd_wrapped = self.build_remote_command(remote_command);
         self.execute_ssh(networking, &remote_cmd_wrapped)
-    }
-
-    /// Executes `remote_command` over SSH without applying the working
-    /// directory prefix or cache routing preamble.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any failure to spawn or execute the SSH command from the
-    /// configured [`CommandRunner`].
-    ///
-    /// # Security
-    ///
-    /// `remote_command` is passed verbatim to the SSH client. Ensure any
-    /// caller-provided arguments are validated or quoted upstream.
-    pub fn run_remote_raw(
-        &self,
-        networking: &InstanceNetworking,
-        remote_command: &str,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        self.execute_ssh(networking, remote_command)
-    }
-
-    /// Executes `remote_command` over SSH, stopping it at `deadline`.
-    ///
-    /// The deadline is absolute and bounds this call alone. A runner that does
-    /// not override [`CommandRunner::run_until`] may ignore it, so the bound is
-    /// only as strong as the runner in use; the process-backed runners honour
-    /// it, and a benchmark's [`DeadlineCommandRunner`] uses the earlier of the
-    /// two deadlines.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any failure to spawn or execute the SSH command from the
-    /// configured [`CommandRunner`], including
-    /// [`SyncError::DeadlineExceeded`] when the child is stopped.
-    ///
-    /// # Security
-    ///
-    /// `remote_command` is passed verbatim to the SSH client. Ensure any
-    /// caller-provided arguments are validated or quoted upstream.
-    pub fn run_remote_raw_until(
-        &self,
-        networking: &InstanceNetworking,
-        remote_command: &str,
-        deadline: Instant,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_ssh(networking, remote_command, SshBound::Until { deadline })
-    }
-
-    /// Runs `command` over ssh and captures its output.
-    fn execute_ssh(
-        &self,
-        networking: &InstanceNetworking,
-        command: &str,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_ssh(networking, command, SshBound::Unbounded)
-    }
-
-    /// Runs `command` over SSH, bounding the child as `bound` requests.
-    fn run_ssh(
-        &self,
-        networking: &InstanceNetworking,
-        command: &str,
-        bound: SshBound,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        let args = self.build_ssh_args(networking, command, &DefaultEnv)?;
-        let output = match bound {
-            SshBound::Unbounded => self.runner.run(&self.config.ssh_bin, &args),
-            SshBound::Until { deadline } => {
-                self.runner.run_until(&self.config.ssh_bin, &args, deadline)
-            }
-        }?;
-
-        Ok(RemoteCommandOutput::from(output))
     }
 
     /// Builds the rsync argument list for one transfer.

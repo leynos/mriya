@@ -520,6 +520,13 @@ distinct boundary, and each publishes only what its parent needs:
   the caller's, so a benchmark campaign's overall limit is never extended by a
   single call.
 
+- `src/sync/ssh.rs` owns every SSH invocation: argument construction,
+  environment-injected identity expansion, and the optional deadline through
+  `SshCall`. The readiness probe passes its own `Env`; the public raw-command
+  entry points use `DefaultEnv`. `Syncer::mount_cache` also lives here, so the
+  cache-mount payload, its execution and its typed classification stay in the
+  adapter.
+
 - `src/sync/readiness/mod.rs` owns the authenticated SSH readiness gate, with
   `src/sync/readiness/deadline.rs` holding the pure deadline arithmetic. The
   gate resolves the configured identity once, computes one absolute deadline,
@@ -540,11 +547,12 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
   one failure vocabulary without any file growing past the line limit.
   `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
-  `src/run/mount/classification.rs` owns the status contract: a completed mount
-  below 255 is a best-effort failure recorded on the phase, while 255 or a
-  missing status is a transport failure that destroys the instance. The mount
-  shell payload itself belongs to `src/sync/remote_command.rs`, so the SSH
-  status contract and its translation stay in the sync adapter.
+  `src/run/mount/classification.rs` translates the adapter's typed outcome: a
+  tolerated failure is recorded on the phase with its status and stderr, while
+  a transport failure destroys the instance. The SSH status contract belongs to
+  the sync adapter: `src/sync/remote_command.rs` builds the payload and its
+  255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies the completed
+  call into `CacheMountOutcome`. The run layer never matches a raw status.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit, leaving

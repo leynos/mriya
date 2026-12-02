@@ -5,21 +5,22 @@
 //! best-effort, though: if it did not complete, the mount's state is unknown
 //! and the connection cannot be trusted for the sync that follows.
 //!
-//! The status contract a completed call is judged against belongs to
-//! [`classification`], so the protocol rule and its report wording change
-//! together and are tested together.
+//! The status contract a completed call is judged against belongs to the sync
+//! adapter, which classifies the call and hands back a typed outcome.
+//! [`classification`] only observes that outcome and words the tolerated
+//! failure's report.
 
 mod classification;
 
 use std::fmt;
 
-use classification::{MountFailure, MountOutcome, classify_mount_output};
+use classification::{MountFailure, MountOutcome, observe};
 
 use super::{RunError, RunOrchestrator};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::{observe::Observation, record::PhaseKind},
-    sync::{CommandRunner, mount_cache_command},
+    sync::CommandRunner,
 };
 
 impl<B, R> RunOrchestrator<B, R>
@@ -133,12 +134,9 @@ where
     /// status of 255 or an absent status reports a transport failure because
     /// SSH itself did not complete the call.
     fn mount_cache(&self, networking: &InstanceNetworking) -> Result<MountOutcome, MountFailure> {
-        let config = self.syncer.config();
-        let output = self
-            .syncer
-            .run_remote_raw(networking, &mount_cache_command(config))
-            .map_err(MountFailure::Command)?;
-        let host = networking.public_ip.to_string();
-        classify_mount_output(&output, &config.ssh_user, &host, networking.ssh_port)
+        self.syncer
+            .mount_cache(networking)
+            .map_err(MountFailure::Command)
+            .and_then(observe)
     }
 }

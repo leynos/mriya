@@ -17,6 +17,7 @@ use super::{
     RemoteCommandOutput,
     SyncError,
     Syncer,
+    ssh::SshCall,
     util::{expand_tilde_with_home, home_from_env},
 };
 use crate::backend::InstanceNetworking;
@@ -247,20 +248,24 @@ impl<R: CommandRunner> Syncer<R> {
     /// Runs the authentication probe under `deadline`, reading `HOME` from
     /// `env`.
     ///
-    /// Split from [`Syncer::run_remote_raw_until`] so the readiness gate can be
-    /// tested with an injected environment rather than a process-wide one, and
-    /// so the probe command cannot drift between its documented and executed
-    /// forms.
+    /// The probe goes through the same SSH invocation helper as every other
+    /// remote call, so its argument form and identity expansion cannot drift
+    /// between the documented and executed forms. The environment is injected
+    /// so the gate can be tested without a process-wide `HOME`.
     fn probe_until_with_env(
         &self,
         networking: &InstanceNetworking,
         deadline: std::time::Instant,
         env: &impl Env,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        let args = self.build_ssh_args(networking, AUTHENTICATION_PROBE, env)?;
-        self.runner
-            .run_until(&self.config.ssh_bin, &args, deadline)
-            .map(RemoteCommandOutput::from)
+        self.run_ssh(
+            &SshCall {
+                networking,
+                command: AUTHENTICATION_PROBE,
+                deadline: Some(deadline),
+            },
+            env,
+        )
     }
 
     /// Describes the identity SSH will authenticate with for this
