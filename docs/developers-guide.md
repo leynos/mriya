@@ -543,12 +543,15 @@ distinct boundary, and each publishes only what its parent needs:
   before this change, but it never scans the environment for the volume ID.
 
 - `src/config_store/mod.rs` owns target selection for the configuration store.
-  `ConfigStore::resolve_target` first asks discovery for its partitioned
-  outcome and returns `ConfigStoreError::Selection { message }` when a required
-  candidate failed. A non-empty `MRIYA_CONFIG_PATH` is such a candidate in
-  `ortho_config` 0.12.0, so the store refuses to write a file the loader would
-  reject. Otherwise it selects the first existing discovery candidate and
-  rejects it when its extension identifies a non-TOML file, returning
+  `ConfigStore::resolve_target` asks discovery to compose the first loaded
+  layer and uses that layer's path as the target, so a later query cannot
+  redirect a write to a different candidate. `src/config_store/selection.rs`
+  performs that validation and path selection. It returns
+  `ConfigStoreError::Selection { message }` when a required candidate failed; a
+  non-empty `MRIYA_CONFIG_PATH` is such a candidate in `ortho_config` 0.12.0. A
+  selected path that cannot be represented in UTF-8 returns
+  `ConfigStoreError::NonUtf8Path` rather than a lossy alias. The target is
+  rejected when its extension identifies a non-TOML file, returning
   `ConfigStoreError::UnsupportedFormat { path, format }`. The extensions `json`,
   `json5`, `yaml`, and `yml` are non-TOML; extensionless files and all other
   extensions are TOML, compared case-insensitively. That classification mirrors

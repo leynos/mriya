@@ -162,8 +162,14 @@ covers prose imports, guides, and notes.
   passed 79 tests.
 - [x] (2026-12-02 04:50Z) Rust 1.89.0 check passed against the locked graph in
   19m 48s; `cs delta` reported no code-health issues.
-- [ ] `EP-M4` Commit, CodeRabbit review, push, and deliver the draft pull
-  request.
+- [x] (2026-12-02 05:10Z) CodeRabbit found two target-identity edge cases;
+  both were fixed with `ConfigStoreError::NonUtf8Path` and a composed-layer
+  target path, and `tests/config_store_paths.rs` covers them.
+- [x] (2026-12-02 05:30Z) `make check-fmt`, `make lint`, and `make test`
+  passed again: 1157/1157 tests across 34 binaries, 0 skipped; doctests 60
+  passed, 0 failed, 57 ignored.
+- [ ] `EP-M4` Commit the CodeRabbit remediation, re-review, push, and deliver
+  the draft pull request.
 
 ## Surprises & discoveries
 
@@ -211,6 +217,13 @@ covers prose imports, guides, and notes.
   `environment_value_applies_when_command_line_is_absent` failed with
   `required configuration file not found`. Impact: both helpers now use an
   empty selector and the focused `config_sources` suite passes 21/21.
+- Observation: the first CodeRabbit review found two valid target-identity
+  edge cases in the store: a separate candidate query could redirect a write if
+  the selected file disappeared, and `utf8_candidates` could omit a non-UTF-8
+  selector the loader had read. Evidence: both findings cited
+  `src/config_store/mod.rs` around the `utf8_candidates` call. Impact: the
+  store now uses the composed layer's path and returns
+  `ConfigStoreError::NonUtf8Path` for a lossy path; see D6.
 
 ## Decision log
 
@@ -249,6 +262,14 @@ covers prose imports, guides, and notes.
   suite. The production code and the separate deterministic timeout case
   (`short_wait_backend`, 50 ms budget) are unchanged. Date/Author: 2026-12-02,
   implementing agent.
+- D6. Decision: take the target path from `ConfigDiscovery::compose_layer`
+  and refuse a path that is not valid UTF-8. Rationale: CodeRabbit identified
+  that a separate `utf8_candidates` query could redirect a write if the
+  selected file disappeared, and could omit a non-UTF-8 selector that the
+  loader had already read. The composed layer carries the loaded path, so the
+  store preserves target identity without a second choice; a lossy rendering of
+  a native candidate returns `ConfigStoreError::NonUtf8Path` instead of writing
+  a different file. Date/Author: 2026-12-02, implementing agent.
 
 ## Outcomes & retrospective
 
@@ -261,17 +282,20 @@ the provenance, link mapping, and applicability matrix live in
 
 The behavioural work is narrow and covered: a non-empty `MRIYA_CONFIG_PATH` now
 fails closed, and `ConfigStore` returns `ConfigStoreError::Selection` rather
-than writing a file the loader would reject; absent required fields are
-reported by `MissingRequiredValues` in declaration order without echoing
-supplied values; and selector, empty-selector, relative-anchoring,
-`extends`-limit, and documented-default cases are pinned by new tests.
+than writing a file the loader would reject. The store takes its target from
+the composed discovery layer, so a later candidate query cannot redirect a
+write, and it refuses a non-UTF-8 selected path with
+`ConfigStoreError::NonUtf8Path`. Absent required fields are reported by
+`MissingRequiredValues` in declaration order without echoing supplied values.
+Selector, empty-selector, relative-anchoring, `extends`-limit, documented
+default, UTF-8 target, and non-UTF-8 refusal cases are pinned by new tests.
 
 The compiler floor stayed at Rust 1.89.0. The same compiler passed the
 application check in 19m 48s, and the nightly pin did not move.
 
-The test inventory moved from 1149 tests across 31 binaries to 1155 across 33:
-eight new contract tests, two removed v0.11 fallback tests, and one replaced
-store/loader agreement test (net +6). The migrated nextest run passed 1155/1155
+The test inventory moved from 1149 tests across 31 binaries to 1157 across 34:
+ten new contract tests, two removed v0.11 fallback tests, and one replaced
+store/loader agreement test (net +8). The migrated nextest run passed 1157/1157
 with 0 skipped; the main doctests passed 60 with 0 failed and 57 ignored.
 `make check-fmt`, `make lint`, `make markdownlint`, `make nixie`,
 `make test-workflow-contracts`, and the `cs delta` analysis all passed.

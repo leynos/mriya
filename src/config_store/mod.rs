@@ -7,6 +7,7 @@ use cap_std::{ambient_authority, fs_utf8::Dir};
 use ortho_config::{ConfigDiscovery, toml};
 use thiserror::Error;
 
+mod selection;
 mod volume;
 
 #[cfg(test)]
@@ -88,6 +89,13 @@ pub enum ConfigStoreError {
         /// Diagnostic produced by the discovery loader.
         message: String,
     },
+    /// Raised when the selected configuration path is not valid UTF-8.
+    ///
+    /// The store edits files through `cap_std::fs_utf8`, so it cannot
+    /// represent such a path. Refusing is safer than writing a lossy path
+    /// that may name a different file.
+    #[error("cannot update the selected configuration file: its path is not valid UTF-8")]
+    NonUtf8Path,
 }
 
 /// Abstraction over configuration writers for dependency injection.
@@ -138,12 +146,14 @@ impl ConfigStore {
     #[must_use]
     pub const fn with_discovery(discovery: ConfigDiscovery) -> Self { Self { discovery } }
 
-    /// Picks the first discovered candidate that exists, or the last TOML
-    /// candidate (marked as not existing) when none do.
+    /// Picks the file discovery loaded, or the last TOML candidate (marked as
+    /// not existing) when no file loaded.
     ///
-    /// A non-empty `MRIYA_CONFIG_PATH` is a required selector. Discovery
-    /// reports its failure, and this store refuses rather than choosing a
-    /// different file that the loader would never read.
+    /// The selected path comes from the same discovery outcome that validates
+    /// the required selector, so a file disappearing between validation and
+    /// selection cannot redirect the write to another candidate. A selected
+    /// path that is not valid UTF-8 is refused because this store edits
+    /// through UTF-8 paths.
     ///
     /// The loader can read YAML and JSON5 as well as TOML, so an existing
     /// non-TOML file may be the one a run reads. This store only edits TOML,
@@ -154,18 +164,15 @@ impl ConfigStore {
     /// # Errors
     ///
     /// Returns `Selection` when a required selector cannot be loaded,
-    /// `NoCandidates` when discovery yields no TOML candidate, `Io` when an
-    /// existence check fails, or `UnsupportedFormat` when a discovered file is
-    /// not TOML.
+    /// `NonUtf8Path` when the selected path is not valid UTF-8, `NoCandidates`
+    /// when discovery yields no TOML candidate, `Io` when an existence check
+    /// fails, or `UnsupportedFormat` when the selected file is not TOML.
     fn resolve_target(&self) -> Result<ConfigTarget, ConfigStoreError> {
-        self.reject_failed_selector()?;
-        let candidates = self.discovery.utf8_candidates();
-        for candidate in &candidates {
-            if path_exists(candidate)? {
-                return existing_target(candidate);
-            }
+        if let Some(selected) = self.selected_path()? {
+            return existing_target(&selected);
         }
 
+        let candidates = self.discovery.utf8_candidates();
         let Some(fallback) = candidates
             .iter()
             .rev()
@@ -177,27 +184,6 @@ impl ConfigStore {
         Ok(ConfigTarget {
             path: fallback,
             exists: false,
-        })
-    }
-
-    /// Refuses a non-empty selector that discovery cannot load.
-    ///
-    /// Partitioned discovery keeps optional-candidate errors deferred, so
-    /// only a required failure stops the store. A required failure already
-    /// means the loader will fail, even when a later candidate loads, so the
-    /// store must not edit that later file.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigStoreError::Selection`] with the discovery diagnostic
-    /// when a required candidate failed.
-    fn reject_failed_selector(&self) -> Result<(), ConfigStoreError> {
-        let outcome = self.discovery.load_first_partitioned();
-        let Some(error) = outcome.required_errors.first() else {
-            return Ok(());
-        };
-        Err(ConfigStoreError::Selection {
-            message: error.to_string(),
         })
     }
 }
@@ -305,7 +291,7 @@ fn split_config_path(path: &Utf8Path) -> Result<(&Utf8Path, &str), ConfigStoreEr
 
 /// Reports whether `path` exists, treating a missing parent directory as
 /// absence rather than an error.
-fn path_exists(path: &Utf8Path) -> Result<bool, ConfigStoreError> {
+pub(super) fn path_exists(path: &Utf8Path) -> Result<bool, ConfigStoreError> {
     let (parent, file_name) = split_config_path(path)?;
 
     match Dir::open_ambient_dir(parent, ambient_authority()) {

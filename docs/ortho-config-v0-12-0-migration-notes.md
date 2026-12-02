@@ -132,10 +132,10 @@ selection is supported by the published package.
 `MRIYA_CONFIG_PATH` is an explicit configuration selector. In v0.12.0 a
 non-empty selector must load: a missing, unreadable, malformed, or
 disabled-format file is an error even when automatic discovery could load a
-project file. Mriya adopts that rule unchanged. `ConfigStore` consults
-`ConfigDiscovery::load_first_partitioned()` and refuses to choose another
-candidate when a required selector error is present, so `mriya init` can no
-longer write a file that `mriya run` would not read.
+project file. Mriya adopts that rule unchanged. `ConfigStore` composes the
+first discovery layer, takes that layer's path as the write target, and refuses
+when a required selector error is present, so `mriya init` can no longer write
+a file that `mriya run` would not read.
 
 An unset or empty selector selects nothing and still allows automatic
 discovery. Tests cover both outcomes.
@@ -146,6 +146,14 @@ discovery: `tests/config_sources.rs` and
 v0.12.0 that spelling is a required failure. Both now set the selector to an
 empty value and rely on their injected, empty working directory, which keeps
 discovery hermetic without making the selector required.
+
+`ConfigStore` takes the target from the same composed discovery layer that
+validated the selector, so a later candidate query cannot redirect a write if
+the selected file disappears. It refuses a selected path that cannot be
+represented as UTF-8 with `ConfigStoreError::NonUtf8Path`, because the
+`cap-std` UTF-8 handle cannot edit that file and a lossy alias could name a
+different one. `tests/config_store_paths.rs` covers both the non-UTF-8 refusal
+and the unchanged UTF-8 write path.
 
 ### Missing required values
 
@@ -198,18 +206,18 @@ Starting 1149 tests across 31 binaries
 Summary [  50.401s] 1149 tests run: 1149 passed, 0 skipped
 ```
 
-The migrated inventory is 1155 tests across 33 binaries, with no skips:
+The migrated inventory is 1157 tests across 34 binaries, with no skips:
 
 ```console
-Starting 1155 tests across 33 binaries
-Summary [ 414.225s] 1155 tests run: 1155 passed (2 slow), 0 skipped
+Starting 1157 tests across 34 binaries
+Summary [ 213.527s] 1157 tests run: 1157 passed (2 slow), 0 skipped
 ```
 
 The main crate's doctests report `60 passed; 0 failed; 57 ignored`; the
 `mriya-test-macros` crate has no doctests. The ignored doctests are existing
 examples marked `ignore`, not tests skipped by this migration.
 
-The net difference is six tests and two binaries:
+The net difference is eight tests and three binaries:
 
 - `tests/config_required_values.rs` adds three tests for the ordered
   `MissingRequiredValues` report, secret non-disclosure, and documented
@@ -217,6 +225,8 @@ The net difference is six tests and two binaries:
 - `tests/config_selector_contract.rs` adds five tests for the fail-closed
   selector, an empty selector, relative-selector anchoring, and the `extends`
   depth limit.
+- `tests/config_store_paths.rs` adds two tests for UTF-8 target identity and
+  the explicit refusal of a non-UTF-8 selected path.
 - `tests/config_discovery.rs` drops the two v0.11 tests that asserted a
   missing selector falls back, and replaces the store/loader agreement case for
   an absent selector with the fail-closed version (net minus two).
