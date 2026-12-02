@@ -7,11 +7,7 @@
 //! to opened objects, and still replaces an ACL-free owner-only file. The
 //! module runs in CI's macOS job; the Linux suite cannot compile it.
 
-use std::{
-    fs,
-    os::{fd::AsRawFd, unix::fs::PermissionsExt},
-    process::Command,
-};
+use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 use camino::Utf8Path;
 
@@ -31,6 +27,16 @@ fn apply_acl(path: &std::path::Path, entry: &str) {
     assert!(status.success(), "chmod +a {entry} should grant an ACL");
 }
 
+/// Opens `path` through a capability directory, as the writer does.
+fn open_cap_file(path: &std::path::Path) -> cap_std::fs_utf8::File {
+    let parent = path.parent().expect("the path should have a parent");
+    let name = path.file_name().expect("the path should name a file");
+    let parent = camino::Utf8Path::from_path(parent).expect("the parent should be UTF-8");
+    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+        .expect("the parent should open");
+    dir.open(name).expect("the target should open")
+}
+
 /// Confirms the writer's ACL check sees the granted entries.
 fn assert_acl_present(path: &std::path::Path) {
     let listing = Command::new("/bin/ls")
@@ -43,10 +49,10 @@ fn assert_acl_present(path: &std::path::Path) {
         shown.contains("allow") || shown.contains("deny"),
         "ls -le should show the granted ACL: {shown}"
     );
-    let file = fs::File::open(path).expect("the ACL target should open");
+    let file = open_cap_file(path);
     let utf8 = Utf8Path::from_path(path).expect("the fixture path should be UTF-8");
     assert!(
-        has_macos_acl(file.as_raw_fd(), utf8).expect("the ACL should be readable"),
+        has_macos_acl(&file, utf8).expect("the ACL should be readable"),
         "the writer's reader should see the granted ACL"
     );
 }
@@ -65,7 +71,7 @@ fn the_acl_check_survives_a_path_swap() {
         .expect("the target should become owner-only");
     apply_acl(fixture.path.as_std_path(), "everyone allow read");
 
-    let opened = fs::File::open(&fixture.path).expect("the ACL target should open");
+    let opened = open_cap_file(&fixture.path);
     let moved = fixture.path.with_extension("moved");
     fs::rename(&fixture.path, &moved).expect("the target should move");
     fs::write(&fixture.path, "replacement\n").expect("the path should be reusable");
@@ -74,15 +80,16 @@ fn the_acl_check_survives_a_path_swap() {
 
     let label =
         Utf8Path::from_path(fixture.path.as_std_path()).expect("the fixture path should be UTF-8");
+    // F_GETPATH may report a stale name after the rename, in which case the
+    // identity check refuses. Either outcome is safe; reporting an ACL-free
+    // object would not be.
     assert!(
-        has_macos_acl(opened.as_raw_fd(), label)
-            .expect("the opened object's ACL should be readable"),
-        "the check must still see the opened object's ACL"
+        !matches!(has_macos_acl(&opened, label), Ok(false)),
+        "the check must not report the moved object as ACL-free"
     );
-    let replacement = fs::File::open(&fixture.path).expect("the replacement should open");
+    let replacement = open_cap_file(&fixture.path);
     assert!(
-        !has_macos_acl(replacement.as_raw_fd(), label)
-            .expect("the replacement ACL should be readable"),
+        !has_macos_acl(&replacement, label).expect("the replacement ACL should be readable"),
         "the replacement should have no ACL"
     );
 }

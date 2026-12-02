@@ -133,35 +133,96 @@ pub(super) fn preserve_access_controls(
     Ok(())
 }
 
-/// Reports whether an opened macOS object carries native ACL entries.
+/// Reports whether an opened macOS file carries native ACL entries.
 ///
 /// macOS stores access ACLs outside the POSIX mode, and the native API is not
-/// bound safely by the current dependency surface. `exacl` wraps that API, and
-/// the object is named through its descriptor (`/dev/fd/N`) rather than the
-/// path it was opened from, so a redirected path cannot substitute another
-/// directory or file between the check and the write. An ACL-free file yields
-/// no entries; any allow or deny entry is reported.
+/// bound safely by the current dependency surface. `exacl` wraps that API, but
+/// only by path. The path used here is obtained from the opened descriptor
+/// (`F_GETPATH`), and the object at that path is compared with the descriptor's
+/// own metadata before and after the ACL read, so a redirected configuration
+/// path cannot substitute an ACL-free object for the one being checked. An
+/// ACL-free file yields no entries; any allow or deny entry is reported.
 ///
 /// # Errors
 ///
-/// Returns an I/O error when the ACL cannot be read, so a write never proceeds
-/// past an unreadable access-control state.
+/// Returns an I/O error when the descriptor's path or ACL cannot be read, or
+/// when the path no longer names the opened object. An unknown state is not
+/// treated as safe.
 #[cfg(target_os = "macos")]
 pub(super) fn has_macos_acl(
-    raw_fd: std::os::fd::RawFd,
+    file: &cap_std::fs_utf8::File,
     label: &Utf8Path,
 ) -> Result<bool, ConfigStoreError> {
-    let fd_path = format!("/dev/fd/{raw_fd}");
-    exacl::getfacl(&fd_path, None)
-        .map(|entries| !entries.is_empty())
-        .map_err(|err| ConfigStoreError::Io {
+    let before = file.metadata().map_err(|err| ConfigStoreError::Io {
+        path: label.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    let path = descriptor_path(file, label)?;
+    require_same_object(&before, &path, label)?;
+    let entries = exacl::getfacl(&path, None).map_err(|err| ConfigStoreError::Io {
+        path: label.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    let after = file.metadata().map_err(|err| ConfigStoreError::Io {
+        path: label.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    require_same_object(&after, &path, label)?;
+    Ok(!entries.is_empty())
+}
+
+/// Returns the current path of an open file, as reported by the descriptor.
+#[cfg(target_os = "macos")]
+fn descriptor_path(
+    file: &cap_std::fs_utf8::File,
+    label: &Utf8Path,
+) -> Result<camino::Utf8PathBuf, ConfigStoreError> {
+    use std::{
+        os::{fd::AsFd, unix::ffi::OsStrExt as _},
+        path::Path as StdPath,
+    };
+
+    let raw = rustix::fs::getpath(file.as_fd()).map_err(|err| ConfigStoreError::Io {
+        path: label.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    let os = std::ffi::OsStr::from_bytes(raw.as_bytes());
+    camino::Utf8Path::from_path(StdPath::new(os))
+        .map(camino::Utf8Path::to_path_buf)
+        .ok_or_else(|| ConfigStoreError::Io {
             path: label.to_path_buf(),
-            message: err.to_string(),
+            message: String::from("the descriptor path is not UTF-8"),
         })
 }
 
+/// Refuses when `path` no longer names the file described by `metadata`.
+#[cfg(target_os = "macos")]
+fn require_same_object(
+    metadata: &cap_std::fs::Metadata,
+    path: &Utf8Path,
+    label: &Utf8Path,
+) -> Result<(), ConfigStoreError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use cap_std::fs::MetadataExt as _;
+
+    let on_path = std::fs::metadata(path).map_err(|err| ConfigStoreError::Io {
+        path: label.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    if metadata.dev() == on_path.dev() && metadata.ino() == on_path.ino() {
+        return Ok(());
+    }
+    Err(ConfigStoreError::Io {
+        path: label.to_path_buf(),
+        message: String::from(
+            "the opened file is no longer at the path its descriptor reports; refusing to read its ACL",
+        ),
+    })
+}
+
 /// Copies the target's access ACL onto the replacement./// Copies the target's access ACL onto the
-/// replacement.
+/// replacement./// Copies the target's access ACL onto the replacement.
 ///
 /// A configuration holding a secret key may use an ACL to grant one named
 /// user access while denying the owning group. Publishing a replacement

@@ -102,8 +102,6 @@ fn macos_target_is_private(
     file_name: &str,
     path: &Utf8Path,
 ) -> Result<bool, ConfigStoreError> {
-    use std::os::fd::AsRawFd;
-
     use cap_std::fs::PermissionsExt;
 
     match dir.open(file_name) {
@@ -115,7 +113,7 @@ fn macos_target_is_private(
             if metadata.permissions().mode() & 0o077 != 0 {
                 return Ok(false);
             }
-            Ok(!super::access::has_macos_acl(file.as_raw_fd(), path)?)
+            Ok(!super::access::has_macos_acl(&file, path)?)
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(err) => Err(ConfigStoreError::Io {
@@ -204,9 +202,7 @@ fn write_private(
     // parent path cannot hide inherited entries.
     #[cfg(target_os = "macos")]
     {
-        use std::os::fd::AsRawFd;
-
-        let inherited = match super::access::has_macos_acl(file.as_raw_fd(), path) {
+        let inherited = match super::access::has_macos_acl(&file, path) {
             Ok(value) => value,
             Err(error) => {
                 drop(file);
