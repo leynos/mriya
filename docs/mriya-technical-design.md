@@ -383,7 +383,7 @@ sequenceDiagram
     O->>B: create(request)
     B-->>O: handle
     O->>B: wait_for_ready(handle)
-    loop TCP accepts or remaining budget
+    loop TCP accepts or backend TCP limit
         B->>H: connect to ssh_port
     end
     B-->>O: networking

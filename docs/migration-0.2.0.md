@@ -244,7 +244,8 @@ that records the volume-ID scan exception.
   best-effort: the run continues without the cache and reports the
   cache-restore phase as unverified with the status and stderr. Status 255 or a
   missing status means the SSH call itself failed, so the run is aborted and
-  the instance is destroyed rather than syncing over a broken connection.
+  the orchestrator attempts to destroy the instance, including any teardown
+  failure in the error, rather than syncing over a broken connection.
 - A `~/` path with a `HOME` that is not valid UTF-8 is now an error rather than
   a lossily converted path. The message names the file and suggests an absolute
   path: an absolute `--cloud-init-file`, or an absolute `ssh_identity_file`.

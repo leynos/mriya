@@ -644,7 +644,10 @@ distinct boundary, and each publishes only what its parent needs:
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit, leaving
-  `src/init/mod.rs` focused on ordering and teardown.
+  `src/init/mod.rs` focused on ordering and teardown. `src/init/guards.rs`
+  refuses an unhonourable volume-ID source before any provider call, and
+  `src/init/debug.rs` renders `InitOrchestrator` without requiring the injected
+  environment to implement `Debug`.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a

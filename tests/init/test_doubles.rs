@@ -61,6 +61,7 @@ impl Failures {
 #[derive(Debug, Default)]
 struct State {
     failures: Failures,
+    wait_delay: Option<std::time::Duration>,
     preflight_calls: u32,
     create_volume_calls: u32,
     destroy_calls: u32,
@@ -79,6 +80,14 @@ impl ScriptedVolumeBackend {
         Self {
             state: Arc::new(Mutex::new(State::default())),
         }
+    }
+
+    /// Delays the TCP readiness wait, modelling a slow pre-gate.
+    pub fn delay_wait(&self, delay: std::time::Duration) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wait_delay = Some(delay);
     }
 
     pub fn fail_preflight(&self) {
@@ -267,18 +276,31 @@ impl Backend for ScriptedVolumeBackend {
         &'a self,
         _handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "wait_for_ready",
-                failure_mode: FailureMode::Wait,
-                error: ScriptedVolumeBackendError::Wait,
-            },
-            |_| {},
-            || InstanceNetworking {
-                public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                ssh_port: 22,
-            },
-        )
+        Box::pin(async move {
+            let delay = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .wait_delay;
+            if let Some(pause) = delay {
+                // The caller drives a paused clock, so this models TCP time
+                // without slowing the suite.
+                tokio::time::sleep(pause).await;
+            }
+            self.run_operation(
+                OperationSpec {
+                    context: "wait_for_ready",
+                    failure_mode: FailureMode::Wait,
+                    error: ScriptedVolumeBackendError::Wait,
+                },
+                |_| {},
+                || InstanceNetworking {
+                    public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    ssh_port: 22,
+                },
+            )
+            .await
+        })
     }
 
     fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
