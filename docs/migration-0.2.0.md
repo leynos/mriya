@@ -111,6 +111,24 @@ replace such a volume, unset `SCW_DEFAULT_VOLUME_ID` and rerun
 configuration file, which discovery may place at an explicit path, a home
 dotfile, or `mriya.toml`.
 
+## Required configuration selectors and diagnostics
+
+A non-empty `MRIYA_CONFIG_PATH` is now a required selector. A missing,
+unreadable, malformed, or relative-to-missing file fails the load, even when a
+valid `mriya.toml` exists. Unset the variable, or set it to an empty value, to
+restore automatic discovery. A drive-relative selector also fails closed.
+
+`mriya init` refuses to write a selected path that is not valid UTF-8, reports
+the error, and leaves the project file untouched.
+
+Absent required keys are reported by the loader as
+`OrthoError::MissingRequiredValues`, listing `secret_key` and
+`default_project_id` with their environment and file routes. Update any script
+that matches the old message text.
+
+`ssh_identity_file` is optional. When it is absent, SSH uses its default key
+locations; blank values remain rejected.
+
 ## Library API changes
 
 - `mriya::init::InitRequest` can no longer be built with a struct literal

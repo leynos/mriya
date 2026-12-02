@@ -221,6 +221,11 @@ covers prose imports, guides, and notes.
       0 skipped; UI trybuild 1/1; doctests 60 passed, 0 failed, 57 ignored).
       The Rust diff measures 949 net lines and the non-ExecPlan documentation
       diff 5888.
+- [x] (2026-12-02 16:32Z) The saved pre-merge walkthrough's blocking testing
+  gap is covered. Its user-facing documentation warning is addressed by
+  `docs/migration-0.2.0.md#required-configuration-selectors-and-diagnostics`;
+  the property-test recommendation is declined in the Verification plan with
+  the finite-branch rationale.
 - [ ] `EP-M4` Commit and push the follow-up fixes, obtain the final assessment
   confirmations, mark the PR ready, and merge.
 
@@ -349,7 +354,7 @@ covers prose imports, guides, and notes.
   Rationale: the CodeRabbit agent reviews required navigable editions of both
   relocated guides so their relative links resolve in this repository. The
   users' guide edition is 3416 lines and the migration edition 384; the final
-  non-ExecPlan documentation diff measures 5888 net lines, still dominated by
+  non-ExecPlan documentation diff measures 5907 net lines, still dominated by
   the byte-for-byte imports. (The ExecPlan itself is excluded from the budget.)
   The editions duplicate prose by design, are labelled as navigation editions,
   and leave the snapshots and their SHA-256 digests unchanged. Date/Author:
@@ -612,6 +617,14 @@ change delegates the complex semantics to the upstream crate and pins the
 application-owned boundaries with example-based tests. The bounded risks are
 the selector outcome and the requirement report, both of which are finite and
 covered by explicit cases.
+
+The CodeRabbit pre-merge check recommends property tests for the selector and
+store/loader space. The plan declines: `ortho_config` 0.12.0 owns the semantic
+decisions, and the application-owned outcomes are the finite branches pinned by
+`tests/config_selector_contract.rs`, `tests/config_discovery.rs`,
+`tests/config_store_paths.rs`, and `config_store::selection_tests`. The check
+itself allows a reviewer to judge the selector cases small enough; this plan
+does so explicitly.
 
 ### Suggested BDD features
 

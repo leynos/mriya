@@ -32,7 +32,8 @@ override everything. Set `MRIYA_CONFIG_PATH` to point to a specific config file
 to override discovery. A non-empty value is a required selection: a missing,
 unreadable, or malformed file fails the load rather than falling back to
 another candidate. Unset the variable, or set it to an empty value, to use
-automatic discovery.
+automatic discovery. For the 0.2.0 migration steps for this behaviour, see
+[Migrating to 0.2.0](migration-0.2.0.md#required-configuration-selectors-and-diagnostics).
 
 Example `mriya.toml`:
 
