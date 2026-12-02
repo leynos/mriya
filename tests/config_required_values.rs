@@ -1,8 +1,7 @@
 //! Integration tests for the v0.12.0 required-value report.
 //!
-//! The derived loader reports absent required fields as an ordered
-//! `MissingRequiredValues` document. These tests drive the real loader with
-//! injected sources, so they stay isolated from the process environment.
+//! These tests drive the real loader with injected sources, isolated from the
+//! process environment.
 
 mod config_support;
 
@@ -47,6 +46,40 @@ where
     all.extend_from_slice(extra_env);
     let (discovery, merge) = shared_env(&all, &workspace.root);
     T::load_from_iter_with_sources(["mriya"], discovery, merge)
+}
+
+/// Loads all three configuration types from the fixture's selected file.
+fn load_all(workspace: &Workspace) -> anyhow::Result<(ScalewayConfig, SyncConfig, InitConfig)> {
+    let path = workspace.config.as_str();
+    Ok((
+        load_with_selector::<ScalewayConfig>(workspace, path, &[])?,
+        load_with_selector::<SyncConfig>(workspace, path, &[])?,
+        load_with_selector::<InitConfig>(workspace, path, &[])?,
+    ))
+}
+
+/// Asserts every documented default shared by both minimum-file layouts.
+fn assert_shared_defaults(
+    config: &ScalewayConfig,
+    sync: &SyncConfig,
+    init: &InitConfig,
+) -> anyhow::Result<()> {
+    ensure!(config.default_instance_type == "DEV1-S");
+    ensure!(config.default_image == "Ubuntu 24.04 Noble Numbat");
+    ensure!(config.default_architecture == "x86_64");
+    ensure!(sync.rsync_bin == "rsync");
+    ensure!(sync.ssh_bin == "ssh");
+    ensure!(sync.ssh_user == "root");
+    ensure!(sync.remote_path == mriya::sync::DEFAULT_REMOTE_PATH);
+    ensure!(sync.ssh_batch_mode);
+    ensure!(!sync.ssh_strict_host_key_checking);
+    ensure!(sync.ssh_known_hosts_file == "/dev/null");
+    ensure!(sync.ssh_identity_file.is_none());
+    ensure!(sync.volume_mount_path == mriya::sync::DEFAULT_VOLUME_MOUNT_PATH);
+    ensure!(sync.route_build_caches);
+    ensure!(sync.create_cache_directories);
+    ensure!(init.volume_size_gb == 20);
+    Ok(())
 }
 
 /// Both required fields are reported in declaration order, with their
@@ -134,10 +167,8 @@ fn missing_required_values_do_not_echo_supplied_values() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Supplying only the required keys and one defaulted-field override leaves
-/// the other documented defaults in place. The overridden zone proves the
-/// loader read a file value rather than a default, and `InitConfig` proves
-/// the third configuration type also loads.
+/// Supplying only required keys plus a zone override leaves the other
+/// documented defaults in place; the override proves the file was read.
 #[test]
 fn documented_defaults_apply_when_only_required_values_are_supplied() -> anyhow::Result<()> {
     let workspace = Workspace::new()?;
@@ -150,24 +181,14 @@ fn documented_defaults_apply_when_only_required_values_are_supplied() -> anyhow:
         ),
     )?;
 
-    let config = load_with_selector::<ScalewayConfig>(&workspace, workspace.config.as_str(), &[])?;
-    let sync = load_with_selector::<SyncConfig>(&workspace, workspace.config.as_str(), &[])?;
-    let init = load_with_selector::<InitConfig>(&workspace, workspace.config.as_str(), &[])?;
+    let (config, sync, init) = load_all(&workspace)?;
 
     ensure!(config.default_project_id == "project-override");
     ensure!(config.default_zone == "nl-ams-1");
-    ensure!(config.default_instance_type == "DEV1-S");
-    ensure!(config.default_image == "Ubuntu 24.04 Noble Numbat");
-    ensure!(config.default_architecture == "x86_64");
-    ensure!(sync.volume_mount_path == mriya::sync::DEFAULT_VOLUME_MOUNT_PATH);
-    ensure!(sync.rsync_bin == "rsync");
-    ensure!(sync.ssh_user == "root");
-    ensure!(init.volume_size_gb == 20);
-    Ok(())
+    assert_shared_defaults(&config, &sync, &init)
 }
 
-/// A file with only the two required keys leaves every documented default in
-/// place across all three configuration types.
+/// A two-key file leaves every documented default in place across all three types.
 #[test]
 fn two_key_file_applies_every_documented_default() -> anyhow::Result<()> {
     let workspace = Workspace::new()?;
@@ -176,17 +197,8 @@ fn two_key_file_applies_every_documented_default() -> anyhow::Result<()> {
         "secret_key = \"secret\"\ndefault_project_id = \"project\"\n",
     )?;
 
-    let config = load_with_selector::<ScalewayConfig>(&workspace, workspace.config.as_str(), &[])?;
-    let sync = load_with_selector::<SyncConfig>(&workspace, workspace.config.as_str(), &[])?;
-    let init = load_with_selector::<InitConfig>(&workspace, workspace.config.as_str(), &[])?;
+    let (config, sync, init) = load_all(&workspace)?;
 
     ensure!(config.default_zone == "fr-par-1");
-    ensure!(config.default_instance_type == "DEV1-S");
-    ensure!(config.default_image == "Ubuntu 24.04 Noble Numbat");
-    ensure!(config.default_architecture == "x86_64");
-    ensure!(sync.volume_mount_path == mriya::sync::DEFAULT_VOLUME_MOUNT_PATH);
-    ensure!(sync.rsync_bin == "rsync");
-    ensure!(sync.ssh_user == "root");
-    ensure!(init.volume_size_gb == 20);
-    Ok(())
+    assert_shared_defaults(&config, &sync, &init)
 }
