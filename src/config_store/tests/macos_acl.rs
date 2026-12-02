@@ -30,7 +30,10 @@ fn apply_acl(path: &std::path::Path, entry: &str) {
 /// Opens `path` through a capability directory, as the writer does.
 fn open_cap_file(path: &std::path::Path) -> cap_std::fs_utf8::File {
     let parent = path.parent().expect("the path should have a parent");
-    let name = path.file_name().expect("the path should name a file");
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("the path should name a UTF-8 file");
     let parent = camino::Utf8Path::from_path(parent).expect("the parent should be UTF-8");
     let dir = cap_std::fs_utf8::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
         .expect("the parent should open");
@@ -71,7 +74,7 @@ fn the_acl_check_survives_a_path_swap() {
         .expect("the target should become owner-only");
     apply_acl(fixture.path.as_std_path(), "everyone allow read");
 
-    let opened = open_cap_file(&fixture.path);
+    let opened = open_cap_file(fixture.path.as_std_path());
     let moved = fixture.path.with_extension("moved");
     fs::rename(&fixture.path, &moved).expect("the target should move");
     fs::write(&fixture.path, "replacement\n").expect("the path should be reusable");
@@ -87,7 +90,7 @@ fn the_acl_check_survives_a_path_swap() {
         !matches!(has_macos_acl(&opened, label), Ok(false)),
         "the check must not report the moved object as ACL-free"
     );
-    let replacement = open_cap_file(&fixture.path);
+    let replacement = open_cap_file(fixture.path.as_std_path());
     assert!(
         !has_macos_acl(&replacement, label).expect("the replacement ACL should be readable"),
         "the replacement should have no ACL"
