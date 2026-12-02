@@ -572,6 +572,12 @@ distinct boundary, and each publishes only what its parent needs:
   writing the root-level key. It publishes those functions to its parent only,
   plus the two key names for tests. It reads no environment.
 
+- `src/sync/types/destination.rs` owns the destination and output values.
+  `SyncDestination` names a remote user, host, port and path, or a local path
+  for tests. `RemoteCommandOutput` and `CommandOutput` carry an optional exit
+  code, stdout and stderr; `CommandOutput::is_success` is true only for
+  `Some(0)`, and the conversion to `RemoteCommandOutput` keeps all three fields.
+
 - `src/sync/types/command.rs` defines the `CommandRunner` port and its
   `run_until(program, args, deadline)` default. The default delegates to `run`
   and ignores the deadline, so a runner that cannot bound its children still

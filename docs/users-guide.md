@@ -674,10 +674,11 @@ which applies no such bound.
 
 The 300-second public-IP deadline, the 300-second TCP readiness deadline and
 the 600-second cloud-init deadline are polling settings, not guarantees about
-how long a run takes or how long it is billed. Authentication is bounded by the
-remainder of a 300-second bootstrap budget that starts before the backend's
-public-IP and TCP waits, so those steps share one budget rather than each
-spending a full one.
+how long a run takes or how long it is billed. The public-IP and TCP waits each
+keep their own independent 300-second limit. Their elapsed time reduces the
+authentication budget, which is the remainder of a 300-second bootstrap budget
+started before those waits; authentication budgeting does not shorten either
+backend wait.
 
 Each TCP and cloud-init deadline is checked before an attempt starts, not while
 one is in flight, and a failed attempt is followed by a whole polling interval

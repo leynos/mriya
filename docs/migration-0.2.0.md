@@ -238,8 +238,8 @@ that records the volume-ID scan exception.
   budget that starts before the backend readiness wait. A host that accepts TCP
   before its key is installed therefore no longer proceeds into rsync and fails
   with `Permission denied (publickey)`. A timeout names the user, host, port,
-  identity, attempt count, and last status and stderr, and destroys the
-  instance or helper.
+  identity, attempt count, and last status and stderr, and attempts to destroy
+  the instance or helper, including any teardown failure in the returned error.
 - A cache mount that completes with a non-zero status below 255 remains
   best-effort: the run continues without the cache and reports the
   cache-restore phase as unverified with the status and stderr. Status 255 or a

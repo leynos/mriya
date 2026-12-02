@@ -391,10 +391,11 @@ sequenceDiagram
         O->>H: ssh user@host true
         H-->>O: exit status
     end
-    break SSH transport failure (255 or no status)
+    O->>H: mount cache volume
+    break SSH transport failure during mount (255 or no status)
         O->>B: destroy(handle)
     end
-    O->>H: mount cache volume (ordinary failures best effort)
+    Note over O,H: ordinary mount failures continue best effort
     O->>H: rsync workspace
     O->>H: optional cloud-init wait
     O->>H: remote command
