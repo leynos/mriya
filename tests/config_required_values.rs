@@ -8,8 +8,8 @@ mod config_support;
 
 use anyhow::{Context as _, bail, ensure};
 use config_support::{Workspace, shared_env};
-use mriya::{ScalewayConfig, SyncConfig};
-use ortho_config::OrthoConfig;
+use mriya::{InitConfig, ScalewayConfig, SyncConfig};
+use ortho_config::{OrthoConfig, OrthoError};
 
 /// Canary secret that a missing-value report must never echo.
 const CANARY: &str = "SCWSECRETKEY-CANARY-DO-NOT-ECHO";
@@ -24,6 +24,19 @@ fn load_with_selector<T>(
 where
     T: OrthoConfig,
 {
+    load_typed(workspace, selector, extra_env)
+        .map_err(|err| anyhow::anyhow!("configuration failed: {err}"))
+}
+
+/// Loads `T` and preserves the typed `OrthoError` for variant assertions.
+fn load_typed<T>(
+    workspace: &Workspace,
+    selector: &str,
+    extra_env: &[(&str, &str)],
+) -> ortho_config::OrthoResult<T>
+where
+    T: OrthoConfig,
+{
     let vars = [
         ("HOME", workspace.home.as_str()),
         ("XDG_CONFIG_HOME", workspace.home.as_str()),
@@ -34,7 +47,6 @@ where
     all.extend_from_slice(extra_env);
     let (discovery, merge) = shared_env(&all, &workspace.root);
     T::load_from_iter_with_sources(["mriya"], discovery, merge)
-        .map_err(|err| anyhow::anyhow!("configuration failed: {err}"))
 }
 
 /// Both required fields are reported in declaration order, with their
@@ -77,6 +89,22 @@ fn missing_required_values_are_reported_in_declaration_order() -> anyhow::Result
     Ok(())
 }
 
+/// The failure is the typed `MissingRequiredValues` variant, not only a
+/// formatted message.
+#[test]
+fn missing_required_values_return_the_typed_report() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+
+    let Err(err) = load_typed::<ScalewayConfig>(&workspace, "", &[]) else {
+        bail!("a configuration with no required values must fail");
+    };
+    ensure!(
+        matches!(err.as_ref(), OrthoError::MissingRequiredValues(_)),
+        "expected MissingRequiredValues, got {err}"
+    );
+    Ok(())
+}
+
 /// A missing-value report carries paths and routes only. A supplied secret
 /// must never be echoed, and supplying one required value must not hide the
 /// other.
@@ -106,9 +134,10 @@ fn missing_required_values_do_not_echo_supplied_values() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Supplying only the two required keys leaves every documented default in
-/// place. The explicit project ID proves the loader read the file value
-/// rather than a default.
+/// Supplying only the required keys and one defaulted-field override leaves
+/// the other documented defaults in place. The overridden zone proves the
+/// loader read a file value rather than a default, and `InitConfig` proves
+/// the third configuration type also loads.
 #[test]
 fn documented_defaults_apply_when_only_required_values_are_supplied() -> anyhow::Result<()> {
     let workspace = Workspace::new()?;
@@ -116,20 +145,23 @@ fn documented_defaults_apply_when_only_required_values_are_supplied() -> anyhow:
         "mriya.toml",
         concat!(
             "secret_key = \"secret\"\n",
-            "default_project_id = \"project-override\"\n"
+            "default_project_id = \"project-override\"\n",
+            "default_zone = \"nl-ams-1\"\n"
         ),
     )?;
 
     let config = load_with_selector::<ScalewayConfig>(&workspace, workspace.config.as_str(), &[])?;
     let sync = load_with_selector::<SyncConfig>(&workspace, workspace.config.as_str(), &[])?;
+    let init = load_with_selector::<InitConfig>(&workspace, workspace.config.as_str(), &[])?;
 
     ensure!(config.default_project_id == "project-override");
-    ensure!(config.default_zone == "fr-par-1");
+    ensure!(config.default_zone == "nl-ams-1");
     ensure!(config.default_instance_type == "DEV1-S");
     ensure!(config.default_image == "Ubuntu 24.04 Noble Numbat");
     ensure!(config.default_architecture == "x86_64");
     ensure!(sync.volume_mount_path == mriya::sync::DEFAULT_VOLUME_MOUNT_PATH);
     ensure!(sync.rsync_bin == "rsync");
     ensure!(sync.ssh_user == "root");
+    ensure!(init.volume_size_gb == 20);
     Ok(())
 }

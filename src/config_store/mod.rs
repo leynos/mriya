@@ -79,11 +79,12 @@ pub enum ConfigStoreError {
         /// File extension the store found.
         format: String,
     },
-    /// Raised when discovery reports a required explicit selector failure.
+    /// Raised when discovery cannot provide a safe target.
     ///
-    /// `MRIYA_CONFIG_PATH` is a required selector when it is non-empty. The
-    /// loader fails rather than falling back to another candidate, so the
-    /// store must not choose a file the loader would never read.
+    /// A non-empty `MRIYA_CONFIG_PATH` is a required selector; its failure is
+    /// reported even when a later candidate loads. The store also refuses when
+    /// no layer loaded but a candidate recorded an error, because treating
+    /// that error as absence could overwrite the failed file.
     #[error("cannot use the selected configuration file: {message}")]
     Selection {
         /// Diagnostic produced by the discovery loader.

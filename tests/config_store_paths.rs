@@ -57,14 +57,55 @@ fn store_refuses_a_non_utf8_selected_path() -> anyhow::Result<()> {
         matches!(err, ConfigStoreError::NonUtf8Path),
         "expected NonUtf8Path, got {err:?}"
     );
-    let project = cap_std::fs_utf8::Dir::open_ambient_dir(&workspace.root, ambient_authority())
-        .context("open fixture root")?
-        .read_to_string("mriya.toml")
-        .context("read project file")?;
+    let project = read_config(&workspace)?;
     ensure!(
         project.contains("project"),
         "the project file must be left untouched, got {project:?}"
     );
+    Ok(())
+}
+
+/// Reads the fixture's project file as text.
+fn read_config(workspace: &Workspace) -> anyhow::Result<String> {
+    cap_std::fs_utf8::Dir::open_ambient_dir(&workspace.root, ambient_authority())
+        .context("open fixture root")?
+        .read_to_string("mriya.toml")
+        .context("read project file")
+}
+
+/// A broken automatic candidate is a discovery error, not absence. The store
+/// must not overwrite a file the loader could not read.
+#[test]
+fn store_refuses_a_broken_automatic_config_file() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+    workspace.write("mriya.toml", "extends = \"missing-parent.toml\"\n")?;
+    let vars = [
+        ("HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_DIRS", workspace.home.as_str()),
+    ];
+    let (discovery_env, _merge) = shared_env(&vars, &workspace.root);
+    let discovery = ConfigDiscovery::builder("mriya")
+        .env_var("MRIYA_CONFIG_PATH")
+        .config_file_name("mriya.toml")
+        .dotfile_name(".mriya.toml")
+        .project_file_name("mriya.toml")
+        .env_source(discovery_env)
+        .clear_project_roots()
+        .add_project_root(&workspace.root)
+        .build();
+    let store = ConfigStore::with_discovery(discovery);
+    let before = read_config(&workspace)?;
+
+    let Err(err) = store.write_volume_id("volume-123", false) else {
+        bail!("a broken automatic candidate must be refused");
+    };
+    ensure!(
+        matches!(err, ConfigStoreError::Selection { .. }),
+        "expected a discovery error, got {err:?}"
+    );
+    let after = read_config(&workspace)?;
+    ensure!(before == after, "the failed file must be left untouched");
     Ok(())
 }
 

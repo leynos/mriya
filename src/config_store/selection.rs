@@ -13,15 +13,19 @@ impl ConfigStore {
     /// Returns the file discovery loaded, or `None` when no file loaded.
     ///
     /// Required errors are surfaced even when a later candidate loaded, so a
-    /// failed non-empty selector stops the store. The path comes from the
-    /// same layer, preserving the loaded file's identity. A lossy path that
-    /// cannot be represented as UTF-8 is refused before the store writes.
+    /// failed non-empty selector stops the store. If no layer loaded but a
+    /// candidate recorded an error, the store refuses rather than treating the
+    /// error as absence and overwriting that candidate. The path comes from
+    /// the same layer, preserving the loaded file's identity. A lossy path
+    /// that cannot be represented as UTF-8 is refused before the store
+    /// writes.
     ///
     /// # Errors
     ///
     /// Returns [`ConfigStoreError::Selection`] for a required discovery
-    /// failure, or [`ConfigStoreError::NonUtf8Path`] when the loaded path is
-    /// not valid UTF-8.
+    /// failure or an optional candidate failure when no layer loaded, or
+    /// [`ConfigStoreError::NonUtf8Path`] when the loaded path is not valid
+    /// UTF-8.
     pub(super) fn selected_path(&self) -> Result<Option<Utf8PathBuf>, ConfigStoreError> {
         let outcome = self.discovery.compose_layer();
         if let Some(error) = outcome.required_errors.first() {
@@ -30,6 +34,11 @@ impl ConfigStore {
             });
         }
         let Some(layer) = outcome.value else {
+            if let Some(error) = outcome.optional_errors.first() {
+                return Err(ConfigStoreError::Selection {
+                    message: error.to_string(),
+                });
+            }
             return Ok(None);
         };
         let Some(path) = layer.path() else {

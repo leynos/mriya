@@ -138,7 +138,10 @@ when a required selector error is present, so `mriya init` can no longer write
 a file that `mriya run` would not read.
 
 An unset or empty selector selects nothing and still allows automatic
-discovery. Tests cover both outcomes.
+discovery. Tests cover both outcomes. When no layer loads but an automatic
+candidate recorded an error, the store refuses rather than treating that error
+as absence and overwriting the failed file; the regression case makes a project
+`mriya.toml` extend a missing parent and asserts its bytes are unchanged.
 
 Two tests had used a missing `MRIYA_CONFIG_PATH` only to suppress project
 discovery: `tests/config_sources.rs` and
@@ -152,8 +155,8 @@ validated the selector, so a later candidate query cannot redirect a write if
 the selected file disappears. It refuses a selected path that cannot be
 represented as UTF-8 with `ConfigStoreError::NonUtf8Path`, because the
 `cap-std` UTF-8 handle cannot edit that file and a lossy alias could name a
-different one. `tests/config_store_paths.rs` covers both the non-UTF-8 refusal
-and the unchanged UTF-8 write path.
+different one. `tests/config_store_paths.rs` covers the broken automatic
+candidate, the non-UTF-8 refusal, and the unchanged UTF-8 write path.
 
 ### Missing required values
 
@@ -209,24 +212,25 @@ Summary [  50.401s] 1149 tests run: 1149 passed, 0 skipped
 The migrated inventory is 1157 tests across 34 binaries, with no skips:
 
 ```console
-Starting 1157 tests across 34 binaries
-Summary [ 213.527s] 1157 tests run: 1157 passed (2 slow), 0 skipped
+Starting 1159 tests across 34 binaries
+Summary [ 113.471s] 1159 tests run: 1159 passed (1 slow), 0 skipped
 ```
 
 The main crate's doctests report `60 passed; 0 failed; 57 ignored`; the
 `mriya-test-macros` crate has no doctests. The ignored doctests are existing
 examples marked `ignore`, not tests skipped by this migration.
 
-The net difference is eight tests and three binaries:
+The net difference is ten tests and three binaries:
 
-- `tests/config_required_values.rs` adds three tests for the ordered
-  `MissingRequiredValues` report, secret non-disclosure, and documented
-  defaults.
+- `tests/config_required_values.rs` adds four tests for the ordered and typed
+  `MissingRequiredValues` report, secret non-disclosure, and the documented
+  defaults including a defaulted-field override and `InitConfig`.
 - `tests/config_selector_contract.rs` adds five tests for the fail-closed
   selector, an empty selector, relative-selector anchoring, and the `extends`
   depth limit.
-- `tests/config_store_paths.rs` adds two tests for UTF-8 target identity and
-  the explicit refusal of a non-UTF-8 selected path.
+- `tests/config_store_paths.rs` adds three tests for UTF-8 target identity, the
+  explicit refusal of a non-UTF-8 selected path, and refusal of a broken
+  automatic candidate whose bytes must remain unchanged.
 - `tests/config_discovery.rs` drops the two v0.11 tests that asserted a
   missing selector falls back, and replaces the store/loader agreement case for
   an absent selector with the fail-closed version (net minus two).
