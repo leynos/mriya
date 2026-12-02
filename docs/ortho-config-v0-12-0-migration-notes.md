@@ -180,10 +180,11 @@ supplies a canary secret and asserts it does not appear in the report.
 
 The report's command-line section describes the flags the derived loader
 accepts. Mriya's binary calls `load_without_cli_args`, so its real command
-surface is the handwritten `run`/`init` parser; operators supply these settings
-through the environment or the configuration file. The report is left as the
-loader produced it because the public `load_from_sources` entry point does
-parse the derived flags.
+surface is the handwritten `run`/`init` parser. The binary-facing loaders
+remove the command-line routes before rendering the report, so an operator is
+shown only the environment and configuration-file routes that work. Library
+callers of `load_from_sources` still receive the full report, including the
+derived flags, because that entry point parses them.
 
 ### Unchanged contracts
 
@@ -218,18 +219,18 @@ Starting 1149 tests across 31 binaries
 Summary [  50.401s] 1149 tests run: 1149 passed, 0 skipped
 ```
 
-The migrated inventory is 1160 tests across 34 binaries, with no skips:
+The migrated inventory is 1168 tests across 35 binaries, with no skips:
 
 ```console
-Starting 1160 tests across 34 binaries
-Summary [ 134.670s] 1160 tests run: 1160 passed (1 slow), 0 skipped
+Starting 1168 tests across 35 binaries
+Summary [ 274.837s] 1168 tests run: 1168 passed (2 slow), 0 skipped
 ```
 
 The main crate's doctests report `60 passed; 0 failed; 57 ignored`; the
 `mriya-test-macros` crate has no doctests. The ignored doctests are existing
 examples marked `ignore`, not tests skipped by this migration.
 
-The net difference is eleven tests and three binaries:
+The net difference is nineteen tests and four binaries:
 
 - `tests/config_required_values.rs` adds five tests for the ordered and typed
   `MissingRequiredValues` report, secret non-disclosure, a two-key defaults
@@ -243,6 +244,13 @@ The net difference is eleven tests and three binaries:
 - `tests/config_discovery.rs` drops the two v0.11 tests that asserted a
   missing selector falls back, and replaces the store/loader agreement case for
   an absent selector with the fail-closed version (net minus two).
+- `src/config_diagnostics.rs` adds two unit tests for filtering command-line
+  routes, and `tests/config_missing_report.rs` adds one binary regression for
+  the missing-credential report.
+- `src/config_store/selection_tests.rs` adds four unit tests for the required,
+  optional-only, vanished-file, and non-lossy selection branches.
+- `tests/cli_run.rs` adds one binary regression for a missing required
+  selector.
 
 No test was removed to make the migration pass; the two removed cases asserted
 behaviour that v0.12.0 deliberately changes.

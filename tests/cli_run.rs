@@ -85,3 +85,38 @@ fn cli_run_ignores_retired_fake_run_controls(#[case] variable: &str, #[case] val
         }
     }
 }
+
+/// A non-empty `MRIYA_CONFIG_PATH` naming a missing file fails the run before
+/// provisioning and reports the required selector failure.
+#[test]
+fn cli_run_reports_a_missing_selected_config_file() {
+    let environment = isolated_cli::RunEnvironment {
+        default_instance_type: test_constants::DEFAULT_INSTANCE_TYPE,
+        default_image: isolated_cli::DEFAULT_IMAGE_LABEL,
+        home: None,
+        variables: &[],
+    };
+    let directory = tempfile::TempDir::new().expect("create tempdir");
+    let missing = directory.path().join("missing.toml");
+    let run =
+        isolated_cli::isolated_run_command_with_selector(&environment, Some(missing.as_os_str()))
+            .expect("the isolated mriya command should be created");
+    let output = run
+        .execute(&[])
+        .expect("the isolated mriya run should complete");
+    let captured = isolated_cli::CliOutput::from_process_output(output);
+
+    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
+    assert!(
+        captured.stderr.contains(missing.to_string_lossy().as_ref()),
+        "the report should name the selected path; stderr: {}",
+        captured.stderr
+    );
+    assert!(
+        captured
+            .stderr
+            .contains("required configuration file not found"),
+        "the report should explain the required selector failure; stderr: {}",
+        captured.stderr
+    );
+}

@@ -23,9 +23,10 @@ impl ConfigStore {
     /// # Errors
     ///
     /// Returns [`ConfigStoreError::Selection`] for a required discovery
-    /// failure or an optional candidate failure when no layer loaded, or
+    /// failure or an optional candidate failure when no layer loaded,
     /// [`ConfigStoreError::NonUtf8Path`] when the loaded path is not valid
-    /// UTF-8.
+    /// UTF-8, or [`ConfigStoreError::Io`] when the selected file vanished
+    /// after loading.
     pub(super) fn selected_path(&self) -> Result<Option<Utf8PathBuf>, ConfigStoreError> {
         let outcome = self.discovery.compose_layer();
         if let Some(error) = outcome.required_errors.first() {
@@ -46,16 +47,31 @@ impl ConfigStore {
                 message: String::from("the loader did not report the selected configuration file"),
             });
         };
+        self.validate_selected_path(path)?;
+        Ok(Some(path.to_path_buf()))
+    }
+
+    /// Rejects a selected path that is lossy or no longer exists.
+    ///
+    /// The loaded layer carries the path that was read. A lossy rendering
+    /// cannot be edited through `cap_std::fs_utf8`, and a path that vanished
+    /// after loading would redirect the write to a different file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigStoreError::NonUtf8Path`] for a lossy rendering, or
+    /// [`ConfigStoreError::Io`] when the path no longer exists.
+    pub(super) fn validate_selected_path(&self, path: &Utf8Path) -> Result<(), ConfigStoreError> {
         if self.is_lossy_path(path) {
             return Err(ConfigStoreError::NonUtf8Path);
         }
-        if !path_exists(path)? {
-            return Err(ConfigStoreError::Io {
-                path: path.to_path_buf(),
-                message: String::from("selected configuration file disappeared after loading"),
-            });
+        if path_exists(path)? {
+            return Ok(());
         }
-        Ok(Some(path.to_path_buf()))
+        Err(ConfigStoreError::Io {
+            path: path.to_path_buf(),
+            message: String::from("selected configuration file disappeared after loading"),
+        })
     }
 
     /// Whether `selected` is the lossy rendering of a non-UTF-8 candidate.
@@ -64,7 +80,7 @@ impl ConfigStore {
     /// `compose_layer` reports a UTF-8 rendering. A lossy rendering that
     /// matches a native candidate means the store cannot edit that file
     /// without writing a different path.
-    fn is_lossy_path(&self, selected: &Utf8Path) -> bool {
+    pub(super) fn is_lossy_path(&self, selected: &Utf8Path) -> bool {
         self.discovery.candidates().iter().any(|candidate| {
             Utf8PathBuf::from_path_buf(candidate.clone()).is_err()
                 && candidate.to_string_lossy() == selected.as_str()
