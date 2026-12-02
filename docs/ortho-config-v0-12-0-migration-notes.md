@@ -209,7 +209,7 @@ Starting 1149 tests across 31 binaries
 Summary [  50.401s] 1149 tests run: 1149 passed, 0 skipped
 ```
 
-The migrated inventory is 1157 tests across 34 binaries, with no skips:
+The migrated inventory is 1160 tests across 34 binaries, with no skips:
 
 ```console
 Starting 1160 tests across 34 binaries
@@ -240,6 +240,11 @@ behaviour that v0.12.0 deliberately changes.
 
 ## Residual transitive versions
 
-Any residual older version is recorded with its owning dependency chain after
-the final lockfile inspection. `ortho_config`, `ortho_config_macros`, and
-`ortho_l10n` must be single-version.
+The final lockfile contains exactly one `ortho_config` (0.12.0), one
+`ortho_config_macros` (0.12.0), and one `ortho_l10n` (0.12.0). Their recorded
+checksums are
+`9bcc5c13540e5fb4a505900a4ec100ab90bab22e014ddf9430ac62770124c434`,
+`b5e0862ada610b73db490b8b5cc76ae8cd6b33527a0b174a723c679c736f0b80`, and
+`703022936d14171abe703734016f052b9401f32f4b5a1b89baf468b8e49c2860`. No residual
+older version resolves anywhere in the graph, so there is no owning dependency
+chain to record.

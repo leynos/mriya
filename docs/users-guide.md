@@ -367,9 +367,9 @@ working directory, or SSH flags via the `MRIYA_SYNC_` variables described below.
 
 Sync settings use `ortho-config` layering with the `MRIYA_SYNC_` prefix:
 
-- `MRIYA_SYNC_SSH_IDENTITY_FILE` (required) — path to the SSH private key file
-  for remote authentication. Supports tilde expansion (e.g.,
-  `~/.ssh/id_ed25519`).
+- `MRIYA_SYNC_SSH_IDENTITY_FILE` (optional) — path to the SSH private key
+  file for remote authentication. Supports tilde expansion (e.g.,
+  `~/.ssh/id_ed25519`). When unset, SSH falls back to its default key locations.
 - `MRIYA_SYNC_RSYNC_BIN` — path to the `rsync` executable (default: `rsync`).
 - `MRIYA_SYNC_SSH_BIN` — path to the `ssh` executable (default: `ssh`).
 - `MRIYA_SYNC_SSH_USER` — remote user for rsync and SSH (default: `root`).
