@@ -76,7 +76,7 @@ fn build_rsync_args_local_pins_complete_argv(base_config: SyncConfig) {
     };
 
     let args = syncer
-        .build_rsync_args(&source, &destination)
+        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
         .expect("args should build");
 
     assert_eq!(
@@ -98,7 +98,7 @@ fn build_rsync_args_remote_pins_complete_argv(base_config: SyncConfig) {
     };
 
     let args = syncer
-        .build_rsync_args(&source, &destination)
+        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
         .expect("args should build");
 
     assert_eq!(
@@ -134,7 +134,7 @@ fn build_rsync_args_terminates_options_before_option_shaped_source(base_config: 
         path: Utf8PathBuf::from("/tmp/dst"),
     };
     let args = syncer
-        .build_rsync_args(&source, &destination)
+        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
         .expect("args should build");
 
     let terminator = args
@@ -173,7 +173,7 @@ fn build_rsync_args_keeps_option_shaped_destination_after_terminator(base_config
     };
 
     let args = syncer
-        .build_rsync_args(&source, &destination)
+        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
         .expect("args should build");
 
     assert_eq!(

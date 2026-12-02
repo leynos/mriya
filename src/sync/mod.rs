@@ -102,7 +102,21 @@ impl<R: CommandRunner> Syncer<R> {
     /// absent, or [`SyncError::CommandFailure`] if `rsync` returns a non-zero
     /// exit code.
     pub fn sync(&self, source: &Utf8Path, destination: &SyncDestination) -> Result<(), SyncError> {
-        let args = self.build_rsync_args(source, destination)?;
+        self.sync_with_env(source, destination, &DefaultEnv)
+    }
+
+    /// Copies the workspace, reading `HOME` from `env` for the `--rsh` identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::sync`].
+    pub fn sync_with_env(
+        &self,
+        source: &Utf8Path,
+        destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), SyncError> {
+        let args = self.build_rsync_args(source, destination, env)?;
         let output = self.runner.run(&self.config.rsync_bin, &args)?;
         if output.is_success() {
             return Ok(());
@@ -164,8 +178,22 @@ impl<R: CommandRunner> Syncer<R> {
         networking: &InstanceNetworking,
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_remote_with_env(networking, remote_command, &DefaultEnv)
+    }
+
+    /// Executes `remote_command` over SSH, reading `HOME` from `env`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote`].
+    pub fn run_remote_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
         let remote_cmd_wrapped = self.build_remote_command(remote_command);
-        self.execute_ssh(networking, &remote_cmd_wrapped)
+        self.execute_ssh_with_env(networking, &remote_cmd_wrapped, env)
     }
 
     /// Builds the rsync argument list for one transfer.
@@ -173,6 +201,7 @@ impl<R: CommandRunner> Syncer<R> {
         &self,
         source: &Utf8Path,
         destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
     ) -> Result<Vec<OsString>, SyncError> {
         if !source.is_dir() {
             return Err(SyncError::MissingSource {
@@ -200,7 +229,7 @@ impl<R: CommandRunner> Syncer<R> {
                 port,
                 path,
             } => {
-                let remote_shell = self.build_remote_shell(*port, &DefaultEnv)?;
+                let remote_shell = self.build_remote_shell(*port, env)?;
                 args.push(OsString::from("--rsh"));
                 args.push(OsString::from(remote_shell));
                 args.push(OsString::from("--"));

@@ -109,7 +109,9 @@ where
         source: &Utf8Path,
         dest: &crate::sync::SyncDestination,
     ) -> Result<(), RunError<B::Error>> {
-        let synced = self.observe_sync(PhaseKind::Sync, || self.syncer.sync(source, dest));
+        let synced = self.observe_sync(PhaseKind::Sync, || {
+            self.syncer.sync_with_env(source, dest, self.env.as_ref())
+        });
         if let Err(err) = synced {
             let message = self.destroy_with_note(handle, &err).await;
             return Err(RunError::Sync {
@@ -135,7 +137,8 @@ where
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
         match self.observe_sync(PhaseKind::RemoteExecution, || {
-            self.syncer.run_remote(networking, remote_command)
+            self.syncer
+                .run_remote_with_env(networking, remote_command, self.env.as_ref())
         }) {
             Ok(result) => Ok(result),
             Err(err) => {
@@ -209,10 +212,14 @@ where
         let command = format!("sudo test -f {cloud_init_finished_marker}");
 
         while Instant::now() <= deadline {
-            let finished = match self.syncer.run_remote(networking, &command) {
-                Ok(output) => matches!(output.exit_code, Some(0)),
-                Err(err) => return Err(CloudInitFailure::Command(err)),
-            };
+            let finished =
+                match self
+                    .syncer
+                    .run_remote_with_env(networking, &command, self.env.as_ref())
+                {
+                    Ok(output) => matches!(output.exit_code, Some(0)),
+                    Err(err) => return Err(CloudInitFailure::Command(err)),
+                };
 
             if finished {
                 return Ok(());

@@ -337,7 +337,7 @@ where
     ) -> Result<(), FormatFailure> {
         let output = self
             .syncer
-            .run_remote_raw(networking, &format_command(volume_id))
+            .run_remote_raw_with_env(networking, &format_command(volume_id), self.env.as_ref())
             .map_err(format_spawn_failure)?;
 
         if output.exit_code == Some(0) {

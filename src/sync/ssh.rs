@@ -45,16 +45,31 @@ impl<R: CommandRunner> Syncer<R> {
     /// # Environment
     ///
     /// A configured `~/` identity is expanded through `HOME` from the process
-    /// environment, because this entry point has no injectable environment.
-    /// The readiness probe uses the environment-injected internal path, so it
-    /// can be exercised with a `mockable::MockEnv`; the cache-mount call
-    /// intentionally reads the process environment at this boundary.
+    /// environment. A caller with an injected environment, such as an
+    /// orchestrator, uses [`Syncer::run_remote_raw_with_env`] instead.
     pub fn run_remote_raw(
         &self,
         networking: &InstanceNetworking,
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.execute_ssh(networking, remote_command)
+        self.run_remote_raw_with_env(networking, remote_command, &DefaultEnv)
+    }
+
+    /// Executes `remote_command` over SSH, reading `HOME` from `env`.
+    ///
+    /// The orchestrators pass the environment they carry; the unbounded entry
+    /// point above installs `DefaultEnv` for callers without one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote_raw`].
+    pub fn run_remote_raw_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.execute_ssh_with_env(networking, remote_command, env)
     }
 
     /// Executes `remote_command` over SSH, stopping it at `deadline`.
@@ -124,11 +139,13 @@ impl<R: CommandRunner> Syncer<R> {
         ))
     }
 
-    /// Runs `command` over ssh and captures its output.
-    pub(super) fn execute_ssh(
+    /// Runs `command` over ssh and captures its output, reading `HOME` from
+    /// `env`.
+    pub(super) fn execute_ssh_with_env(
         &self,
         networking: &InstanceNetworking,
         command: &str,
+        env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
         self.run_ssh(
             &SshCall {
@@ -136,7 +153,7 @@ impl<R: CommandRunner> Syncer<R> {
                 command,
                 deadline: None,
             },
-            &DefaultEnv,
+            env,
         )
     }
 

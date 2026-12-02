@@ -525,8 +525,9 @@ distinct boundary, and each publishes only what its parent needs:
   and the default budget. The sync adapter translates the budget into its probe
   policy and keeps the retry interval, so `src/run` and `src/init` never import
   the SSH readiness types. Both orchestrators carry an `Env` (`DefaultEnv` by
-  default, injectable with `with_env`) and pass it to the readiness gate and
-  the cache-mount call.
+  default, injectable with `with_env`) and pass it to every SSH and rsync call:
+  the readiness probe, the cache mount, rsync's `--rsh`, the workload hooks,
+  the remote command and the init format command.
 
 - `src/sync/ssh.rs` owns every SSH invocation: argument construction,
   environment-injected identity expansion, and the optional deadline through

@@ -344,7 +344,10 @@ where
         let Some(command) = hook else {
             return Ok(None);
         };
-        match self.syncer.run_remote_raw(networking, command) {
+        match self
+            .syncer
+            .run_remote_raw_with_env(networking, command, self.env.as_ref())
+        {
             // A hook that exits non-zero has not done its job: its output may
             // be a partial probe or no probe at all, and a benchmark must not
             // record a measurement the hook did not make.

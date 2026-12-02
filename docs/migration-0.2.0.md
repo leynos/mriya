@@ -170,7 +170,10 @@ dotfile, or `mriya.toml`.
   `with_ssh_readiness_policy(readiness)`, which takes an `AccessReadiness` and
   replaces the default 300-second budget. The adapter supplies the five-second
   probe interval. Both also gain `with_env(env)`, which injects the environment
-  used for `~/` identity expansion; the constructors use `DefaultEnv`.
+  used for `~/` identity expansion across every SSH and rsync call; the
+  constructors use `DefaultEnv`. `Syncer` gains `sync_with_env`,
+  `run_remote_with_env` and `run_remote_raw_with_env` beside the existing entry
+  points, which keep using `DefaultEnv`.
 - `SyncError::DeadlineExceeded` gains a `stop_note` field. Add it to exhaustive
   matches and constructors.
 - `RunError::SshReadiness` and `InitError::SshReadiness` carry
