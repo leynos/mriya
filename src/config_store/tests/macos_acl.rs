@@ -43,7 +43,7 @@ fn open_cap_file(path: &std::path::Path) -> cap_std::fs_utf8::File {
 /// Confirms the writer's ACL check sees the granted entries.
 fn assert_acl_present(path: &std::path::Path) {
     let listing = Command::new("/bin/ls")
-        .arg("-le")
+        .arg("-led")
         .arg(path)
         .output()
         .expect("ls should run");
