@@ -29,10 +29,21 @@ fn apply_acl(path: &std::path::Path, entry: &str) {
 
 /// Confirms the writer's ACL check sees the granted entries.
 fn assert_acl_present(path: &std::path::Path) {
+    let listing = Command::new("/bin/ls")
+        .arg("-le")
+        .arg(path)
+        .output()
+        .expect("ls should run");
+    let shown = String::from_utf8_lossy(&listing.stdout);
+    assert!(
+        shown.contains("allow") || shown.contains("deny"),
+        "ls -le should show the granted ACL: {shown}"
+    );
+    let file = fs::File::open(path).expect("the ACL target should open");
     let utf8 = Utf8Path::from_path(path).expect("the fixture path should be UTF-8");
     assert!(
-        has_macos_acl(utf8).expect("the ACL should be readable"),
-        "the fixture should carry a native ACL"
+        has_macos_acl(file.as_raw_fd(), utf8).expect("the ACL should be readable"),
+        "the writer's reader should see the granted ACL"
     );
 }
 
@@ -57,14 +68,17 @@ fn the_acl_check_survives_a_path_swap() {
     fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o600))
         .expect("the replacement should be owner-only");
 
-    let label = Utf8Path::from_path(&fixture.path).expect("the fixture path should be UTF-8");
+    let label =
+        Utf8Path::from_path(fixture.path.as_std_path()).expect("the fixture path should be UTF-8");
     assert!(
-        has_macos_acl(&opened, label).expect("the opened object's ACL should be readable"),
+        has_macos_acl(opened.as_raw_fd(), label)
+            .expect("the opened object's ACL should be readable"),
         "the check must still see the opened object's ACL"
     );
     let replacement = fs::File::open(&fixture.path).expect("the replacement should open");
     assert!(
-        !has_macos_acl(&replacement, label).expect("the replacement ACL should be readable"),
+        !has_macos_acl(replacement.as_raw_fd(), label)
+            .expect("the replacement ACL should be readable"),
         "the replacement should have no ACL"
     );
 }
@@ -78,7 +92,8 @@ fn an_unopenable_target_is_refused_without_writing() {
         .path
         .file_name()
         .expect("the fixture path should name a file");
-    std::os::unix::fs::symlink(name, &fixture.path).expect("the self-symlink should be created");
+    std::os::unix::fs::symlink(std::path::Path::new(name), &fixture.path)
+        .expect("the self-symlink should be created");
 
     let attempt = fixture
         .store
@@ -89,7 +104,7 @@ fn an_unopenable_target_is_refused_without_writing() {
     );
     assert_eq!(
         fs::read_link(&fixture.path).expect("the symlink should remain"),
-        std::path::PathBuf::from(name),
+        std::path::Path::new(name).to_path_buf(),
         "a refused write must not replace the target"
     );
     let leftovers: Vec<_> = fs::read_dir(

@@ -148,10 +148,10 @@ pub(super) fn preserve_access_controls(
 /// past an unreadable access-control state.
 #[cfg(target_os = "macos")]
 pub(super) fn has_macos_acl(
-    fd: impl std::os::fd::AsRawFd,
+    raw_fd: std::os::fd::RawFd,
     label: &Utf8Path,
 ) -> Result<bool, ConfigStoreError> {
-    let fd_path = format!("/dev/fd/{}", fd.as_raw_fd());
+    let fd_path = format!("/dev/fd/{raw_fd}");
     exacl::getfacl(&fd_path, None)
         .map(|entries| !entries.is_empty())
         .map_err(|err| ConfigStoreError::Io {
