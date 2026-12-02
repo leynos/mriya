@@ -63,8 +63,9 @@ against the version that actually ships.
 - No source file may exceed 400 lines; follow `AGENTS.md`, the repository
   documentation style guide, en-GB-oxendict spelling, and the existing lint
   policy.
-- Do not merge the pull request or publish a release. Delivery ends with a
-  draft pull request and a green review gate.
+- Do not publish a release. The user's `pr-babysitting` assignment authorizes
+  merging the pull request once it reaches equilibrium; delivery ends with the
+  merged pull request and no release.
 
 ## Tolerances (exception triggers)
 
@@ -85,7 +86,7 @@ covers prose imports, guides, and notes.
 - Documentation: stop and escalate beyond 5,000 net lines. The byte-for-byte
   users' guide import is expected to dominate this budget.
 - Interface: stop and escalate if a public API change beyond the `ConfigStore`
-  error variant and documentation updates is required.
+  error variants and documentation updates is required.
 - Dependencies: stop and escalate if a dependency beyond `ortho_config` and
   its `ortho_config_macros`/`ortho_l10n` siblings must change.
 - Architecture: stop and escalate if the configuration, discovery, or store
@@ -179,8 +180,13 @@ covers prose imports, guides, and notes.
 - [x] (2026-12-02 07:55Z) The assessment fixes passed `make check-fmt`,
   `make lint`, and `make test`: 1159/1159 tests across 34 binaries, 0 skipped;
   doctests 60 passed, 0 failed, 57 ignored.
-- [ ] `EP-M4` Commit and push the assessment remediation, obtain the follow-up
-  assessment confirmations, mark the PR ready, and merge.
+- [x] (2026-12-02 08:35Z) The follow-up assessment additions (loader assertion
+  with required values, two-key defaults test, plan merge/budget
+  reconciliation) passed `make check-fmt`, `make lint`, and `make test`:
+  1160/1160 tests across 34 binaries, 0 skipped; doctests 60 passed, 0 failed,
+  57 ignored.
+- [ ] `EP-M4` Commit and push the follow-up fixes, obtain the final assessment
+  confirmations, mark the PR ready, and merge.
 
 ## Surprises & discoveries
 
@@ -289,7 +295,10 @@ covers prose imports, guides, and notes.
   `selection.rs` target-identity module, the store path tests, and the
   verification cases; removing it would drop the safety evidence the assessment
   requires. The interface description now names both `Selection` and
-  `NonUtf8Path`. Date/Author: 2026-12-02, implementing agent.
+  `NonUtf8Path`. The user's `pr-babysitting` assignment is the authorization
+  for this overage and for the merge; the issue's "leave merge to the
+  maintainer" predates that assignment. Date/Author: 2026-12-02, implementing
+  agent.
 
 ## Outcomes & retrospective
 
@@ -313,10 +322,10 @@ default, UTF-8 target, and non-UTF-8 refusal cases are pinned by new tests.
 The compiler floor stayed at Rust 1.89.0. The same compiler passed the
 application check in 19m 48s, and the nightly pin did not move.
 
-The test inventory moved from 1149 tests across 31 binaries to 1159 across 34:
-twelve new contract tests, two removed v0.11 fallback tests, and one replaced
-store/loader agreement test (net +10). The migrated nextest run passed
-1159/1159 with 0 skipped; the main doctests passed 60 with 0 failed and 57
+The test inventory moved from 1149 tests across 31 binaries to 1160 across 34:
+thirteen new contract tests, two removed v0.11 fallback tests, and one replaced
+store/loader agreement test (net +11). The migrated nextest run passed
+1160/1160 with 0 skipped; the main doctests passed 60 with 0 failed and 57
 ignored. `make check-fmt`, `make lint`, `make markdownlint`, `make nixie`,
 `make test-workflow-contracts`, and the `cs delta` analysis all passed.
 
@@ -622,8 +631,9 @@ applicability matrix and validation evidence in the migration notes.
 
 Run every gate in order, with logs under `/tmp`. Push the branch, open a draft
 pull request that closes #307, and run `coderabbit review --agent`. Clear every
-actionable finding, re-run the affected gates, and leave the pull request in
-equilibrium for the maintainer.
+actionable finding, re-run the affected gates, obtain the assessment
+confirmations, and merge once the pull request reaches equilibrium; the user's
+babysitting assignment authorizes that merge.
 
 ## Milestones and plateaus
 
@@ -649,20 +659,21 @@ equilibrium for the maintainer.
   `REQ-CLI`. Acceptance evidence: named tests fail before the change where
   applicable and pass after it. Conformance check: requirements satisfied;
   design still followed; upstream assumptions valid; only the authorized store
-  error variant is new; no persisted-format change; trace links current.
+  error variants are new; no persisted-format change; trace links current.
   Recovery: revert the behavioural commit; the dependency commit remains valid
   for a retry. Remaining gaps: full gates and delivery. Compatibility decision:
   none; the store's fail-closed check preserves the existing store/loader
   contract rather than adding a compatibility layer.
 - Identifier and outcome: `EP-M4`, documentation is current, all gates pass,
-  and the draft pull request is open with review evidence. Requirements and
-  gaps: `REQ-GATES` and delivery. Acceptance evidence: gate logs, test summary,
-  and pull request URL. Conformance check: requirements satisfied; design still
-  followed; upstream assumptions valid; no unapproved interface or dependency
-  change; no persisted-format change; trace links current. Recovery: revert the
-  final documentation commit and re-run the Markdown gates; the code commits
-  remain valid. Remaining gaps: maintainer merge and release. Compatibility
-  decision: none.
+  and the pull request carries review evidence and is mergeable at equilibrium.
+  Requirements and gaps: `REQ-GATES` and delivery. Acceptance evidence: gate
+  logs, test summary, and pull request URL. Conformance check: requirements
+  satisfied; design still followed; upstream assumptions valid; no unapproved
+  interface or dependency change; no persisted-format change; trace links
+  current. Recovery: revert the final documentation commit and re-run the
+  Markdown gates; the code commits remain valid. Remaining gaps: release; the
+  user's babysitting assignment authorizes the merge after equilibrium.
+  Compatibility decision: none.
 
 ## Concrete steps
 

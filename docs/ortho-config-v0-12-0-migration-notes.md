@@ -212,19 +212,19 @@ Summary [  50.401s] 1149 tests run: 1149 passed, 0 skipped
 The migrated inventory is 1157 tests across 34 binaries, with no skips:
 
 ```console
-Starting 1159 tests across 34 binaries
-Summary [ 113.471s] 1159 tests run: 1159 passed (1 slow), 0 skipped
+Starting 1160 tests across 34 binaries
+Summary [ 134.670s] 1160 tests run: 1160 passed (1 slow), 0 skipped
 ```
 
 The main crate's doctests report `60 passed; 0 failed; 57 ignored`; the
 `mriya-test-macros` crate has no doctests. The ignored doctests are existing
 examples marked `ignore`, not tests skipped by this migration.
 
-The net difference is ten tests and three binaries:
+The net difference is eleven tests and three binaries:
 
-- `tests/config_required_values.rs` adds four tests for the ordered and typed
-  `MissingRequiredValues` report, secret non-disclosure, and the documented
-  defaults including a defaulted-field override and `InitConfig`.
+- `tests/config_required_values.rs` adds five tests for the ordered and typed
+  `MissingRequiredValues` report, secret non-disclosure, a two-key defaults
+  load across all three types, and a defaulted-field override.
 - `tests/config_selector_contract.rs` adds five tests for the fail-closed
   selector, an empty selector, relative-selector anchoring, and the `extends`
   depth limit.

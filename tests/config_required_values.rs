@@ -165,3 +165,28 @@ fn documented_defaults_apply_when_only_required_values_are_supplied() -> anyhow:
     ensure!(init.volume_size_gb == 20);
     Ok(())
 }
+
+/// A file with only the two required keys leaves every documented default in
+/// place across all three configuration types.
+#[test]
+fn two_key_file_applies_every_documented_default() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+    workspace.write(
+        "mriya.toml",
+        "secret_key = \"secret\"\ndefault_project_id = \"project\"\n",
+    )?;
+
+    let config = load_with_selector::<ScalewayConfig>(&workspace, workspace.config.as_str(), &[])?;
+    let sync = load_with_selector::<SyncConfig>(&workspace, workspace.config.as_str(), &[])?;
+    let init = load_with_selector::<InitConfig>(&workspace, workspace.config.as_str(), &[])?;
+
+    ensure!(config.default_zone == "fr-par-1");
+    ensure!(config.default_instance_type == "DEV1-S");
+    ensure!(config.default_image == "Ubuntu 24.04 Noble Numbat");
+    ensure!(config.default_architecture == "x86_64");
+    ensure!(sync.volume_mount_path == mriya::sync::DEFAULT_VOLUME_MOUNT_PATH);
+    ensure!(sync.rsync_bin == "rsync");
+    ensure!(sync.ssh_user == "root");
+    ensure!(init.volume_size_gb == 20);
+    Ok(())
+}

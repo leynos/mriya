@@ -11,8 +11,8 @@ use std::sync::Arc;
 use anyhow::{Context as _, bail, ensure};
 use cap_std::ambient_authority;
 use config_support::{Workspace, shared_env};
-use mriya::{ConfigStore, ConfigStoreError, ConfigWriter};
-use ortho_config::{ConfigDiscovery, MapEnv};
+use mriya::{ConfigStore, ConfigStoreError, ConfigWriter, ScalewayConfig};
+use ortho_config::{ConfigDiscovery, MapEnv, OrthoConfig as _};
 
 /// A selected path that is not valid UTF-8 cannot be edited through the
 /// store's UTF-8 filesystem API. The store refuses explicitly instead of
@@ -78,13 +78,21 @@ fn read_config(workspace: &Workspace) -> anyhow::Result<String> {
 #[test]
 fn store_refuses_a_broken_automatic_config_file() -> anyhow::Result<()> {
     let workspace = Workspace::new()?;
-    workspace.write("mriya.toml", "extends = \"missing-parent.toml\"\n")?;
+    workspace.write(
+        "mriya.toml",
+        concat!(
+            "extends = \"missing-parent.toml\"\n",
+            "secret_key = \"secret\"\n",
+            "default_project_id = \"project\"\n"
+        ),
+    )?;
     let vars = [
         ("HOME", workspace.home.as_str()),
         ("XDG_CONFIG_HOME", workspace.home.as_str()),
         ("XDG_CONFIG_DIRS", workspace.home.as_str()),
     ];
-    let (discovery_env, _merge) = shared_env(&vars, &workspace.root);
+    let (discovery_env, merge_env) = shared_env(&vars, &workspace.root);
+    let loader_env = discovery_env.clone();
     let discovery = ConfigDiscovery::builder("mriya")
         .env_var("MRIYA_CONFIG_PATH")
         .config_file_name("mriya.toml")
@@ -106,6 +114,16 @@ fn store_refuses_a_broken_automatic_config_file() -> anyhow::Result<()> {
     );
     let after = read_config(&workspace)?;
     ensure!(before == after, "the failed file must be left untouched");
+
+    let Err(load_err) =
+        ScalewayConfig::load_from_iter_with_sources(["mriya"], loader_env, merge_env)
+    else {
+        bail!("the loader must reject the same broken file");
+    };
+    ensure!(
+        load_err.to_string().contains("missing-parent.toml"),
+        "loader error should name the missing parent: {load_err}"
+    );
     Ok(())
 }
 
