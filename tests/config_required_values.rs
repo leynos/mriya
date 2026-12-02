@@ -9,6 +9,7 @@ use anyhow::{Context as _, bail, ensure};
 use config_support::{Workspace, shared_env};
 use mriya::{InitConfig, ScalewayConfig, SyncConfig};
 use ortho_config::{OrthoConfig, OrthoError};
+use rstest::rstest;
 
 /// Canary secret that a missing-value report must never echo.
 const CANARY: &str = "SCWSECRETKEY-CANARY-DO-NOT-ECHO";
@@ -167,38 +168,30 @@ fn missing_required_values_do_not_echo_supplied_values() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Supplying only required keys plus a zone override leaves the other
-/// documented defaults in place; the override proves the file was read.
-#[test]
-fn documented_defaults_apply_when_only_required_values_are_supplied() -> anyhow::Result<()> {
+/// A minimum file keeps every documented default across all three types. The
+/// zone-override case proves the loader read a file value, not a default.
+#[rstest]
+#[case::required_keys_only(
+    "secret_key = \"secret\"\ndefault_project_id = \"project\"\n",
+    "project",
+    "fr-par-1"
+)]
+#[case::zone_override(
+    "secret_key = \"secret\"\ndefault_project_id = \"project-override\"\ndefault_zone = \"nl-ams-1\"\n",
+    "project-override",
+    "nl-ams-1"
+)]
+fn minimum_file_applies_every_documented_default(
+    #[case] contents: &str,
+    #[case] expected_project_id: &str,
+    #[case] expected_zone: &str,
+) -> anyhow::Result<()> {
     let workspace = Workspace::new()?;
-    workspace.write(
-        "mriya.toml",
-        concat!(
-            "secret_key = \"secret\"\n",
-            "default_project_id = \"project-override\"\n",
-            "default_zone = \"nl-ams-1\"\n"
-        ),
-    )?;
+    workspace.write("mriya.toml", contents)?;
 
     let (config, sync, init) = load_all(&workspace)?;
 
-    ensure!(config.default_project_id == "project-override");
-    ensure!(config.default_zone == "nl-ams-1");
-    assert_shared_defaults(&config, &sync, &init)
-}
-
-/// A two-key file leaves every documented default in place across all three types.
-#[test]
-fn two_key_file_applies_every_documented_default() -> anyhow::Result<()> {
-    let workspace = Workspace::new()?;
-    workspace.write(
-        "mriya.toml",
-        "secret_key = \"secret\"\ndefault_project_id = \"project\"\n",
-    )?;
-
-    let (config, sync, init) = load_all(&workspace)?;
-
-    ensure!(config.default_zone == "fr-par-1");
+    ensure!(config.default_project_id == expected_project_id);
+    ensure!(config.default_zone == expected_zone);
     assert_shared_defaults(&config, &sync, &init)
 }
