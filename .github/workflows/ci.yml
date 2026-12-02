@@ -86,6 +86,29 @@ jobs:
           with-ratchet: 'true'
           publish-artefact: 'false'
 
+  macos-config-tests:
+    # The configuration writer's ACL refusal is cfg(target_os = "macos"), so
+    # the Linux suite can neither compile nor run it. This job runs the
+    # configuration-store tests on the same macOS image the release build uses,
+    # proving the ACL detection and refusal against the real filesystem.
+    runs-on: macos-15
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Rust
+        uses: leynos/shared-actions/.github/actions/setup-rust@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        with:
+          install-mold: 'false'
+          expect-cache: any
+      - name: Test the macOS access-control path
+        run: cargo test --lib config_store::tests::macos_acl -- --nocapture
+
   install-build-tools:
     # The suite job above gets its `mold` from setup-rust, so its `make
     # install-build-tools` finds the pin already on PATH and returns early: the
