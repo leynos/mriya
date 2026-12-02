@@ -59,8 +59,11 @@ rerun with `--force`.
 Mriya validates all required fields at startup. An absent required key is
 reported by the configuration loader, which lists every missing root key in
 declaration order together with the environment variables and file keys that
-supply them. A key that is present but blank passes that check and is then
-rejected by Mriya's own validation, whose message names the value to set:
+supply them. The binary's report lists only those environment and file routes;
+the derived loader's command-line flags are omitted because `mriya run` and
+`mriya init` use the handwritten parser. A key that is present but blank passes
+that check and is then rejected by Mriya's own validation, whose message names
+the value to set:
 
 <!-- tested-example: users-config-missing-field -->
 

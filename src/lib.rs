@@ -12,6 +12,7 @@ pub mod config;
 pub mod config_store;
 pub mod init;
 
+mod config_diagnostics;
 mod init_composition;
 pub mod janitor;
 pub mod provisioning;

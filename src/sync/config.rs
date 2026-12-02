@@ -10,7 +10,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::types::SyncDestination;
-use crate::backend::InstanceNetworking;
+use crate::{backend::InstanceNetworking, config_diagnostics::render_without_cli_routes};
 
 /// Default remote working directory used for rsync.
 pub const DEFAULT_REMOTE_PATH: &str = "/home/ubuntu/project";
@@ -120,7 +120,7 @@ impl SyncConfig {
     /// Returns [`SyncConfigLoadError::Parse`] when merging sources fails.
     pub fn load_without_cli_args() -> Result<Self, SyncConfigLoadError> {
         Self::load_from_iter([std::ffi::OsString::from("mriya")])
-            .map_err(|err| SyncConfigLoadError::Parse(err.to_string()))
+            .map_err(|err| SyncConfigLoadError::Parse(render_without_cli_routes(&err)))
     }
 
     /// Loads configuration using the default argument iterator.
