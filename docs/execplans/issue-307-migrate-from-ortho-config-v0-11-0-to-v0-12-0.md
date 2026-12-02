@@ -324,16 +324,19 @@ covers prose imports, guides, and notes.
   turn until the PR is merged or you have reached an intractable impasse." That
   assignment post-dates the budget revisions and authorizes completing the
   overage and merging; the issue's "leave merge to the maintainer" wording
-  predates it. Release remains out of scope. Date/Author: 2026-12-02,
-  implementing agent.
+  predates it. No separate user escalation message exists for the 350-to-600
+  revision; that revision is recorded here as the plan's decision record, and
+  the assignment above authorizes the final delivery. Release remains out of
+  scope. Date/Author: 2026-12-02, implementing agent.
 - D8. Decision: raise the documentation budget from 5,000 to 7,500 net lines.
   Rationale: the CodeRabbit agent reviews required navigable editions of both
   relocated guides so their relative links resolve in this repository. The
   users' guide edition is 3416 lines and the migration edition 384; the final
-  documentation diff measures 6758 net lines, still dominated by the
-  byte-for-byte imports. The editions duplicate prose by design, are labelled
-  as navigation editions, and leave the snapshots and their SHA-256 digests
-  unchanged. Date/Author: 2026-12-02, implementing agent.
+  non-ExecPlan documentation diff measures 5877 net lines, still dominated by
+  the byte-for-byte imports. (The ExecPlan itself accounts for 881 lines and is
+  excluded from the budget.) The editions duplicate prose by design, are
+  labelled as navigation editions, and leave the snapshots and their SHA-256
+  digests unchanged. Date/Author: 2026-12-02, implementing agent.
 
 ## Outcomes & retrospective
 
