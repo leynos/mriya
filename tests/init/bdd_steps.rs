@@ -1,23 +1,17 @@
 //! BDD step definitions for the `mriya init` workflow.
 
-use mriya::{InitError, InitOrchestrator, VolumeIdSource, sync::Syncer};
+use mriya::{InitOrchestrator, VolumeIdSource, sync::Syncer};
 use rstest_bdd_macros::{given, then, when};
 use tokio::runtime::Runtime;
 
 use super::{
-    memory_config_store::MemoryConfigStore,
-    test_helpers::{
-        InitContext,
-        InitContextResult,
-        InitFailure,
-        InitFailureKind,
-        InitResult,
-        InitTestError,
-    },
+    config_store_double::MemoryConfigStore,
+    failure_kind::{map_failure_kind, parse_failure_kind},
+    test_helpers::{InitContext, InitContextResult, InitFailure, InitResult, InitTestError},
 };
 
 #[derive(Debug, thiserror::Error)]
-pub enum StepError {
+pub(super) enum StepError {
     #[error(transparent)]
     Setup(#[from] InitTestError),
     #[error("assertion failed: {0}")]
@@ -35,7 +29,11 @@ fn formatter_succeeds(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
     let init_context = init_context_result?;
-    init_context.runner.push_success();
+    init_context.runner.push_output(
+        Some(0),
+        "MRIYA_CACHE_STATUS=formatted DEVICE=/dev/sdb\n",
+        "",
+    );
     Ok(Ok(init_context))
 }
 
@@ -67,12 +65,21 @@ fn volume_creation_fails(
     Ok(Ok(init_context))
 }
 
-#[given("instance provisioning fails")]
-fn instance_provisioning_fails(
+#[given("volume readiness fails")]
+fn volume_readiness_fails(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
     let init_context = init_context_result?;
-    init_context.backend.fail_provision();
+    init_context.backend.fail_volume_ready();
+    Ok(Ok(init_context))
+}
+
+#[given("volume deletion fails")]
+fn volume_deletion_fails(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let init_context = init_context_result?;
+    init_context.backend.fail_delete_volume();
     Ok(Ok(init_context))
 }
 
@@ -162,7 +169,7 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
     let request_clone = request.clone();
     let result = runtime.block_on(async move { orchestrator.execute(&request_clone).await });
     let outcome = match result {
-        Ok(_) => InitResult::Success,
+        Ok(_outcome) => InitResult::Success,
         Err(err) => InitResult::Failure(InitFailure {
             kind: map_failure_kind(&err),
             message: err.to_string(),
@@ -199,7 +206,8 @@ fn init_error_kind(init_context_result: &InitContextResult, kind: String) -> Res
     let init_context = init_context_result
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let expected = parse_failure_kind(&kind)?;
+    let expected = parse_failure_kind(&kind)
+        .ok_or_else(|| StepError::Assertion(format!("unknown failure kind: {kind}")))?;
     let Some(InitResult::Failure(failure)) = &init_context.outcome else {
         return Err(StepError::Assertion(String::from(
             "expected failure outcome",
@@ -225,17 +233,17 @@ fn volume_formatted(init_context_result: &InitContextResult) -> Result<(), StepE
         .first()
         .ok_or_else(|| StepError::Assertion(String::from("missing ssh invocation")))?;
     let command = invocation.command_string();
-    let expected_path = "/dev/disk/by-id/scsi-0SCW_BSSD_vol-123";
-    if command.contains("mkfs.ext4") && command.contains(expected_path) {
+    let expected_serial = "volume-vol-123";
+    if command.contains("mkfs.ext4") && command.contains(expected_serial) {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "expected mkfs.ext4 command for {expected_path}, got: {command}"
+            "expected mkfs.ext4 command for {expected_serial}, got: {command}"
         )))
     }
 }
 
-fn assert_counter_condition(
+pub(super) fn assert_counter_condition(
     init_context_result: &InitContextResult,
     get_counter: impl FnOnce(&InitContext) -> u32,
     predicate: impl FnOnce(u32) -> bool,
@@ -292,35 +300,25 @@ fn volume_not_created(init_context_result: &InitContextResult) -> Result<(), Ste
     )
 }
 
-const fn map_failure_kind(
-    err: &InitError<super::test_doubles::ScriptedVolumeBackendError>,
-) -> InitFailureKind {
-    match err {
-        InitError::Config(_)
-        | InitError::EnvironmentVolumeIdSource { .. }
-        | InitError::BlankVolumeIdSource { .. }
-        | InitError::FileVolumeIdSourceWithoutId
-        | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
-        InitError::Volume(_) => InitFailureKind::Volume,
-        InitError::Provision(_) => InitFailureKind::Provision,
-        InitError::Wait { .. } => InitFailureKind::Wait,
-        InitError::Format { .. } => InitFailureKind::Format,
-        InitError::Detach { .. } => InitFailureKind::Detach,
-        InitError::Teardown(_) => InitFailureKind::Teardown,
+#[then("the init error names the retained volume")]
+fn init_error_names_retained_volume(
+    init_context_result: &InitContextResult,
+) -> Result<(), StepError> {
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let Some(InitResult::Failure(failure)) = &init_context.outcome else {
+        return Err(StepError::Assertion(String::from(
+            "expected a failure outcome",
+        )));
+    };
+    for expected in ["vol-123", "scw block volume delete"] {
+        if !failure.message.contains(expected) {
+            return Err(StepError::Assertion(format!(
+                "`{expected}` should appear in the retained-volume error: {}",
+                failure.message
+            )));
+        }
     }
-}
-
-fn parse_failure_kind(kind: &str) -> Result<InitFailureKind, StepError> {
-    match kind {
-        "config" => Ok(InitFailureKind::Config),
-        "volume" => Ok(InitFailureKind::Volume),
-        "provision" => Ok(InitFailureKind::Provision),
-        "wait" => Ok(InitFailureKind::Wait),
-        "format" => Ok(InitFailureKind::Format),
-        "detach" => Ok(InitFailureKind::Detach),
-        "teardown" => Ok(InitFailureKind::Teardown),
-        _ => Err(StepError::Assertion(format!(
-            "unknown failure kind: {kind}"
-        ))),
-    }
+    Ok(())
 }

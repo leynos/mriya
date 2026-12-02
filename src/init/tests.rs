@@ -6,18 +6,29 @@
 use rstest::rstest;
 
 use super::{
+    FormatFailure,
     InitConfig,
     InitConfigError,
+    InitError,
     InitRequest,
     InitRequestInputs,
     VolumeIdSource,
-    format_failure_message,
+    format_error,
 };
 use crate::{
     ScalewayConfig,
-    sync::{RemoteCommandOutput, SyncError},
+    cache_device::parse_report,
+    sync::SyncError,
     teardown::append_teardown_note,
 };
+
+/// Builds an init configuration with the default tier.
+fn config(volume_size_gb: u32) -> InitConfig {
+    InitConfig {
+        volume_size_gb,
+        volume_tier: String::from("sbs_5k"),
+    }
+}
 
 /// A valid Scaleway configuration that carries `volume_id`, if any.
 fn scaleway_with_volume(volume_id: Option<&str>) -> ScalewayConfig {
@@ -63,7 +74,7 @@ fn from_config_with_source_records_the_usable_id(
     #[case] expected_id: Option<&str>,
 ) {
     let scaleway = scaleway_with_volume(configured);
-    let init_config = InitConfig { volume_size_gb: 20 };
+    let init_config = config(20);
 
     let request = InitRequest::from_config_with_source(
         request_inputs(&scaleway, &init_config, false),
@@ -82,7 +93,7 @@ fn from_config_with_source_records_the_usable_id(
 #[case(true)]
 fn file_source_without_a_configured_id_is_refused(#[case] overwrite_existing_volume_id: bool) {
     let scaleway = scaleway_with_volume(None);
-    let init_config = InitConfig { volume_size_gb: 20 };
+    let init_config = config(20);
     let parts = InitRequest::from_config_with_source(
         request_inputs(&scaleway, &init_config, overwrite_existing_volume_id),
         VolumeIdSource::None,
@@ -109,7 +120,7 @@ fn file_source_without_a_configured_id_is_refused(#[case] overwrite_existing_vol
 #[test]
 fn file_source_with_a_configured_id_is_allowed_with_force() {
     let scaleway = scaleway_with_volume(Some("file-volume"));
-    let init_config = InitConfig { volume_size_gb: 20 };
+    let init_config = config(20);
     let request = InitRequest::from_config_with_source(
         request_inputs(&scaleway, &init_config, true),
         VolumeIdSource::None,
@@ -125,50 +136,98 @@ fn file_source_with_a_configured_id_is_allowed_with_force() {
 }
 
 #[test]
-fn validate_rejects_zero_volume_size() {
-    let config = InitConfig { volume_size_gb: 0 };
-    let result = config.validate();
+fn validate_rejects_a_size_below_the_minimum() {
+    let result = config(4).validate();
     assert!(
         matches!(result, Err(InitConfigError::InvalidVolumeSize)),
-        "expected InvalidVolumeSize for zero size, got {result:?}"
+        "expected InvalidVolumeSize for 4 GB, got {result:?}"
     );
 }
 
-/// Checks that a non-zero volume size passes configuration validation.
+/// Checks that the minimum accepted size passes configuration validation.
 #[test]
-fn validate_accepts_non_zero_volume_size() {
-    let config = InitConfig { volume_size_gb: 20 };
-    let result = config.validate();
-    assert!(result.is_ok(), "expected Ok for non-zero size: {result:?}");
+fn validate_accepts_the_minimum_volume_size() {
+    let result = config(5).validate();
+    assert!(result.is_ok(), "expected Ok for 5 GB size: {result:?}");
 }
 
-/// Covers present and missing `mkfs` exit statuses, with and without stderr.
+/// Checks that an unsupported tier is rejected with an actionable error.
+#[test]
+fn validate_rejects_an_unknown_volume_tier() {
+    let mut init = config(20);
+    init.volume_tier = String::from("b_ssd");
+    let result = init.validate();
+    assert!(
+        matches!(result, Err(InitConfigError::InvalidVolumeTier { ref value }) if value == "b_ssd"),
+        "expected InvalidVolumeTier, got {result:?}"
+    );
+}
+
+/// Checks that both supported tiers parse.
+#[test]
+fn validate_accepts_both_supported_tiers() {
+    for tier in ["sbs_5k", "sbs_15k"] {
+        let mut init = config(20);
+        init.volume_tier = String::from(tier);
+        assert!(init.validate().is_ok(), "expected {tier} to pass");
+        assert_eq!(init.tier().expect("tier parses").as_str(), tier);
+    }
+}
+
+/// The exact typed error a cache-device refusal must produce.
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    Signature,
+    RootDisk,
+    NotFound,
+    Ambiguous,
+    RootUnknown,
+    Failed,
+}
+
+impl Refusal {
+    /// Reports whether `error` is this refusal's variant.
+    fn matches(self, error: &InitError<std::io::Error>) -> bool {
+        match self {
+            Self::Signature => matches!(error, InitError::FormatSignaturePresent { .. }),
+            Self::RootDisk => matches!(error, InitError::FormatRootDisk { .. }),
+            Self::NotFound => matches!(error, InitError::FormatDeviceNotFound { .. }),
+            Self::Ambiguous => matches!(error, InitError::FormatDeviceAmbiguous { .. }),
+            Self::RootUnknown => matches!(error, InitError::FormatRootUnknown { .. }),
+            Self::Failed => matches!(error, InitError::FormatFailed { .. }),
+        }
+    }
+}
+
+/// Covers each cache-device refusal and the exact error it produces.
 #[rstest]
-#[case(Some(1), "", "mkfs.ext4 exited with status 1")]
-#[case(Some(1), "boom\n", "mkfs.ext4 exited with status 1: boom")]
-#[case(None, "", "mkfs.ext4 terminated without an exit status")]
-#[case(None, "boom\n", "mkfs.ext4 terminated without an exit status: boom")]
-fn format_failure_message_covers_every_arm(
-    #[case] exit_code: Option<i32>,
-    #[case] stderr: &str,
-    #[case] expected: &str,
+#[case(
+    "signature-present DEVICE=/dev/sdb FSTYPE=ext4",
+    Refusal::Signature,
+    "signature"
+)]
+#[case("root-disk DEVICE=/dev/sda", Refusal::RootDisk, "root")]
+#[case("not-found DEVICE=serial:volume-1", Refusal::NotFound, "not-found")]
+#[case("ambiguous DEVICE=serial:volume-1", Refusal::Ambiguous, "ambiguous")]
+#[case("root-unknown DEVICE=/dev/sdb", Refusal::RootUnknown, "root")]
+#[case("format-failed DEVICE=/dev/sdb", Refusal::Failed, "format")]
+fn format_refusals_map_to_typed_errors(
+    #[case] line: &str,
+    #[case] expected: Refusal,
+    #[case] marker: &str,
 ) {
-    let output = RemoteCommandOutput {
-        exit_code,
-        stdout: String::new(),
-        stderr: stderr.to_owned(),
-    };
-    assert_eq!(format_failure_message(&output), expected);
-}
-
-/// Verifies the public display text for a formatting failure.
-#[test]
-fn format_failure_display_writes_the_message() {
-    let failure = super::FormatFailure {
-        message: String::from("mkfs.ext4 exited with status 1"),
-        source: None,
-    };
-    assert_eq!(failure.to_string(), "mkfs.ext4 exited with status 1");
+    let report = parse_report(&format!("MRIYA_CACHE_STATUS={line}\n")).expect("status parses");
+    let error = format_error::<std::io::Error>("volume-1", FormatFailure::Report(report));
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains(marker),
+        "expected `{marker}` in {rendered}"
+    );
+    assert!(rendered.contains("volume-1"), "{rendered}");
+    assert!(
+        expected.matches(&error),
+        "expected {expected:?}, got {error:?}"
+    );
 }
 
 /// Proves the `init` diagnostic keeps the cause and the remedy.
@@ -184,15 +243,17 @@ fn format_failure_names_the_unusable_home() {
         source: crate::sync::HomeUnavailable,
     });
 
-    let rendered = failure.to_string();
+    let FormatFailure::Spawn { message, .. } = failure else {
+        panic!("expected a spawn failure");
+    };
     for expected in [
         "~/keys/id",
         "HOME is set to a value that is not valid UTF-8",
         "configure an absolute ssh_identity_file",
     ] {
         assert!(
-            rendered.contains(expected),
-            "`{expected}` should appear in the diagnostic: {rendered}"
+            message.contains(expected),
+            "`{expected}` should appear in the diagnostic: {message}"
         );
     }
 }
@@ -211,7 +272,7 @@ fn append_teardown_note_appends_teardown_failure() {
     let teardown = SyncError::InvalidConfig {
         field: String::from("ssh_user"),
     };
-    let note = super::append_teardown_note(String::from("provision failed"), Some(&teardown));
+    let note = append_teardown_note(String::from("provision failed"), Some(&teardown));
     assert_eq!(
         note,
         format!("provision failed (teardown also failed: {teardown})")

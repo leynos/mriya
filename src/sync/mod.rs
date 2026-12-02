@@ -11,6 +11,7 @@ use crate::backend::InstanceNetworking;
 
 mod config;
 mod remote_command;
+mod ssh;
 mod types;
 mod util;
 
@@ -22,7 +23,7 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
-pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
+pub use remote_command::{CACHE_SUBDIRECTORIES, CacheRouting, create_cache_directories_command};
 pub use types::{
     CommandOutput,
     CommandRunner,
@@ -47,6 +48,36 @@ pub struct Syncer<R: CommandRunner> {
     config: SyncConfig,
     /// Process runner used for every rsync and ssh invocation.
     runner: R,
+}
+
+/// Builds the rsync exclusion for a cache mounted below the remote destination.
+///
+/// Returns `None` when the mount is not below `remote_path` or is the
+/// destination itself. Rsync reads the result as a filter pattern, so the
+/// literal wildcard characters are escaped; otherwise a mount such as
+/// `cache[1]` would protect a different name and leave the real cache exposed
+/// to `--delete`.
+fn cache_exclusion(volume_mount_path: &str, remote_path: &Utf8Path) -> Option<String> {
+    let workspace = format!("{}/", remote_path.as_str().trim_end_matches('/'));
+    let relative = volume_mount_path
+        .strip_prefix(&workspace)
+        .filter(|relative| !relative.is_empty())?
+        .trim_end_matches('/');
+    // Rsync only treats a backslash as an escape while wildcard matching is
+    // active. Without a wildcard, escaping it would make the pattern match two
+    // backslashes; with one, it must be escaped or a literal backslash before
+    // a letter would be read as an escape.
+    let has_wildcard = relative.contains(['*', '?', '[']);
+    let escaped = if has_wildcard {
+        relative
+            .replace('\\', "\\\\")
+            .replace('*', "\\*")
+            .replace('?', "\\?")
+            .replace('[', "\\[")
+    } else {
+        relative.to_owned()
+    };
+    Some(format!("/{escaped}"))
 }
 
 impl Syncer<ProcessCommandRunner> {
@@ -135,63 +166,6 @@ impl<R: CommandRunner> Syncer<R> {
         self.config.remote_destination(networking)
     }
 
-    /// Executes `remote_command` over SSH and returns the remote exit code.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any failure to spawn or execute the SSH command from the
-    /// configured [`CommandRunner`].
-    ///
-    /// # Security
-    ///
-    /// `remote_command` is not escaped; only the working directory component is
-    /// shell-escaped. Ensure any caller-provided arguments are validated or
-    /// quoted upstream.
-    pub fn run_remote(
-        &self,
-        networking: &InstanceNetworking,
-        remote_command: &str,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        let remote_cmd_wrapped = self.build_remote_command(remote_command);
-        self.execute_ssh(networking, &remote_cmd_wrapped)
-    }
-
-    /// Executes `remote_command` over SSH without applying the working
-    /// directory prefix or cache routing preamble.
-    ///
-    /// # Errors
-    ///
-    /// Propagates any failure to spawn or execute the SSH command from the
-    /// configured [`CommandRunner`].
-    ///
-    /// # Security
-    ///
-    /// `remote_command` is passed verbatim to the SSH client. Ensure any
-    /// caller-provided arguments are validated or quoted upstream.
-    pub fn run_remote_raw(
-        &self,
-        networking: &InstanceNetworking,
-        remote_command: &str,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        self.execute_ssh(networking, remote_command)
-    }
-
-    /// Runs `command` over ssh and captures its output.
-    fn execute_ssh(
-        &self,
-        networking: &InstanceNetworking,
-        command: &str,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        let args = self.build_ssh_args(networking, command, &DefaultEnv)?;
-        let output = self.runner.run(&self.config.ssh_bin, &args)?;
-
-        Ok(RemoteCommandOutput {
-            exit_code: output.code,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
-    }
-
     /// Builds the rsync argument list for one transfer.
     fn build_rsync_args(
         &self,
@@ -211,6 +185,17 @@ impl<R: CommandRunner> Syncer<R> {
             OsString::from("--exclude"),
             OsString::from(".git/"),
         ];
+        // A cache mounted inside the destination must not be descended into
+        // or have its entries deleted, but the rest of the project must still
+        // transfer normally. The exclusion belongs to the destination being
+        // written, not to the configured workspace, so a sync to an unrelated
+        // path does not drop a directory that happens to share the name.
+        if let SyncDestination::Remote { path, .. } = destination
+            && let Some(exclusion) = cache_exclusion(&self.config.volume_mount_path, path)
+        {
+            args.push(OsString::from("--exclude"));
+            args.push(OsString::from(exclusion));
+        }
 
         // `--` must follow every option and option value: an earlier
         // terminator would make rsync read the remaining flags as operands.
@@ -295,6 +280,18 @@ impl<R: CommandRunner> Syncer<R> {
             args.push(OsString::from("BatchMode=yes"));
         }
 
+        // Bound an unresponsive peer: a dead session is noticed within three
+        // keepalive intervals instead of hanging the readiness or cloud-init
+        // probe past its deadline.
+        for option in [
+            String::from("ConnectTimeout=15"),
+            String::from("ServerAliveInterval=15"),
+            String::from("ServerAliveCountMax=3"),
+        ] {
+            args.push(OsString::from("-o"));
+            args.push(OsString::from(option));
+        }
+
         if !self.config.ssh_strict_host_key_checking {
             args.push(OsString::from("-o"));
             args.push(OsString::from("StrictHostKeyChecking=no"));
@@ -332,8 +329,8 @@ impl<R: CommandRunner> Syncer<R> {
     }
 
     /// Wraps `remote_command` in the configured shell invocation.
-    fn build_remote_command(&self, remote_command: &str) -> String {
-        remote_command::build_remote_command(&self.config, remote_command)
+    fn build_remote_command(&self, remote_command: &str, routing: &CacheRouting) -> String {
+        remote_command::build_remote_command(&self.config, remote_command, routing)
     }
 }
 

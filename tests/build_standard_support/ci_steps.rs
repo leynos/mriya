@@ -1,7 +1,9 @@
-//! Reader for the CI half of the build standard: every workflow that builds under
-//! the standard installs `mold` through `setup-rust`'s `install-mold` input, so the
-//! Linux jobs have the linker the configuration names, and every coverage step
-//! assigns `RUSTFLAGS` itself, without a standard flag.
+//! Reader for the CI half of the build standard: every Linux workflow that
+//! builds under the standard installs `mold` through `setup-rust`'s
+//! `install-mold` input, so those jobs have the linker the configuration names.
+//! A macOS job keeps the platform linker, so its setup step may turn the input
+//! off explicitly; every coverage step assigns `RUSTFLAGS` itself, without a
+//! standard flag.
 //!
 //! The workflows are read as text, one step at a time. A release workflow is not
 //! listed: a release stays on the platform linker, and its build steps assign
@@ -72,6 +74,9 @@ struct Step<'a> {
     file: &'a str,
     line: usize,
     lines: Vec<&'a str>,
+    /// The `runs-on` value of the job holding the step, when the workflow
+    /// states one above it.
+    runner: Option<&'a str>,
 }
 
 impl Step<'_> {
@@ -83,6 +88,23 @@ impl Step<'_> {
         self.lines
             .iter()
             .any(|line| squeezed(line) == "install-mold:true")
+    }
+
+    /// Returns whether the step explicitly turns the linker install off.
+    fn turns_the_install_input_off(&self) -> bool {
+        self.lines
+            .iter()
+            .any(|line| squeezed(line) == "install-mold:false")
+    }
+
+    /// Returns whether the job holding the step runs on a macOS runner.
+    ///
+    /// `mold` ships for Linux only, so a macOS job keeps the platform linker
+    /// and may state `install-mold: 'false'` instead of installing one it
+    /// cannot use.
+    fn runs_on_macos(&self) -> bool {
+        self.runner
+            .is_some_and(|runner| runner.starts_with("macos-"))
     }
 
     /// Returns the value of the step's own `RUSTFLAGS:` line, if it has one.
@@ -113,7 +135,8 @@ impl Step<'_> {
 
     /// Returns the complaint about a `setup-rust` step that installs no linker.
     fn install_problem(&self) -> Option<String> {
-        (!self.passes_the_install_input()).then(|| {
+        let allowed_macos_exception = self.runs_on_macos() && self.turns_the_install_input_off();
+        (!self.passes_the_install_input() && !allowed_macos_exception).then(|| {
             format!(
                 "{}: a setup-rust step does not pass `install-mold: 'true'`",
                 self.location()
@@ -160,6 +183,20 @@ fn squeezed(line: &str) -> String {
     line.chars()
         .filter(|c| !matches!(c, ' ' | '\'' | '"'))
         .collect()
+}
+
+/// Returns the job's `runs-on` value declared above line `at`, if any.
+///
+/// The step reader works from a window of a workflow; the nearest `runs-on`
+/// above the step is the job that holds it.
+fn runner_before<'a>(lines: &[&'a str], at: usize) -> Option<&'a str> {
+    lines.get(..at).and_then(|before| {
+        before.iter().rev().find_map(|line| {
+            let value = line.trim().strip_prefix("runs-on:")?;
+            let stripped = value.split('#').next().unwrap_or_default().trim();
+            Some(stripped.trim_matches(['\'', '"']))
+        })
+    })
 }
 
 /// Returns the number of leading spaces on a line.
@@ -210,6 +247,7 @@ fn steps_using<'a>(workflow: &Workflow<'a>, action: Action) -> Vec<Step<'a>> {
             file: workflow.file,
             line: at + 1,
             lines: step_lines(&lines, at),
+            runner: runner_before(&lines, at),
         })
         .collect()
 }

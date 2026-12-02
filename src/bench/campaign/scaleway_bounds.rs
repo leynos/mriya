@@ -80,7 +80,12 @@ pub(super) fn run_bounded(
         .unwrap_or(call.deadline);
     let grace = teardown_deadline.saturating_duration_since(Instant::now());
     match runtime.block_on(async {
-        tokio::time::timeout(grace, call.orchestrator.teardown_observed(handle)).await
+        tokio::time::timeout(
+            grace,
+            call.orchestrator
+                .teardown_observed(handle, call.request.volume_id.as_deref()),
+        )
+        .await
     }) {
         Ok(Ok(())) => Ok(observed),
         Ok(Err(err)) => Err(BoundedOutcome::TeardownFailed {

@@ -20,6 +20,7 @@ use super::{
 use crate::{
     boot_volume::{BootVolumeRequest, BootVolumeType, CompatibilityDefault, ImageStorage},
     scaleway::{
+        BootVolumeSizeError,
         ScalewayBackendError,
         lifecycle::{
             boot_plan::{Resolution, SBS_DEFAULT_FLOOR_BYTES, resolve_boot_volume},
@@ -147,10 +148,10 @@ fn unaligned_default_is_refused() {
     assert!(
         matches!(
             error,
-            ScalewayBackendError::BootVolumeSizeUnaligned {
+            ScalewayBackendError::BootVolumeSize(BootVolumeSizeError::BootVolumeSizeUnaligned {
                 size_bytes: 40_000_000_001,
                 alignment: 512,
-            }
+            })
         ),
         "{error:?}"
     );

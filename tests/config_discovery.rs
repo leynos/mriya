@@ -212,7 +212,7 @@ fn config_store_writes_volume_id_that_scaleway_config_reads() -> anyhow::Result<
     let store = store_for(&workspace);
 
     let written = store
-        .write_volume_id("volume-123", true)
+        .write_volume_id("volume-123", true, None)
         .context("write volume id")?;
     ensure!(
         written.as_str() == workspace.config,
@@ -267,7 +267,7 @@ fn assert_store_and_loader_agree(
     expected: &Utf8Path,
 ) -> anyhow::Result<()> {
     let written = store
-        .write_volume_id("volume-123", false)
+        .write_volume_id("volume-123", false, None)
         .context("write volume id")?;
     ensure!(
         written == expected,
@@ -373,7 +373,7 @@ fn forced_write_to_a_child_file_overrides_an_inherited_volume_id() -> anyhow::Re
     let store = store_for(&workspace);
 
     let written = store
-        .write_volume_id("child-volume", true)
+        .write_volume_id("child-volume", true, None)
         .context("forced write to the child should succeed")?;
     ensure!(
         written.as_str() == workspace.config,

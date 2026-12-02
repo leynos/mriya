@@ -42,8 +42,9 @@ fn expected_remote_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
         .chain([
             OsString::from("--rsh"),
             OsString::from(concat!(
-                "ssh -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=no ",
-                "-o UserKnownHostsFile=/dev/null",
+                "ssh -p 2222 -o BatchMode=yes -o ConnectTimeout=15 ",
+                "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 ",
+                "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
             )),
             OsString::from("--"),
             OsString::from(format!("{source}/")),
@@ -224,4 +225,89 @@ fn sync_succeeds_on_zero_status(base_config: SyncConfig) {
         path: Utf8PathBuf::from("/tmp/dst"),
     };
     assert!(syncer.sync(Utf8Path::new("/"), &destination).is_ok());
+}
+
+/// Returns every value that follows an `--exclude` option.
+fn exclusions(args: &[OsString]) -> Vec<String> {
+    args.windows(2)
+        .filter(|pair| pair.first() == Some(&OsString::from("--exclude")))
+        .filter_map(|pair| pair.get(1))
+        .map(|value| value.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Runs the builder for `mount` against the remote `/work` destination.
+fn remote_exclusions(mount: &str, base_config: SyncConfig) -> (Vec<String>, Vec<OsString>) {
+    let config = SyncConfig {
+        remote_path: String::from("/work"),
+        volume_mount_path: String::from(mount),
+        ssh_identity_file: None,
+        ..base_config
+    };
+    let syncer = Syncer::new(config, ScriptedRunner::new()).expect("config should validate");
+    let (_source_dir, source) = utf8_temp_dir();
+    let destination = SyncDestination::Remote {
+        user: String::from("ubuntu"),
+        host: String::from("1.2.3.4"),
+        port: 2222,
+        path: Utf8PathBuf::from("/work"),
+    };
+    let args = syncer
+        .build_rsync_args(&source, &destination)
+        .expect("args should build");
+    (exclusions(&args), args)
+}
+
+/// A cache mounted below the remote destination is excluded by name.
+#[rstest]
+fn build_rsync_args_excludes_a_nested_cache_mount(base_config: SyncConfig) {
+    let (exclusions, args) = remote_exclusions("/work/cache", base_config);
+    assert_eq!(exclusions, vec![".git/", "/cache"], "argv: {args:?}");
+}
+
+/// A mount below a different destination must not be excluded.
+#[rstest]
+fn build_rsync_args_omits_the_cache_exclusion_elsewhere(base_config: SyncConfig) {
+    let config = SyncConfig {
+        remote_path: String::from("/work"),
+        volume_mount_path: String::from("/work/cache"),
+        ssh_identity_file: None,
+        ..base_config
+    };
+    let syncer = Syncer::new(config, ScriptedRunner::new()).expect("config should validate");
+    let (_source_dir, source) = utf8_temp_dir();
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+
+    let args = syncer
+        .build_rsync_args(&source, &destination)
+        .expect("args should build");
+
+    assert!(
+        !args
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains("/cache")),
+        "a local destination has no remote cache mount: {args:?}"
+    );
+}
+
+/// Rsync wildcard characters in a mount name are escaped literally.
+#[rstest]
+#[case("/work/cache[1]", "/cache\\[1]")]
+#[case("/work/cache*", "/cache\\*")]
+#[case("/work/cache?x", "/cache\\?x")]
+#[case("/work/cache\\name", "/cache\\name")]
+#[case("/work/cache\\name[1]", "/cache\\\\name\\[1]")]
+fn build_rsync_args_escapes_literal_wildcards(
+    base_config: SyncConfig,
+    #[case] mount: &str,
+    #[case] expected: &str,
+) {
+    let (exclusions, args) = remote_exclusions(mount, base_config);
+    assert_eq!(
+        exclusions,
+        vec![String::from(".git/"), String::from(expected)],
+        "argv: {args:?}"
+    );
 }

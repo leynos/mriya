@@ -8,14 +8,13 @@
 
 use crate::{
     ScalewayConfig,
+    backend::InstanceRequest,
     init::{
         InitConfig,
         InitRequestError,
-        InstanceRequest,
-        VolumeRequest,
-        volume_name_for_project,
-        volume_size_bytes,
+        helpers::{volume_name_for_project, volume_size_bytes},
     },
+    volume::VolumeRequest,
 };
 
 /// Where the volume ID that `init` must respect comes from.
@@ -182,6 +181,22 @@ impl InitRequest {
     /// The usable ID the resolved configuration supplied, if any.
     #[must_use]
     pub fn configured_volume_id(&self) -> Option<&str> { self.configured_volume_id.as_deref() }
+
+    /// The environment-supplied volume ID, when the environment is the source.
+    ///
+    /// A blank value is returned unchanged so the caller refuses it rather
+    /// than treating it as absent.
+    #[must_use]
+    pub const fn environment_volume_id(&self) -> Option<&str> {
+        match &self.volume_id_source {
+            VolumeIdSource::Environment { value, .. } => Some(value.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The merged configured volume ID, when present.
+    #[must_use]
+    pub fn effective_volume_id(&self) -> Option<&str> { self.configured_volume_id() }
 }
 
 /// The volume ID the resolved configuration supplies, if it is usable.

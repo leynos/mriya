@@ -12,11 +12,12 @@ use crate::{
     backend::{Backend, InstanceHandle},
     bench::{observe::Observation, record::PhaseKind},
     sync::CommandRunner,
+    volume::VolumeBackend,
 };
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -66,18 +67,34 @@ where
         result
     }
 
-    /// Destroys the instance as the final phase.
+    /// Tears the instance down as the final phase.
     ///
-    /// Teardown is the phase whose success cannot be assumed: the backend's
-    /// `destroy` resolves once the provider has confirmed the resource is
-    /// gone, so a resolved call is a verified teardown and a rejected one is
-    /// not.
+    /// Teardown is the phase whose success cannot be assumed: the backend
+    /// resolves once the provider has confirmed the resource is gone, so a
+    /// resolved call is a verified teardown and a rejected one is not. A
+    /// configured cache is detached and proven `available` first, because
+    /// deleting the server also deletes any volume still attached to it.
     pub(super) async fn destroy_observed(
         &self,
         handle: InstanceHandle,
+        volume_id: Option<&str>,
     ) -> Result<(), RunError<B::Error>> {
-        self.observe_async(PhaseKind::Teardown, self.backend.destroy(handle))
+        match self
+            .observe_async(
+                PhaseKind::Teardown,
+                self.backend.teardown(&handle, volume_id),
+            )
             .await
-            .map_err(RunError::Teardown)
+        {
+            Ok(()) => Ok(()),
+            Err(failure) => {
+                let stage = failure.stage.as_str();
+                let source = failure.source;
+                Err(RunError::Teardown {
+                    message: format!("{source} while {stage}"),
+                    source: Box::new(source),
+                })
+            }
+        }
     }
 }

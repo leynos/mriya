@@ -165,26 +165,34 @@ provisioning) that will guide subsequent optimizations.
   users can override the rsync/ssh binaries, SSH user, and remote path without
   changing code.
 
-### Volume attachment decision (December 2025)
+### Volume attachment decision (November 2026)
 
-- Implement volume attachment as an optional configuration
-  (`SCW_DEFAULT_VOLUME_ID` or `default_volume_id` in `mriya.toml`) that
-  attaches a pre-existing Block Storage volume to the instance before power-on.
-- Use a direct HTTP PATCH call to the Scaleway API for volume attachment since
-  the `scaleway-rs` crate v0.1.9 does not expose volume management in its
-  instance builder. The request updates the server's volumes map, preserving
-  the root volume at index "0" and adding the cache volume at index "1".
-- Mount the volume after SSH becomes available using
-  `sudo mkdir -p /mriya && sudo mount /dev/vdb /mriya 2>/dev/null || true`. The
-  `|| true` ensures graceful degradation if the volume lacks a filesystem or
-  mounting fails for other reasons.
-- Device path `/dev/vdb` is used because Scaleway assigns block devices
-  sequentially: root at `/dev/vda`, first additional volume at `/dev/vdb`.
-- Add `volume_mount_path` to `SyncConfig` (default `/mriya`) to allow
-  customization of where the cache volume is mounted.
-- Volume ID flows through the configuration layer (`ScalewayConfig`) to
-  `InstanceRequest` and is processed during the create flow, before the
-  instance is powered on.
+- Create, look up, poll and delete cache volumes through the Block Storage v1
+  API (`/block/v1/zones/{zone}/volumes`). Scaleway removed new Block Storage
+  creation from the Instances API on 30 April 2025, and the Instances contract
+  now answers `b_ssd volumes are no longer supported`.
+- Gate creation on `GET /block/v1/zones/{zone}/volume-types` so a tier the
+  zone does not stock fails before allocating anything.
+- Attach and detach through the dedicated Instances endpoints
+  (`/servers/{id}/attach-volume` and `/servers/{id}/detach-volume`) with
+  `volume_type: sbs_volume`. Each request names one volume, so the provider
+  keeps the rest of the map; Mriya still verifies that the root and every
+  unrelated entry survive.
+- Validate a configured volume before the server POST: same zone, same
+  project, not legacy, not attached, and in the `available` status. A post-POST
+  failure rolls back the server, detaching the cache first.
+- Treat a configured cache as required. Identify the guest disk by its
+  `volume-<uuid>` serial with vendor `SCW` and model `sbs`, refuse the root
+  disk and its ancestors, and verify the mount source with `findmnt` before
+  routing build caches.
+- Detach before deleting a server. Scaleway deletes every volume attached to a
+  server when the server is deleted, so teardown unmounts, stops, detaches,
+  waits for `available`, and only then deletes. A failed detach retains the
+  server and reports both IDs with a recovery command.
+- Refuse legacy `b_ssd` volumes with a pointer to
+  `docs/cache-volume-migration.md`; never reformat or reinterpret them.
+- Device names such as `/dev/vdb` are not stable. The earlier assumption that
+  the root disk is `/dev/vda` and the cache is `/dev/vdb` is removed.
 
 ### Boot volume decision (26 November 2026)
 
@@ -300,11 +308,13 @@ Unverified values, recorded rather than assumed:
 - The test harness generates a unique run ID via `uuidgen` and exports it as
   `MRIYA_TEST_RUN_ID`. Instances created during the run are tagged with
   `mriya-test-run-<id>`.
-- The janitor uses the Scaleway CLI (`scw`) to list candidate servers (scoped
-  to the configured project) and deletes only those that include the test run
-  tag. Server deletion is performed with `with-volumes=none` to avoid deleting
-  user-managed persistent cache volumes; tagged volumes (if any are created in
-  future phases) are deleted separately.
+- The janitor uses the Scaleway CLI (`scw`) to list candidate servers and
+  volumes (scoped to the configured project and test run tag). It checks every
+  volume's provider `references` before deleting anything, including untagged
+  volumes attached to tagged servers: an attached volume with a known resource,
+  a reference without an ID, or a volume whose attachment state is absent stops
+  the sweep with the volume named. Only then does it delete tagged servers with
+  `with-volumes=none`, followed by the now-detached tagged volumes.
 - The Makefile target `make scaleway-test` runs a pre-sweep, executes the
   Scaleway integration suite, and ensures a post-sweep runs via a shell `trap`
   so cleanup executes even when tests fail.
@@ -400,22 +410,30 @@ Unverified values, recorded rather than assumed:
   survived in both cases. The probe used scratch patches for #176 and #177 so
   that a server could be created first; the #176 behaviour is now in the code,
   but teardown of a running server remains unverified while #154 is open.
-- **Cache survival through teardown is unverified:** `destroy` does not detach
-  the cache volume before deleting the server. Scaleway's
+- **Cache survival through teardown:** `destroy` detaches the cache volume
+  before deleting the server, and the scripted tests assert that order.
+  Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
   warns that an API deletion can delete attached volumes and advises detaching
-  before termination. Do not read that as proof that Mriya's raw `DELETE`
-  removes a cache; it is a risk that the current tests cannot observe.
-- **Volume creation contract:** Cache volumes are still created by posting to
-  the Instances API volume endpoint with the hard-coded `b_ssd` type, and the
-  format command assumes the `scsi-0SCW_BSSD_` device prefix. Scaleway's
-  changelog records the removal of new Block Storage creation through the
-  Instances API on 30 April 2025, so this path rests on a retired creation
-  contract. Attachment remains at the documented server boundary, but the
-  payload carries only the volume identifier and boot flag. The Instances API
-  expects a `volume_type` for an existing `sbs_volume`, so attaching one is
-  expected to be rejected until that field is added. Migration is tracked in
-  [issue #153](https://github.com/leynos/mriya/issues/153).
+  before termination, which is why the migration put the detach first. No live
+  run of this revision has observed the delete yet.
+  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
+  warns that an API deletion can delete attached volumes and advises detaching
+  before termination. That risk is why the migration in
+  [issue #153](https://github.com/leynos/mriya/issues/153) put the detach
+  before the delete. Do not read that as proof that Mriya's raw `DELETE`
+  removes a cache; the scripted tests assert the order, and no live run of this
+  revision has observed it.
+- **Volume creation used a retired contract (before the #153 migration):**
+  cache volumes were created by posting to the Instances API volume endpoint
+  with the hard-coded `b_ssd` type, and the format command assumed the
+  `scsi-0SCW_BSSD_` device prefix. Scaleway's changelog records the removal of
+  new Block Storage creation through the Instances API on 30 April 2025, so
+  that path rested on a retired creation contract. Attachment stayed at the
+  documented server boundary, but the payload carried only the volume
+  identifier and boot flag; the Instances API expects a `volume_type` for an
+  existing `sbs_volume`, so attaching one was expected to be rejected.
+  [Issue #153](https://github.com/leynos/mriya/issues/153) migrated both.
 - **Boot storage is explicit:** Mriya resolves a boot-volume plan against the
   zone catalogue and the image, sends it as `volumes["0"]`, reads the created
   root back, and reports it. A historical live inspection on 7 November 2026,
@@ -432,10 +450,10 @@ Unverified values, recorded rather than assumed:
   attachment failure or a failed detach); a 2xx body whose identifier cannot be
   recovered can also leave one behind. The remaining gaps are tracked in
   [issue #154](https://github.com/leynos/mriya/issues/154).
-- **Volume size is binary:** root-level `volume_size_gb` is multiplied by 1024³
-  in `src/init/helpers.rs`, so the configured number counts gibibytes (GiB),
-  not decimal gigabytes. The `_gb` and `_GB` identifiers keep their current
-  spelling for compatibility.
+- **Volume size is decimal:** `[init].volume_size_gb` is multiplied by
+  1,000,000,000 in `src/init/helpers.rs`, so the configured number counts
+  decimal gigabytes, matching Scaleway's Block Storage granularity. The `_gb`
+  and `_GB` identifiers keep their current spelling for compatibility.
 
 ### Scaleway HTTP boundary decision (15 October 2026)
 
@@ -1025,26 +1043,23 @@ setup required for caching.
   loader reads root-level keys rather than section tables. This ties the volume
   to the project.
 
-#### Volume init decisions (December 2025)
+#### Volume init decisions (November 2026)
 
-- Document `mriya init` as a once-per-project step; rerunning is reserved for
-  replacing the cache volume with `--force`.
+- Document `mriya init` as a once-per-project step; rerunning replaces the
+  cache volume only with `--force`.
 - Use OrthoConfig discovery with `mriya.toml` (overridable via
   `MRIYA_CONFIG_PATH`) so `mriya init` updates the same configuration file
   consumed by `mriya run`.
-- Provision a short-lived formatter instance and run
-  `mkfs.ext4 -F /dev/disk/by-id/scsi-0SCW_BSSD_<volume-id>` over SSH. User
-  cloud-init is not passed through to avoid unintended side effects during
-  formatting.
-- Default the volume size to 20 GB, configurable via
-  `MRIYA_INIT_VOLUME_SIZE_GB` or the root-level `volume_size_gb` key in
-  `mriya.toml`.
-- If a volume ID is already configured, `mriya init` fails unless `--force` is
-  supplied to overwrite the existing file-backed value. An ID supplied by
-  `SCW_DEFAULT_VOLUME_ID` is refused even with `--force`, because the
-  environment overrides the file on every run; a blank variable is rejected.
-- The configuration file is TOML written with root-level keys. `mriya init`
-  refuses a discovered YAML or JSON5 file rather than editing it as TOML.
+- Create the Block Storage volume first, wait for `available`, then provision a
+  short-lived formatter with the volume attached. Format through the generated
+  cache-device script, which resolves the serial, guards the root disk, refuses
+  an existing signature, writes an ext4 filesystem labelled `mriya-cache`, and
+  relies on `mkfs.ext4` to flush its writes and report write errors through its
+  exit status. User cloud-init is not passed to the formatter.
+- Default the size to 20 decimal GB with a 5 GB minimum, configurable via
+  `MRIYA_INIT_VOLUME_SIZE_GB` or `[init].volume_size_gb`. Default the tier to
+  `sbs_5k`, with `sbs_15k` accepted, via `MRIYA_INIT_VOLUME_TIER` or
+  `[init].volume_tier`.
 
 **Mounting Convention:** We decide on a standard mount point (like `/mnt/mriya`
 or `/home`). For Scaleway, perhaps we mount at `/mnt/mriya` and then in

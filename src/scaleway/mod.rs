@@ -1,4 +1,9 @@
 //! Scaleway backend implementation of the instance lifecycle.
+//!
+//! Server operations use the Instances API, including the dedicated
+//! `attach-volume` and `detach-volume` endpoints. Cache volumes are created,
+//! read, polled and deleted through the Block Storage v1 API, because Scaleway
+//! retired new Block Storage creation through the Instances API in April 2025.
 
 mod backend_impl;
 mod boot_volume_mismatch;
@@ -14,7 +19,7 @@ use std::time::Duration;
 use backend_impl::{PROVIDER_NAME, may_have_created};
 
 use crate::{
-    backend::{InstanceHandle, InstanceRequest},
+    backend::InstanceRequest,
     config::ScalewayConfig,
     janitor::{TEST_RUN_ID_ENV, TEST_RUN_TAG_PREFIX},
 };
@@ -26,18 +31,24 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Overall budget for each readiness or teardown wait (five minutes).
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub use error::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails, ScalewayBackendError};
+pub use error::{
+    BootVolumeMismatchDetails,
+    BootVolumeSizeError,
+    ImageStorageIncompatibleDetails,
+    ScalewayBackendError,
+};
 pub use unreadable_create::UnreadableCreateResponseDetails;
 pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider_id};
 
-/// Backend that provisions instances through the Scaleway Instances API.
+/// Backend that provisions instances through the Scaleway Instances API and
+/// manages cache volumes through the Block Storage API.
 #[derive(Clone)]
 pub struct ScalewayBackend {
     /// Base URL for the Instances API calls made by direct HTTP request.
     /// Overridable within the crate so tests can target a loopback server.
     instance_api_base: String,
-    /// Base URL for the Block Storage API, used to read an SBS root volume's
-    /// size. Overridable within the crate for the same reason.
+    /// Base URL for the Block Storage v1 API. Overridable within the crate so
+    /// loopback tests can serve both APIs from one listener.
     block_api_base: String,
     /// Validated configuration; supplies the secret key and default request
     /// values.
@@ -193,41 +204,6 @@ impl ScalewayBackend {
         self.config
             .as_request_with_env(env)
             .map_err(ScalewayBackendError::from)
-    }
-
-    /// Rejects a cache volume that is the instance's root volume.
-    ///
-    /// IDs are compared after trimming whitespace. Attaching the root volume
-    /// again as the cache volume would corrupt the volume map, so the request
-    /// fails with `VolumeAttachmentFailed` instead.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // Padding around the identifier is ignored when comparing.
-    /// let err =
-    ///     ScalewayBackend::validate_cache_volume_id(" vol-1 ", "vol-1", &handle).unwrap_err();
-    /// assert!(matches!(err, ScalewayBackendError::VolumeAttachmentFailed { .. }));
-    ///
-    /// // Two different volumes pass, so the PATCH may proceed.
-    /// ScalewayBackend::validate_cache_volume_id("vol-cache", "vol-1", &handle)?;
-    /// ```
-    fn validate_cache_volume_id(
-        cache_volume_id: &str,
-        root_volume_id: &str,
-        handle: &InstanceHandle,
-    ) -> Result<(), ScalewayBackendError> {
-        if cache_volume_id.trim() == root_volume_id.trim() {
-            return Err(ScalewayBackendError::VolumeAttachmentFailed {
-                volume_id: cache_volume_id.trim().to_owned(),
-                instance_id: handle.id.clone(),
-                // No request was made: the identifier was refused locally.
-                status: 0,
-                message: String::from("refuse to attach root volume as cache volume"),
-            });
-        }
-
-        Ok(())
     }
 
     /// Appends the test-run tag to `base_tags` when `test_run_id` is non-blank.

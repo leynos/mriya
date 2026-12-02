@@ -3,7 +3,12 @@
 use rstest::rstest;
 
 use super::*;
-use crate::test_support::{ScriptedRunner, json_servers, json_volumes};
+use crate::test_support::{
+    ScriptedRunner,
+    json_servers,
+    json_volume_reference_without_id,
+    json_volumes,
+};
 
 #[rstest]
 fn janitor_config_builds_test_run_tag() {
@@ -49,9 +54,7 @@ fn sweep_deletes_only_tagged_resources() {
         ]),
         "",
     );
-    // delete server srv-a
-    runner.push_success();
-    // list volumes (pre)
+    // list all volumes (pre): checked before any deletion
     runner.push_output(
         Some(0),
         json_volumes(&[
@@ -60,6 +63,8 @@ fn sweep_deletes_only_tagged_resources() {
         ]),
         "",
     );
+    // delete server srv-a
+    runner.push_success();
     // delete volume vol-a
     runner.push_success();
     // list servers (post)
@@ -112,10 +117,10 @@ fn sweep_errors_when_tagged_resources_remain() {
         )]),
         "",
     );
+    // list all volumes (pre): no attached volumes
+    runner.push_output(Some(0), json_volumes(&[]), "");
     // delete server srv-a fails to remove (but command succeeds)
     runner.push_success();
-    // list volumes (pre)
-    runner.push_output(Some(0), json_volumes(&[]), "");
     // list servers (post): still present
     runner.push_output(
         Some(0),
@@ -203,6 +208,41 @@ fn sweep_surfaces_runner_failures() {
     assert!(matches!(err, JanitorError::Runner(_)));
 }
 
+#[test]
+fn sweep_refuses_a_reference_without_an_id() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-a",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-test-run-run-1"],
+        )]),
+        "",
+    );
+    runner.push_output(
+        Some(0),
+        json_volume_reference_without_id(("vol-a", "fr-par-1")),
+        "",
+    );
+
+    let err = Janitor::new(cfg, runner.clone())
+        .sweep()
+        .expect_err("an incomplete reference must stop the sweep");
+    assert!(
+        matches!(err, JanitorError::AttachmentUnknown { .. }),
+        "{err:?}"
+    );
+    assert!(
+        !runner
+            .invocations()
+            .iter()
+            .any(|call| call.args.iter().any(|arg| arg == "delete")),
+        "no delete should follow an unknown attachment"
+    );
+}
+
 #[rstest]
 fn a_failed_delete_names_the_resource_it_could_not_remove() {
     let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
@@ -216,6 +256,9 @@ fn a_failed_delete_names_the_resource_it_could_not_remove() {
         )]),
         "",
     );
+    // The sweep reads every volume before it deletes anything.
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // delete server srv-a fails
     runner.push_output(Some(1), "", "the provider rejected the delete");
 
     let error = Janitor::new(cfg, runner)

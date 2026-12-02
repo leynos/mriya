@@ -249,6 +249,10 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
     let outcome = orchestrator.execute(&request).await?;
 
+    if let Some(warning) = outcome.warning.as_deref() {
+        writeln!(io::stderr(), "warning: {warning}").ok();
+    }
+
     writeln!(
         io::stdout(),
         "created cache volume {} and updated {}",

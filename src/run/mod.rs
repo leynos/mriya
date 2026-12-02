@@ -8,17 +8,21 @@
 use std::{fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
-use thiserror::Error;
 
+mod error;
 mod lifecycle;
 mod observation;
 mod phases;
+mod steps;
+
+pub use error::RunError;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
     provisioning::ProvisioningReporter,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    sync::{CommandRunner, RemoteCommandOutput, Syncer},
+    volume::VolumeBackend,
 };
 
 /// Delay between checks for the cloud-init completion marker.
@@ -43,6 +47,31 @@ struct RunPhase<'a> {
     remote_command: &'a str,
 }
 
+/// Instance references shared by the steps after provisioning.
+#[derive(Clone, Copy)]
+pub(super) struct ProvisionedInstance<'a> {
+    /// Server created for this run.
+    pub(super) handle: &'a InstanceHandle,
+    /// Configured cache volume, when one was attached.
+    pub(super) volume_id: Option<&'a str>,
+}
+
+/// A provisioned instance plus its reachable networking details.
+#[derive(Clone, Copy)]
+pub(super) struct StepContext<'a> {
+    /// Instance created for this run.
+    pub(super) instance: ProvisionedInstance<'a>,
+    /// Public address and port used for SSH.
+    pub(super) networking: &'a InstanceNetworking,
+}
+
+/// Cache mount verified before the user command runs.
+#[derive(Clone, Debug)]
+pub(super) struct VerifiedCache {
+    /// Guest device path the mount script resolved and verified.
+    pub(super) device: String,
+}
+
 /// The result of a run that also ran the optional benchmark probes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObservedRun {
@@ -55,86 +84,30 @@ pub struct ObservedRun {
     pub post_stdout: Option<String>,
 }
 
-/// Errors surfaced while performing a remote run.
-#[derive(Debug, Error)]
-pub enum RunError<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// Raised when provisioning a new instance fails.
-    #[error("failed to create instance: {0}")]
-    Provision(#[source] BackendError),
-    /// Raised when the instance does not become reachable over SSH.
-    #[error("instance did not become ready: {message}")]
-    Wait {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Provider-specific error.
-        #[source]
-        source: BackendError,
-    },
-    /// Raised when cloud-init provisioning does not complete.
-    #[error("instance provisioning did not complete: {message}")]
-    Provisioning {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when cloud-init provisioning does not complete before the timeout.
-    #[error("instance provisioning did not complete: {message}")]
-    ProvisioningTimeout {
-        /// Human-readable description of the failure.
-        message: String,
-    },
-    /// Raised when workspace synchronization fails.
-    #[error("workspace sync failed: {message}")]
-    Sync {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when the remote command fails to start.
-    #[error("remote command failed to start: {message}")]
-    Remote {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when teardown fails after the primary operation succeeded.
-    #[error("failed to destroy instance: {0}")]
-    Teardown(#[source] BackendError),
-}
-
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
     /// Backend that creates, waits for, and destroys the instance.
-    backend: B,
+    pub(super) backend: B,
     /// Syncer used for workspace transfer and remote command execution.
-    syncer: Syncer<R>,
+    pub(super) syncer: Syncer<R>,
     /// Delay between cloud-init completion checks.
-    cloud_init_poll_interval: Duration,
+    pub(super) cloud_init_poll_interval: Duration,
     /// Time allowed for cloud-init before a `ProvisioningTimeout` error.
-    cloud_init_wait_timeout: Duration,
+    pub(super) cloud_init_wait_timeout: Duration,
     /// Receives the phase timings of each run.
     ///
     /// Defaults to [`NoopObserver`], so a caller that does not ask for
     /// observation gets the same behaviour, the same return values, and the
     /// same phase order as before this field existed.
-    observer: Box<dyn RunObserver>,
+    pub(super) observer: Box<dyn RunObserver>,
     /// Optional remote command run immediately before the workload.
     ///
     /// `None` on every ordinary run, which is why `mriya run` makes exactly the
     /// same remote calls it always did. A benchmark sets it to a probe command
     /// so the record can state what the guest actually provided.
-    pre_workload_command: Option<String>,
+    pub(super) pre_workload_command: Option<String>,
     /// Optional remote command run immediately after the workload.
-    post_workload_command: Option<String>,
+    pub(super) post_workload_command: Option<String>,
     /// Receives the boot and cache allocation facts an operator should see.
     ///
     /// `None` by default, so an orchestrator built without a reporter keeps
@@ -160,11 +133,20 @@ where
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
     /// Creates a new orchestrator.
+    ///
+    /// # Parameters
+    ///
+    /// - `backend`: provisions, waits for and tears down the instance.
+    /// - `syncer`: transfers the workspace and runs remote commands.
+    ///
+    /// # Returns
+    ///
+    /// A new orchestrator with the default cloud-init timing.
     #[must_use]
     pub fn new(backend: B, syncer: Syncer<R>) -> Self {
         Self {
@@ -301,92 +283,8 @@ where
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
         let (handle, observed) = self.execute_phases(request, source, remote_command).await?;
-        self.teardown_observed(handle).await?;
+        self.teardown_observed(handle, request.volume_id.as_deref())
+            .await?;
         Ok(observed)
-    }
-
-    /// Runs every phase between readiness and teardown.
-    ///
-    /// Split from [`RunOrchestrator::execute_observed`] so the sequence reads
-    /// as one list of phases and each failure path is named in one place.
-    async fn prepare_and_run(
-        &self,
-        phase: &RunPhase<'_>,
-    ) -> Result<ObservedRun, RunError<B::Error>> {
-        self.mount_volume_if_needed(phase.handle, phase.networking, phase.request)
-            .await?;
-        let dest = self.syncer.destination_for(phase.networking);
-        self.sync_or_destroy(phase.handle, phase.source, &dest)
-            .await?;
-        if phase.request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(phase.handle, phase.networking)
-                .await?;
-        }
-        let pre_stdout = self
-            .run_hook_or_destroy(
-                phase.handle,
-                phase.networking,
-                self.pre_workload_command.as_deref(),
-            )
-            .await?;
-        let output = self
-            .run_remote_or_destroy(phase.handle, phase.networking, phase.remote_command)
-            .await?;
-        let post_stdout = self
-            .run_hook_or_destroy(
-                phase.handle,
-                phase.networking,
-                self.post_workload_command.as_deref(),
-            )
-            .await?;
-        Ok(ObservedRun {
-            output,
-            pre_stdout,
-            post_stdout,
-        })
-    }
-
-    /// Runs an optional hook command, destroying the instance if it cannot run.
-    ///
-    /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip.
-    async fn run_hook_or_destroy(
-        &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
-        hook: Option<&str>,
-    ) -> Result<Option<String>, RunError<B::Error>> {
-        let Some(command) = hook else {
-            return Ok(None);
-        };
-        match self.syncer.run_remote_raw(networking, command) {
-            // A hook that exits non-zero has not done its job: its output may
-            // be a partial probe or no probe at all, and a benchmark must not
-            // record a measurement the hook did not make.
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-            Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-        }
     }
 }

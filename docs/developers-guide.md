@@ -238,19 +238,27 @@ API. Tests replace it with a loopback HTTP script; every Instance API path the
 backend formats itself uses it: the single-instance `GET`, the paginated list
 and snapshot `GET`, instance `DELETE`, the lifecycle action `POST` used for
 power-on and the rollback's power-off, server `POST` during creation, the
-user-data `PATCH` to `user_data/cloud-init`, the volume `POST`, and the
-attachment `PATCH` that both attach and detach send. The rollback's
-stopped-state polling reuses the paginated list `GET`, so it reaches the same
-stub. Those tests exercise the backend's `create`, `wait_for_ready`, `destroy`,
-and volume paths through the local minimal response model rather than the SDK's
-full server response type: the model requires only the fields the lifecycle
-reads, keeps volume entries as raw JSON until one is selected, and tolerates a
-missing volume `name` or a null size. They also cover the authentication
-header, query parameters, pagination, and provider error handling. A loopback
-SSH listener covers readiness through the SSH check. The shared HTTP client
-applies a 30-second per-request timeout to these calls; the SDK's own helpers
-apply none, so a detachment read that stays on the SDK could wait indefinitely.
-The base URL is an internal test seam, not a user configuration option.
+user-data `PATCH` to `user_data/cloud-init`, and the dedicated `attach-volume`
+and `detach-volume` `POST`s. The rollback's stopped-state polling reuses the
+paginated list `GET`, so it reaches the same stub. Volume creation, lookup,
+listing and deletion use the separate private `block_api_base`, which points at
+Block Storage v1. The loopback tests in `src/scaleway/lifecycle/tests/`
+exercise both seams: `volumes.rs`, `volume_create.rs`, `volume_attach.rs`,
+`volume_detach.rs`, `volume_reconcile.rs` and `block_readiness.rs` cover the
+Block Storage paths, while `instances.rs`, `create_*.rs`, `root_volume.rs`,
+`user_data.rs` and `wait.rs` cover the Instances paths. They exercise those
+paths through the local minimal response model rather than the SDK's full
+server response type: the model requires only the fields the lifecycle reads,
+keeps volume entries as raw JSON until one is selected, and tolerates a missing
+volume `name` or a null size. They also cover the authentication header, query
+parameters, pagination, and provider error handling. `cache_device_shell.rs`
+runs the generated guest scripts against fake tools, and
+`scaleway_cache_volume_support/flow.rs` drives the opt-in three-VM suite. A
+loopback SSH listener covers readiness through the SSH check. The shared HTTP
+client applies a 30-second per-request timeout to these calls; the SDK's own
+helpers apply none, so a detachment read that stays on the SDK could wait
+indefinitely. The base URLs are internal test seams, not user configuration
+options.
 
 Configured user-data is uploaded after creation and before cache attachment and
 power-on. A rejected upload on a create response that is already `stopped`
@@ -436,8 +444,31 @@ case, without touching the process environment.
 
 ### Internal module boundaries
 
-Sibling modules keep their parents inside the 400-line budget or separate a
-distinct boundary, and each publishes only what its parent needs:
+Several sibling modules exist to keep their parents inside the 400-line budget
+without changing behaviour, and each publishes only what its parent needs. The
+cache-volume work added these boundaries:
+
+- `src/volume/` holds the provider-neutral `VolumeBackend` port, `VolumeTier`
+  and `VolumeState`, and the ordered `TeardownStage`. `src/volume/tests/`
+  covers the request boundaries and the tier parser.
+- `src/cache_device/` builds the guest shell scripts that resolve, format,
+  mount and unmount the cache, and parses their single status line.
+  `tests/cache_device_shell.rs` executes each script against fake tools;
+  `tests/cache_device_support/` holds the guest sandbox and case tables.
+- `src/config_store/` splits discovery, access checks, reading, writing and the
+  volume document; `src/config_store/volume.rs` edits the root-level key and
+  still reads the legacy `[scaleway]` shape. `tests/config_roundtrip.rs` writes
+  through the store and reads back through the loader overlay.
+- `src/init/` splits the orchestrator from its steps, rollback and recovery
+  text, and `src/init_composition.rs` keeps the environment scan at the adapter
+  boundary. `src/run/` splits phases, steps, observation and error mapping.
+  `src/backend/` splits request validation from the port definition.
+- `scripts/cache-manifest.sh` emits the NUL-delimited migration manifest.
+  `tests/workflow_contracts/cache_migration_manifest_test.py` pins its format,
+  `cache_migration_transfer_test.py` pins the guide's transfer blocks, and
+  `cache_migration_support.py` holds their shared extraction and fake-tool
+  helpers. They need `sha256sum`; the ext4 image cases need `mkfs.ext4`,
+  `debugfs` and `e2fsck` and are skipped when those are absent.
 
 - `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
   `parse_override` trims a command-line override and rejects a blank one,
@@ -910,6 +941,13 @@ every gap in one pass:
 - `cc` links a trivial program with `-fuse-ld=mold` (GCC 12.1 or newer, or
   clang; `clang` itself is not required);
 - the toolchain pinned in `rust-toolchain.toml` is installed.
+
+`make scaleway-test` additionally requires `setsid`, because each live phase
+runs in its own session so a stop can be delivered to the whole process group.
+`SETSID_BIN` overrides the executable. The check lives in the recipe rather than
+`scripts/check-build-tools.sh`: the preflight runs for every build, and only
+the live suite needs a session leader, so failing a plain `make build` on a
+missing `setsid` would be a false negative.
 
 A missing tool stops the route with an installation hint. There is no fallback
 to another linker. `release` has no preflight, because it needs none of these

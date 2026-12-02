@@ -4,9 +4,11 @@ use std::{sync::LazyLock, time::Duration};
 
 use serde::Deserialize;
 
+mod block_volume;
 mod boot_capture;
 mod boot_plan;
 mod create;
+mod create_cleanup;
 mod create_request;
 mod create_response;
 mod http;
@@ -14,9 +16,12 @@ mod image;
 mod image_model;
 mod image_source;
 mod products;
+mod provision;
 mod root_capture;
 mod server_id;
+mod teardown;
 mod user_data;
+mod user_data_rollback;
 mod volume_attach;
 mod volume_create;
 mod volume_detach;
@@ -24,18 +29,20 @@ mod wait;
 
 #[cfg(test)]
 pub(super) use boot_capture::CreateFailure;
-pub(super) use boot_capture::{CreatedInstance, ResolvedBoot};
+pub(super) use boot_capture::CreatedInstance;
+#[cfg(test)]
+pub(super) use boot_capture::ResolvedBoot;
 pub(super) use create::CreatedServer;
 pub(super) use wait::ShutdownOutcome;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
 
-/// Per-request timeout for direct HTTP calls to the Instances API.
+/// Per-request timeout for direct HTTP calls to the Scaleway APIs.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Production base URL for the Instances API, used as the default for
 /// `ScalewayBackend::instance_api_base`.
 pub(super) const SCALEWAY_INSTANCE_API_BASE: &str = "https://api.scaleway.com/instance/v1";
-/// Production base URL for the Block Storage API, used as the default for
+/// Production base URL for the Block Storage v1 API, used as the default for
 /// `ScalewayBackend::block_api_base`.
 pub(super) const SCALEWAY_BLOCK_API_BASE: &str = "https://api.scaleway.com/block/v1";
 

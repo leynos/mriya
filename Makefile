@@ -156,8 +156,8 @@ scaleway-janitor: check-build-tools ## Delete test-run Scaleway resources (requi
 	RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor
 
 scaleway-boot-test: check-build-tools ## Run the opt-in boot-volume live check with janitor sweep
-	@command -v uuidgen >/dev/null 2>&1 || (echo "uuidgen is required" && exit 1)
-	@command -v scw >/dev/null 2>&1 || (echo "scw is required" && exit 1)
+	@command -v uuidgen >/dev/null 2>&1 || { echo "uuidgen is required" >&2 ; exit 1; }
+	@command -v scw >/dev/null 2>&1 || { echo "scw is required" >&2 ; exit 1; }
 	@test -n "$(MRIYA_TEST_BOOT_CASES)" || \
 		(echo "MRIYA_TEST_BOOT_CASES must list instance_type:volume_type:size_gb cases" && exit 1)
 	@MRIYA_TEST_RUN_ID="$$(uuidgen | tr '[:upper:]' '[:lower:]')" ; \
@@ -167,13 +167,41 @@ scaleway-boot-test: check-build-tools ## Run the opt-in boot-volume live check w
 	MRIYA_RUN_SCALEWAY_BOOT_TESTS=1 MRIYA_TEST_BOOT_CASES="$(MRIYA_TEST_BOOT_CASES)" MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_boot_volume -- --test-threads=1
 
 scaleway-test: check-build-tools ## Run Scaleway integration tests with janitor sweep
-	@command -v uuidgen >/dev/null 2>&1 || (echo "uuidgen is required" && exit 1)
-	@command -v scw >/dev/null 2>&1 || (echo "scw is required" && exit 1)
+	@command -v uuidgen >/dev/null 2>&1 || { echo "uuidgen is required" >&2 ; exit 1; }
+	@command -v scw >/dev/null 2>&1 || { echo "scw is required" >&2 ; exit 1; }
+	@command -v "$${SETSID_BIN:-setsid}" >/dev/null 2>&1 || { echo "setsid is required" >&2 ; exit 1; }
 	@MRIYA_TEST_RUN_ID="$$(uuidgen | tr '[:upper:]' '[:lower:]')" ; \
 	echo "MRIYA_TEST_RUN_ID=$$MRIYA_TEST_RUN_ID" ; \
-	trap 'MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor > /dev/null' EXIT ; \
-	MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor ; \
-	MRIYA_RUN_SCALEWAY_TESTS=1 MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_backend --test scaleway_cloud_init -- --test-threads=1
+		interrupt_status=0 ; interrupts=0 ; phase_status=0 ; phase_pid='' ; phase_status_file='' ; phase_stop_file='' ; phase_stopped=0 ; phase_confirmed=0 ; cleanup_unsafe=0 ; \
+	on_signal() { interrupt_status=$$1; interrupts=$$((interrupts + 1)); if [ -n "$$phase_pid" ]; then stop_phase || cleanup_unsafe=1; fi; } ; \
+	group_alive() { kill -0 -"$$phase_pid" 2>/dev/null; } ; \
+	wait_group_end() { ticks=0 ; while group_alive && [ "$$ticks" -lt 30 ]; do ticks=$$((ticks + 1)); sleep 0.1; done ; group_alive ; } ; \
+	stop_phase() { if [ -z "$$phase_pid" ]; then phase_stopped=1 ; phase_confirmed=1 ; return 0; fi ; if [ "$$phase_stopped" -ne 0 ]; then return 0; fi ; : > "$$phase_stop_file" 2>/dev/null || { phase_stopped=1 ; phase_confirmed=0 ; return 1; } ; phase_stopped=1 ; if wait_group_end; then leader_stat=$$(ps -o stat= -p "$$phase_pid" 2>/dev/null) ; case "$$leader_stat" in Z*) wait "$$phase_pid" 2>/dev/null || true ;; esac ; fi ; if wait_group_end; then phase_confirmed=0 ; return 1; fi ; phase_confirmed=1 ; return 0 ; } ; \
+	wait_phase() { while [ "$$phase_stopped" -eq 0 ] && kill -0 "$$phase_pid" 2>/dev/null && [ ! -s "$$phase_status_file" ]; do sleep 0.5; done ; if [ "$$phase_stopped" -eq 0 ]; then stop_phase || cleanup_unsafe=1; fi ; if [ -s "$$phase_status_file" ]; then phase_status=$$(cat "$$phase_status_file") ; rm -f "$$phase_status_file" ; else phase_status="$$interrupt_status" ; if [ "$$phase_status" -eq 0 ]; then phase_status=1; fi ; fi ; if [ "$$phase_confirmed" -ne 0 ]; then wait "$$phase_pid" 2>/dev/null || true ; phase_pid='' ; fi ; phase_status_file='' ; phase_stop_file='' ; } ; \
+	run_phase() { setup_interrupts="$${phase_interrupt_baseline:-$$interrupts}" ; phase_interrupt_baseline='' ; phase_status_file=$$(mktemp "$${TMPDIR:-/tmp}/mriya-phase.XXXXXX") || { echo "cannot create a phase status file; manual cleanup may be required" >&2 ; phase_status=1 ; cleanup_unsafe=1 ; return 1; } ; phase_stop_file=$$(mktemp -u "$${TMPDIR:-/tmp}/mriya-stop.XXXXXX") || { echo "cannot create a phase stop path; manual cleanup may be required" >&2 ; phase_status=1 ; cleanup_unsafe=1 ; return 1; } ; phase_stopped=0 ; phase_confirmed=0 ; "$${SETSID_BIN:-setsid}" bash -c 'status_file=$$1 ; stop_file=$$2 ; shift 2 ; trap ":" TERM ; sleep 0.2 ; if [ -e "$$stop_file" ]; then printf "%s" 143 > "$$status_file" || exit 1 ; exec >/dev/null 2>&1 ; exit 0 ; fi ; "$$@" & child=$$! ; status_written=0 ; while :; do if [ -e "$$stop_file" ]; then kill -TERM -- -$$$$ 2>/dev/null || true ; sleep 1 ; kill -KILL -- -$$$$ 2>/dev/null || true ; fi ; if [ "$$status_written" -eq 0 ] && ! kill -0 "$$child" 2>/dev/null; then wait "$$child" ; phase_status=$$? ; printf "%s" "$$phase_status" > "$$status_file" || exit 1 ; exec >/dev/null 2>&1 ; status_written=1 ; fi ; sleep 0.1 ; done' bash "$$phase_status_file" "$$phase_stop_file" "$$@" & phase_pid=$$! ; disown 2>/dev/null || true ; if [ "$$interrupts" -ne "$$setup_interrupts" ]; then stop_phase || cleanup_unsafe=1 ; fi ; wait_phase ; } ; \
+	report_incomplete() { rm -f "$$phase_status_file" "$$phase_stop_file" ; if [ -n "$$phase_pid" ] && [ "$$phase_confirmed" -eq 0 ]; then echo "cleanup remains incomplete: phase process group $$phase_pid may still be running; identify and stop its remaining processes, confirm they have exited, then run the janitor manually with MRIYA_TEST_RUN_ID=$$MRIYA_TEST_RUN_ID" >&2 ; else echo "cleanup remains incomplete; run the janitor manually with MRIYA_TEST_RUN_ID=$$MRIYA_TEST_RUN_ID" >&2 ; fi ; } ; \
+	require_cleanup() { if [ "$$cleanup_unsafe" -ne 0 ] || [ -n "$$phase_pid" ]; then report_incomplete; exit 1; fi ; } ; \
+	trap 'on_signal 130' INT ; trap 'on_signal 143' TERM ; \
+	prior_interrupts="$$interrupts" ; \
+	run_phase env MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor ; \
+	require_cleanup ; \
+	if [ "$$interrupts" -ne "$$prior_interrupts" ]; then retry_interrupts="$$interrupts" ; run_phase env MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor; require_cleanup; if [ "$$interrupts" -ne "$$retry_interrupts" ] || [ "$$phase_status" -ne 0 ]; then report_incomplete; exit "$$interrupt_status"; fi ; fi ; \
+	phase_interrupt_baseline="$$interrupts" ; \
+	if [ "$$interrupt_status" -ne 0 ]; then exit "$$interrupt_status"; fi ; \
+	if [ "$$phase_status" -ne 0 ]; then echo "pre-test janitor sweep failed with status $$phase_status" >&2; exit "$$phase_status"; fi ; \
+	run_phase env MRIYA_RUN_SCALEWAY_TESTS=1 MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) test --test scaleway_backend --test scaleway_cloud_init --test scaleway_cache_volume -- --test-threads=1 ; \
+	require_cleanup ; \
+	test_status="$$phase_status" ; \
+	if [ "$$interrupt_status" -ne 0 ]; then test_status="$$interrupt_status"; fi ; \
+	prior_interrupts="$$interrupts" ; \
+	run_phase env MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor ; \
+	require_cleanup ; \
+	if [ "$$interrupts" -ne "$$prior_interrupts" ]; then retry_interrupts="$$interrupts" ; run_phase env MRIYA_TEST_RUN_ID="$$MRIYA_TEST_RUN_ID" RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(STANDARD_RUSTFLAGS)" $(CARGO) run --bin mriya-janitor; require_cleanup; if [ "$$interrupts" -ne "$$retry_interrupts" ] || [ "$$phase_status" -ne 0 ]; then report_incomplete; exit "$$interrupt_status"; fi ; fi ; \
+	final_status="$$phase_status" ; \
+	if [ "$$final_status" -ne 0 ]; then echo "post-test janitor sweep failed with status $$final_status" >&2; report_incomplete; fi ; \
+	if [ "$$interrupt_status" -ne 0 ]; then exit "$$interrupt_status"; fi ; \
+	if [ "$$test_status" -ne 0 ]; then exit "$$test_status"; fi ; \
+	exit "$$final_status"
 
 typecheck: check-build-tools ## Typecheck the workspace
 	RUSTFLAGS="$${RUSTFLAGS:+$$RUSTFLAGS }$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) check $(CARGO_FLAGS) $(BUILD_JOBS)

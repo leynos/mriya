@@ -11,6 +11,7 @@ use crate::sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError}
 
 mod scw;
 pub mod types;
+mod volume_steps;
 pub use types::{ScwServer, ScwVolume};
 
 /// Environment variable used by test harnesses to identify a test run.
@@ -139,6 +140,22 @@ pub enum JanitorError {
         /// Stderr captured from the command.
         stderr: String,
     },
+    /// Raised when a tagged volume is still attached to another resource.
+    #[error("volume {volume_id} is still attached to {references:?}; detach it before sweeping")]
+    VolumeAttached {
+        /// Volume that was not deleted.
+        volume_id: String,
+        /// Resources the provider reports as attached.
+        references: Vec<String>,
+    },
+    /// Raised when the provider response omits a volume's attachment state.
+    #[error(
+        "volume {volume_id} has no attachment state in the provider response; refusing to sweep"
+    )]
+    AttachmentUnknown {
+        /// Volume whose state is unknown.
+        volume_id: String,
+    },
     /// Raised when JSON output from the CLI cannot be parsed.
     #[error("failed to parse {resource} output: {message}")]
     Parse {
@@ -202,9 +219,10 @@ impl<R: CommandRunner> Janitor<R> {
 
     /// Performs a sweep and returns how many resources were deleted.
     ///
-    /// The sweep is ordered: servers are deleted first (waiting for deletion),
-    /// then tagged volumes are deleted. The command fails if any tagged
-    /// resources remain at the end.
+    /// The sweep checks every tagged volume's attachment state before deleting
+    /// anything, so a cache on a tagged server is never destroyed with it. It
+    /// then deletes tagged servers (waiting for deletion), deletes the
+    /// now-detached volumes, and fails if any tagged resource remains.
     ///
     /// # Errors
     ///
@@ -213,16 +231,29 @@ impl<R: CommandRunner> Janitor<R> {
     pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
         let tag = self.config.test_run_tag();
 
-        let deleted_servers = self.delete_tagged(
+        let servers = self.list_tagged_servers(&tag)?;
+        let volumes = self.list_volumes()?;
+        let tagged_volumes = volumes
+            .iter()
+            .filter(|volume| Self::has_tag(&volume.tags, &tag))
+            .filter(|volume| !self.is_excluded(volume))
+            .cloned()
+            .collect::<Vec<_>>();
+        volume_steps::ensure_volumes_detached(&tagged_volumes)?;
+        volume_steps::ensure_no_tagged_server_attachments(&servers, &volumes)?;
+
+        let deleted_servers = self.delete_each(
             &tag,
+            &servers,
             &TaggedOperations {
                 list: Self::list_tagged_servers,
                 delete: Self::delete_server,
                 identifier: |server| format!("{}@{}", server.id, server.zone),
             },
         )?;
-        let deleted_volumes = self.delete_tagged(
+        let deleted_volumes = self.delete_each(
             &tag,
+            &tagged_volumes,
             &TaggedOperations {
                 list: Self::list_tagged_volumes,
                 delete: Self::delete_volume,
@@ -245,22 +276,21 @@ impl<R: CommandRunner> Janitor<R> {
         )
     }
 
-    /// Lists items with `list` and deletes each with `delete`, returning how many
-    /// were found.
+    /// Deletes every item in `items`, returning how many were listed.
     ///
     /// The first failure aborts the sweep, leaving later items undeleted.
-    fn delete_tagged<T>(
+    fn delete_each<T>(
         &self,
         tag: &str,
+        items: &[T],
         operations: &TaggedOperations<T, R>,
     ) -> Result<usize, JanitorError> {
-        let items = (operations.list)(self, tag)?;
-        for item in &items {
+        for item in items {
             if let Err(err) = (operations.delete)(self, item) {
                 // List again so every item that deletion did not reach is named,
-                // not only the one whose delete call failed.
-                // Start from the whole listing: a failed re-list must not lose
-                // the items after the failed deletion.
+                // not only the one whose delete call failed. Start from the
+                // whole listing: a failed re-list must not lose the items after
+                // the failed deletion.
                 let mut resource_ids: Vec<String> =
                     items.iter().map(operations.identifier).collect();
                 resource_ids.extend(self.remaining_ids(tag, operations));
@@ -337,13 +367,18 @@ impl<R: CommandRunner> Janitor<R> {
             .collect())
     }
 
+    /// Reports whether the configured retained volume protects `volume`.
+    fn is_excluded(&self, volume: &ScwVolume) -> bool {
+        self.config.excluded_volume_id.as_deref() == Some(volume.id.as_str())
+    }
+
     /// Lists all volumes in the project, keeping those carrying `tag`.
     fn list_tagged_volumes(&self, tag: &str) -> Result<Vec<ScwVolume>, JanitorError> {
         Ok(self
             .list_volumes()?
             .into_iter()
             .filter(|vol| Self::has_tag(&vol.tags, tag))
-            .filter(|vol| self.config.excluded_volume_id.as_deref() != Some(vol.id.as_str()))
+            .filter(|vol| !self.is_excluded(vol))
             .collect())
     }
 }

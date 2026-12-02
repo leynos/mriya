@@ -2,7 +2,7 @@
 
 use mriya::{
     janitor::{Janitor, JanitorError},
-    test_support::{json_servers, json_volumes},
+    test_support::{json_servers, json_volume_attached, json_volumes},
 };
 use rstest_bdd_macros::{given, then, when};
 
@@ -97,6 +97,7 @@ fn scw_lists_tagged_resources(
     };
     let tag = config.test_run_tag();
 
+    // The sweep lists servers, then every volume, before deleting anything.
     janitor_context.runner.push_output(
         Some(0),
         json_servers(&[
@@ -105,7 +106,6 @@ fn scw_lists_tagged_resources(
         ]),
         "",
     );
-    janitor_context.runner.push_success(); // delete server
     janitor_context.runner.push_output(
         Some(0),
         json_volumes(&[
@@ -114,6 +114,7 @@ fn scw_lists_tagged_resources(
         ]),
         "",
     );
+    janitor_context.runner.push_success(); // delete server
     janitor_context.runner.push_success(); // delete volume
     janitor_context
         .runner
@@ -123,6 +124,76 @@ fn scw_lists_tagged_resources(
         .push_output(Some(0), json_volumes(&[("vol-b", "fr-par-1", &[])]), "");
 
     Ok(janitor_context)
+}
+
+/// Queues an attached tagged volume, optionally followed by its server.
+fn push_attached_volume(
+    janitor_context: JanitorContext,
+    with_server: bool,
+) -> Result<JanitorContext, StepError> {
+    let Some(config) = janitor_context.config.as_ref() else {
+        return Err(StepError::Assertion(String::from(
+            "test setup requires configured janitor",
+        )));
+    };
+    let tag = config.test_run_tag();
+    let servers = if with_server {
+        json_servers(&[("srv-a", "fr-par-1", &[tag.as_str()])])
+    } else {
+        json_servers(&[])
+    };
+    janitor_context.runner.push_output(Some(0), servers, "");
+    janitor_context.runner.push_output(
+        Some(0),
+        json_volume_attached("vol-a", "fr-par-1", tag.as_str(), "srv-a"),
+        "",
+    );
+    Ok(janitor_context)
+}
+
+#[given("scw lists a tagged volume that is still attached")]
+fn scw_lists_attached_volume(janitor_context: JanitorContext) -> Result<JanitorContext, StepError> {
+    push_attached_volume(janitor_context, false)
+}
+
+/// Asserts that the recorded sweep failed with `needle` in its message.
+fn assert_failure_contains(
+    janitor_context: &JanitorContext,
+    needle: &str,
+) -> Result<(), StepError> {
+    let message = failure_message(janitor_context)?;
+    if message.contains(needle) {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected an error containing {needle:?}, got: {message}"
+        )))
+    }
+}
+
+#[then("the janitor reports an attached-volume error")]
+fn reports_attached_volume(janitor_context: &JanitorContext) -> Result<(), StepError> {
+    assert_failure_contains(janitor_context, "is still attached to")
+}
+
+#[then("no volume delete is issued")]
+fn no_volume_delete(janitor_context: &JanitorContext) -> Result<(), StepError> {
+    let issued = janitor_context.runner.invocations().iter().any(|call| {
+        call.args
+            .iter()
+            .any(|arg| arg.to_string_lossy() == "volume")
+            && call
+                .args
+                .iter()
+                .any(|arg| arg.to_string_lossy() == "delete")
+    });
+    if issued {
+        Err(StepError::Assertion(String::from(
+            "no volume delete should be issued for an attached volume",
+        )))
+    } else {
+        Ok(())
+    }
 }
 
 #[given("scw lists a tagged server that remains after deletion")]
@@ -141,10 +212,10 @@ fn scw_lists_remaining_server(
         json_servers(&[("srv-a", "fr-par-1", &[tag.as_str()])]),
         "",
     );
-    janitor_context.runner.push_success(); // delete server
     janitor_context
         .runner
         .push_output(Some(0), json_volumes(&[]), "");
+    janitor_context.runner.push_success(); // delete server
     // post: server still present
     janitor_context.runner.push_output(
         Some(0),
@@ -156,6 +227,34 @@ fn scw_lists_remaining_server(
         .push_output(Some(0), json_volumes(&[]), "");
 
     Ok(janitor_context)
+}
+
+#[given("scw lists a tagged server with its attached volume")]
+fn scw_lists_server_with_attached_volume(
+    janitor_context: JanitorContext,
+) -> Result<JanitorContext, StepError> {
+    push_attached_volume(janitor_context, true)
+}
+
+#[then("the janitor reports an attachment-unknown error")]
+fn reports_attachment_unknown(janitor_context: &JanitorContext) -> Result<(), StepError> {
+    assert_failure_contains(janitor_context, "no attachment state")
+}
+
+#[then("no server or volume delete is issued")]
+fn no_server_or_volume_delete(janitor_context: &JanitorContext) -> Result<(), StepError> {
+    let issued = janitor_context.runner.invocations().iter().any(|call| {
+        call.args
+            .iter()
+            .any(|arg| arg.to_string_lossy() == "delete")
+    });
+    if issued {
+        Err(StepError::Assertion(String::from(
+            "no delete should be issued before attachments are verified",
+        )))
+    } else {
+        Ok(())
+    }
 }
 
 #[when("I run the janitor sweep")]
@@ -234,19 +333,18 @@ fn deletes_servers_without_volumes(janitor_context: &JanitorContext) -> Result<(
 
 #[then("the janitor reports a not-clean error")]
 fn reports_not_clean(janitor_context: &JanitorContext) -> Result<(), StepError> {
+    assert_failure_contains(janitor_context, "resources remain after janitor sweep")
+}
+
+/// Returns the failure message from the recorded sweep outcome.
+fn failure_message(janitor_context: &JanitorContext) -> Result<&str, StepError> {
     let Some(outcome) = janitor_context.outcome.as_ref() else {
         return Err(StepError::Assertion(String::from("missing outcome")));
     };
-    let SweepOutcome::Failure(message) = outcome else {
-        return Err(StepError::Assertion(String::from(
+    match outcome {
+        SweepOutcome::Failure(message) => Ok(message.as_str()),
+        SweepOutcome::Success(_) => Err(StepError::Assertion(String::from(
             "expected sweep to fail, got success",
-        )));
-    };
-    if message.contains("resources remain after janitor sweep") {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected not-clean error, got: {message}"
-        )))
+        ))),
     }
 }

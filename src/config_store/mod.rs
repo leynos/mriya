@@ -1,11 +1,19 @@
 //! Persistent configuration file updates for Mriya.
 
-use std::io;
-
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use ortho_config::{ConfigDiscovery, toml};
-use thiserror::Error;
+use ortho_config::ConfigDiscovery;
+
+mod access;
+mod error;
+mod init;
+mod read;
+mod write;
+
+pub use error::ConfigStoreError;
+pub use init::InitSettings;
+use read::{parse_toml, read_config, read_config_if_present, split_config_path};
+use write::write_config;
 
 mod volume;
 
@@ -27,58 +35,18 @@ const DOTFILE_NAME: &str = ".mriya.toml";
 
 /// File name searched for in the project (working) directory.
 const PROJECT_FILE_NAME: &str = "mriya.toml";
-
-/// Errors raised while updating the configuration file.
-#[derive(Debug, Error)]
-pub enum ConfigStoreError {
-    /// Raised when no configuration candidates are available.
-    #[error("no configuration file candidates were discovered")]
-    NoCandidates,
-    /// Raised when file system operations fail.
-    #[error("failed to access {path}: {message}")]
-    Io {
-        /// Path that could not be accessed.
-        path: Utf8PathBuf,
-        /// Human-readable error message.
-        message: String,
-    },
-    /// Raised when parsing existing TOML content fails.
-    #[error("failed to parse {path}: {message}")]
-    Parse {
-        /// Path that could not be parsed.
-        path: Utf8PathBuf,
-        /// Human-readable error message.
-        message: String,
-    },
-    /// Raised when existing TOML has an unexpected structure.
-    #[error("invalid configuration in {path}: {message}")]
-    InvalidStructure {
-        /// Path that had invalid content.
-        path: Utf8PathBuf,
-        /// Human-readable error message.
-        message: String,
-    },
-    /// Raised when a volume ID is already configured and overwrite is disabled.
-    #[error(
-        "default volume ID already configured as {volume_id}; rerun with --force to replace it"
-    )]
-    VolumeAlreadyConfigured {
-        /// Volume identifier already present in configuration.
-        volume_id: String,
-    },
-    /// Raised when the discovered configuration file is not TOML.
-    ///
-    /// The loader can read YAML and JSON5, but this store only edits TOML, so
-    /// it refuses rather than parsing another format as TOML and reporting a
-    /// misleading syntax error.
-    #[error("cannot update {path}: only TOML configuration files are supported (found {format})")]
-    UnsupportedFormat {
-        /// Configuration file that would have been edited.
-        path: Utf8PathBuf,
-        /// File extension the store found.
-        format: String,
-    },
-}
+/// TOML table that holds the initialization settings.
+const INIT_SECTION: &str = "init";
+/// Key within the init table that records the volume size.
+const INIT_SIZE_KEY: &str = "volume_size_gb";
+/// Key within the init table that records the storage tier.
+const INIT_TIER_KEY: &str = "volume_tier";
+/// Lock file that serializes the read-check-publish sequence.
+///
+/// The lock is taken with `flock`, so the name is only used where advisory
+/// locks exist.
+#[cfg(unix)]
+const LOCK_FILE: &str = ".mriya-config.lock";
 
 /// Abstraction over configuration writers for dependency injection.
 pub trait ConfigWriter {
@@ -92,14 +60,21 @@ pub trait ConfigWriter {
 
     /// Writes the volume ID to the configuration file.
     ///
+    /// `expected_previous` binds the write to the value the caller checked:
+    /// `None` leaves it unbound, `Some(None)` requires an absent file, and
+    /// `Some(Some(id))` requires that ID. The comparison happens under the
+    /// lock, so a concurrent edit cannot slip an unchecked volume past the
+    /// writer.
+    ///
     /// # Errors
     ///
     /// Returns [`ConfigStoreError`] when reading or updating configuration
-    /// content fails.
+    /// content fails, or when the file no longer holds `expected_previous`.
     fn write_volume_id(
         &self,
         volume_id: &str,
         force: bool,
+        expected_previous: Option<Option<&str>>,
     ) -> Result<Utf8PathBuf, ConfigStoreError>;
 }
 
@@ -128,14 +103,28 @@ impl ConfigStore {
     #[must_use]
     pub const fn with_discovery(discovery: ConfigDiscovery) -> Self { Self { discovery } }
 
-    /// Picks the first discovered candidate that exists, or the last TOML
-    /// candidate (marked as not existing) when none do.
+    /// Reads the documented `[init]` settings from the discovered file.
     ///
-    /// The loader can read YAML and JSON5 as well as TOML, so an existing
-    /// non-TOML file may be the one a run reads. This store only edits TOML,
-    /// so it reports [`ConfigStoreError::UnsupportedFormat`] rather than
-    /// parsing that file as TOML or writing a second file the loader would
-    /// not select.
+    /// Returns `None` when no candidate file exists or the file has no
+    /// `[init]` table. For example, a file holding
+    /// `[init]\nvolume_size_gb = 42\nvolume_tier = "sbs_15k"` yields both
+    /// values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigStoreError`] when the file cannot be read or parsed, or
+    /// when a key has the wrong type or an out-of-range size.
+    pub fn init_settings(&self) -> Result<Option<InitSettings>, ConfigStoreError> {
+        let target = self.resolve_target()?;
+        if !target.exists {
+            return Ok(None);
+        }
+        let contents = read_config(&target.path)?;
+        init::read_init_settings(&target.path, &contents)
+    }
+
+    /// Picks the first discovered candidate that exists, or the last candidate
+    /// (marked as not existing) when none do.
     ///
     /// # Errors
     ///
@@ -145,7 +134,7 @@ impl ConfigStore {
     fn resolve_target(&self) -> Result<ConfigTarget, ConfigStoreError> {
         let candidates = self.discovery.utf8_candidates();
         for candidate in &candidates {
-            if path_exists(candidate)? {
+            if read::path_exists(candidate)? {
                 return existing_target(candidate);
             }
         }
@@ -214,20 +203,47 @@ impl ConfigWriter for ConfigStore {
         &self,
         volume_id: &str,
         force: bool,
+        expected_previous: Option<Option<&str>>,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
         let target = self.resolve_target()?;
-        let contents = if target.exists {
-            read_config(&target.path)?
-        } else {
-            String::new()
-        };
+        let (parent, _) = split_config_path(&target.path)?;
+        Dir::create_ambient_dir_all(parent, ambient_authority()).map_err(|err| {
+            ConfigStoreError::Io {
+                path: parent.to_path_buf(),
+                message: err.to_string(),
+            }
+        })?;
+        let dir = Dir::open_ambient_dir(parent, ambient_authority()).map_err(|err| {
+            ConfigStoreError::Io {
+                path: parent.to_path_buf(),
+                message: err.to_string(),
+            }
+        })?;
+        #[cfg(unix)]
+        let _lock = lock_config(&dir, &target.path)?;
+        #[cfg(not(unix))]
+        lock_config(&dir, &target.path)?;
+        // Another writer may have published the file since discovery, so the
+        // decision is made from the state read under the lock. Only a typed
+        // `NotFound` is treated as an empty document.
+        let contents = read_config_if_present(&target.path)?.unwrap_or_default();
 
         let mut value = parse_toml(&target.path, &contents)?;
-        if let Some(existing) = read_volume_id(&target.path, &value)?
+        let existing = read_volume_id(&target.path, &value)?;
+        if let Some(expected) = expected_previous
+            && existing.as_deref() != expected
+        {
+            return Err(ConfigStoreError::VolumeChangedSinceCheck {
+                path: target.path.clone(),
+                expected: expected.map(str::to_owned),
+                actual: existing,
+            });
+        }
+        if let Some(configured) = existing
             && !force
         {
             return Err(ConfigStoreError::VolumeAlreadyConfigured {
-                volume_id: existing,
+                volume_id: configured,
             });
         }
 
@@ -247,104 +263,33 @@ struct ConfigTarget {
     exists: bool,
 }
 
-/// Splits `path` into its directory (`.` when there is none) and file name.
+/// Takes the exclusive configuration lock for this update.
 ///
-/// Capability-based filesystem access opens the directory first and then
-/// refers to the file by name.
-///
-/// # Errors
-///
-/// Returns `InvalidStructure` when `path` has no file name.
-fn split_config_path(path: &Utf8Path) -> Result<(&Utf8Path, &str), ConfigStoreError> {
-    let parent = path.parent().unwrap_or_else(|| Utf8Path::new("."));
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| ConfigStoreError::InvalidStructure {
-            path: path.to_path_buf(),
-            message: String::from("configuration file path is missing a filename"),
-        })?;
-    Ok((parent, file_name))
-}
-
-/// Reports whether `path` exists, treating a missing parent directory as
-/// absence rather than an error.
-fn path_exists(path: &Utf8Path) -> Result<bool, ConfigStoreError> {
-    let (parent, file_name) = split_config_path(path)?;
-
-    match Dir::open_ambient_dir(parent, ambient_authority()) {
-        Ok(dir) => dir
-            .try_exists(file_name)
-            .map_err(|err| ConfigStoreError::Io {
-                path: path.to_path_buf(),
-                message: err.to_string(),
-            }),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(ConfigStoreError::Io {
-            path: parent.to_path_buf(),
-            message: err.to_string(),
-        }),
-    }
-}
-
-/// Reads the whole configuration file as text.
-fn read_config(path: &Utf8Path) -> Result<String, ConfigStoreError> {
-    let (parent, file_name) = split_config_path(path)?;
-
-    let dir =
-        Dir::open_ambient_dir(parent, ambient_authority()).map_err(|err| ConfigStoreError::Io {
-            path: parent.to_path_buf(),
-            message: err.to_string(),
-        })?;
-
-    dir.read_to_string(file_name)
+/// The lock is held from the read that checks for an existing ID through the
+/// rename that publishes the new one, so two unforced runs cannot both pass
+/// the check. The lock is released when the returned file is dropped.
+#[cfg(unix)]
+fn lock_config(dir: &Dir, path: &Utf8Path) -> Result<cap_std::fs_utf8::File, ConfigStoreError> {
+    let mut options = cap_std::fs_utf8::OpenOptions::new();
+    options.read(true).write(true).create(true);
+    let file = dir
+        .open_with(LOCK_FILE, &options)
         .map_err(|err| ConfigStoreError::Io {
             path: path.to_path_buf(),
             message: err.to_string(),
-        })
-}
-
-/// Parses `contents` as TOML, treating blank content as an empty table so a
-/// new file can be created from scratch.
-fn parse_toml(path: &Utf8Path, contents: &str) -> Result<toml::Value, ConfigStoreError> {
-    if contents.trim().is_empty() {
-        return Ok(toml::Value::Table(toml::value::Table::new()));
-    }
-
-    toml::from_str(contents).map_err(|err| ConfigStoreError::Parse {
-        path: path.to_path_buf(),
-        message: err.to_string(),
-    })
-}
-
-/// Renders `value` and writes it over the file, creating parent directories.
-///
-/// The whole document is re-rendered, so comments and formatting in an
-/// existing file are not preserved. The write is not atomic.
-fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), ConfigStoreError> {
-    let (parent, file_name) = split_config_path(path)?;
-    Dir::create_ambient_dir_all(parent, ambient_authority()).map_err(|err| {
+        })?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|err| {
         ConfigStoreError::Io {
-            path: parent.to_path_buf(),
+            path: path.to_path_buf(),
             message: err.to_string(),
         }
     })?;
-    let dir =
-        Dir::open_ambient_dir(parent, ambient_authority()).map_err(|err| ConfigStoreError::Io {
-            path: parent.to_path_buf(),
-            message: err.to_string(),
-        })?;
-
-    let rendered = toml::to_string_pretty(value).map_err(|err| ConfigStoreError::Parse {
-        path: path.to_path_buf(),
-        message: err.to_string(),
-    })?;
-
-    dir.write(file_name, rendered)
-        .map_err(|err| ConfigStoreError::Io {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        })
+    Ok(file)
 }
+
+/// Leaves updates unserialized where advisory locks are unavailable.
+#[cfg(not(unix))]
+fn lock_config(_dir: &Dir, _path: &Utf8Path) -> Result<(), ConfigStoreError> { Ok(()) }
 
 #[cfg(test)]
 mod tests;
