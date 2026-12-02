@@ -19,6 +19,7 @@ fn test_driver() -> ScalewayDriver {
             boot_volume_size_gb: None,
             cloud_init_user_data: None,
             cloud_init_user_data_file: None,
+            max_lifetime_minutes: 120,
         },
         sync_config: SyncConfig {
             rsync_bin: String::from("rsync"),

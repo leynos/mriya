@@ -152,6 +152,111 @@ labels are resolved for the selected architecture and zone:
 Unsupported values yield provider-specific errors (for example, unknown
 instance types).
 
+### Provenance manifest
+
+Pass `--manifest PATH` to write a machine-readable record of the run:
+
+<!-- tested-example: run-manifest -->
+
+```bash
+mriya run --manifest mriya-run.json -- cargo test
+```
+
+The manifest is JSON, versioned by a `schema` field, and written atomically
+with owner-only permissions after the run finishes, including failure paths. It
+records:
+
+- source identity: the staged tree's SHA-256 digest, file count and size, the
+  top-level lockfile and toolchain pins present, and the Git commit, dirty
+  state, dirty paths and repository root when the source is a repository;
+- the requested image label, instance type, zone, architecture, boot-volume
+  type and size, cache volume, run identifier, expiry and cloud-init digest
+  (never the payload);
+- the created instance's provider identifier and root volume, the image
+  identifier Mriya submitted, and the image and commercial type the provider
+  reported;
+- what the guest reported about its CPU model, CPU count, kernel, architecture
+  and memory;
+- every workload invocation's command vector, start and finish timestamps, and
+  exit code;
+- the outcome and the teardown result.
+
+A dirty tree is visible in `sources[].git.dirty` and
+`sources[].git.dirty_paths`. When Git facts cannot be read, `sources[].git` is
+`null` and `sources[].git_unavailable_reason` explains why; the tree digest is
+still recorded. Configuration values, secrets embedded in configuration, and
+command output are deliberately excluded. The command vector is stored
+verbatim, so do not pass a secret as a command argument.
+
+A recorded run stages the working tree into a private temporary directory,
+transfers exactly that staged tree, and exports three variables into the remote
+shell:
+
+- `MRIYA_SOURCE_COMMIT` — the resolved commit, or empty when unknown.
+- `MRIYA_SOURCE_DIRTY` — `true`, `false`, or `unknown`.
+- `MRIYA_SOURCE_DIGEST` — the staged tree digest.
+
+Staging is a copy, not a point-in-time snapshot: an edit made between staging
+and transfer is not included. Submodule refs are refused for `compare`; the
+ordinary run path is unchanged when `--manifest` is absent.
+
+### Paired comparison on one VM
+
+`mriya compare` runs two named sources alternately on one instance, so hardware
+and provider differences stay constant across the comparison:
+
+<!-- tested-example: compare-five-pairs -->
+
+```bash
+mriya compare \
+  --ref baseline=HEAD~1 \
+  --source candidate=. \
+  --manifest compare.json \
+  -- cargo test --release
+```
+
+Exactly two arms are required. `--ref NAME=REF` materializes a committed tree
+with `git archive`; `--source NAME=PATH` stages a working tree. Ref names must
+not begin with `-`, and arm names may contain only ASCII letters, digits, `-`
+and `_`. `--repo PATH` selects the repository refs resolve against (default
+`.`), `--pairs` defaults to 5 and must be at least 5, and `--manifest` is
+required.
+
+Odd rounds run A then B; even rounds run B then A. With the default five pairs
+the order is A/B, B/A, A/B, B/A, A/B. Each arm is transferred once into
+`<remote_path>/<arm>`, and every invocation is printed with its round, position
+and arm and recorded in the manifest. The first non-zero exit stops the
+comparison, the instance is torn down, and the workload's status is returned.
+When cache routing is active, `CARGO_TARGET_DIR` is scoped per arm while the
+other caches remain shared; the manifest records that cache configuration.
+
+### Bounded lifetimes
+
+`max_lifetime_minutes` (default 120, valid 1–1440) bounds every run and
+comparison. Set the root-level key in `mriya.toml`, or through
+`SCW_MAX_LIFETIME_MINUTES`, or override it for one invocation with
+`--max-lifetime-minutes`:
+
+```toml
+max_lifetime_minutes = 60
+```
+
+Before provisioning, Mriya computes a local cancellation deadline and a run
+identifier. The manifest records that deadline as `expires_at_unix_seconds`,
+and the process gate enforces it. The provider expiry tag is later: the backend
+writes the `mriya-expires-<unix-seconds>` tag as the local expiry plus
+`EXPIRY_TAG_GRACE_SECONDS` (600 seconds), so the tag is ten minutes later than
+the requested expiry and expiry-based cleanup becomes eligible ten minutes
+after the requested expiry. The run identifier is sent as an `mriya-run-<id>`
+tag.
+
+The local process stops at the next lifecycle step once the lifetime expires or
+`Ctrl-C`/`SIGTERM` arrives, then tears the instance down and records `expired`
+or `interrupted` in the manifest. Each remote invocation is additionally
+bounded in the guest with `timeout` for the remaining lifetime. A process that
+is killed outright cannot run that path, which is why the tags exist: the
+externally scheduled janitor is the backstop.
+
 ## Boot volume
 
 Choosing an instance type chooses CPU and RAM. It does not, on its own, choose
@@ -686,10 +791,39 @@ within that one invocation. It is not a lock: nothing prevents a second
 `make scaleway-test`, or a concurrent `mriya run` that shares a cache volume,
 from running at the same time.
 
-The janitor sweeps only resources whose tag matches the current test run. It
-deletes tagged servers with `with-volumes=none`, then tagged Block Storage
-volumes, and re-lists both to confirm the sweep is clean; IP addresses are not
-listed or checked.
+In its default test-run mode, the janitor sweeps only resources whose tag
+matches the current test run. It deletes tagged servers with
+`with-volumes=none`, then tagged Block Storage volumes, and re-lists both to
+confirm the sweep is clean; IP addresses are not listed or checked.
+
+`mriya-janitor --expired` is the independent backstop for instances whose
+process died. It selects servers tagged `mriya`, `ephemeral` and an expiry tag
+in the past, stops the guest, detaches every non-root volume so retained caches
+survive, deletes the server with `with-ip=true`, `with-volumes=all`,
+`force-shutdown=true` and `--wait`, then re-lists servers and root volumes and
+exits non-zero if anything remains. A server whose root volume is the
+configured excluded volume is skipped rather than deleted. A server whose cache
+cannot be detached is skipped and reported rather than deleted with the cache.
+Before a server is deleted, its boot volume is tagged with the run's ownership
+tags, so a root that survives (or a sweep that is interrupted after deleting
+the server) is still attributable; later sweeps reclaim tagged orphan volumes
+that no surviving server still lists as attached, and report the owning run
+from the volume tag even when the original server is gone. This differs from
+the default test-run mode's `with-volumes=none`: the expiry sweep removes the
+root volume too, after detaching the retained caches. If a surviving server's
+attached volumes cannot be read, the sweep protects every volume and exits
+non-zero rather than reporting success. `--dry-run` reports the matched servers
+and orphan volumes without deleting anything.
+
+<!-- tested-example: janitor-expired -->
+
+```bash
+mriya-janitor --expired --dry-run
+```
+
+Schedule the real sweep from a systemd timer or cron. It needs only the project
+identifier (`--project-id` or `SCW_DEFAULT_PROJECT_ID`); `--test-run-id` is
+required only in the default test-run mode.
 
 ## Cost and resource lifetime
 
@@ -899,10 +1033,12 @@ listing it. That is the extent of the guarantee:
   revision failed earlier at creation; with #176 landed this revision reaches
   the teardown path, so whether its delete attempt succeeds for a running
   server is unverified
-  ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya does not
-  handle `SIGINT` or `SIGTERM` either, so an interrupted process — including
-  Ctrl+C during a run — exits without sending the delete at all. The roadmap
-  lists that handling as unfinished.
+  ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya now
+  installs listeners for `SIGINT` and `SIGTERM`: the first signal sets a
+  cancellation flag that is checked between lifecycle steps, so the normal
+  teardown runs before the process reports `interrupted`; a second signal exits
+  immediately. The delete itself is still the raw request described above, so
+  ownership-aware cleanup remains the subject of that issue.
 - Ordinary teardown does not detach the cache volume before deleting the
   server. Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
@@ -913,8 +1049,12 @@ listing it. That is the extent of the guarantee:
   keeps the server running when it cannot prove the detach.
 - Verification covers server disappearance only. Attached storage and public IP
   addresses are not inventoried, so a residual volume or address will not be
-  reported by Mriya. See
-  [issue #154](https://github.com/leynos/mriya/issues/154).
+  reported by this teardown path. See
+  [issue #154](https://github.com/leynos/mriya/issues/154). The expiry sweep
+  does inventory the root volume it observed: the boot volume is tagged before
+  the server is deleted, a root that survives is deleted by that recorded
+  identifier in the same sweep, and a residual or later tagged orphan is
+  reported with the run tag that owned it.
 - If provisioning fails after the create request succeeded, the backend
   attempts to delete the server before returning the error, including a
   root-volume verification failure. It deliberately keeps the server, and names

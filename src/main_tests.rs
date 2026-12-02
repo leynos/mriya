@@ -16,10 +16,14 @@ where
 {
     *RUN_COMMAND_HOOK.lock().await = Some(Box::new(move |cmd| Box::pin(hook(cmd))));
     let result = exec_run(RunCommand {
-        instance_type: None,
-        image: None,
-        cloud_init: None,
-        cloud_init_file: None,
+        overrides: RunOverrides {
+            instance_type: None,
+            image: None,
+            cloud_init: None,
+            cloud_init_file: None,
+            max_lifetime_minutes: None,
+        },
+        manifest: None,
         command: vec![String::from("echo")],
     })
     .await;
@@ -69,10 +73,14 @@ fn mock_env(pairs: &[(&str, &str)]) -> mockable::MockEnv {
 
 fn echo_command() -> RunCommand {
     RunCommand {
-        instance_type: None,
-        image: None,
-        cloud_init: None,
-        cloud_init_file: None,
+        overrides: RunOverrides {
+            instance_type: None,
+            image: None,
+            cloud_init: None,
+            cloud_init_file: None,
+            max_lifetime_minutes: None,
+        },
+        manifest: None,
         command: vec![String::from("echo")],
     }
 }
@@ -231,12 +239,12 @@ fn apply_instance_overrides_updates_request() {
         .build()
         .expect("base request should build");
 
-    let args = RunCommand {
+    let args = RunOverrides {
         instance_type: Some(String::from("  DEV1-M  ")),
         image: Some(String::from("  ubuntu-22-04  ")),
         cloud_init: None,
         cloud_init_file: None,
-        command: vec![String::from("echo"), String::from("ok")],
+        max_lifetime_minutes: None,
     };
 
     apply_instance_overrides_with(&mut request, &args, &mock_env(&[]))

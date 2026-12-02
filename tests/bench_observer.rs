@@ -74,6 +74,7 @@ impl Backend for ScriptedBackend {
                 id: String::from("srv-1"),
                 zone: String::from("zone"),
                 boot_volume: None,
+                provisioned: None,
             })
         })
     }
@@ -222,7 +223,12 @@ fn run_once(
     };
     let result = runtime.block_on(async {
         orchestrator
-            .execute(&request, &fixture.source, "cargo test")
+            .execute(&mriya::RunInputs {
+                request: &request,
+                source: &fixture.source,
+                remote_command: "cargo test",
+                staged: false,
+            })
             .await
     });
     let summary = result.map(|_| ()).map_err(|err| err.to_string());
@@ -310,7 +316,12 @@ fn the_default_observer_changes_nothing_about_the_result() {
     let result = runtime
         .block_on(async {
             orchestrator
-                .execute(&request, &fixture.source, "cargo test")
+                .execute(&mriya::RunInputs {
+                    request: &request,
+                    source: &fixture.source,
+                    remote_command: "cargo test",
+                    staged: false,
+                })
                 .await
         })
         .expect("the run should succeed");
@@ -331,7 +342,12 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
     let request = request(None).expect("a valid instance request");
     let result = runtime.block_on(async {
         orchestrator
-            .execute(&request, &fixture.source, "cargo test")
+            .execute(&mriya::RunInputs {
+                request: &request,
+                source: &fixture.source,
+                remote_command: "cargo test",
+                staged: false,
+            })
             .await
     });
     assert!(

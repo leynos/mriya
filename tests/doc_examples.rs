@@ -112,6 +112,7 @@ fn blank_secret_key_config() -> ScalewayConfig {
         default_volume_id: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 

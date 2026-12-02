@@ -3,7 +3,54 @@
 //! This module centralizes the clap parser structures so both the main binary
 //! and the build script can reuse them when generating the manual page.
 
-use clap::Parser;
+use std::{
+    convert::Infallible,
+    str::FromStr,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use clap::{Args, Parser};
+
+/// One arm flag value together with the position it appeared at.
+///
+/// The two arm flags are separate clap collections, so clap does not preserve
+/// their interleaving. Each value is stamped with a monotonic position as it is
+/// parsed, which restores the declaration order the plan makes meaningful:
+/// that order decides which arm is A and which is B.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct OrderedArm {
+    /// Position of this flag among every arm flag on the command line.
+    pub(crate) order: usize,
+    /// The raw `NAME=VALUE` text.
+    pub(crate) text: String,
+}
+
+impl OrderedArm {
+    /// Wraps `text` with the next position, for tests and programmatic callers.
+    #[must_use]
+    pub(crate) fn new(text: impl Into<String>) -> Self {
+        Self {
+            order: next_arm_position(),
+            text: text.into(),
+        }
+    }
+}
+
+impl FromStr for OrderedArm {
+    type Err = Infallible;
+
+    /// Records the declaration position of one `NAME=VALUE` arm flag.
+    ///
+    /// Nothing is rejected here: a malformed body becomes the named override
+    /// error from `parse_compare_arms` rather than a clap usage message.
+    fn from_str(text: &str) -> Result<Self, Self::Err> { Ok(Self::new(text)) }
+}
+
+/// Returns the next position in the command-line arm sequence.
+fn next_arm_position() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Top-level CLI for the `mriya` binary.
 #[derive(Debug, Parser)]
@@ -16,14 +63,20 @@ pub(crate) enum Cli {
     /// Provision, sync, and run a command over SSH.
     #[command(name = "run", about = "Provision, sync, and run a command over SSH")]
     Run(RunCommand),
+    /// Run two sources alternately on one VM for a paired comparison.
+    #[command(
+        name = "compare",
+        about = "Run two sources alternately on one VM for a paired comparison"
+    )]
+    Compare(CompareCommand),
     /// Prepare a cache volume for this project.
     #[command(name = "init", about = "Prepare a cache volume for this project")]
     Init(InitCommand),
 }
 
-/// Arguments for the `mriya run` subcommand.
-#[derive(Debug, Parser)]
-pub(crate) struct RunCommand {
+/// Instance overrides shared by `run` and `compare`.
+#[derive(Debug, Args)]
+pub(crate) struct RunOverrides {
     /// Override the Scaleway instance type (commercial type) for this run.
     ///
     /// The Scaleway backend validates availability in the selected zone during
@@ -47,13 +100,56 @@ pub(crate) struct RunCommand {
     /// Provide cloud-init user-data from a local file for this run.
     #[arg(long, value_name = "PATH", conflicts_with = "cloud_init")]
     pub(crate) cloud_init_file: Option<String>,
+    /// Override the maximum instance lifetime in minutes (1-1440).
+    #[arg(long, value_name = "MINUTES")]
+    pub(crate) max_lifetime_minutes: Option<u32>,
+}
+
+/// Arguments for the `mriya run` subcommand.
+#[derive(Debug, Args)]
+pub(crate) struct RunCommand {
+    /// Instance overrides shared with `compare`.
+    #[command(flatten)]
+    pub(crate) overrides: RunOverrides,
+    /// Write a machine-readable provenance manifest to this path.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) manifest: Option<String>,
     /// Command to execute on the remote host (use -- to separate flags).
     #[arg(required = true, trailing_var_arg = true)]
     pub(crate) command: Vec<String>,
 }
 
+/// Arguments for the `mriya compare` subcommand.
+#[derive(Debug, Args)]
+pub(crate) struct CompareCommand {
+    /// Instance overrides shared with `run`.
+    #[command(flatten)]
+    pub(crate) overrides: RunOverrides,
+    /// Add a Git-ref arm as `NAME=REF`; supply exactly two arms in total.
+    ///
+    /// The order of `--ref` and `--source` flags together defines arm A and
+    /// arm B, so the schedule alternates in the order the caller declared.
+    #[arg(long = "ref", value_name = "NAME=REF")]
+    pub(crate) refs: Vec<OrderedArm>,
+    /// Add a working-tree arm as `NAME=PATH`; supply exactly two arms in total.
+    #[arg(long = "source", value_name = "NAME=PATH")]
+    pub(crate) sources: Vec<OrderedArm>,
+    /// Repository used to resolve `--ref` arms.
+    #[arg(long, value_name = "PATH", default_value = ".")]
+    pub(crate) repo: String,
+    /// Number of alternating A/B pairs to run (at least five).
+    #[arg(long, value_name = "COUNT", default_value_t = 5)]
+    pub(crate) pairs: u32,
+    /// Write the paired-comparison provenance manifest to this path.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) manifest: String,
+    /// Command to execute once per arm (use -- to separate flags).
+    #[arg(required = true, trailing_var_arg = true)]
+    pub(crate) command: Vec<String>,
+}
+
 /// Arguments for the `mriya init` subcommand.
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 pub(crate) struct InitCommand {
     /// Overwrite an existing cache volume ID in configuration.
     #[arg(long)]
@@ -81,7 +177,7 @@ mod tests {
     fn run_captures_remote_flags_after_double_dash() {
         let command = parse_run(&["mriya", "run", "--", "--instance-type", "REMOTE"]);
 
-        assert_eq!(command.instance_type, None);
+        assert_eq!(command.overrides.instance_type, None);
         assert_eq!(command.command, vec!["--instance-type", "REMOTE"]);
     }
 
@@ -99,7 +195,7 @@ mod tests {
             "REMOTE",
         ]);
 
-        assert_eq!(command.instance_type.as_deref(), Some("LOCAL"));
+        assert_eq!(command.overrides.instance_type.as_deref(), Some("LOCAL"));
         assert_eq!(command.command, vec!["--instance-type", "REMOTE"]);
     }
 

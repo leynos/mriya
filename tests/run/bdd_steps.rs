@@ -14,7 +14,7 @@ use rstest_bdd_macros::{given, then, when};
 use tokio::runtime::Runtime;
 
 use super::{
-    test_doubles::ScriptedBackend,
+    test_doubles::{ScriptedBackend, ScriptedBackendError},
     test_helpers::{
         RunContext,
         RunContextResult,
@@ -164,69 +164,81 @@ fn outcome(
 ) -> Result<RunContextResult, StepError> {
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let run_context = run_context_result?;
-    let RunContext {
-        backend,
-        runner,
-        sync_config,
-        request,
-        source,
-        cloud_init_poll_interval_override,
-        cloud_init_wait_timeout_override,
-        source_tmp,
-        ..
-    } = run_context;
-    let syncer = Syncer::new(sync_config.clone(), runner.clone())
-        .map_err(RunTestError::from)
-        .map_err(StepError::from)?;
-    let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
-        RunOrchestrator::new(backend.clone(), syncer);
-    if let Some(interval) = cloud_init_poll_interval_override {
-        orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
-    }
-    if let Some(timeout) = cloud_init_wait_timeout_override {
-        orchestrator = orchestrator.with_cloud_init_wait_timeout(timeout);
-    }
-
-    let request_clone = request.clone();
-    let source_clone = source.clone();
+    let orchestrator = orchestrator_for(&run_context)?;
+    let request = run_context.request.clone();
+    let source = run_context.source.clone();
     let requested_command = command.clone();
     let result = runtime.block_on(async move {
         orchestrator
-            .execute(&request_clone, &source_clone, command.as_str())
+            .execute(&mriya::RunInputs {
+                request: &request,
+                source: &source,
+                remote_command: command.as_str(),
+                staged: false,
+            })
             .await
     });
 
-    let result_enum = match result {
-        Ok(output) => RunResult::Success(output),
-        Err(err) => {
-            let kind = match &err {
-                mriya::RunError::Provision(_) => RunFailureKind::Provision,
-                mriya::RunError::Wait { .. } => RunFailureKind::Wait,
-                mriya::RunError::Provisioning { .. } => RunFailureKind::Provisioning,
-                mriya::RunError::ProvisioningTimeout { .. } => RunFailureKind::ProvisioningTimeout,
-                mriya::RunError::Sync { .. } => RunFailureKind::Sync,
-                mriya::RunError::Remote { .. } => RunFailureKind::Remote,
-                mriya::RunError::Teardown(_) => RunFailureKind::Teardown,
-            };
-            RunResult::Failure(RunFailure {
-                kind,
-                message: err.to_string(),
-            })
-        }
-    };
+    let outcome = classify_run(result);
+    Ok(Ok(run_context.after_run(outcome, &requested_command, None)))
+}
 
-    Ok(Ok(RunContext {
-        backend,
-        runner,
-        sync_config,
-        request,
-        source,
-        cloud_init_poll_interval_override,
-        cloud_init_wait_timeout_override,
-        outcome: Some(result_enum),
-        requested_command: Some(requested_command),
-        source_tmp,
-    }))
+/// Builds an orchestrator over the context's scripted doubles.
+fn orchestrator_for(
+    run_context: &RunContext,
+) -> Result<RunOrchestrator<ScriptedBackend, ScriptedRunner>, StepError> {
+    let syncer = Syncer::new(run_context.sync_config.clone(), run_context.runner.clone())
+        .map_err(RunTestError::from)
+        .map_err(StepError::from)?;
+    let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
+        RunOrchestrator::new(run_context.backend.clone(), syncer);
+    if run_context.cancel_on_ready {
+        let cancellation = mriya::Cancellation::new();
+        run_context.backend.cancel_on_ready(cancellation.clone());
+        orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
+    }
+    if let Some(interval) = run_context.cloud_init_poll_interval_override {
+        orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
+    }
+    if let Some(timeout) = run_context.cloud_init_wait_timeout_override {
+        orchestrator = orchestrator.with_cloud_init_wait_timeout(timeout);
+    }
+    Ok(orchestrator)
+}
+
+/// Classifies one orchestrator result for the scenario's assertions.
+fn classify_run(
+    result: Result<RemoteCommandOutput, mriya::RunError<ScriptedBackendError>>,
+) -> RunResult {
+    match result {
+        Ok(output) => RunResult::Success(output),
+        Err(err) => RunResult::Failure(RunFailure {
+            kind: failure_kind(&err),
+            message: err.to_string(),
+        }),
+    }
+}
+
+/// Maps a run failure onto the kind the scenarios assert against.
+fn failure_kind<BackendError>(err: &mriya::RunError<BackendError>) -> RunFailureKind
+where
+    BackendError: std::error::Error + 'static,
+{
+    match err {
+        mriya::RunError::Provision(_) => RunFailureKind::Provision,
+        mriya::RunError::Wait { .. } => RunFailureKind::Wait,
+        mriya::RunError::Provisioning { .. } => RunFailureKind::Provisioning,
+        mriya::RunError::ProvisioningTimeout { .. } => RunFailureKind::ProvisioningTimeout,
+        mriya::RunError::Sync { .. } => RunFailureKind::Sync,
+        mriya::RunError::Remote { .. } => RunFailureKind::Remote,
+        mriya::RunError::Teardown(_)
+        | mriya::RunError::TeardownAfterWorkload { .. }
+        | mriya::RunError::TeardownAfterWrapper { .. } => RunFailureKind::Teardown,
+        mriya::RunError::WrapperFailed { .. }
+        | mriya::RunError::InvalidCompare { .. }
+        | mriya::RunError::Interrupted { .. }
+        | mriya::RunError::Expired { .. } => RunFailureKind::Other,
+    }
 }
 
 #[then("the run result exit code is \"{code}\"")]

@@ -1,13 +1,7 @@
-//! Backend abstraction for provisioning disposable compute instances.
+//! The instance request and its validating builder.
 
-use std::{future::Future, net::IpAddr, pin::Pin};
-
-use thiserror::Error;
-
-use crate::{
-    boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeRequest},
-    cloud_init,
-};
+use super::BackendError;
+use crate::{boot_volume::BootVolumeRequest, cloud_init};
 
 /// Parameters required to create a new instance.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -33,7 +27,7 @@ pub struct InstanceRequest {
     /// Boot-storage settings for the instance's root volume.
     ///
     /// Unset settings follow the backend's documented compatibility default,
-    /// which the resolved [`BootVolumePlan`] records.
+    /// which the resolved [`crate::boot_volume::BootVolumePlan`] records.
     pub boot_volume: BootVolumeRequest,
     /// Optional cloud-init user-data payload (cloud-config YAML or script).
     ///
@@ -41,6 +35,20 @@ pub struct InstanceRequest {
     /// cloud-init can provision packages and other system configuration before
     /// the remote command begins.
     pub cloud_init_user_data: Option<String>,
+    /// Identifier reported in the run manifest and applied as a provider tag.
+    ///
+    /// The tag lets an operator find an instance that outlived the local
+    /// process, so the identifier is generated before provisioning rather than
+    /// after a handle exists.
+    pub run_id: Option<String>,
+    /// Unix timestamp at which this process stops the run.
+    ///
+    /// This is the local deadline recorded in the manifest and enforced by
+    /// the command gate. The provider's `mriya-expires-<seconds>` tag is
+    /// derived from it with a fixed grace period added by the backend, so a
+    /// sweep becomes eligible some minutes after the local deadline; the tag
+    /// lets the sweep act without the local manifest or process.
+    pub expires_at_unix_seconds: Option<u64>,
 }
 
 impl InstanceRequest {
@@ -59,8 +67,8 @@ impl InstanceRequest {
     /// # Errors
     ///
     /// Returns [`BackendError::Validation`] when any required string field is
-    /// empty, when the boot size is zero, or when the cloud-init payload is
-    /// not valid user-data.
+    /// empty or the cloud-init payload is not valid user-data, and
+    /// [`BackendError::InvalidValue`] when a supplied expiry is zero.
     pub fn validate(&self) -> Result<(), BackendError> {
         let required = [
             ("image_label", self.image_label.as_str()),
@@ -94,7 +102,31 @@ impl InstanceRequest {
                 "cloud_init_user_data",
             )));
         }
+        if self
+            .run_id
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err(BackendError::Validation(String::from("run_id")));
+        }
+        if self.expires_at_unix_seconds == Some(0) {
+            // `None` is valid: not every request declares a lifetime. A
+            // supplied zero is a value failure, not a missing field.
+            return Err(BackendError::InvalidValue(String::from(
+                "expires_at_unix_seconds must be non-zero when supplied",
+            )));
+        }
         Ok(())
+    }
+
+    /// Returns the run identifier with surrounding whitespace removed.
+    ///
+    /// The provider's `mriya-run-<id>` tag trims the identifier, so every
+    /// consumer that records it must apply the same rule or the manifest and
+    /// the tag can disagree.
+    #[must_use]
+    pub fn canonical_run_id(&self) -> Option<String> {
+        self.run_id.as_deref().map(str::trim).map(str::to_owned)
     }
 }
 
@@ -120,6 +152,10 @@ pub struct InstanceRequestBuilder {
     boot_volume: BootVolumeRequest,
     /// Optional cloud-init payload; kept verbatim, with no trimming.
     cloud_init_user_data: Option<String>,
+    /// Optional run identifier; trimmed on build.
+    run_id: Option<String>,
+    /// Optional local deadline; the backend derives the sweep tag from it.
+    expires_at_unix_seconds: Option<u64>,
 }
 
 impl InstanceRequestBuilder {
@@ -194,6 +230,24 @@ impl InstanceRequestBuilder {
         self
     }
 
+    /// Sets the identifier applied as a provider tag and recorded in the
+    /// manifest.
+    #[must_use]
+    pub fn run_id(mut self, value: Option<String>) -> Self {
+        self.run_id = value;
+        self
+    }
+
+    /// Sets the Unix timestamp at which the local run stops.
+    ///
+    /// The backend adds its fixed grace period when it writes the provider's
+    /// expiry tag, so the sweep does not race the process's own teardown.
+    #[must_use]
+    pub const fn expires_at_unix_seconds(mut self, value: Option<u64>) -> Self {
+        self.expires_at_unix_seconds = value;
+        self
+    }
+
     /// Builds and validates the [`InstanceRequest`], trimming string inputs.
     ///
     /// # Errors
@@ -210,133 +264,10 @@ impl InstanceRequestBuilder {
             volume_id: self.volume_id.map(|value| value.trim().to_owned()),
             boot_volume: self.boot_volume,
             cloud_init_user_data: self.cloud_init_user_data,
+            run_id: self.run_id.map(|value| value.trim().to_owned()),
+            expires_at_unix_seconds: self.expires_at_unix_seconds,
         };
         request.validate()?;
         Ok(request)
     }
-}
-
-/// Handle returned by a backend once an instance has been created.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InstanceHandle {
-    /// Provider specific identifier for the instance.
-    pub id: String,
-    /// Zone in which the instance was created.
-    pub zone: String,
-    /// The boot volume the instance actually reported.
-    ///
-    /// Absent only for a backend or a test double that records no root
-    /// volume; a real Scaleway create always fills it in.
-    pub boot_volume: Option<BootVolumeAllocation>,
-}
-
-/// Connection details for reaching an instance once it is ready.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InstanceNetworking {
-    /// Public IPv4 address assigned by the provider.
-    pub public_ip: IpAddr,
-    /// TCP port for SSH (defaults to 22 on Scaleway).
-    pub ssh_port: u16,
-}
-
-/// Errors raised by backends.
-#[derive(Debug, Error, Eq, PartialEq)]
-pub enum BackendError {
-    /// Raised when a request is missing a required field.
-    #[error("missing or empty field: {0}")]
-    Validation(String),
-}
-
-/// Future returned by backend operations.
-pub type BackendFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
-
-/// Minimal interface implemented by cloud backends.
-pub trait Backend {
-    /// Provider specific error type returned by the backend.
-    type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Resolves and validates the boot-volume plan without creating anything.
-    ///
-    /// Callers use this to reject an impossible combination before a billable
-    /// resource exists. A preflight is advisory: `create` applies the same
-    /// rules again on its own inputs, and a standalone `create` never depends
-    /// on a caller having preflighted first. If the catalogue or image list
-    /// changes between the two calls, the create's resolution is the one that
-    /// governs the server.
-    ///
-    /// # Parameters
-    /// - `request`: the instance request whose boot volume should be resolved.
-    ///
-    /// # Returns
-    /// The plan `create` would send for the same request at the same moment.
-    ///
-    /// # Errors
-    /// Returns the backend's error when the request is impossible or a provider
-    /// lookup fails.
-    ///
-    /// For example, a 20 GB local plan succeeds where the instance type
-    /// offers local storage and the image fits, while a size above the type's
-    /// maximum fails before any request is made.
-    fn preflight<'a>(
-        &'a self,
-        request: &'a InstanceRequest,
-    ) -> BackendFuture<'a, BootVolumePlan, Self::Error>;
-
-    /// Creates a new instance and returns a handle used for subsequent calls.
-    ///
-    /// # Parameters
-    /// - `request`: the instance to create, including its boot storage.
-    ///
-    /// # Returns
-    /// A handle identifying the instance and recording its root volume, when
-    /// the backend reported one.
-    ///
-    /// # Errors
-    /// Returns the backend's error when the request is impossible or the
-    /// provider rejects the create.
-    ///
-    /// For example, a valid request yields a handle whose identifier and zone
-    /// are then passed to every later call, while an unavailable instance type
-    /// returns the backend's error instead of a handle.
-    fn create<'a>(
-        &'a self,
-        request: &'a InstanceRequest,
-    ) -> BackendFuture<'a, InstanceHandle, Self::Error>;
-
-    /// Blocks until the instance is ready for SSH and returns networking info.
-    ///
-    /// # Parameters
-    /// - `handle`: the instance to wait for.
-    ///
-    /// # Returns
-    /// The public address and SSH port to use.
-    ///
-    /// # Errors
-    /// Returns the backend's timeout or provider error when the instance never
-    /// becomes reachable.
-    ///
-    /// For example, an instance that becomes reachable yields its public IP
-    /// and SSH port, while one that never does returns the backend's timeout
-    /// error.
-    fn wait_for_ready<'a>(
-        &'a self,
-        handle: &'a InstanceHandle,
-    ) -> BackendFuture<'a, InstanceNetworking, Self::Error>;
-
-    /// Destroys the instance and ensures no provider resources remain.
-    ///
-    /// # Parameters
-    /// - `handle`: the instance to destroy.
-    ///
-    /// # Returns
-    /// `Ok(())` once the instance is gone.
-    ///
-    /// # Errors
-    /// Returns the backend's provider error when deletion or its verification
-    /// fails, so the caller can report a possible leak.
-    ///
-    /// For example, a successful teardown resolves once the instance is gone
-    /// from the provider's listing, while a provider rejection returns its
-    /// error so the caller can report a possible leak.
-    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error>;
 }

@@ -143,6 +143,7 @@ fn an_exit_status_maps_to_the_recorded_outcome(
         exit_code,
         stdout: String::new(),
         stderr: String::new(),
+        wrapper: crate::sync::WrapperOutcome::WorkloadFinished,
     };
     assert_eq!(outcome_of(&output), expected);
 }

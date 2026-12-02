@@ -3,6 +3,7 @@
 mod bdd_steps;
 mod cache_steps;
 mod invocation_steps;
+mod manifest_steps;
 mod reporting;
 mod rsync_operands;
 mod scenarios;

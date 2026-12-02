@@ -81,6 +81,7 @@ fn dummy_config() -> ScalewayConfig {
         boot_volume_size_gb: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 
@@ -96,6 +97,8 @@ fn base_request() -> InstanceRequest {
         volume_id: None,
         boot_volume: crate::boot_volume::BootVolumeRequest::default(),
         cloud_init_user_data: None,
+        run_id: None,
+        expires_at_unix_seconds: None,
     }
 }
 
@@ -163,6 +166,7 @@ fn handle() -> InstanceHandle {
         id: String::from("id"),
         zone: String::from("zone"),
         boot_volume: None,
+        provisioned: None,
     }
 }
 

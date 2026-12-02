@@ -75,6 +75,7 @@ impl ScalewayBackend {
             id: id.to_owned(),
             zone: request.zone.clone(),
             boot_volume: None,
+            provisioned: None,
         };
         let teardown_failure = self
             .delete_instance(&handle)

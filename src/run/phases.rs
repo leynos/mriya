@@ -7,17 +7,53 @@
 
 use std::{fmt::Display, time::Instant};
 
-use camino::Utf8Path;
 use shell_escape::unix::escape;
 use tokio::time::sleep;
 
-use super::{RunError, RunOrchestrator};
+use super::{RunError, RunOrchestrator, RunPhase, RunRecorder, RunStop, VolumePhase};
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
+    run::record::InvocationTiming,
     sync::{CommandRunner, RemoteCommandOutput, SyncError, create_cache_directories_command},
     teardown::append_teardown_note,
 };
+
+/// Reports whether one cloud-init probe found the completion marker.
+///
+/// The guest stopping the probe at the lifetime ends the wait immediately:
+/// polling again would only repeat the same stop.
+fn cloud_init_finished(
+    result: Result<RemoteCommandOutput, SyncError>,
+) -> Result<bool, CloudInitFailure> {
+    match result {
+        Ok(output) if output.wrapper == crate::sync::WrapperOutcome::DeadlineExceeded => {
+            Err(CloudInitFailure::Stopped(RunStop::Expired))
+        }
+        Ok(output) if output.wrapper == crate::sync::WrapperOutcome::WrapperFailed => {
+            Err(CloudInitFailure::WrapperFailed)
+        }
+        Ok(output) => Ok(output.exit_code == Some(0)),
+        Err(err) => Err(CloudInitFailure::Command(err)),
+    }
+}
+
+/// Returns the workload status and safe failure reason for one wrapper result.
+fn invocation_status(
+    wrapper: crate::sync::WrapperOutcome,
+    exit_code: Option<i32>,
+) -> (Option<i32>, Option<String>) {
+    match wrapper {
+        crate::sync::WrapperOutcome::WorkloadFinished => (exit_code, None),
+        crate::sync::WrapperOutcome::DeadlineExceeded => {
+            (None, Some(String::from("stopped at the declared lifetime")))
+        }
+        crate::sync::WrapperOutcome::WrapperFailed => (
+            None,
+            Some(String::from(crate::run::error::WRAPPER_FAILED_REASON)),
+        ),
+    }
+}
 
 /// Why cloud-init polling did not finish.
 enum CloudInitFailure {
@@ -25,6 +61,10 @@ enum CloudInitFailure {
     Command(SyncError),
     /// The wait timed out before the marker appeared.
     Timeout,
+    /// The run gate fired during the wait.
+    Stopped(RunStop),
+    /// The guest deadline wrapper could not run the probe.
+    WrapperFailed,
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -38,6 +78,7 @@ where
     pub(super) async fn wait_for_ready_or_destroy(
         &self,
         handle: &InstanceHandle,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
         match self
             .observe_async(PhaseKind::Bootstrap, self.backend.wait_for_ready(handle))
@@ -45,7 +86,7 @@ where
         {
             Ok(net) => Ok(net),
             Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = self.destroy_with_note(handle, &err, recorder).await;
                 Err(RunError::Wait {
                     message,
                     source: err,
@@ -61,17 +102,17 @@ where
     /// instance at all.
     pub(super) async fn mount_volume_if_needed(
         &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
-        request: &InstanceRequest,
+        phase: &VolumePhase<'_>,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
-        if request.volume_id.is_some() {
+        if phase.request.volume_id.is_some() {
             // The observation ends before failure cleanup starts, so teardown
             // is not attributed to the cache-restore phase.
-            let mounted =
-                self.observe_sync(PhaseKind::CacheRestore, || self.mount_cache(networking));
+            let mounted = self.observe_sync(PhaseKind::CacheRestore, || {
+                self.mount_cache(phase.networking)
+            });
             if let Err(err) = mounted {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
                 return Err(RunError::Sync {
                     message,
                     source: err,
@@ -88,19 +129,32 @@ where
     /// sync failure.
     pub(super) async fn sync_or_destroy(
         &self,
-        handle: &InstanceHandle,
-        source: &Utf8Path,
+        phase: &RunPhase<'_>,
         dest: &crate::sync::SyncDestination,
+        mut recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
-        let synced = self.observe_sync(PhaseKind::Sync, || self.syncer.sync(source, dest));
-        if let Err(err) = synced {
-            let message = self.destroy_with_note(handle, &err).await;
-            return Err(RunError::Sync {
-                message,
-                source: err,
-            });
+        let synced = self.observe_sync(PhaseKind::Sync, || {
+            if phase.sync_exact {
+                self.syncer.sync_exact(phase.source, dest)
+            } else {
+                self.syncer.sync(phase.source, dest)
+            }
+        });
+        match synced {
+            Ok(()) => {
+                if let Some(active) = recorder.as_deref_mut() {
+                    active.record_synced(self.clock);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                Err(RunError::Sync {
+                    message,
+                    source: err,
+                })
+            }
         }
-        Ok(())
     }
 
     /// Runs `remote_command`, destroying the instance only if it could not be
@@ -113,16 +167,42 @@ where
     /// the instance and returns the error text.
     pub(super) async fn run_remote_or_destroy(
         &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
-        remote_command: &str,
+        phase: &RunPhase<'_>,
+        mut recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        match self.observe_sync(PhaseKind::RemoteExecution, || {
-            self.syncer.run_remote(networking, remote_command)
-        }) {
-            Ok(result) => Ok(result),
+        let started_at = self.clock.now_rfc3339();
+        let result = self.observe_sync(PhaseKind::RemoteExecution, || {
+            self.syncer
+                .run_remote(phase.networking, phase.remote_command)
+        });
+        let finished_at = self.clock.now_rfc3339();
+        match result {
+            Ok(output) => {
+                if let Some(active) = recorder.as_deref_mut() {
+                    // A wrapper sentinel is not a status the workload
+                    // reported, so it is recorded as a reason instead.
+                    let (exit_code, error) = invocation_status(output.wrapper, output.exit_code);
+                    let invocation = active.single_invocation(InvocationTiming {
+                        started_at,
+                        finished_at,
+                        exit_code,
+                        error,
+                    });
+                    active.record_invocation(invocation);
+                }
+                Ok(output)
+            }
             Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                if let Some(active) = recorder.as_deref_mut() {
+                    let invocation = active.single_invocation(InvocationTiming {
+                        started_at,
+                        finished_at,
+                        exit_code: None,
+                        error: Some(crate::run::error::sync_problem(&err)),
+                    });
+                    active.record_invocation(invocation);
+                }
+                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
                 Err(RunError::Remote {
                     message,
                     source: err,
@@ -194,8 +274,8 @@ where
     /// destroys the instance and reports the timeout.
     pub(super) async fn wait_for_cloud_init(
         &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
+        phase: &VolumePhase<'_>,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
         // Cloud-init readiness is part of bootstrap: it is the guest still
         // becoming usable, and the protocol times it there rather than opening
@@ -205,7 +285,7 @@ where
         self.observer
             .observe(Observation::PhaseStarted(PhaseKind::Bootstrap));
         let started = Instant::now();
-        let outcome = self.poll_cloud_init(networking).await;
+        let outcome = self.poll_cloud_init(phase.networking).await;
         let succeeded = outcome.is_ok();
         self.observer.observe(Observation::PhaseFinished {
             phase: PhaseKind::Bootstrap,
@@ -215,19 +295,40 @@ where
         match outcome {
             Ok(()) => Ok(()),
             Err(CloudInitFailure::Command(err)) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(RunError::Provisioning {
-                    message,
-                    source: err,
-                })
+                let stopped_at_deadline = matches!(&err, SyncError::DeadlineExceeded { .. });
+                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                if stopped_at_deadline {
+                    Err(RunStop::Expired.into_error(message))
+                } else {
+                    Err(RunError::Provisioning {
+                        message,
+                        source: err,
+                    })
+                }
             }
             Err(CloudInitFailure::Timeout) => {
                 let timeout_message = format!(
                     "cloud-init did not finish within {} seconds",
                     self.cloud_init_wait_timeout.as_secs()
                 );
-                let message = self.destroy_with_note(handle, &timeout_message).await;
+                let message = self
+                    .destroy_with_note(phase.handle, &timeout_message, recorder)
+                    .await;
                 Err(RunError::ProvisioningTimeout { message })
+            }
+            Err(CloudInitFailure::Stopped(stop)) => {
+                let stop_message = stop.message("during the cloud-init wait");
+                let message = self
+                    .destroy_with_note(phase.handle, &stop_message, recorder)
+                    .await;
+                Err(stop.into_error(message))
+            }
+            Err(CloudInitFailure::WrapperFailed) => {
+                let reason = crate::run::error::WRAPPER_FAILED_REASON;
+                let message = self
+                    .destroy_with_note(phase.handle, &reason, recorder)
+                    .await;
+                Err(RunError::WrapperFailed { message })
             }
         }
     }
@@ -245,15 +346,12 @@ where
         let command = format!("sudo test -f {cloud_init_finished_marker}");
 
         while Instant::now() <= deadline {
-            let finished = match self.syncer.run_remote(networking, &command) {
-                Ok(output) => matches!(output.exit_code, Some(0)),
-                Err(err) => return Err(CloudInitFailure::Command(err)),
-            };
-
-            if finished {
+            if let Some(stop) = self.gate.stop() {
+                return Err(CloudInitFailure::Stopped(stop));
+            }
+            if cloud_init_finished(self.syncer.run_remote(networking, &command))? {
                 return Ok(());
             }
-
             sleep(self.cloud_init_poll_interval).await;
         }
 
@@ -269,6 +367,7 @@ where
         &self,
         handle: &InstanceHandle,
         err: &E,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> String {
         // Cleanup after a failure is still teardown work, so the observer sees
         // its cost on every path rather than only on a clean run.
@@ -276,6 +375,22 @@ where
             .observe_async(PhaseKind::Teardown, self.backend.destroy(handle.clone()))
             .await
             .err();
-        append_teardown_note(err.to_string(), teardown_error.as_ref())
+        // Provider text can quote a request or a response and must not reach
+        // the manifest, so it is reported on stderr and the manifest carries
+        // only a fixed note that the resource may remain.
+        if let Some(failure) = &teardown_error {
+            use std::io::Write as _;
+            drop(writeln!(
+                std::io::stderr(),
+                "mriya: instance teardown failed: {failure}"
+            ));
+        }
+        let note = teardown_error
+            .as_ref()
+            .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+        if let Some(active) = recorder {
+            active.record_teardown(teardown_error.is_none(), note.clone(), self.clock);
+        }
+        append_teardown_note(err.to_string(), note.as_ref())
     }
 }

@@ -67,6 +67,13 @@ pub(in crate::scaleway) struct CreatedServer {
     /// Public IPv4 address, if one was allocated.
     #[serde(default)]
     pub(in crate::scaleway) public_ip: Option<CreatedPublicIp>,
+    /// Image the provider reports for the instance, when it echoes one.
+    #[serde(default)]
+    pub(in crate::scaleway) image: Option<CreatedImage>,
+    /// Commercial type the provider reports for the instance, when it echoes
+    /// one.
+    #[serde(default)]
+    pub(in crate::scaleway) commercial_type: Option<String>,
     /// Attached volumes keyed by index, absent when the provider sent no
     /// `volumes` object.
     ///
@@ -76,6 +83,16 @@ pub(in crate::scaleway) struct CreatedServer {
     /// selects one, so an unfamiliar non-root entry cannot fail the response.
     #[serde(default)]
     pub(in crate::scaleway) volumes: Option<HashMap<String, serde_json::Value>>,
+}
+
+/// The image object the provider echoes on a created server.
+#[derive(Debug, Deserialize)]
+pub(in crate::scaleway) struct CreatedImage {
+    /// Provider image identifier.
+    pub(in crate::scaleway) id: String,
+    /// Human-readable image name, when the provider sends one.
+    #[serde(default)]
+    pub(in crate::scaleway) name: Option<String>,
 }
 
 /// The public address object the provider nests under `public_ip`.
@@ -242,7 +259,11 @@ impl ScalewayBackend {
     ) -> Result<CreatedServer, ScalewayBackendError> {
         let url = format!("{}/zones/{}/servers", self.instance_api_base, request.zone);
         let name = format!("mriya-{}", Uuid::new_v4().simple());
-        let tags = Self::instance_tags(self.test_run_id.as_deref());
+        let tags = Self::instance_tags(
+            self.test_run_id.as_deref(),
+            request.run_id.as_deref(),
+            request.expires_at_unix_seconds,
+        );
         let mut volumes = HashMap::new();
         volumes.insert(
             CreateBootVolume::index().to_owned(),

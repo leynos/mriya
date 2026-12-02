@@ -4,6 +4,7 @@
 //! below the 400-line guideline while remaining easy to navigate.
 
 mod config;
+mod deadline;
 mod fixtures;
 mod remote;
 mod rsync;
@@ -11,3 +12,4 @@ mod ssh;
 mod ssh_home;
 mod streaming;
 mod util;
+mod wrapper;

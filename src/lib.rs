@@ -14,6 +14,7 @@ pub mod init;
 
 mod init_composition;
 pub mod janitor;
+pub mod provenance;
 pub mod provisioning;
 pub mod run;
 pub mod scaleway;
@@ -59,15 +60,52 @@ pub use init_composition::{
     request_from_loaded_config,
 };
 pub use janitor::{
+    EXPIRY_TAG_PREFIX,
     Janitor,
     JanitorConfig,
     JanitorError,
+    RUN_TAG_PREFIX,
     SweepSummary,
     TEST_RUN_ID_ENV,
     TEST_RUN_TAG_PREFIX,
 };
+pub use provenance::{
+    CacheRecord,
+    CloudInitRecord,
+    GitIdentity,
+    HostRecord,
+    InstanceRecord,
+    InvocationRecord,
+    ManifestMode,
+    ManifestWriter,
+    OutcomeRecord,
+    ProvenanceError,
+    RequestRecord,
+    RunManifest,
+    RunStatus,
+    SourceEnvironment,
+    SourceIdentity,
+    SourceInput,
+    TeardownRecord,
+    now_rfc3339,
+    run_id,
+};
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
-pub use run::{ObservedRun, RunError, RunOrchestrator};
+pub use run::{
+    Cancellation,
+    ObservedRun,
+    PairedArm,
+    PairedArmSchedule,
+    PairedOutcome,
+    PairedRequest,
+    RunError,
+    RunGate,
+    RunInputs,
+    RunOrchestrator,
+    RunRecorder,
+    RunStop,
+    ScheduledInvocation,
+};
 pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 pub use sync::{
     CommandOutput,
@@ -82,3 +120,5 @@ pub use sync::{
     Syncer,
 };
 pub use volume::{VolumeBackend, VolumeHandle, VolumeRequest};
+// weave: run 'weave explain src/lib.rs' for per-hunk detail, 'weave check' to verify your
+// resolution

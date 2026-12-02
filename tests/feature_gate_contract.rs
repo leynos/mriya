@@ -25,73 +25,244 @@ const FAKE_RUN_MODULE: &str = concat!("test", "_backdoors");
 /// cannot match the import that names the same function.
 const DISPATCH_CALL: &str = "select_fake_outcome(";
 
-/// Reads one repository file through a capability handle rooted at the
-/// manifest directory.
-fn read(relative: &str) -> Result<String, String> {
-    let manifest = Utf8Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = Dir::open_ambient_dir(manifest, ambient_authority())
-        .map_err(|error| format!("{manifest} should open: {error}"))?;
-    dir.read_to_string(relative)
-        .map_err(|error| format!("{manifest}/{relative} should read: {error}"))
+/// One repository file's text, read through a capability handle.
+struct Source {
+    /// Path of the file relative to the manifest directory.
+    relative: String,
+    /// The file's contents.
+    text: String,
 }
 
-/// Fails unless `haystack` contains `needle`.
+impl Source {
+    /// Reads `relative` from the manifest directory.
+    fn read(relative: &str) -> Result<Self, String> {
+        let manifest = Utf8Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = Dir::open_ambient_dir(manifest, ambient_authority())
+            .map_err(|error| format!("{manifest} should open: {error}"))?;
+        let text = dir
+            .read_to_string(relative)
+            .map_err(|error| format!("{manifest}/{relative} should read: {error}"))?;
+        Ok(Self {
+            relative: relative.to_owned(),
+            text,
+        })
+    }
+
+    /// Wraps literal text for a unit test of a parser helper.
+    #[cfg(test)]
+    fn from_text(text: &str) -> Self {
+        Self {
+            relative: String::from("<test>"),
+            text: text.to_owned(),
+        }
+    }
+
+    /// Returns the file's path, for failure messages.
+    fn relative(&self) -> &str { &self.relative }
+
+    /// Returns the file's text.
+    fn as_str(&self) -> &str { &self.text }
+}
+
+/// Fails unless `source` contains `needle`.
 ///
 /// Every caller asserts a fact that must be present, so a renamed or moved
 /// file cannot make the contract pass by finding nothing.
-fn require_contains(haystack: &str, needle: &str, what: &str) -> Result<(), String> {
-    if haystack.contains(needle) {
+fn require_contains(source: &Source, needle: &str) -> Result<(), String> {
+    if source.as_str().contains(needle) {
         Ok(())
     } else {
-        Err(format!("{what} is missing: expected `{needle}`"))
+        Err(format!("{} is missing `{needle}`", source.relative()))
     }
 }
 
 #[test]
 fn the_manifest_declares_no_retired_feature() -> Result<(), String> {
-    let manifest = read("Cargo.toml")?;
+    let manifest = Source::read("Cargo.toml")?;
 
-    if manifest.contains(RETIRED_FEATURE) {
+    if manifest.as_str().contains(RETIRED_FEATURE) {
         return Err(format!(
             "Cargo.toml names `{RETIRED_FEATURE}`; the fake run modes must compile only under \
              cfg(test), so no build flag may enable them"
         ));
     }
-    require_contains(&manifest, "[package]", "the package manifest")?;
+    require_contains(&manifest, "[package]")?;
     Ok(())
 }
 
 #[test]
 fn the_fake_run_module_is_guarded_by_cfg_test_alone() -> Result<(), String> {
-    let source = read("src/main.rs")?;
+    let main = Source::read("src/main.rs")?;
 
-    require_contains(
-        &source,
-        &format!("#[cfg(test)]\nmod {FAKE_RUN_MODULE};"),
-        "the module declaration guard",
-    )?;
-    require_contains(
-        &source,
-        &format!("#[cfg(test)]\nuse {FAKE_RUN_MODULE}::"),
-        "the module import guard",
-    )?;
-    if source.contains(RETIRED_FEATURE) {
+    require_contains(&main, &format!("#[cfg(test)]\nmod {FAKE_RUN_MODULE};"))?;
+    if main.as_str().contains(RETIRED_FEATURE) {
         return Err(format!(
             "src/main.rs names `{RETIRED_FEATURE}`; the guard must be `#[cfg(test)]` alone"
         ));
     }
 
-    for (index, line) in source.lines().enumerate() {
-        let trimmed = line.trim_start();
-        let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
-        if is_condition && !trimmed.contains("test") {
-            return Err(format!(
-                "src/main.rs:{}: `{trimmed}` is not a test guard",
-                index + 1
-            ));
-        }
+    // The import and the dispatch may live in the command module that uses
+    // them, so both files are checked for test-only guards.
+    for relative in ["src/main.rs", "src/commands/run.rs"] {
+        require_test_guards(&Source::read(relative)?)?;
     }
     Ok(())
+}
+
+/// Fails unless every cfg condition and fake-module use in `source` is test-only.
+fn require_test_guards(source: &Source) -> Result<(), String> {
+    require_only_test_conditions(source).map_err(|index| {
+        let found = source
+            .as_str()
+            .lines()
+            .nth(index)
+            .map_or("", |line| line.trim_start());
+        format!(
+            "{}:{}: `{found}` is not a `cfg(test)` guard",
+            source.relative(),
+            index + 1
+        )
+    })?;
+    if source.as_str().contains(&format!("{FAKE_RUN_MODULE}::")) && !import_is_test_guarded(source)
+    {
+        return Err(format!(
+            "{}: `{FAKE_RUN_MODULE}::` is not attached to a `cfg(test)` item",
+            source.relative()
+        ));
+    }
+    Ok(())
+}
+
+/// Returns the line index of any non-test `cfg` condition, if there is one.
+fn require_only_test_conditions(source: &Source) -> Result<(), usize> {
+    source
+        .as_str()
+        .lines()
+        .enumerate()
+        .find_map(|(index, line)| {
+            let trimmed = line.trim_start();
+            let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
+            (is_condition && trimmed != "#[cfg(test)]").then_some(index)
+        })
+        .map_or(Ok(()), Err)
+}
+
+/// Reports whether every fake-module import is attached to `#[cfg(test)]`.
+fn import_is_test_guarded(source: &Source) -> bool {
+    let lines: Vec<&str> = source.as_str().lines().collect();
+    guarded_use_indices(&lines).is_some_and(|indices| {
+        indices
+            .into_iter()
+            .all(|index| use_line_is_test_guarded(&lines, index))
+    })
+}
+
+/// Returns the line indices that mention the fake module, if any do.
+fn guarded_use_indices(lines: &[&str]) -> Option<Vec<usize>> {
+    let marker = format!("{FAKE_RUN_MODULE}::");
+    let indices = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains(&marker))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if indices.is_empty() {
+        None
+    } else {
+        Some(indices)
+    }
+}
+
+/// Reports whether the use statement starting at `index` has a test guard.
+fn use_line_is_test_guarded(lines: &[&str], index: usize) -> bool {
+    let Some(start) = enclosing_use_start(lines, index) else {
+        return false;
+    };
+    guard_above(lines, start) == Some("#[cfg(test)]")
+}
+
+/// Finds the start of the `use` statement a reference at `index` belongs to.
+///
+/// Walking upwards is bounded by the previous item declaration, so a reference
+/// inside a function body is reported as unguarded rather than borrowed from an
+/// unrelated `use` further up the file.
+fn enclosing_use_start(lines: &[&str], index: usize) -> Option<usize> {
+    (0..=index)
+        .rev()
+        .find(|&start| {
+            let trimmed = lines.get(start).map_or("", |line| line.trim_start());
+            trimmed.starts_with("use ") || is_item_declaration(trimmed)
+        })
+        .filter(|&start| {
+            lines
+                .get(start)
+                .is_some_and(|line| line.trim_start().starts_with("use "))
+        })
+}
+
+/// Returns the trimmed attribute line immediately above `index`.
+fn guard_above<'a>(lines: &[&'a str], index: usize) -> Option<&'a str> {
+    index
+        .checked_sub(1)
+        .and_then(|guard_index| lines.get(guard_index))
+        .map(|guard_line| guard_line.trim())
+}
+
+/// Reports whether a trimmed line begins an item other than a `use`.
+///
+/// Visibility and item qualifiers are removed first, so `async fn`,
+/// `const fn`, `unsafe fn`, `extern "C" fn` and `pub(crate) fn` all count as
+/// boundaries. A reference inside such a function must therefore find its own
+/// guard rather than borrowing one from an earlier `use`.
+fn is_item_declaration(trimmed: &str) -> bool {
+    let mut text = trimmed;
+    if let Some(rest) = text.strip_prefix("pub(") {
+        let Some((_, tail)) = rest.split_once(')') else {
+            return false;
+        };
+        text = tail.trim_start();
+    } else if let Some(rest) = text.strip_prefix("pub ") {
+        text = rest.trim_start();
+    }
+    while let Some((qualifier, rest)) = text.split_once(' ') {
+        if !matches!(
+            qualifier,
+            "async" | "const" | "unsafe" | "extern" | "default"
+        ) {
+            break;
+        }
+        text = rest.trim_start();
+    }
+    [
+        "fn ", "impl ", "mod ", "trait ", "struct ", "enum ", "type ", "static ",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
+#[test]
+fn a_guarded_import_is_accepted() {
+    assert!(import_is_test_guarded(&Source::from_text(
+        "#[cfg(test)]\nuse crate::test_backdoors::run;\n"
+    )));
+}
+
+#[test]
+fn a_guarded_import_followed_by_a_function_reference_is_rejected() {
+    assert!(!import_is_test_guarded(&Source::from_text(concat!(
+        "#[cfg(test)]\n",
+        "use crate::test_backdoors::run;\n",
+        "fn helper() { test_backdoors::run(); }\n"
+    ))));
+}
+
+#[test]
+fn a_guarded_import_followed_by_an_async_function_reference_is_rejected() {
+    assert!(!import_is_test_guarded(&Source::from_text(concat!(
+        "#[cfg(test)]\n",
+        "use crate::test_backdoors::run;\n",
+        "async fn helper() { test_backdoors::run(); }\n"
+    ))));
 }
 
 /// Returns the source of `run_command` alone.
@@ -99,11 +270,13 @@ fn the_fake_run_module_is_guarded_by_cfg_test_alone() -> Result<(), String> {
 /// Scoping the guard search to the function is what stops an unrelated test
 /// guard elsewhere in the file from satisfying the check. The slice runs from
 /// the item to the next closing brace in column zero, which `cargo fmt` fixes.
-fn run_command_body(source: &str) -> Result<&str, String> {
+fn run_command_body(source: &Source) -> Result<&str, String> {
     let start = source
+        .as_str()
         .find("async fn run_command(")
         .ok_or_else(|| String::from("the run entry point is missing"))?;
     let item = source
+        .as_str()
         .get(start..)
         .ok_or_else(|| format!("the run entry point at byte {start} is not addressable"))?;
     let end = item
@@ -115,7 +288,9 @@ fn run_command_body(source: &str) -> Result<&str, String> {
 
 #[test]
 fn the_fake_dispatch_sits_behind_a_test_guard() -> Result<(), String> {
-    let source = read("src/main.rs")?;
+    // The run entry point lives in its command module; the binary root keeps
+    // the module guard and the hook.
+    let source = Source::read("src/commands/run.rs")?;
     let body = run_command_body(&source)?;
 
     let sites = body.matches(DISPATCH_CALL).count();

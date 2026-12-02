@@ -36,6 +36,7 @@ struct State {
     preflight_calls: u32,
     destroy_calls: u32,
     record_boot_volume: bool,
+    cancel_on_ready: Option<mriya::Cancellation>,
 }
 
 impl ScriptedBackend {
@@ -59,6 +60,14 @@ impl ScriptedBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .record_boot_volume = true;
+    }
+
+    /// Cancels `cancellation` when the readiness wait succeeds.
+    pub fn cancel_on_ready(&self, cancellation: mriya::Cancellation) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancel_on_ready = Some(cancellation);
     }
 
     pub fn preflight_calls(&self) -> u32 {
@@ -126,6 +135,7 @@ impl Backend for ScriptedBackend {
                         size_bytes: plan.size_bytes,
                     },
                 }),
+                provisioned: None,
             })
         })
     }
@@ -135,6 +145,15 @@ impl Backend for ScriptedBackend {
         _handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
         Box::pin(async move {
+            let cancellation = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .cancel_on_ready
+                .clone();
+            if let Some(flag) = cancellation {
+                flag.cancel();
+            }
             Ok(InstanceNetworking {
                 public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
                 ssh_port: 22,

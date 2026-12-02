@@ -7,109 +7,47 @@
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
-use camino::Utf8Path;
-use thiserror::Error;
-
+mod builder;
+mod compare;
+mod compare_finish;
+mod compare_prepare;
+mod compare_support;
+mod error;
+mod gate;
+pub mod host;
 mod lifecycle;
 mod observation;
 mod phases;
+mod prepare;
+pub mod record;
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod record_tests;
+mod schedule;
+mod teardown_note;
+mod types;
+
+pub use compare::{PairedArm, PairedOutcome, PairedRequest};
+pub use error::RunError;
+pub use gate::{Cancellation, RunGate, RunStop};
+pub use host::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};
+pub use record::RunRecorder;
+pub use schedule::{PairedArmSchedule, ScheduledInvocation};
+pub use types::{ObservedRun, RunInputs};
+pub(crate) use types::{RunPhase, VolumePhase};
 
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
-    bench::observe::{NoopObserver, RunObserver},
+    backend::{Backend, InstanceHandle, InstanceRequest},
+    bench::observe::RunObserver,
+    provenance::RunStatus,
     provisioning::ProvisioningReporter,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    sync::{CommandRunner, RemoteCommandOutput, Syncer},
 };
 
 /// Delay between checks for the cloud-init completion marker.
 const CLOUD_INIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Total time to wait for cloud-init to finish (ten minutes).
 const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// The inputs one run's phases need after readiness is established.
-///
-/// Grouped so the phase sequence takes one argument rather than five, and so a
-/// future phase cannot be added without deciding what it needs.
-struct RunPhase<'a> {
-    /// The instance the phases act on.
-    handle: &'a InstanceHandle,
-    /// How to reach it.
-    networking: &'a InstanceNetworking,
-    /// The request that created it.
-    request: &'a InstanceRequest,
-    /// The workspace to synchronize.
-    source: &'a Utf8Path,
-    /// The command to run.
-    remote_command: &'a str,
-}
-
-/// The result of a run that also ran the optional benchmark probes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObservedRun {
-    /// The workload's own output, exactly as [`RunOrchestrator::execute`]
-    /// returns it.
-    pub output: RemoteCommandOutput,
-    /// Standard output of the pre-workload hook, when one was configured.
-    pub pre_stdout: Option<String>,
-    /// Standard output of the post-workload hook, when one was configured.
-    pub post_stdout: Option<String>,
-}
-
-/// Errors surfaced while performing a remote run.
-#[derive(Debug, Error)]
-pub enum RunError<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// Raised when provisioning a new instance fails.
-    #[error("failed to create instance: {0}")]
-    Provision(#[source] BackendError),
-    /// Raised when the instance does not become reachable over SSH.
-    #[error("instance did not become ready: {message}")]
-    Wait {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Provider-specific error.
-        #[source]
-        source: BackendError,
-    },
-    /// Raised when cloud-init provisioning does not complete.
-    #[error("instance provisioning did not complete: {message}")]
-    Provisioning {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when cloud-init provisioning does not complete before the timeout.
-    #[error("instance provisioning did not complete: {message}")]
-    ProvisioningTimeout {
-        /// Human-readable description of the failure.
-        message: String,
-    },
-    /// Raised when workspace synchronization fails.
-    #[error("workspace sync failed: {message}")]
-    Sync {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when the remote command fails to start.
-    #[error("remote command failed to start: {message}")]
-    Remote {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when teardown fails after the primary operation succeeded.
-    #[error("failed to destroy instance: {0}")]
-    Teardown(#[source] BackendError),
-}
 
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
@@ -123,7 +61,7 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     cloud_init_wait_timeout: Duration,
     /// Receives the phase timings of each run.
     ///
-    /// Defaults to [`NoopObserver`], so a caller that does not ask for
+    /// Defaults to [`crate::bench::observe::NoopObserver`], so a caller that does not ask for
     /// observation gets the same behaviour, the same return values, and the
     /// same phase order as before this field existed.
     observer: Box<dyn RunObserver>,
@@ -140,22 +78,16 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// `None` by default, so an orchestrator built without a reporter keeps
     /// the same silent behaviour.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
-}
-
-impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
-where
-    B: std::fmt::Debug,
-    R: CommandRunner + std::fmt::Debug,
-{
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("RunOrchestrator")
-            .field("backend", &self.backend)
-            .field("syncer", &self.syncer)
-            .field("cloud_init_poll_interval", &self.cloud_init_poll_interval)
-            .field("cloud_init_wait_timeout", &self.cloud_init_wait_timeout)
-            .finish_non_exhaustive()
-    }
+    /// The declared lifetime and cancellation state for this run.
+    ///
+    /// The default gate never stops, so a benchmark or test orchestrator that
+    /// does not declare a lifetime keeps its previous behaviour.
+    gate: RunGate,
+    /// Wall-clock source for every timestamp the run records.
+    ///
+    /// Production uses the system clock; a test can supply a fixed source so
+    /// it asserts the value a manifest carries rather than only its presence.
+    clock: &'static dyn crate::provenance::Clock,
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -164,20 +96,20 @@ where
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Creates a new orchestrator.
+    /// Installs the declared lifetime and cancellation state for this run.
+    ///
+    /// For example, a gate whose deadline is ten minutes away stops the run
+    /// before the next lifecycle step once that deadline passes, and a gate
+    /// whose cancellation flag is set stops it at the same point.
     #[must_use]
-    pub fn new(backend: B, syncer: Syncer<R>) -> Self {
-        Self {
-            backend,
-            syncer,
-            cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
-            cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
-            observer: Box::new(NoopObserver),
-            pre_workload_command: None,
-            post_workload_command: None,
-            reporter: None,
-        }
+    pub fn with_gate(mut self, gate: RunGate) -> Self {
+        self.gate = gate;
+        self
     }
+
+    /// Returns the gate this orchestrator consults.
+    #[must_use]
+    pub const fn gate(&self) -> &RunGate { &self.gate }
 
     /// Sets a remote command to run immediately before the workload.
     ///
@@ -272,13 +204,22 @@ where
     /// synchronization, remote execution, or teardown fail.
     pub async fn execute(
         &self,
-        request: &InstanceRequest,
-        source: &Utf8Path,
-        remote_command: &str,
+        inputs: &RunInputs<'_>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        self.execute_observed(request, source, remote_command)
-            .await
-            .map(|observed| observed.output)
+        let observed = self.execute_observed(inputs).await?;
+        match observed.output.wrapper {
+            crate::sync::WrapperOutcome::DeadlineExceeded => {
+                let stop = self.gate.stop().unwrap_or(RunStop::Expired);
+                return Err(stop.into_error(stop.message("during the workload")));
+            }
+            crate::sync::WrapperOutcome::WrapperFailed => {
+                return Err(RunError::WrapperFailed {
+                    message: String::from("the guest deadline wrapper could not run the workload"),
+                });
+            }
+            crate::sync::WrapperOutcome::WorkloadFinished => {}
+        }
+        Ok(observed.output)
     }
 
     /// Runs the workflow and returns the workload output with the two optional
@@ -296,96 +237,138 @@ where
     /// benchmark that could not measure the guest has not measured the run.
     pub async fn execute_observed(
         &self,
-        request: &InstanceRequest,
-        source: &Utf8Path,
-        remote_command: &str,
+        inputs: &RunInputs<'_>,
     ) -> Result<ObservedRun, RunError<B::Error>> {
-        let (handle, observed) = self.execute_phases(request, source, remote_command).await?;
-        self.teardown_observed(handle).await?;
-        Ok(observed)
+        self.execute_inner(inputs, None).await
     }
 
-    /// Runs every phase between readiness and teardown.
+    /// Runs the workflow while recording its facts into `recorder`.
     ///
-    /// Split from [`RunOrchestrator::execute_observed`] so the sequence reads
-    /// as one list of phases and each failure path is named in one place.
-    async fn prepare_and_run(
+    /// The record is populated as each fact becomes known, and the final
+    /// outcome is written on both success and failure. The orchestrator does
+    /// not persist the manifest: the caller owns the path and writes it after
+    /// this returns, so a filesystem failure cannot change the run's result.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunError`] for the same reasons
+    /// [`RunOrchestrator::execute`] does.
+    pub async fn execute_recorded(
         &self,
-        phase: &RunPhase<'_>,
-    ) -> Result<ObservedRun, RunError<B::Error>> {
-        self.mount_volume_if_needed(phase.handle, phase.networking, phase.request)
-            .await?;
-        let dest = self.syncer.destination_for(phase.networking);
-        self.sync_or_destroy(phase.handle, phase.source, &dest)
-            .await?;
-        if phase.request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(phase.handle, phase.networking)
-                .await?;
+        inputs: &RunInputs<'_>,
+        recorder: &mut RunRecorder<'_>,
+    ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
+        recorder.record_request(inputs.request, self.syncer.config(), |kind| {
+            self.backend.volume_type_name(kind)
+        });
+        if let Some(stop) = self.gate.stop() {
+            let message = stop.message("before provisioning");
+            recorder.finish(
+                crate::provenance::OutcomeRecord::new(stop.status(), None, Some(message.clone())),
+                self.clock,
+            );
+            return Err(stop.into_error(message));
         }
-        let pre_stdout = self
-            .run_hook_or_destroy(
-                phase.handle,
-                phase.networking,
-                self.pre_workload_command.as_deref(),
-            )
-            .await?;
-        let output = self
-            .run_remote_or_destroy(phase.handle, phase.networking, phase.remote_command)
-            .await?;
-        let post_stdout = self
-            .run_hook_or_destroy(
-                phase.handle,
-                phase.networking,
-                self.post_workload_command.as_deref(),
-            )
-            .await?;
-        Ok(ObservedRun {
-            output,
-            pre_stdout,
-            post_stdout,
-        })
-    }
-
-    /// Runs an optional hook command, destroying the instance if it cannot run.
-    ///
-    /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip.
-    async fn run_hook_or_destroy(
-        &self,
-        handle: &InstanceHandle,
-        networking: &InstanceNetworking,
-        hook: Option<&str>,
-    ) -> Result<Option<String>, RunError<B::Error>> {
-        let Some(command) = hook else {
-            return Ok(None);
-        };
-        match self.syncer.run_remote_raw(networking, command) {
-            // A hook that exits non-zero has not done its job: its output may
-            // be a partial probe or no probe at all, and a benchmark must not
-            // record a measurement the hook did not make.
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
+        match self.execute_inner(inputs, Some(&mut *recorder)).await {
+            Ok(observed) => {
+                // The bounded wrapper reports its own outcome separately from
+                // the workload's status, so neither a deadline stop nor a
+                // wrapper failure is recorded as the workload's failure.
+                if let Some(error) = self.record_wrapper_outcome(recorder, &observed.output) {
+                    return Err(error);
+                }
+                let exit_code = observed.output.exit_code;
+                let status = if exit_code == Some(0) {
+                    RunStatus::Completed
+                } else {
+                    RunStatus::CommandFailed
                 };
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(status, exit_code, None),
+                    self.clock,
+                );
+                Ok(observed.output)
             }
             Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
+                let status = err.status();
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        status,
+                        None,
+                        Some(err.manifest_message()),
+                    ),
+                    self.clock,
+                );
+                Err(err)
+            }
+        }
+    }
+
+    /// Records the wrapper's own outcome, returning the error it implies.
+    ///
+    /// A workload result leaves no error; a deadline stop or wrapper failure
+    /// is recorded against the run and returned so the caller does not report
+    /// the wrapper's sentinel as the workload's exit status.
+    fn record_wrapper_outcome(
+        &self,
+        recorder: &mut RunRecorder<'_>,
+        output: &RemoteCommandOutput,
+    ) -> Option<RunError<B::Error>> {
+        match output.wrapper {
+            crate::sync::WrapperOutcome::WorkloadFinished => None,
+            crate::sync::WrapperOutcome::DeadlineExceeded => {
+                let stop = self.gate.stop().unwrap_or(RunStop::Expired);
+                let message = stop.message("during the workload");
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        stop.status(),
+                        Some(1),
+                        Some(message.clone()),
+                    ),
+                    self.clock,
+                );
+                Some(stop.into_error(message))
+            }
+            crate::sync::WrapperOutcome::WrapperFailed => {
+                let message = String::from(crate::run::error::WRAPPER_FAILED_REASON);
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        RunStatus::Failed,
+                        None,
+                        Some(message.clone()),
+                    ),
+                    self.clock,
+                );
+                Some(RunError::WrapperFailed { message })
+            }
+        }
+    }
+
+    /// Runs the phases and tears down, optionally recording both halves.
+    async fn execute_inner(
+        &self,
+        inputs: &RunInputs<'_>,
+        mut recorder: Option<&mut RunRecorder<'_>>,
+    ) -> Result<ObservedRun, RunError<B::Error>> {
+        let (handle, observed) = self
+            .execute_phases_inner(inputs, recorder.as_deref_mut())
+            .await?;
+        match self.teardown_observed(handle).await {
+            Ok(()) => {
+                if let Some(active) = recorder.as_deref_mut() {
+                    active.record_teardown(true, None, self.clock);
+                }
+                Ok(observed)
+            }
+            Err(err) => {
+                // Provider text stays out of the manifest; the operator still
+                // sees it on stderr.
+                teardown_note::report_teardown_failure(&err);
+                let note = String::from(crate::run::error::TEARDOWN_FAILED_NOTE);
+                if let Some(active) = recorder {
+                    active.record_teardown(false, Some(note), self.clock);
+                }
+                Err(teardown_note::teardown_failure_error(err, &observed.output))
             }
         }
     }

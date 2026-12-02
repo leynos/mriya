@@ -220,6 +220,7 @@ fn scaleway_with_volume_id(volume_id: Option<&str>) -> mriya::ScalewayConfig {
         default_volume_id: volume_id.map(str::to_owned),
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 

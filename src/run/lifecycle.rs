@@ -4,11 +4,9 @@
 //! needs both halves as separate steps. The ordinary `execute_observed` path
 //! keeps them together.
 
-use camino::Utf8Path;
-
-use super::{ObservedRun, RunError, RunOrchestrator, RunPhase};
+use super::{ObservedRun, RunError, RunInputs, RunOrchestrator, RunPhase, RunRecorder, probe_host};
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceRequest},
+    backend::{Backend, InstanceHandle},
     bench::record::PhaseKind,
     sync::CommandRunner,
 };
@@ -32,24 +30,74 @@ where
     /// does.
     pub async fn execute_phases(
         &self,
-        request: &InstanceRequest,
-        source: &Utf8Path,
-        remote_command: &str,
+        inputs: &RunInputs<'_>,
     ) -> Result<(InstanceHandle, ObservedRun), RunError<B::Error>> {
+        self.execute_phases_inner(inputs, None).await
+    }
+
+    /// Runs the phases while recording the facts each one establishes.
+    ///
+    /// Ordinary callers pass `None` and make exactly the remote calls they
+    /// always did. A recording caller gets the created instance identity, the
+    /// host probe and the workload invocation.
+    pub(super) async fn execute_phases_inner(
+        &self,
+        inputs: &RunInputs<'_>,
+        mut recorder: Option<&mut RunRecorder<'_>>,
+    ) -> Result<(InstanceHandle, ObservedRun), RunError<B::Error>> {
+        if let Some(stop) = self.gate.stop() {
+            return Err(stop.into_error(stop.message("before provisioning")));
+        }
         let handle = self
-            .observe_async(PhaseKind::Allocate, self.backend.create(request))
+            .observe_async(PhaseKind::Allocate, self.backend.create(inputs.request))
             .await
             .map_err(RunError::Provision)?;
-        self.report_created(&handle, request);
-        let networking = self.wait_for_ready_or_destroy(&handle).await?;
+        self.report_created(&handle, inputs.request);
+        if let Some(active) = recorder.as_deref_mut() {
+            active.record_created(&handle, |kind| self.backend.volume_type_name(kind));
+        }
+        if let Some(stop) = self.gate.stop() {
+            let message = self
+                .destroy_with_note(
+                    &handle,
+                    &stop.message("after provisioning"),
+                    recorder.as_deref_mut(),
+                )
+                .await;
+            return Err(stop.into_error(message));
+        }
+        let networking = self
+            .wait_for_ready_or_destroy(&handle, recorder.as_deref_mut())
+            .await?;
+        // Readiness is a fact the moment the wait succeeds, so it is recorded
+        // before a stop check or the probe can delay it.
+        if let Some(active) = recorder.as_deref_mut() {
+            active.record_ready(self.clock);
+        }
+        // A signal during readiness must not be followed by a host probe.
+        if let Some(stop) = self.gate.stop() {
+            let message = self
+                .destroy_with_note(
+                    &handle,
+                    &stop.message("after readiness"),
+                    recorder.as_deref_mut(),
+                )
+                .await;
+            return Err(stop.into_error(message));
+        }
+        if let Some(active) = recorder.as_deref_mut() {
+            let probe = probe_host(&self.syncer, &networking);
+            active.record_host(&probe);
+        }
         let phase = RunPhase {
             handle: &handle,
             networking: &networking,
-            request,
-            source,
-            remote_command,
+            request: inputs.request,
+            source: inputs.source,
+            remote_command: inputs.remote_command,
+            sync_exact: inputs.staged,
         };
-        let observed = self.prepare_and_run(&phase).await?;
+        let observed = self.prepare_and_run(&phase, recorder).await?;
         Ok((handle, observed))
     }
 
