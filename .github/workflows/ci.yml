@@ -106,6 +106,12 @@ jobs:
         with:
           install-mold: 'false'
           expect-cache: any
+      - name: Record the macOS environment
+        # The ACL tests depend on the native ACL API and the root filesystem's
+        # ACL support, so record the image evidence they ran against.
+        run: |
+          sw_vers
+          mount | grep ' on / '
       - name: Test the macOS access-control path
         run: cargo test --lib config_store::tests::macos_acl -- --nocapture
 
