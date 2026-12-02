@@ -627,10 +627,11 @@ distinct boundary, and each publishes only what its parent needs:
   `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
   `src/run/mount/classification.rs` translates the adapter's typed outcome: a
   tolerated failure is recorded on the phase with its status and stderr, while
-  a transport failure destroys the instance. The SSH status contract belongs to
-  the sync adapter: `src/sync/remote_command.rs` builds the payload and its
-  255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies the completed
-  call into `CacheMountOutcome`. The run layer never matches a raw status.
+  a transport failure attempts to destroy the instance, appending any teardown
+  failure to the error. The SSH status contract belongs to the sync adapter:
+  `src/sync/remote_command.rs` builds the payload and its 255-to-1 rewrite, and
+  `src/sync/mount_outcome.rs` classifies the completed call into
+  `CacheMountOutcome`. The run layer never matches a raw status.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit, leaving

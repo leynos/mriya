@@ -188,7 +188,8 @@ provisioning) that will guide subsequent optimizations.
   `sudo mount /dev/vdb /mriya`, mapping a remote 255 to 1 so SSH's reserved
   status stays unambiguous. Mount stderr is not suppressed. An ordinary
   non-zero mount status degrades gracefully; a 255 or missing status is a
-  transport failure that aborts the run and destroys the instance.
+  transport failure that aborts the run and attempts to destroy the instance,
+  appending any teardown failure to the error.
 - Device path `/dev/vdb` is used because Scaleway assigns block devices
   sequentially: root at `/dev/vda`, first additional volume at `/dev/vdb`.
 - Add `volume_mount_path` to `SyncConfig` (default `/mriya`) to allow
@@ -363,8 +364,9 @@ proceed into rsync and fail with `Permission denied (publickey)`.
   `Syncer::mount_cache` returns a typed `CacheMountOutcome`, and a remote 255
   is mapped to 1 in the remote payload so the SSH client's reserved status
   remains unambiguous. Ordinary non-zero mount statuses are best-effort; 255 or
-  a missing status aborts the run and destroys the instance. The run layer
-  observes the typed outcome and never matches a raw SSH status.
+  a missing status aborts the run and attempts to destroy the instance,
+  appending any teardown failure to the error. The run layer observes the typed
+  outcome and never matches a raw SSH status.
 
 The resulting provisioning order is:
 
