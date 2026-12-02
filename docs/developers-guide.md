@@ -300,6 +300,11 @@ item only one suite needs belongs in that suite.
   `instance_overrides` suites both need beyond that: the step-parameter
   newtypes and `check_run_failed_with`, whose failure message reports both
   streams so a run that fails before writing to stderr still explains itself.
+- `src/config_store/test_support.rs` holds the shared store fixtures: a
+  temporary `ConfigFixture`, discovery pinned to that directory, and
+  `store_selecting`, which injects an explicit selector. The unit suites use
+  them so a developer's `MRIYA_CONFIG_PATH` or XDG directories cannot redirect
+  a store write.
 - `tests/common/operand_source.rs` supplies the option-shaped source fixture
   (`option_shaped_source`, `OptionShapedSource`) and the operand-terminator
   assertions (`assert_operands_follow_terminator` and
@@ -452,6 +457,15 @@ distinct boundary, and each publishes only what its parent needs:
   are reachable from the real run path, unlike the test-backdoor scaffolding
   below, so they are **not** listed in `.cargo/mutants.toml`: an exclusion
   there would hide mutants a production path can reach.
+
+- `src/config_diagnostics.rs` renders configuration load errors for the
+  binary-facing loaders. `render_without_cli_routes` rebuilds a
+  `MissingRequiredValues` report without its command-line routes, because the
+  handwritten `run`/`init` parser does not accept the derived flags.
+  `ScalewayConfig`, `SyncConfig`, and `InitConfig::load_without_cli_args` call
+  it; `load_from_sources` keeps the full report for library callers that parse
+  the derived flags. Keeping the filter crate-private leaves the public loading
+  surface unchanged.
 
 - `src/scaleway/lifecycle/user_data.rs` owns the separate cloud-init upload.
   It sends the caller's payload verbatim with `Content-Type: text/plain` to the

@@ -1032,6 +1032,12 @@ setup required for caching.
 - Use OrthoConfig discovery with `mriya.toml` (overridable via
   `MRIYA_CONFIG_PATH`) so `mriya init` updates the same configuration file
   consumed by `mriya run`.
+- A non-empty `MRIYA_CONFIG_PATH` is a required selector: a missing,
+  unreadable, malformed, or drive-relative file fails the load, while an unset
+  or empty value uses discovery. `ConfigStore` takes its write target from the
+  first loaded discovery layer and refuses to write when a failed automatic
+  candidate would otherwise be overwritten. See
+  [the v0.12.0 migration notes](ortho-config-v0-12-0-migration-notes.md).
 - Provision a short-lived formatter instance and run
   `mkfs.ext4 -F /dev/disk/by-id/scsi-0SCW_BSSD_<volume-id>` over SSH. User
   cloud-init is not passed through to avoid unintended side effects during

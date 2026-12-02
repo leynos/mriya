@@ -1,7 +1,8 @@
 # OrthoConfig user's guide
 
-> Navigation edition: relative links are rewritten for this repository. The
-> byte-identical upstream snapshot is
+> Navigation edition: relative links are rewritten for this repository and the
+> example snippets remain upstream content, exercised by the OrthoConfig test
+> suite at the imported commit. The byte-identical upstream snapshot is
 > [ortho-config-users-guide.md](ortho-config-users-guide.md).
 
 Configuration should not be the hardest part of writing a command-line
@@ -16,8 +17,9 @@ from Rust to a file, an environment variable, and a flag. If the application
 already uses OrthoConfig, start with the
 [v0.12.0 migration guide](v0-12-0-migration-guide.md).
 
-The test suite reads the examples from this guide so that changes to the
-published code, data and command output are checked against the implementation.
+The OrthoConfig test suite reads the examples from this guide so that changes
+to the published code, data and command output are checked against the
+implementation.
 
 ## Find the right section
 

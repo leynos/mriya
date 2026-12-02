@@ -156,8 +156,10 @@ locations; blank values remain rejected.
 - `VolumeIdSource` is new: `None`, `File`, or
   `Environment { variable, value }`, where an empty `value` means the variable
   was present but blank.
-- `ConfigStoreError` gains `UnsupportedFormat { path, format }`; add a match
-  arm to exhaustive matches.
+- `ConfigStoreError` gains `UnsupportedFormat { path, format }`;
+  `Selection { message }`, for a failed explicit selector or a broken automatic
+  candidate that no layer superseded; and `NonUtf8Path`, for a selected path
+  the store cannot edit as UTF-8. Add match arms to exhaustive matches.
 - `InitError` gains `EnvironmentVolumeIdSource { variable, value }`,
   `BlankVolumeIdSource { variable }`,
   `FileVolumeAlreadyConfigured { volume_id }`, and

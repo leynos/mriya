@@ -473,7 +473,9 @@ at the time, the unmodified revision failed earlier, at server creation.
 with an error naming the file and its format. Supply a `mriya.toml`. If
 `MRIYA_CONFIG_PATH` points at the rejected file, update or unset that override
 as well: while it stays in place, discovery keeps selecting the non-TOML file
-and the command refuses again.
+and the command refuses again. A selected path that is not valid UTF-8 is
+refused as well: `mriya init` reports the error and leaves the project file
+untouched.
 
 `mriya init` is intended to create and format a volume in the configured zone
 and write the new volume ID into `mriya.toml`, but its creation call does not

@@ -226,6 +226,12 @@ covers prose imports, guides, and notes.
   `docs/migration-0.2.0.md#required-configuration-selectors-and-diagnostics`;
   the property-test recommendation is declined in the Verification plan with
   the finite-branch rationale.
+- [x] (2026-12-02 19:33Z) The formal CodeRabbit review required public-surface
+  documentation. Added the `ConfigStoreError` variants to the 0.2.0 library API
+  notes, the `mriya init` UTF-8 refusal, `config_diagnostics.rs` and the store
+  fixtures to the developers' guide, and the selector decision to the technical
+  design. Three notes about upstream examples in the relocated guide are
+  disposed as outside the snapshot's scope.
 - [ ] `EP-M4` Commit and push the follow-up fixes, obtain the final assessment
   confirmations, mark the PR ready, and merge.
 
@@ -354,7 +360,7 @@ covers prose imports, guides, and notes.
   Rationale: the CodeRabbit agent reviews required navigable editions of both
   relocated guides so their relative links resolve in this repository. The
   users' guide edition is 3416 lines and the migration edition 384; the final
-  non-ExecPlan documentation diff measures 5907 net lines, still dominated by
+  non-ExecPlan documentation diff measures 5933 net lines, still dominated by
   the byte-for-byte imports. (The ExecPlan itself is excluded from the budget.)
   The editions duplicate prose by design, are labelled as navigation editions,
   and leave the snapshots and their SHA-256 digests unchanged. Date/Author:
