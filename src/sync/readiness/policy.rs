@@ -14,10 +14,10 @@ pub const DEFAULT_SSH_READINESS_TIMEOUT: Duration = crate::readiness::DEFAULT_RE
 /// Timing for the authenticated readiness gate.
 ///
 /// The defaults use the same 300-second budget and five-second interval as the
-/// Scaleway backend's TCP readiness settings, but the gate receives that budget
-/// in addition to the TCP pre-gate. A TCP probe that finishes early simply
-/// leaves the whole 300 seconds to authentication, so the combined readiness
-/// phase can last longer than either wait alone.
+/// Scaleway backend's TCP readiness settings. A workflow starts one budget
+/// before the backend readiness wait and passes what remains to this policy, so
+/// the TCP and authentication steps share the budget rather than each spending
+/// a full one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SshReadinessPolicy {
     /// Delay between probes.

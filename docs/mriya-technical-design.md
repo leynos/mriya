@@ -183,13 +183,16 @@ provisioning) that will guide subsequent optimizations.
   instance builder. The request updates the server's volumes map, preserving
   the root volume at index "0" and adding the cache volume at index "1".
 - Mount the volume after authenticated SSH is available, using a payload that
-  reports the mount's own status: it exits 0 when the path is already a mount
-  point, otherwise it creates the mount point and runs
-  `sudo mount /dev/vdb /mriya`, mapping a remote 255 to 1 so SSH's reserved
-  status stays unambiguous. Mount stderr is not suppressed. An ordinary
-  non-zero mount status degrades gracefully; a 255 or missing status is a
-  transport failure that aborts the run and attempts to destroy the instance,
-  appending any teardown failure to the error.
+  reports the final mount-state result: it exits 0 when the path is a mount
+  point afterwards (including when it already was), otherwise it creates the
+  mount point and runs `sudo mount /dev/vdb /mriya`, then checks the path
+  again. A mount that fails and leaves the path unmounted reports its own
+  failure status, while a mount that reports success but leaves the path
+  unmounted reports 1. A remote 255 is mapped to 1 so SSH's reserved status
+  stays unambiguous. Mount stderr is not suppressed. An ordinary non-zero mount
+  status degrades gracefully; a 255 or missing status is a transport failure
+  that aborts the run and attempts to destroy the instance, appending any
+  teardown failure to the error.
 - Device path `/dev/vdb` is used because Scaleway assigns block devices
   sequentially: root at `/dev/vda`, first additional volume at `/dev/vdb`.
 - Add `volume_mount_path` to `SyncConfig` (default `/mriya`) to allow
@@ -350,11 +353,13 @@ proceed into rsync and fail with `Permission denied (publickey)`.
 - Add one authenticated gate at the orchestrator layer, after backend readiness
   and before any remote work. It runs `true` as the configured user and treats
   only exit status 0 as ready.
-- Bound the gate by one absolute deadline: 300 seconds, probing every five
-  seconds, matching the TCP settings. A probe is bounded by the remaining
-  budget when the runner honours per-call deadlines; a runner that ignores them
-  can outlive the deadline, and the gate rejects that late result. No probe
-  starts after the deadline.
+- Start one absolute 300-second bootstrap deadline before the backend's
+  public-IP and TCP waits. Authentication receives only what remains of it,
+  probes every five seconds, and stops when it expires, so a host cannot spend
+  a full TCP budget and then a second full budget on authentication. A probe is
+  bounded by the remaining budget when the runner honours per-call deadlines; a
+  runner that ignores them can outlive the deadline, and the gate rejects that
+  late result. No probe starts after the deadline.
 - Retry every completed non-zero probe, including status 255. Report a timeout
   with the user, host, port, identity, attempt count, and last status and
   stderr.
@@ -378,15 +383,18 @@ sequenceDiagram
     O->>B: create(request)
     B-->>O: handle
     O->>B: wait_for_ready(handle)
-    loop TCP accepts or 300 s
+    loop TCP accepts or remaining budget
         B->>H: connect to ssh_port
     end
     B-->>O: networking
-    loop authenticated or 300 s
+    loop authenticated or remaining budget
         O->>H: ssh user@host true
         H-->>O: exit status
     end
-    O->>H: mount cache volume (best effort)
+    break SSH transport failure (255 or no status)
+        O->>B: destroy(handle)
+    end
+    O->>H: mount cache volume (ordinary failures best effort)
     O->>H: rsync workspace
     O->>H: optional cloud-init wait
     O->>H: remote command

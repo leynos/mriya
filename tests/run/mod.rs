@@ -11,5 +11,6 @@ mod mount_observation;
 mod reporting;
 mod rsync_operands;
 mod scenarios;
+mod shared_readiness_budget;
 mod test_doubles;
 mod test_helpers;

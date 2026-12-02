@@ -234,10 +234,11 @@ that records the volume-ID scan exception.
 - `mriya run` and `mriya init` now require authentication, not just a listening
   SSH port. After the TCP readiness wait they run `true` as the configured
   `ssh_user`, presenting `ssh_identity_file` or SSH's default identities, and
-  retry every five seconds inside a 300-second deadline. A host that accepts
-  TCP before its key is installed therefore no longer proceeds into rsync and
-  fails with `Permission denied (publickey)`. A timeout names the user, host,
-  port, identity, attempt count, and last status and stderr, and destroys the
+  retry every five seconds inside the remainder of a 300-second bootstrap
+  budget that starts before the backend readiness wait. A host that accepts TCP
+  before its key is installed therefore no longer proceeds into rsync and fails
+  with `Permission denied (publickey)`. A timeout names the user, host, port,
+  identity, attempt count, and last status and stderr, and destroys the
   instance or helper.
 - A cache mount that completes with a non-zero status below 255 remains
   best-effort: the run continues without the cache and reports the

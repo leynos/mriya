@@ -6,6 +6,7 @@
 use std::{
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use mriya::{
@@ -33,6 +34,7 @@ pub struct ScriptedBackend {
 #[derive(Debug, Default)]
 struct State {
     fail_on_destroy: bool,
+    wait_delay: Option<Duration>,
     preflight_calls: u32,
     destroy_calls: u32,
     record_boot_volume: bool,
@@ -43,6 +45,14 @@ impl ScriptedBackend {
         Self {
             state: Arc::new(Mutex::new(State::default())),
         }
+    }
+
+    /// Delays the TCP readiness wait, modelling a slow pre-gate.
+    pub fn delay_wait(&self, delay: Duration) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wait_delay = Some(delay);
     }
 
     pub fn fail_on_destroy(&self) {
@@ -135,6 +145,14 @@ impl Backend for ScriptedBackend {
         _handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
         Box::pin(async move {
+            let delay = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .wait_delay;
+            if let Some(pause) = delay {
+                tokio::time::sleep(pause).await;
+            }
             Ok(InstanceNetworking {
                 public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
                 ssh_port: 22,

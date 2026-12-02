@@ -62,17 +62,20 @@ where
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
         let readiness = self
             .observe_async(PhaseKind::Bootstrap, async {
+                // One budget covers the TCP pre-gate and authentication, so a
+                // host cannot spend the TCP budget and then a second one on
+                // authentication.
+                let bootstrap_started = tokio::time::Instant::now();
                 let networking = self
                     .backend
                     .wait_for_ready(handle)
                     .await
                     .map_err(ReadinessFailure::Backend)?;
+                let remaining = self
+                    .access_readiness
+                    .remaining_after(bootstrap_started.elapsed());
                 self.syncer
-                    .wait_for_authenticated_ssh_with_env(
-                        &networking,
-                        self.access_readiness,
-                        self.env.as_ref(),
-                    )
+                    .wait_for_authenticated_ssh_with_env(&networking, remaining, self.env.as_ref())
                     .await
                     .map_err(ReadinessFailure::Authentication)?;
                 Ok::<InstanceNetworking, ReadinessFailure<B::Error>>(networking)

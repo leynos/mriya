@@ -73,6 +73,16 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     env: Box<dyn Env>,
 }
 
+/// The inputs the authentication step needs after the TCP wait.
+struct AuthenticationStep<'a> {
+    /// How to reach the helper instance.
+    networking: &'a InstanceNetworking,
+    /// Cache volume the helper holds, to detach on failure.
+    volume_id: &'a str,
+    /// Time left in the shared bootstrap budget.
+    readiness: AccessReadiness,
+}
+
 impl<B, R, W> InitOrchestrator<B, R, W>
 where
     B: Backend + VolumeBackend,
@@ -246,9 +256,22 @@ where
             reporter.instance_created(&handle, instance_request.volume_id.as_deref());
         }
 
+        // One budget covers the TCP pre-gate and authentication, so a helper
+        // cannot spend the TCP budget and then a second one on authentication.
+        let bootstrap_started = tokio::time::Instant::now();
         let networking = self.wait_for_tcp_ready_or_destroy(&handle).await?;
-        self.wait_for_authenticated_ssh_or_destroy(&handle, &networking, &volume.id)
-            .await?;
+        let remaining = self
+            .access_readiness
+            .remaining_after(bootstrap_started.elapsed());
+        self.wait_for_authenticated_ssh_or_destroy(
+            &handle,
+            AuthenticationStep {
+                networking: &networking,
+                volume_id: &volume.id,
+                readiness: remaining,
+            },
+        )
+        .await?;
         Ok((handle, networking))
     }
 
@@ -279,22 +302,17 @@ where
     async fn wait_for_authenticated_ssh_or_destroy(
         &self,
         handle: &InstanceHandle,
-        networking: &InstanceNetworking,
-        volume_id: &str,
+        step: AuthenticationStep<'_>,
     ) -> Result<(), InitError<B::Error>> {
         match self
             .syncer
-            .wait_for_authenticated_ssh_with_env(
-                networking,
-                self.access_readiness,
-                self.env.as_ref(),
-            )
+            .wait_for_authenticated_ssh_with_env(step.networking, step.readiness, self.env.as_ref())
             .await
         {
             Ok(()) => Ok(()),
             Err(err) => {
                 let mut message = err.to_string();
-                if let Err(detach) = self.backend.detach_volume(handle, volume_id).await {
+                if let Err(detach) = self.backend.detach_volume(handle, step.volume_id).await {
                     message.push_str(" (cache detach also failed: ");
                     message.push_str(&detach.to_string());
                     message.push(')');

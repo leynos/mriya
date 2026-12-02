@@ -11,7 +11,11 @@ use std::{fmt, time::Duration};
 /// Default total time allowed for authenticated readiness (five minutes).
 pub const DEFAULT_READINESS_BUDGET: Duration = Duration::from_secs(300);
 
-/// How long a workflow will wait for the configured account to authenticate.
+/// How long the whole bootstrap may take: the TCP wait plus authentication.
+///
+/// A workflow starts the budget before the TCP pre-gate and passes the
+/// remaining time to the authentication gate, so the two steps cannot each
+/// spend the full budget in turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AccessReadiness {
     /// Total time the readiness gate may spend.
@@ -26,6 +30,12 @@ impl AccessReadiness {
     /// Returns the total budget.
     #[must_use]
     pub const fn budget(self) -> Duration { self.budget }
+
+    /// Returns the budget left after `elapsed`, never below zero.
+    #[must_use]
+    pub const fn remaining_after(self, elapsed: Duration) -> Self {
+        Self::new(self.budget.saturating_sub(elapsed))
+    }
 }
 
 impl Default for AccessReadiness {
@@ -73,3 +83,38 @@ impl fmt::Display for AccessReadinessFailure {
 }
 
 impl std::error::Error for AccessReadinessFailure {}
+
+#[cfg(test)]
+mod tests {
+    //! The shared bootstrap budget's arithmetic.
+
+    use super::*;
+
+    /// The default budget is 300 seconds.
+    #[test]
+    fn the_default_budget_is_300_seconds() {
+        assert_eq!(
+            AccessReadiness::default().budget(),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            AccessReadiness::default().budget(),
+            DEFAULT_READINESS_BUDGET
+        );
+    }
+
+    /// Time spent on TCP readiness is deducted from the authentication budget.
+    #[test]
+    fn elapsed_time_reduces_the_remaining_budget() {
+        let readiness = AccessReadiness::new(Duration::from_secs(300));
+
+        assert_eq!(
+            readiness.remaining_after(Duration::from_secs(200)).budget(),
+            Duration::from_secs(100)
+        );
+        assert_eq!(
+            readiness.remaining_after(Duration::from_secs(400)).budget(),
+            Duration::ZERO
+        );
+    }
+}

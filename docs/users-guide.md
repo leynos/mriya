@@ -631,12 +631,14 @@ they are part of the configuration surface users already have on disk.
   After boot, the volume is mounted to `/mriya`. The mount is attempted, not
   guaranteed; see [Persistent cache volume](#persistent-cache-volume).
 - Polls every five seconds until the instance is running with a public IP, then
-  probes TCP port 22. Each of those two waits has its own 300-second budget.
+  probes TCP port 22. The backend's public-IP and TCP waits use their own
+  300-second settings.
 - After the port accepts a connection, runs `true` over SSH as the configured
   `MRIYA_SYNC_SSH_USER`, presenting `MRIYA_SYNC_SSH_IDENTITY_FILE` (or SSH's
   default identities when none is configured). A first-boot script can install
   the account's key several seconds after the port opens, so authentication
-  failures are retried every five seconds inside their own 300-second budget
+  failures are retried every five seconds inside the remaining part of a
+  300-second bootstrap budget that starts before the backend readiness wait,
   rather than failing the run immediately. If no probe authenticates in time,
   the run fails with an error naming the user, host and port, the identity
   presented, the number of attempts, and the last exit status and stderr.
@@ -670,11 +672,12 @@ retrying, as the request may have reached Scaleway even though its response did
 not arrive. Image lookup is the exception: it goes through the Scaleway SDK,
 which applies no such bound.
 
-The 300-second public-IP deadline, the 300-second TCP readiness deadline, the
-300-second authentication deadline, and the 600-second cloud-init deadline are
-polling settings, not guarantees about how long a run takes or how long it is
-billed. The authentication budget starts only after the TCP probe succeeds, so
-the two readiness waits are sequential rather than shared.
+The 300-second public-IP deadline, the 300-second TCP readiness deadline and
+the 600-second cloud-init deadline are polling settings, not guarantees about
+how long a run takes or how long it is billed. Authentication is bounded by the
+remainder of a 300-second bootstrap budget that starts before the backend's
+public-IP and TCP waits, so those steps share one budget rather than each
+spending a full one.
 
 Each TCP and cloud-init deadline is checked before an attempt starts, not while
 one is in flight, and a failed attempt is followed by a whole polling interval
