@@ -133,38 +133,28 @@ pub(super) fn preserve_access_controls(
     Ok(())
 }
 
-/// Reports whether a macOS file descriptor carries native ACL entries.
+/// Reports whether a macOS path carries native ACL entries.
 ///
-/// macOS stores ACLs in the `com.apple.system.Security` extended attribute.
-/// Only the attribute's presence is inspected: a caller refuses a file or
-/// directory that carries any ACL rather than trying to interpret, preserve or
-/// rewrite it, because the current capability surface cannot do so faithfully.
-/// The zero-length read asks for the attribute's size without fetching it.
+/// macOS stores access ACLs outside the POSIX mode, and the native API is not
+/// bound safely by the current dependency surface. `exacl` wraps that API: an
+/// ACL-free file yields no entries, while any allow or deny entry means the
+/// caller cannot preserve or ignore the state. Only presence is inspected.
 ///
 /// # Errors
 ///
-/// Returns an I/O error when the attribute's presence cannot be determined, so
-/// a write never proceeds past an unreadable access-control state.
+/// Returns an I/O error when the ACL cannot be read, so a write never proceeds
+/// past an unreadable access-control state.
 #[cfg(target_os = "macos")]
-pub(super) fn has_macos_acl(
-    fd: impl std::os::fd::AsFd,
-    path: &Utf8Path,
-) -> Result<bool, ConfigStoreError> {
-    use rustix::io::Errno;
-
-    let mut buffer: Vec<u8> = Vec::new();
-    match rustix::fs::fgetxattr(fd, "com.apple.system.Security", &mut buffer) {
-        Ok(_size) => Ok(true),
-        Err(Errno::NOATTR) => Ok(false),
-        Err(err) => Err(ConfigStoreError::Io {
+pub(super) fn has_macos_acl(path: &Utf8Path) -> Result<bool, ConfigStoreError> {
+    exacl::getfacl(path, None)
+        .map(|entries| !entries.is_empty())
+        .map_err(|err| ConfigStoreError::Io {
             path: path.to_path_buf(),
             message: err.to_string(),
-        }),
-    }
+        })
 }
 
-/// Copies the target's access ACL onto the replacement./// Copies the target's access ACL onto the
-/// replacement.
+/// Copies the target's access ACL onto the replacement.
 ///
 /// A configuration holding a secret key may use an ACL to grant one named
 /// user access while denying the owning group. Publishing a replacement

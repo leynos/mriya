@@ -84,7 +84,7 @@ pub(super) fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), C
 
 /// Reports whether a macOS write can establish a safe access-control state.
 ///
-/// A parent directory carrying an ACL may pass inherited entries to a new
+/// A parent directory carrying an ACL could pass inherited entries to a new
 /// replacement, and an existing target carrying an ACL would lose its entries
 /// because they are not copied. Both cases are refused. An existing target
 /// must also be owner-only by mode, so restoring its mode cannot widen group
@@ -92,35 +92,34 @@ pub(super) fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), C
 ///
 /// # Errors
 ///
-/// Returns an I/O error when the target's metadata or an ACL attribute cannot
-/// be read, because an unknown access-control state is not treated as safe.
+/// Returns an I/O error when the target's metadata or either ACL cannot be
+/// read, because an unknown access-control state is not treated as safe.
 #[cfg(target_os = "macos")]
 fn macos_target_is_private(
     dir: &Dir,
     file_name: &str,
     path: &Utf8Path,
 ) -> Result<bool, ConfigStoreError> {
-    use std::os::fd::AsFd;
-
     use cap_std::fs::PermissionsExt;
 
-    if super::access::has_macos_acl(dir.as_fd(), path)? {
+    let parent = path.parent().ok_or_else(|| ConfigStoreError::Io {
+        path: path.to_path_buf(),
+        message: String::from("the configuration path has no parent directory"),
+    })?;
+    if super::access::has_macos_acl(parent)? {
         return Ok(false);
     }
-    match dir.open(file_name) {
-        Ok(file) => {
-            if super::access::has_macos_acl(file.as_fd(), path)? {
+    match dir.metadata(file_name) {
+        Ok(metadata) => {
+            if metadata.permissions().mode() & 0o077 != 0 {
                 return Ok(false);
             }
-            let metadata = dir
-                .metadata(file_name)
-                .map_err(|err| ConfigStoreError::Io {
-                    path: path.to_path_buf(),
-                    message: err.to_string(),
-                })?;
-            Ok(metadata.permissions().mode() & 0o077 == 0)
+            Ok(!super::access::has_macos_acl(path)?)
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // A new file inherits from the parent only, which was checked.
+            Ok(true)
+        }
         Err(err) => Err(ConfigStoreError::Io {
             path: path.to_path_buf(),
             message: err.to_string(),

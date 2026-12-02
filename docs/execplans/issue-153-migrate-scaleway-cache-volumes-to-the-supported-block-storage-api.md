@@ -1188,10 +1188,11 @@ dependent builds were cancelled; the next head re-runs it. A macOS write now
 refuses a parent directory or an existing target that carries a native ACL, and
 still refuses an existing target whose mode grants group or other access: the
 writer cannot preserve an explicit target grant, and a parent ACL could pass
-inherited entries to a new file, so neither state is guessed at. Issue #305
-stays open for native ACL preservation and a macOS-host behavioural test. The
-user guide's stale claim that the create request still sends `stopped` and
-`cloud_init` was replaced with the separate-upload description, the
-configuration comments now state decimal cache units and root-level volume-ID
-precedence, and an `[init]` value's precedence over a root-level value is both
-documented and covered by a loader test.
+inherited entries to a new file, so neither state is guessed at. Detection uses
+the safe `exacl` reader over the native macOS ACL API. A new CI job runs the
+macOS-only ACL contract on a macOS runner, and issue #305 stays open for native
+ACL preservation. The user guide's stale claim that the create request still
+sends `stopped` and `cloud_init` was replaced with the separate-upload
+description, the configuration comments now state decimal cache units and
+root-level volume-ID precedence, and an `[init]` value's precedence over a
+root-level value is both documented and covered by a loader test.
