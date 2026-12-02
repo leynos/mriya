@@ -176,7 +176,7 @@ fn outcome(
         source,
         cloud_init_poll_interval_override,
         cloud_init_wait_timeout_override,
-        ssh_readiness_policy,
+        access_readiness,
         source_tmp,
         ..
     } = run_context;
@@ -191,8 +191,8 @@ fn outcome(
     if let Some(timeout) = cloud_init_wait_timeout_override {
         orchestrator = orchestrator.with_cloud_init_wait_timeout(timeout);
     }
-    if let Some(policy) = ssh_readiness_policy {
-        orchestrator = orchestrator.with_ssh_readiness_policy(policy);
+    if let Some(readiness) = access_readiness {
+        orchestrator = orchestrator.with_ssh_readiness_policy(readiness);
     }
 
     let request_clone = request.clone();
@@ -214,7 +214,7 @@ fn outcome(
         source,
         cloud_init_poll_interval_override,
         cloud_init_wait_timeout_override,
-        ssh_readiness_policy,
+        access_readiness,
         outcome: Some(result_enum),
         requested_command: Some(requested_command),
         source_tmp,

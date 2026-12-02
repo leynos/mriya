@@ -4,7 +4,7 @@
 //! below the 400-line guideline while remaining easy to navigate.
 
 mod config;
-mod fixtures;
+pub(super) mod fixtures;
 #[cfg(unix)]
 mod mount_shell;
 #[cfg(unix)]

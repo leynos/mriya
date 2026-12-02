@@ -22,7 +22,8 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
     provisioning::ProvisioningReporter,
-    sync::{CommandRunner, RemoteCommandOutput, SshReadinessPolicy, SyncError, Syncer},
+    readiness::AccessReadiness,
+    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
 };
 
 /// Delay between checks for the cloud-init completion marker.
@@ -73,7 +74,7 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     ///
     /// The defaults match the Scaleway backend's TCP readiness settings, so a
     /// run that used to become ready within its existing budget still does.
-    ssh_readiness_policy: SshReadinessPolicy,
+    access_readiness: AccessReadiness,
     /// Receives the phase timings of each run.
     ///
     /// Defaults to [`NoopObserver`], so a caller that does not ask for
@@ -107,7 +108,7 @@ where
             .field("syncer", &self.syncer)
             .field("cloud_init_poll_interval", &self.cloud_init_poll_interval)
             .field("cloud_init_wait_timeout", &self.cloud_init_wait_timeout)
-            .field("ssh_readiness_policy", &self.ssh_readiness_policy)
+            .field("access_readiness", &self.access_readiness)
             .finish_non_exhaustive()
     }
 }
@@ -126,7 +127,7 @@ where
             syncer,
             cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
             cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
-            ssh_readiness_policy: SshReadinessPolicy::default(),
+            access_readiness: AccessReadiness::default(),
             observer: Box::new(NoopObserver),
             pre_workload_command: None,
             post_workload_command: None,
@@ -215,14 +216,15 @@ where
         self
     }
 
-    /// Overrides the authenticated SSH readiness policy.
+    /// Overrides how long the workflow waits for authentication.
     ///
-    /// The default probes every five seconds for up to 300 seconds, matching
-    /// the Scaleway backend's TCP readiness settings. A shorter policy is
-    /// primarily useful in tests that need the gate to give up quickly.
+    /// The default budget is 300 seconds, matching the Scaleway backend's TCP
+    /// readiness settings; the sync adapter supplies the probe interval. A
+    /// shorter budget is primarily useful in tests that need the gate to give
+    /// up quickly.
     #[must_use]
-    pub const fn with_ssh_readiness_policy(mut self, policy: SshReadinessPolicy) -> Self {
-        self.ssh_readiness_policy = policy;
+    pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
+        self.access_readiness = readiness;
         self
     }
 

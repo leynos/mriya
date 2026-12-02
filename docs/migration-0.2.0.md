@@ -154,18 +154,28 @@ dotfile, or `mriya.toml`.
   implementations compile unchanged; a runner that can bound its children
   overrides it. `Syncer::run_remote_raw_until` exposes the same bound for one
   raw SSH command.
-- `SshReadinessPolicy`, `SshReadinessError`, and `SshReadinessTimeout` are new,
-  along with `DEFAULT_SSH_READINESS_INTERVAL` and
-  `DEFAULT_SSH_READINESS_TIMEOUT`. `Syncer::wait_for_authenticated_ssh` takes a
-  policy and returns the new error.
+- `mriya::readiness` is new and is also re-exported at the crate root.
+  `AccessReadiness` carries the budget a workflow waits for authentication,
+  `SshReadinessFailure` reports the attempt count, elapsed time and a reason,
+  and `DEFAULT_READINESS_BUDGET` is 300 seconds.
+  `Syncer::wait_for_authenticated_ssh` takes an `AccessReadiness` and returns
+  `SshReadinessFailure`.
+- `SshReadinessPolicy`, `SshReadinessError`, and `SshReadinessTimeout` remain
+  in `mriya::sync` for callers that control the probe interval.
+  `Syncer::wait_for_authenticated_ssh_with_policy` exposes that adapter-level
+  policy, and `DEFAULT_SSH_READINESS_INTERVAL` and
+  `DEFAULT_SSH_READINESS_TIMEOUT` remain.
 - `InitOrchestrator::new` is no longer a `const fn`. Both orchestrators gain
-  `with_ssh_readiness_policy(policy)`, which replaces the gate's default
-  300-second budget and five-second retry interval.
+  `with_ssh_readiness_policy(readiness)`, which takes an `AccessReadiness` and
+  replaces the default 300-second budget. The adapter supplies the five-second
+  probe interval.
 - `SyncError::DeadlineExceeded` gains a `stop_note` field. Add it to exhaustive
   matches and constructors.
-- `RunError` gains `SshReadiness { message, source }` and
-  `CacheMount { message }`; `InitError` gains
-  `SshReadiness { message, source }`. Add match arms to exhaustive matches.
+- `RunError::SshReadiness` and `InitError::SshReadiness` carry
+  `source: SshReadinessFailure`. `RunError::CacheMount` gains
+  `source: CacheMountTransportFailure`, a new public `mriya::sync` type whose
+  `user`, `host`, `port`, `status` and `stderr` fields are public. Add match
+  arms to exhaustive matches for the new variants.
 
 ## What did not change
 

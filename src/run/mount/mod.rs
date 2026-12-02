@@ -62,9 +62,12 @@ where
                     source: err,
                 })
             }
-            Err(transport @ MountFailure::Transport { .. }) => {
-                let message = self.destroy_with_note(handle, &transport).await;
-                Err(RunError::CacheMount { message })
+            Err(MountFailure::Transport(failure)) => {
+                let message = self.destroy_with_note(handle, &failure).await;
+                Err(RunError::CacheMount {
+                    message,
+                    source: failure,
+                })
             }
         }
     }

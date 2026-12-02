@@ -101,7 +101,27 @@ impl<R: CommandRunner> Syncer<R> {
         &self,
         networking: &InstanceNetworking,
     ) -> Result<CacheMountOutcome, SyncError> {
-        let output = self.run_remote_raw(networking, &mount_cache_command(&self.config))?;
+        self.mount_cache_with_env(networking, &DefaultEnv)
+    }
+
+    /// Mounts the cache volume, reading `HOME` from `env`.
+    ///
+    /// Split from [`Self::mount_cache`] so the call can be exercised with an
+    /// injected environment; the orchestrator edge passes `DefaultEnv`.
+    pub(crate) fn mount_cache_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        env: &impl Env,
+    ) -> Result<CacheMountOutcome, SyncError> {
+        let command = mount_cache_command(&self.config);
+        let output = self.run_ssh(
+            &SshCall {
+                networking,
+                command: &command,
+                deadline: None,
+            },
+            env,
+        )?;
         let host = networking.public_ip.to_string();
         Ok(CacheMountOutcome::classify(
             &output,
@@ -145,5 +165,55 @@ impl<R: CommandRunner> Syncer<R> {
         )?;
 
         Ok(RemoteCommandOutput::from(output))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Environment injection at the cache-mount boundary.
+
+    use rstest::rstest;
+
+    use super::{CacheMountOutcome, Syncer};
+    use crate::{
+        backend::InstanceNetworking,
+        sync::{
+            SyncConfig,
+            tests::fixtures::{base_config, networking},
+        },
+        test_helpers::mock_env,
+        test_support::ScriptedRunner,
+    };
+
+    /// The mount call expands a `~/` identity through the injected `HOME`.
+    #[rstest]
+    fn mount_cache_reads_home_from_the_injected_environment(
+        base_config: SyncConfig,
+        networking: InstanceNetworking,
+    ) {
+        let runner = ScriptedRunner::new();
+        runner.push_success();
+        let config = SyncConfig {
+            ssh_identity_file: Some(String::from("~/.ssh/id_ed25519")),
+            ..base_config
+        };
+        let syncer = Syncer::new(config, runner.clone()).expect("config should validate");
+        let env = mock_env(&[("HOME", "/home/tester")]);
+
+        let outcome = syncer
+            .mount_cache_with_env(&networking, &env)
+            .expect("the scripted mount succeeds");
+
+        assert!(matches!(outcome, CacheMountOutcome::Mounted));
+        let invocation = runner
+            .invocations()
+            .into_iter()
+            .next()
+            .expect("the mount makes one SSH call");
+        let command = invocation.command_string();
+        assert!(
+            command.contains("/home/tester/.ssh/id_ed25519"),
+            "the injected HOME must expand the identity: {command}"
+        );
     }
 }

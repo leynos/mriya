@@ -10,7 +10,6 @@ use std::{fmt, time::Duration};
 
 use mockable::{DefaultEnv, Env};
 use thiserror::Error;
-use tokio::time::{Instant, sleep};
 
 use super::{
     CommandRunner,
@@ -20,9 +19,13 @@ use super::{
     ssh::SshCall,
     util::{expand_tilde_with_home, home_from_env},
 };
-use crate::backend::InstanceNetworking;
+use crate::{
+    backend::InstanceNetworking,
+    readiness::{AccessReadiness, SshReadinessFailure},
+};
 
 mod deadline;
+mod gate;
 
 use deadline::{attempt_pause, next_attempt_deadline};
 // The property tests supply their own clock reading, so only a test build
@@ -34,7 +37,10 @@ pub(crate) use deadline::{attempt_pause_at, next_attempt_deadline_at};
 pub const DEFAULT_SSH_READINESS_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Default total time allowed for authenticated readiness.
-pub const DEFAULT_SSH_READINESS_TIMEOUT: Duration = Duration::from_secs(300);
+///
+/// Shares the domain budget so a workflow default and the adapter's
+/// policy default cannot drift.
+pub const DEFAULT_SSH_READINESS_TIMEOUT: Duration = crate::readiness::DEFAULT_READINESS_BUDGET;
 
 /// Command whose success proves the configured user can authenticate.
 ///
@@ -163,6 +169,26 @@ pub enum SshReadinessError {
         #[source]
         source: SyncError,
     },
+}
+
+impl From<SshReadinessError> for SshReadinessFailure {
+    /// Translates the adapter's diagnostic into the domain failure.
+    ///
+    /// The detailed timeout text, including the SSH identity and last probe,
+    /// stays in the reason so operators keep the diagnostic while callers
+    /// receive domain fields.
+    fn from(err: SshReadinessError) -> Self {
+        match err {
+            SshReadinessError::Timeout(timeout) => {
+                Self::new(timeout.attempts, timeout.elapsed, timeout.to_string())
+            }
+            SshReadinessError::Command { source } => Self::new(
+                0,
+                Duration::ZERO,
+                format!("SSH authentication could not run: {source}"),
+            ),
+        }
+    }
 }
 
 /// The last completed probe that did not authenticate.
@@ -304,72 +330,41 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// # Errors
     ///
+    /// Returns [`SshReadinessFailure`] when no authenticated probe succeeds
+    /// before the deadline, and when a probe cannot run at all, including an
+    /// identity path whose `HOME` cannot be decoded.
+    ///
+    /// The domain budget is translated here into the adapter's probe policy,
+    /// which keeps the retry interval and probe mechanics inside the sync
+    /// layer.
+    pub async fn wait_for_authenticated_ssh(
+        &self,
+        networking: &InstanceNetworking,
+        readiness: AccessReadiness,
+    ) -> Result<(), SshReadinessFailure> {
+        let policy = SshReadinessPolicy::new(DEFAULT_SSH_READINESS_INTERVAL, readiness.budget());
+        self.wait_for_authenticated_ssh_with_env(networking, policy, &DefaultEnv)
+            .await
+            .map_err(SshReadinessFailure::from)
+    }
+
+    /// Runs the readiness gate with an explicit adapter policy.
+    ///
+    /// Retained for callers that control the retry interval as well as the
+    /// budget, such as the gate's own tests; workflow code uses
+    /// [`Syncer::wait_for_authenticated_ssh`].
+    ///
+    /// # Errors
+    ///
     /// Returns [`SshReadinessError::Timeout`] when no authenticated probe
     /// succeeds before the deadline, and [`SshReadinessError::Command`] when a
-    /// probe cannot run at all, including an identity path whose `HOME` cannot
-    /// be decoded.
-    pub async fn wait_for_authenticated_ssh(
+    /// probe cannot run at all.
+    pub async fn wait_for_authenticated_ssh_with_policy(
         &self,
         networking: &InstanceNetworking,
         policy: SshReadinessPolicy,
     ) -> Result<(), SshReadinessError> {
         self.wait_for_authenticated_ssh_with_env(networking, policy, &DefaultEnv)
             .await
-    }
-
-    /// Runs the readiness gate, reading `HOME` from `env`.
-    ///
-    /// Split from [`Syncer::wait_for_authenticated_ssh`] so tests can inject an
-    /// environment rather than mutate the process-wide one.
-    pub(super) async fn wait_for_authenticated_ssh_with_env<E: Env>(
-        &self,
-        networking: &InstanceNetworking,
-        policy: SshReadinessPolicy,
-        env: &E,
-    ) -> Result<(), SshReadinessError> {
-        let identity = self
-            .identity_description(env)
-            .map_err(|source| SshReadinessError::Command { source })?;
-        let target = ReadinessTarget {
-            user: self.config.ssh_user.clone(),
-            host: networking.public_ip.to_string(),
-            port: networking.ssh_port,
-            identity,
-            timeout: policy.timeout(),
-        };
-        let gate_started = Instant::now();
-        let deadline = gate_started + policy.timeout();
-        let mut outcome = ReadinessOutcome::default();
-
-        while let Some(attempt_deadline) = next_attempt_deadline(deadline) {
-            outcome.attempts += 1;
-            match self.probe_until_with_env(networking, attempt_deadline, env) {
-                // A runner that ignores the per-call deadline can still return
-                // success after the gate's budget is spent. That is a timeout,
-                // not readiness within the deadline, so remote work must not
-                // start on it.
-                Ok(output)
-                    if output.exit_code == Some(0) && next_attempt_deadline(deadline).is_some() =>
-                {
-                    return Ok(());
-                }
-                Ok(output) if output.exit_code == Some(0) => break,
-                Ok(output) => outcome.last_probe = Some(ProbeFailure::from_output(&output)),
-                Err(SyncError::DeadlineExceeded { stop_note, .. }) => {
-                    // Keep the runner's cleanup warning: the group could not be
-                    // signalled, so descendants may remain alive.
-                    outcome.cleanup_warning = stop_note;
-                    break;
-                }
-                Err(source) => return Err(SshReadinessError::Command { source }),
-            }
-
-            let Some(pause) = attempt_pause(deadline, policy.interval()) else {
-                break;
-            };
-            sleep(pause).await;
-        }
-
-        Err(outcome.into_timeout(&target, gate_started.elapsed()))
     }
 }

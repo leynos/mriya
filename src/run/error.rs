@@ -6,7 +6,10 @@
 
 use thiserror::Error;
 
-use crate::sync::{SshReadinessError, SyncError};
+use crate::{
+    readiness::SshReadinessFailure,
+    sync::{CacheMountTransportFailure, SyncError},
+};
 
 /// Errors surfaced while performing a remote run.
 #[derive(Debug, Error)]
@@ -33,7 +36,7 @@ where
         message: String,
         /// Underlying readiness error.
         #[source]
-        source: SshReadinessError,
+        source: SshReadinessFailure,
     },
     /// Raised when cloud-init provisioning does not complete.
     #[error("instance provisioning did not complete: {message}")]
@@ -68,6 +71,9 @@ where
     CacheMount {
         /// Human-readable description of the failure.
         message: String,
+        /// SSH failure that left the mount's state unknown.
+        #[source]
+        source: CacheMountTransportFailure,
     },
     /// Raised when the remote command fails to start.
     #[error("remote command failed to start: {message}")]

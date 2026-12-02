@@ -15,6 +15,7 @@ pub mod init;
 mod init_composition;
 pub mod janitor;
 pub mod provisioning;
+pub mod readiness;
 pub mod run;
 pub mod scaleway;
 pub mod sync;
@@ -67,6 +68,7 @@ pub use janitor::{
     TEST_RUN_TAG_PREFIX,
 };
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
+pub use readiness::{AccessReadiness, SshReadinessFailure};
 pub use run::{ObservedRun, RunError, RunOrchestrator};
 pub use scaleway::{ScalewayBackend, ScalewayBackendError};
 pub use sync::{

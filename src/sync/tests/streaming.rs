@@ -113,8 +113,15 @@ fn deadline_runner_kills_the_descendant_it_detaches_from() {
         .parse()
         .expect("the recorded pid should parse");
 
+    // Positive control: the probe must be able to observe a live process
+    // before its answer about the descendant means anything.
+    assert!(
+        process_is_alive(std::process::id()).expect("the liveness probe must run for this process"),
+        "the liveness probe must see this live process"
+    );
+
     let deadline = Instant::now() + Duration::from_secs(2);
-    while process_is_alive(descendant) {
+    while process_is_alive(descendant).expect("the liveness probe must run for the descendant") {
         assert!(
             Instant::now() < deadline,
             "descendant {descendant} survived the bounded call"
@@ -124,12 +131,14 @@ fn deadline_runner_kills_the_descendant_it_detaches_from() {
 }
 
 /// Reports whether `pid` can still be signalled.
-fn process_is_alive(pid: u32) -> bool {
+///
+/// A probe that cannot start is an error, not proof that the process exited.
+fn process_is_alive(pid: u32) -> std::io::Result<bool> {
     Command::new("/bin/kill")
         .arg("-0")
         .arg(pid.to_string())
         .status()
-        .is_ok_and(|status| status.success())
+        .map(|status| status.success())
 }
 
 /// A stderr survivor is reported even when stdout's join fails first.

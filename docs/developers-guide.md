@@ -520,6 +520,12 @@ distinct boundary, and each publishes only what its parent needs:
   the caller's, so a benchmark campaign's overall limit is never extended by a
   single call.
 
+- `src/readiness.rs` owns the domain readiness vocabulary: `AccessReadiness`
+  (a budget), `SshReadinessFailure` (attempts, elapsed time and a reason), and
+  the default budget. The sync adapter translates the budget into its probe
+  policy and keeps the retry interval, so `src/run` and `src/init` never import
+  the SSH readiness types.
+
 - `src/sync/ssh.rs` owns every SSH invocation: argument construction,
   environment-injected identity expansion, and the optional deadline through
   `SshCall`. The readiness probe passes its own `Env`; the public raw-command
@@ -527,15 +533,17 @@ distinct boundary, and each publishes only what its parent needs:
   cache-mount payload, its execution and its typed classification stay in the
   adapter.
 
-- `src/sync/readiness/mod.rs` owns the authenticated SSH readiness gate, with
-  `src/sync/readiness/deadline.rs` holding the pure deadline arithmetic. The
-  gate resolves the configured identity once, computes one absolute deadline,
-  and runs `true` as the configured user until status 0.
+- `src/sync/readiness/mod.rs` owns the authenticated SSH readiness policy,
+  diagnostic and probe construction; `src/sync/readiness/gate.rs` holds the
+  retry loop; and `src/sync/readiness/deadline.rs` holds the pure deadline
+  arithmetic. The gate resolves the configured identity once, computes one
+  absolute deadline, and runs `true` as the configured user until status 0.
   `next_attempt_deadline_at` and `attempt_pause_at` expose that arithmetic to
   the property tests, and the async loop uses tokio's clock so tests can pause
-  it. The module also owns the typed timeout payload, which reports the user,
-  host, identity, attempt count, elapsed time, last probe, and any runner
-  cleanup warning. It emits no process output and adds no logging framework.
+  it. The typed timeout payload reports the user, host, identity, attempt
+  count, elapsed time, last probe, and any runner cleanup warning, and is
+  translated into the domain `SshReadinessFailure`. The module emits no process
+  output and adds no logging framework.
 
 - `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
   child, including the process-group signal used only while the leader is

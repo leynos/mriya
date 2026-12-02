@@ -84,7 +84,7 @@ async fn an_early_runner_deadline_reports_the_elapsed_time(
     let policy = SshReadinessPolicy::new(Duration::from_millis(1), Duration::from_secs(300));
 
     let err = syncer
-        .wait_for_authenticated_ssh(&networking, policy)
+        .wait_for_authenticated_ssh_with_policy(&networking, policy)
         .await
         .expect_err("the runner stopped the only probe");
 
@@ -137,7 +137,7 @@ async fn a_success_returned_after_the_deadline_is_not_acceptance(
     let policy = SshReadinessPolicy::new(Duration::from_millis(1), Duration::from_millis(20));
 
     let err = syncer
-        .wait_for_authenticated_ssh(&networking, policy)
+        .wait_for_authenticated_ssh_with_policy(&networking, policy)
         .await
         .expect_err("a success observed after the deadline must not be accepted");
 
@@ -171,7 +171,7 @@ async fn a_cleanup_warning_is_reported_in_the_timeout(
     let syncer = syncer(base_config, &runner).expect("config should validate");
 
     let err = syncer
-        .wait_for_authenticated_ssh(&networking, SHORT_POLICY)
+        .wait_for_authenticated_ssh_with_policy(&networking, SHORT_POLICY)
         .await
         .expect_err("the runner stopped the only probe");
 
@@ -213,7 +213,7 @@ async fn starts_no_attempt_after_the_deadline_has_passed(
     let policy = SshReadinessPolicy::new(Duration::from_secs(5), Duration::from_millis(10));
 
     let err = syncer
-        .wait_for_authenticated_ssh(&networking, policy)
+        .wait_for_authenticated_ssh_with_policy(&networking, policy)
         .await
         .expect_err("the budget cannot cover a second interval");
 
@@ -244,7 +244,7 @@ async fn bounds_each_attempt_by_the_remaining_budget(
     let started = Instant::now();
 
     syncer
-        .wait_for_authenticated_ssh(&networking, policy)
+        .wait_for_authenticated_ssh_with_policy(&networking, policy)
         .await
         .expect("the third probe should authenticate");
 

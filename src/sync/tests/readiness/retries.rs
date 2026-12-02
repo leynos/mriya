@@ -36,7 +36,7 @@ async fn retries_authentication_failures_until_the_configured_user_can_log_in(
     let syncer = syncer(base_config, &runner).expect("config should validate");
 
     syncer
-        .wait_for_authenticated_ssh(&networking, SHORT_POLICY)
+        .wait_for_authenticated_ssh_with_policy(&networking, SHORT_POLICY)
         .await
         .expect("the third probe should authenticate");
 
@@ -84,7 +84,7 @@ async fn reports_the_user_identity_and_last_failure_at_the_deadline(
     let policy = SshReadinessPolicy::new(Duration::from_millis(1), Duration::from_millis(20));
 
     let err = syncer
-        .wait_for_authenticated_ssh(&networking, policy)
+        .wait_for_authenticated_ssh_with_policy(&networking, policy)
         .await
         .expect_err("authentication never succeeds");
 
@@ -200,7 +200,7 @@ async fn a_spawn_failure_is_reported_without_retrying(
     let syncer = syncer(base_config, &runner).expect("config should validate");
 
     let err = syncer
-        .wait_for_authenticated_ssh(&networking, SHORT_POLICY)
+        .wait_for_authenticated_ssh_with_policy(&networking, SHORT_POLICY)
         .await
         .expect_err("a probe that cannot start is not a readiness result");
 

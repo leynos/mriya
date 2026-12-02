@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use camino::Utf8PathBuf;
 use mriya::{
+    AccessReadiness,
     InstanceRequest,
     InstanceRequestBuilder,
-    sync::{RemoteCommandOutput, SshReadinessPolicy, SyncConfig, SyncError},
+    sync::{RemoteCommandOutput, SyncConfig, SyncError},
     test_support::ScriptedRunner,
 };
 use rstest::fixture;
@@ -25,8 +26,8 @@ pub struct RunContext {
     pub source: Utf8PathBuf,
     pub cloud_init_poll_interval_override: Option<Duration>,
     pub cloud_init_wait_timeout_override: Option<Duration>,
-    /// Policy override for the authenticated SSH readiness gate.
-    pub ssh_readiness_policy: Option<SshReadinessPolicy>,
+    /// Readiness budget override for the authenticated SSH gate.
+    pub access_readiness: Option<AccessReadiness>,
     pub outcome: Option<RunResult>,
     /// The command the scenario asked the orchestrator to run remotely.
     ///
@@ -95,7 +96,7 @@ pub fn build_run_context() -> RunContextResult {
         source,
         cloud_init_poll_interval_override: None,
         cloud_init_wait_timeout_override: None,
-        ssh_readiness_policy: None,
+        access_readiness: None,
         outcome: None,
         requested_command: None,
         source_tmp: std::sync::Arc::new(tmp_dir),

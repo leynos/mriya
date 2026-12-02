@@ -5,7 +5,9 @@
 //! print. Keeping the cases together makes a new variant without a test
 //! conspicuous.
 
-use mriya::{RunError, SshReadinessError, sync::SyncError};
+use std::time::Duration;
+
+use mriya::{RunError, SshReadinessFailure, sync::SyncError};
 use thiserror::Error;
 
 /// A stand-in backend error, used only to name the generic parameter.
@@ -16,18 +18,28 @@ enum StubError {
     Stub,
 }
 
+/// Builds the typed SSH failure that left a cache mount's state unknown.
+fn mount_transport_failure() -> mriya::sync::CacheMountTransportFailure {
+    mriya::sync::CacheMountTransportFailure {
+        user: String::from("ubuntu"),
+        host: String::from("203.0.113.7"),
+        port: 22,
+        status: Some(255),
+        stderr: String::from("connection reset"),
+    }
+}
+
 /// Builds one representative error for every `RunError` variant, paired with
 /// the fragment its display must contain.
 fn error_cases() -> Vec<(RunError<StubError>, &'static str)> {
     let sync = SyncError::MissingSource {
         path: mriya::sync::Utf8PathBuf::from("/missing"),
     };
-    let readiness = SshReadinessError::Command {
-        source: SyncError::Spawn {
-            program: String::from("ssh"),
-            message: String::from("denied"),
-        },
-    };
+    let readiness = SshReadinessFailure::new(
+        2,
+        Duration::from_millis(20),
+        "SSH authentication as ubuntu@host:22 did not succeed",
+    );
 
     vec![
         (
@@ -71,6 +83,7 @@ fn error_cases() -> Vec<(RunError<StubError>, &'static str)> {
         (
             RunError::CacheMount {
                 message: String::from("mount"),
+                source: mount_transport_failure(),
             },
             "cache volume mount failed",
         ),

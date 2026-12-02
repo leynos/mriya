@@ -10,7 +10,8 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     config_store::{ConfigStoreError, ConfigWriter},
     provisioning::ProvisioningReporter,
-    sync::{CommandRunner, SshReadinessPolicy, Syncer},
+    readiness::AccessReadiness,
+    sync::{CommandRunner, Syncer},
     teardown::append_teardown_note,
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
@@ -61,7 +62,7 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     ///
     /// Formatting runs over SSH, so the helper instance is not usable until
     /// the configured user can authenticate, not merely until its port opens.
-    ssh_readiness_policy: SshReadinessPolicy,
+    access_readiness: AccessReadiness,
 }
 
 /// Refuses any environment-supplied volume ID, even with `--force`.
@@ -124,7 +125,7 @@ where
             syncer,
             config_writer,
             reporter: None,
-            ssh_readiness_policy: SshReadinessPolicy::default(),
+            access_readiness: AccessReadiness::default(),
         }
     }
 
@@ -146,8 +147,8 @@ where
     /// the Scaleway backend's TCP readiness settings. A shorter policy is
     /// primarily useful in tests that need the gate to give up quickly.
     #[must_use]
-    pub const fn with_ssh_readiness_policy(mut self, policy: SshReadinessPolicy) -> Self {
-        self.ssh_readiness_policy = policy;
+    pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
+        self.access_readiness = readiness;
         self
     }
 
@@ -309,7 +310,7 @@ where
     ) -> Result<(), InitError<B::Error>> {
         match self
             .syncer
-            .wait_for_authenticated_ssh(networking, self.ssh_readiness_policy)
+            .wait_for_authenticated_ssh(networking, self.access_readiness)
             .await
         {
             Ok(()) => Ok(()),

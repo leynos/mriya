@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use mriya::sync::SshReadinessPolicy;
+use mriya::AccessReadiness;
 use rstest_bdd_macros::{given, then};
 
 use super::{
@@ -20,12 +20,9 @@ fn short_ssh_readiness_policy(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
     let mut run_context = run_context_result?;
-    // A 20 ms budget with a 1 ms interval retries tens of times, which is
-    // enough to prove the gate retries without making the scenario slow.
-    run_context.ssh_readiness_policy = Some(SshReadinessPolicy::new(
-        Duration::from_millis(1),
-        Duration::from_millis(20),
-    ));
+    // A 20 ms budget gives up after one probe and a pause that cannot outlive
+    // the budget, so the scenario stays fast while still exercising the gate.
+    run_context.access_readiness = Some(AccessReadiness::new(Duration::from_millis(20)));
     Ok(Ok(run_context))
 }
 
@@ -34,13 +31,10 @@ fn retry_ssh_readiness_policy(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
     let mut run_context = run_context_result?;
-    // Unlike the timeout scenario, this policy must not expire before the
-    // queued success is reached. The real clock can delay a few attempts on a
-    // loaded host, so the budget is generous while the interval stays short.
-    run_context.ssh_readiness_policy = Some(SshReadinessPolicy::new(
-        Duration::from_millis(1),
-        Duration::from_secs(5),
-    ));
+    // The adapter probes every five seconds, so a 15 s budget permits the two
+    // queued failures and then the success at about ten seconds. Unlike the
+    // timeout scenario, this budget must not expire before that success.
+    run_context.access_readiness = Some(AccessReadiness::new(Duration::from_secs(15)));
     Ok(Ok(run_context))
 }
 

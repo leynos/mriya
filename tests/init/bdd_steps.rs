@@ -2,12 +2,7 @@
 
 use std::time::Duration;
 
-use mriya::{
-    InitError,
-    InitOrchestrator,
-    VolumeIdSource,
-    sync::{SshReadinessPolicy, Syncer},
-};
+use mriya::{AccessReadiness, InitError, InitOrchestrator, VolumeIdSource, sync::Syncer};
 use rstest_bdd_macros::{given, when};
 use tokio::runtime::Runtime;
 
@@ -155,10 +150,7 @@ fn short_ssh_readiness_policy(
     let mut init_context = init_context_result?;
     // A 20 ms budget with a 1 ms interval retries tens of times without making
     // the scenario slow.
-    init_context.ssh_readiness_policy = Some(SshReadinessPolicy::new(
-        Duration::from_millis(1),
-        Duration::from_millis(20),
-    ));
+    init_context.access_readiness = Some(AccessReadiness::new(Duration::from_millis(20)));
     Ok(Ok(init_context))
 }
 
@@ -186,7 +178,7 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         sync_config,
         request,
         config_store,
-        ssh_readiness_policy,
+        access_readiness,
         ..
     } = init_context;
 
@@ -194,8 +186,8 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         .map_err(InitTestError::from)
         .map_err(StepError::from)?;
     let mut orchestrator = InitOrchestrator::new(backend.clone(), syncer, config_store.clone());
-    if let Some(policy) = ssh_readiness_policy {
-        orchestrator = orchestrator.with_ssh_readiness_policy(policy);
+    if let Some(readiness) = access_readiness {
+        orchestrator = orchestrator.with_ssh_readiness_policy(readiness);
     }
 
     let request_clone = request.clone();
@@ -214,7 +206,7 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         sync_config,
         request,
         config_store,
-        ssh_readiness_policy,
+        access_readiness,
         outcome: Some(outcome),
     }))
 }

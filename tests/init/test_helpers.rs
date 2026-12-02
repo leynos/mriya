@@ -1,10 +1,11 @@
 //! Shared fixtures for init BDD scenarios.
 
 use mriya::{
+    AccessReadiness,
     InitRequest,
     InstanceRequestBuilder,
     VolumeRequest,
-    sync::{SshReadinessPolicy, SyncConfig, SyncError},
+    sync::{SyncConfig, SyncError},
     test_support::ScriptedRunner,
 };
 use rstest::fixture;
@@ -24,8 +25,8 @@ pub struct InitContext {
     pub sync_config: SyncConfig,
     pub request: InitRequest,
     pub config_store: MemoryConfigStore,
-    /// Policy override for the authenticated SSH readiness gate.
-    pub ssh_readiness_policy: Option<SshReadinessPolicy>,
+    /// Readiness budget override for the authenticated SSH gate.
+    pub access_readiness: Option<AccessReadiness>,
     pub outcome: Option<InitResult>,
 }
 
@@ -92,7 +93,7 @@ pub fn build_init_context() -> Result<InitContext, InitTestError> {
         sync_config,
         request: InitRequest::new(volume, instance_request, false, mriya::VolumeIdSource::None),
         config_store: MemoryConfigStore::new(),
-        ssh_readiness_policy: None,
+        access_readiness: None,
         outcome: None,
     })
 }

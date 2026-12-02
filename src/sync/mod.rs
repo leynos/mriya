@@ -25,7 +25,8 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
-pub(crate) use mount_outcome::{CacheMountOutcome, CacheMountTransportFailure};
+pub(crate) use mount_outcome::CacheMountOutcome;
+pub use mount_outcome::CacheMountTransportFailure;
 pub use readiness::{
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,
