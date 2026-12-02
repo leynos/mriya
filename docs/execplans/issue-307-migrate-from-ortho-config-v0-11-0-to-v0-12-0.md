@@ -79,7 +79,7 @@ covers prose imports, guides, and notes.
 - Files: stop and escalate beyond 20 changed non-ExecPlan files.
 - Code: stop and escalate beyond 1000 net lines (raised from 750 in D10). The
   initial 300-line estimate was revised to 350 in D4 and to 600 in D7; the
-  final candidate measures 942 net code lines.
+  final candidate measures 939 net code lines.
 - Configuration: stop and escalate beyond 400 net lines. A lockfile
   regeneration with unrelated transitive churn is evidence to narrow the update
   rather than raise this budget.
@@ -214,12 +214,12 @@ covers prose imports, guides, and notes.
 - [x] (2026-12-02 12:57Z) The saved CodeRabbit pre-merge check required a
   binary-level missing-selector test and direct `selected_path` branch tests.
   Added `selection_tests`, shared store fixtures, and the CLI regression; D10
-  raises the code budget to 1000 lines (final diff 942). Gates are running.
+  raises the code budget to 1000 lines (final diff 939). Gates are running.
 - [x] (2026-12-02 15:41Z) Final gates passed on the frozen tree:
       `make check-fmt`, `make lint`, and `make test` (1168/1168 tests across 35
       binaries,
       0 skipped; UI trybuild 1/1; doctests 60 passed, 0 failed, 57 ignored).
-      The Rust diff measures 942 net lines and the non-ExecPlan documentation
+      The Rust diff measures 939 net lines and the non-ExecPlan documentation
       diff 5888.
 - [x] (2026-12-02 16:32Z) The saved pre-merge walkthrough's blocking testing
   gap is covered. Its user-facing documentation warning is addressed by
@@ -375,7 +375,7 @@ covers prose imports, guides, and notes.
   branches (required error, optional-only error, vanished file, and lossy
   classification). The new `selection_tests` and `test_support` modules, the
   CLI regression, and the binary diagnostic filter bring the final code diff to
-  942 net lines, within the 1000-line budget. Shared store fixtures moved to
+  939 net lines, within the 1000-line budget. Shared store fixtures moved to
   `test_support.rs` so no test file exceeds 400 lines. Date/Author: 2026-12-02,
   implementing agent.
 

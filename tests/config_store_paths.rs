@@ -6,13 +6,16 @@
 
 mod config_support;
 
+#[cfg(unix)]
 use std::sync::Arc;
 
 use anyhow::{Context as _, bail, ensure};
 use cap_std::ambient_authority;
 use config_support::{Workspace, shared_env};
 use mriya::{ConfigStore, ConfigStoreError, ConfigWriter, ScalewayConfig};
-use ortho_config::{ConfigDiscovery, MapEnv, OrthoConfig as _};
+#[cfg(unix)]
+use ortho_config::MapEnv;
+use ortho_config::{ConfigDiscovery, OrthoConfig as _};
 
 /// A selected path that is not valid UTF-8 cannot be edited through the
 /// store's UTF-8 filesystem API. The store refuses explicitly instead of
