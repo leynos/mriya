@@ -1,13 +1,17 @@
 //! macOS ACL detection contract, compiled and run only on a macOS host.
 //!
-//! macOS keeps native ACLs in the `com.apple.system.Security` extended
-//! attribute. These cases use the real `chmod(1)` ACL editor to grant or deny
-//! an ACL and assert that the writer refuses a parent directory or target that
-//! carries one, leaves the target untouched, and still replaces an ACL-free
-//! owner-only file. The module runs in CI's macOS job; the Linux suite cannot
-//! compile it.
+//! macOS keeps native ACLs outside the POSIX mode. These cases use the real
+//! `chmod(1)` ACL editor to grant or deny an ACL and assert that the writer
+//! refuses a target carrying one, refuses an inheritable parent ACL through
+//! the temporary file it creates, leaves the target untouched, binds the check
+//! to opened objects, and still replaces an ACL-free owner-only file. The
+//! module runs in CI's macOS job; the Linux suite cannot compile it.
 
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{
+    fs,
+    os::{fd::AsRawFd, unix::fs::PermissionsExt},
+    process::Command,
+};
 
 use camino::Utf8Path;
 
