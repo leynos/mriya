@@ -7,12 +7,28 @@ use rstest::rstest;
 
 use super::{
     super::{
-        read::{parse_toml, path_exists, read_config},
+        read::{parse_toml, path_exists, read_config, split_config_path},
         *,
     },
     ConfigFixture,
     config_fixture,
 };
+
+/// A bare configuration filename is read and written relative to `.`.
+///
+/// The reader normalizes the empty parent to `.`; the writer uses the same
+/// split, so an explicit relative candidate such as `mriya.toml` is addressed
+/// consistently on every platform.
+#[test]
+fn a_bare_config_name_uses_the_current_directory() -> anyhow::Result<()> {
+    let (parent, name) = split_config_path(camino::Utf8Path::new("mriya.toml"))?;
+    ensure!(
+        parent == camino::Utf8Path::new("."),
+        "the parent should normalize to '.', got {parent}"
+    );
+    ensure!(name == "mriya.toml", "the file name should be preserved");
+    Ok(())
+}
 
 #[rstest]
 #[case("not = [")]

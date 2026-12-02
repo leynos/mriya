@@ -133,28 +133,35 @@ pub(super) fn preserve_access_controls(
     Ok(())
 }
 
-/// Reports whether a macOS path carries native ACL entries.
+/// Reports whether an opened macOS object carries native ACL entries.
 ///
 /// macOS stores access ACLs outside the POSIX mode, and the native API is not
-/// bound safely by the current dependency surface. `exacl` wraps that API: an
-/// ACL-free file yields no entries, while any allow or deny entry means the
-/// caller cannot preserve or ignore the state. Only presence is inspected.
+/// bound safely by the current dependency surface. `exacl` wraps that API, and
+/// the object is named through its descriptor (`/dev/fd/N`) rather than the
+/// path it was opened from, so a redirected path cannot substitute another
+/// directory or file between the check and the write. An ACL-free file yields
+/// no entries; any allow or deny entry is reported.
 ///
 /// # Errors
 ///
 /// Returns an I/O error when the ACL cannot be read, so a write never proceeds
 /// past an unreadable access-control state.
 #[cfg(target_os = "macos")]
-pub(super) fn has_macos_acl(path: &Utf8Path) -> Result<bool, ConfigStoreError> {
-    exacl::getfacl(path, None)
+pub(super) fn has_macos_acl(
+    fd: impl std::os::fd::AsRawFd,
+    label: &Utf8Path,
+) -> Result<bool, ConfigStoreError> {
+    let fd_path = format!("/dev/fd/{}", fd.as_raw_fd());
+    exacl::getfacl(&fd_path, None)
         .map(|entries| !entries.is_empty())
         .map_err(|err| ConfigStoreError::Io {
-            path: path.to_path_buf(),
+            path: label.to_path_buf(),
             message: err.to_string(),
         })
 }
 
-/// Copies the target's access ACL onto the replacement.
+/// Copies the target's access ACL onto the replacement./// Copies the target's access ACL onto the
+/// replacement.
 ///
 /// A configuration holding a secret key may use an ACL to grant one named
 /// user access while denying the owning group. Publishing a replacement

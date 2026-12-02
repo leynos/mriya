@@ -36,6 +36,79 @@ fn assert_acl_present(path: &std::path::Path) {
     );
 }
 
+/// The ACL check follows the opened object, not the path it came from.
+///
+/// An attacker may rename the checked path after the writer opens it. Binding
+/// the check to the descriptor means the original object's entries are still
+/// seen rather than an ACL-free replacement at the same path.
+#[test]
+fn the_acl_check_survives_a_path_swap() {
+    let fixture = config_fixture().expect("fixture");
+    let sentinel = "default_volume_id = \"sentinel\"\n";
+    fs::write(&fixture.path, sentinel).expect("seed the target");
+    fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o600))
+        .expect("the target should become owner-only");
+    apply_acl(fixture.path.as_std_path(), "everyone allow read");
+
+    let opened = fs::File::open(&fixture.path).expect("the ACL target should open");
+    let moved = fixture.path.with_extension("moved");
+    fs::rename(&fixture.path, &moved).expect("the target should move");
+    fs::write(&fixture.path, "replacement\n").expect("the path should be reusable");
+    fs::set_permissions(&fixture.path, fs::Permissions::from_mode(0o600))
+        .expect("the replacement should be owner-only");
+
+    let label = Utf8Path::from_path(&fixture.path).expect("the fixture path should be UTF-8");
+    assert!(
+        has_macos_acl(&opened, label).expect("the opened object's ACL should be readable"),
+        "the check must still see the opened object's ACL"
+    );
+    let replacement = fs::File::open(&fixture.path).expect("the replacement should open");
+    assert!(
+        !has_macos_acl(&replacement, label).expect("the replacement ACL should be readable"),
+        "the replacement should have no ACL"
+    );
+}
+
+/// A target that cannot be opened is refused and left untouched.
+#[test]
+fn an_unopenable_target_is_refused_without_writing() {
+    let fixture = config_fixture().expect("fixture");
+    let _ = fs::remove_file(&fixture.path);
+    let name = fixture
+        .path
+        .file_name()
+        .expect("the fixture path should name a file");
+    std::os::unix::fs::symlink(name, &fixture.path).expect("the self-symlink should be created");
+
+    let attempt = fixture
+        .store
+        .write_volume_id("11111111-1111-1111-1111-111111111111", true, None);
+    assert!(
+        attempt.is_err(),
+        "an unopenable target must refuse the write"
+    );
+    assert_eq!(
+        fs::read_link(&fixture.path).expect("the symlink should remain"),
+        std::path::PathBuf::from(name),
+        "a refused write must not replace the target"
+    );
+    let leftovers: Vec<_> = fs::read_dir(
+        fixture
+            .path
+            .parent()
+            .expect("the fixture path should have a parent"),
+    )
+    .expect("the fixture directory should be readable")
+    .filter_map(Result::ok)
+    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+    .filter(|entry| entry.starts_with(".mriya-toml-"))
+    .collect();
+    assert!(
+        leftovers.is_empty(),
+        "a refused write must not leave a temporary file: {leftovers:?}"
+    );
+}
+
 /// An existing ACL-free `0600` file can be replaced.
 #[test]
 fn an_acl_free_owner_only_target_is_replaced() {

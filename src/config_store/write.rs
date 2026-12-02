@@ -84,16 +84,18 @@ pub(super) fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), C
 
 /// Reports whether a macOS write can establish a safe access-control state.
 ///
-/// A parent directory carrying an ACL could pass inherited entries to a new
-/// replacement, and an existing target carrying an ACL would lose its entries
-/// because they are not copied. Both cases are refused. An existing target
-/// must also be owner-only by mode, so restoring its mode cannot widen group
-/// or other access.
+/// The existing target is opened through the capability directory and its ACL
+/// and mode are read from that object, so a redirected path cannot substitute
+/// another file. A target carrying an ACL is refused because its entries are
+/// not copied; one whose mode grants group or other access is refused because
+/// restoring its mode could widen access. A new target inherits only from the
+/// directory, and the temporary file's own ACL is checked before any
+/// credential is written, so an inheritable parent ACL is refused there.
 ///
 /// # Errors
 ///
-/// Returns an I/O error when the target's metadata or either ACL cannot be
-/// read, because an unknown access-control state is not treated as safe.
+/// Returns an I/O error when the target's metadata or ACL cannot be read,
+/// because an unknown access-control state is not treated as safe.
 #[cfg(target_os = "macos")]
 fn macos_target_is_private(
     dir: &Dir,
@@ -102,24 +104,18 @@ fn macos_target_is_private(
 ) -> Result<bool, ConfigStoreError> {
     use cap_std::fs::PermissionsExt;
 
-    let parent = path.parent().ok_or_else(|| ConfigStoreError::Io {
-        path: path.to_path_buf(),
-        message: String::from("the configuration path has no parent directory"),
-    })?;
-    if super::access::has_macos_acl(parent)? {
-        return Ok(false);
-    }
-    match dir.metadata(file_name) {
-        Ok(metadata) => {
+    match dir.open(file_name) {
+        Ok(file) => {
+            let metadata = file.metadata().map_err(|err| ConfigStoreError::Io {
+                path: path.to_path_buf(),
+                message: err.to_string(),
+            })?;
             if metadata.permissions().mode() & 0o077 != 0 {
                 return Ok(false);
             }
-            Ok(!super::access::has_macos_acl(path)?)
+            Ok(!super::access::has_macos_acl(&file, path)?)
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            // A new file inherits from the parent only, which was checked.
-            Ok(true)
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(err) => Err(ConfigStoreError::Io {
             path: path.to_path_buf(),
             message: err.to_string(),
@@ -201,6 +197,27 @@ fn write_private(
                 path: path.to_path_buf(),
                 message: err.to_string(),
             })?;
+    // A new file can inherit an ACL from its directory. Check the object that
+    // was just created, before any credential is written, so a redirected
+    // parent path cannot hide inherited entries.
+    #[cfg(target_os = "macos")]
+    {
+        let inherited = match super::access::has_macos_acl(&file, path) {
+            Ok(value) => value,
+            Err(error) => {
+                drop(file);
+                drop(dir.remove_file(names.replacement));
+                return Err(error);
+            }
+        };
+        if inherited {
+            drop(file);
+            drop(dir.remove_file(names.replacement));
+            return Err(ConfigStoreError::AccessControlUnsupported {
+                path: path.to_path_buf(),
+            });
+        }
+    }
     if let Err(error) = file.write_all(contents) {
         drop(file);
         // A partial document can hold credentials; never leave it behind.
