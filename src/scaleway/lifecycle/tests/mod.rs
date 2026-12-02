@@ -268,26 +268,60 @@ fn resolve(
 }
 
 mod boot_plan;
+
 mod boot_plan_defaults;
+
 mod create_cleanup;
+
 mod create_fixtures;
+
+mod create_flow;
+
+mod create_flow_recovery;
+
+mod create_flow_user_data;
+
 mod create_from_image;
+
 mod create_power;
+
 mod create_rollback;
+
 mod create_shutdown;
+
 mod create_workflow;
+
 mod decode;
+mod decode_cleanup;
+
 mod image;
+
 mod wait;
 
 mod http_stub;
+
 mod instances;
+
 mod instances_observation;
+
+mod instances_sbs;
+
 mod network;
+
 mod preflight;
+
 mod products;
+
 mod properties;
+
 mod root_volume;
+
+mod server_id_properties;
+
 mod user_data;
+
 mod volume_sbs;
+
 mod volumes;
+
+mod volumes_detach;

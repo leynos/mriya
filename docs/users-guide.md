@@ -51,6 +51,29 @@ though `mriya run` ignores the table. If `init` reports an existing volume ID
 that is not at the root, look for that legacy key, move it to the root, or
 rerun with `--force`.
 
+### SSH paths and remote-shell quoting
+
+`ssh_bin` and `ssh_identity_file` may contain spaces and quote characters.
+Mriya passes each value to the SSH client as one argument on both the direct
+SSH path and the rsync `--rsh` path, so a key at `/opt/ssh tools/id_ed25519`
+does not split. `ssh_bin` names one executable path; it is not a command string
+with flags. Use the dedicated settings (`ssh_batch_mode`,
+`ssh_strict_host_key_checking`, and `ssh_known_hosts_file`) for SSH flags.
+
+Mriya passes `ssh_known_hosts_file` verbatim as
+`-o UserKnownHostsFile=<value>`. OpenSSH parses that value as configuration
+text, not as one filename: unquoted whitespace separates filenames, so a path
+containing spaces needs inner double quotes. For example:
+
+<!-- tested-example: ssh-known-hosts-quoted-path -->
+
+```toml
+ssh_known_hosts_file = '"/home/me/known hosts/mriya_known_hosts"'
+```
+
+The TOML literal string keeps the double quotes for OpenSSH. Without them,
+OpenSSH reads two filenames and neither names the intended file.
+
 ## Configuration validation
 
 Mriya validates all required fields at startup. If a required field is missing,
@@ -462,7 +485,7 @@ cannot detect the missing field. The rejection itself was observed live on
 does not declare `volume_type: sbs_volume`
 ([issue #153](https://github.com/leynos/mriya/issues/153)). That probe used
 scratch patches for #176 and #177 so that the attachment path could be reached;
-the unmodified revision fails earlier, at server creation.
+at the time, the unmodified revision failed earlier, at server creation.
 
 ### Create and format a volume with `mriya init`
 
@@ -574,11 +597,12 @@ they are part of the configuration surface users already have on disk.
 > Instances API rejected as extra keys
 > ([issue #176](https://github.com/leynos/mriya/issues/176)), and the provider
 > returns a newly created server stopped. Configured user-data is uploaded
-> separately before attachment and power-on. An earlier revision also failed
-> to parse SBS-rooted server responses
-> ([issue #177](https://github.com/leynos/mriya/issues/177)); the current local
-> model no longer requires the missing field and accepts a null size, but no
-> live run of this revision has confirmed it.
+> separately before attachment and power-on. SBS-rooted create and list
+> responses are decoded with a local model that tolerates their missing volume
+> `name` and null size ([issue
+> #177](https://github.com/leynos/mriya/issues/177)); the tests use
+> reconstructed fixtures, and no live run of this revision has confirmed the
+> shape because this environment has no Scaleway credentials.
 
 - Reads the zone's product catalogue, then resolves an image by label,
   architecture, and zone using the order described under
@@ -621,8 +645,10 @@ they are part of the configuration surface users already have on disk.
   lists it, failing when the server is still listed at the deadline. A live
   probe using the #176/#177 scratch patches found the raw `DELETE` rejected
   while the server was running, leaving it up
-  ([issue #154](https://github.com/leynos/mriya/issues/154)); the unmodified
-  revision does not reach this path. Mriya does not detach the cache before
+  ([issue #154](https://github.com/leynos/mriya/issues/154)); at the time, the
+  unmodified revision could not reach this path because creation failed. With
+  #176 landed it does reach the path, but whether the raw delete succeeds for a
+  running server remains unverified. Mriya does not detach the cache before
   deleting; Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
   warns that an API deletion can delete attached volumes and advises detaching
@@ -801,7 +827,7 @@ sends.
 Root volumes are billed as storage for as long as they exist. The investigation
 recorded in [issue #154](https://github.com/leynos/mriya/issues/154), also made
 with the #176/#177 scratch patches, observed an SBS root volume surviving
-server deletion and remaining billable. The unmodified revision does not reach
+server deletion and remaining billable. With #176 landed this revision reaches
 that path. Explicit boot storage is implemented here; ownership-aware deletion
 is tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
 
@@ -922,12 +948,14 @@ listing it. That is the extent of the guarantee:
   server handle, and a teardown failure is reported rather than swallowed. In
   the reported probe, which used scratch patches for #176 and #177 to reach
   teardown, the raw `DELETE` was rejected with `precondition_failed` while the
-  server was running, so that server stayed up. The unmodified revision fails
-  earlier, at creation, so whether its teardown attempt would succeed is
-  unverified ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya
-  does not handle `SIGINT` or `SIGTERM` either, so an interrupted process —
-  including Ctrl+C during a run — exits without sending the delete at all. The
-  roadmap lists that handling as unfinished.
+  server was running, so that server stayed up. At the time, the unmodified
+  revision failed earlier at creation; with #176 landed this revision reaches
+  the teardown path, so whether its delete attempt succeeds for a running
+  server is unverified
+  ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya does not
+  handle `SIGINT` or `SIGTERM` either, so an interrupted process — including
+  Ctrl+C during a run — exits without sending the delete at all. The roadmap
+  lists that handling as unfinished.
 - Ordinary teardown does not detach the cache volume before deleting the
   server. Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
@@ -944,9 +972,15 @@ listing it. That is the extent of the guarantee:
   attempts to delete the server before returning the error, including a
   root-volume verification failure. It deliberately keeps the server, and names
   it in the error, when the cache volume may still be attached: an ambiguous
-  attachment failure (5xx or a transport error) or a failed detach. A 2xx
-  response whose body cannot be decoded and whose identifier cannot be
-  recovered can still leave a server behind.
+  attachment failure (5xx or a transport error) or a failed detach. When a 2xx
+  response cannot be decoded but still names its server, the error carries that
+  identifier and zone and a delete is attempted. Two cases can still leave a
+  server behind: a response whose body cannot be read at all, and one whose
+  identifier cannot be recovered. Neither can be addressed, so Mriya says the
+  server was not cleaned up instead of guessing a target. A body that cannot be
+  read at all is the same case: no identifier survived. An SBS root volume can
+  also outlive a deleted server; that remains tracked in
+  [issue #154](https://github.com/leynos/mriya/issues/154).
 - A failed `mriya init` leaves its created volume unrecorded; see
   [Cache storage is retained and billed](#cache-storage-is-retained-and-billed).
 - The janitor used by the live test suite is tag-scoped to a single test run

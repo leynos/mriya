@@ -64,28 +64,29 @@ pub(super) fn local_server() -> Result<CreatedServer> {
 
 /// A server whose root volume is a Block Storage disk.
 ///
-/// The fixture reports `"size": null` on purpose: that is exactly why the
-/// Block Storage read exists, and it is why the create response is decoded
-/// with a local model rather than the SDK's instance type.
+/// The recorded fixture omits the root volume's `name` and reports
+/// `"size": null` on purpose: those are the provider shapes that broke SBS
+/// parsing, and a null size is why the Block Storage read exists. Keeping the
+/// response wrapper lets the same file serve the stubbed create tests that
+/// post it as a raw body; the synthetic `create-server-sbs.json` remains the
+/// minimal fixture those tests use.
 fn sbs_server() -> Result<CreatedServer> {
-    // The fixture is a complete provider response, so it is unwrapped the way
-    // creation unwraps it. Keeping it wrapped lets the same file serve the
-    // create-payload test, which posts it as a raw body.
     #[derive(serde::Deserialize)]
     struct Wrapper {
         server: CreatedServer,
     }
-    let wrapped: Wrapper = serde_json::from_str(include_str!("fixtures/create-server-sbs.json"))
-        .context("SBS create fixture should decode")?;
+    let wrapped: Wrapper =
+        serde_json::from_str(include_str!("fixtures/create-server-sbs-recorded.json"))
+            .context("recorded SBS create fixture should decode")?;
     Ok(wrapped.server)
 }
 
-/// A Block Storage read reporting a 20 GB volume.
+/// A Block Storage read reporting the recorded fixture's 20 GB volume.
 fn block_volume_reply() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"id":"vol-root","type":"sbs_5k","size":20000000000}"#),
-    }
+    Reply::new(
+        200,
+        String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
+    )
 }
 
 /// Scenario: a local root that matches the plan.
@@ -136,14 +137,14 @@ async fn sbs_root_is_read_from_the_block_api(backend_fixture: ScalewayBackend) -
     .await?;
 
     let allocation = result?;
-    assert_eq!(allocation.root.id, "vol-root");
+    assert_eq!(allocation.root.id, "vol-sbs-root-recorded");
     assert_eq!(allocation.root.volume_type, BootVolumeType::Sbs);
     assert_eq!(allocation.root.size_bytes, 20_000_000_000);
     let request = super::http_stub::only_request(&requests)?;
     assert!(request.starts_with("GET "), "{request}");
     assert_eq!(
         request_url(request)?.path(),
-        "/block/v1/zones/zone/volumes/vol-root"
+        "/block/v1/zones/zone/volumes/vol-sbs-root-recorded"
     );
     assert!(
         request.contains("x-auth-token: dummy"),
@@ -247,10 +248,7 @@ async fn a_missing_root_is_reported(backend_fixture: ScalewayBackend) -> Result<
 #[tokio::test]
 async fn a_rejected_block_read_is_reported(backend_fixture: ScalewayBackend) -> Result<()> {
     let server = sbs_server()?;
-    let rejection = Reply {
-        status: 404,
-        body: String::from(r#"{"message":"no such volume"}"#),
-    };
+    let rejection = Reply::new(404, String::from(r#"{"message":"no such volume"}"#));
     let (result, _) = with_stub(backend_fixture, vec![rejection], async |backend| {
         backend
             .verify_root_volume(&server, "zone", &sbs_plan())
@@ -266,7 +264,7 @@ async fn a_rejected_block_read_is_reported(backend_fixture: ScalewayBackend) -> 
                 ref volume_id,
                 ref zone,
                 ..
-            } if volume_id == "vol-root" && zone == "zone"
+            } if volume_id == "vol-sbs-root-recorded" && zone == "zone"
         ),
         "{error:?}"
     );

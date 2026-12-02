@@ -257,3 +257,30 @@ that records the volume-ID scan exception.
   `mockable::MockEnv`, a `Command::env` for a spawned child, or an
   `ortho_config::MapEnv` where the loader's own boundary is being exercised. No
   test mutates the process environment.
+
+## Scaleway create-response decoding and cleanup
+
+SBS-rooted create and list responses no longer require a volume `name`, and a
+missing name or null size is tolerated. Volume entries stay raw until a
+consumer selects one, so an unknown or malformed non-root entry cannot fail a
+response. Root capture decodes only the selected boot entry, and detachment
+decodes only index `"0"`.
+
+### Decoding and cleanup changes
+
+- `ScalewayBackendError` gains the variant
+  `UnreadableCreateResponse(Box<UnreadableCreateResponseDetails>)`. A
+  downstream exhaustive `match` over the enum needs a new arm; code that only
+  formats the error is unaffected. The variant is `#[error(transparent)]`, so
+  its message comes from the details type.
+- `UnreadableCreateResponseDetails` is newly re-exported from the crate root.
+  It carries `server_id`, `zone`, `message`, `teardown_failure` and the
+  decoding failure as its `source`.
+- A successful create response that cannot be decoded but still names a usable
+  server now returns `UnreadableCreateResponse` after a best-effort DELETE,
+  instead of `CreateCleanupFailed`. A response with no usable identifier, or
+  one whose body cannot be read at all, still returns a provider error and
+  reports that the server was not cleaned up.
+- A stopped server without an advertised `poweron` action is still refused
+  with `PowerOnNotAllowed`. A null, absent or empty action list does not
+  authorize power-on.

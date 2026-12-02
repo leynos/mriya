@@ -158,6 +158,14 @@ provisioning) that will guide subsequent optimizations.
 - Centralize SSH flags (port, batch mode, host-key checking, known hosts path)
   in `SyncConfig` so environments with stricter host verification can enable it
   without code changes.
+- Encode rsync's `--rsh` value token by token with rsync's own quoting rules:
+  double-quote each executable and argument and double every embedded double
+  quote. rsync parses that string itself, splitting on single spaces and
+  treating doubled quotes as literals, with no backslash escapes, so a raw
+  space-joined value could split a configured path or option into extra SSH
+  arguments (CWE-88). The direct SSH path already passes each option as its own
+  argument, and both paths deliver the same argv. The encoder and its reference
+  decoder live in `src/sync/util/rsh.rs`.
 - Always execute remote commands from the configured `remote_path` by
   wrapping the SSH invocation with `cd {remote_path} && …`, so callers do not
   need to prepend a directory change manually after syncing.
@@ -431,11 +439,26 @@ sequenceDiagram
   upload on an already-stopped server skips the power-off and deletes directly.
   A server that disappears during the shutdown is not deleted, and one with no
   advertised stop action or a timed-out shutdown is left in place. A failed
-  rollback reports both errors. The earlier revision also failed to parse
-  SBS-rooted server responses after creation
-  ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
-  local model does not require the previously missing field and accepts a null
-  size, but live verification of this revision is outstanding.
+  rollback reports both errors.
+- **SBS-rooted responses decode offline, not live:** the earlier revision
+  failed to parse SBS-rooted server responses after creation, because the SDK's
+  instance type requires a `name` and a numeric `size` on every volume entry
+  ([issue #177](https://github.com/leynos/mriya/issues/177)). The current
+  local model requires neither: volume entries stay raw until a caller selects
+  one, null defaults are tolerated, and root capture decodes only the boot
+  entry. Offline coverage uses the fixtures in
+  `src/scaleway/lifecycle/tests/fixtures/`, which model the v1 response shape
+  and the recorded live failure but were not captured live. With #176 landed,
+  live verification needs only a credentialed capture, which this environment
+  did not have.
+- **Allocation identity survives a parse failure:** a successful create whose
+  response cannot be decoded now returns
+  `ScalewayBackendError::UnreadableCreateResponse`, carrying the recovered
+  server identifier and zone as fields alongside the best-effort teardown
+  outcome. A blank or unsafe identifier is treated as unrecoverable, so no
+  delete is aimed at a value that could name a different server. SBS root
+  volumes surviving a server delete remain tracked in
+  [issue #154](https://github.com/leynos/mriya/issues/154).
 - **The reported probe could not delete a running server:** the live report in
   [issue #154](https://github.com/leynos/mriya/issues/154) found the raw
   `DELETE /servers/{id}` rejected with `precondition_failed` while the server

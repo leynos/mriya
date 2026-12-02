@@ -19,12 +19,7 @@ use crate::{
 };
 
 /// A provider response confirming a volume patch.
-fn patched() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from("{}"),
-    }
-}
+fn patched() -> Reply { Reply::new(200, String::from("{}")) }
 
 /// A Block Storage root volume, which the PATCH must label.
 fn sbs_root() -> RootVolume {
@@ -111,8 +106,8 @@ fn attached_sbs_instance() -> Reply {
         .pointer_mut("/server/volumes/0")
         .expect("detach fixture has a root volume");
     entry["volume_type"] = serde_json::Value::String(String::from("sbs_volume"));
-    Reply {
-        status: 200,
-        body: serde_json::to_string(&instance).expect("serialize fixture"),
-    }
+    Reply::new(
+        200,
+        serde_json::to_string(&instance).expect("serialize fixture"),
+    )
 }

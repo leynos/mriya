@@ -1,0 +1,103 @@
+{
+  "servers": [
+    {
+      "id": "srv-sbs-recorded",
+      "name": "mriya-recorded",
+      "organization": "organization-placeholder",
+      "project": "project-placeholder",
+      "allowed_actions": ["poweroff"],
+      "tags": ["mriya", "ephemeral", "mriya-test-run-recorded"],
+      "commercial_type": "DEV1-S",
+      "creation_date": "2026-11-30T00:00:00.000000+00:00",
+      "dynamic_ip_required": true,
+      "routed_ip_enabled": true,
+      "enable_ipv6": false,
+      "hostname": "mriya-recorded",
+      "image": {
+        "id": "img-recorded",
+        "name": "Ubuntu 24.04 Noble Numbat",
+        "arch": "x86_64",
+        "creation_date": "2026-11-01T00:00:00.000000+00:00",
+        "modification_date": "2026-11-01T00:00:00.000000+00:00",
+        "from_server": null,
+        "organization": "organization-placeholder",
+        "public": true,
+        "state": "available",
+        "project": "project-placeholder",
+        "tags": [],
+        "zone": "fr-par-1",
+        "root_volume": {
+          "id": "snap-recorded",
+          "name": "ubuntu_noble",
+          "size": 10000000000,
+          "volume_type": "sbs_snapshot"
+        },
+        "default_bootscript": null,
+        "extra_volumes": {}
+      },
+      "protected": false,
+      "private_ip": null,
+      "public_ip": {
+        "id": "ip-recorded",
+        "address": "192.0.2.10",
+        "gateway": null,
+        "netmask": "255.255.255.255",
+        "family": "inet",
+        "dynamic": true,
+        "provisioning_mode": "dhcp",
+        "tags": [],
+        "state": "attached"
+      },
+      "public_ips": [],
+      "mac_address": "02:00:00:00:00:01",
+      "modification_date": "2026-11-30T00:02:00.000000+00:00",
+      "state": "running",
+      "location": null,
+      "ipv6": null,
+      "bootscript": {
+        "bootcmdargs": "",
+        "dtb": "",
+        "id": "bootscript-recorded",
+        "initrd": "",
+        "kernel": "",
+        "organization": "organization-placeholder",
+        "project": "project-placeholder",
+        "title": "default",
+        "zone": "fr-par-1",
+        "default": false,
+        "public": false,
+        "arch": null
+      },
+      "boot_type": "local",
+      "volumes": {
+        "0": {
+          "id": "vol-sbs-root-recorded",
+          "export_uri": null,
+          "organization": "organization-placeholder",
+          "server": {
+            "id": "srv-sbs-recorded",
+            "name": "mriya-recorded"
+          },
+          "size": null,
+          "volume_type": "sbs_volume",
+          "creation_date": "2026-11-30T00:00:00.000000+00:00",
+          "modification_date": "2026-11-30T00:00:00.000000+00:00",
+          "state": "available",
+          "project": "project-placeholder",
+          "boot": true,
+          "zone": "fr-par-1"
+        }
+      },
+      "security_group": {
+        "id": "sg-recorded",
+        "name": "Default security group"
+      },
+      "maintenances": [],
+      "state_detail": "running",
+      "arch": "x86_64",
+      "placement_group": null,
+      "private_nics": [],
+      "zone": "fr-par-1"
+    }
+  ]
+}

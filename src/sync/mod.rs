@@ -327,6 +327,14 @@ impl<R: CommandRunner> Syncer<R> {
     /// `ssh` itself receives rather than growing a second copy of it; the
     /// identity flag is therefore expanded here exactly as it is for `ssh`.
     ///
+    /// Every token is encoded with rsync's own remote-shell quoting rather
+    /// than joined with bare spaces. Joining raw tokens let a configured path
+    /// containing a space, or option syntax such as `-o ProxyCommand=...`,
+    /// split into extra arguments to the transport. That is CWE-88 argument
+    /// injection, reported as finding `3d77f6d0-63ec-4c78-a288-f4a0e6ecdd01`
+    /// in issue #189. The direct SSH path already passes each option as its
+    /// own argument, so both paths deliver the same argv after decoding.
+    ///
     /// # Errors
     ///
     /// Returns [`SyncError::HomeUnavailable`] for the same reason as
@@ -336,13 +344,13 @@ impl<R: CommandRunner> Syncer<R> {
         port: u16,
         env: &(impl Env + ?Sized),
     ) -> Result<String, SyncError> {
-        let opts = self
-            .common_ssh_options(port, env)?
-            .into_iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(" ");
-        Ok(format!("{} {}", self.config.ssh_bin, opts))
+        let mut tokens = vec![self.config.ssh_bin.clone()];
+        tokens.extend(
+            self.common_ssh_options(port, env)?
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned()),
+        );
+        Ok(util::encode_remote_shell(&tokens))
     }
 
     /// Wraps `remote_command` in the configured shell invocation.
