@@ -182,9 +182,13 @@ impl<R: CommandRunner> Janitor<R> {
             remainder.failures.join("; ")
         };
         let message = format!(
-            "servers remaining: {:?}; root volumes remaining: {:?}; per-server failures: \
-             {failures}",
-            remainder.servers, remainder.roots
+            concat!(
+                "servers remaining: {:?}; root volumes remaining: {:?}; ",
+                "per-server failures: {failures}"
+            ),
+            remainder.servers,
+            remainder.roots,
+            failures = failures
         );
         let mut resource_ids = remainder.servers;
         resource_ids.extend(remainder.roots);

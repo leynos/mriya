@@ -66,6 +66,8 @@ pub(super) struct InvocationOutcome<'a> {
     pub(super) finished_at: &'a str,
     /// The invocation's result.
     pub(super) result: &'a Result<crate::sync::RemoteCommandOutput, crate::sync::SyncError>,
+    /// Wrapper outcome authenticated from the result and its channel.
+    pub(super) wrapper: crate::sync::WrapperOutcome,
 }
 
 /// Records one invocation's timing and outcome.
@@ -74,7 +76,7 @@ pub(super) struct InvocationOutcome<'a> {
 /// code: the wrapper's own sentinel is not a status the workload reported.
 pub(super) fn record_invocation(recorder: &mut RunRecorder<'_>, outcome: InvocationOutcome<'_>) {
     let (exit_code, error) = match outcome.result {
-        Ok(output) => match output.wrapper {
+        Ok(output) => match outcome.wrapper {
             crate::sync::WrapperOutcome::WorkloadFinished => (output.exit_code, None),
             crate::sync::WrapperOutcome::DeadlineExceeded => {
                 (None, Some(String::from("stopped at the declared lifetime")))
@@ -96,6 +98,24 @@ pub(super) fn record_invocation(recorder: &mut RunRecorder<'_>, outcome: Invocat
         exit_code,
         error,
     });
+}
+
+/// Classifies a remote result using the wrapper that produced it.
+///
+/// The syncer's wrapper, when one is configured, reports its outcome directly.
+/// Otherwise the comparison built the wrapper, and its channel authenticates
+/// both marker lines; a workload's own sentinel status is not trusted.
+pub(super) fn authenticated_outcome(
+    output: &crate::sync::RemoteCommandOutput,
+    channel: &crate::sync::WrapperChannel,
+) -> crate::sync::WrapperOutcome {
+    if output.wrapper != crate::sync::WrapperOutcome::WorkloadFinished {
+        return output.wrapper;
+    }
+    channel.classify(crate::sync::CommandResult {
+        code: output.exit_code,
+        stderr: &output.stderr,
+    })
 }
 
 /// A stop and the lifecycle stage it interrupted.
@@ -275,7 +295,58 @@ mod tests {
     use camino::Utf8Path;
     use rstest::rstest;
 
-    use super::paths_overlap;
+    use super::{authenticated_outcome, paths_overlap};
+    use crate::sync::{RemoteCommandOutput, WrapperChannel, WrapperOutcome};
+
+    /// Builds a remote result and the channel that produced it.
+    fn classify(code: Option<i32>, stderr: &str, wrapper: WrapperOutcome) -> WrapperOutcome {
+        let output = RemoteCommandOutput {
+            exit_code: code,
+            stdout: String::new(),
+            stderr: stderr.to_owned(),
+            wrapper,
+        };
+        let channel = WrapperChannel {
+            command: String::new(),
+            deadline_marker: String::from("deadline-nonce"),
+            failure_marker: String::from("failure-nonce"),
+        };
+        authenticated_outcome(&output, &channel)
+    }
+
+    #[rstest]
+    #[case::deadline_marker(
+        Some(251),
+        "deadline-nonce",
+        WrapperOutcome::WorkloadFinished,
+        WrapperOutcome::DeadlineExceeded
+    )]
+    #[case::failure_marker(
+        Some(252),
+        "failure-nonce",
+        WrapperOutcome::WorkloadFinished,
+        WrapperOutcome::WrapperFailed
+    )]
+    #[case::workload_sentinel_without_marker(
+        Some(251),
+        "",
+        WrapperOutcome::WorkloadFinished,
+        WrapperOutcome::WorkloadFinished
+    )]
+    #[case::syncer_wrapper_wins(
+        Some(251),
+        "",
+        WrapperOutcome::DeadlineExceeded,
+        WrapperOutcome::DeadlineExceeded
+    )]
+    fn classification_uses_the_authenticated_wrapper(
+        #[case] code: Option<i32>,
+        #[case] stderr: &str,
+        #[case] wrapper: WrapperOutcome,
+        #[case] expected: WrapperOutcome,
+    ) {
+        assert_eq!(classify(code, stderr, wrapper), expected);
+    }
 
     #[rstest]
     #[case::same("/mriya", "/mriya", true)]

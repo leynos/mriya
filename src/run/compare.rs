@@ -22,6 +22,7 @@ use super::{
         PairedResources,
         StopReport,
         announce,
+        authenticated_outcome,
         record_invocation,
         record_stop_without_instance,
         request_deadline,
@@ -38,12 +39,12 @@ use crate::{
     sync::CommandRunner,
 };
 
-/// One invocation's raw result and the wrapper channel that produced it.
-struct InvocationExecution<'a> {
+/// One invocation's raw result and its authenticated wrapper outcome.
+struct InvocationExecution {
     /// What the runner returned.
     result: Result<crate::sync::RemoteCommandOutput, crate::sync::SyncError>,
-    /// The wrapper channel the command was built with.
-    channel: &'a crate::sync::WrapperChannel,
+    /// Wrapper outcome authenticated from the result and its channel.
+    wrapper: crate::sync::WrapperOutcome,
 }
 
 /// One named source in a comparison.
@@ -274,6 +275,13 @@ where
                 .run_remote_raw(invocation.resources.networking, &channel.command)
         });
         let finished_at = self.clock.now_rfc3339();
+        // Authentication happens once, before recording, so the manifest and
+        // the return path cannot disagree about who ended the invocation.
+        let wrapper = result
+            .as_ref()
+            .map_or(crate::sync::WrapperOutcome::WorkloadFinished, |output| {
+                authenticated_outcome(output, &channel)
+            });
         record_invocation(
             recorder,
             InvocationOutcome {
@@ -282,15 +290,13 @@ where
                 started_at: &started_at,
                 finished_at: &finished_at,
                 result: &result,
+                wrapper,
             },
         );
         self.classify_invocation_result(
             invocation,
             recorder,
-            InvocationExecution {
-                result,
-                channel: &channel,
-            },
+            InvocationExecution { result, wrapper },
         )
         .await
     }
@@ -300,24 +306,12 @@ where
         &self,
         invocation: &PairedInvocation<'_>,
         recorder: &mut RunRecorder<'_>,
-        execution: InvocationExecution<'_>,
+        execution: InvocationExecution,
     ) -> Result<Option<i32>, RunError<B::Error>> {
-        let InvocationExecution { result, channel } = execution;
+        let InvocationExecution { result, wrapper } = execution;
         match result {
             Ok(output) if output.exit_code == Some(0) => Ok(None),
             Ok(output) => {
-                // The syncer's wrapper, when one is configured, records its
-                // own outcome. Otherwise the comparison built the wrapper and
-                // its channel authenticates both markers.
-                let classified = channel.classify(crate::sync::CommandResult {
-                    code: output.exit_code,
-                    stderr: &output.stderr,
-                });
-                let wrapper = if output.wrapper == crate::sync::WrapperOutcome::WorkloadFinished {
-                    classified
-                } else {
-                    output.wrapper
-                };
                 match wrapper {
                     crate::sync::WrapperOutcome::WrapperFailed => {
                         let reason = crate::run::error::WRAPPER_FAILED_REASON;

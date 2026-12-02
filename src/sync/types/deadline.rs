@@ -5,15 +5,15 @@
 
 use std::{
     ffi::OsString,
-    process::{Child, Command, ExitStatus, Stdio},
-    thread,
+    process::{Command, Stdio},
     time::Instant,
 };
 
 use super::{
     CommandOutput,
     CommandRunner,
-    streaming::{DEADLINE_POLL_INTERVAL, ForwarderWait, forward_stream, join_forwarder},
+    streaming::{ForwarderWait, forward_stream, join_forwarder},
+    waiter::wait_bounded,
 };
 use crate::sync::SyncError;
 
@@ -245,98 +245,11 @@ pub(super) fn run_streaming(
     })
 }
 
-/// Waits for `child`, killing it once `deadline` passes.
-///
-/// The child is handed to a waiter thread, so its completion time is recorded
-/// independently of this polling thread. A status observed after the deadline
-/// is accepted only when the child actually finished before it. On expiry the
-/// caller returns immediately while the waiter reaps the child, so a process
-/// stuck in uninterruptible I/O cannot hold the run open.
-fn wait_bounded(
-    child: Child,
-    deadline: Instant,
-    program: &str,
-    group: Option<u32>,
-) -> Result<ExitStatus, SyncError> {
-    let pid = child.id();
-    let receiver = spawn_waiter(child);
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return expired(pid, group, program);
-        }
-        match next_waiter_event(&receiver, deadline, program) {
-            Some(WaiterEvent::Finished(status)) => return Ok(status),
-            Some(WaiterEvent::FinishedLate) => return expired(pid, group, program),
-            Some(WaiterEvent::Lost(error)) => return Err(error),
-            None => {}
-        }
-    }
-}
-
-/// One observation from the waiter thread, or a poll tick with none.
-enum WaiterEvent {
-    /// The child finished before the deadline.
-    Finished(ExitStatus),
-    /// The child finished, but only after the deadline.
-    FinishedLate,
-    /// Waiting failed before a status was available.
-    Lost(SyncError),
-}
-
-/// Spawns the thread that reaps `child` and reports when it finished.
-fn spawn_waiter(
-    mut child: Child,
-) -> std::sync::mpsc::Receiver<(std::io::Result<ExitStatus>, Instant)> {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let outcome = child.wait();
-        let completed_at = Instant::now();
-        // The caller stops listening after a deadline, so a closed channel is
-        // expected rather than an error.
-        drop(sender.send((outcome, completed_at)));
-    });
-    receiver
-}
-
-/// Waits one poll interval for the waiter, classifying what it reported.
-fn next_waiter_event(
-    receiver: &std::sync::mpsc::Receiver<(std::io::Result<ExitStatus>, Instant)>,
-    deadline: Instant,
-    program: &str,
-) -> Option<WaiterEvent> {
-    let wait = deadline
-        .saturating_duration_since(Instant::now())
-        .min(DEADLINE_POLL_INTERVAL);
-    match receiver.recv_timeout(wait) {
-        Ok((Ok(status), completed_at)) if completed_at < deadline => {
-            Some(WaiterEvent::Finished(status))
-        }
-        Ok((Ok(_), _)) => Some(WaiterEvent::FinishedLate),
-        Ok((Err(err), _)) => Some(WaiterEvent::Lost(spawn_error(program, &err))),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            Some(WaiterEvent::Lost(spawn_error(
-                program,
-                &std::io::Error::other("the command waiter ended without a status"),
-            )))
-        }
-    }
-}
-
-/// Stops the bounded child and reports the expiry.
-fn expired(pid: u32, group: Option<u32>, program: &str) -> Result<ExitStatus, SyncError> {
-    kill_tree(pid, group);
-    Err(SyncError::DeadlineExceeded {
-        program: program.to_owned(),
-    })
-}
-
 /// Stops a bounded child and every descendant that stayed in its group.
 ///
 /// The waiter thread owns the `Child` and reaps it, so this signals the
 /// process directly rather than through `Child::kill`.
-fn kill_tree(pid: u32, group: Option<u32>) {
+pub(super) fn kill_tree(pid: u32, group: Option<u32>) {
     kill_group(group);
     kill_process(pid);
 }

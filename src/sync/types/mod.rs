@@ -8,6 +8,7 @@ use crate::sync::SyncError;
 
 mod deadline;
 mod streaming;
+mod waiter;
 
 pub use deadline::DeadlineCommandRunner;
 pub use streaming::StreamingCommandRunner;

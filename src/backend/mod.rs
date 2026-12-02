@@ -176,8 +176,11 @@ pub trait Backend {
 
     /// Destroys the instance and verifies the provider no longer lists it.
     ///
-    /// Attached volumes and public IP addresses are not inventoried here; the
-    /// expiry sweep covers resources a failed process leaves behind.
+    /// Attached volumes and public IP addresses are not inventoried here. The
+    /// expiry sweep identifies only resources it can attribute: roots recorded
+    /// for servers it deleted, and orphan volumes carrying the required
+    /// ownership tags. It keeps no public-IP inventory, so a clean sweep does
+    /// not prove that no billable resource remains.
     ///
     /// # Parameters
     /// - `handle`: the instance to destroy.
