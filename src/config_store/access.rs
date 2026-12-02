@@ -152,7 +152,7 @@ pub(super) fn has_macos_acl(
 ) -> Result<bool, ConfigStoreError> {
     use rustix::io::Errno;
 
-    let mut buffer = Vec::new();
+    let mut buffer: Vec<u8> = Vec::new();
     match rustix::fs::fgetxattr(fd, "com.apple.system.Security", &mut buffer) {
         Ok(_size) => Ok(true),
         Err(Errno::NOATTR) => Ok(false),
