@@ -22,7 +22,7 @@ impl<R: CommandRunner> Syncer<R> {
     /// process-wide one. A probe that cannot start keeps the retry state it
     /// reached, so the failure reports how many attempts ran and how long the
     /// gate had spent.
-    pub(in crate::sync) async fn wait_for_authenticated_ssh_with_policy_and_env<E: Env + ?Sized>(
+    pub(in crate::sync) async fn run_readiness_gate_with_policy_and_env<E: Env + ?Sized>(
         &self,
         networking: &InstanceNetworking,
         policy: SshReadinessPolicy,

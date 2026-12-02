@@ -18,6 +18,17 @@ use super::{
 };
 use crate::backend::InstanceNetworking;
 
+/// A remote command and the absolute deadline that bounds it.
+///
+/// Grouped so the bounded env-accepting entry point stays within the argument
+/// budget while stating both parts of the call it wraps.
+pub struct BoundedRemoteCommand<'a> {
+    /// Command passed verbatim to the remote shell.
+    pub command: &'a str,
+    /// Absolute time by which the child must finish.
+    pub deadline: Instant,
+}
+
 /// One SSH invocation: where it goes, what it runs, and how it is bounded.
 pub(super) struct SshCall<'a> {
     /// Destination the call targets.
@@ -96,13 +107,38 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         deadline: Instant,
     ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_remote_raw_until_with_env(
+            networking,
+            &BoundedRemoteCommand {
+                command: remote_command,
+                deadline,
+            },
+            &DefaultEnv,
+        )
+    }
+
+    /// Executes `remote_command` over SSH, bounded by `deadline`, reading
+    /// `HOME` from `env`.
+    ///
+    /// The orchestrators pass the environment they carry; the unbounded entry
+    /// point above installs `DefaultEnv` for callers without one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote_raw_until`].
+    pub fn run_remote_raw_until_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        call: &BoundedRemoteCommand<'_>,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
         self.run_ssh(
             &SshCall {
                 networking,
-                command: remote_command,
-                deadline: Some(deadline),
+                command: call.command,
+                deadline: Some(call.deadline),
             },
-            &DefaultEnv,
+            env,
         )
     }
 
@@ -111,10 +147,8 @@ impl<R: CommandRunner> Syncer<R> {
     /// The adapter owns both the shell payload and the SSH status contract, so
     /// callers receive a typed outcome rather than a raw exit status. A
     /// failure to start the call is not a completed mount and stays a
-    /// [`SyncError`].
-    /// Mounts the cache volume, reading `HOME` from `env`.
-    ///
-    /// The orchestrator supplies its environment; the production constructor
+    /// [`SyncError`]. `env` supplies `HOME` for a `~/` identity; the
+    /// orchestrator passes its environment, and the production constructor
     /// installs `DefaultEnv`, so no process-wide `HOME` is read implicitly.
     pub(crate) fn mount_cache(
         &self,

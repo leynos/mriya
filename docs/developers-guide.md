@@ -531,8 +531,11 @@ distinct boundary, and each publishes only what its parent needs:
 
 - `src/sync/ssh.rs` owns every SSH invocation: argument construction,
   environment-injected identity expansion, and the optional deadline through
-  `SshCall`. The readiness probe passes its own `Env`; the public raw-command
-  entry points use `DefaultEnv`. `Syncer::mount_cache` also lives here, so the
+  `SshCall`. Each remote entry point has an env-accepting variant
+  (`sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env` and
+  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. The
+  readiness gate exposes `wait_for_authenticated_ssh_with_policy_and_env`
+  beside its policy wrapper. `Syncer::mount_cache` also lives here, so the
   cache-mount payload, its execution and its typed classification stay in the
   adapter.
 

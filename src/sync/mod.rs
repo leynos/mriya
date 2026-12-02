@@ -35,6 +35,7 @@ pub use readiness::{
 };
 pub(crate) use remote_command::mount_cache_command;
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
+pub use ssh::BoundedRemoteCommand;
 pub use types::{
     CommandOutput,
     CommandRunner,

@@ -81,7 +81,7 @@ impl<R: CommandRunner> Syncer<R> {
         env: &(impl Env + ?Sized),
     ) -> Result<(), AccessReadinessFailure> {
         let policy = SshReadinessPolicy::new(DEFAULT_SSH_READINESS_INTERVAL, readiness.budget());
-        self.wait_for_authenticated_ssh_with_policy_and_env(networking, policy, env)
+        self.run_readiness_gate_with_policy_and_env(networking, policy, env)
             .await
             .map_err(AccessReadinessFailure::from)
     }
@@ -103,6 +103,24 @@ impl<R: CommandRunner> Syncer<R> {
         policy: SshReadinessPolicy,
     ) -> Result<(), SshReadinessError> {
         self.wait_for_authenticated_ssh_with_policy_and_env(networking, policy, &DefaultEnv)
+            .await
+    }
+
+    /// Runs the readiness gate with an explicit adapter policy and environment,
+    /// reading `HOME` from `env`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SshReadinessError::Timeout`] when no authenticated probe
+    /// succeeds before the deadline, and [`SshReadinessError::Command`] when a
+    /// probe cannot run at all.
+    pub async fn wait_for_authenticated_ssh_with_policy_and_env(
+        &self,
+        networking: &InstanceNetworking,
+        policy: SshReadinessPolicy,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), SshReadinessError> {
+        self.run_readiness_gate_with_policy_and_env(networking, policy, env)
             .await
     }
 }
