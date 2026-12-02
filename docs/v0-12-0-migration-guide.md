@@ -340,9 +340,9 @@ same values. Call `.as_ref()` to pass a string slice from a `Box<str>`,
   explain resource requirements and fallback order.
 - Readers accepting the versioned JSON schemas can continue to read
   existing documents. Documentation IR stays at 2.0 and agent context stays at
-  1. If a consumer enforces a fixed set of keys, allow the optional new fields
-  under command `output`, field `profile_field` and `profiles.redaction` or
-  `profiles.available_names`. An omitted agent `output` block denotes an
+  version 1. If a consumer enforces a fixed set of keys, allow the optional new
+  fields under command `output`, field `profile_field` and `profiles.redaction`
+  or `profiles.available_names`. An omitted agent `output` block denotes an
   undeclared capability. In a declared block, `supports_json: false` explicitly
   declines that capability.
 
