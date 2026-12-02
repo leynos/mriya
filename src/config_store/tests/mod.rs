@@ -365,4 +365,6 @@ fn a_symlinked_target_is_refused() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+mod macos_acl;
 mod read;

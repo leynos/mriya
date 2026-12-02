@@ -1,15 +1,11 @@
 //! Atomic replacement of the configuration document.
 
 use std::io::Write;
-#[cfg(target_os = "macos")]
-use std::os::fd::AsFd;
 
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs::OpenOptions, fs_utf8::Dir};
 use ortho_config::toml;
 
-#[cfg(target_os = "macos")]
-use super::access::clear_macos_acl;
 use super::{
     ConfigStoreError,
     access::{Names, ensure_owner, inherit_permissions, refuse_symlink},
