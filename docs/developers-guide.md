@@ -543,8 +543,12 @@ distinct boundary, and each publishes only what its parent needs:
   before this change, but it never scans the environment for the volume ID.
 
 - `src/config_store/mod.rs` owns target selection for the configuration store.
-  `ConfigStore::resolve_target` selects the first existing discovery candidate
-  and rejects it when its extension identifies a non-TOML file, returning
+  `ConfigStore::resolve_target` first asks discovery for its partitioned
+  outcome and returns `ConfigStoreError::Selection { message }` when a required
+  candidate failed. A non-empty `MRIYA_CONFIG_PATH` is such a candidate in
+  `ortho_config` 0.12.0, so the store refuses to write a file the loader would
+  reject. Otherwise it selects the first existing discovery candidate and
+  rejects it when its extension identifies a non-TOML file, returning
   `ConfigStoreError::UnsupportedFormat { path, format }`. The extensions `json`,
   `json5`, `yaml`, and `yml` are non-TOML; extensionless files and all other
   extensions are TOML, compared case-insensitively. That classification mirrors
@@ -803,7 +807,7 @@ carry a cited price-sheet entry for every rate, granularity, minimum, and cap.
 ## Compiler floor
 
 `Cargo.toml` declares `rust-version = "1.89.0"`, the highest `rust-version` in
-the locked non-development graph (`ortho_config` 0.11.0, `ortho_config_macros`,
+the locked non-development graph (`ortho_config` 0.12.0, `ortho_config_macros`,
 `ortho_l10n`, and `uuid`). That covers the library, the `mriya` binary, and the
 build script: `RUSTFLAGS="" cargo +1.89.0 check --lib --bins` succeeds against
 the committed `Cargo.lock`.

@@ -29,7 +29,10 @@ prefix:
 For configuration files, place `mriya.toml` under the usual XDG (X Desktop
 Group) config locations. Values are merged with the same precedence; CLI flags
 override everything. Set `MRIYA_CONFIG_PATH` to point to a specific config file
-to override discovery.
+to override discovery. A non-empty value is a required selection: a missing,
+unreadable, or malformed file fails the load rather than falling back to
+another candidate. Unset the variable, or set it to an empty value, to use
+automatic discovery.
 
 Example `mriya.toml`:
 
@@ -53,8 +56,11 @@ rerun with `--force`.
 
 ## Configuration validation
 
-Mriya validates all required fields at startup. If a required field is missing,
-the error message includes guidance on how to provide the value:
+Mriya validates all required fields at startup. An absent required key is
+reported by the configuration loader, which lists every missing root key in
+declaration order together with the environment variables and file keys that
+supply them. A key that is present but blank passes that check and is then
+rejected by Mriya's own validation, whose message names the value to set:
 
 <!-- tested-example: users-config-missing-field -->
 
@@ -62,11 +68,12 @@ the error message includes guidance on how to provide the value:
 missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to mriya.toml
 ```
 
-Required fields for Scaleway credentials: `secret_key`, `default_project_id`,
-`default_image`, `default_instance_type`, `default_zone`,
-`default_architecture`.
+Required credentials: `secret_key` and `default_project_id`. The other Scaleway
+settings (`default_image`, `default_instance_type`, `default_zone`, and
+`default_architecture`) have defaults, but a present blank value is rejected.
 
-Required sync settings: `ssh_identity_file`.
+Optional sync setting: `ssh_identity_file`. When present it must not be blank;
+when absent, SSH falls back to its default key locations.
 
 ## File sync semantics
 

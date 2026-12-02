@@ -87,16 +87,15 @@ fn volume_mount_path_uses_default_when_unset() {
     let home = camino::Utf8PathBuf::from_path_buf(tmp.path().to_path_buf())
         .expect("temp path should be utf8");
     // The working directory is pinned to the temporary home, and the
-    // explicit path is absent, so project discovery cannot read a
-    // `mriya.toml` in the checkout or anywhere else.
-    let missing = home.join("missing.toml");
+    // selector is empty, so `ortho_config` 0.12.0 keeps automatic discovery
+    // enabled but cannot read a `mriya.toml` in the checkout or anywhere else.
     let environment = Arc::new(
         MapEnv::new()
             .with_current_dir(&home)
             .with_var("HOME", home.as_str())
             .with_var("XDG_CONFIG_HOME", home.as_str())
             .with_var("XDG_CONFIG_DIRS", home.as_str())
-            .with_var("MRIYA_CONFIG_PATH", missing.as_str()),
+            .with_var("MRIYA_CONFIG_PATH", ""),
     );
     let discovery: SharedEnvSource = environment.clone();
     let merge: SharedScanEnvSource = environment;

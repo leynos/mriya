@@ -78,6 +78,16 @@ pub enum ConfigStoreError {
         /// File extension the store found.
         format: String,
     },
+    /// Raised when discovery reports a required explicit selector failure.
+    ///
+    /// `MRIYA_CONFIG_PATH` is a required selector when it is non-empty. The
+    /// loader fails rather than falling back to another candidate, so the
+    /// store must not choose a file the loader would never read.
+    #[error("cannot use the selected configuration file: {message}")]
+    Selection {
+        /// Diagnostic produced by the discovery loader.
+        message: String,
+    },
 }
 
 /// Abstraction over configuration writers for dependency injection.
@@ -131,6 +141,10 @@ impl ConfigStore {
     /// Picks the first discovered candidate that exists, or the last TOML
     /// candidate (marked as not existing) when none do.
     ///
+    /// A non-empty `MRIYA_CONFIG_PATH` is a required selector. Discovery
+    /// reports its failure, and this store refuses rather than choosing a
+    /// different file that the loader would never read.
+    ///
     /// The loader can read YAML and JSON5 as well as TOML, so an existing
     /// non-TOML file may be the one a run reads. This store only edits TOML,
     /// so it reports [`ConfigStoreError::UnsupportedFormat`] rather than
@@ -139,10 +153,12 @@ impl ConfigStore {
     ///
     /// # Errors
     ///
-    /// Returns `NoCandidates` when discovery yields no TOML candidate, `Io`
-    /// when an existence check fails, or `UnsupportedFormat` when a discovered
-    /// file is not TOML.
+    /// Returns `Selection` when a required selector cannot be loaded,
+    /// `NoCandidates` when discovery yields no TOML candidate, `Io` when an
+    /// existence check fails, or `UnsupportedFormat` when a discovered file is
+    /// not TOML.
     fn resolve_target(&self) -> Result<ConfigTarget, ConfigStoreError> {
+        self.reject_failed_selector()?;
         let candidates = self.discovery.utf8_candidates();
         for candidate in &candidates {
             if path_exists(candidate)? {
@@ -161,6 +177,27 @@ impl ConfigStore {
         Ok(ConfigTarget {
             path: fallback,
             exists: false,
+        })
+    }
+
+    /// Refuses a non-empty selector that discovery cannot load.
+    ///
+    /// Partitioned discovery keeps optional-candidate errors deferred, so
+    /// only a required failure stops the store. A required failure already
+    /// means the loader will fail, even when a later candidate loads, so the
+    /// store must not edit that later file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigStoreError::Selection`] with the discovery diagnostic
+    /// when a required candidate failed.
+    fn reject_failed_selector(&self) -> Result<(), ConfigStoreError> {
+        let outcome = self.discovery.load_first_partitioned();
+        let Some(error) = outcome.required_errors.first() else {
+            return Ok(());
+        };
+        Err(ConfigStoreError::Selection {
+            message: error.to_string(),
         })
     }
 }
