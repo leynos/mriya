@@ -193,6 +193,11 @@ covers prose imports, guides, and notes.
   1160/1160 tests, 0 skipped; doctests 60 passed, 0 failed, 57 ignored;
   `make markdownlint`, `make nixie`, and `cs delta` are clean; 599 net Rust
   lines, within the 600-line budget.
+- [x] (2026-12-02 10:41Z) The CodeRabbit agent review flagged the relocated
+  guides' relative links. A navigable migration-guide edition now rewrites them
+  for this repository, while both upstream snapshots keep their recorded
+  hashes; the notes map the edition and the snapshot. Markdown, spelling,
+  Mermaid, and anchor checks pass.
 - [ ] `EP-M4` Commit and push the follow-up fixes, obtain the final assessment
   confirmations, mark the PR ready, and merge.
 
@@ -257,7 +262,10 @@ covers prose imports, guides, and notes.
   `docs/ortho-config-v0-12-0-migration-guide.md`, retaining the v0.10.0
   migration guide and notes as history. Rationale: this matches the established
   v0.10.0 import convention and keeps one current users' guide while preserving
-  earlier release records. Date/Author: 2026-12-02, implementing agent.
+  earlier release records. A navigable edition at
+  `docs/v0-12-0-migration-guide.md` rewrites the upstream relative links for
+  this repository; both snapshots keep their recorded SHA-256 digests.
+  Date/Author: 2026-12-02, implementing agent.
 - D2. Decision: make `ConfigStore` fail closed when discovery reports a
   required selector error, instead of silently choosing a different file.
   Rationale: v0.12.0 makes a non-empty `MRIYA_CONFIG_PATH` required. If the

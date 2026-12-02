@@ -32,6 +32,11 @@ than one imported guide without collisions. The previous
 `docs/ortho-config-users-guide.md` was replaced by the v0.12.0 copy. The
 v0.10.0 migration guide and its local notes are retained as historical records.
 
+A navigable edition of the migration guide is published at
+`docs/v0-12-0-migration-guide.md`. It rewrites only the upstream relative
+links, so navigation from the imported users' guide works in this repository;
+the byte-identical snapshot above remains the provenance record.
+
 Verification:
 
 ```console
@@ -66,7 +71,7 @@ file exists, or to the upstream location at the imported commit.
 | `cargo-orthohelp-design.md`                                            | `https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/cargo-orthohelp-design.md`                                            |
 | `developers-guide.md#development-build-standard`                       | `https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/developers-guide.md#development-build-standard`                       |
 | `developers-guide.md#the-manual-requirement-schema-contract`           | `https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/developers-guide.md#the-manual-requirement-schema-contract`           |
-| `v0-12-0-migration-guide.md` (from the users' guide)                   | Local: `docs/ortho-config-v0-12-0-migration-guide.md`                                                                                                            |
+| `v0-12-0-migration-guide.md` (from the users' guide)                   | Local: `docs/v0-12-0-migration-guide.md` (navigable edition; snapshot `docs/ortho-config-v0-12-0-migration-guide.md`)                                            |
 | `v0-10-0-migration-guide.md`                                           | Local: `docs/ortho-config-v0-10-0-migration-guide.md`                                                                                                            |
 | `v0-11-0-migration-guide.md`                                           | `https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/v0-11-0-migration-guide.md`                                           |
 | `v0-9-0-migration-guide.md`                                            | `https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/v0-9-0-migration-guide.md`                                            |
@@ -79,7 +84,9 @@ from inside this repository can open the wrong local file. Use these links
 instead:
 
 - [ortho_config v0.12.0 users' guide](ortho-config-users-guide.md)
-- [ortho_config v0.12.0 migration guide](ortho-config-v0-12-0-migration-guide.md)
+- [ortho_config v0.12.0 migration guide](v0-12-0-migration-guide.md)
+  (navigable edition)
+- [ortho_config v0.12.0 migration guide snapshot](ortho-config-v0-12-0-migration-guide.md)
 
 ## Dependency state
 
