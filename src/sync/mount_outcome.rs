@@ -32,20 +32,18 @@ pub(crate) enum CacheMountOutcome {
 
 /// The SSH failure that left a cache mount's state unknown.
 #[derive(Debug)]
-pub struct CacheMountTransportFailure {
+pub(crate) struct CacheMountTransportFailure {
     /// Remote user the SSH call authenticated as.
-    pub user: String,
+    pub(crate) user: String,
     /// Host the SSH call targeted.
-    pub host: String,
+    pub(crate) host: String,
     /// Port the SSH call targeted.
-    pub port: u16,
+    pub(crate) port: u16,
     /// Exit status reported by SSH: 255, or none when it had no status.
-    pub status: Option<i32>,
+    pub(crate) status: Option<i32>,
     /// Trimmed stderr from the SSH call.
-    pub stderr: String,
+    pub(crate) stderr: String,
 }
-
-impl std::error::Error for CacheMountTransportFailure {}
 
 impl fmt::Display for CacheMountTransportFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

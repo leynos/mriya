@@ -9,6 +9,7 @@
 use std::{fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
+use mockable::{DefaultEnv, Env};
 
 mod error;
 mod lifecycle;
@@ -75,6 +76,11 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// The defaults match the Scaleway backend's TCP readiness settings, so a
     /// run that used to become ready within its existing budget still does.
     access_readiness: AccessReadiness,
+    /// Environment used for identity expansion.
+    ///
+    /// Production constructors install [`DefaultEnv`]; a caller can inject a
+    /// fixed environment with [`Self::with_env`].
+    env: Box<dyn Env>,
     /// Receives the phase timings of each run.
     ///
     /// Defaults to [`NoopObserver`], so a caller that does not ask for
@@ -128,6 +134,7 @@ where
             cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
             cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
             access_readiness: AccessReadiness::default(),
+            env: Box::new(DefaultEnv),
             observer: Box::new(NoopObserver),
             pre_workload_command: None,
             post_workload_command: None,
@@ -225,6 +232,16 @@ where
     #[must_use]
     pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
         self.access_readiness = readiness;
+        self
+    }
+
+    /// Injects the environment used for `~/` identity expansion.
+    ///
+    /// Production constructors use [`DefaultEnv`]; tests and embedding callers
+    /// can install a fixed environment so no process-wide `HOME` is read.
+    #[must_use]
+    pub fn with_env(mut self, env: impl Env + 'static) -> Self {
+        self.env = Box::new(env);
         self
     }
 

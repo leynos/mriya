@@ -156,26 +156,28 @@ dotfile, or `mriya.toml`.
   raw SSH command.
 - `mriya::readiness` is new and is also re-exported at the crate root.
   `AccessReadiness` carries the budget a workflow waits for authentication,
-  `SshReadinessFailure` reports the attempt count, elapsed time and a reason,
-  and `DEFAULT_READINESS_BUDGET` is 300 seconds.
+  `AccessReadinessFailure` reports the attempt count, elapsed time and a
+  reason, and `DEFAULT_READINESS_BUDGET` is 300 seconds.
   `Syncer::wait_for_authenticated_ssh` takes an `AccessReadiness` and returns
-  `SshReadinessFailure`.
+  `AccessReadinessFailure`.
 - `SshReadinessPolicy`, `SshReadinessError`, and `SshReadinessTimeout` remain
   in `mriya::sync` for callers that control the probe interval.
   `Syncer::wait_for_authenticated_ssh_with_policy` exposes that adapter-level
   policy, and `DEFAULT_SSH_READINESS_INTERVAL` and
-  `DEFAULT_SSH_READINESS_TIMEOUT` remain.
+  `DEFAULT_SSH_READINESS_TIMEOUT` remain. `SshReadinessError::Command` gains
+  `attempts` and `elapsed` fields; add them to exhaustive matches.
 - `InitOrchestrator::new` is no longer a `const fn`. Both orchestrators gain
   `with_ssh_readiness_policy(readiness)`, which takes an `AccessReadiness` and
   replaces the default 300-second budget. The adapter supplies the five-second
-  probe interval.
+  probe interval. Both also gain `with_env(env)`, which injects the environment
+  used for `~/` identity expansion; the constructors use `DefaultEnv`.
 - `SyncError::DeadlineExceeded` gains a `stop_note` field. Add it to exhaustive
   matches and constructors.
 - `RunError::SshReadiness` and `InitError::SshReadiness` carry
-  `source: SshReadinessFailure`. `RunError::CacheMount` gains
-  `source: CacheMountTransportFailure`, a new public `mriya::sync` type whose
-  `user`, `host`, `port`, `status` and `stderr` fields are public. Add match
-  arms to exhaustive matches for the new variants.
+  `source: AccessReadinessFailure`. `RunError::CacheMount` keeps its `message`
+  field only; the SSH status and identity details stay inside the sync adapter
+  and are rendered into that message. Add match arms to exhaustive matches for
+  the new variants.
 
 ## What did not change
 

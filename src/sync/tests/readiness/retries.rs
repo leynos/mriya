@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     backend::InstanceNetworking,
+    readiness::AccessReadiness,
     sync::{
         SshReadinessError,
         SshReadinessPolicy,
@@ -172,13 +173,14 @@ async fn an_undecodable_home_is_reported_before_any_probe(
     let env = mock_env_with_raw(|_| Err(VarError::NotUnicode(OsString::from("/home/\u{fffd}"))));
 
     let err = syncer
-        .wait_for_authenticated_ssh_with_env(&networking, SHORT_POLICY, &env)
+        .wait_for_authenticated_ssh_with_policy_and_env(&networking, SHORT_POLICY, &env)
         .await
         .expect_err("the identity cannot be expanded");
 
     match err {
         SshReadinessError::Command {
             source: SyncError::HomeUnavailable { .. },
+            ..
         } => {}
         other => panic!("expected the HOME failure to be preserved, got {other:?}"),
     }
@@ -208,7 +210,8 @@ async fn a_spawn_failure_is_reported_without_retrying(
         matches!(
             err,
             SshReadinessError::Command {
-                source: SyncError::Spawn { .. }
+                source: SyncError::Spawn { .. },
+                ..
             }
         ),
         "expected the spawn failure to be preserved, got {err:?}"
@@ -217,5 +220,72 @@ async fn a_spawn_failure_is_reported_without_retrying(
         runner.invocations().len(),
         1,
         "a spawn failure must not be retried"
+    );
+}
+
+/// The default budget probes every five seconds for 300 seconds.
+///
+/// Pinning the attempt count and spacing makes a change to either default
+/// fail here rather than silently shorten the gate.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn the_default_budget_probes_every_five_seconds_for_300_seconds(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    for _ in 0..100 {
+        runner.push_exit_code(255);
+    }
+    let syncer = syncer(base_config, &runner).expect("config should validate");
+
+    let err = syncer
+        .wait_for_authenticated_ssh(&networking, AccessReadiness::default())
+        .await
+        .expect_err("authentication never succeeds");
+
+    assert_eq!(err.attempts(), 60, "300 s at one probe per 5 s");
+    assert_eq!(err.elapsed(), Duration::from_secs(300));
+    assert!(
+        err.reason().contains("300s"),
+        "the diagnostic must report the default budget: {:?}",
+        err.reason()
+    );
+    assert_eq!(runner.invocations().len(), 60);
+}
+
+/// A probe that cannot start keeps the retry history it had reached.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn a_spawn_failure_after_a_completed_probe_keeps_the_retry_history(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_exit_code(255);
+    runner.push_error(SyncError::Spawn {
+        program: String::from("ssh"),
+        message: String::from("simulated spawn failure"),
+    });
+    let syncer = syncer(base_config, &runner).expect("config should validate");
+    // Longer than the adapter's five-second interval, so the failing spawn is
+    // the second attempt rather than the first.
+    let readiness = AccessReadiness::new(Duration::from_secs(6));
+
+    let err = syncer
+        .wait_for_authenticated_ssh(&networking, readiness)
+        .await
+        .expect_err("the second probe cannot start");
+
+    assert_eq!(err.attempts(), 2, "the completed probe must be counted");
+    assert!(
+        err.elapsed() >= Duration::from_secs(5),
+        "the gate's elapsed time must be preserved: {:?}",
+        err.elapsed()
+    );
+    assert!(
+        err.reason().contains("could not run"),
+        "the spawn failure must be reported: {:?}",
+        err.reason()
     );
 }

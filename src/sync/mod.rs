@@ -26,7 +26,6 @@ pub use config::{
     SyncError,
 };
 pub(crate) use mount_outcome::CacheMountOutcome;
-pub use mount_outcome::CacheMountTransportFailure;
 pub use readiness::{
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,
@@ -230,7 +229,7 @@ impl<R: CommandRunner> Syncer<R> {
         &self,
         networking: &InstanceNetworking,
         remote_command: &str,
-        env: &impl Env,
+        env: &(impl Env + ?Sized),
     ) -> Result<Vec<OsString>, SyncError> {
         let mut args = self.common_ssh_options(networking.ssh_port, env)?;
         args.push(OsString::from(format!(
@@ -253,7 +252,11 @@ impl<R: CommandRunner> Syncer<R> {
     /// Returns [`SyncError::HomeUnavailable`] when the identity file needs a
     /// `HOME` that `env` cannot decode; the error names the configured file
     /// so an undecodable environment is not mistaken for a missing key.
-    fn common_ssh_options(&self, port: u16, env: &impl Env) -> Result<Vec<OsString>, SyncError> {
+    fn common_ssh_options(
+        &self,
+        port: u16,
+        env: &(impl Env + ?Sized),
+    ) -> Result<Vec<OsString>, SyncError> {
         let mut args = vec![OsString::from("-p"), OsString::from(port.to_string())];
 
         if let Some(ref identity_file) = self.config.ssh_identity_file {
@@ -298,7 +301,11 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// Returns [`SyncError::HomeUnavailable`] for the same reason as
     /// [`Syncer::common_ssh_options`], because this delegates to it.
-    fn build_remote_shell(&self, port: u16, env: &impl Env) -> Result<String, SyncError> {
+    fn build_remote_shell(
+        &self,
+        port: u16,
+        env: &(impl Env + ?Sized),
+    ) -> Result<String, SyncError> {
         let opts = self
             .common_ssh_options(port, env)?
             .into_iter()

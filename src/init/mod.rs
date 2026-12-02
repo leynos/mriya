@@ -4,7 +4,9 @@ use std::{fmt::Display, sync::Arc};
 
 use camino::Utf8PathBuf;
 use format::{FormatFailure, format_failure_message, format_spawn_failure};
+use guards::{refuse_environment_source, refuse_file_source};
 use helpers::{format_command, volume_name_for_project, volume_size_bytes};
+use mockable::{DefaultEnv, Env};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -17,6 +19,8 @@ use crate::{
 };
 
 mod config;
+mod debug;
+mod guards;
 
 mod error;
 
@@ -40,7 +44,6 @@ pub struct InitOutcome {
 }
 
 /// Coordinates volume creation, formatting, and configuration updates.
-#[derive(Debug)]
 pub struct InitOrchestrator<B, R: CommandRunner, W> {
     /// Backend that creates the volume and destroys the helper instance.
     ///
@@ -63,51 +66,11 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     /// Formatting runs over SSH, so the helper instance is not usable until
     /// the configured user can authenticate, not merely until its port opens.
     access_readiness: AccessReadiness,
-}
-
-/// Refuses any environment-supplied volume ID, even with `--force`.
-fn refuse_environment_source<BackendError>(
-    request: &InitRequest,
-) -> Result<(), InitError<BackendError>>
-where
-    BackendError: std::error::Error + 'static,
-{
-    let VolumeIdSource::Environment { variable, value } = request.volume_id_source() else {
-        return Ok(());
-    };
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(InitError::BlankVolumeIdSource { variable });
-    }
-    Err(InitError::EnvironmentVolumeIdSource {
-        variable,
-        value: trimmed.to_owned(),
-    })
-}
-
-/// Refuses a malformed file source, or a file-backed ID when overwriting was
-/// not requested.
-///
-/// A `File` source promises a configured ID. `InitRequest::new` accepts any
-/// source, so a caller can claim one without recording a value; that request is
-/// refused whatever `--force` says, because the inconsistency is not a policy
-/// choice the flag can settle.
-fn refuse_file_source<BackendError>(request: &InitRequest) -> Result<(), InitError<BackendError>>
-where
-    BackendError: std::error::Error + 'static,
-{
-    if request.volume_id_source() != &VolumeIdSource::File {
-        return Ok(());
-    }
-    let Some(volume_id) = request.configured_volume_id() else {
-        return Err(InitError::FileVolumeIdSourceWithoutId);
-    };
-    if request.overwrite_existing_volume_id {
-        return Ok(());
-    }
-    Err(InitError::FileVolumeAlreadyConfigured {
-        volume_id: volume_id.to_owned(),
-    })
+    /// Environment used for identity expansion.
+    ///
+    /// Production constructors install [`DefaultEnv`]; a caller can inject a
+    /// fixed environment with [`Self::with_env`].
+    env: Box<dyn Env>,
 }
 
 impl<B, R, W> InitOrchestrator<B, R, W>
@@ -126,6 +89,7 @@ where
             config_writer,
             reporter: None,
             access_readiness: AccessReadiness::default(),
+            env: Box::new(DefaultEnv),
         }
     }
 
@@ -149,6 +113,16 @@ where
     #[must_use]
     pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
         self.access_readiness = readiness;
+        self
+    }
+
+    /// Injects the environment used for `~/` identity expansion.
+    ///
+    /// Production constructors use [`DefaultEnv`]; tests and embedding callers
+    /// can install a fixed environment so no process-wide `HOME` is read.
+    #[must_use]
+    pub fn with_env(mut self, env: impl Env + 'static) -> Self {
+        self.env = Box::new(env);
         self
     }
 
@@ -272,14 +246,14 @@ where
             reporter.instance_created(&handle, instance_request.volume_id.as_deref());
         }
 
-        let networking = self.wait_for_ready_or_destroy(&handle).await?;
+        let networking = self.wait_for_tcp_ready_or_destroy(&handle).await?;
         self.wait_for_authenticated_ssh_or_destroy(&handle, &networking, &volume.id)
             .await?;
         Ok((handle, networking))
     }
 
     /// Waits for SSH readiness, destroying the instance if that fails.
-    async fn wait_for_ready_or_destroy(
+    async fn wait_for_tcp_ready_or_destroy(
         &self,
         handle: &InstanceHandle,
     ) -> Result<InstanceNetworking, InitError<B::Error>> {
@@ -310,7 +284,11 @@ where
     ) -> Result<(), InitError<B::Error>> {
         match self
             .syncer
-            .wait_for_authenticated_ssh(networking, self.access_readiness)
+            .wait_for_authenticated_ssh_with_env(
+                networking,
+                self.access_readiness,
+                self.env.as_ref(),
+            )
             .await
         {
             Ok(()) => Ok(()),

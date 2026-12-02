@@ -521,10 +521,12 @@ distinct boundary, and each publishes only what its parent needs:
   single call.
 
 - `src/readiness.rs` owns the domain readiness vocabulary: `AccessReadiness`
-  (a budget), `SshReadinessFailure` (attempts, elapsed time and a reason), and
-  the default budget. The sync adapter translates the budget into its probe
+  (a budget), `AccessReadinessFailure` (attempts, elapsed time and a reason),
+  and the default budget. The sync adapter translates the budget into its probe
   policy and keeps the retry interval, so `src/run` and `src/init` never import
-  the SSH readiness types.
+  the SSH readiness types. Both orchestrators carry an `Env` (`DefaultEnv` by
+  default, injectable with `with_env`) and pass it to the readiness gate and
+  the cache-mount call.
 
 - `src/sync/ssh.rs` owns every SSH invocation: argument construction,
   environment-injected identity expansion, and the optional deadline through
@@ -533,17 +535,19 @@ distinct boundary, and each publishes only what its parent needs:
   cache-mount payload, its execution and its typed classification stay in the
   adapter.
 
-- `src/sync/readiness/mod.rs` owns the authenticated SSH readiness policy,
-  diagnostic and probe construction; `src/sync/readiness/gate.rs` holds the
-  retry loop; and `src/sync/readiness/deadline.rs` holds the pure deadline
-  arithmetic. The gate resolves the configured identity once, computes one
-  absolute deadline, and runs `true` as the configured user until status 0.
-  `next_attempt_deadline_at` and `attempt_pause_at` expose that arithmetic to
+- `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
+  the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout
+  and command diagnostics, `identity.rs` the identity description, `probe.rs`
+  the probe invocation, `gate.rs` the retry loop, and `deadline.rs` the pure
+  deadline arithmetic. The gate resolves the configured identity once, computes
+  one absolute deadline, and runs `true` as the configured user until status 0.
+  `next_attempt_deadline_at` and `attempt_pause_at` expose the arithmetic to
   the property tests, and the async loop uses tokio's clock so tests can pause
   it. The typed timeout payload reports the user, host, identity, attempt
   count, elapsed time, last probe, and any runner cleanup warning, and is
-  translated into the domain `SshReadinessFailure`. The module emits no process
-  output and adds no logging framework.
+  translated into the domain `AccessReadinessFailure`. A probe that cannot
+  start keeps the attempts and elapsed time it had reached. The modules emit no
+  process output and add no logging framework.
 
 - `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
   child, including the process-group signal used only while the leader is

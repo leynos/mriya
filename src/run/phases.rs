@@ -14,7 +14,7 @@ use super::{RunError, RunOrchestrator};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
-    readiness::SshReadinessFailure,
+    readiness::AccessReadinessFailure,
     sync::{CommandRunner, RemoteCommandOutput, SyncError},
     teardown::append_teardown_note,
 };
@@ -37,7 +37,7 @@ enum ReadinessFailure<BackendError> {
     /// The backend never reported the instance reachable over TCP.
     Backend(BackendError),
     /// SSH did not authenticate as the configured user.
-    Authentication(SshReadinessFailure),
+    Authentication(AccessReadinessFailure),
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -68,7 +68,11 @@ where
                     .await
                     .map_err(ReadinessFailure::Backend)?;
                 self.syncer
-                    .wait_for_authenticated_ssh(&networking, self.access_readiness)
+                    .wait_for_authenticated_ssh_with_env(
+                        &networking,
+                        self.access_readiness,
+                        self.env.as_ref(),
+                    )
                     .await
                     .map_err(ReadinessFailure::Authentication)?;
                 Ok::<InstanceNetworking, ReadinessFailure<B::Error>>(networking)

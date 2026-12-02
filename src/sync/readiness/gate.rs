@@ -1,39 +1,40 @@
 //! The authenticated readiness gate's retry loop.
 //!
-//! Split from the policy, diagnostic and probe construction so each file has
-//! one reason to change and stays within the module size budget.
+//! Split from the policy, diagnostic, identity and probe construction so each
+//! file has one reason to change and stays within the module size budget.
 
 use mockable::Env;
 use tokio::time::{Instant, sleep};
 
 use super::{
-    CommandRunner,
-    ProbeFailure,
-    ReadinessOutcome,
-    ReadinessTarget,
-    SshReadinessError,
-    SshReadinessPolicy,
-    SyncError,
-    Syncer,
-    attempt_pause,
-    next_attempt_deadline,
+    super::{CommandRunner, SyncError, Syncer},
+    deadline::{attempt_pause, next_attempt_deadline},
+    diagnostics::{ProbeFailure, ReadinessOutcome, ReadinessTarget, SshReadinessError},
+    policy::SshReadinessPolicy,
 };
 use crate::backend::InstanceNetworking;
 
 impl<R: CommandRunner> Syncer<R> {
     /// Runs the readiness gate, reading `HOME` from `env`.
     ///
-    /// Split from [`Syncer::wait_for_authenticated_ssh`] so tests can inject an
-    /// environment rather than mutate the process-wide one.
-    pub(in crate::sync) async fn wait_for_authenticated_ssh_with_env<E: Env>(
+    /// Split from [`Syncer::wait_for_authenticated_ssh`] so tests and an
+    /// orchestrator can inject an environment rather than read the
+    /// process-wide one. A probe that cannot start keeps the retry state it
+    /// reached, so the failure reports how many attempts ran and how long the
+    /// gate had spent.
+    pub(in crate::sync) async fn wait_for_authenticated_ssh_with_policy_and_env<E: Env + ?Sized>(
         &self,
         networking: &InstanceNetworking,
         policy: SshReadinessPolicy,
         env: &E,
     ) -> Result<(), SshReadinessError> {
-        let identity = self
-            .identity_description(env)
-            .map_err(|source| SshReadinessError::Command { source })?;
+        let identity =
+            self.identity_description(env)
+                .map_err(|source| SshReadinessError::Command {
+                    attempts: 0,
+                    elapsed: std::time::Duration::ZERO,
+                    source,
+                })?;
         let target = ReadinessTarget {
             user: self.config.ssh_user.clone(),
             host: networking.public_ip.to_string(),
@@ -65,7 +66,13 @@ impl<R: CommandRunner> Syncer<R> {
                     outcome.cleanup_warning = stop_note;
                     break;
                 }
-                Err(source) => return Err(SshReadinessError::Command { source }),
+                Err(source) => {
+                    return Err(SshReadinessError::Command {
+                        attempts: outcome.attempts,
+                        elapsed: gate_started.elapsed(),
+                        source,
+                    });
+                }
             }
 
             let Some(pause) = attempt_pause(deadline, policy.interval()) else {

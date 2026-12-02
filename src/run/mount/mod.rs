@@ -62,12 +62,9 @@ where
                     source: err,
                 })
             }
-            Err(MountFailure::Transport(failure)) => {
+            Err(failure @ MountFailure::Transport { .. }) => {
                 let message = self.destroy_with_note(handle, &failure).await;
-                Err(RunError::CacheMount {
-                    message,
-                    source: failure,
-                })
+                Err(RunError::CacheMount { message })
             }
         }
     }
@@ -138,7 +135,7 @@ where
     /// SSH itself did not complete the call.
     fn mount_cache(&self, networking: &InstanceNetworking) -> Result<MountOutcome, MountFailure> {
         self.syncer
-            .mount_cache(networking)
+            .mount_cache(networking, self.env.as_ref())
             .map_err(MountFailure::Command)
             .and_then(observe)
     }

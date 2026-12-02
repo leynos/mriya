@@ -97,21 +97,14 @@ impl<R: CommandRunner> Syncer<R> {
     /// callers receive a typed outcome rather than a raw exit status. A
     /// failure to start the call is not a completed mount and stays a
     /// [`SyncError`].
+    /// Mounts the cache volume, reading `HOME` from `env`.
+    ///
+    /// The orchestrator supplies its environment; the production constructor
+    /// installs `DefaultEnv`, so no process-wide `HOME` is read implicitly.
     pub(crate) fn mount_cache(
         &self,
         networking: &InstanceNetworking,
-    ) -> Result<CacheMountOutcome, SyncError> {
-        self.mount_cache_with_env(networking, &DefaultEnv)
-    }
-
-    /// Mounts the cache volume, reading `HOME` from `env`.
-    ///
-    /// Split from [`Self::mount_cache`] so the call can be exercised with an
-    /// injected environment; the orchestrator edge passes `DefaultEnv`.
-    pub(crate) fn mount_cache_with_env(
-        &self,
-        networking: &InstanceNetworking,
-        env: &impl Env,
+        env: &(impl Env + ?Sized),
     ) -> Result<CacheMountOutcome, SyncError> {
         let command = mount_cache_command(&self.config);
         let output = self.run_ssh(
@@ -156,7 +149,7 @@ impl<R: CommandRunner> Syncer<R> {
     pub(super) fn run_ssh(
         &self,
         call: &SshCall<'_>,
-        env: &impl Env,
+        env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
         let args = self.build_ssh_args(call.networking, call.command, env)?;
         let output = call.deadline.map_or_else(
@@ -201,7 +194,7 @@ mod tests {
         let env = mock_env(&[("HOME", "/home/tester")]);
 
         let outcome = syncer
-            .mount_cache_with_env(&networking, &env)
+            .mount_cache(&networking, &env)
             .expect("the scripted mount succeeds");
 
         assert!(matches!(outcome, CacheMountOutcome::Mounted));

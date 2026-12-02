@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::{
     config::ConfigError,
     config_store::ConfigStoreError,
-    readiness::SshReadinessFailure,
+    readiness::AccessReadinessFailure,
     sync::SyncError,
 };
 
@@ -113,7 +113,7 @@ where
         message: String,
         /// Underlying readiness error.
         #[source]
-        source: SshReadinessFailure,
+        source: AccessReadinessFailure,
     },
     /// Raised when formatting fails.
     #[error("volume format failed: {message}")]

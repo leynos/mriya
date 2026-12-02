@@ -3,7 +3,7 @@
 //! The orchestrators choose how long to wait for the configured account to
 //! authenticate, in domain terms. The sync adapter translates that budget into
 //! its SSH probe policy, keeps the retry interval and probe mechanics, and
-//! reports a failure back as [`SshReadinessFailure`]. Nothing here knows about
+//! reports a failure back as [`AccessReadinessFailure`]. Nothing here knows about
 //! SSH, identities or exit statuses.
 
 use std::{fmt, time::Duration};
@@ -34,7 +34,7 @@ impl Default for AccessReadiness {
 
 /// Why authentication readiness was not established, in domain terms.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SshReadinessFailure {
+pub struct AccessReadinessFailure {
     /// Completed probes before the gate gave up.
     attempts: u32,
     /// Time the gate spent inside its budget.
@@ -43,7 +43,7 @@ pub struct SshReadinessFailure {
     reason: String,
 }
 
-impl SshReadinessFailure {
+impl AccessReadinessFailure {
     /// Builds a readiness failure report.
     pub fn new(attempts: u32, elapsed: Duration, reason: impl Into<String>) -> Self {
         Self {
@@ -66,10 +66,10 @@ impl SshReadinessFailure {
     pub fn reason(&self) -> &str { &self.reason }
 }
 
-impl fmt::Display for SshReadinessFailure {
+impl fmt::Display for AccessReadinessFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.reason)
     }
 }
 
-impl std::error::Error for SshReadinessFailure {}
+impl std::error::Error for AccessReadinessFailure {}

@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::sync::{CacheMountOutcome, CacheMountTransportFailure, SyncError};
+use crate::sync::{CacheMountOutcome, SyncError};
 
 /// The result of a mount attempt whose SSH call completed.
 #[derive(Debug)]
@@ -26,8 +26,12 @@ pub(super) enum MountOutcome {
 /// Why the cache mount did not settle the volume's state.
 #[derive(Debug)]
 pub(super) enum MountFailure {
-    /// SSH itself failed, so the remote mount's result is unknown.
-    Transport(CacheMountTransportFailure),
+    /// SSH itself failed, so the remote mount's result is unknown. The
+    /// adapter's diagnostic is carried as domain text.
+    Transport {
+        /// Diagnostic rendered by the sync adapter.
+        message: String,
+    },
     /// The mount command could not be run.
     Command(SyncError),
 }
@@ -35,7 +39,7 @@ pub(super) enum MountFailure {
 impl fmt::Display for MountFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Transport(failure) => write!(formatter, "{failure}"),
+            Self::Transport { message } => write!(formatter, "{message}"),
             Self::Command(err) => write!(formatter, "{err}"),
         }
     }
@@ -52,7 +56,9 @@ pub(super) fn observe(outcome: CacheMountOutcome) -> Result<MountOutcome, MountF
         CacheMountOutcome::TolerableFailure { status, stderr } => {
             Ok(MountOutcome::BestEffortFailure { status, stderr })
         }
-        CacheMountOutcome::TransportFailure(failure) => Err(MountFailure::Transport(failure)),
+        CacheMountOutcome::TransportFailure(failure) => Err(MountFailure::Transport {
+            message: failure.to_string(),
+        }),
     }
 }
 

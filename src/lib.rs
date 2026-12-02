@@ -68,7 +68,7 @@ pub use janitor::{
     TEST_RUN_TAG_PREFIX,
 };
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
-pub use readiness::{AccessReadiness, SshReadinessFailure};
+pub use readiness::{AccessReadiness, AccessReadinessFailure};
 pub use run::{ObservedRun, RunError, RunOrchestrator};
 pub use scaleway::{ScalewayBackend, ScalewayBackendError};
 pub use sync::{
