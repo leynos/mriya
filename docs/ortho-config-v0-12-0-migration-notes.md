@@ -32,10 +32,10 @@ than one imported guide without collisions. The previous
 `docs/ortho-config-users-guide.md` was replaced by the v0.12.0 copy. The
 v0.10.0 migration guide and its local notes are retained as historical records.
 
-A navigable edition of the migration guide is published at
-`docs/v0-12-0-migration-guide.md`. It rewrites only the upstream relative
-links, so navigation from the imported users' guide works in this repository;
-the byte-identical snapshot above remains the provenance record.
+Navigable editions are published at `docs/v0-12-0-migration-guide.md` and
+`docs/ortho-config-users-guide-navigable.md`. They rewrite only the upstream
+relative links to local files or the imported commit, so local navigation
+works; the byte-identical snapshots above remain the provenance records.
 
 Verification:
 
@@ -75,15 +75,17 @@ file exists, or to the upstream location at the imported commit.
 | `v0-10-0-migration-guide.md`                                           | Local: `docs/ortho-config-v0-10-0-migration-guide.md`                                                                                                            |
 | `v0-11-0-migration-guide.md`                                           | `https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/v0-11-0-migration-guide.md`                                           |
 | `v0-9-0-migration-guide.md`                                            | `https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/v0-9-0-migration-guide.md`                                            |
-| `users-guide.md#...` (from the migration guide)                        | Local: `docs/ortho-config-users-guide.md#...`                                                                                                                    |
+| `users-guide.md#...` (from the migration guide)                        | Local: `docs/ortho-config-users-guide-navigable.md#...` (navigable edition; snapshot `docs/ortho-config-users-guide.md`)                                         |
 
 ### Reader navigation
 
-Because the imported files keep their upstream relative links, following one
-from inside this repository can open the wrong local file. Use these links
-instead:
+The snapshots keep their upstream relative links, so following one from inside
+this repository can open the wrong local file. Use the navigable editions for
+local reading; the snapshots are the provenance records:
 
-- [ortho_config v0.12.0 users' guide](ortho-config-users-guide.md)
+- [ortho_config v0.12.0 users' guide](ortho-config-users-guide-navigable.md)
+  (navigable edition)
+- [ortho_config v0.12.0 users' guide snapshot](ortho-config-users-guide.md)
 - [ortho_config v0.12.0 migration guide](v0-12-0-migration-guide.md)
   (navigable edition)
 - [ortho_config v0.12.0 migration guide snapshot](ortho-config-v0-12-0-migration-guide.md)

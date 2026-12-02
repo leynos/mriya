@@ -63,7 +63,7 @@ depth, including CSV values at nested leaves.
 A key set both as a scalar and as an object now returns a configuration error.
 For example, if `APP_DATABASE` and `APP_DATABASE__URL` are both set, remove the
 unintended variable or rename one of them so the paths no longer overlap. See
-[merge nested environment variables](ortho-config-users-guide.md#merge-nested-environment-variables)
+[merge nested environment variables](ortho-config-users-guide-navigable.md#merge-nested-environment-variables)
 for the tested example and diagnostic.
 
 ## Review CLI and key precedence
@@ -78,7 +78,7 @@ value. Collections follow their configured merge strategy. When both layers
 supply items to an append vector, lower-layer items come first. A `null` in a
 higher layer clears the accumulated vector. Ordinary fields still reject
 duplicate spellings within a single layer. The
-[configuration precedence guide](ortho-config-users-guide.md#build-the-first-layered-cli)
+[configuration precedence guide](ortho-config-users-guide-navigable.md#build-the-first-layered-cli)
 explains the rules for collections, nested fields and flattened children.
 
 ## Handle missing required values
@@ -98,9 +98,9 @@ The raw subcommand helpers that accept arbitrary `DeserializeOwned` types
 retain their existing extraction behaviour.
 
 See
-[recover from missing required values](ortho-config-users-guide.md#recover-from-missing-required-values)
+[recover from missing required values](ortho-config-users-guide-navigable.md#recover-from-missing-required-values)
 for a worked report, and
-[nested types](ortho-config-users-guide.md#report-requirements-inside-nested-types)
+[nested types](ortho-config-users-guide-navigable.md#report-requirements-inside-nested-types)
 to include a child's required fields.
 
 ## Update subcommand bounds
@@ -114,9 +114,9 @@ a type that implements `OrthoConfig` by hand, derive or implement
 `OrthoConfig` already provides the schema.
 
 The
-[subcommand guide](ortho-config-users-guide.md#give-each-subcommand-its-own-settings)
+[subcommand guide](ortho-config-users-guide-navigable.md#give-each-subcommand-its-own-settings)
 shows a derived type using the typed loaders.
-[Source-injected subcommands](ortho-config-users-guide.md#inject-sources-into-a-subcommand)
+[Source-injected subcommands](ortho-config-users-guide-navigable.md#inject-sources-into-a-subcommand)
 show the same pattern for tests and embedding.
 
 ## Check explicit configuration selectors
@@ -131,7 +131,7 @@ environment selector selects nothing. An empty path passed to
 Remove a stale selector from the environment to use automatic discovery, or
 point it to a readable file in an enabled format. Update tests that expected
 fallback after an invalid explicit selection. See
-[the discovery outcomes](ortho-config-users-guide.md#handle-every-load_first-outcome)
+[the discovery outcomes](ortho-config-users-guide-navigable.md#handle-every-load_first-outcome)
 for how applications can handle the result.
 
 ## 4. Review Windows path shapes on an injected working directory
@@ -160,7 +160,7 @@ directory such as `C:\workspace` with `MapEnv::with_current_dir`. A value of
 building `ConfigDiscovery` directly, set the selector explicitly with
 `.env_var("DEMO_CONFIG_PATH")`. On a UNC (`\\server\share\workspace`) or
 verbatim (`\\?\C:\workspace`) directory it resolves under that same prefix. See
-[the tested discovery example](ortho-config-users-guide.md#test-discovery-without-changing-the-process-environment)
+[the tested discovery example](ortho-config-users-guide-navigable.md#test-discovery-without-changing-the-process-environment)
 for the injected environment setup.
 
 ### Drive-relative paths
@@ -233,7 +233,7 @@ See
 [ADR-0029](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/adrs/adr-0029-windows-path-shapes-in-injected-working-directories.md)
 for the decision and its rejected alternatives, and "Use one environment and
 inject the working directory" in the
-[user's guide](ortho-config-users-guide.md#use-one-environment-and-inject-the-working-directory)
+[user's guide](ortho-config-users-guide-navigable.md#use-one-environment-and-inject-the-working-directory)
 for the interface.
 
 ## 5. Optionally check very deep `extends` chains
@@ -310,7 +310,7 @@ Rust code that builds metadata directly has these source changes:
 The
 [cargo-orthohelp API guide](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/cargo-orthohelp-api-guide.md)
 shows how to build agent context and run the structured-output rule. The
-[profile metadata example](ortho-config-users-guide.md#keep-profile-values-out-of-generated-documentation)
+[profile metadata example](ortho-config-users-guide-navigable.md#keep-profile-values-out-of-generated-documentation)
 shows how to attach a public list of profile names.
 
 ## Update roff helper calls
@@ -336,8 +336,8 @@ same values. Call `.as_ref()` to pass a string slice from a `Box<str>`,
   summaries. The generator now respects the first parseable requested locale,
   or the package's locale preference when no locale is requested, and can fall
   back to a same-language catalogue. The
-  [locale selection rules](ortho-config-users-guide.md#choose-locales) explain
-  resource requirements and fallback order.
+  [locale selection rules](ortho-config-users-guide-navigable.md#choose-locales)
+  explain resource requirements and fallback order.
 - Readers accepting the versioned JSON schemas can continue to read
   existing documents. Documentation IR stays at 2.0 and agent context stays at
   1. If a consumer enforces a fixed set of keys, allow the optional new fields
@@ -348,21 +348,21 @@ same values. Call `.as_ref()` to pass a string slice from a `Box<str>`,
 
 ## Adopt new capabilities
 
-- [Give one environment field its own value parser](ortho-config-users-guide.md#give-one-environment-field-its-own-value-parser)
+- [Give one environment field its own value parser](ortho-config-users-guide-navigable.md#give-one-environment-field-its-own-value-parser)
   when composing a `CsvEnv` provider manually. A registered parser receives the
   raw value for its path and supplies the value stored in the layer.
-- [Declare structured output and exit classes](ortho-config-users-guide.md#declare-structured-output-and-exit-classes)
+- [Declare structured output and exit classes](ortho-config-users-guide-navigable.md#declare-structured-output-and-exit-classes)
   when an automation client needs to know which results may be machine
   readable. The declaration describes the CLI's output, while the application
   implements the behaviour.
-- [Protect profile field values in generated documentation](ortho-config-users-guide.md#keep-profile-values-out-of-generated-documentation)
+- [Protect profile field values in generated documentation](ortho-config-users-guide-navigable.md#keep-profile-values-out-of-generated-documentation)
   to retain a field's public description while withholding its default,
   examples and possible values from generated artefacts. Keep protected values
   out of help prose as well.
-- [Validate skill manifests against commands](ortho-config-users-guide.md#validate-skill-manifests-against-commands)
+- [Validate skill manifests against commands](ortho-config-users-guide-navigable.md#validate-skill-manifests-against-commands)
   to check that declared paths and long flags exist in the effective command
   surface. Feed the validator the command surface the application exposes.
-- [Use the Cargo subcommand template](ortho-config-users-guide.md#derive-based-template)
+- [Use the Cargo subcommand template](ortho-config-users-guide-navigable.md#derive-based-template)
   when publishing a `cargo <name>` tool that uses a derive-based Clap parser.
 
 ### Choose whether Fluent adds Unicode isolation marks
@@ -380,5 +380,5 @@ setting. If the application supplies a prebuilt bundle, an explicit `true` or
 applies it when it constructs the localizer.
 
 See
-[the tested localization example](ortho-config-users-guide.md#remove-unicode-isolation-marks-from-localized-output)
+[the tested localization example](ortho-config-users-guide-navigable.md#remove-unicode-isolation-marks-from-localized-output)
 for the setup and resulting output.
