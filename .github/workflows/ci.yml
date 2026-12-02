@@ -72,6 +72,17 @@ jobs:
       - name: Fetch dependencies
         # Tests start their own cargo offline; fetch once so none resolves cold.
         run: cargo fetch --locked
+      - name: Install rsync
+        # The sync transport regression test runs a real `rsync` against an
+        # argv-capturing shim and fails rather than skipping when the binary is
+        # absent, so the runner must provide it. Ubuntu images usually ship it;
+        # install it only when this one does not, then prove it runs.
+        run: |
+          if ! command -v rsync >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes rsync
+          fi
+          rsync --version
       - name: Test and Measure Coverage
         env:
           # One of the two exclusions from the build standard: a coverage build is a

@@ -3,11 +3,14 @@
 //! These fixtures are used across multiple sync test modules. Keeping them in
 //! one place avoids duplication and ensures the test suite stays consistent.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::{
+    ffi::OsString,
+    net::{IpAddr, Ipv4Addr},
+};
 
 use rstest::fixture;
 
-use super::super::*;
+use super::super::{util::decode_remote_shell, *};
 use crate::backend::InstanceNetworking;
 
 #[fixture]
@@ -33,4 +36,28 @@ pub fn networking() -> InstanceNetworking {
         public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
         ssh_port: 2222,
     }
+}
+
+/// Returns the decoded tokens of the `--rsh` value in an rsync argument list.
+///
+/// The rsync arguments carry the remote shell as one opaque string, so tests
+/// that care about what the transport receives decode it with the reference
+/// parser rather than matching substrings whose position quoting can move.
+///
+/// # Panics
+///
+/// Panics when the list has no `--rsh` value or the value is not valid rsync
+/// remote-shell syntax. Both are test-arrangement failures rather than
+/// verdicts about production behaviour.
+pub fn decoded_remote_shell(args: &[OsString]) -> Vec<String> {
+    let position = args
+        .iter()
+        .position(|arg| arg.to_str() == Some("--rsh"))
+        .expect("rsync arguments should contain --rsh");
+    let encoded = args
+        .get(position + 1)
+        .expect("--rsh should be followed by its value")
+        .to_string_lossy();
+
+    decode_remote_shell(encoded.as_ref()).expect("the --rsh value should parse")
 }

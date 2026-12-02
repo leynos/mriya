@@ -4,8 +4,8 @@ use rstest::rstest;
 use tempfile::TempDir;
 
 use super::{
-    super::*,
-    fixtures::{base_config, networking},
+    super::{util::decode_remote_shell, *},
+    fixtures::{base_config, decoded_remote_shell, networking},
 };
 use crate::{backend::InstanceNetworking, test_support::ScriptedRunner};
 
@@ -59,18 +59,47 @@ fn rsync_remote_shell_includes_identity_flag(base_config: SyncConfig) {
     let args = syncer
         .build_rsync_args(&source, &destination)
         .expect("args should build");
-    let args_strs: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    let decoded = decoded_remote_shell(&args);
 
-    let rsh_arg = args_strs
-        .iter()
-        .find(|arg| arg.contains("ssh") && arg.contains("-i"))
-        .expect("rsync --rsh should include -i flag");
     assert!(
-        rsh_arg.contains("/path/to/key"),
-        "remote shell should include key path: {rsh_arg}"
+        decoded
+            .windows(2)
+            .any(|pair| pair.iter().eq(["-i", "/path/to/key"])),
+        "remote shell should pass the identity flag and value in order: {decoded:?}"
+    );
+}
+
+/// The rsync remote shell delivers the executable and every option as exactly
+/// the arguments the direct SSH path passes, even when those values contain
+/// spaces and both quote characters.
+#[rstest]
+fn remote_shell_decodes_to_the_direct_ssh_arguments(base_config: SyncConfig) {
+    let cfg = SyncConfig {
+        ssh_bin: String::from("/opt/ssh path/it's \"ssh\""),
+        ssh_identity_file: Some(String::from("/keys/it's a \"key\"")),
+        ssh_known_hosts_file: String::from("/known hosts/it's \"known\""),
+        ..base_config
+    };
+    let syncer = Syncer::new(cfg, ScriptedRunner::new()).expect("config should validate");
+    let env = crate::test_helpers::mock_env(&[("HOME", "/home/tester")]);
+
+    let shell = syncer
+        .build_remote_shell(22, &env)
+        .expect("the injected HOME is decodable");
+    let decoded = decode_remote_shell(&shell).expect("the remote shell should parse");
+
+    let mut expected = vec![syncer.config().ssh_bin.clone()];
+    expected.extend(
+        syncer
+            .common_ssh_options(22, &env)
+            .expect("the injected HOME is decodable")
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned()),
+    );
+
+    assert_eq!(
+        decoded, expected,
+        "both SSH paths must deliver the same arguments"
     );
 }
 

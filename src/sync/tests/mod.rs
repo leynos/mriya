@@ -6,6 +6,7 @@
 mod config;
 mod fixtures;
 mod remote;
+mod rsh;
 mod rsync;
 mod ssh;
 mod ssh_home;

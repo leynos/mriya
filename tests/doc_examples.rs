@@ -3,13 +3,14 @@
 //! The documentation style guide requires every tested fence to carry a stable
 //! `tested-example` identifier and to be exercised from the shipped text. This
 //! module is the loader for the user guide: it extracts each marked fence,
-//! rejects a duplicate or unterminated one, and exercises the two examples the
-//! migration changed instead of trusting a copied fixture.
+//! rejects a duplicate or unterminated one, and exercises the examples instead
+//! of trusting copied fixtures.
 
 use std::collections::BTreeSet;
 
 use anyhow::{Context as _, bail, ensure};
-use mriya::{InitConfig, ScalewayConfig};
+use mriya::{InitConfig, ScalewayConfig, sync::SyncConfig};
+use ortho_config::MergeComposer;
 
 /// The user guide as shipped.
 const USER_GUIDE: &str = include_str!("../docs/users-guide.md");
@@ -96,6 +97,27 @@ fn example<'a>(examples: &'a [Example], identifier: &str) -> anyhow::Result<&'a 
         .with_context(|| format!("missing tested-example {identifier}"))
 }
 
+/// The documented sync defaults, so a one-key fragment can be merged.
+///
+/// `SyncConfig` derives `Deserialize` without serde defaults; its defaults are
+/// applied by the ortho-config loader from the field attributes. This layer
+/// mirrors those attributes so the guide's fragment can be parsed as the real
+/// configuration type.
+fn sync_defaults() -> serde_json::Value {
+    serde_json::json!({
+        "rsync_bin": "rsync",
+        "ssh_bin": "ssh",
+        "ssh_user": "root",
+        "remote_path": mriya::sync::DEFAULT_REMOTE_PATH,
+        "ssh_batch_mode": true,
+        "ssh_strict_host_key_checking": false,
+        "ssh_known_hosts_file": "/dev/null",
+        "volume_mount_path": mriya::sync::DEFAULT_VOLUME_MOUNT_PATH,
+        "route_build_caches": true,
+        "create_cache_directories": true,
+    })
+}
+
 /// A configuration whose only invalid field is the blank secret key.
 fn blank_secret_key_config() -> ScalewayConfig {
     ScalewayConfig {
@@ -155,6 +177,25 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
     ensure!(
         config.validate().is_ok(),
         "the documented size should validate"
+    );
+
+    let known_hosts = example(&examples, "ssh-known-hosts-quoted-path")?;
+    ensure!(
+        known_hosts.language == "toml",
+        "the known-hosts example should be TOML, got {:?}",
+        known_hosts.language
+    );
+    let layer: serde_json::Value = ortho_config::toml::from_str(&known_hosts.body)
+        .context("the known-hosts example should parse as TOML")?;
+    let mut composer = MergeComposer::new();
+    composer.push_defaults(sync_defaults());
+    composer.push_file(layer, None);
+    let sync = SyncConfig::merge_from_layers(composer.layers())
+        .context("the known-hosts fragment should merge over the sync defaults")?;
+    ensure!(
+        sync.ssh_known_hosts_file == "\"/home/me/known hosts/mriya_known_hosts\"",
+        "the example should keep the inner quotes OpenSSH needs, got {:?}",
+        sync.ssh_known_hosts_file
     );
     Ok(())
 }

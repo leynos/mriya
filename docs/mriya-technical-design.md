@@ -158,6 +158,14 @@ provisioning) that will guide subsequent optimizations.
 - Centralize SSH flags (port, batch mode, host-key checking, known hosts path)
   in `SyncConfig` so environments with stricter host verification can enable it
   without code changes.
+- Encode rsync's `--rsh` value token by token with rsync's own quoting rules:
+  double-quote each executable and argument and double every embedded double
+  quote. rsync parses that string itself, splitting on single spaces and
+  treating doubled quotes as literals, with no backslash escapes, so a raw
+  space-joined value could split a configured path or option into extra SSH
+  arguments (CWE-88). The direct SSH path already passes each option as its own
+  argument, and both paths deliver the same argv. The encoder and its reference
+  decoder live in `src/sync/util/rsh.rs`.
 - Always execute remote commands from the configured `remote_path` by
   wrapping the SSH invocation with `cd {remote_path} && …`, so callers do not
   need to prepend a directory change manually after syncing.

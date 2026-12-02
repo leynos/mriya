@@ -590,6 +590,17 @@ distinct boundary, and each publishes only what its parent needs:
   these functions therefore means editing that list too, or its mutants start
   surviving as unrecorded gaps rather than recorded exceptions.
 
+- `src/sync/util/rsh.rs` owns rsync `--rsh` quoting. `encode_remote_shell`,
+  re-exported `pub(super)` through `sync::util`, is the only sanctioned way to
+  build a remote-shell value; every new `--rsh` construction must use it, so
+  the encoding rules cannot drift back into a space join. The test-only
+  `decode_remote_shell` and `DecodeError` mirror rsync's `main.c` `do_cmd`
+  parser and serve as the reference decoder for the parity checks. The
+  `decoded_remote_shell` fixture in `src/sync/tests/fixtures.rs` panics when
+  `--rsh` is missing or cannot be decoded, because either is a broken test
+  arrangement rather than a production verdict. See
+  [the technical design](mriya-technical-design.md) for the design rationale.
+
 ### Boot-volume domain and adapter boundary
 
 `src/boot_volume/` holds the provider-neutral boot-storage model and the policy
@@ -1032,6 +1043,13 @@ supplying the documented defaults so the cases read no process environment.
   before it starts.
 - Documentation tests are outside nextest's limits: `make test` runs them
   separately with `cargo test --doc`, and the coverage action does the same.
+
+A real `rsync` is a local test prerequisite. The `sync_behaviour` target's
+`rsh_transport` module runs the installed `rsync` against an argv-capturing
+shell shim to verify the `--rsh` encoding against rsync's parser. The test
+fails with installation guidance rather than skipping when the binary is
+missing, and both CI workflows install `rsync` when the runner image does not
+already provide it.
 
 Property coverage uses `proptest` for 256 generated Cargo message histories of
 0–31 records, varying matching fields, distractors, repeated matches, and
