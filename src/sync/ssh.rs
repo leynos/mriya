@@ -80,7 +80,14 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.execute_ssh_with_env(networking, remote_command, env)
+        self.run_ssh(
+            &SshCall {
+                networking,
+                command: remote_command,
+                deadline: None,
+            },
+            env,
+        )
     }
 
     /// Executes `remote_command` over SSH, stopping it at `deadline`.
@@ -171,24 +178,6 @@ impl<R: CommandRunner> Syncer<R> {
             &host,
             networking.ssh_port,
         ))
-    }
-
-    /// Runs `command` over ssh and captures its output, reading `HOME` from
-    /// `env`.
-    pub(super) fn execute_ssh_with_env(
-        &self,
-        networking: &InstanceNetworking,
-        command: &str,
-        env: &(impl Env + ?Sized),
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_ssh(
-            &SshCall {
-                networking,
-                command,
-                deadline: None,
-            },
-            env,
-        )
     }
 
     /// Runs one SSH call, bounded when the call carries a deadline.

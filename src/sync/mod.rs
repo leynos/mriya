@@ -194,7 +194,7 @@ impl<R: CommandRunner> Syncer<R> {
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
         let remote_cmd_wrapped = self.build_remote_command(remote_command);
-        self.execute_ssh_with_env(networking, &remote_cmd_wrapped, env)
+        self.run_remote_raw_with_env(networking, &remote_cmd_wrapped, env)
     }
 
     /// Builds the rsync argument list for one transfer.
