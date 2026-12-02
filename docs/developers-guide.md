@@ -300,6 +300,11 @@ item only one suite needs belongs in that suite.
   `instance_overrides` suites both need beyond that: the step-parameter
   newtypes and `check_run_failed_with`, whose failure message reports both
   streams so a run that fails before writing to stderr still explains itself.
+- `src/config_store/test_support.rs` holds the shared store fixtures: a
+  temporary `ConfigFixture`, discovery pinned to that directory, and
+  `store_selecting`, which injects an explicit selector. The unit suites use
+  them so a developer's `MRIYA_CONFIG_PATH` or XDG directories cannot redirect
+  a store write.
 - `tests/common/operand_source.rs` supplies the option-shaped source fixture
   (`option_shaped_source`, `OptionShapedSource`) and the operand-terminator
   assertions (`assert_operands_follow_terminator` and
@@ -453,6 +458,15 @@ distinct boundary, and each publishes only what its parent needs:
   below, so they are **not** listed in `.cargo/mutants.toml`: an exclusion
   there would hide mutants a production path can reach.
 
+- `src/config_diagnostics.rs` renders configuration load errors for the
+  binary-facing loaders. `render_without_cli_routes` rebuilds a
+  `MissingRequiredValues` report without its command-line routes, because the
+  handwritten `run`/`init` parser does not accept the derived flags.
+  `ScalewayConfig`, `SyncConfig`, and `InitConfig::load_without_cli_args` call
+  it; `load_from_sources` keeps the full report for library callers that parse
+  the derived flags. Keeping the filter crate-private leaves the public loading
+  surface unchanged.
+
 - `src/scaleway/lifecycle/user_data.rs` owns the separate cloud-init upload.
   It sends the caller's payload verbatim with `Content-Type: text/plain` to the
   v1 `user_data/cloud-init` endpoint, accepts any 2xx without reading the body,
@@ -543,14 +557,22 @@ distinct boundary, and each publishes only what its parent needs:
   before this change, but it never scans the environment for the volume ID.
 
 - `src/config_store/mod.rs` owns target selection for the configuration store.
-  `ConfigStore::resolve_target` selects the first existing discovery candidate
-  and rejects it when its extension identifies a non-TOML file, returning
-  `ConfigStoreError::UnsupportedFormat { path, format }`. The extensions `json`,
-  `json5`, `yaml`, and `yml` are non-TOML; extensionless files and all other
-  extensions are TOML, compared case-insensitively. That classification mirrors
-  the format selection `ortho_config` applies, so discovery and writing agree
-  on the file format. The store reads no environment: discovery inputs come
-  from the injected sources.
+  `ConfigStore::resolve_target` asks discovery to compose the first loaded
+  layer and uses that layer's path as the target, so a later query cannot
+  redirect a write to a different candidate. `src/config_store/selection.rs`
+  performs that validation and path selection. It returns
+  `ConfigStoreError::Selection { message }` when a required candidate failed or
+  when no layer loaded but an automatic candidate recorded an error; the latter
+  prevents overwriting a failed file. A non-empty `MRIYA_CONFIG_PATH` is such a
+  required candidate in `ortho_config` 0.12.0. A selected path that cannot be
+  represented in UTF-8 returns `ConfigStoreError::NonUtf8Path` rather than a
+  lossy alias. The target is rejected when its extension identifies a non-TOML
+  file, returning `ConfigStoreError::UnsupportedFormat { path, format }`. The
+  extensions `json`, `json5`, `yaml`, and `yml` are non-TOML; extensionless
+  files and all other extensions are TOML, compared case-insensitively. That
+  classification mirrors the format selection `ortho_config` applies, so
+  discovery and writing agree on the file format. The store reads no
+  environment: discovery inputs come from the injected sources.
 
 - `src/config_store/volume.rs` owns the TOML document shape: reading the
   root-level `default_volume_id` with its legacy `[scaleway]` fallback, and
@@ -814,7 +836,7 @@ carry a cited price-sheet entry for every rate, granularity, minimum, and cap.
 ## Compiler floor
 
 `Cargo.toml` declares `rust-version = "1.89.0"`, the highest `rust-version` in
-the locked non-development graph (`ortho_config` 0.11.0, `ortho_config_macros`,
+the locked non-development graph (`ortho_config` 0.12.0, `ortho_config_macros`,
 `ortho_l10n`, and `uuid`). That covers the library, the `mriya` binary, and the
 build script: `RUSTFLAGS="" cargo +1.89.0 check --lib --bins` succeeds against
 the committed `Cargo.lock`.

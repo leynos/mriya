@@ -13,7 +13,7 @@ use anyhow::{Context as _, bail, ensure};
 use camino::Utf8Path;
 use cap_std::ambient_authority;
 use config_support::{Workspace, path_text, shared_env};
-use mriya::{ConfigStore, ConfigWriter, ScalewayConfig, SyncConfig};
+use mriya::{ConfigStore, ConfigStoreError, ConfigWriter, ScalewayConfig, SyncConfig};
 use ortho_config::{ConfigDiscovery, MapEnv, OrthoConfig, SharedEnvSource};
 
 /// Builds the map alone, for discovery sources that are supplied separately.
@@ -111,51 +111,6 @@ fn write_at(path: &Utf8Path, contents: &str) -> anyhow::Result<()> {
         .context("fixture path should have a file name")?;
     dir.write(name, contents)
         .with_context(|| format!("write {path}"))
-}
-
-/// Selecting an absent path suppresses project-file discovery, so the test
-/// never reads a `mriya.toml` that happens to sit in the working directory.
-#[test]
-fn missing_selected_config_file_is_not_an_error() -> anyhow::Result<()> {
-    let workspace = Workspace::new()?;
-    let missing = path_text(&workspace.root.join("missing.toml"));
-    let vars = [
-        ("HOME", workspace.home.as_str()),
-        ("XDG_CONFIG_HOME", workspace.home.as_str()),
-        ("XDG_CONFIG_DIRS", workspace.home.as_str()),
-        ("MRIYA_CONFIG_PATH", missing.as_str()),
-    ];
-
-    let config = load_sync_with_env(&workspace, &vars)
-        .context("an absent selected file should fall back to defaults")?;
-
-    ensure!(config.volume_mount_path == mriya::sync::DEFAULT_VOLUME_MOUNT_PATH);
-    Ok(())
-}
-
-/// With no explicit file selected, discovery falls back to the pinned
-/// working directory. The decoy proves which directory that is: the fixture's,
-/// not the checkout the tests run from.
-#[test]
-fn absent_explicit_path_reads_the_pinned_project_file() -> anyhow::Result<()> {
-    let workspace = Workspace::new()?;
-    workspace.write("mriya.toml", "volume_mount_path = \"/decoy\"\n")?;
-    let missing = path_text(&workspace.root.join("missing.toml"));
-    let vars = [
-        ("HOME", workspace.home.as_str()),
-        ("XDG_CONFIG_HOME", workspace.home.as_str()),
-        ("XDG_CONFIG_DIRS", workspace.home.as_str()),
-        ("MRIYA_CONFIG_PATH", missing.as_str()),
-    ];
-
-    let config = load_sync_with_env(&workspace, &vars)?;
-
-    ensure!(
-        config.volume_mount_path == "/decoy",
-        "the pinned project file should be read, got {}",
-        config.volume_mount_path
-    );
-    Ok(())
 }
 
 #[test]
@@ -333,25 +288,38 @@ fn store_and_loader_agree_on_the_project_file() -> anyhow::Result<()> {
     )
 }
 
-/// An absent explicit path is not an error: the store skips it and uses the
-/// same file the loader reads.
+/// A non-empty selector is required, so both sides reject an absent path.
+/// The store must not write the project file when the loader would fail
+/// before reading it.
 #[test]
-fn store_and_loader_agree_when_the_explicit_path_is_absent() -> anyhow::Result<()> {
+fn store_and_loader_both_reject_an_absent_explicit_path() -> anyhow::Result<()> {
     let workspace = Workspace::new()?;
     let missing = path_text(&workspace.root.join("missing.toml"));
     let project_file = workspace.root.join("mriya.toml");
-    // The project file already holds the credentials; the store adds the
-    // volume ID to it, so one file answers both discovery and loading.
     seed_credentials_at(&project_file)?;
     let mut vars = layout_env(&workspace, &[]);
     vars.push(("MRIYA_CONFIG_PATH", missing.as_str()));
+    let store = store_for_layout(&workspace, &vars);
 
-    assert_store_and_loader_agree(
-        &store_for_layout(&workspace, &vars),
-        &workspace,
-        &vars,
-        &project_file,
-    )
+    let Err(store_err) = store.write_volume_id("volume-123", false) else {
+        bail!("the store must not write a file the loader will not read");
+    };
+    let ConfigStoreError::Selection { message } = store_err else {
+        bail!("expected a selector error, got {store_err:?}");
+    };
+    ensure!(
+        message.contains(&missing),
+        "store error should name the selected path: {message}"
+    );
+
+    let Err(load_err) = load_scaleway_with_layout(&workspace, &vars) else {
+        bail!("the loader must reject the same selector");
+    };
+    ensure!(
+        load_err.to_string().contains(&missing),
+        "loader error should name the selected path: {load_err}"
+    );
+    Ok(())
 }
 
 /// A forced write to the child file replaces an ID inherited through

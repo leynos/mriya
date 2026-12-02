@@ -57,11 +57,18 @@ fn collected_env<'a>(
     workspace: &'a Workspace,
     extra: &'a [(&'a str, &'a str)],
 ) -> Vec<(&'a str, &'a str)> {
+    // An empty selector keeps automatic discovery enabled; the injected
+    // working directory is the fixture root, so a written `mriya.toml` is
+    // found and no file outside the fixture can be read.
+    debug_assert!(
+        workspace.config.ends_with("mriya.toml"),
+        "fixture config path should name mriya.toml"
+    );
     let mut vars = vec![
         ("HOME", workspace.home.as_str()),
         ("XDG_CONFIG_HOME", workspace.home.as_str()),
         ("XDG_CONFIG_DIRS", workspace.home.as_str()),
-        ("MRIYA_CONFIG_PATH", workspace.config.as_str()),
+        ("MRIYA_CONFIG_PATH", ""),
     ];
     vars.extend_from_slice(extra);
     vars
@@ -134,14 +141,14 @@ fn load_probe(
     extra_env: &[(&str, &str)],
     args: &[&str],
 ) -> anyhow::Result<ProbeConfig> {
-    // Selecting an absent path suppresses project-file discovery, so a stray
-    // `mriya-probe.toml` in the working directory cannot affect the result.
-    let missing = workspace.root.join("missing-probe.toml");
+    // An empty selector keeps automatic discovery enabled, and the pinned
+    // working directory contains no `mriya-probe.toml`, so a stray project
+    // file in the checkout cannot affect the result.
     let mut vars = vec![
         ("HOME", workspace.home.as_str()),
         ("XDG_CONFIG_HOME", workspace.home.as_str()),
         ("XDG_CONFIG_DIRS", workspace.home.as_str()),
-        ("MRIYA_PROBE_CONFIG_PATH", missing.as_str()),
+        ("MRIYA_PROBE_CONFIG_PATH", ""),
     ];
     vars.extend_from_slice(extra_env);
     let (discovery, merge) = shared_env(&vars, &workspace.root);

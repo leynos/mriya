@@ -5,7 +5,7 @@
 //! `stopped`. These cases pin the retry, timeout, refusal, and disappearance
 //! outcomes so the rollback cannot delete a server that may still be running.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
 use rstest::rstest;
@@ -38,8 +38,12 @@ use crate::{
 #[rstest]
 #[tokio::test]
 async fn a_stopping_server_is_polled_until_stopped_before_deletion(
-    backend_fixture: ScalewayBackend,
+    mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
+    // This case exercises the polling loop, not the timeout branch. A 5 ms
+    // budget is too tight when the suite runs on a loaded host, so give the
+    // two scripted polls room while keeping the 1 ms interval.
+    backend_fixture.wait_timeout = Duration::from_millis(100);
     let replies = vec![
         create_reply("running")?,
         action_accepted(),

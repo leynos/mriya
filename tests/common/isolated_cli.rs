@@ -122,6 +122,28 @@ impl IsolatedRun {
 /// observe how the binary handled the options. The invocation stops before
 /// provisioning, so only preparation failures are observable.
 pub fn isolated_run_command(environment: &RunEnvironment<'_>) -> anyhow::Result<IsolatedRun> {
+    isolated_run_command_with_selector(environment, None)
+}
+
+/// Creates a `run` command whose `MRIYA_CONFIG_PATH` names `selector`.
+///
+/// `Some` replaces the valid empty fixture file with a caller-chosen path, so
+/// a suite can exercise a selector that must fail before provisioning. `None`
+/// keeps the fixture file.
+///
+/// # Errors
+///
+/// Returns an error when the binary cannot be built or an isolation directory
+/// cannot be created.
+///
+/// # Example
+///
+/// A missing selector fails the run and names the path; the same run with
+/// `None` proceeds to the fail-closed argument stop.
+pub fn isolated_run_command_with_selector(
+    environment: &RunEnvironment<'_>,
+    selector: Option<&OsStr>,
+) -> anyhow::Result<IsolatedRun> {
     let mut command = crate::test_binary::mriya_cmd()
         .map_err(|err| anyhow::anyhow!("failed to build the mriya binary: {err}"))?;
     let isolation = Isolation::create().context("failed to create isolation directories")?;
@@ -137,6 +159,9 @@ pub fn isolated_run_command(environment: &RunEnvironment<'_>) -> anyhow::Result<
         .env("SCW_DEFAULT_IMAGE", environment.default_image)
         .arg("run");
     isolation.apply(&mut command);
+    if let Some(path) = selector {
+        command.env("MRIYA_CONFIG_PATH", path);
+    }
     if let Some(home) = environment.home {
         command.env("HOME", home);
     }

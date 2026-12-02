@@ -1,0 +1,161 @@
+//! Integration tests for configuration-store target identity.
+//!
+//! The store edits files through UTF-8 paths. A selected native path that
+//! cannot be represented as UTF-8 must be refused explicitly rather than
+//! replaced with a lossy path that may name a different file.
+
+mod config_support;
+
+#[cfg(unix)]
+use std::sync::Arc;
+
+use anyhow::{Context as _, bail, ensure};
+use cap_std::ambient_authority;
+use config_support::{Workspace, shared_env};
+use mriya::{ConfigStore, ConfigStoreError, ConfigWriter, ScalewayConfig};
+#[cfg(unix)]
+use ortho_config::MapEnv;
+use ortho_config::{ConfigDiscovery, OrthoConfig as _};
+
+/// A selected path that is not valid UTF-8 cannot be edited through the
+/// store's UTF-8 filesystem API. The store refuses explicitly instead of
+/// writing a lossy path that may name a different file.
+#[cfg(unix)]
+#[test]
+fn store_refuses_a_non_utf8_selected_path() -> anyhow::Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+    let workspace = Workspace::new()?;
+    workspace.write("mriya.toml", "default_volume_id = \"project\"\n")?;
+    let name = OsStr::from_bytes(b"mriya-\xff.toml");
+    let root = workspace.root.as_std_path();
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, ambient_authority())
+        .context("open fixture root")?;
+    dir.write(name, "default_volume_id = \"legacy\"\n")
+        .context("write non-UTF-8 fixture")?;
+    let selected = root.join(name);
+    let env = Arc::new(
+        MapEnv::new()
+            .with_var("MRIYA_CONFIG_PATH", selected.as_os_str())
+            .with_current_dir(root)
+            .with_var("HOME", workspace.home.as_str())
+            .with_var("XDG_CONFIG_HOME", workspace.home.as_str())
+            .with_var("XDG_CONFIG_DIRS", workspace.home.as_str()),
+    );
+    let discovery = ConfigDiscovery::builder("mriya")
+        .env_var("MRIYA_CONFIG_PATH")
+        .config_file_name("mriya.toml")
+        .dotfile_name(".mriya.toml")
+        .project_file_name("mriya.toml")
+        .env_source(env)
+        .clear_project_roots()
+        .add_project_root(root)
+        .build();
+    let store = ConfigStore::with_discovery(discovery);
+
+    let Err(err) = store.write_volume_id("volume-123", true) else {
+        bail!("a non-UTF-8 selected path must be refused");
+    };
+    ensure!(
+        matches!(err, ConfigStoreError::NonUtf8Path),
+        "expected NonUtf8Path, got {err:?}"
+    );
+    let project = read_config(&workspace)?;
+    ensure!(
+        project.contains("project"),
+        "the project file must be left untouched, got {project:?}"
+    );
+    Ok(())
+}
+
+/// Reads the fixture's project file as text.
+fn read_config(workspace: &Workspace) -> anyhow::Result<String> {
+    cap_std::fs_utf8::Dir::open_ambient_dir(&workspace.root, ambient_authority())
+        .context("open fixture root")?
+        .read_to_string("mriya.toml")
+        .context("read project file")
+}
+
+/// A broken automatic candidate is a discovery error, not absence. The store
+/// must not overwrite a file the loader could not read.
+#[test]
+fn store_refuses_a_broken_automatic_config_file() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+    workspace.write(
+        "mriya.toml",
+        concat!(
+            "extends = \"missing-parent.toml\"\n",
+            "secret_key = \"secret\"\n",
+            "default_project_id = \"project\"\n"
+        ),
+    )?;
+    let vars = [
+        ("HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_DIRS", workspace.home.as_str()),
+    ];
+    let (discovery_env, merge_env) = shared_env(&vars, &workspace.root);
+    let loader_env = discovery_env.clone();
+    let discovery = ConfigDiscovery::builder("mriya")
+        .env_var("MRIYA_CONFIG_PATH")
+        .config_file_name("mriya.toml")
+        .dotfile_name(".mriya.toml")
+        .project_file_name("mriya.toml")
+        .env_source(discovery_env)
+        .clear_project_roots()
+        .add_project_root(&workspace.root)
+        .build();
+    let store = ConfigStore::with_discovery(discovery);
+    let before = read_config(&workspace)?;
+
+    let Err(err) = store.write_volume_id("volume-123", false) else {
+        bail!("a broken automatic candidate must be refused");
+    };
+    ensure!(
+        matches!(err, ConfigStoreError::Selection { .. }),
+        "expected a discovery error, got {err:?}"
+    );
+    let after = read_config(&workspace)?;
+    ensure!(before == after, "the failed file must be left untouched");
+
+    let Err(load_err) =
+        ScalewayConfig::load_from_iter_with_sources(["mriya"], loader_env, merge_env)
+    else {
+        bail!("the loader must reject the same broken file");
+    };
+    ensure!(
+        load_err.to_string().contains("missing-parent.toml"),
+        "loader error should name the missing parent: {load_err}"
+    );
+    Ok(())
+}
+
+/// The store still writes a UTF-8 selected file after the identity change.
+#[test]
+fn store_writes_a_utf8_selected_path() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+    workspace.write("mriya.toml", "default_volume_id = \"legacy\"\n")?;
+    let selected = workspace.config.clone();
+    let vars = [
+        ("HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_DIRS", workspace.home.as_str()),
+        ("MRIYA_CONFIG_PATH", selected.as_str()),
+    ];
+    let (discovery_env, _merge) = shared_env(&vars, &workspace.root);
+    let discovery = ConfigDiscovery::builder("mriya")
+        .env_var("MRIYA_CONFIG_PATH")
+        .config_file_name("mriya.toml")
+        .dotfile_name(".mriya.toml")
+        .project_file_name("mriya.toml")
+        .env_source(discovery_env)
+        .clear_project_roots()
+        .add_project_root(&workspace.root)
+        .build();
+    let store = ConfigStore::with_discovery(discovery);
+
+    let written = store.write_volume_id("volume-123", true)?;
+
+    ensure!(written == selected, "store should write the selected file");
+    Ok(())
+}

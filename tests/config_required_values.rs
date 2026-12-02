@@ -1,0 +1,197 @@
+//! Integration tests for the v0.12.0 required-value report.
+//!
+//! These tests drive the real loader with injected sources, isolated from the
+//! process environment.
+
+mod config_support;
+
+use anyhow::{Context as _, bail, ensure};
+use config_support::{Workspace, shared_env};
+use mriya::{InitConfig, ScalewayConfig, SyncConfig};
+use ortho_config::{OrthoConfig, OrthoError};
+use rstest::rstest;
+
+/// Canary secret that a missing-value report must never echo.
+const CANARY: &str = "SCWSECRETKEY-CANARY-DO-NOT-ECHO";
+
+/// Loads `T` through discovery with `selector` as `MRIYA_CONFIG_PATH`. An
+/// empty selector keeps automatic discovery enabled.
+fn load_with_selector<T>(
+    workspace: &Workspace,
+    selector: &str,
+    extra_env: &[(&str, &str)],
+) -> anyhow::Result<T>
+where
+    T: OrthoConfig,
+{
+    load_typed(workspace, selector, extra_env)
+        .map_err(|err| anyhow::anyhow!("configuration failed: {err}"))
+}
+
+/// Loads `T` and preserves the typed `OrthoError` for variant assertions.
+fn load_typed<T>(
+    workspace: &Workspace,
+    selector: &str,
+    extra_env: &[(&str, &str)],
+) -> ortho_config::OrthoResult<T>
+where
+    T: OrthoConfig,
+{
+    let vars = [
+        ("HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_DIRS", workspace.home.as_str()),
+        ("MRIYA_CONFIG_PATH", selector),
+    ];
+    let mut all = vars.to_vec();
+    all.extend_from_slice(extra_env);
+    let (discovery, merge) = shared_env(&all, &workspace.root);
+    T::load_from_iter_with_sources(["mriya"], discovery, merge)
+}
+
+/// Loads all three configuration types from the fixture's selected file.
+fn load_all(workspace: &Workspace) -> anyhow::Result<(ScalewayConfig, SyncConfig, InitConfig)> {
+    let path = workspace.config.as_str();
+    Ok((
+        load_with_selector::<ScalewayConfig>(workspace, path, &[])?,
+        load_with_selector::<SyncConfig>(workspace, path, &[])?,
+        load_with_selector::<InitConfig>(workspace, path, &[])?,
+    ))
+}
+
+/// Asserts every documented default shared by both minimum-file layouts.
+fn assert_shared_defaults(
+    config: &ScalewayConfig,
+    sync: &SyncConfig,
+    init: &InitConfig,
+) -> anyhow::Result<()> {
+    ensure!(config.default_instance_type == "DEV1-S");
+    ensure!(config.default_image == "Ubuntu 24.04 Noble Numbat");
+    ensure!(config.default_architecture == "x86_64");
+    ensure!(sync.rsync_bin == "rsync");
+    ensure!(sync.ssh_bin == "ssh");
+    ensure!(sync.ssh_user == "root");
+    ensure!(sync.remote_path == mriya::sync::DEFAULT_REMOTE_PATH);
+    ensure!(sync.ssh_batch_mode);
+    ensure!(!sync.ssh_strict_host_key_checking);
+    ensure!(sync.ssh_known_hosts_file == "/dev/null");
+    ensure!(sync.ssh_identity_file.is_none());
+    ensure!(sync.volume_mount_path == mriya::sync::DEFAULT_VOLUME_MOUNT_PATH);
+    ensure!(sync.route_build_caches);
+    ensure!(sync.create_cache_directories);
+    ensure!(init.volume_size_gb == 20);
+    Ok(())
+}
+
+/// Both required fields are reported in declaration order, with their
+/// environment and file routes. This is the v0.12.0 `MissingRequiredValues`
+/// report replacing the earlier Serde failure.
+#[test]
+fn missing_required_values_are_reported_in_declaration_order() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+
+    let Err(err) = load_with_selector::<ScalewayConfig>(&workspace, "", &[]) else {
+        bail!("a configuration with no required values must fail");
+    };
+    let message = err.to_string();
+
+    for expected in [
+        "The following value(s) are missing:",
+        "`secret_key`",
+        "`default_project_id`",
+        "SCW_SECRET_KEY=<value>",
+        "SCW_DEFAULT_PROJECT_ID=<value>",
+        "secret_key = \"<value>\"",
+        "default_project_id = \"<value>\"",
+    ] {
+        ensure!(
+            message.contains(expected),
+            "{expected:?} should appear in the missing-value report: {message}"
+        );
+    }
+
+    let secret = message
+        .find("`secret_key`")
+        .context("the secret key should be listed")?;
+    let project = message
+        .find("`default_project_id`")
+        .context("the project ID should be listed")?;
+    ensure!(
+        secret < project,
+        "secret_key should be listed before default_project_id: {message}"
+    );
+    Ok(())
+}
+
+/// The failure is the typed `MissingRequiredValues` variant, not only a
+/// formatted message.
+#[test]
+fn missing_required_values_return_the_typed_report() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+
+    let Err(err) = load_typed::<ScalewayConfig>(&workspace, "", &[]) else {
+        bail!("a configuration with no required values must fail");
+    };
+    ensure!(
+        matches!(err.as_ref(), OrthoError::MissingRequiredValues(_)),
+        "expected MissingRequiredValues, got {err}"
+    );
+    Ok(())
+}
+
+/// A missing-value report carries paths and routes only. A supplied secret
+/// must never be echoed, and supplying one required value must not hide the
+/// other.
+#[test]
+fn missing_required_values_do_not_echo_supplied_values() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+
+    let Err(err) =
+        load_with_selector::<ScalewayConfig>(&workspace, "", &[("SCW_SECRET_KEY", CANARY)])
+    else {
+        bail!("the absent project ID must fail the load");
+    };
+    let message = err.to_string();
+
+    ensure!(
+        message.contains("`default_project_id`"),
+        "the absent project ID should be reported: {message}"
+    );
+    ensure!(
+        !message.contains("`secret_key`"),
+        "the supplied secret key should not be reported missing: {message}"
+    );
+    ensure!(
+        !message.contains(CANARY),
+        "the report must not echo a supplied secret value: {message}"
+    );
+    Ok(())
+}
+
+/// A minimum file keeps every documented default across all three types. The
+/// zone-override case proves the loader read a file value, not a default.
+#[rstest]
+#[case::required_keys_only(
+    "secret_key = \"secret\"\ndefault_project_id = \"project\"\n",
+    "project",
+    "fr-par-1"
+)]
+#[case::zone_override(
+    "secret_key = \"secret\"\ndefault_project_id = \"project-override\"\ndefault_zone = \"nl-ams-1\"\n",
+    "project-override",
+    "nl-ams-1"
+)]
+fn minimum_file_applies_every_documented_default(
+    #[case] contents: &str,
+    #[case] expected_project_id: &str,
+    #[case] expected_zone: &str,
+) -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+    workspace.write("mriya.toml", contents)?;
+
+    let (config, sync, init) = load_all(&workspace)?;
+
+    ensure!(config.default_project_id == expected_project_id);
+    ensure!(config.default_zone == expected_zone);
+    assert_shared_defaults(&config, &sync, &init)
+}
