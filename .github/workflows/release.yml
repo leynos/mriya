@@ -78,7 +78,7 @@ jobs:
       - id: release_modes
         name: Determine release modes
         uses: >-
-          leynos/shared-actions/.github/actions/determine-release-modes@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+          leynos/shared-actions/.github/actions/determine-release-modes@6815de7c6141610c3925e25b1138d07878da1eda
         with:
           dry-run: ${{ inputs.dry-run }}
           publish: ${{ inputs.publish }}
@@ -86,14 +86,14 @@ jobs:
       - id: ensure_version
         name: Read package version from Cargo.toml
         uses: >-
-          leynos/shared-actions/.github/actions/ensure-cargo-version@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+          leynos/shared-actions/.github/actions/ensure-cargo-version@6815de7c6141610c3925e25b1138d07878da1eda
         with:
           check-tag: ${{ fromJSON(steps.release_modes.outputs.should-publish) }}
 
       - id: bin_name
         name: Extract binary name from Cargo.toml
         uses: >-
-          leynos/shared-actions/.github/actions/export-cargo-metadata@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+          leynos/shared-actions/.github/actions/export-cargo-metadata@6815de7c6141610c3925e25b1138d07878da1eda
         with:
           fields: bin-name
           export-to-env: 'false'
@@ -195,7 +195,7 @@ jobs:
 
       - name: Build release binary
         uses: >-
-          leynos/shared-actions/.github/actions/rust-build-release@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+          leynos/shared-actions/.github/actions/rust-build-release@6815de7c6141610c3925e25b1138d07878da1eda
         with:
           target: ${{ matrix.target }}
           bin-name: ${{ needs.metadata.outputs.bin_name }}
@@ -286,7 +286,7 @@ jobs:
 
       - name: Package Linux artefacts
         uses: >-
-          leynos/shared-actions/.github/actions/linux-packages@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+          leynos/shared-actions/.github/actions/linux-packages@6815de7c6141610c3925e25b1138d07878da1eda
         with:
           project-dir: .
           package-name: ${{ needs.metadata.outputs.bin_name }}
@@ -336,7 +336,7 @@ jobs:
       - name: Build macOS installer package
         id: package_macos
         uses: >-
-          leynos/shared-actions/.github/actions/macos-package@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+          leynos/shared-actions/.github/actions/macos-package@6815de7c6141610c3925e25b1138d07878da1eda
         with:
           name: ${{ needs.metadata.outputs.bin_name }}
           identifier: ${{ needs.metadata.outputs.macos_identifier }}
