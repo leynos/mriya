@@ -11,11 +11,12 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceRequest},
     bench::record::PhaseKind,
     sync::CommandRunner,
+    volume::VolumeBackend,
 };
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -41,7 +42,9 @@ where
             .await
             .map_err(RunError::Provision)?;
         self.report_created(&handle, request);
-        let networking = self.wait_for_ready_or_destroy(&handle).await?;
+        let networking = self
+            .wait_for_ready_or_destroy(&handle, request.volume_id.as_deref())
+            .await?;
         let phase = RunPhase {
             handle: &handle,
             networking: &networking,

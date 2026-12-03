@@ -260,7 +260,9 @@ where
         // cannot spend the TCP budget and then a second one on authentication.
         let bootstrap_started = tokio::time::Instant::now();
         let budget = self.access_readiness.budget();
-        let networking = self.wait_for_tcp_ready_or_destroy(&handle, budget).await?;
+        let networking = self
+            .wait_for_tcp_ready_or_destroy(&handle, budget, &volume.id)
+            .await?;
         let remaining = self
             .access_readiness
             .remaining_after(bootstrap_started.elapsed());
@@ -281,6 +283,7 @@ where
         &self,
         handle: &InstanceHandle,
         budget: std::time::Duration,
+        volume_id: &str,
     ) -> Result<InstanceNetworking, InitError<B::Error>> {
         match tokio::time::timeout(budget, self.backend.wait_for_ready(handle)).await {
             Ok(Ok(net)) => Ok(net),
@@ -292,12 +295,19 @@ where
                 })
             }
             Err(_) => {
-                let note = format!(
+                let mut message = format!(
                     "the shared bootstrap budget of {budget:?} expired before the helper \
                      became TCP-ready"
                 );
-                let message = self.destroy_with_note(handle, &note).await;
-                Err(InitError::BootstrapTimeout { message })
+                if let Err(detach) = self.backend.detach_volume(handle, volume_id).await {
+                    message.push_str(" (cache detach also failed: ");
+                    message.push_str(&detach.to_string());
+                    message.push(')');
+                }
+                let message_with_teardown = self.destroy_with_note(handle, &message).await;
+                Err(InitError::BootstrapTimeout {
+                    message: message_with_teardown,
+                })
             }
         }
     }

@@ -12,5 +12,6 @@ mod reporting;
 mod rsync_operands;
 mod scenarios;
 mod shared_readiness_budget;
+mod teardown_detach;
 mod test_doubles;
 mod test_helpers;

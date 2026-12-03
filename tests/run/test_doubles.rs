@@ -19,6 +19,9 @@ use mriya::{
     InstanceNetworking,
     InstanceRequest,
     RootVolume,
+    VolumeBackend,
+    VolumeHandle,
+    VolumeRequest,
     backend::BackendFuture,
 };
 use thiserror::Error;
@@ -34,9 +37,11 @@ pub struct ScriptedBackend {
 #[derive(Debug, Default)]
 struct State {
     fail_on_destroy: bool,
+    fail_on_detach: bool,
     wait_delay: Option<Duration>,
     preflight_calls: u32,
     destroy_calls: u32,
+    detach_calls: u32,
     record_boot_volume: bool,
 }
 
@@ -78,6 +83,22 @@ impl ScriptedBackend {
             .preflight_calls
     }
 
+    /// Makes the scripted backend fail a cache detach.
+    pub fn fail_on_detach(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fail_on_detach = true;
+    }
+
+    /// Returns how many cache detaches were attempted.
+    pub fn detach_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .detach_calls
+    }
+
     pub fn destroy_calls(&self) -> u32 {
         self.state
             .lock()
@@ -93,6 +114,9 @@ pub enum ScriptedBackendError {
     /// Raised when the scripted backend is instructed to fail teardown.
     #[error("destroy failure")]
     Destroy,
+    /// Raised if a run test ever asks the backend to create a volume.
+    #[error("scripted backend does not create volumes")]
+    VolumeUnsupported,
 }
 
 impl Backend for ScriptedBackend {
@@ -161,17 +185,7 @@ impl Backend for ScriptedBackend {
     }
 
     fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
-        Box::pin(async move {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.destroy_calls += 1;
-            if state.fail_on_destroy {
-                return Err(ScriptedBackendError::Destroy);
-            }
-            Ok(())
-        })
+        Box::pin(async move { self.record_teardown(TeardownStep::Destroy) })
     }
 }
 
@@ -182,4 +196,54 @@ pub fn scripted_plan() -> BootVolumePlan {
         20_000_000_000,
         CompatibilityDefault::default(),
     )
+}
+
+/// One teardown step the scripted backend can record or fail.
+#[derive(Clone, Copy)]
+enum TeardownStep {
+    /// The instance destroy.
+    Destroy,
+    /// The cache detach.
+    Detach,
+}
+
+impl ScriptedBackend {
+    /// Records one teardown step and reports whether it should fail.
+    fn record_teardown(&self, step: TeardownStep) -> Result<(), ScriptedBackendError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let failed = match step {
+            TeardownStep::Destroy => {
+                state.destroy_calls += 1;
+                state.fail_on_destroy
+            }
+            TeardownStep::Detach => {
+                state.detach_calls += 1;
+                state.fail_on_detach
+            }
+        };
+        if failed {
+            return Err(ScriptedBackendError::Destroy);
+        }
+        Ok(())
+    }
+}
+
+impl VolumeBackend for ScriptedBackend {
+    fn create_volume<'a>(
+        &'a self,
+        _request: &'a VolumeRequest,
+    ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
+        Box::pin(async { Err(ScriptedBackendError::VolumeUnsupported) })
+    }
+
+    fn detach_volume<'a>(
+        &'a self,
+        _handle: &'a InstanceHandle,
+        _volume_id: &'a str,
+    ) -> BackendFuture<'a, (), Self::Error> {
+        Box::pin(async move { self.record_teardown(TeardownStep::Detach) })
+    }
 }

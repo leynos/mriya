@@ -21,11 +21,12 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::{observe::Observation, record::PhaseKind},
     sync::CommandRunner,
+    volume::VolumeBackend,
 };
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -56,14 +57,22 @@ where
         match mounted {
             Ok(()) => Ok(()),
             Err(MountFailure::Command(err)) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = self
+                    .destroy_after_failure(handle, request.volume_id.as_deref(), err.to_string())
+                    .await;
                 Err(RunError::Sync {
                     message,
                     source: err,
                 })
             }
             Err(failure @ MountFailure::Transport { .. }) => {
-                let message = self.destroy_with_note(handle, &failure).await;
+                let message = self
+                    .destroy_after_failure(
+                        handle,
+                        request.volume_id.as_deref(),
+                        failure.to_string(),
+                    )
+                    .await;
                 Err(RunError::CacheMount { message })
             }
         }

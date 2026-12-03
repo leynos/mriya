@@ -24,6 +24,9 @@ use mriya::{
     InstanceRequestBuilder,
     RunOrchestrator,
     SyncConfig,
+    VolumeBackend,
+    VolumeHandle,
+    VolumeRequest,
     backend::BackendFuture,
     bench::{
         observe::{Observation, RecordedObservation, RecordingObserver, RunObserver},
@@ -40,6 +43,9 @@ enum ScriptedError {
     /// Raised when the scenario asked teardown to fail.
     #[error("scripted teardown failure")]
     Teardown,
+    /// Raised if a run test ever asks the backend to create a volume.
+    #[error("scripted backend does not create volumes")]
+    VolumeUnsupported,
 }
 
 /// A backend that succeeds at everything, for the happy-path scenarios.
@@ -342,4 +348,21 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
         result.is_err(),
         "a hook that exits non-zero must not be treated as a measurement"
     );
+}
+
+impl VolumeBackend for ScriptedBackend {
+    fn create_volume<'a>(
+        &'a self,
+        _request: &'a VolumeRequest,
+    ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
+        Box::pin(async { Err(ScriptedError::VolumeUnsupported) })
+    }
+
+    fn detach_volume<'a>(
+        &'a self,
+        _handle: &'a InstanceHandle,
+        _volume_id: &'a str,
+    ) -> BackendFuture<'a, (), Self::Error> {
+        Box::pin(async { Ok(()) })
+    }
 }

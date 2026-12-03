@@ -236,11 +236,15 @@ that records the volume-ID scan exception.
   SSH port. After the TCP readiness wait they run `true` as the configured
   `ssh_user`, presenting `ssh_identity_file` or SSH's default identities, and
   retry every five seconds inside the remainder of a 300-second bootstrap
-  budget that starts before the backend readiness wait. A host that accepts TCP
-  before its key is installed therefore no longer proceeds into rsync and fails
-  with `Permission denied (publickey)`. A timeout names the user, host, port,
-  identity, attempt count, and last status and stderr, and attempts to destroy
-  the instance or helper, including any teardown failure in the returned error.
+  budget that starts before the backend readiness wait and caps that wait. A
+  readiness failure detaches a configured cache volume before teardown; when
+  the detach fails the run retains the instance rather than risk deleting the
+  volume, and `mriya init` records the detach failure before destroying its
+  helper. A host that accepts TCP before its key is installed therefore no
+  longer proceeds into rsync and fails with `Permission denied (publickey)`. A
+  timeout names the user, host, port, identity, attempt count, and last status
+  and stderr, and attempts to destroy the instance or helper, including any
+  teardown failure in the returned error.
 - A cache mount that completes with a non-zero status below 255 remains
   best-effort: the run continues without the cache and reports the
   cache-restore phase as unverified with the status and stderr. Status 255 or a

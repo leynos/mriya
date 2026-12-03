@@ -25,6 +25,7 @@ use crate::{
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
     sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    volume::VolumeBackend,
 };
 
 /// Delay between checks for the cloud-init completion marker.
@@ -121,7 +122,7 @@ where
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {

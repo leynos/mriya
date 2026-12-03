@@ -20,6 +20,7 @@ use crate::{
     readiness::AccessReadinessFailure,
     sync::{CommandRunner, RemoteCommandOutput, SyncError},
     teardown::append_teardown_note,
+    volume::VolumeBackend,
 };
 
 /// Why cloud-init polling did not finish.
@@ -50,7 +51,7 @@ enum ReadinessFailure<BackendError> {
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -67,6 +68,7 @@ where
     pub(super) async fn wait_for_ready_or_destroy(
         &self,
         handle: &InstanceHandle,
+        volume_id: Option<&str>,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
         let readiness = self
             .observe_async(PhaseKind::Bootstrap, async {
@@ -93,7 +95,9 @@ where
         match readiness {
             Ok(networking) => Ok(networking),
             Err(ReadinessFailure::Backend(err)) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = self
+                    .destroy_after_failure(handle, volume_id, err.to_string())
+                    .await;
                 Err(RunError::Wait {
                     message,
                     source: err,
@@ -101,13 +105,15 @@ where
             }
             Err(ReadinessFailure::BackendTimeout { budget }) => {
                 let note = format!(
-                    "the shared bootstrap budget of {budget:?} expired before the instance                      became TCP-ready"
+                    "the shared bootstrap budget of {budget:?} expired before the instance became TCP-ready"
                 );
-                let message = self.destroy_with_note(handle, &note).await;
+                let message = self.destroy_after_failure(handle, volume_id, note).await;
                 Err(RunError::BootstrapTimeout { message })
             }
             Err(ReadinessFailure::Authentication(err)) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = self
+                    .destroy_after_failure(handle, volume_id, err.to_string())
+                    .await;
                 Err(RunError::SshReadiness {
                     message,
                     source: err,
@@ -266,5 +272,28 @@ where
             .await
             .err();
         append_teardown_note(err.to_string(), teardown_error.as_ref())
+    }
+
+    /// Detaches a configured cache volume, then destroys the instance.
+    ///
+    /// Deleting an instance can delete an attached volume, so a configured
+    /// cache is detached first. A failed detach retains the instance and
+    /// reports why; the volume stays attached, so deleting the instance could
+    /// destroy it.
+    pub(super) async fn destroy_after_failure(
+        &self,
+        handle: &InstanceHandle,
+        volume_id: Option<&str>,
+        message: String,
+    ) -> String {
+        if let Some(cache_volume) = volume_id
+            && let Err(detach) = self.backend.detach_volume(handle, cache_volume).await
+        {
+            return format!(
+                "{message} (cache detach failed: {detach}; the instance was retained because \
+                 its cache volume is still attached)"
+            );
+        }
+        self.destroy_with_note(handle, &message).await
     }
 }

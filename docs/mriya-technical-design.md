@@ -355,13 +355,14 @@ proceed into rsync and fail with `Permission denied (publickey)`.
   only exit status 0 as ready.
 - Start one absolute 300-second bootstrap deadline before the backend's
   public-IP and TCP waits and cap the backend wait with it. A backend wait that
-  outlives the deadline fails the run and destroys the instance. Authentication
-  receives only what remains of the deadline, probes every five seconds, and
-  stops when it expires, so a host cannot spend a full TCP budget and then a
-  second full budget on authentication. A probe is bounded by the remaining
-  budget when the runner honours per-call deadlines; a runner that ignores them
-  can outlive the deadline, and the gate rejects that late result. No probe
-  starts after the deadline.
+  outlives the deadline fails the run and attempts to destroy the instance
+  after detaching a configured cache volume; a failed detach retains the
+  instance. Authentication receives only what remains of the deadline, probes
+  every five seconds, and stops when it expires, so a host cannot spend a full
+  TCP budget and then a second full budget on authentication. A probe is
+  bounded by the remaining budget when the runner honours per-call deadlines; a
+  runner that ignores them can outlive the deadline, and the gate rejects that
+  late result. No probe starts after the deadline.
 - Retry every completed non-zero probe, including status 255. Report a timeout
   with the user, host, port, identity, attempt count, and last status and
   stderr.

@@ -81,4 +81,11 @@ fn a_tcp_wait_past_the_bootstrap_budget_fails_as_a_bootstrap_timeout() {
         context.runner.invocations().is_empty(),
         "no probe may run after the bootstrap budget expires"
     );
+    let events = context.backend.events();
+    let detach = events.iter().position(|event| *event == "detach_volume");
+    let destroy = events.iter().position(|event| *event == "destroy");
+    assert!(
+        matches!((detach, destroy), (Some(detach_at), Some(destroy_at)) if detach_at < destroy_at),
+        "the cache must be detached before teardown: {events:?}"
+    );
 }
