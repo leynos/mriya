@@ -592,10 +592,26 @@ distinct boundary, and each publishes only what its parent needs:
   (a budget), `AccessReadinessFailure` (attempts, elapsed time and a reason),
   and the default budget. The sync adapter translates the budget into its probe
   policy and keeps the retry interval, so `src/run` and `src/init` never import
-  the SSH readiness types. Both orchestrators carry an `Env` (`DefaultEnv` by
-  default, injectable with `with_env`) and pass it to every SSH and rsync call:
-  the readiness probe, the cache mount, rsync's `--rsh`, the workload hooks,
-  the remote command and the init format command.
+  the SSH readiness types. The workflow boundary has three seams, all of which
+  default to production behaviour:
+
+  - `RunOrchestrator::with_ssh_readiness_policy` and
+    `InitOrchestrator::with_ssh_readiness_policy` take an `AccessReadiness`
+    budget; the default is `AccessReadiness::default()` (300 seconds), shared
+    between the backend TCP wait and the authenticated gate.
+  - `RunOrchestrator::with_env` and `InitOrchestrator::with_env` install the
+    environment used for `~/` identity expansion; the default is `DefaultEnv`.
+    The orchestrators pass it to every SSH and rsync call: the readiness
+    probe, the cache mount, rsync's `--rsh`, the workload hooks, the remote
+    command and the init format command.
+  - `SshReadinessPolicy` carries the adapter timing for callers that need it.
+    It is defined in `src/sync/readiness/policy.rs` with
+    `DEFAULT_SSH_READINESS_INTERVAL` (five seconds) and
+    `DEFAULT_SSH_READINESS_TIMEOUT` (300 seconds) feeding its `Default`, and is
+    re-exported from `src/sync/mod.rs` and the crate root.
+    `Syncer::wait_for_authenticated_ssh` builds a policy from an
+    `AccessReadiness` and the default interval;
+    `wait_for_authenticated_ssh_with_policy` consumes an explicit policy.
 
 - `src/sync/ssh.rs` owns every SSH invocation: argument construction,
   environment-injected identity expansion, and the optional deadline through
