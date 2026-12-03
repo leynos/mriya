@@ -835,11 +835,13 @@ carry a cited price-sheet entry for every rate, granularity, minimum, and cap.
 
 ## Compiler floor
 
-`Cargo.toml` declares `rust-version = "1.89.0"`, the highest `rust-version` in
-the locked non-development graph (`ortho_config` 0.12.0, `ortho_config_macros`,
-`ortho_l10n`, and `uuid`). That covers the library, the `mriya` binary, and the
-build script: `RUSTFLAGS="" cargo +1.89.0 check --lib --bins` succeeds against
-the committed `Cargo.lock`.
+`Cargo.toml` declares no `rust-version`: the package is unpublished
+(`publish = false`) and no job tests a declared floor. Measured once, the
+highest `rust-version` in the locked non-development graph is 1.89.0
+(`ortho_config` 0.12.0, `ortho_config_macros`, `ortho_l10n`, and `uuid`). That
+covers the library, the `mriya` binary, and the build script:
+`RUSTFLAGS="" cargo +1.89.0 check --lib --bins` succeeds against the committed
+`Cargo.lock`.
 
 The full test suite has a higher floor. The exact-pinned
 `typos-cli = "=1.52.2"` dev-dependency requires Rust 1.95, so `cargo test` and
