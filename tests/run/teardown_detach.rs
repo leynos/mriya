@@ -6,69 +6,91 @@
 
 use std::time::Duration;
 
+use anyhow::Result;
 use mriya::{AccessReadiness, RunError, RunOrchestrator, sync::Syncer};
+use rstest::{fixture, rstest};
 
-use super::test_helpers::build_run_context;
+use super::test_helpers::{RunContext, RunContextResult, build_run_context};
 
-/// Builds an orchestrator with a short readiness policy and a cache volume.
-fn volume_context() -> super::test_helpers::RunContext {
-    let mut context = build_run_context().expect("the run fixture should build");
+/// A run context with a cache volume and a short readiness budget.
+#[fixture]
+fn volume_context() -> RunContextResult {
+    let mut context = build_run_context()?;
     context.request.volume_id = Some(String::from("vol-cache"));
-    context
+    Ok(context)
 }
 
-#[test]
-fn a_readiness_failure_detaches_the_volume_before_teardown() {
-    let context = volume_context();
+/// Builds the orchestrator with the short readiness policy.
+fn orchestrator(
+    context: &super::test_helpers::RunContext,
+) -> RunOrchestrator<super::test_doubles::ScriptedBackend, mriya::test_support::ScriptedRunner> {
+    let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
+        .expect("the sync configuration should validate");
+    RunOrchestrator::new(context.backend.clone(), syncer)
+        .with_ssh_readiness_policy(AccessReadiness::new(Duration::from_millis(20)))
+}
+
+#[rstest]
+fn a_readiness_failure_detaches_the_volume_before_teardown(
+    volume_context: RunContextResult,
+) -> Result<()> {
+    let context = volume_context?;
+    assert_detach_precedes_destroy(&context);
+    Ok(())
+}
+
+/// Runs the failing readiness gate and asserts the teardown order.
+fn assert_detach_precedes_destroy(context: &RunContext) {
     for _ in 0..64 {
         context.runner.push_front_exit_code(255);
     }
-    let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
-        .expect("the sync configuration should validate");
-    let orchestrator = RunOrchestrator::new(context.backend.clone(), syncer)
-        .with_ssh_readiness_policy(AccessReadiness::new(Duration::from_millis(20)));
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
 
     runtime
         .block_on(async {
-            orchestrator
+            orchestrator(context)
                 .execute(&context.request, &context.source, "echo ok")
                 .await
         })
         .expect_err("authentication never succeeds");
 
-    assert_eq!(context.backend.detach_calls(), 1);
-    assert_eq!(context.backend.destroy_calls(), 1);
+    assert_eq!(
+        context.backend.events(),
+        vec!["detach_volume", "destroy"],
+        "the cache must be detached before the instance is destroyed"
+    );
 }
 
-#[test]
-fn a_failed_detach_retains_the_instance() {
-    let context = volume_context();
+#[rstest]
+fn a_failed_detach_retains_the_instance(volume_context: RunContextResult) -> Result<()> {
+    let context = volume_context?;
+    assert_failed_detach_retains(&context);
+    Ok(())
+}
+
+/// Runs the failing readiness gate with a failing detach and asserts retention.
+fn assert_failed_detach_retains(context: &RunContext) {
     context.backend.fail_on_detach();
     for _ in 0..64 {
         context.runner.push_front_exit_code(255);
     }
-    let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
-        .expect("the sync configuration should validate");
-    let orchestrator = RunOrchestrator::new(context.backend.clone(), syncer)
-        .with_ssh_readiness_policy(AccessReadiness::new(Duration::from_millis(20)));
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
 
     let err = runtime
         .block_on(async {
-            orchestrator
+            orchestrator(context)
                 .execute(&context.request, &context.source, "echo ok")
                 .await
         })
         .expect_err("authentication never succeeds");
 
     assert!(matches!(err, RunError::SshReadiness { .. }));
-    assert_eq!(context.backend.detach_calls(), 1);
     assert_eq!(
-        context.backend.destroy_calls(),
-        0,
+        context.backend.events(),
+        vec!["detach_volume"],
         "the instance must be retained while the volume is attached"
     );
+    assert_eq!(context.backend.destroy_calls(), 0);
     assert!(
         err.to_string().contains("retained"),
         "the error must explain the retention: {err}"

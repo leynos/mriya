@@ -42,6 +42,7 @@ struct State {
     preflight_calls: u32,
     destroy_calls: u32,
     detach_calls: u32,
+    events: Vec<&'static str>,
     record_boot_volume: bool,
 }
 
@@ -91,12 +92,13 @@ impl ScriptedBackend {
             .fail_on_detach = true;
     }
 
-    /// Returns how many cache detaches were attempted.
-    pub fn detach_calls(&self) -> u32 {
+    /// Returns the teardown events in call order.
+    pub fn events(&self) -> Vec<&'static str> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .detach_calls
+            .events
+            .clone()
     }
 
     pub fn destroy_calls(&self) -> u32 {
@@ -217,10 +219,12 @@ impl ScriptedBackend {
         let failed = match step {
             TeardownStep::Destroy => {
                 state.destroy_calls += 1;
+                state.events.push("destroy");
                 state.fail_on_destroy
             }
             TeardownStep::Detach => {
                 state.detach_calls += 1;
+                state.events.push("detach_volume");
                 state.fail_on_detach
             }
         };

@@ -396,7 +396,12 @@ sequenceDiagram
     end
     O->>H: mount cache volume
     break SSH transport failure during mount (255 or no status)
-        O->>B: destroy(handle)
+        O->>B: detach cache volume
+        alt detach fails
+            Note over O,B: instance retained with the volume attached
+        else detach succeeds
+            O->>B: destroy(handle)
+        end
     end
     Note over O,H: ordinary mount failures continue best effort
     O->>H: rsync workspace

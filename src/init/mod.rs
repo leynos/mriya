@@ -10,6 +10,7 @@ use mockable::{DefaultEnv, Env};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
+    bootstrap::BootstrapFailure,
     config_store::{ConfigStoreError, ConfigWriter},
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
@@ -71,16 +72,6 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     /// Production constructors install [`DefaultEnv`]; a caller can inject a
     /// fixed environment with [`Self::with_env`].
     env: Box<dyn Env>,
-}
-
-/// The inputs the authentication step needs after the TCP wait.
-struct AuthenticationStep<'a> {
-    /// How to reach the helper instance.
-    networking: &'a InstanceNetworking,
-    /// Cache volume the helper holds, to detach on failure.
-    volume_id: &'a str,
-    /// Time left in the shared bootstrap budget.
-    readiness: AccessReadiness,
 }
 
 impl<B, R, W> InitOrchestrator<B, R, W>
@@ -256,93 +247,32 @@ where
             reporter.instance_created(&handle, instance_request.volume_id.as_deref());
         }
 
-        // One budget covers the TCP pre-gate and authentication, so a helper
-        // cannot spend the TCP budget and then a second one on authentication.
-        let bootstrap_started = tokio::time::Instant::now();
-        let budget = self.access_readiness.budget();
-        let networking = self
-            .wait_for_tcp_ready_or_destroy(&handle, budget, &volume.id)
-            .await?;
-        let remaining = self
-            .access_readiness
-            .remaining_after(bootstrap_started.elapsed());
-        self.wait_for_authenticated_ssh_or_destroy(
-            &handle,
-            AuthenticationStep {
-                networking: &networking,
-                volume_id: &volume.id,
-                readiness: remaining,
+        let readiness = crate::bootstrap::wait_for_readiness(
+            crate::bootstrap::BootstrapInputs {
+                backend: &self.backend,
+                syncer: &self.syncer,
+                handle: &handle,
+                volume_id: Some(volume.id.as_str()),
+                readiness: self.access_readiness,
             },
+            self.env.as_ref(),
         )
-        .await?;
-        Ok((handle, networking))
-    }
-
-    /// Waits for SSH readiness, destroying the instance if that fails.
-    async fn wait_for_tcp_ready_or_destroy(
-        &self,
-        handle: &InstanceHandle,
-        budget: std::time::Duration,
-        volume_id: &str,
-    ) -> Result<InstanceNetworking, InitError<B::Error>> {
-        match tokio::time::timeout(budget, self.backend.wait_for_ready(handle)).await {
-            Ok(Ok(net)) => Ok(net),
-            Ok(Err(err)) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(InitError::Wait {
-                    message,
-                    source: err,
-                })
-            }
-            Err(_) => {
-                let mut message = format!(
-                    "the shared bootstrap budget of {budget:?} expired before the helper \
-                     became TCP-ready"
-                );
-                if let Err(detach) = self.backend.detach_volume(handle, volume_id).await {
-                    message.push_str(" (cache detach also failed: ");
-                    message.push_str(&detach.to_string());
-                    message.push(')');
-                }
-                let message_with_teardown = self.destroy_with_note(handle, &message).await;
-                Err(InitError::BootstrapTimeout {
-                    message: message_with_teardown,
-                })
-            }
-        }
-    }
-
-    /// Waits until the configured user can authenticate over SSH, detaching the
-    /// cache and destroying the helper instance if that fails.
-    ///
-    /// The cache volume is detached before the helper is destroyed because
-    /// Scaleway warns that deleting a server can delete attached volumes. A
-    /// detach failure is recorded in the message, but the helper is still
-    /// destroyed so a failed init does not leave a billable instance behind.
-    async fn wait_for_authenticated_ssh_or_destroy(
-        &self,
-        handle: &InstanceHandle,
-        step: AuthenticationStep<'_>,
-    ) -> Result<(), InitError<B::Error>> {
-        match self
-            .syncer
-            .wait_for_authenticated_ssh_with_env(step.networking, step.readiness, self.env.as_ref())
-            .await
-        {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                let mut message = err.to_string();
-                if let Err(detach) = self.backend.detach_volume(handle, step.volume_id).await {
-                    message.push_str(" (cache detach also failed: ");
-                    message.push_str(&detach.to_string());
-                    message.push(')');
-                }
-                let message_with_teardown = self.destroy_with_note(handle, &message).await;
-                Err(InitError::SshReadiness {
-                    message: message_with_teardown,
-                    source: err,
-                })
-            }
+        .await;
+        match readiness {
+            Ok(networking) => Ok((handle, networking)),
+            Err(report) => Err(match report.failure {
+                BootstrapFailure::Backend(source) => InitError::Wait {
+                    message: report.message,
+                    source,
+                },
+                BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
+                    message: report.message,
+                },
+                BootstrapFailure::Authentication(source) => InitError::SshReadiness {
+                    message: report.message,
+                    source,
+                },
+            }),
         }
     }
 

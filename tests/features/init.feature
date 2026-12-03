@@ -94,7 +94,7 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "ssh-readiness"
     And the init error mentions the cache detach failure
-    And the instance is destroyed
+    And the instance is retained
 
   Scenario: Surface detachment failures and still teardown
     Given a ready init workflow

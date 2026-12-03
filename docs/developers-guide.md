@@ -588,6 +588,12 @@ distinct boundary, and each publishes only what its parent needs:
   the caller's, so a benchmark campaign's overall limit is never extended by a
   single call.
 
+- `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
+  `init`: one budget, the backend TCP wait capped by it, the authenticated gate
+  with the remainder, and the detach-before-destroy teardown policy. A failed
+  detach retains the instance and builds the single "cache detach failed" note,
+  so both workflows describe the same rule.
+
 - `src/readiness.rs` owns the domain readiness vocabulary: `AccessReadiness`
   (a budget), `AccessReadinessFailure` (attempts, elapsed time and a reason),
   and the default budget. The sync adapter translates the budget into its probe

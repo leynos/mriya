@@ -5,10 +5,7 @@
 //! makes that invariant reviewable in one place: no helper may return an error
 //! while leaving an instance running.
 
-use std::{
-    fmt::Display,
-    time::{Duration, Instant},
-};
+use std::{fmt::Display, time::Instant};
 
 use camino::Utf8Path;
 use tokio::time::sleep;
@@ -17,7 +14,7 @@ use super::{RunError, RunOrchestrator};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
-    readiness::AccessReadinessFailure,
+    bootstrap::BootstrapFailure,
     sync::{CommandRunner, RemoteCommandOutput, SyncError},
     teardown::append_teardown_note,
     volume::VolumeBackend,
@@ -29,24 +26,6 @@ enum CloudInitFailure {
     Command(SyncError),
     /// The wait timed out before the marker appeared.
     Timeout,
-}
-
-/// Why the bootstrap readiness phase did not finish.
-///
-/// The two failures are kept apart because they mean different things: a
-/// backend failure is about the instance or the provider, while an
-/// authentication failure is about the key the configured user presents. Each
-/// becomes its own [`RunError`] variant.
-enum ReadinessFailure<BackendError> {
-    /// The backend reported a failure before the instance became reachable.
-    Backend(BackendError),
-    /// The shared bootstrap budget expired during the backend wait.
-    BackendTimeout {
-        /// Total budget the bootstrap began with.
-        budget: Duration,
-    },
-    /// SSH did not authenticate as the configured user.
-    Authentication(AccessReadinessFailure),
 }
 
 impl<B, R> RunOrchestrator<B, R>
@@ -71,54 +50,36 @@ where
         volume_id: Option<&str>,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
         let readiness = self
-            .observe_async(PhaseKind::Bootstrap, async {
-                // One budget covers the TCP pre-gate and authentication, so a
-                // host cannot spend the TCP budget and then a second one on
-                // authentication.
-                let bootstrap_started = tokio::time::Instant::now();
-                let budget = self.access_readiness.budget();
-                let networking = tokio::time::timeout(budget, self.backend.wait_for_ready(handle))
-                    .await
-                    .map_err(|_| ReadinessFailure::BackendTimeout { budget })?
-                    .map_err(ReadinessFailure::Backend)?;
-                let remaining = self
-                    .access_readiness
-                    .remaining_after(bootstrap_started.elapsed());
-                self.syncer
-                    .wait_for_authenticated_ssh_with_env(&networking, remaining, self.env.as_ref())
-                    .await
-                    .map_err(ReadinessFailure::Authentication)?;
-                Ok::<InstanceNetworking, ReadinessFailure<B::Error>>(networking)
-            })
+            .observe_async(
+                PhaseKind::Bootstrap,
+                crate::bootstrap::wait_for_readiness(
+                    crate::bootstrap::BootstrapInputs {
+                        backend: &self.backend,
+                        syncer: &self.syncer,
+                        handle,
+                        volume_id,
+                        readiness: self.access_readiness,
+                    },
+                    self.env.as_ref(),
+                ),
+            )
             .await;
 
         match readiness {
             Ok(networking) => Ok(networking),
-            Err(ReadinessFailure::Backend(err)) => {
-                let message = self
-                    .destroy_after_failure(handle, volume_id, err.to_string())
-                    .await;
-                Err(RunError::Wait {
-                    message,
-                    source: err,
-                })
-            }
-            Err(ReadinessFailure::BackendTimeout { budget }) => {
-                let note = format!(
-                    "the shared bootstrap budget of {budget:?} expired before the instance became TCP-ready"
-                );
-                let message = self.destroy_after_failure(handle, volume_id, note).await;
-                Err(RunError::BootstrapTimeout { message })
-            }
-            Err(ReadinessFailure::Authentication(err)) => {
-                let message = self
-                    .destroy_after_failure(handle, volume_id, err.to_string())
-                    .await;
-                Err(RunError::SshReadiness {
-                    message,
-                    source: err,
-                })
-            }
+            Err(report) => Err(match report.failure {
+                BootstrapFailure::Backend(source) => RunError::Wait {
+                    message: report.message,
+                    source,
+                },
+                BootstrapFailure::BackendTimeout => RunError::BootstrapTimeout {
+                    message: report.message,
+                },
+                BootstrapFailure::Authentication(source) => RunError::SshReadiness {
+                    message: report.message,
+                    source,
+                },
+            }),
         }
     }
 

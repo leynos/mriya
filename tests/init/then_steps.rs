@@ -167,7 +167,8 @@ fn init_error_mentions_cache_detach_failure(
         .map_err(|err| StepError::Assertion(err.to_string()))?;
     match &init_context.outcome {
         Some(InitResult::Failure(failure))
-            if failure.message.contains("cache detach also failed") =>
+            if failure.message.contains("cache detach failed")
+                && failure.message.contains("retained") =>
         {
             Ok(())
         }
@@ -179,6 +180,21 @@ fn init_error_mentions_cache_detach_failure(
             "expected failure, got success",
         ))),
         None => Err(StepError::Assertion(String::from("missing outcome"))),
+    }
+}
+
+#[then("the instance is retained")]
+fn instance_retained(init_context_result: &InitContextResult) -> Result<(), StepError> {
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let events = init_context.backend.events();
+    if events.contains(&"destroy") {
+        Err(StepError::Assertion(format!(
+            "the helper must be retained while its cache is attached, got {events:?}"
+        )))
+    } else {
+        Ok(())
     }
 }
 
