@@ -58,7 +58,7 @@ where
             Ok(()) => Ok(()),
             Err(MountFailure::Command(err)) => {
                 let message = self
-                    .destroy_after_failure(handle, request.volume_id.as_deref(), err.to_string())
+                    .cleanup_after_failure(handle, request.volume_id.as_deref(), err.to_string())
                     .await;
                 Err(RunError::Sync {
                     message,
@@ -67,7 +67,7 @@ where
             }
             Err(failure @ MountFailure::Transport { .. }) => {
                 let message = self
-                    .destroy_after_failure(
+                    .cleanup_after_failure(
                         handle,
                         request.volume_id.as_deref(),
                         failure.to_string(),

@@ -398,7 +398,7 @@ sequenceDiagram
     break SSH transport failure during mount (255 or no status)
         O->>B: detach cache volume
         alt detach fails
-            Note over O,B: instance retained with the volume attached
+            Note over O,B: instance retained, detachment not confirmed
         else detach succeeds
             O->>B: destroy(handle)
         end

@@ -96,3 +96,41 @@ fn assert_failed_detach_retains(context: &RunContext) {
         "the error must explain the retention: {err}"
     );
 }
+
+#[rstest]
+fn a_mount_transport_failure_with_a_failed_detach_retains_the_instance(
+    volume_context: RunContextResult,
+) -> Result<()> {
+    let context = volume_context?;
+    assert_mount_failure_retains(&context);
+    Ok(())
+}
+
+/// Runs the mount transport failure with a failing detach and asserts retention.
+fn assert_mount_failure_retains(context: &RunContext) {
+    context.backend.fail_on_detach();
+    // The fixture queues the readiness probe; the mount then reports an SSH
+    // transport failure.
+    context.runner.push_output(Some(255), "", "");
+    let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
+
+    let err = runtime
+        .block_on(async {
+            orchestrator(context)
+                .execute(&context.request, &context.source, "echo ok")
+                .await
+        })
+        .expect_err("a mount transport failure aborts the run");
+
+    assert!(matches!(err, RunError::CacheMount { .. }));
+    assert_eq!(
+        context.backend.events(),
+        vec!["detach_volume"],
+        "the instance must be retained while detachment is unconfirmed"
+    );
+    assert!(
+        err.to_string()
+            .contains("detachment could not be confirmed"),
+        "the error must share the bootstrap detach note: {err}"
+    );
+}

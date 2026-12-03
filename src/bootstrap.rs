@@ -3,9 +3,10 @@
 //! Both workflows start one budget, wait for the backend's TCP readiness,
 //! authenticate as the configured user with whatever remains, and — on any
 //! failure — detach a configured cache volume before tearing the instance
-//! down. A failed detach retains the instance, because deleting an instance
-//! can delete an attached volume. Keeping this in one unit makes the budget,
-//! the retry hand-off and the teardown policy identical for both workflows.
+//! down. A failed detach retains the instance and reports that detachment
+//! could not be confirmed, because deleting an instance can delete an attached
+//! volume. Keeping this in one unit makes the budget, the retry hand-off and
+//! the teardown policy identical for both workflows.
 
 use std::fmt::Display;
 
@@ -29,11 +30,11 @@ pub(crate) enum BootstrapFailure<BackendError> {
     Authentication(AccessReadinessFailure),
 }
 
-/// A bootstrap failure with the diagnostics from teardown and detach.
-pub(crate) struct BootstrapReport<BackendError> {
+/// A failed bootstrap step and its primary diagnostic.
+pub(crate) struct BootstrapStop<BackendError> {
     /// Which step failed.
     pub(crate) failure: BootstrapFailure<BackendError>,
-    /// Message including any teardown or detach outcome.
+    /// Message describing the failed step, before cleanup.
     pub(crate) message: String,
 }
 
@@ -45,29 +46,25 @@ pub(crate) struct BootstrapInputs<'a, B, R: CommandRunner> {
     pub(crate) syncer: &'a Syncer<R>,
     /// Instance or helper the workflow is bringing up.
     pub(crate) handle: &'a InstanceHandle,
-    /// Cache volume attached to the instance, when one is configured.
-    pub(crate) volume_id: Option<&'a str>,
     /// Budget shared by the TCP wait and authentication.
     pub(crate) readiness: AccessReadiness,
 }
 
-/// Runs the shared bootstrap sequence.
+/// Runs the shared bootstrap sequence up to authenticated readiness.
 ///
 /// One budget covers the backend's public-IP and TCP waits and authentication.
 /// A backend wait that outlives the budget fails the sequence; authentication
-/// receives only the remaining time. Any failure detaches a configured cache
-/// volume first and then destroys the instance. When the detach fails, the
-/// instance is retained and the message says so, because deleting an instance
-/// can delete an attached volume.
+/// receives only the remaining time. Cleanup is deliberately separate, so a
+/// caller can report the failed readiness step and the teardown as different
+/// phases.
 ///
 /// # Errors
 ///
-/// Returns a [`BootstrapReport`] describing the failed step and the teardown
-/// outcome.
+/// Returns a [`BootstrapStop`] naming the failed step and its diagnostic.
 pub(crate) async fn wait_for_readiness<B, R>(
     inputs: BootstrapInputs<'_, B, R>,
     env: &(impl Env + ?Sized),
-) -> Result<InstanceNetworking, BootstrapReport<B::Error>>
+) -> Result<InstanceNetworking, BootstrapStop<B::Error>>
 where
     B: Backend + VolumeBackend,
     R: CommandRunner,
@@ -76,7 +73,6 @@ where
         backend,
         syncer,
         handle,
-        volume_id,
         readiness,
     } = inputs;
     let started = tokio::time::Instant::now();
@@ -84,32 +80,18 @@ where
     let networking = match tokio::time::timeout(budget, backend.wait_for_ready(handle)).await {
         Ok(Ok(networking)) => networking,
         Ok(Err(source)) => {
-            let message = source.to_string();
-            return Err(teardown(
-                backend,
-                TeardownTarget {
-                    handle,
-                    volume_id,
-                    message,
-                },
-                BootstrapFailure::Backend(source),
-            )
-            .await);
+            return Err(BootstrapStop {
+                message: source.to_string(),
+                failure: BootstrapFailure::Backend(source),
+            });
         }
         Err(_) => {
-            let message = format!(
-                "the shared bootstrap budget of {budget:?} expired before the instance became TCP-ready"
-            );
-            return Err(teardown(
-                backend,
-                TeardownTarget {
-                    handle,
-                    volume_id,
-                    message,
-                },
-                BootstrapFailure::BackendTimeout,
-            )
-            .await);
+            return Err(BootstrapStop {
+                message: format!(
+                    "the shared bootstrap budget of {budget:?} expired before the instance became TCP-ready"
+                ),
+                failure: BootstrapFailure::BackendTimeout,
+            });
         }
     };
     let remaining = readiness.remaining_after(started.elapsed());
@@ -118,67 +100,61 @@ where
         .await
     {
         Ok(()) => Ok(networking),
-        Err(source) => {
-            let message = source.to_string();
-            Err(teardown(
-                backend,
-                TeardownTarget {
-                    handle,
-                    volume_id,
-                    message,
-                },
-                BootstrapFailure::Authentication(source),
-            )
-            .await)
-        }
+        Err(source) => Err(BootstrapStop {
+            message: source.to_string(),
+            failure: BootstrapFailure::Authentication(source),
+        }),
     }
+}
+
+/// The outcome of detaching a cache volume and destroying an instance.
+pub(crate) struct Cleanup {
+    /// Message with any detach or teardown note.
+    pub(crate) message: String,
+    /// Whether the instance is confirmed gone.
+    pub(crate) confirmed: bool,
 }
 
 /// Detaches a configured cache volume and destroys the instance.
 ///
-/// A failed detach returns the message unchanged except for the single
-/// [`detach_failure_note`] suffix, and the instance is left running so its
-/// attached volume cannot be deleted with it.
-async fn teardown<B>(
+/// A failed detach returns the message with the single
+/// [`detach_failure_note`] suffix and leaves the instance running, because
+/// detachment could not be confirmed and deleting the instance could delete an
+/// attached volume.
+pub(crate) async fn detach_and_destroy<B>(
     backend: &B,
-    target: TeardownTarget<'_>,
-    failure: BootstrapFailure<B::Error>,
-) -> BootstrapReport<B::Error>
+    handle: &InstanceHandle,
+    volume_id: Option<&str>,
+    message: String,
+) -> Cleanup
 where
     B: Backend + VolumeBackend,
 {
-    if let Some(cache_volume) = target.volume_id
-        && let Err(detach) = backend.detach_volume(target.handle, cache_volume).await
+    if let Some(cache_volume) = volume_id
+        && let Err(detach) = backend.detach_volume(handle, cache_volume).await
     {
-        return BootstrapReport {
-            failure,
-            message: format!("{}{}", target.message, detach_failure_note(&detach)),
+        return Cleanup {
+            message: format!("{message}{}", detach_failure_note(&detach)),
+            confirmed: false,
         };
     }
-    let teardown = backend.destroy(target.handle.clone()).await.err();
-    BootstrapReport {
-        failure,
-        message: append_teardown_note(target.message, teardown.as_ref()),
+    let teardown = backend.destroy(handle.clone()).await.err();
+    Cleanup {
+        message: append_teardown_note(message, teardown.as_ref()),
+        confirmed: teardown.is_none(),
     }
-}
-
-/// What teardown needs about the failing bootstrap.
-struct TeardownTarget<'a> {
-    /// Instance or helper being torn down.
-    handle: &'a InstanceHandle,
-    /// Cache volume attached to it, when one is configured.
-    volume_id: Option<&'a str>,
-    /// Message describing the primary failure.
-    message: String,
 }
 
 /// Describes a failed cache detach that left the instance running.
 ///
-/// One helper owns the wording, so the run and init diagnostics always state
-/// the same reason for retaining the instance.
+/// One helper owns the wording. The provider error is preserved so an operator
+/// can check the actual state before retrying cleanup.
 pub(crate) fn detach_failure_note(err: &impl Display) -> String {
     format!(
-        " (cache detach failed: {err}; the instance was retained because its cache volume is \\
-         still attached)"
+        concat!(
+            " (cache detach failed: {err}; the instance was retained because ",
+            "detachment could not be confirmed)"
+        ),
+        err = err
     )
 }

@@ -252,7 +252,6 @@ where
                 backend: &self.backend,
                 syncer: &self.syncer,
                 handle: &handle,
-                volume_id: Some(volume.id.as_str()),
                 readiness: self.access_readiness,
             },
             self.env.as_ref(),
@@ -260,19 +259,28 @@ where
         .await;
         match readiness {
             Ok(networking) => Ok((handle, networking)),
-            Err(report) => Err(match report.failure {
-                BootstrapFailure::Backend(source) => InitError::Wait {
-                    message: report.message,
-                    source,
-                },
-                BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
-                    message: report.message,
-                },
-                BootstrapFailure::Authentication(source) => InitError::SshReadiness {
-                    message: report.message,
-                    source,
-                },
-            }),
+            Err(stop) => {
+                let cleanup = crate::bootstrap::detach_and_destroy(
+                    &self.backend,
+                    &handle,
+                    Some(volume.id.as_str()),
+                    stop.message,
+                )
+                .await;
+                Err(match stop.failure {
+                    BootstrapFailure::Backend(source) => InitError::Wait {
+                        message: cleanup.message,
+                        source,
+                    },
+                    BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
+                        message: cleanup.message,
+                    },
+                    BootstrapFailure::Authentication(source) => InitError::SshReadiness {
+                        message: cleanup.message,
+                        source,
+                    },
+                })
+            }
         }
     }
 
