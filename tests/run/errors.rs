@@ -21,9 +21,13 @@ enum StubError {
 /// Builds one representative error for every `RunError` variant, paired with
 /// the fragment its display must contain.
 fn error_cases() -> Vec<(RunError<StubError>, &'static str)> {
-    let sync = SyncError::MissingSource {
-        path: mriya::sync::Utf8PathBuf::from("/missing"),
-    };
+    let mut cases = readiness_cases();
+    cases.extend(execution_cases());
+    cases
+}
+
+/// Errors raised while establishing readiness.
+fn readiness_cases() -> Vec<(RunError<StubError>, &'static str)> {
     let readiness = AccessReadinessFailure::new(
         2,
         Duration::from_millis(20),
@@ -43,6 +47,29 @@ fn error_cases() -> Vec<(RunError<StubError>, &'static str)> {
             "did not become ready",
         ),
         (
+            RunError::BootstrapTimeout {
+                message: String::from("budget expired"),
+            },
+            "did not become TCP-ready",
+        ),
+        (
+            RunError::SshReadiness {
+                message: String::from("authentication"),
+                source: readiness,
+            },
+            "SSH readiness failed",
+        ),
+    ]
+}
+
+/// Errors raised while doing or tearing down the remote work.
+fn execution_cases() -> Vec<(RunError<StubError>, &'static str)> {
+    let sync = SyncError::MissingSource {
+        path: mriya::sync::Utf8PathBuf::from("/missing"),
+    };
+
+    vec![
+        (
             RunError::Provisioning {
                 message: String::from("provisioning"),
                 source: sync.clone(),
@@ -54,13 +81,6 @@ fn error_cases() -> Vec<(RunError<StubError>, &'static str)> {
                 message: String::from("timed out"),
             },
             "did not complete",
-        ),
-        (
-            RunError::SshReadiness {
-                message: String::from("authentication"),
-                source: readiness,
-            },
-            "SSH readiness failed",
         ),
         (
             RunError::Sync {

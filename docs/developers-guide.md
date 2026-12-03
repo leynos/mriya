@@ -612,17 +612,19 @@ distinct boundary, and each publishes only what its parent needs:
   and command diagnostics, `identity.rs` the identity description, `probe.rs`
   the probe invocation, `gate.rs` the retry loop, and `deadline.rs` the pure
   deadline arithmetic. The orchestrator starts one bootstrap budget before the
-  backend readiness wait and passes what remains to the gate, so the TCP and
-  authentication steps share it. The gate resolves the configured identity
-  once, computes one absolute deadline from the remaining budget, and runs
-  `true` as the configured user until status 0. `next_attempt_deadline_at` and
-  `attempt_pause_at` expose the arithmetic to the property tests, and the async
-  loop uses tokio's clock so tests can pause it. The typed timeout payload
-  reports the user, host, identity, attempt count, elapsed time, last probe,
-  and any runner cleanup warning, and is translated into the domain
-  `AccessReadinessFailure`. A probe that cannot start keeps the attempts and
-  elapsed time it had reached. The modules emit no process output and add no
-  logging framework.
+  backend readiness wait, caps that wait with it, and passes what remains to
+  the gate, so the TCP and authentication steps share it. A backend wait that
+  outlives the budget becomes `RunError::BootstrapTimeout` or
+  `InitError::BootstrapTimeout` after teardown. The gate resolves the
+  configured identity once, computes one absolute deadline from the remaining
+  budget, and runs `true` as the configured user until status 0.
+  `next_attempt_deadline_at` and `attempt_pause_at` expose the arithmetic to
+  the property tests, and the async loop uses tokio's clock so tests can pause
+  it. The typed timeout payload reports the user, host, identity, attempt
+  count, elapsed time, last probe, and any runner cleanup warning, and is
+  translated into the domain `AccessReadinessFailure`. A probe that cannot
+  start keeps the attempts and elapsed time it had reached. The modules emit no
+  process output and add no logging framework.
 
 - `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
   child, including the process-group signal used only while the leader is

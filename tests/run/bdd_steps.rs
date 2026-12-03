@@ -238,7 +238,9 @@ fn run_result(
 fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKind {
     match err {
         mriya::RunError::Provision(_) => RunFailureKind::Provision,
-        mriya::RunError::Wait { .. } => RunFailureKind::Wait,
+        mriya::RunError::Wait { .. } | mriya::RunError::BootstrapTimeout { .. } => {
+            RunFailureKind::Wait
+        }
         mriya::RunError::SshReadiness { .. } => RunFailureKind::SshReadiness,
         mriya::RunError::Provisioning { .. } => RunFailureKind::Provisioning,
         mriya::RunError::ProvisioningTimeout { .. } => RunFailureKind::ProvisioningTimeout,

@@ -115,6 +115,12 @@ where
         #[source]
         source: AccessReadinessFailure,
     },
+    /// Raised when the shared bootstrap budget expires before TCP readiness.
+    #[error("helper did not become TCP-ready within the bootstrap budget: {message}")]
+    BootstrapTimeout {
+        /// Human-readable description of the failure.
+        message: String,
+    },
     /// Raised when formatting fails.
     #[error("volume format failed: {message}")]
     Format {

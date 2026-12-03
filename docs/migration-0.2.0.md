@@ -176,11 +176,12 @@ dotfile, or `mriya.toml`.
   points, which keep using `DefaultEnv`.
 - `SyncError::DeadlineExceeded` gains a `stop_note` field. Add it to exhaustive
   matches and constructors.
-- `RunError::SshReadiness` and `InitError::SshReadiness` carry
-  `source: AccessReadinessFailure`. `RunError::CacheMount` keeps its `message`
-  field only; the SSH status and identity details stay inside the sync adapter
-  and are rendered into that message. Add match arms to exhaustive matches for
-  the new variants.
+- `RunError` and `InitError` gain `BootstrapTimeout { message }` for a backend
+  readiness wait that outlives the shared budget. `RunError::SshReadiness` and
+  `InitError::SshReadiness` carry `source: AccessReadinessFailure`.
+  `RunError::CacheMount` keeps its `message` field only; the SSH status and
+  identity details stay inside the sync adapter and are rendered into that
+  message. Add match arms to exhaustive matches for the new variants.
 
 ## What did not change
 

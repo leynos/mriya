@@ -222,7 +222,7 @@ const fn map_failure_kind(
         | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
         InitError::Volume(_) => InitFailureKind::Volume,
         InitError::Provision(_) => InitFailureKind::Provision,
-        InitError::Wait { .. } => InitFailureKind::Wait,
+        InitError::Wait { .. } | InitError::BootstrapTimeout { .. } => InitFailureKind::Wait,
         InitError::SshReadiness { .. } => InitFailureKind::SshReadiness,
         InitError::Format { .. } => InitFailureKind::Format,
         InitError::Detach { .. } => InitFailureKind::Detach,

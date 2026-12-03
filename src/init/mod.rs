@@ -259,7 +259,8 @@ where
         // One budget covers the TCP pre-gate and authentication, so a helper
         // cannot spend the TCP budget and then a second one on authentication.
         let bootstrap_started = tokio::time::Instant::now();
-        let networking = self.wait_for_tcp_ready_or_destroy(&handle).await?;
+        let budget = self.access_readiness.budget();
+        let networking = self.wait_for_tcp_ready_or_destroy(&handle, budget).await?;
         let remaining = self
             .access_readiness
             .remaining_after(bootstrap_started.elapsed());
@@ -279,15 +280,24 @@ where
     async fn wait_for_tcp_ready_or_destroy(
         &self,
         handle: &InstanceHandle,
+        budget: std::time::Duration,
     ) -> Result<InstanceNetworking, InitError<B::Error>> {
-        match self.backend.wait_for_ready(handle).await {
-            Ok(net) => Ok(net),
-            Err(err) => {
+        match tokio::time::timeout(budget, self.backend.wait_for_ready(handle)).await {
+            Ok(Ok(net)) => Ok(net),
+            Ok(Err(err)) => {
                 let message = self.destroy_with_note(handle, &err).await;
                 Err(InitError::Wait {
                     message,
                     source: err,
                 })
+            }
+            Err(_) => {
+                let note = format!(
+                    "the shared bootstrap budget of {budget:?} expired before the helper \
+                     became TCP-ready"
+                );
+                let message = self.destroy_with_note(handle, &note).await;
+                Err(InitError::BootstrapTimeout { message })
             }
         }
     }

@@ -5,7 +5,10 @@
 //! makes that invariant reviewable in one place: no helper may return an error
 //! while leaving an instance running.
 
-use std::{fmt::Display, time::Instant};
+use std::{
+    fmt::Display,
+    time::{Duration, Instant},
+};
 
 use camino::Utf8Path;
 use tokio::time::sleep;
@@ -34,8 +37,13 @@ enum CloudInitFailure {
 /// authentication failure is about the key the configured user presents. Each
 /// becomes its own [`RunError`] variant.
 enum ReadinessFailure<BackendError> {
-    /// The backend never reported the instance reachable over TCP.
+    /// The backend reported a failure before the instance became reachable.
     Backend(BackendError),
+    /// The shared bootstrap budget expired during the backend wait.
+    BackendTimeout {
+        /// Total budget the bootstrap began with.
+        budget: Duration,
+    },
     /// SSH did not authenticate as the configured user.
     Authentication(AccessReadinessFailure),
 }
@@ -66,10 +74,10 @@ where
                 // host cannot spend the TCP budget and then a second one on
                 // authentication.
                 let bootstrap_started = tokio::time::Instant::now();
-                let networking = self
-                    .backend
-                    .wait_for_ready(handle)
+                let budget = self.access_readiness.budget();
+                let networking = tokio::time::timeout(budget, self.backend.wait_for_ready(handle))
                     .await
+                    .map_err(|_| ReadinessFailure::BackendTimeout { budget })?
                     .map_err(ReadinessFailure::Backend)?;
                 let remaining = self
                     .access_readiness
@@ -90,6 +98,13 @@ where
                     message,
                     source: err,
                 })
+            }
+            Err(ReadinessFailure::BackendTimeout { budget }) => {
+                let note = format!(
+                    "the shared bootstrap budget of {budget:?} expired before the instance                      became TCP-ready"
+                );
+                let message = self.destroy_with_note(handle, &note).await;
+                Err(RunError::BootstrapTimeout { message })
             }
             Err(ReadinessFailure::Authentication(err)) => {
                 let message = self.destroy_with_note(handle, &err).await;

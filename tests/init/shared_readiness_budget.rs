@@ -49,3 +49,36 @@ fn a_slow_tcp_wait_leaves_only_the_remaining_readiness_budget() {
         "a single probe fits the remaining budget"
     );
 }
+
+/// A TCP wait that outlives the shared budget fails before any probe.
+#[test]
+fn a_tcp_wait_past_the_bootstrap_budget_fails_as_a_bootstrap_timeout() {
+    let context = build_init_context().expect("the init fixture should build");
+    context.backend.delay_wait(Duration::from_secs(320));
+    let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
+        .expect("the sync configuration should validate");
+    let orchestrator = InitOrchestrator::new(
+        context.backend.clone(),
+        syncer,
+        context.config_store.clone(),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("the paused runtime should start");
+
+    let result = runtime.block_on(async { orchestrator.execute(&context.request).await });
+
+    match result {
+        Err(InitError::BootstrapTimeout { message }) => assert!(
+            message.contains("300s"),
+            "the diagnostic must name the shared budget: {message}"
+        ),
+        other => panic!("expected a bootstrap timeout, got {other:?}"),
+    }
+    assert!(
+        context.runner.invocations().is_empty(),
+        "no probe may run after the bootstrap budget expires"
+    );
+}

@@ -35,6 +35,12 @@ where
         #[source]
         source: AccessReadinessFailure,
     },
+    /// Raised when the shared bootstrap budget expires before TCP readiness.
+    #[error("instance did not become TCP-ready within the bootstrap budget: {message}")]
+    BootstrapTimeout {
+        /// Human-readable description of the failure.
+        message: String,
+    },
     /// Raised when cloud-init provisioning does not complete.
     #[error("instance provisioning did not complete: {message}")]
     Provisioning {
