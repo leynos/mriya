@@ -1,24 +1,31 @@
 //! Orchestrates end-to-end remote runs over SSH.
 //!
-//! The run workflow provisions an instance via a backend, waits for SSH
-//! readiness, synchronizes the local workspace, executes a remote command
-//! using the system `ssh` client, and tears the instance down. Remote exit
-//! codes are preserved so callers observe the same status locally.
+//! The run workflow provisions an instance via a backend, waits for TCP
+//! reachability and then authenticated SSH readiness, synchronizes the local
+//! workspace, executes a remote command using the system `ssh` client, and
+//! tears the instance down. Remote exit codes are preserved so callers observe
+//! the same status locally.
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
-use thiserror::Error;
+use mockable::{DefaultEnv, Env};
 
+mod error;
 mod lifecycle;
+mod mount;
 mod observation;
 mod phases;
+
+pub use error::RunError;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
     provisioning::ProvisioningReporter,
+    readiness::AccessReadiness,
     sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    volume::VolumeBackend,
 };
 
 /// Delay between checks for the cloud-init completion marker.
@@ -55,62 +62,6 @@ pub struct ObservedRun {
     pub post_stdout: Option<String>,
 }
 
-/// Errors surfaced while performing a remote run.
-#[derive(Debug, Error)]
-pub enum RunError<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// Raised when provisioning a new instance fails.
-    #[error("failed to create instance: {0}")]
-    Provision(#[source] BackendError),
-    /// Raised when the instance does not become reachable over SSH.
-    #[error("instance did not become ready: {message}")]
-    Wait {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Provider-specific error.
-        #[source]
-        source: BackendError,
-    },
-    /// Raised when cloud-init provisioning does not complete.
-    #[error("instance provisioning did not complete: {message}")]
-    Provisioning {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when cloud-init provisioning does not complete before the timeout.
-    #[error("instance provisioning did not complete: {message}")]
-    ProvisioningTimeout {
-        /// Human-readable description of the failure.
-        message: String,
-    },
-    /// Raised when workspace synchronization fails.
-    #[error("workspace sync failed: {message}")]
-    Sync {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when the remote command fails to start.
-    #[error("remote command failed to start: {message}")]
-    Remote {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when teardown fails after the primary operation succeeded.
-    #[error("failed to destroy instance: {0}")]
-    Teardown(#[source] BackendError),
-}
-
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
     /// Backend that creates, waits for, and destroys the instance.
@@ -121,6 +72,16 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     cloud_init_poll_interval: Duration,
     /// Time allowed for cloud-init before a `ProvisioningTimeout` error.
     cloud_init_wait_timeout: Duration,
+    /// Policy governing the authenticated SSH readiness gate.
+    ///
+    /// The defaults match the Scaleway backend's TCP readiness settings, so a
+    /// run that used to become ready within its existing budget still does.
+    access_readiness: AccessReadiness,
+    /// Environment used for identity expansion.
+    ///
+    /// Production constructors install [`DefaultEnv`]; a caller can inject a
+    /// fixed environment with [`Self::with_env`].
+    env: Box<dyn Env>,
     /// Receives the phase timings of each run.
     ///
     /// Defaults to [`NoopObserver`], so a caller that does not ask for
@@ -154,13 +115,14 @@ where
             .field("syncer", &self.syncer)
             .field("cloud_init_poll_interval", &self.cloud_init_poll_interval)
             .field("cloud_init_wait_timeout", &self.cloud_init_wait_timeout)
+            .field("access_readiness", &self.access_readiness)
             .finish_non_exhaustive()
     }
 }
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -172,6 +134,8 @@ where
             syncer,
             cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
             cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
+            access_readiness: AccessReadiness::default(),
+            env: Box::new(DefaultEnv),
             observer: Box::new(NoopObserver),
             pre_workload_command: None,
             post_workload_command: None,
@@ -257,6 +221,28 @@ where
     #[must_use]
     pub const fn with_cloud_init_wait_timeout(mut self, timeout: Duration) -> Self {
         self.cloud_init_wait_timeout = timeout;
+        self
+    }
+
+    /// Overrides how long the workflow waits for authentication.
+    ///
+    /// The default budget is 300 seconds, matching the Scaleway backend's TCP
+    /// readiness settings; the sync adapter supplies the probe interval. A
+    /// shorter budget is primarily useful in tests that need the gate to give
+    /// up quickly.
+    #[must_use]
+    pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
+        self.access_readiness = readiness;
+        self
+    }
+
+    /// Injects the environment used for `~/` identity expansion.
+    ///
+    /// Production constructors use [`DefaultEnv`]; tests and embedding callers
+    /// can install a fixed environment so no process-wide `HOME` is read.
+    #[must_use]
+    pub fn with_env(mut self, env: impl Env + 'static) -> Self {
+        self.env = Box::new(env);
         self
     }
 
@@ -359,7 +345,10 @@ where
         let Some(command) = hook else {
             return Ok(None);
         };
-        match self.syncer.run_remote_raw(networking, command) {
+        match self
+            .syncer
+            .run_remote_raw_with_env(networking, command, self.env.as_ref())
+        {
             // A hook that exits non-zero has not done its job: its output may
             // be a partial probe or no probe at all, and a benchmark must not
             // record a measurement the hook did not make.

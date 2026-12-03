@@ -303,7 +303,13 @@ pub trait Backend {
         request: &'a InstanceRequest,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error>;
 
-    /// Blocks until the instance is ready for SSH and returns networking info.
+    /// Blocks until the instance accepts TCP connections on its SSH port.
+    ///
+    /// This is a reachability pre-gate, not proof that SSH works. A fresh
+    /// instance can accept a connection before the configured account's key is
+    /// installed, so the orchestrators follow this call with an authenticated
+    /// probe as the configured user. A backend implementation must not claim
+    /// authentication readiness here; it has no identity or user of its own.
     ///
     /// # Parameters
     /// - `handle`: the instance to wait for.
@@ -315,7 +321,7 @@ pub trait Backend {
     /// Returns the backend's timeout or provider error when the instance never
     /// becomes reachable.
     ///
-    /// For example, an instance that becomes reachable yields its public IP
+    /// For example, an instance that accepts connections yields its public IP
     /// and SSH port, while one that never does returns the backend's timeout
     /// error.
     fn wait_for_ready<'a>(

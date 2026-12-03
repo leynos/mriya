@@ -324,6 +324,21 @@ scenario requested, carried on `RunContext::requested_command`, so its ordering
 assertions fail when the remote command is skipped instead of passing on any
 trailing SSH call.
 
+`ScriptedRunner` in `src/test_support.rs` queues one outcome per invocation.
+`push_front_exit_code` prepends a probe failure ahead of the fixture's queued
+success, `push_error` queues a runner error such as a bounded-call timeout, and
+`deadlines()` records the bound each call carried. Both behavioural suites
+script an authenticated readiness probe — the SSH payload `true` — before the
+cache mount or format command, and the run suite identifies that probe by its
+payload, so probe ordering is asserted rather than assumed.
+
+The cache-mount shell payload is executed, not searched.
+`src/sync/tests/mount_shell.rs` runs `mount_cache_command` under `/bin/sh` with
+stubbed `mountpoint`, `sudo` and `mount` executables on `PATH`. The
+already-mounted, failed-mount, SSH-reserved-255, success-without-mount and
+concurrent-mount statuses are therefore proven by exit status, including the
+order of the mount-point recheck and the 255 rewrite.
+
 Mutation exclusions in `.cargo/mutants.toml` remain limited to three recorded
 categories: the test-only fake-run functions, the equivalent instance-request
 builder mutant, and the hang-inducing `forward_stream` end-of-file boundary
@@ -578,6 +593,109 @@ distinct boundary, and each publishes only what its parent needs:
   root-level `default_volume_id` with its legacy `[scaleway]` fallback, and
   writing the root-level key. It publishes those functions to its parent only,
   plus the two key names for tests. It reads no environment.
+
+- `src/sync/types/destination.rs` owns the destination and output values.
+  `SyncDestination` names a remote user, host, port and path, or a local path
+  for tests. `RemoteCommandOutput` and `CommandOutput` carry an optional exit
+  code, stdout and stderr; `CommandOutput::is_success` is true only for
+  `Some(0)`, and the conversion to `RemoteCommandOutput` keeps all three fields.
+
+- `src/sync/types/command.rs` defines the `CommandRunner` port and its
+  `run_until(program, args, deadline)` default. The default delegates to `run`
+  and ignores the deadline, so a runner that cannot bound its children still
+  satisfies the port; callers must treat the bound as best effort for runners
+  they do not own. `StreamingCommandRunner` and `ProcessCommandRunner` in
+  `src/sync/types/runner.rs` and `src/sync/types/process/mod.rs` enforce the
+  deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound and
+  the caller's, so a benchmark campaign's overall limit is never extended by a
+  single call.
+
+- `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
+  `init`: one budget, the backend TCP wait capped by it, the authenticated gate
+  with the remainder, and the detach-before-destroy teardown policy. A failed
+  detach retains the instance and builds the single "cache detach failed" note,
+  so both workflows describe the same rule.
+
+- `src/readiness.rs` owns the domain readiness vocabulary: `AccessReadiness`
+  (a budget), `AccessReadinessFailure` (attempts, elapsed time and a reason),
+  and the default budget. The sync adapter translates the budget into its probe
+  policy and keeps the retry interval, so `src/run` and `src/init` never import
+  the SSH readiness types. The workflow boundary has three seams, all of which
+  default to production behaviour:
+
+  - `RunOrchestrator::with_ssh_readiness_policy` and
+    `InitOrchestrator::with_ssh_readiness_policy` take an `AccessReadiness`
+    budget; the default is `AccessReadiness::default()` (300 seconds), shared
+    between the backend TCP wait and the authenticated gate.
+  - `RunOrchestrator::with_env` and `InitOrchestrator::with_env` install the
+    environment used for `~/` identity expansion; the default is `DefaultEnv`.
+    The orchestrators pass it to every SSH and rsync call: the readiness
+    probe, the cache mount, rsync's `--rsh`, the workload hooks, the remote
+    command and the init format command.
+  - `SshReadinessPolicy` carries the adapter timing for callers that need it.
+    It is defined in `src/sync/readiness/policy.rs` with
+    `DEFAULT_SSH_READINESS_INTERVAL` (five seconds) and
+    `DEFAULT_SSH_READINESS_TIMEOUT` (300 seconds) feeding its `Default`, and is
+    re-exported from `src/sync/mod.rs` and the crate root.
+    `Syncer::wait_for_authenticated_ssh` builds a policy from an
+    `AccessReadiness` and the default interval;
+    `wait_for_authenticated_ssh_with_policy` consumes an explicit policy.
+
+- `src/sync/ssh.rs` owns every SSH invocation: argument construction,
+  environment-injected identity expansion, and the optional deadline through
+  `SshCall`. Each remote entry point has an env-accepting variant
+  (`sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env` and
+  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. The
+  readiness gate exposes `wait_for_authenticated_ssh_with_policy_and_env`
+  beside its policy wrapper. `Syncer::mount_cache` also lives here, so the
+  cache-mount payload, its execution and its typed classification stay in the
+  adapter.
+
+- `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
+  the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout
+  and command diagnostics, `identity.rs` the identity description, `probe.rs`
+  the probe invocation, `gate.rs` the retry loop, and `deadline.rs` the pure
+  deadline arithmetic. The orchestrator starts one bootstrap budget before the
+  backend readiness wait, caps that wait with it, and passes what remains to
+  the gate, so the TCP and authentication steps share it. A backend wait that
+  outlives the budget becomes `RunError::BootstrapTimeout` or
+  `InitError::BootstrapTimeout` after teardown. The gate resolves the
+  configured identity once, computes one absolute deadline from the remaining
+  budget, and runs `true` as the configured user until status 0.
+  `next_attempt_deadline_at` and `attempt_pause_at` expose the arithmetic to
+  the property tests, and the async loop uses tokio's clock so tests can pause
+  it. The typed timeout payload reports the user, host, identity, attempt
+  count, elapsed time, last probe, and any runner cleanup warning, and is
+  translated into the domain `AccessReadinessFailure`. A probe that cannot
+  start keeps the attempts and elapsed time it had reached. The modules emit no
+  process output and add no logging framework.
+
+- `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
+  child, including the process-group signal used only while the leader is
+  unreaped. `src/sync/types/process/forwarding.rs` owns the stdout/stderr
+  forwarders and their bounded joins. Keeping them apart lets each file stay
+  inside the module line limit and keeps the unsafe-free process-group
+  invariant next to the code that relies on it.
+
+- `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
+  one failure vocabulary without any file growing past the line limit.
+  `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
+  `src/run/mount/classification.rs` translates the adapter's typed outcome: a
+  tolerated failure is recorded on the phase with its status and stderr, while
+  a transport failure attempts to destroy the instance, appending any teardown
+  failure to the error. Every failure teardown goes through
+  `destroy_after_failure`, which detaches a configured cache volume first and
+  retains the instance when that detach fails. The SSH status contract belongs
+  to the sync adapter: `src/sync/remote_command.rs` builds the payload and its
+  255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies the completed
+  call into `CacheMountOutcome`. The run layer never matches a raw status.
+
+- `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
+  `HOME` remedy that `write_error` would otherwise omit, leaving
+  `src/init/mod.rs` focused on ordering and teardown. `src/init/guards.rs`
+  refuses an unhonourable volume-ID source before any provider call, and
+  `src/init/debug.rs` renders `InitOrchestrator` without requiring the injected
+  environment to implement `Debug`.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a

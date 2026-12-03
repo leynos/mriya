@@ -4,13 +4,7 @@ use mriya::sync::CACHE_SUBDIRECTORIES;
 use rstest_bdd_macros::{given, then};
 
 use super::{
-    bdd_steps::{
-        SshLookupDirection,
-        StepError,
-        context,
-        find_ssh_command,
-        last_ssh_remote_command,
-    },
+    bdd_steps::{StepError, context, last_ssh_remote_command},
     test_helpers::{RunContext, RunContextResult},
 };
 
@@ -80,8 +74,26 @@ fn remote_command_does_not_route_cargo_caches(
     Ok(())
 }
 
-fn first_ssh_raw_command(run_context: &RunContext) -> Result<String, StepError> {
-    find_ssh_command(run_context, SshLookupDirection::First)
+/// Finds the first SSH command whose payload contains `needle`.
+///
+/// The authenticated readiness probe runs before the mount, so the mount is
+/// identified by its payload rather than by being the first SSH call.
+fn ssh_command_containing(run_context: &RunContext, needle: &str) -> Result<String, StepError> {
+    let ssh_bin = run_context.sync_config.ssh_bin.as_str();
+    run_context
+        .runner
+        .invocations()
+        .into_iter()
+        .filter(|invocation| invocation.program == ssh_bin)
+        .find_map(|invocation| {
+            let payload = invocation.args.last()?.to_string_lossy().into_owned();
+            payload.contains(needle).then_some(payload)
+        })
+        .ok_or_else(|| StepError::Assertion(format!("missing ssh command containing '{needle}'")))
+}
+
+fn mount_ssh_command(run_context: &RunContext) -> Result<String, StepError> {
+    ssh_command_containing(run_context, "mount /dev/vdb")
 }
 
 #[then("the mount command creates cache subdirectories")]
@@ -89,8 +101,7 @@ fn mount_command_creates_cache_subdirectories(
     run_context_result: &RunContextResult,
 ) -> Result<(), StepError> {
     let run_context = context(run_context_result)?;
-    // The first SSH command is the mount + mkdir cache dirs command
-    let mount_command = first_ssh_raw_command(run_context)?;
+    let mount_command = mount_ssh_command(run_context)?;
 
     // Verify the mkdir -p command is present
     if !mount_command.contains("mkdir -p") {
@@ -124,8 +135,7 @@ fn mount_command_does_not_create_cache_subdirectories(
     run_context_result: &RunContextResult,
 ) -> Result<(), StepError> {
     let run_context = context(run_context_result)?;
-    // The first SSH command is the mount command
-    let mount_command = first_ssh_raw_command(run_context)?;
+    let mount_command = mount_ssh_command(run_context)?;
 
     // Verify none of the cache subdirectories are present using the production constant
     for subdir in CACHE_SUBDIRECTORIES {

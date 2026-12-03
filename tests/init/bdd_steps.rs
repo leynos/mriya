@@ -1,7 +1,9 @@
 //! BDD step definitions for the `mriya init` workflow.
 
-use mriya::{InitError, InitOrchestrator, VolumeIdSource, sync::Syncer};
-use rstest_bdd_macros::{given, then, when};
+use std::time::Duration;
+
+use mriya::{AccessReadiness, InitError, InitOrchestrator, VolumeIdSource, sync::Syncer};
+use rstest_bdd_macros::{given, when};
 use tokio::runtime::Runtime;
 
 use super::{
@@ -141,6 +143,31 @@ fn force_overwrite_enabled(
     Ok(Ok(init_context))
 }
 
+#[given("a short SSH readiness policy")]
+fn short_ssh_readiness_policy(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let mut init_context = init_context_result?;
+    // A 20 ms budget with a 1 ms interval retries tens of times without making
+    // the scenario slow.
+    init_context.access_readiness = Some(AccessReadiness::new(Duration::from_millis(20)));
+    Ok(Ok(init_context))
+}
+
+#[given("SSH authentication always fails")]
+fn ssh_authentication_always_fails(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let init_context = init_context_result?;
+    // More failures than the short policy's budget can consume, placed before
+    // the fixture's success so the gate never reaches it.
+    const FAILURES: u32 = 64;
+    for _ in 0..FAILURES {
+        init_context.runner.push_front_exit_code(255);
+    }
+    Ok(Ok(init_context))
+}
+
 #[when("I prepare the cache volume")]
 fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextResult, StepError> {
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
@@ -151,13 +178,17 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         sync_config,
         request,
         config_store,
+        access_readiness,
         ..
     } = init_context;
 
     let syncer = Syncer::new(sync_config.clone(), runner.clone())
         .map_err(InitTestError::from)
         .map_err(StepError::from)?;
-    let orchestrator = InitOrchestrator::new(backend.clone(), syncer, config_store.clone());
+    let mut orchestrator = InitOrchestrator::new(backend.clone(), syncer, config_store.clone());
+    if let Some(readiness) = access_readiness {
+        orchestrator = orchestrator.with_ssh_readiness_policy(readiness);
+    }
 
     let request_clone = request.clone();
     let result = runtime.block_on(async move { orchestrator.execute(&request_clone).await });
@@ -175,121 +206,9 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         sync_config,
         request,
         config_store,
+        access_readiness,
         outcome: Some(outcome),
     }))
-}
-
-#[then("the init result is successful")]
-fn init_success(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    let init_context = init_context_result
-        .as_ref()
-        .map_err(|err| StepError::Assertion(err.to_string()))?;
-    match init_context.outcome {
-        Some(InitResult::Success) => Ok(()),
-        Some(InitResult::Failure(ref failure)) => Err(StepError::Assertion(format!(
-            "expected success, got failure: {}",
-            failure.message
-        ))),
-        None => Err(StepError::Assertion(String::from("missing outcome"))),
-    }
-}
-
-#[then("the init error kind is \"{kind}\"")]
-fn init_error_kind(init_context_result: &InitContextResult, kind: String) -> Result<(), StepError> {
-    let init_context = init_context_result
-        .as_ref()
-        .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let expected = parse_failure_kind(&kind)?;
-    let Some(InitResult::Failure(failure)) = &init_context.outcome else {
-        return Err(StepError::Assertion(String::from(
-            "expected failure outcome",
-        )));
-    };
-    if failure.kind == expected {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected failure kind {expected:?}, got {:?}",
-            failure.kind
-        )))
-    }
-}
-
-#[then("the volume is formatted")]
-fn volume_formatted(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    let init_context = init_context_result
-        .as_ref()
-        .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let invocations = init_context.runner.invocations();
-    let invocation = invocations
-        .first()
-        .ok_or_else(|| StepError::Assertion(String::from("missing ssh invocation")))?;
-    let command = invocation.command_string();
-    let expected_path = "/dev/disk/by-id/scsi-0SCW_BSSD_vol-123";
-    if command.contains("mkfs.ext4") && command.contains(expected_path) {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected mkfs.ext4 command for {expected_path}, got: {command}"
-        )))
-    }
-}
-
-fn assert_counter_condition(
-    init_context_result: &InitContextResult,
-    get_counter: impl FnOnce(&InitContext) -> u32,
-    predicate: impl FnOnce(u32) -> bool,
-    error_message: &str,
-) -> Result<(), StepError> {
-    let init_context = init_context_result
-        .as_ref()
-        .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let count = get_counter(init_context);
-    if predicate(count) {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(String::from(error_message)))
-    }
-}
-
-#[then("the config is updated")]
-fn config_updated(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    assert_counter_condition(
-        init_context_result,
-        |ctx| ctx.config_store.write_calls(),
-        |count| count > 0,
-        "config writer should be invoked",
-    )
-}
-
-#[then("the instance is destroyed")]
-fn instance_destroyed(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    assert_counter_condition(
-        init_context_result,
-        |ctx| ctx.backend.destroy_calls(),
-        |count| count > 0,
-        "backend.destroy should be invoked",
-    )
-}
-
-#[then("the boot-volume preflight ran before the cache allocation")]
-fn preflight_ran_first(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    assert_counter_condition(
-        init_context_result,
-        |ctx| ctx.backend.preflight_calls(),
-        |count| count == 1,
-        "preflight should run exactly once",
-    )
-}
-
-#[then("the volume is not created")]
-fn volume_not_created(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    assert_counter_condition(
-        init_context_result,
-        |ctx| ctx.backend.create_volume_calls(),
-        |count| count == 0,
-        "volume should not be created",
-    )
 }
 
 const fn map_failure_kind(
@@ -303,24 +222,10 @@ const fn map_failure_kind(
         | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
         InitError::Volume(_) => InitFailureKind::Volume,
         InitError::Provision(_) => InitFailureKind::Provision,
-        InitError::Wait { .. } => InitFailureKind::Wait,
+        InitError::Wait { .. } | InitError::BootstrapTimeout { .. } => InitFailureKind::Wait,
+        InitError::SshReadiness { .. } => InitFailureKind::SshReadiness,
         InitError::Format { .. } => InitFailureKind::Format,
         InitError::Detach { .. } => InitFailureKind::Detach,
         InitError::Teardown(_) => InitFailureKind::Teardown,
-    }
-}
-
-fn parse_failure_kind(kind: &str) -> Result<InitFailureKind, StepError> {
-    match kind {
-        "config" => Ok(InitFailureKind::Config),
-        "volume" => Ok(InitFailureKind::Volume),
-        "provision" => Ok(InitFailureKind::Provision),
-        "wait" => Ok(InitFailureKind::Wait),
-        "format" => Ok(InitFailureKind::Format),
-        "detach" => Ok(InitFailureKind::Detach),
-        "teardown" => Ok(InitFailureKind::Teardown),
-        _ => Err(StepError::Assertion(format!(
-            "unknown failure kind: {kind}"
-        ))),
     }
 }

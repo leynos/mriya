@@ -10,7 +10,10 @@ use mockable::{DefaultEnv, Env};
 use crate::backend::InstanceNetworking;
 
 mod config;
+mod mount_outcome;
+mod readiness;
 mod remote_command;
+mod ssh;
 mod types;
 mod util;
 
@@ -22,7 +25,17 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
+pub(crate) use mount_outcome::CacheMountOutcome;
+pub use readiness::{
+    DEFAULT_SSH_READINESS_INTERVAL,
+    DEFAULT_SSH_READINESS_TIMEOUT,
+    SshReadinessError,
+    SshReadinessPolicy,
+    SshReadinessTimeout,
+};
+pub(crate) use remote_command::mount_cache_command;
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
+pub use ssh::BoundedRemoteCommand;
 pub use types::{
     CommandOutput,
     CommandRunner,
@@ -90,7 +103,21 @@ impl<R: CommandRunner> Syncer<R> {
     /// absent, or [`SyncError::CommandFailure`] if `rsync` returns a non-zero
     /// exit code.
     pub fn sync(&self, source: &Utf8Path, destination: &SyncDestination) -> Result<(), SyncError> {
-        let args = self.build_rsync_args(source, destination)?;
+        self.sync_with_env(source, destination, &DefaultEnv)
+    }
+
+    /// Copies the workspace, reading `HOME` from `env` for the `--rsh` identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::sync`].
+    pub fn sync_with_env(
+        &self,
+        source: &Utf8Path,
+        destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), SyncError> {
+        let args = self.build_rsync_args(source, destination, env)?;
         let output = self.runner.run(&self.config.rsync_bin, &args)?;
         if output.is_success() {
             return Ok(());
@@ -152,44 +179,22 @@ impl<R: CommandRunner> Syncer<R> {
         networking: &InstanceNetworking,
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, SyncError> {
-        let remote_cmd_wrapped = self.build_remote_command(remote_command);
-        self.execute_ssh(networking, &remote_cmd_wrapped)
+        self.run_remote_with_env(networking, remote_command, &DefaultEnv)
     }
 
-    /// Executes `remote_command` over SSH without applying the working
-    /// directory prefix or cache routing preamble.
+    /// Executes `remote_command` over SSH, reading `HOME` from `env`.
     ///
     /// # Errors
     ///
-    /// Propagates any failure to spawn or execute the SSH command from the
-    /// configured [`CommandRunner`].
-    ///
-    /// # Security
-    ///
-    /// `remote_command` is passed verbatim to the SSH client. Ensure any
-    /// caller-provided arguments are validated or quoted upstream.
-    pub fn run_remote_raw(
+    /// Returns the same failures as [`Syncer::run_remote`].
+    pub fn run_remote_with_env(
         &self,
         networking: &InstanceNetworking,
         remote_command: &str,
+        env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.execute_ssh(networking, remote_command)
-    }
-
-    /// Runs `command` over ssh and captures its output.
-    fn execute_ssh(
-        &self,
-        networking: &InstanceNetworking,
-        command: &str,
-    ) -> Result<RemoteCommandOutput, SyncError> {
-        let args = self.build_ssh_args(networking, command, &DefaultEnv)?;
-        let output = self.runner.run(&self.config.ssh_bin, &args)?;
-
-        Ok(RemoteCommandOutput {
-            exit_code: output.code,
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
+        let remote_cmd_wrapped = self.build_remote_command(remote_command);
+        self.run_remote_raw_with_env(networking, &remote_cmd_wrapped, env)
     }
 
     /// Builds the rsync argument list for one transfer.
@@ -197,6 +202,7 @@ impl<R: CommandRunner> Syncer<R> {
         &self,
         source: &Utf8Path,
         destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
     ) -> Result<Vec<OsString>, SyncError> {
         if !source.is_dir() {
             return Err(SyncError::MissingSource {
@@ -224,7 +230,7 @@ impl<R: CommandRunner> Syncer<R> {
                 port,
                 path,
             } => {
-                let remote_shell = self.build_remote_shell(*port, &DefaultEnv)?;
+                let remote_shell = self.build_remote_shell(*port, env)?;
                 args.push(OsString::from("--rsh"));
                 args.push(OsString::from(remote_shell));
                 args.push(OsString::from("--"));
@@ -253,7 +259,7 @@ impl<R: CommandRunner> Syncer<R> {
         &self,
         networking: &InstanceNetworking,
         remote_command: &str,
-        env: &impl Env,
+        env: &(impl Env + ?Sized),
     ) -> Result<Vec<OsString>, SyncError> {
         let mut args = self.common_ssh_options(networking.ssh_port, env)?;
         args.push(OsString::from(format!(
@@ -276,7 +282,11 @@ impl<R: CommandRunner> Syncer<R> {
     /// Returns [`SyncError::HomeUnavailable`] when the identity file needs a
     /// `HOME` that `env` cannot decode; the error names the configured file
     /// so an undecodable environment is not mistaken for a missing key.
-    fn common_ssh_options(&self, port: u16, env: &impl Env) -> Result<Vec<OsString>, SyncError> {
+    fn common_ssh_options(
+        &self,
+        port: u16,
+        env: &(impl Env + ?Sized),
+    ) -> Result<Vec<OsString>, SyncError> {
         let mut args = vec![OsString::from("-p"), OsString::from(port.to_string())];
 
         if let Some(ref identity_file) = self.config.ssh_identity_file {
@@ -329,7 +339,11 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// Returns [`SyncError::HomeUnavailable`] for the same reason as
     /// [`Syncer::common_ssh_options`], because this delegates to it.
-    fn build_remote_shell(&self, port: u16, env: &impl Env) -> Result<String, SyncError> {
+    fn build_remote_shell(
+        &self,
+        port: u16,
+        env: &(impl Env + ?Sized),
+    ) -> Result<String, SyncError> {
         let mut tokens = vec![self.config.ssh_bin.clone()];
         tokens.extend(
             self.common_ssh_options(port, env)?

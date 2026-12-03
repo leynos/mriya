@@ -2,7 +2,12 @@
 
 use thiserror::Error;
 
-use crate::{config::ConfigError, config_store::ConfigStoreError, sync::SyncError};
+use crate::{
+    config::ConfigError,
+    config_store::ConfigStoreError,
+    readiness::AccessReadinessFailure,
+    sync::SyncError,
+};
 
 /// Errors raised while loading init configuration.
 #[derive(Debug, Error, Eq, PartialEq)]
@@ -100,6 +105,21 @@ where
         /// Provider-specific error.
         #[source]
         source: BackendError,
+    },
+    /// Raised when SSH does not authenticate as the configured user.
+    #[error("SSH readiness failed: {message}")]
+    SshReadiness {
+        /// Human-readable description of the failure.
+        message: String,
+        /// Underlying readiness error.
+        #[source]
+        source: AccessReadinessFailure,
+    },
+    /// Raised when the shared bootstrap budget expires before TCP readiness.
+    #[error("helper did not become TCP-ready within the bootstrap budget: {message}")]
+    BootstrapTimeout {
+        /// Human-readable description of the failure.
+        message: String,
     },
     /// Raised when formatting fails.
     #[error("volume format failed: {message}")]

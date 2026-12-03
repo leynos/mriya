@@ -93,7 +93,7 @@ pub fn expand_tilde(path: &str) -> String { expand_tilde_with_env(path, &mockabl
 /// );
 /// ```
 #[must_use]
-pub fn expand_tilde_with_env(path: &str, env: &impl Env) -> String {
+pub fn expand_tilde_with_env(path: &str, env: &(impl Env + ?Sized)) -> String {
     let home = home_from_env(env, path).ok().flatten();
     expand_tilde_with_home(path, home.as_deref())
 }
@@ -130,7 +130,10 @@ pub fn expand_tilde_with_env(path: &str, env: &impl Env) -> String {
 ///     None
 /// );
 /// ```
-pub fn home_from_env(env: &impl Env, path: &str) -> Result<Option<String>, HomeUnavailable> {
+pub fn home_from_env(
+    env: &(impl Env + ?Sized),
+    path: &str,
+) -> Result<Option<String>, HomeUnavailable> {
     if !path.starts_with("~/") {
         return Ok(None);
     }

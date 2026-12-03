@@ -61,9 +61,11 @@ impl Failures {
 #[derive(Debug, Default)]
 struct State {
     failures: Failures,
+    wait_delay: Option<std::time::Duration>,
     preflight_calls: u32,
     create_volume_calls: u32,
     destroy_calls: u32,
+    events: Vec<&'static str>,
 }
 
 #[derive(Clone)]
@@ -78,6 +80,14 @@ impl ScriptedVolumeBackend {
         Self {
             state: Arc::new(Mutex::new(State::default())),
         }
+    }
+
+    /// Delays the TCP readiness wait, modelling a slow pre-gate.
+    pub fn delay_wait(&self, delay: std::time::Duration) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wait_delay = Some(delay);
     }
 
     pub fn fail_preflight(&self) {
@@ -142,6 +152,15 @@ impl ScriptedVolumeBackend {
             .create_volume_calls
     }
 
+    /// Returns the backend operations in call order.
+    pub fn events(&self) -> Vec<&'static str> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .clone()
+    }
+
     pub fn destroy_calls(&self) -> u32 {
         self.state
             .lock()
@@ -163,6 +182,7 @@ impl ScriptedVolumeBackend {
             ))
         })?;
 
+        state.events.push(operation.context);
         increment(&mut state);
 
         if state.failures.contains(operation.failure_mode) {
@@ -256,18 +276,31 @@ impl Backend for ScriptedVolumeBackend {
         &'a self,
         _handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "wait_for_ready",
-                failure_mode: FailureMode::Wait,
-                error: ScriptedVolumeBackendError::Wait,
-            },
-            |_| {},
-            || InstanceNetworking {
-                public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                ssh_port: 22,
-            },
-        )
+        Box::pin(async move {
+            let delay = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .wait_delay;
+            if let Some(pause) = delay {
+                // The caller drives a paused clock, so this models TCP time
+                // without slowing the suite.
+                tokio::time::sleep(pause).await;
+            }
+            self.run_operation(
+                OperationSpec {
+                    context: "wait_for_ready",
+                    failure_mode: FailureMode::Wait,
+                    error: ScriptedVolumeBackendError::Wait,
+                },
+                |_| {},
+                || InstanceNetworking {
+                    public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    ssh_port: 22,
+                },
+            )
+            .await
+        })
     }
 
     fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
@@ -306,19 +339,32 @@ impl VolumeBackend for ScriptedVolumeBackend {
         )
     }
 
+    /// Records the detach and reports a scripted failure.
+    ///
+    /// This is written out rather than routed through `run_operation` so the
+    /// double's operations stay visibly distinct: the detach has one boolean
+    /// outcome and one counter, and mirroring the other operations' shape
+    /// makes four copy-pasted-looking methods.
     fn detach_volume<'a>(
         &'a self,
         _handle: &'a InstanceHandle,
         _volume_id: &'a str,
     ) -> BackendFuture<'a, (), Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "detach_volume",
-                failure_mode: FailureMode::Detach,
-                error: ScriptedVolumeBackendError::Detach,
-            },
-            |_| {},
-            || (),
-        )
+        let result = self
+            .state
+            .lock()
+            .map_err(|err| {
+                ScriptedVolumeBackendError::Lock(format!("lock poisoned in detach_volume: {err}"))
+            })
+            .and_then(|mut state| {
+                state.events.push("detach_volume");
+                if state.failures.contains(FailureMode::Detach) {
+                    Err(ScriptedVolumeBackendError::Detach)
+                } else {
+                    Ok(())
+                }
+            });
+
+        Box::pin(async move { result })
     }
 }

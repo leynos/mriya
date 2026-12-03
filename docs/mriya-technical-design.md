@@ -182,10 +182,17 @@ provisioning) that will guide subsequent optimizations.
   the `scaleway-rs` crate v0.1.9 does not expose volume management in its
   instance builder. The request updates the server's volumes map, preserving
   the root volume at index "0" and adding the cache volume at index "1".
-- Mount the volume after SSH becomes available using
-  `sudo mkdir -p /mriya && sudo mount /dev/vdb /mriya 2>/dev/null || true`. The
-  `|| true` ensures graceful degradation if the volume lacks a filesystem or
-  mounting fails for other reasons.
+- Mount the volume after authenticated SSH is available, using a payload that
+  reports the final mount-state result: it exits 0 when the path is a mount
+  point afterwards (including when it already was), otherwise it creates the
+  mount point and runs `sudo mount /dev/vdb /mriya`, then checks the path
+  again. A mount that fails and leaves the path unmounted reports its own
+  failure status, while a mount that reports success but leaves the path
+  unmounted reports 1. A remote 255 is mapped to 1 so SSH's reserved status
+  stays unambiguous. Mount stderr is not suppressed. An ordinary non-zero mount
+  status degrades gracefully; a 255 or missing status is a transport failure
+  that aborts the run and attempts to destroy the instance, appending any
+  teardown failure to the error.
 - Device path `/dev/vdb` is used because Scaleway assigns block devices
   sequentially: root at `/dev/vda`, first additional volume at `/dev/vdb`.
 - Add `volume_mount_path` to `SyncConfig` (default `/mriya`) to allow
@@ -332,6 +339,76 @@ Unverified values, recorded rather than assumed:
   `mriya run` itself.
 - Execute remote commands from the configured `remote_path` so callers do not
   need to prefix `cd` manually.
+
+### SSH readiness decision (30 November 2026)
+
+The backend's readiness wait proves only that TCP port 22 accepts a connection.
+A first-boot script can install the configured account's key several seconds
+later; a measured scratch build found authentication unavailable for about five
+seconds after the port opened. Treating TCP reachability as readiness let a run
+proceed into rsync and fail with `Permission denied (publickey)`.
+
+- Keep `Backend::wait_for_ready` as a TCP pre-gate with an unchanged signature.
+  Its documentation now says explicitly that it proves reachability only.
+- Add one authenticated gate at the orchestrator layer, after backend readiness
+  and before any remote work. It runs `true` as the configured user and treats
+  only exit status 0 as ready.
+- Start one absolute 300-second bootstrap deadline before the backend's
+  public-IP and TCP waits and cap the backend wait with it. A backend wait that
+  outlives the deadline fails the run and attempts to destroy the instance
+  after detaching a configured cache volume; a failed detach retains the
+  instance. Authentication receives only what remains of the deadline, probes
+  every five seconds, and stops when it expires, so a host cannot spend a full
+  TCP budget and then a second full budget on authentication. A probe is
+  bounded by the remaining budget when the runner honours per-call deadlines; a
+  runner that ignores them can outlive the deadline, and the gate rejects that
+  late result. No probe starts after the deadline.
+- Retry every completed non-zero probe, including status 255. Report a timeout
+  with the user, host, port, identity, attempt count, and last status and
+  stderr.
+- Run the same gate in `mriya init` before `mkfs.ext4`, so a helper instance is
+  not used before its configured user can authenticate.
+- Classify the cache mount by its own exit status inside the sync adapter.
+  `Syncer::mount_cache` returns a typed `CacheMountOutcome`, and a remote 255
+  is mapped to 1 in the remote payload so the SSH client's reserved status
+  remains unambiguous. Ordinary non-zero mount statuses are best-effort; 255 or
+  a missing status aborts the run and attempts to destroy the instance,
+  appending any teardown failure to the error. The run layer observes the typed
+  outcome and never matches a raw SSH status.
+
+The resulting provisioning order is:
+
+```mermaid
+sequenceDiagram
+    participant O as Orchestrator
+    participant B as Backend
+    participant H as Instance
+    O->>B: create(request)
+    B-->>O: handle
+    O->>B: wait_for_ready(handle)
+    loop TCP accepts or backend TCP limit
+        B->>H: connect to ssh_port
+    end
+    B-->>O: networking
+    loop authenticated or remaining budget
+        O->>H: ssh user@host true
+        H-->>O: exit status
+    end
+    O->>H: mount cache volume
+    break SSH transport failure during mount (255 or no status)
+        O->>B: detach cache volume
+        alt detach fails
+            Note over O,B: instance retained, detachment not confirmed
+        else detach succeeds
+            O->>B: destroy(handle)
+        end
+    end
+    Note over O,H: ordinary mount failures continue best effort
+    O->>H: rsync workspace
+    O->>H: optional cloud-init wait
+    O->>H: remote command
+    O->>B: destroy(handle)
+```
 
 ### Implementation status (October 2026)
 
@@ -998,8 +1075,10 @@ Mriya code path.
   `PATCH /instance/v1/zones/{zone}/servers/{id}/user_data/cloud-init`. The
   provider returns a newly created server stopped, so cloud-init consumes the
   payload on the very first boot.
-- Treat “SSH readiness” as “port 22 is reachable” by probing the TCP socket
-  after the instance reaches `running` and exposes a public IP.
+- Treat “SSH readiness” as two gates: the backend probes the TCP socket after
+  the instance reaches `running` and exposes a public IP, and the orchestrator
+  then authenticates as the configured user. See
+  [SSH readiness decision (30 November 2026)](#ssh-readiness-decision-30-november-2026).
 - Ensure remote commands do not start until cloud-init finishes by checking for
   `/var/lib/cloud/instance/boot-finished` over SSH, with a fixed timeout (10
   minutes).

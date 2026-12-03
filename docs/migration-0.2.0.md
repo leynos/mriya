@@ -169,6 +169,39 @@ locations; blank values remain rejected.
 - New public re-exports: `VolumeIdSource`, `InitRequestInputs`,
   `InitCompositionError`, `VOLUME_ID_ENV_VAR`, `environment_volume_id`, and
   `request_from_loaded_config`.
+- `CommandRunner` gains `run_until(program, args, deadline)`. Its provided
+  default delegates to `run` and ignores the deadline, so existing
+  implementations compile unchanged; a runner that can bound its children
+  overrides it. `Syncer::run_remote_raw_until` exposes the same bound for one
+  raw SSH command.
+- `mriya::readiness` is new and is also re-exported at the crate root.
+  `AccessReadiness` carries the budget a workflow waits for authentication,
+  `AccessReadinessFailure` reports the attempt count, elapsed time and a
+  reason, and `DEFAULT_READINESS_BUDGET` is 300 seconds.
+  `Syncer::wait_for_authenticated_ssh` takes an `AccessReadiness` and returns
+  `AccessReadinessFailure`.
+- `SshReadinessPolicy`, `SshReadinessError`, and `SshReadinessTimeout` remain
+  in `mriya::sync` for callers that control the probe interval.
+  `Syncer::wait_for_authenticated_ssh_with_policy` exposes that adapter-level
+  policy, and `DEFAULT_SSH_READINESS_INTERVAL` and
+  `DEFAULT_SSH_READINESS_TIMEOUT` remain. `SshReadinessError::Command` gains
+  `attempts` and `elapsed` fields; add them to exhaustive matches.
+- `InitOrchestrator::new` is no longer a `const fn`. Both orchestrators gain
+  `with_ssh_readiness_policy(readiness)`, which takes an `AccessReadiness` and
+  replaces the default 300-second budget. The adapter supplies the five-second
+  probe interval. Both also gain `with_env(env)`, which injects the environment
+  used for `~/` identity expansion across every SSH and rsync call; the
+  constructors use `DefaultEnv`. `Syncer` gains `sync_with_env`,
+  `run_remote_with_env` and `run_remote_raw_with_env` beside the existing entry
+  points, which keep using `DefaultEnv`.
+- `SyncError::DeadlineExceeded` gains a `stop_note` field. Add it to exhaustive
+  matches and constructors.
+- `RunError` and `InitError` gain `BootstrapTimeout { message }` for a backend
+  readiness wait that outlives the shared budget. `RunError::SshReadiness` and
+  `InitError::SshReadiness` carry `source: AccessReadinessFailure`.
+  `RunError::CacheMount` keeps its `message` field only; the SSH status and
+  identity details stay inside the sync adapter and are rendered into that
+  message. Add match arms to exhaustive matches for the new variants.
 
 ## What did not change
 
@@ -219,6 +252,25 @@ that records the volume-ID scan exception.
 
 ### Behaviour changes
 
+- `mriya run` and `mriya init` now require authentication, not just a listening
+  SSH port. After the TCP readiness wait they run `true` as the configured
+  `ssh_user`, presenting `ssh_identity_file` or SSH's default identities, and
+  retry every five seconds inside the remainder of a 300-second bootstrap
+  budget that starts before the backend readiness wait and caps that wait. A
+  readiness or mount failure attempts to detach a configured cache volume
+  before teardown; when the detach fails both `mriya run` and `mriya init`
+  retain the instance because detachment could not be confirmed. A host that
+  accepts TCP before its key is installed therefore no longer proceeds into
+  rsync and fails with `Permission denied (publickey)`. A timeout names the
+  user, host, port, identity, attempt count, and last status and stderr, and
+  attempts to destroy the instance or helper, including any teardown failure in
+  the returned error.
+- A cache mount that completes with a non-zero status below 255 remains
+  best-effort: the run continues without the cache and reports the
+  cache-restore phase as unverified with the status and stderr. Status 255 or a
+  missing status means the SSH call itself failed, so the run is aborted and
+  the orchestrator attempts to destroy the instance, including any teardown
+  failure in the error, rather than syncing over a broken connection.
 - A `~/` path with a `HOME` that is not valid UTF-8 is now an error rather than
   a lossily converted path. The message names the file and suggests an absolute
   path: an absolute `--cloud-init-file`, or an absolute `ssh_identity_file`.

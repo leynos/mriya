@@ -7,6 +7,7 @@
 pub mod backend;
 pub mod bench;
 pub mod boot_volume;
+mod bootstrap;
 pub mod cloud_init;
 pub mod config;
 pub mod config_store;
@@ -16,6 +17,7 @@ mod config_diagnostics;
 mod init_composition;
 pub mod janitor;
 pub mod provisioning;
+pub mod readiness;
 pub mod run;
 pub mod scaleway;
 pub mod sync;
@@ -68,13 +70,19 @@ pub use janitor::{
     TEST_RUN_TAG_PREFIX,
 };
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
+pub use readiness::{AccessReadiness, AccessReadinessFailure};
 pub use run::{ObservedRun, RunError, RunOrchestrator};
 pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,
+    DEFAULT_SSH_READINESS_INTERVAL,
+    DEFAULT_SSH_READINESS_TIMEOUT,
     ProcessCommandRunner,
     RemoteCommandOutput,
+    SshReadinessError,
+    SshReadinessPolicy,
+    SshReadinessTimeout,
     StreamingCommandRunner,
     SyncConfig,
     SyncConfigLoadError,

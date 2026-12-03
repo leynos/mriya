@@ -31,9 +31,10 @@ fn run_with_reporter(
     let context = build_run_context().expect("the run fixture should build");
     let reporter = RecordingReporter::new();
     let runner = ScriptedRunner::new();
-    // Responses in order: the cache mount (only when a volume is configured),
-    // the rsync, and the remote command. Extra queued responses are harmless.
-    for _ in 0..4 {
+    // Responses in order: the authenticated readiness probe, the cache mount
+    // (only when a volume is configured), the rsync, and the remote command.
+    // Extra queued responses are harmless.
+    for _ in 0..5 {
         runner.push_success();
     }
     let syncer = Syncer::new(context.sync_config.clone(), runner).expect("syncer should build");

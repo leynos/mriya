@@ -3,20 +3,29 @@
 use std::{fmt::Display, sync::Arc};
 
 use camino::Utf8PathBuf;
+use format::{FormatFailure, format_failure_message, format_spawn_failure};
+use guards::{refuse_environment_source, refuse_file_source};
 use helpers::{format_command, volume_name_for_project, volume_size_bytes};
+use mockable::{DefaultEnv, Env};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
+    bootstrap::BootstrapFailure,
     config_store::{ConfigStoreError, ConfigWriter},
     provisioning::ProvisioningReporter,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    readiness::AccessReadiness,
+    sync::{CommandRunner, Syncer},
     teardown::append_teardown_note,
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
 mod config;
+mod debug;
+mod guards;
 
 mod error;
+
+mod format;
 
 mod helpers;
 
@@ -36,7 +45,6 @@ pub struct InitOutcome {
 }
 
 /// Coordinates volume creation, formatting, and configuration updates.
-#[derive(Debug)]
 pub struct InitOrchestrator<B, R: CommandRunner, W> {
     /// Backend that creates the volume and destroys the helper instance.
     ///
@@ -54,51 +62,16 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     config_writer: W,
     /// Optional sink for the boot plan and the created allocation.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
-}
-
-/// Refuses any environment-supplied volume ID, even with `--force`.
-fn refuse_environment_source<BackendError>(
-    request: &InitRequest,
-) -> Result<(), InitError<BackendError>>
-where
-    BackendError: std::error::Error + 'static,
-{
-    let VolumeIdSource::Environment { variable, value } = request.volume_id_source() else {
-        return Ok(());
-    };
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Err(InitError::BlankVolumeIdSource { variable });
-    }
-    Err(InitError::EnvironmentVolumeIdSource {
-        variable,
-        value: trimmed.to_owned(),
-    })
-}
-
-/// Refuses a malformed file source, or a file-backed ID when overwriting was
-/// not requested.
-///
-/// A `File` source promises a configured ID. `InitRequest::new` accepts any
-/// source, so a caller can claim one without recording a value; that request is
-/// refused whatever `--force` says, because the inconsistency is not a policy
-/// choice the flag can settle.
-fn refuse_file_source<BackendError>(request: &InitRequest) -> Result<(), InitError<BackendError>>
-where
-    BackendError: std::error::Error + 'static,
-{
-    if request.volume_id_source() != &VolumeIdSource::File {
-        return Ok(());
-    }
-    let Some(volume_id) = request.configured_volume_id() else {
-        return Err(InitError::FileVolumeIdSourceWithoutId);
-    };
-    if request.overwrite_existing_volume_id {
-        return Ok(());
-    }
-    Err(InitError::FileVolumeAlreadyConfigured {
-        volume_id: volume_id.to_owned(),
-    })
+    /// Policy governing the authenticated SSH readiness gate.
+    ///
+    /// Formatting runs over SSH, so the helper instance is not usable until
+    /// the configured user can authenticate, not merely until its port opens.
+    access_readiness: AccessReadiness,
+    /// Environment used for identity expansion.
+    ///
+    /// Production constructors install [`DefaultEnv`]; a caller can inject a
+    /// fixed environment with [`Self::with_env`].
+    env: Box<dyn Env>,
 }
 
 impl<B, R, W> InitOrchestrator<B, R, W>
@@ -110,12 +83,14 @@ where
 {
     /// Creates a new init orchestrator.
     #[must_use]
-    pub const fn new(backend: B, syncer: Syncer<R>, config_writer: W) -> Self {
+    pub fn new(backend: B, syncer: Syncer<R>, config_writer: W) -> Self {
         Self {
             backend,
             syncer,
             config_writer,
             reporter: None,
+            access_readiness: AccessReadiness::default(),
+            env: Box::new(DefaultEnv),
         }
     }
 
@@ -128,6 +103,27 @@ where
     #[must_use]
     pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
         self.reporter = Some(reporter);
+        self
+    }
+
+    /// Overrides the authenticated SSH readiness policy.
+    ///
+    /// The default probes every five seconds for up to 300 seconds, matching
+    /// the Scaleway backend's TCP readiness settings. A shorter policy is
+    /// primarily useful in tests that need the gate to give up quickly.
+    #[must_use]
+    pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
+        self.access_readiness = readiness;
+        self
+    }
+
+    /// Injects the environment used for `~/` identity expansion.
+    ///
+    /// Production constructors use [`DefaultEnv`]; tests and embedding callers
+    /// can install a fixed environment so no process-wide `HOME` is read.
+    #[must_use]
+    pub fn with_env(mut self, env: impl Env + 'static) -> Self {
+        self.env = Box::new(env);
         self
     }
 
@@ -251,22 +247,38 @@ where
             reporter.instance_created(&handle, instance_request.volume_id.as_deref());
         }
 
-        let networking = self.wait_for_ready_or_destroy(&handle).await?;
-        Ok((handle, networking))
-    }
-
-    /// Waits for SSH readiness, destroying the instance if that fails.
-    async fn wait_for_ready_or_destroy(
-        &self,
-        handle: &InstanceHandle,
-    ) -> Result<InstanceNetworking, InitError<B::Error>> {
-        match self.backend.wait_for_ready(handle).await {
-            Ok(net) => Ok(net),
-            Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(InitError::Wait {
-                    message,
-                    source: err,
+        let readiness = crate::bootstrap::wait_for_readiness(
+            crate::bootstrap::BootstrapInputs {
+                backend: &self.backend,
+                syncer: &self.syncer,
+                handle: &handle,
+                readiness: self.access_readiness,
+            },
+            self.env.as_ref(),
+        )
+        .await;
+        match readiness {
+            Ok(networking) => Ok((handle, networking)),
+            Err(stop) => {
+                let cleanup = crate::bootstrap::detach_and_destroy(
+                    &self.backend,
+                    &handle,
+                    Some(volume.id.as_str()),
+                    stop.message,
+                )
+                .await;
+                Err(match stop.failure {
+                    BootstrapFailure::Backend(source) => InitError::Wait {
+                        message: cleanup.message,
+                        source,
+                    },
+                    BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
+                        message: cleanup.message,
+                    },
+                    BootstrapFailure::Authentication(source) => InitError::SshReadiness {
+                        message: cleanup.message,
+                        source,
+                    },
                 })
             }
         }
@@ -301,7 +313,7 @@ where
     ) -> Result<(), FormatFailure> {
         let output = self
             .syncer
-            .run_remote_raw(networking, &format_command(volume_id))
+            .run_remote_raw_with_env(networking, &format_command(volume_id), self.env.as_ref())
             .map_err(format_spawn_failure)?;
 
         if output.exit_code == Some(0) {
@@ -322,52 +334,5 @@ where
     }
 }
 
-/// Builds the failure for a format command that could not be started.
-///
-/// `write_error` prints only the outermost `Display` and no cause chain, so the
-/// cause and its remedy have to be in the message itself. A stored source
-/// alone would report "failed to execute format command", and a user whose
-/// `HOME` cannot be decoded would look for a broken volume instead.
-fn format_spawn_failure(err: SyncError) -> FormatFailure {
-    FormatFailure {
-        message: format!("failed to execute format command: {err}"),
-        source: Some(err),
-    }
-}
-
-/// Why formatting failed, kept so the error can carry its cause.
-#[derive(Debug)]
-struct FormatFailure {
-    /// Description of the failure, shown to the user.
-    message: String,
-    /// Underlying SSH error, absent when the command ran but exited non-zero.
-    source: Option<SyncError>,
-}
-
-impl Display for FormatFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-/// Describes a non-zero or missing exit status from `mkfs.ext4`, including
-/// trimmed stderr when there is any.
-fn format_failure_message(output: &RemoteCommandOutput) -> String {
-    let stderr = output.stderr.trim();
-    match output.exit_code {
-        Some(code) if stderr.is_empty() => format!("mkfs.ext4 exited with status {code}"),
-        Some(code) => format!("mkfs.ext4 exited with status {code}: {stderr}"),
-        None if stderr.is_empty() => String::from("mkfs.ext4 terminated without an exit status"),
-        None => format!("mkfs.ext4 terminated without an exit status: {stderr}"),
-    }
-}
-
 #[cfg(test)]
 mod tests;
-// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your
-// resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to
-// verify your resolution
-// weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to verify your
-// resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave check' to
-// verify your resolution weave: run 'weave explain src/init/mod.rs' for per-hunk detail, 'weave
-// check' to verify your resolution

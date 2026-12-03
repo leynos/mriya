@@ -1,0 +1,252 @@
+//! SSH invocation helpers and the bounded raw-command entry points.
+//!
+//! Every SSH call funnels through [`Syncer::run_ssh`], which owns argument
+//! construction, identity expansion and the optional deadline. The readiness
+//! probe injects its environment; the public entry points use `DefaultEnv`.
+
+use std::time::Instant;
+
+use mockable::{DefaultEnv, Env};
+
+use super::{
+    CacheMountOutcome,
+    CommandRunner,
+    RemoteCommandOutput,
+    SyncError,
+    Syncer,
+    mount_cache_command,
+};
+use crate::backend::InstanceNetworking;
+
+/// A remote command and the absolute deadline that bounds it.
+///
+/// Grouped so the bounded env-accepting entry point stays within the argument
+/// budget while stating both parts of the call it wraps.
+pub struct BoundedRemoteCommand<'a> {
+    /// Command passed verbatim to the remote shell.
+    pub command: &'a str,
+    /// Absolute time by which the child must finish.
+    pub deadline: Instant,
+}
+
+/// One SSH invocation: where it goes, what it runs, and how it is bounded.
+pub(super) struct SshCall<'a> {
+    /// Destination the call targets.
+    pub(super) networking: &'a InstanceNetworking,
+    /// Command passed verbatim to the remote shell.
+    pub(super) command: &'a str,
+    /// Absolute deadline for the child; `None` lets it finish on its own.
+    pub(super) deadline: Option<Instant>,
+}
+
+impl<R: CommandRunner> Syncer<R> {
+    /// Executes `remote_command` over SSH without applying the working
+    /// directory prefix or cache routing preamble.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any failure to spawn or execute the SSH command from the
+    /// configured [`CommandRunner`].
+    ///
+    /// # Security
+    ///
+    /// `remote_command` is passed verbatim to the SSH client. Ensure any
+    /// caller-provided arguments are validated or quoted upstream.
+    ///
+    /// # Environment
+    ///
+    /// A configured `~/` identity is expanded through `HOME` from the process
+    /// environment. A caller with an injected environment, such as an
+    /// orchestrator, uses [`Syncer::run_remote_raw_with_env`] instead.
+    pub fn run_remote_raw(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_remote_raw_with_env(networking, remote_command, &DefaultEnv)
+    }
+
+    /// Executes `remote_command` over SSH, reading `HOME` from `env`.
+    ///
+    /// The orchestrators pass the environment they carry; the unbounded entry
+    /// point above installs `DefaultEnv` for callers without one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote_raw`].
+    pub fn run_remote_raw_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_ssh(
+            &SshCall {
+                networking,
+                command: remote_command,
+                deadline: None,
+            },
+            env,
+        )
+    }
+
+    /// Executes `remote_command` over SSH, stopping it at `deadline`.
+    ///
+    /// The deadline is absolute and bounds this call alone. A runner that does
+    /// not override [`CommandRunner::run_until`] may ignore it, so the bound is
+    /// only as strong as the runner in use; the process-backed runners honour
+    /// it, and a benchmark's [`crate::sync::DeadlineCommandRunner`] uses the earlier of the
+    /// two deadlines.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any failure to spawn or execute the SSH command from the
+    /// configured [`CommandRunner`], including
+    /// [`SyncError::DeadlineExceeded`] when the child is stopped.
+    ///
+    /// # Security
+    ///
+    /// `remote_command` is passed verbatim to the SSH client. Ensure any
+    /// caller-provided arguments are validated or quoted upstream.
+    pub fn run_remote_raw_until(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        deadline: Instant,
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_remote_raw_until_with_env(
+            networking,
+            &BoundedRemoteCommand {
+                command: remote_command,
+                deadline,
+            },
+            &DefaultEnv,
+        )
+    }
+
+    /// Executes `remote_command` over SSH, bounded by `deadline`, reading
+    /// `HOME` from `env`.
+    ///
+    /// The orchestrators pass the environment they carry; the unbounded entry
+    /// point above installs `DefaultEnv` for callers without one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::run_remote_raw_until`].
+    pub fn run_remote_raw_until_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        call: &BoundedRemoteCommand<'_>,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        self.run_ssh(
+            &SshCall {
+                networking,
+                command: call.command,
+                deadline: Some(call.deadline),
+            },
+            env,
+        )
+    }
+
+    /// Mounts the cache volume and classifies the completed call.
+    ///
+    /// The adapter owns both the shell payload and the SSH status contract, so
+    /// callers receive a typed outcome rather than a raw exit status. A
+    /// failure to start the call is not a completed mount and stays a
+    /// [`SyncError`]. `env` supplies `HOME` for a `~/` identity; the
+    /// orchestrator passes its environment, and the production constructor
+    /// installs `DefaultEnv`, so no process-wide `HOME` is read implicitly.
+    pub(crate) fn mount_cache(
+        &self,
+        networking: &InstanceNetworking,
+        env: &(impl Env + ?Sized),
+    ) -> Result<CacheMountOutcome, SyncError> {
+        let command = mount_cache_command(&self.config);
+        let output = self.run_ssh(
+            &SshCall {
+                networking,
+                command: &command,
+                deadline: None,
+            },
+            env,
+        )?;
+        let host = networking.public_ip.to_string();
+        Ok(CacheMountOutcome::classify(
+            &output,
+            &self.config.ssh_user,
+            &host,
+            networking.ssh_port,
+        ))
+    }
+
+    /// Runs one SSH call, bounded when the call carries a deadline.
+    ///
+    /// Every SSH invocation goes through this helper, so the argument form,
+    /// identity expansion and deadline handling cannot drift between callers.
+    /// `env` supplies `HOME` for a `~/` identity; the public entry points pass
+    /// `DefaultEnv` and the readiness probe injects its own.
+    pub(super) fn run_ssh(
+        &self,
+        call: &SshCall<'_>,
+        env: &(impl Env + ?Sized),
+    ) -> Result<RemoteCommandOutput, SyncError> {
+        let args = self.build_ssh_args(call.networking, call.command, env)?;
+        let output = call.deadline.map_or_else(
+            || self.runner.run(&self.config.ssh_bin, &args),
+            |deadline| self.runner.run_until(&self.config.ssh_bin, &args, deadline),
+        )?;
+
+        Ok(RemoteCommandOutput::from(output))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Environment injection at the cache-mount boundary.
+
+    use rstest::rstest;
+
+    use super::{CacheMountOutcome, Syncer};
+    use crate::{
+        backend::InstanceNetworking,
+        sync::{
+            SyncConfig,
+            tests::fixtures::{base_config, networking},
+        },
+        test_helpers::mock_env,
+        test_support::ScriptedRunner,
+    };
+
+    /// The mount call expands a `~/` identity through the injected `HOME`.
+    #[rstest]
+    fn mount_cache_reads_home_from_the_injected_environment(
+        base_config: SyncConfig,
+        networking: InstanceNetworking,
+    ) {
+        let runner = ScriptedRunner::new();
+        runner.push_success();
+        let config = SyncConfig {
+            ssh_identity_file: Some(String::from("~/.ssh/id_ed25519")),
+            ..base_config
+        };
+        let syncer = Syncer::new(config, runner.clone()).expect("config should validate");
+        let env = mock_env(&[("HOME", "/home/tester")]);
+
+        let outcome = syncer
+            .mount_cache(&networking, &env)
+            .expect("the scripted mount succeeds");
+
+        assert!(matches!(outcome, CacheMountOutcome::Mounted));
+        let invocation = runner
+            .invocations()
+            .into_iter()
+            .next()
+            .expect("the mount makes one SSH call");
+        let command = invocation.command_string();
+        assert!(
+            command.contains("/home/tester/.ssh/id_ed25519"),
+            "the injected HOME must expand the identity: {command}"
+        );
+    }
+}
