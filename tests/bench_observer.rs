@@ -37,6 +37,9 @@ use mriya::{
 use tempfile::TempDir;
 use thiserror::Error;
 
+#[path = "bench_observer/teardown.rs"]
+mod teardown;
+
 /// Errors a scripted backend can produce.
 #[derive(Clone, Debug, Error)]
 enum ScriptedError {
@@ -209,30 +212,38 @@ fn run_once(
     backend: ScriptedBackend,
     codes: impl IntoIterator<Item = i32>,
     volume_id: Option<&str>,
-) -> (std::result::Result<(), String>, Arc<RecordingObserver>) {
-    let Ok(syncer) = Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes)) else {
-        return (
-            Err(String::from("a valid syncer")),
-            Arc::new(RecordingObserver::default()),
-        );
-    };
+) -> (
+    std::result::Result<(), mriya::RunError<ScriptedError>>,
+    Arc<RecordingObserver>,
+) {
+    let syncer =
+        Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes)).expect("a valid syncer");
     let observer = Arc::new(RecordingObserver::default());
     let orchestrator = RunOrchestrator::new(backend, syncer)
         .with_observer(Box::new(SharedObserver(observer.clone())));
 
-    let Ok(runtime) = tokio::runtime::Runtime::new() else {
-        return (Err(String::from("a runtime")), observer);
-    };
-    let Ok(request) = request(volume_id) else {
-        return (Err(String::from("a valid instance request")), observer);
-    };
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let request = request(volume_id).expect("a valid instance request");
     let result = runtime.block_on(async {
         orchestrator
             .execute(&request, &fixture.source, "cargo test")
             .await
     });
-    let summary = result.map(|_| ()).map_err(|err| err.to_string());
-    (summary, observer)
+    (result.map(|_| ()), observer)
+}
+
+/// Returns every finished phase with its success flag, in reporting order.
+fn finished_phases(observer: &RecordingObserver) -> Vec<(PhaseKind, bool)> {
+    observer
+        .observations()
+        .into_iter()
+        .filter_map(|observation| match observation {
+            RecordedObservation::Finished {
+                phase, succeeded, ..
+            } => Some((phase, succeeded)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -290,16 +301,7 @@ fn a_failed_teardown_is_reported_as_a_failed_phase() {
     );
     assert!(result.is_err(), "the teardown failure must surface");
 
-    let finished = observer
-        .observations()
-        .into_iter()
-        .filter_map(|observation| match observation {
-            RecordedObservation::Finished {
-                phase, succeeded, ..
-            } => Some((phase, succeeded)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+    let finished = finished_phases(&observer);
     assert!(
         finished.contains(&(PhaseKind::Teardown, false)),
         "a failed teardown is reported as failed, not omitted: {finished:?}"

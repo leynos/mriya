@@ -6,7 +6,7 @@
 //! tears the instance down. Remote exit codes are preserved so callers observe
 //! the same status locally.
 
-use std::{fmt::Display, sync::Arc, time::Duration};
+use std::{convert::Infallible, fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
@@ -22,6 +22,7 @@ pub use error::RunError;
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
+    provisioned,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
     sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
@@ -36,11 +37,11 @@ const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 /// The inputs one run's phases need after readiness is established.
 ///
 /// Grouped so the phase sequence takes one argument rather than five, and so a
-/// future phase cannot be added without deciding what it needs.
+/// future phase cannot be added without deciding what it needs. The handle is
+/// deliberately absent: after readiness, the phases act on the connection, and
+/// teardown is the provisioned scope's job rather than a phase's.
 struct RunPhase<'a> {
-    /// The instance the phases act on.
-    handle: &'a InstanceHandle,
-    /// How to reach it.
+    /// How to reach the instance.
     networking: &'a InstanceNetworking,
     /// The request that created it.
     request: &'a InstanceRequest,
@@ -250,7 +251,9 @@ where
     ///
     /// The remote exit code is returned even when non-zero. Teardown is
     /// always attempted; when teardown fails the error is surfaced even if
-    /// the remote command succeeded.
+    /// the remote command succeeded. In that case
+    /// [`RunError::completed_run`] and [`RunError::exit_code`] still expose
+    /// the completed workload and its status.
     ///
     /// # Errors
     ///
@@ -280,6 +283,9 @@ where
     /// Returns [`RunError`] for the same reasons [`RunOrchestrator::execute`]
     /// does. A hook that fails is reported as a remote failure, because a
     /// benchmark that could not measure the guest has not measured the run.
+    /// A teardown failure after the workload completed is
+    /// [`RunError::Teardown`], carrying the completed run so its measurements
+    /// are not discarded.
     pub async fn execute_observed(
         &self,
         request: &InstanceRequest,
@@ -287,44 +293,40 @@ where
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
         let (handle, observed) = self.execute_phases(request, source, remote_command).await?;
-        self.teardown_observed(handle).await?;
-        Ok(observed)
+        match provisioned::release(handle, async |instance, _cause| {
+            self.destroy_observed(instance).await
+        })
+        .await
+        {
+            Ok(()) => Ok(observed),
+            Err(failure) => Err(failure.into_error(
+                |_teardown, impossible: Infallible| match impossible {},
+                |(), teardown_error| RunError::Teardown {
+                    completed: Some(Box::new(observed)),
+                    source: teardown_error,
+                },
+            )),
+        }
     }
 
     /// Runs every phase between readiness and teardown.
     ///
     /// Split from [`RunOrchestrator::execute_observed`] so the sequence reads
-    /// as one list of phases and each failure path is named in one place.
+    /// as one list of phases. No step destroys the instance: a resolved error
+    /// leaves the work closure and the provisioned scope runs teardown once.
     async fn prepare_and_run(
         &self,
         phase: &RunPhase<'_>,
     ) -> Result<ObservedRun, RunError<B::Error>> {
-        self.mount_volume_if_needed(phase.handle, phase.networking, phase.request)
-            .await?;
+        self.mount_volume_if_needed(phase.networking, phase.request)?;
         let dest = self.syncer.destination_for(phase.networking);
-        self.sync_or_destroy(phase.handle, phase.source, &dest)
-            .await?;
+        self.sync(phase.source, &dest)?;
         if phase.request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(phase.handle, phase.networking)
-                .await?;
+            self.wait_for_cloud_init(phase.networking).await?;
         }
-        let pre_stdout = self
-            .run_hook_or_destroy(
-                phase.handle,
-                phase.networking,
-                self.pre_workload_command.as_deref(),
-            )
-            .await?;
-        let output = self
-            .run_remote_or_destroy(phase.handle, phase.networking, phase.remote_command)
-            .await?;
-        let post_stdout = self
-            .run_hook_or_destroy(
-                phase.handle,
-                phase.networking,
-                self.post_workload_command.as_deref(),
-            )
-            .await?;
+        let pre_stdout = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
+        let output = self.run_remote(phase.networking, phase.remote_command)?;
+        let post_stdout = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
         Ok(ObservedRun {
             output,
             pre_stdout,
@@ -332,13 +334,13 @@ where
         })
     }
 
-    /// Runs an optional hook command, destroying the instance if it cannot run.
+    /// Runs an optional hook command.
     ///
     /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip.
-    async fn run_hook_or_destroy(
+    /// command and no extra round trip. Teardown is left to the provisioned
+    /// scope, so this helper only classifies the hook's own failure.
+    fn run_hook(
         &self,
-        handle: &InstanceHandle,
         networking: &InstanceNetworking,
         hook: Option<&str>,
     ) -> Result<Option<String>, RunError<B::Error>> {
@@ -363,14 +365,14 @@ where
                     status_text: status,
                     stderr: output.stderr,
                 };
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = err.to_string();
                 Err(RunError::Remote {
                     message,
                     source: err,
                 })
             }
             Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
+                let message = err.to_string();
                 Err(RunError::Remote {
                     message,
                     source: err,

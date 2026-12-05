@@ -18,7 +18,7 @@ use classification::{MountFailure, MountOutcome, observe};
 
 use super::{RunError, RunOrchestrator};
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{Backend, InstanceNetworking, InstanceRequest},
     bench::{observe::Observation, record::PhaseKind},
     sync::CommandRunner,
     volume::VolumeBackend,
@@ -38,12 +38,13 @@ where
     ///
     /// A mount that ran and failed is tolerated: the run continues, the phase
     /// is reported as unverified, and the remote stderr reaches the operator
-    /// through the runner. A transport failure is not tolerated, because the
-    /// mount's result is unknown and the same SSH break would corrupt the sync
-    /// that follows.
-    pub(super) async fn mount_volume_if_needed(
+    /// through the runner. A call that could not be made reports
+    /// [`RunError::Mount`], not a sync failure, because the mount is not part
+    /// of the workspace transfer. A transport failure is reported separately,
+    /// because the mount's result is unknown and the same SSH break would
+    /// corrupt the sync that follows.
+    pub(super) fn mount_volume_if_needed(
         &self,
-        handle: &InstanceHandle,
         networking: &InstanceNetworking,
         request: &InstanceRequest,
     ) -> Result<(), RunError<B::Error>> {
@@ -53,28 +54,15 @@ where
 
         // The observation ends before failure cleanup starts, so teardown is
         // not attributed to the cache-restore phase.
-        let mounted = self.observe_cache_restore(|| self.mount_cache(networking));
-        match mounted {
+        match self.observe_cache_restore(|| self.mount_cache(networking)) {
             Ok(()) => Ok(()),
-            Err(MountFailure::Command(err)) => {
-                let message = self
-                    .cleanup_after_failure(handle, request.volume_id.as_deref(), err.to_string())
-                    .await;
-                Err(RunError::Sync {
-                    message,
-                    source: err,
-                })
+            Err(MountFailure::Command(source)) => {
+                let message = source.to_string();
+                Err(RunError::Mount { message, source })
             }
-            Err(failure @ MountFailure::Transport { .. }) => {
-                let message = self
-                    .cleanup_after_failure(
-                        handle,
-                        request.volume_id.as_deref(),
-                        failure.to_string(),
-                    )
-                    .await;
-                Err(RunError::CacheMount { message })
-            }
+            Err(failure @ MountFailure::Transport { .. }) => Err(RunError::CacheMount {
+                message: failure.to_string(),
+            }),
         }
     }
 

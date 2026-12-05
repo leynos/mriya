@@ -7,14 +7,14 @@ Feature: mriya init prepares a cache volume
     Then the init result is successful
     And the volume is formatted
     And the config is updated
-    And the instance is destroyed
+    And the instance is destroyed exactly once
 
   Scenario: Surface formatting failures and still teardown
     Given a ready init workflow
     And the formatter fails with exit code "1"
     When I prepare the cache volume
     Then the init error kind is "format"
-    And the instance is destroyed
+    And the instance is destroyed exactly once
 
   Scenario: Reject overwriting an existing volume ID without force
     Given a ready init workflow
@@ -74,7 +74,7 @@ Feature: mriya init prepares a cache volume
     And instance readiness fails
     When I prepare the cache volume
     Then the init error kind is "wait"
-    And the instance is destroyed
+    And the instance is destroyed exactly once
 
   Scenario: Surface SSH authentication failure before formatting
     Given a ready init workflow
@@ -84,7 +84,7 @@ Feature: mriya init prepares a cache volume
     Then the init error kind is "ssh-readiness"
     And the volume is not formatted
     And the cache volume is detached before teardown
-    And the instance is destroyed
+    And the instance is destroyed exactly once
 
   Scenario: Surface SSH authentication failure when cache detachment also fails
     Given a ready init workflow
@@ -102,7 +102,7 @@ Feature: mriya init prepares a cache volume
     And volume detachment fails
     When I prepare the cache volume
     Then the init error kind is "detach"
-    And the instance is destroyed
+    And the instance is destroyed exactly once
 
   Scenario: Surface teardown failures after success
     Given a ready init workflow
@@ -110,3 +110,12 @@ Feature: mriya init prepares a cache volume
     And teardown fails
     When I prepare the cache volume
     Then the init error kind is "teardown"
+
+  Scenario: Preserve the format failure when teardown also fails
+    Given a ready init workflow
+    And the formatter fails with exit code "1"
+    And teardown fails
+    When I prepare the cache volume
+    Then the init error kind is "format"
+    And the init error includes a teardown failure note
+    And the instance is destroyed exactly once
