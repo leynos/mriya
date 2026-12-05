@@ -677,8 +677,10 @@ distinct boundary, and each publishes only what its parent needs:
   inside the module line limit and keeps the unsafe-free process-group
   invariant next to the code that relies on it.
 
-  Every process-group signal passes through `signallable_group`, which admits
-  only IDs in `2..=i32::MAX`. `/bin/kill` reads `-<pgid>` as a signed 32-bit
+  Every process-group signal takes a `SignallableGroup`
+  (`src/sync/types/process/group_id.rs`), which can only be built through
+  `SignallableGroup::new` and admits only IDs in `2..=i32::MAX`; signalling an
+  unchecked ID does not compile. `/bin/kill` reads `-<pgid>` as a signed 32-bit
   value, so `0` would signal the caller's own group, `1` every process the user
   owns, and an ID above `i32::MAX` wraps around (`u32::MAX` also becomes `-1`).
   `kill_group` refuses those IDs and records the refusal in the stop note;

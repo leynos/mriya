@@ -14,12 +14,16 @@ use super::{command::CommandRunner, destination::CommandOutput};
 use crate::sync::SyncError;
 
 mod forwarding;
+#[cfg(unix)]
+mod group_id;
 #[cfg(all(test, unix))]
 mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
+#[cfg(unix)]
+use group_id::SignallableGroup;
 
 /// Real command runner that shells out to the host operating system.
 #[derive(Clone, Debug, Default)]
@@ -251,56 +255,48 @@ fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
 #[cfg(unix)]
 fn kill_group(group: Option<u32>) -> String { stop_group(group, send_group_kill) }
 
-/// Applies the group-ID guard, then hands an admitted ID to `signal`.
+/// Applies the group-ID guard, then hands an admitted group to `signal`.
 ///
-/// Split from [`kill_group`] so tests can drive the refusal branch with a
-/// recording signaller. A test that reached `/bin/kill` with a refused ID
-/// would, if the guard regressed, itself run `kill -KILL -1`.
+/// `signal` accepts only a [`SignallableGroup`], which nothing outside
+/// `group_id` can construct without the guard. Tests pass a recording
+/// signaller here, so none of them reaches `/bin/kill` with a refused ID.
 #[cfg(unix)]
-fn stop_group(group: Option<u32>, signal: impl FnOnce(u32) -> std::io::Result<()>) -> String {
+fn stop_group(
+    group: Option<u32>,
+    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
+) -> String {
     let Some(requested) = group else {
         return String::new();
     };
-    let Some(pgid) = signallable_group(requested) else {
+    let Some(admitted) = SignallableGroup::new(requested) else {
         return format!(" (refused to signal process group {requested}: not an ordinary group ID)");
     };
-    match signal(pgid) {
+    match signal(admitted) {
         Ok(()) => String::new(),
         Err(err) => format!(" (could not stop the process group: {err})"),
     }
 }
 
 /// Runs `kill -KILL -<pgid>`, which stops the whole group, pipe holders
-/// included. Only [`stop_group`] calls this, after the guard has run.
+/// included. It takes a [`SignallableGroup`], so it cannot be handed an
+/// unchecked ID.
 #[cfg(unix)]
-fn send_group_kill(pgid: u32) -> std::io::Result<()> {
+fn send_group_kill(group: SignallableGroup) -> std::io::Result<()> {
     Command::new("/bin/kill")
-        .args(group_kill_args(pgid))
+        .args(group_kill_args(group))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map(drop)
 }
 
-/// Builds the arguments `send_group_kill` passes to `/bin/kill` for `pgid`.
+/// Builds the arguments `send_group_kill` passes to `/bin/kill` for `group`.
 ///
 /// Kept pure so a test can pin the exact signal and group syntax without
 /// running `kill`.
 #[cfg(unix)]
-fn group_kill_args(pgid: u32) -> [String; 2] { [String::from("-KILL"), format!("-{pgid}")] }
-
-/// Returns `pgid` only when `kill -KILL -<pgid>` would signal that one group.
-///
-/// `kill` reads its argument as a signed 32-bit value, so the argument is
-/// unsafe outside an ordinary group ID: `-0` signals the caller's own process
-/// group, `-1` signals every process the user may signal, and an ID above
-/// `i32::MAX` wraps around. On 5 December 2026 a test that passed
-/// `u32::MAX` as a placeholder PID to a similar helper ran `kill -KILL -1`
-/// and stopped every process the user owned. Refusing these values keeps a
-/// stray or placeholder ID from widening a kill beyond the child's group.
-#[cfg(unix)]
-fn signallable_group(pgid: u32) -> Option<u32> {
-    (pgid > 1 && i32::try_from(pgid).is_ok()).then_some(pgid)
+fn group_kill_args(group: SignallableGroup) -> [String; 2] {
+    [String::from("-KILL"), format!("-{}", group.get())]
 }
 
 /// Non-Unix builds cannot create a process group here, so no group is killed.

@@ -11,7 +11,10 @@ use std::{cell::Cell, io};
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::{group_kill_args, signallable_group, stop_group};
+use super::{SignallableGroup, group_kill_args, stop_group};
+
+/// The guard's verdict on `pgid`, as a plain ID.
+fn admitted(pgid: u32) -> Option<u32> { SignallableGroup::new(pgid).map(SignallableGroup::get) }
 
 /// Only an ordinary group ID may reach `kill -KILL -<pgid>`.
 #[rstest]
@@ -22,7 +25,7 @@ use super::{group_kill_args, signallable_group, stop_group};
 #[case::first_wrapping(2_147_483_648, None)]
 #[case::wraps_to_minus_one(u32::MAX, None)]
 fn only_ordinary_group_ids_are_signalled(#[case] pgid: u32, #[case] expected: Option<u32>) {
-    assert_eq!(signallable_group(pgid), expected);
+    assert_eq!(admitted(pgid), expected);
 }
 
 /// A refused group ID never reaches the signaller and is named in the note.
@@ -35,7 +38,7 @@ fn a_refused_group_is_never_signalled(#[case] pgid: u32) {
     let signalled = Cell::new(None);
 
     let note = stop_group(Some(pgid), |id| {
-        signalled.set(Some(id));
+        signalled.set(Some(id.get()));
         Ok(())
     });
 
@@ -66,7 +69,7 @@ fn an_ordinary_group_is_signalled_with_its_id() {
     let signalled = Cell::new(None);
 
     let note = stop_group(Some(4_242), |id| {
-        signalled.set(Some(id));
+        signalled.set(Some(id.get()));
         Ok(())
     });
 
@@ -85,7 +88,9 @@ fn a_failed_signal_is_reported() {
 /// An admitted group is stopped with `SIGKILL` addressed to the whole group.
 #[test]
 fn the_group_kill_targets_the_group_with_sigkill() {
-    assert_eq!(group_kill_args(2), ["-KILL", "-2"]);
+    let group = SignallableGroup::new(2).expect("2 is an ordinary group ID");
+
+    assert_eq!(group_kill_args(group), ["-KILL", "-2"]);
 }
 
 proptest! {
@@ -93,7 +98,7 @@ proptest! {
     #[test]
     fn admits_exactly_the_ordinary_range(pgid in any::<u32>()) {
         let is_ordinary = (2..=i32::MAX.unsigned_abs()).contains(&pgid);
-        prop_assert_eq!(signallable_group(pgid), is_ordinary.then_some(pgid));
+        prop_assert_eq!(admitted(pgid), is_ordinary.then_some(pgid));
     }
 
     /// Whatever the ID, the signaller only ever sees an admitted one.
@@ -101,10 +106,10 @@ proptest! {
     fn the_signaller_only_sees_admitted_ids(pgid in any::<u32>()) {
         let signalled = Cell::new(None);
         let note = stop_group(Some(pgid), |id| {
-            signalled.set(Some(id));
+            signalled.set(Some(id.get()));
             Ok(())
         });
-        prop_assert_eq!(signalled.get(), signallable_group(pgid));
+        prop_assert_eq!(signalled.get(), admitted(pgid));
         prop_assert_eq!(note.is_empty(), signalled.get().is_some());
     }
 }
