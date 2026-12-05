@@ -681,9 +681,10 @@ distinct boundary, and each publishes only what its parent needs:
   only IDs in `2..=i32::MAX`. `/bin/kill` reads `-<pgid>` as a signed 32-bit
   value, so `0` would signal the caller's own group, `1` every process the user
   owns, and an ID above `i32::MAX` wraps around (`u32::MAX` also becomes `-1`).
-  `kill_group` refuses those IDs, records the refusal in the stop note and
-  still kills the direct child. `stop_group` takes the signaller as a closure,
-  so `src/sync/types/process/signal_tests.rs` drives the refusal branch with a
+  `kill_group` refuses those IDs and records the refusal in the stop note;
+  `kill_tree` still stops the direct child through `Child::kill`, so the
+  deadline holds. `stop_group` takes the signaller as a closure, so
+  `src/sync/types/process/signal_tests.rs` drives the refusal branch with a
   recording double. Never test the guard through the real `/bin/kill`: if it
   regressed, that test would itself run `kill -KILL -1`.
 

@@ -275,13 +275,19 @@ fn stop_group(group: Option<u32>, signal: impl FnOnce(u32) -> std::io::Result<()
 #[cfg(unix)]
 fn send_group_kill(pgid: u32) -> std::io::Result<()> {
     Command::new("/bin/kill")
-        .arg("-KILL")
-        .arg(format!("-{pgid}"))
+        .args(group_kill_args(pgid))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map(drop)
 }
+
+/// Builds the arguments `send_group_kill` passes to `/bin/kill` for `pgid`.
+///
+/// Kept pure so a test can pin the exact signal and group syntax without
+/// running `kill`.
+#[cfg(unix)]
+fn group_kill_args(pgid: u32) -> [String; 2] { [String::from("-KILL"), format!("-{pgid}")] }
 
 /// Returns `pgid` only when `kill -KILL -<pgid>` would signal that one group.
 ///

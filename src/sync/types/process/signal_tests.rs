@@ -11,7 +11,7 @@ use std::{cell::Cell, io};
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::{signallable_group, stop_group};
+use super::{group_kill_args, signallable_group, stop_group};
 
 /// Only an ordinary group ID may reach `kill -KILL -<pgid>`.
 #[rstest]
@@ -80,6 +80,12 @@ fn a_failed_signal_is_reported() {
     let note = stop_group(Some(4_242), |_| Err(io::Error::other("no kill binary")));
 
     assert_eq!(note, " (could not stop the process group: no kill binary)");
+}
+
+/// An admitted group is stopped with `SIGKILL` addressed to the whole group.
+#[test]
+fn the_group_kill_targets_the_group_with_sigkill() {
+    assert_eq!(group_kill_args(2), ["-KILL", "-2"]);
 }
 
 proptest! {
