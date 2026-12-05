@@ -248,8 +248,11 @@ fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
 /// names the failure when the executable could not be run.
 #[cfg(unix)]
 fn kill_group(group: Option<u32>) -> String {
-    let Some(pgid) = group else {
+    let Some(requested) = group else {
         return String::new();
+    };
+    let Some(pgid) = signallable_group(requested) else {
+        return format!(" (refused to signal process group {requested}: not an ordinary group ID)");
     };
     // `kill -KILL -<pgid>` stops the whole group, including pipe holders.
     let result = Command::new("/bin/kill")
@@ -263,6 +266,24 @@ fn kill_group(group: Option<u32>) -> String {
         Ok(_) => String::new(),
         Err(err) => format!(" (could not stop the process group: {err})"),
     }
+}
+
+/// Returns `pgid` only when `kill -KILL -<pgid>` would signal that one group.
+///
+/// `kill` reads its argument as a signed 32-bit value, so the argument is
+/// unsafe outside an ordinary group ID: `-0` signals the caller's own process
+/// group, `-1` signals every process the user may signal, and an ID above
+/// `i32::MAX` wraps around. On 5 December 2026 a test that passed
+/// `u32::MAX` as a placeholder PID to a similar helper ran `kill -KILL -1`
+/// and stopped every process the user owned. Refusing these values keeps a
+/// stray or placeholder ID from widening a kill beyond the child's group.
+///
+/// Test this predicate directly. Never exercise the refusal through
+/// `kill_group`: if the guard regressed, that test would itself run
+/// `kill -KILL -1`.
+#[cfg(unix)]
+pub(super) fn signallable_group(pgid: u32) -> Option<u32> {
+    (pgid > 1 && i32::try_from(pgid).is_ok()).then_some(pgid)
 }
 
 /// Non-Unix builds cannot create a process group here, so no group is killed.
