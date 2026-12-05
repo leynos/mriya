@@ -203,6 +203,35 @@ locations; blank values remain rejected.
   identity details stay inside the sync adapter and are rendered into that
   message. Add match arms to exhaustive matches for the new variants.
 
+### Structural teardown changes `RunError`
+
+`mriya run` and `mriya init` now share one teardown point, so every resolved
+work outcome attempts cleanup. The public error contract changes:
+
+- `RunError::Teardown` is now a struct variant:
+  `Teardown { completed: Option<Box<ObservedRun>>, source: BackendError }`.
+  Update exhaustive matches and constructors. `completed` preserves the
+  workload when only teardown failed; it is `None` on the benchmark's split
+  lifecycle, where no workload value is available. The value is boxed because
+  the workload output is large and the error travels by value through the CLI.
+- `RunError::Mount { message, source }` is new, for a cache mount call that
+  could not be invoked. That failure previously appeared as `RunError::Sync`.
+  `RunError::CacheMount` remains for a call that completed over SSH but did not
+  settle the mount's state.
+- `RunError::completed_run()` and `RunError::exit_code()` expose the completed
+  workload and its remote status through a teardown failure. The CLI still
+  exits 1 when teardown fails; the status is reported in the error text as
+  `(remote command exited with status <n>)` or
+  `(remote command terminated without an exit status)`.
+- When work fails, `run` now detaches a configured cache volume on every
+  failure path, not only readiness and mount failures, and retains the instance
+  if the detach cannot be confirmed. A completed run still destroys the
+  instance without detaching.
+- `mriya init` retains the helper when readiness failed and a detach cannot be
+  confirmed; after formatting succeeds, a failed detach still destroys the
+  helper. The configuration is written only after teardown resolves
+  successfully, and the created volume is never deleted.
+
 ## What did not change
 
 - macOS and Windows keep their platform linker; the preflight skips the linker

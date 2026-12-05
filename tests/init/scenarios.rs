@@ -101,3 +101,11 @@ fn scenario_detach_failure(init_context_result: InitContextResult) { drop(init_c
     name = "Surface teardown failures after success"
 )]
 fn scenario_teardown_failure(init_context_result: InitContextResult) { drop(init_context_result); }
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Preserve the format failure when teardown also fails"
+)]
+fn scenario_format_and_teardown_failure(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}

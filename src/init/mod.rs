@@ -10,13 +10,13 @@ use mockable::{DefaultEnv, Env};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
-    bootstrap::BootstrapFailure,
+    bootstrap::{self, BootstrapFailure, BootstrapInputs},
     config_store::{ConfigStoreError, ConfigWriter},
+    provisioned,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
     sync::{CommandRunner, Syncer},
-    teardown::append_teardown_note,
-    volume::{VolumeBackend, VolumeHandle, VolumeRequest},
+    volume::{VolumeBackend, VolumeRequest},
 };
 
 mod config;
@@ -28,6 +28,8 @@ mod error;
 mod format;
 
 mod helpers;
+
+mod teardown;
 
 pub use config::InitConfig;
 pub use error::{InitConfigError, InitError, InitRequestError};
@@ -129,6 +131,12 @@ where
 
     /// Executes the cache volume preparation workflow.
     ///
+    /// Readiness and formatting run against a borrow of the helper handle, and
+    /// the provisioned scope tears the helper down after either outcome. The
+    /// configuration is written only after the scope resolves successfully, so
+    /// a failed run never records the new volume ID. The created volume itself
+    /// is never deleted: ownership-aware cleanup is tracked in issue #154.
+    ///
     /// # Errors
     ///
     /// Returns [`InitError`] when volume creation, formatting, teardown, or
@@ -155,27 +163,36 @@ where
             .await
             .map_err(InitError::Volume)?;
 
-        let (handle, networking) = self.prepare_instance(request, &volume).await?;
-        let format_result = self.format_volume(&networking, &volume.id);
-        self.handle_failure_or_destroy(&handle, format_result, |message, failure| {
-            InitError::Format {
-                message,
-                source: failure.source,
-            }
-        })
-        .await?;
+        let mut instance_request = request.instance_request.clone();
+        instance_request.volume_id = Some(volume.id.clone());
+        instance_request.cloud_init_user_data = None;
 
-        let detach_result = self.backend.detach_volume(&handle, &volume.id).await;
-        self.handle_failure_or_destroy(&handle, detach_result, |message, err| InitError::Detach {
-            message,
-            source: err,
-        })
-        .await?;
-
-        self.backend
-            .destroy(handle)
+        let handle = self
+            .backend
+            .create(&instance_request)
             .await
-            .map_err(InitError::Teardown)?;
+            .map_err(InitError::Provision)?;
+
+        // The instance is billing from here, so its allocation is reported
+        // before readiness checks. The cache line is the volume this run is
+        // preparing, taken from the request rather than the boot record.
+        if let Some(reporter) = self.reporter.as_deref() {
+            reporter.instance_created(&handle, instance_request.volume_id.as_deref());
+        }
+
+        let volume_id = volume.id.clone();
+        provisioned::with_provisioned(
+            handle,
+            async |instance: &InstanceHandle| self.run_work(instance, &volume_id).await,
+            async |instance, cause| self.tear_down(instance, cause, &volume_id).await,
+        )
+        .await
+        .map_err(|failure| {
+            failure.into_error(
+                |teardown, error| error.with_teardown_note(teardown),
+                |(), error| error.into_init_error(),
+            )
+        })?;
 
         let config_path = self
             .config_writer
@@ -221,87 +238,51 @@ where
         Ok(())
     }
 
-    /// Creates a helper instance with the new volume attached and waits for it
-    /// to be reachable.
+    /// Waits for readiness and formats the cache volume on the helper.
     ///
-    /// Cloud-init user-data is cleared so the helper boots with defaults.
-    async fn prepare_instance(
+    /// Readiness is the first step inside the work closure, so a future step
+    /// cannot run against a helper whose SSH connection is not authenticated.
+    async fn run_work(
         &self,
-        request: &InitRequest,
-        volume: &VolumeHandle,
-    ) -> Result<(InstanceHandle, InstanceNetworking), InitError<B::Error>> {
-        let mut instance_request = request.instance_request.clone();
-        instance_request.volume_id = Some(volume.id.clone());
-        instance_request.cloud_init_user_data = None;
+        handle: &InstanceHandle,
+        volume_id: &str,
+    ) -> Result<(), InitError<B::Error>> {
+        let networking = self.wait_for_readiness(handle).await?;
+        self.format_volume(&networking, volume_id)
+            .map_err(|failure| InitError::Format {
+                message: failure.message,
+                source: failure.source,
+            })
+    }
 
-        let handle = self
-            .backend
-            .create(&instance_request)
-            .await
-            .map_err(InitError::Provision)?;
-
-        // The instance is billing from here, so its allocation is reported
-        // before readiness checks. The cache line is the volume this run is
-        // preparing, taken from the request rather than the boot record.
-        if let Some(reporter) = self.reporter.as_deref() {
-            reporter.instance_created(&handle, instance_request.volume_id.as_deref());
-        }
-
-        let readiness = crate::bootstrap::wait_for_readiness(
-            crate::bootstrap::BootstrapInputs {
+    /// Waits for the helper's TCP and authenticated SSH readiness.
+    async fn wait_for_readiness(
+        &self,
+        handle: &InstanceHandle,
+    ) -> Result<InstanceNetworking, InitError<B::Error>> {
+        bootstrap::wait_for_readiness(
+            BootstrapInputs {
                 backend: &self.backend,
                 syncer: &self.syncer,
-                handle: &handle,
+                handle,
                 readiness: self.access_readiness,
             },
             self.env.as_ref(),
         )
-        .await;
-        match readiness {
-            Ok(networking) => Ok((handle, networking)),
-            Err(stop) => {
-                let cleanup = crate::bootstrap::detach_and_destroy(
-                    &self.backend,
-                    &handle,
-                    Some(volume.id.as_str()),
-                    stop.message,
-                )
-                .await;
-                Err(match stop.failure {
-                    BootstrapFailure::Backend(source) => InitError::Wait {
-                        message: cleanup.message,
-                        source,
-                    },
-                    BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
-                        message: cleanup.message,
-                    },
-                    BootstrapFailure::Authentication(source) => InitError::SshReadiness {
-                        message: cleanup.message,
-                        source,
-                    },
-                })
-            }
-        }
-    }
-
-    /// Passes `Ok` through. On failure, destroys the instance and builds the
-    /// error with `make_error` from the message and original error.
-    async fn handle_failure_or_destroy<E>(
-        &self,
-        handle: &InstanceHandle,
-        result: Result<(), E>,
-        make_error: impl FnOnce(String, E) -> InitError<B::Error>,
-    ) -> Result<(), InitError<B::Error>>
-    where
-        E: Display,
-    {
-        match result {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(make_error(message, err))
-            }
-        }
+        .await
+        .map_err(|stop| match stop.failure {
+            BootstrapFailure::Backend(source) => InitError::Wait {
+                message: stop.message,
+                source,
+            },
+            BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
+                message: stop.message,
+            },
+            BootstrapFailure::Authentication(source) => InitError::SshReadiness {
+                message: stop.message,
+                source,
+            },
+        })
     }
 
     /// Formats the volume on the helper instance, failing when the command
@@ -324,13 +305,6 @@ where
             message: format_failure_message(&output),
             source: None,
         })
-    }
-
-    /// Destroys the instance and returns `err` as text, with a note appended
-    /// when the teardown also fails.
-    async fn destroy_with_note<E: Display>(&self, handle: &InstanceHandle, err: &E) -> String {
-        let teardown_error = self.backend.destroy(handle.clone()).await.err();
-        append_teardown_note(err.to_string(), teardown_error.as_ref())
     }
 }
 

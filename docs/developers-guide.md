@@ -612,10 +612,10 @@ distinct boundary, and each publishes only what its parent needs:
   single call.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
-  `init`: one budget, the backend TCP wait capped by it, the authenticated gate
-  with the remainder, and the detach-before-destroy teardown policy. A failed
-  detach retains the instance and builds the single "cache detach failed" note,
-  so both workflows describe the same rule.
+  `init`: one budget, the backend TCP wait capped by it, and the authenticated
+  gate with the remainder. Its `detach_failure_note` owns the single "cache
+  detach failed" wording that both workflows use; the detach-before-destroy
+  policy itself lives with each workflow's provisioned scope.
 
 - `src/readiness.rs` owns the domain readiness vocabulary: `AccessReadiness`
   (a budget), `AccessReadinessFailure` (attempts, elapsed time and a reason),
@@ -713,25 +713,42 @@ distinct boundary, and each publishes only what its parent needs:
   the child's own group. Never test a refused ID through the real `/bin/kill`:
   if the guard regressed, that test would itself run `kill -KILL -1`.
 
+- `src/provisioned/` owns the one post-handle teardown point shared by
+  `run` and `init`. Work receives a borrow of the `InstanceHandle`; the
+  teardown closure consumes it and is told whether the work failed or
+  succeeded, because the two paths can differ. `run_or_destroy` hands the
+  handle back on success for the benchmark's split deadlines, `release`
+  destroys an already-completed attempt, and `with_provisioned` composes both
+  for `init`. Every resolved work outcome passes through teardown; a cancelled
+  future, a panic, a signal and provider-side deletion are outside that
+  guarantee. The rule for a new phase is that it belongs inside the work
+  closure, after readiness, and returns its error rather than tearing down
+  itself.
+
 - `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
   one failure vocabulary without any file growing past the line limit.
   `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
   `src/run/mount/classification.rs` translates the adapter's typed outcome: a
   tolerated failure is recorded on the phase with its status and stderr, while
-  a transport failure attempts to destroy the instance, appending any teardown
-  failure to the error. Every failure teardown goes through
-  `destroy_after_failure`, which detaches a configured cache volume first and
-  retains the instance when that detach fails. The SSH status contract belongs
-  to the sync adapter: `src/sync/remote_command.rs` builds the payload and its
-  255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies the completed
-  call into `CacheMountOutcome`. The run layer never matches a raw status.
+  a transport failure is `RunError::CacheMount`. A mount call that could not be
+  invoked is `RunError::Mount`, not a sync failure. `src/run/lifecycle.rs` owns
+  the run teardown policy: a failed work closure detaches a configured cache
+  volume first and retains the instance when that detach cannot be confirmed; a
+  completed workload is destroyed without a detach. A teardown failure after
+  completed work carries the workload in `RunError::Teardown`, so the remote
+  status remains visible. The SSH status contract belongs to the sync adapter:
+  `src/sync/remote_command.rs` builds the payload and its 255-to-1 rewrite, and
+  `src/sync/mount_outcome.rs` classifies the completed call into
+  `CacheMountOutcome`. The run layer never matches a raw status.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit, leaving
-  `src/init/mod.rs` focused on ordering and teardown. `src/init/guards.rs`
-  refuses an unhonourable volume-ID source before any provider call, and
-  `src/init/debug.rs` renders `InitOrchestrator` without requiring the injected
-  environment to implement `Debug`.
+  `src/init/mod.rs` focused on ordering and configuration writes.
+  `src/init/teardown.rs` owns the helper's detach-and-destroy policy, which
+  retains the helper only when readiness had failed and a detach cannot be
+  confirmed. `src/init/guards.rs` refuses an unhonourable volume-ID source
+  before any provider call, and `src/init/debug.rs` renders `InitOrchestrator`
+  without requiring the injected environment to implement `Debug`.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a

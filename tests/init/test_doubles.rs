@@ -65,6 +65,7 @@ struct State {
     preflight_calls: u32,
     create_volume_calls: u32,
     destroy_calls: u32,
+    destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
 }
 
@@ -166,6 +167,15 @@ impl ScriptedVolumeBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .destroy_calls
+    }
+
+    /// Returns the identifiers of the handles passed to `destroy`.
+    pub fn destroyed_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .destroyed_ids
+            .clone()
     }
 
     /// Execute an operation with scripted failure checking.
@@ -303,15 +313,16 @@ impl Backend for ScriptedVolumeBackend {
         })
     }
 
-    fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
+    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         self.run_operation(
             OperationSpec {
                 context: "destroy",
                 failure_mode: FailureMode::Destroy,
                 error: ScriptedVolumeBackendError::Destroy,
             },
-            |state| {
+            move |state| {
                 state.destroy_calls += 1;
+                state.destroyed_ids.push(handle.id);
             },
             || (),
         )
