@@ -542,9 +542,10 @@ leaves the server's final state unknown: the delete may have succeeded before
 the poll failed, or the server may still exist and be billable, so check the
 provider console. A failure during instance creation itself, after the server
 request succeeds but before a handle is returned, is attempted as a cleanup
-when the response still names the server. When readiness fails, the helper is
-deliberately retained if the cache may still be attached or its detach fails;
-after formatting succeeds, a failed detach still destroys the helper. The
+when the response still names the server. When work fails, including during
+readiness or formatting, the helper is deliberately retained if its detach
+fails; after formatting succeeds, a failed detach still destroys the helper,
+and the provider may delete the attached cache volume along with it. The
 cleanup itself can fail, and a response whose identifier cannot be recovered
 can also leave one behind. `mriya init` never deletes the volume it created
 either: a failed run can leave an unrecorded volume that only manual cleanup

@@ -227,10 +227,13 @@ work outcome attempts cleanup. The public error contract changes:
   failure path, not only readiness and mount failures, and retains the instance
   if the detach cannot be confirmed. A completed run still destroys the
   instance without detaching.
-- `mriya init` retains the helper when readiness failed and a detach cannot be
-  confirmed; after formatting succeeds, a failed detach still destroys the
-  helper. The configuration is written only after teardown resolves
-  successfully, and the created volume is never deleted.
+- `mriya init` retains the helper when work failed and a detach cannot be
+  confirmed, including when formatting failed; after formatting succeeds, a
+  failed detach still destroys the helper, and the provider may delete the
+  attached cache volume along with it. The configuration is written only after
+  teardown resolves successfully. `init` sends no explicit volume-delete
+  request, so a leaked volume remains possible, but a volume can still be lost
+  as a side effect of destroying an attached helper.
 
 ## What did not change
 
