@@ -216,14 +216,20 @@ async fn rejected_volume_operations_report_the_operation_error(
 /// Scenario: creating a Block Storage volume.
 ///
 /// Invariant: the POST carries the requested name, size, project, and tags,
-/// and the provider's identifiers come back as the handle.
+/// and the provider's identifiers come back as the handle. Configuring an
+/// organization identifier must not add it to the body: the provider accepts
+/// precisely one of `project` and `organization`.
 #[rstest]
+#[case::project_only(None)]
+#[case::both_identifiers(Some("org-test"))]
 #[tokio::test]
 async fn create_volume_posts_the_request_and_returns_the_handle(
     backend_fixture: ScalewayBackend,
+    #[case] organisation_id: Option<&str>,
 ) -> Result<()> {
     let (result, requests) = with_stub(backend_fixture, vec![created_volume()], async |backend| {
-        let wanted = VolumeRequest::new("cache", 10_000_000_000, "zone", "proj");
+        let wanted = VolumeRequest::new("cache", 10_000_000_000, "zone", "proj")
+            .organisation_id(organisation_id.map(str::to_owned));
         backend.create_volume(&wanted).await
     })
     .await?;
@@ -236,8 +242,9 @@ async fn create_volume_posts_the_request_and_returns_the_handle(
         request_url(request)?.path(),
         "/instance/v1/zones/zone/volumes"
     );
+    let body = request_body(request)?;
     assert_eq!(
-        request_body(request)?,
+        body,
         serde_json::json!({
             "name": "cache",
             "size": 10_000_000_000u64,
@@ -245,6 +252,10 @@ async fn create_volume_posts_the_request_and_returns_the_handle(
             "project": "proj",
             "tags": ["mriya", "cache"],
         })
+    );
+    assert!(
+        body.get("organization").is_none(),
+        "the provider rejects a create body containing both project and organization: {body}"
     );
     Ok(())
 }
