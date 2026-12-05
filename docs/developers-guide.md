@@ -677,6 +677,31 @@ distinct boundary, and each publishes only what its parent needs:
   inside the module line limit and keeps the unsafe-free process-group
   invariant next to the code that relies on it.
 
+  Every process-group signal takes a `SignallableGroup`
+  (`src/sync/types/process/group_id.rs`), which can only be built through
+  `SignallableGroup::new` and admits only IDs in `2..=i32::MAX`. `/bin/kill`
+  reads `-<pgid>` as a signed 32-bit value, so `0` would signal the caller's
+  own group, `1` every process the user owns, and an ID above `i32::MAX` wraps
+  around (`u32::MAX` also becomes `-1`). `kill_tree` refuses those IDs, records
+  the refusal in the stop note, and still stops the direct child through
+  `Child::kill`, so the deadline holds.
+
+  `kill_tree` delegates to `stop_tree`, which takes the group signaller as a
+  closure. `src/sync/types/process/signal_tests.rs` drives `stop_tree` with a
+  real `sleep` child and a recording signaller, and `stop_group` and
+  `SignallableGroup::new` directly. The real signal path is covered by the
+  behavioural test `deadline_runner_kills_the_descendant_it_detaches_from`,
+  which only ever uses the child's own group. Never test a refused ID through
+  the real `/bin/kill`: if the guard regressed, that test would itself run
+  `kill -KILL -1`.
+
+  The "unchecked IDs do not compile" rule rests on module privacy:
+  `SignallableGroup`'s field is private to `group_id`. It has no trybuild
+  compile-fail case, because trybuild compiles each case as a separate crate,
+  which cannot name these `pub(super)` items. Making them public only for a
+  test would widen the crate's surface. Keep the field private and the
+  signalling functions typed on `SignallableGroup` instead.
+
 - `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
   one failure vocabulary without any file growing past the line limit.
   `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and

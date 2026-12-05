@@ -14,10 +14,16 @@ use super::{command::CommandRunner, destination::CommandOutput};
 use crate::sync::SyncError;
 
 mod forwarding;
+#[cfg(unix)]
+mod group_id;
+#[cfg(all(test, unix))]
+mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
+#[cfg(unix)]
+use group_id::SignallableGroup;
 
 /// Real command runner that shells out to the host operating system.
 #[derive(Clone, Debug, Default)]
@@ -233,41 +239,82 @@ pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now <
 ///
 /// Returns why the group could not be signalled, if it could not. The direct
 /// child is killed either way, so the attempt still returns at its deadline.
+/// The group signal is `/bin/kill -KILL -<pgid>`, addressed absolutely so a
+/// caller with a restricted `PATH` still stops the group; a direct
+/// `libc::kill` is unavailable because this crate forbids unsafe code.
+#[cfg(unix)]
 fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
-    let stop_note = kill_group(group);
+    stop_tree(child, group, send_group_kill)
+}
+
+/// [`kill_tree`] with the group signaller supplied by the caller.
+///
+/// Tests drive this with a real child and a recording signaller, so the
+/// whole stop sequence, including the refusal note, is checked without
+/// ever running `/bin/kill`.
+#[cfg(unix)]
+fn stop_tree(
+    child: &mut Child,
+    group: Option<u32>,
+    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
+) -> String {
+    let stop_note = stop_group(group, signal);
     child.kill().ok();
     child.wait().ok();
     stop_note
 }
 
-/// Sends `SIGKILL` to the process group `group`, when one was created.
+/// Non-Unix builds create no process group, so only the child is stopped.
+#[cfg(not(unix))]
+fn kill_tree(child: &mut Child, _group: Option<u32>) -> String {
+    child.kill().ok();
+    child.wait().ok();
+    String::new()
+}
+
+/// Applies the group-ID guard, then hands an admitted group to `signal`.
 ///
-/// The signal executable is addressed absolutely so a caller with a restricted
-/// `PATH` still stops the group. A direct `libc::kill` is unavailable because
-/// this crate forbids unsafe code. The returned note is empty on success and
-/// names the failure when the executable could not be run.
+/// `signal` accepts only a [`SignallableGroup`], which nothing outside
+/// `group_id` can construct without the guard. Tests pass a recording
+/// signaller here, so none of them reaches `/bin/kill` with a refused ID.
 #[cfg(unix)]
-fn kill_group(group: Option<u32>) -> String {
-    let Some(pgid) = group else {
+fn stop_group(
+    group: Option<u32>,
+    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
+) -> String {
+    let Some(requested) = group else {
         return String::new();
     };
-    // `kill -KILL -<pgid>` stops the whole group, including pipe holders.
-    let result = Command::new("/bin/kill")
-        .arg("-KILL")
-        .arg(format!("-{pgid}"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-
-    match result {
-        Ok(_) => String::new(),
+    let Some(admitted) = SignallableGroup::new(requested) else {
+        return format!(" (refused to signal process group {requested}: not an ordinary group ID)");
+    };
+    match signal(admitted) {
+        Ok(()) => String::new(),
         Err(err) => format!(" (could not stop the process group: {err})"),
     }
 }
 
-/// Non-Unix builds cannot create a process group here, so no group is killed.
-#[cfg(not(unix))]
-fn kill_group(_group: Option<u32>) -> String { String::new() }
+/// Runs `kill -KILL -<pgid>`, which stops the whole group, pipe holders
+/// included. It takes a [`SignallableGroup`], so it cannot be handed an
+/// unchecked ID.
+#[cfg(unix)]
+fn send_group_kill(group: SignallableGroup) -> std::io::Result<()> {
+    Command::new("/bin/kill")
+        .args(group_kill_args(group))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(drop)
+}
+
+/// Builds the arguments `send_group_kill` passes to `/bin/kill` for `group`.
+///
+/// Kept pure so a test can pin the exact signal and group syntax without
+/// running `kill`.
+#[cfg(unix)]
+fn group_kill_args(group: SignallableGroup) -> [String; 2] {
+    [String::from("-KILL"), format!("-{}", group.get())]
+}
 
 /// Builds the error a failed spawn or wait reports.
 fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
