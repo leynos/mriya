@@ -13,7 +13,11 @@ pub struct VolumeRequest {
     pub zone: String,
     /// Project identifier used for billing and ownership.
     pub project_id: String,
-    /// Optional organization identifier when the provider requires one.
+    /// Optional organization identifier retained on the request model.
+    ///
+    /// Create requests do not forward it: the Instances API accepts precisely
+    /// one of `project` and `organization`, and the project alone selects the
+    /// scope.
     pub organisation_id: Option<String>,
 }
 
@@ -35,7 +39,8 @@ impl VolumeRequest {
         }
     }
 
-    /// Sets the optional organization identifier.
+    /// Sets the optional organization identifier, which a create request does
+    /// not forward.
     #[must_use]
     pub fn organisation_id(mut self, value: Option<String>) -> Self {
         self.organisation_id = value.map(|id| id.trim().to_owned());
