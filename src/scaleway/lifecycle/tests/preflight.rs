@@ -18,12 +18,13 @@ use crate::{
 };
 
 /// A request whose image, type, and boot size all resolve.
-fn request() -> InstanceRequest {
+fn request(organisation_id: Option<&str>) -> InstanceRequest {
     InstanceRequest::builder()
         .image_label("label")
         .instance_type("DEV1-S")
         .zone("zone")
         .project_id("proj")
+        .organisation_id(organisation_id.map(str::to_owned))
         .architecture("x86_64")
         .boot_volume(BootVolumeRequest::new(BootVolumeType::Local, 20))
         .build()
@@ -82,16 +83,21 @@ fn empty_images() -> Reply { Reply::new(200, String::from(r#"{"images":[]}"#)) }
 /// Scenario: a successful preflight.
 ///
 /// Invariant: the catalogue and image list are read with GET requests only,
-/// and the resolved plan is the requested local disk.
+/// and the resolved plan is the requested local disk. A configured
+/// organization identifier filters the image lookup, which is the only place
+/// the backend uses it.
 #[rstest]
+#[case::project_only(None)]
+#[case::both_identifiers(Some("org-test"))]
 #[tokio::test]
 async fn preflight_reads_only_the_catalogue_and_images(
     backend_fixture: ScalewayBackend,
+    #[case] organisation_id: Option<&str>,
 ) -> Result<()> {
     let replies = vec![catalogue_reply(), images_reply(), empty_images()];
 
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
-        let request = request();
+        let request = request(organisation_id);
         backend.preflight(&request).await
     })
     .await?;
@@ -121,6 +127,10 @@ async fn preflight_reads_only_the_catalogue_and_images(
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
     assert_eq!(query.get("project").map(String::as_str), Some("proj"));
+    assert_eq!(
+        query.get("organization").map(String::as_str),
+        organisation_id
+    );
     assert_eq!(query.get("name").map(String::as_str), Some("label"));
     assert_eq!(query.get("arch").map(String::as_str), Some("x86_64"));
     assert_eq!(query.get("page").map(String::as_str), Some("1"));
@@ -134,7 +144,7 @@ async fn preflight_reads_only_the_catalogue_and_images(
 #[tokio::test]
 async fn a_rejected_request_makes_no_call(backend_fixture: ScalewayBackend) -> Result<()> {
     let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
-        let mut request = request();
+        let mut request = request(None);
         request.boot_volume.size_gb = Some(0);
         backend.preflight(&request).await
     })

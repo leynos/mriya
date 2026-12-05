@@ -30,7 +30,9 @@ pub struct ScalewayConfig {
     pub access_key: Option<String>,
     /// Secret key used for authentication. This value is required.
     pub secret_key: String,
-    /// Organization identifier used by some Scaleway endpoints.
+    /// Organization identifier used only as a filter on the project-scoped
+    /// image lookup. Create requests never send it; the project identifier
+    /// alone selects the scope for created resources.
     pub default_organization_id: Option<String>,
     /// Project identifier used for billing and resource scoping.
     pub default_project_id: String,
