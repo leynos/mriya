@@ -1,0 +1,104 @@
+//! Unit tests for the process-group signal guard.
+//!
+//! `/bin/kill` reads `-<pgid>` as a signed 32-bit value, so `0`, `1` and IDs
+//! above `i32::MAX` would signal far more than the child's group. None of
+//! these tests may reach the real `/bin/kill`: if the guard regressed, a test
+//! that did would itself run `kill -KILL -1`. They drive [`stop_group`] with a
+//! recording signaller instead.
+
+use std::{cell::Cell, io};
+
+use proptest::prelude::*;
+use rstest::rstest;
+
+use super::{signallable_group, stop_group};
+
+/// Only an ordinary group ID may reach `kill -KILL -<pgid>`.
+#[rstest]
+#[case::own_group(0, None)]
+#[case::every_process(1, None)]
+#[case::smallest_ordinary(2, Some(2))]
+#[case::largest_ordinary(2_147_483_647, Some(2_147_483_647))]
+#[case::first_wrapping(2_147_483_648, None)]
+#[case::wraps_to_minus_one(u32::MAX, None)]
+fn only_ordinary_group_ids_are_signalled(#[case] pgid: u32, #[case] expected: Option<u32>) {
+    assert_eq!(signallable_group(pgid), expected);
+}
+
+/// A refused group ID never reaches the signaller and is named in the note.
+#[rstest]
+#[case::own_group(0)]
+#[case::every_process(1)]
+#[case::first_wrapping(2_147_483_648)]
+#[case::wraps_to_minus_one(u32::MAX)]
+fn a_refused_group_is_never_signalled(#[case] pgid: u32) {
+    let signalled = Cell::new(None);
+
+    let note = stop_group(Some(pgid), |id| {
+        signalled.set(Some(id));
+        Ok(())
+    });
+
+    assert_eq!(signalled.get(), None);
+    assert_eq!(
+        note,
+        format!(" (refused to signal process group {pgid}: not an ordinary group ID)")
+    );
+}
+
+/// Without a group there is nothing to signal and nothing to report.
+#[test]
+fn no_group_signals_nothing() {
+    let signalled = Cell::new(false);
+
+    let note = stop_group(None, |_| {
+        signalled.set(true);
+        Ok(())
+    });
+
+    assert!(!signalled.get());
+    assert!(note.is_empty(), "{note:?}");
+}
+
+/// An ordinary group is signalled once, with its own ID, and leaves no note.
+#[test]
+fn an_ordinary_group_is_signalled_with_its_id() {
+    let signalled = Cell::new(None);
+
+    let note = stop_group(Some(4_242), |id| {
+        signalled.set(Some(id));
+        Ok(())
+    });
+
+    assert_eq!(signalled.get(), Some(4_242));
+    assert!(note.is_empty(), "{note:?}");
+}
+
+/// A signaller that cannot run is reported in the note.
+#[test]
+fn a_failed_signal_is_reported() {
+    let note = stop_group(Some(4_242), |_| Err(io::Error::other("no kill binary")));
+
+    assert_eq!(note, " (could not stop the process group: no kill binary)");
+}
+
+proptest! {
+    /// Exactly the IDs in `2..=i32::MAX` are admitted, unchanged.
+    #[test]
+    fn admits_exactly_the_ordinary_range(pgid in any::<u32>()) {
+        let is_ordinary = (2..=i32::MAX.unsigned_abs()).contains(&pgid);
+        prop_assert_eq!(signallable_group(pgid), is_ordinary.then_some(pgid));
+    }
+
+    /// Whatever the ID, the signaller only ever sees an admitted one.
+    #[test]
+    fn the_signaller_only_sees_admitted_ids(pgid in any::<u32>()) {
+        let signalled = Cell::new(None);
+        let note = stop_group(Some(pgid), |id| {
+            signalled.set(Some(id));
+            Ok(())
+        });
+        prop_assert_eq!(signalled.get(), signallable_group(pgid));
+        prop_assert_eq!(note.is_empty(), signalled.get().is_some());
+    }
+}

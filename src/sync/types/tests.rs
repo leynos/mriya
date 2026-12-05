@@ -23,8 +23,6 @@ use std::{
 use proptest::prelude::*;
 use rstest::rstest;
 
-#[cfg(unix)]
-use super::process::signallable_group;
 use super::process::{
     ForwarderWait,
     collect_output,
@@ -184,23 +182,6 @@ fn completion_is_accepted_only_before_the_deadline(
         ),
         expected
     );
-}
-
-/// Only an ordinary group ID may reach `kill -KILL -<pgid>`.
-///
-/// `0` and `1` would become `-0` (the caller's own group) and `-1` (every
-/// process); IDs above `i32::MAX` wrap around, so `u32::MAX` would also
-/// become `-1`. This exercises the predicate alone, never `kill_group`.
-#[cfg(unix)]
-#[rstest]
-#[case::own_group(0, None)]
-#[case::every_process(1, None)]
-#[case::smallest_ordinary(2, Some(2))]
-#[case::largest_ordinary(2_147_483_647, Some(2_147_483_647))]
-#[case::first_wrapping(2_147_483_648, None)]
-#[case::wraps_to_minus_one(u32::MAX, None)]
-fn only_ordinary_group_ids_are_signalled(#[case] pgid: u32, #[case] expected: Option<u32>) {
-    assert_eq!(signallable_group(pgid), expected);
 }
 
 /// One scripted outcome for a [`ScriptedReader`] read call.

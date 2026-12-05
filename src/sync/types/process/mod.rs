@@ -14,6 +14,8 @@ use super::{command::CommandRunner, destination::CommandOutput};
 use crate::sync::SyncError;
 
 mod forwarding;
+#[cfg(all(test, unix))]
+mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
@@ -247,25 +249,38 @@ fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
 /// this crate forbids unsafe code. The returned note is empty on success and
 /// names the failure when the executable could not be run.
 #[cfg(unix)]
-fn kill_group(group: Option<u32>) -> String {
+fn kill_group(group: Option<u32>) -> String { stop_group(group, send_group_kill) }
+
+/// Applies the group-ID guard, then hands an admitted ID to `signal`.
+///
+/// Split from [`kill_group`] so tests can drive the refusal branch with a
+/// recording signaller. A test that reached `/bin/kill` with a refused ID
+/// would, if the guard regressed, itself run `kill -KILL -1`.
+#[cfg(unix)]
+fn stop_group(group: Option<u32>, signal: impl FnOnce(u32) -> std::io::Result<()>) -> String {
     let Some(requested) = group else {
         return String::new();
     };
     let Some(pgid) = signallable_group(requested) else {
         return format!(" (refused to signal process group {requested}: not an ordinary group ID)");
     };
-    // `kill -KILL -<pgid>` stops the whole group, including pipe holders.
-    let result = Command::new("/bin/kill")
+    match signal(pgid) {
+        Ok(()) => String::new(),
+        Err(err) => format!(" (could not stop the process group: {err})"),
+    }
+}
+
+/// Runs `kill -KILL -<pgid>`, which stops the whole group, pipe holders
+/// included. Only [`stop_group`] calls this, after the guard has run.
+#[cfg(unix)]
+fn send_group_kill(pgid: u32) -> std::io::Result<()> {
+    Command::new("/bin/kill")
         .arg("-KILL")
         .arg(format!("-{pgid}"))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-
-    match result {
-        Ok(_) => String::new(),
-        Err(err) => format!(" (could not stop the process group: {err})"),
-    }
+        .status()
+        .map(drop)
 }
 
 /// Returns `pgid` only when `kill -KILL -<pgid>` would signal that one group.
@@ -277,12 +292,8 @@ fn kill_group(group: Option<u32>) -> String {
 /// `u32::MAX` as a placeholder PID to a similar helper ran `kill -KILL -1`
 /// and stopped every process the user owned. Refusing these values keeps a
 /// stray or placeholder ID from widening a kill beyond the child's group.
-///
-/// Test this predicate directly. Never exercise the refusal through
-/// `kill_group`: if the guard regressed, that test would itself run
-/// `kill -KILL -1`.
 #[cfg(unix)]
-pub(super) fn signallable_group(pgid: u32) -> Option<u32> {
+fn signallable_group(pgid: u32) -> Option<u32> {
     (pgid > 1 && i32::try_from(pgid).is_ok()).then_some(pgid)
 }
 
