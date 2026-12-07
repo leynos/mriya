@@ -1,0 +1,19 @@
+# The only code in the workspace that sends a process-group signal. Not
+# published: the root `mriya` crate depends on it through a path dependency.
+#
+# It is a separate crate so that `tests/ui.rs` can prove with `trybuild` that
+# an unchecked ID cannot reach the signaller. A trybuild case compiles as an
+# external crate, and `SignallableGroup`'s field stays private to this one.
+[package]
+name = "mriya-process-group"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+rstest = "0.29"
+proptest = "1.11"
+trybuild = "1.0.125"

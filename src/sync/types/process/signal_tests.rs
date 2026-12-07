@@ -17,22 +17,10 @@ use std::{
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::{SignallableGroup, group_kill_args, stop_group, stop_tree};
+use super::{SignallableGroup, stop_group, stop_tree};
 
 /// The guard's verdict on `pgid`, as a plain ID.
 fn admitted(pgid: u32) -> Option<u32> { SignallableGroup::new(pgid).map(SignallableGroup::get) }
-
-/// Only an ordinary group ID may reach `kill -KILL -<pgid>`.
-#[rstest]
-#[case::own_group(0, None)]
-#[case::every_process(1, None)]
-#[case::smallest_ordinary(2, Some(2))]
-#[case::largest_ordinary(2_147_483_647, Some(2_147_483_647))]
-#[case::first_wrapping(2_147_483_648, None)]
-#[case::wraps_to_minus_one(u32::MAX, None)]
-fn only_ordinary_group_ids_are_signalled(#[case] pgid: u32, #[case] expected: Option<u32>) {
-    assert_eq!(admitted(pgid), expected);
-}
 
 /// A refused group ID never reaches the signaller and is named in the note.
 #[rstest]
@@ -89,14 +77,6 @@ fn a_failed_signal_is_reported() {
     let note = stop_group(Some(4_242), |_| Err(io::Error::other("no kill binary")));
 
     assert_eq!(note, " (could not stop the process group: no kill binary)");
-}
-
-/// An admitted group is stopped with `SIGKILL` addressed to the whole group.
-#[test]
-fn the_group_kill_targets_the_group_with_sigkill() {
-    let group = SignallableGroup::new(2).expect("2 is an ordinary group ID");
-
-    assert_eq!(group_kill_args(group), ["-KILL", "-2"]);
 }
 
 /// Spawns a harmless child that leads its own process group, as a bounded
@@ -156,13 +136,6 @@ fn stopping_a_tree_signals_the_group_of_the_child() {
 }
 
 proptest! {
-    /// Exactly the IDs in `2..=i32::MAX` are admitted, unchanged.
-    #[test]
-    fn admits_exactly_the_ordinary_range(pgid in any::<u32>()) {
-        let is_ordinary = (2..=i32::MAX.unsigned_abs()).contains(&pgid);
-        prop_assert_eq!(admitted(pgid), is_ordinary.then_some(pgid));
-    }
-
     /// Whatever the ID, the signaller only ever sees an admitted one.
     #[test]
     fn the_signaller_only_sees_admitted_ids(pgid in any::<u32>()) {

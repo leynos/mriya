@@ -14,8 +14,6 @@ use super::{command::CommandRunner, destination::CommandOutput};
 use crate::sync::SyncError;
 
 mod forwarding;
-#[cfg(unix)]
-mod group_id;
 #[cfg(all(test, unix))]
 mod signal_tests;
 
@@ -23,7 +21,7 @@ mod signal_tests;
 pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
 #[cfg(unix)]
-use group_id::SignallableGroup;
+use mriya_process_group::{SignallableGroup, send_group_kill};
 
 /// Real command runner that shells out to the host operating system.
 #[derive(Clone, Debug, Default)]
@@ -239,9 +237,9 @@ pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now <
 ///
 /// Returns why the group could not be signalled, if it could not. The direct
 /// child is killed either way, so the attempt still returns at its deadline.
-/// The group signal is `/bin/kill -KILL -<pgid>`, addressed absolutely so a
-/// caller with a restricted `PATH` still stops the group; a direct
-/// `libc::kill` is unavailable because this crate forbids unsafe code.
+/// The group signal is sent by `mriya_process_group::send_group_kill`, the
+/// only code in the workspace allowed to signal a process; see
+/// `tests/process_group_boundary.rs`.
 #[cfg(unix)]
 fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
     stop_tree(child, group, send_group_kill)
@@ -274,9 +272,10 @@ fn kill_tree(child: &mut Child, _group: Option<u32>) -> String {
 
 /// Applies the group-ID guard, then hands an admitted group to `signal`.
 ///
-/// `signal` accepts only a [`SignallableGroup`], which nothing outside
-/// `group_id` can construct without the guard. Tests pass a recording
-/// signaller here, so none of them reaches `/bin/kill` with a refused ID.
+/// `signal` accepts only a [`SignallableGroup`], which nothing outside the
+/// `mriya-process-group` crate can construct without the guard. Tests pass a
+/// recording signaller here, so none of them reaches `/bin/kill` with a
+/// refused ID.
 #[cfg(unix)]
 fn stop_group(
     group: Option<u32>,
@@ -292,28 +291,6 @@ fn stop_group(
         Ok(()) => String::new(),
         Err(err) => format!(" (could not stop the process group: {err})"),
     }
-}
-
-/// Runs `kill -KILL -<pgid>`, which stops the whole group, pipe holders
-/// included. It takes a [`SignallableGroup`], so it cannot be handed an
-/// unchecked ID.
-#[cfg(unix)]
-fn send_group_kill(group: SignallableGroup) -> std::io::Result<()> {
-    Command::new("/bin/kill")
-        .args(group_kill_args(group))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(drop)
-}
-
-/// Builds the arguments `send_group_kill` passes to `/bin/kill` for `group`.
-///
-/// Kept pure so a test can pin the exact signal and group syntax without
-/// running `kill`.
-#[cfg(unix)]
-fn group_kill_args(group: SignallableGroup) -> [String; 2] {
-    [String::from("-KILL"), format!("-{}", group.get())]
 }
 
 /// Builds the error a failed spawn or wait reports.

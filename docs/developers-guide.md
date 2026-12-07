@@ -6,9 +6,10 @@ the project-wide guidance in `AGENTS.md` first.
 ## Workspace layout
 
 The root `Cargo.toml` is both the `mriya` package and a Cargo workspace root.
-The one other member is `crates/mriya-test-macros`, a private
-(`publish = false`) proc-macro crate. The lint tables live in
-`[workspace.lints.*]` and both members inherit them with
+The other members are `crates/mriya-test-macros`, a private (`publish = false`)
+proc-macro crate, and `crates/mriya-process-group`, the private crate that owns
+process-group signalling (see the process module notes below). The lint tables
+live in `[workspace.lints.*]` and every member inherits them with
 `[lints] workspace = true`, so a new member must do the same. `make` passes
 `--workspace` to Cargo because, with a root package, Cargo otherwise selects
 only that package and a member escapes every gate.
@@ -677,30 +678,40 @@ distinct boundary, and each publishes only what its parent needs:
   inside the module line limit and keeps the unsafe-free process-group
   invariant next to the code that relies on it.
 
-  Every process-group signal takes a `SignallableGroup`
-  (`src/sync/types/process/group_id.rs`), which can only be built through
-  `SignallableGroup::new` and admits only IDs in `2..=i32::MAX`. `/bin/kill`
-  reads `-<pgid>` as a signed 32-bit value, so `0` would signal the caller's
-  own group, `1` every process the user owns, and an ID above `i32::MAX` wraps
-  around (`u32::MAX` also becomes `-1`). `kill_tree` refuses those IDs, records
-  the refusal in the stop note, and still stops the direct child through
-  `Child::kill`, so the deadline holds.
+  Every process-group signal goes through the `crates/mriya-process-group`
+  crate. Its `send_group_kill` takes a `SignallableGroup`, which can only be
+  built through `SignallableGroup::new` and admits only IDs in `2..=i32::MAX`.
+  `/bin/kill` reads `-<pgid>` as a signed 32-bit value, so `0` would signal the
+  caller's own group, `1` every process the user owns, and an ID above
+  `i32::MAX` wraps around (`u32::MAX` also becomes `-1`). `kill_tree` refuses
+  those IDs, records the refusal in the stop note, and still stops the direct
+  child through `Child::kill`, so the deadline holds.
 
-  `kill_tree` delegates to `stop_tree`, which takes the group signaller as a
-  closure. `src/sync/types/process/signal_tests.rs` drives `stop_tree` with a
-  real `sleep` child and a recording signaller, and `stop_group` and
-  `SignallableGroup::new` directly. The real signal path is covered by the
-  behavioural test `deadline_runner_kills_the_descendant_it_detaches_from`,
-  which only ever uses the child's own group. Never test a refused ID through
-  the real `/bin/kill`: if the guard regressed, that test would itself run
-  `kill -KILL -1`.
+  Three suites pin the boundary, and none of them runs `/bin/kill` with a
+  refused ID:
 
-  The "unchecked IDs do not compile" rule rests on module privacy:
-  `SignallableGroup`'s field is private to `group_id`. It has no trybuild
-  compile-fail case, because trybuild compiles each case as a separate crate,
-  which cannot name these `pub(super)` items. Making them public only for a
-  test would widen the crate's surface. Keep the field private and the
-  signalling functions typed on `SignallableGroup` instead.
+  - `crates/mriya-process-group/tests/ui.rs` is a `trybuild` suite. Its pass
+    case builds a group through `new`; its compile-fail cases hand a raw `u32`
+    to `send_group_kill` and build a `SignallableGroup` without the guard, with
+    committed `.stderr` snapshots. The guard lives in its own crate so that
+    these external cases are in the same position as every other caller,
+    without exposing anything from `mriya` itself.
+  - `tests/process_group_boundary.rs` scans every file under `src/` for the
+    primitives that signal a process (`"/bin/kill"`, `libc::kill` and similar)
+    and fails if one appears, so a raw call added beside the guarded path is
+    caught without being run. It reads source text only. It is a tripwire, not
+    a proof: a program name assembled at run time would pass it. Its allow list
+    names `src/sync/tests/streaming.rs`, whose `kill -0` liveness probe
+    delivers no signal.
+  - `src/sync/types/process/signal_tests.rs` drives `stop_tree`, which
+    `kill_tree` delegates to, with a real `sleep` child and a recording
+    signaller, and `stop_group` directly. The crate's own unit tests cover
+    `SignallableGroup::new` and the `kill` arguments.
+
+  The real signal path is covered by the behavioural test
+  `deadline_runner_kills_the_descendant_it_detaches_from`, which only ever uses
+  the child's own group. Never test a refused ID through the real `/bin/kill`:
+  if the guard regressed, that test would itself run `kill -KILL -1`.
 
 - `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
   one failure vocabulary without any file growing past the line limit.

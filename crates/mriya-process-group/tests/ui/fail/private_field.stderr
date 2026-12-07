@@ -1,0 +1,12 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/ui/fail/private_field.rs:6:17
+  |
+6 |     let group = SignallableGroup(u32::MAX);
+  |                 ^^^^^^^^^^^^^^^^
+  |
+  = note: a struct named `SignallableGroup` exists in another namespace
+note: constructor is not visible here due to private fields
+ --> src/lib.rs
+  |
+  | pub struct SignallableGroup(u32);
+  |                             ^^^ private field
