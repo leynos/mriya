@@ -212,24 +212,24 @@ fn run_once(
     backend: ScriptedBackend,
     codes: impl IntoIterator<Item = i32>,
     volume_id: Option<&str>,
-) -> (
+) -> Result<(
     std::result::Result<(), mriya::RunError<ScriptedError>>,
     Arc<RecordingObserver>,
-) {
-    let syncer =
-        Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes)).expect("a valid syncer");
+)> {
+    let syncer = Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes))
+        .context("a valid syncer")?;
     let observer = Arc::new(RecordingObserver::default());
     let orchestrator = RunOrchestrator::new(backend, syncer)
         .with_observer(Box::new(SharedObserver(observer.clone())));
 
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let request = request(volume_id).expect("a valid instance request");
+    let runtime = tokio::runtime::Runtime::new().context("a runtime")?;
+    let request = request(volume_id).context("a valid instance request")?;
     let result = runtime.block_on(async {
         orchestrator
             .execute(&request, &fixture.source, "cargo test")
             .await
     });
-    (result.map(|_| ()), observer)
+    Ok((result.map(|_| ()), observer))
 }
 
 /// Returns every finished phase with its success flag, in reporting order.
@@ -252,7 +252,8 @@ fn a_complete_run_reports_every_phase_in_order() {
     // The authenticated readiness probe, rsync, and the remote command each
     // consume a scripted status. The probe belongs to the Bootstrap phase, so
     // it must not add a phase of its own.
-    let (result, observer) = run_once(&fixture, ScriptedBackend::default(), [0, 0, 0], None);
+    let (result, observer) = run_once(&fixture, ScriptedBackend::default(), [0, 0, 0], None)
+        .expect("the run fixture should build");
     result.expect("the run should succeed");
 
     assert_eq!(
@@ -278,7 +279,8 @@ fn a_mounted_cache_is_reported_as_the_cache_restore_phase() {
         ScriptedBackend::default(),
         [0, 0, 0, 0],
         Some("vol-1"),
-    );
+    )
+    .expect("the run fixture should build");
     result.expect("the run should succeed");
 
     assert!(
@@ -298,7 +300,8 @@ fn a_failed_teardown_is_reported_as_a_failed_phase() {
         },
         [0, 0, 0],
         None,
-    );
+    )
+    .expect("the run fixture should build");
     assert!(result.is_err(), "the teardown failure must surface");
 
     let finished = finished_phases(&observer);

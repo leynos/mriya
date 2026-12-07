@@ -18,7 +18,8 @@ fn a_teardown_failure_keeps_the_workload_status_visible() {
         },
         [0, 0, 7],
         None,
-    );
+    )
+    .expect("the run fixture should build");
 
     let error = result.expect_err("the teardown failure must surface");
     assert!(
