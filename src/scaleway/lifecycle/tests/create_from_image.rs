@@ -55,7 +55,7 @@ async fn each_image_kind_reaches_the_create_payload(
     let request = super::base_request();
     let (result, requests) = with_stub(backend_fixture, vec![created_reply()], async |backend| {
         backend
-            .create_instance_stopped(&request, "img-1", &plan)
+            .create_instance_stopped(&request, "img-1", &plan, &super::test_ledger())
             .await
     })
     .await?;

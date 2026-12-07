@@ -14,10 +14,13 @@ use mriya::{
     BootVolumeAllocation,
     BootVolumePlan,
     BootVolumeType,
+    CleanupFailure,
+    CleanupReport,
     CompatibilityDefault,
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ResourceLedger,
     RootVolume,
     VolumeBackend,
     VolumeHandle,
@@ -41,7 +44,6 @@ struct State {
     wait_delay: Option<Duration>,
     preflight_calls: u32,
     destroy_calls: u32,
-    detach_calls: u32,
     events: Vec<&'static str>,
     record_boot_volume: bool,
 }
@@ -143,6 +145,7 @@ impl Backend for ScriptedBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
+        _ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
             let record = self
@@ -189,6 +192,32 @@ impl Backend for ScriptedBackend {
     fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         Box::pin(async move { self.record_teardown(TeardownStep::Destroy) })
     }
+
+    fn cleanup<'a>(
+        &'a self,
+        _ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        let fail_on_detach = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fail_on_detach;
+        Box::pin(async move {
+            if fail_on_detach {
+                let mut failure = CleanupFailure::new();
+                failure.add_cause("cache detach failed");
+                return Err(failure);
+            }
+            match self.record_teardown(TeardownStep::Destroy) {
+                Ok(()) => Ok(CleanupReport::default()),
+                Err(error) => {
+                    let mut failure = CleanupFailure::new();
+                    failure.add_cause(error.to_string());
+                    Err(failure)
+                }
+            }
+        })
+    }
 }
 
 /// The plan the run double reports and records.
@@ -205,8 +234,6 @@ pub fn scripted_plan() -> BootVolumePlan {
 enum TeardownStep {
     /// The instance destroy.
     Destroy,
-    /// The cache detach.
-    Detach,
 }
 
 impl ScriptedBackend {
@@ -222,11 +249,6 @@ impl ScriptedBackend {
                 state.events.push("destroy");
                 state.fail_on_destroy
             }
-            TeardownStep::Detach => {
-                state.detach_calls += 1;
-                state.events.push("detach_volume");
-                state.fail_on_detach
-            }
         };
         if failed {
             return Err(ScriptedBackendError::Destroy);
@@ -239,15 +261,8 @@ impl VolumeBackend for ScriptedBackend {
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,
+        _ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
         Box::pin(async { Err(ScriptedBackendError::VolumeUnsupported) })
-    }
-
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async move { self.record_teardown(TeardownStep::Detach) })
     }
 }

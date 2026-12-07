@@ -14,6 +14,7 @@ use super::super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     boot_volume::{BootVolumePlan, ImageStorage},
+    ownership::ResourceLedger,
     scaleway::lifecycle::{
         boot_plan::{ImageFacts, Resolution, resolve_boot_volume},
         create::CreatedServer,
@@ -157,6 +158,7 @@ impl ScalewayBackend {
     pub(in crate::scaleway) async fn finish_created_server(
         &self,
         created: CreatedInstance<'_>,
+        ledger: &ResourceLedger,
     ) -> Result<InstanceHandle, Box<CreateFailure>> {
         let CreatedInstance {
             request,
@@ -195,6 +197,26 @@ impl ScalewayBackend {
                 })?;
             Self::validate_cache_volume_id(cache_volume_id, &root.id, &handle)
                 .map_err(|error| fail(error, &handle))?;
+            // The cache is the user's data: record it as retained before the
+            // PATCH, so a crash between attach and success leaves cleanup
+            // detaching and preserving it rather than deleting it with the
+            // server. Both volumes share the server's storage family, so the
+            // root's family is the cache's family.
+            let cache_family = match root.volume_type {
+                crate::boot_volume::BootVolumeType::Sbs => crate::ownership::StorageFamily::Block,
+                crate::boot_volume::BootVolumeType::Local => {
+                    crate::ownership::StorageFamily::Instance
+                }
+            };
+            Self::record_configured_cache(cache_volume_id, &request.zone, cache_family, ledger)
+                .map_err(|error| {
+                    fail(
+                        ScalewayBackendError::Journal {
+                            message: error.to_string(),
+                        },
+                        &handle,
+                    )
+                })?;
             if let Err(attach_error) = self.attach_volume(&handle, cache_volume_id, &root).await {
                 return Err(Self::classify_attachment_failure(
                     &handle,

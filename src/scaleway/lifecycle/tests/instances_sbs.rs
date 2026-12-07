@@ -38,7 +38,7 @@ async fn create_instance_stopped_sends_an_sbs_boot_volume(
     let (result, requests) =
         with_stub(backend_fixture, vec![created_instance()], async |backend| {
             backend
-                .create_instance_stopped(&base_request, "img-test", &plan)
+                .create_instance_stopped(&base_request, "img-test", &plan, &super::test_ledger())
                 .await
         })
         .await?;
@@ -109,7 +109,7 @@ async fn create_instance_stopped_decodes_an_sbs_create_response(
 
     let (result, _) = with_stub(backend_fixture, vec![sbs_response], async |backend| {
         backend
-            .create_instance_stopped(&base_request, "img-test", &plan)
+            .create_instance_stopped(&base_request, "img-test", &plan, &super::test_ledger())
             .await
     })
     .await?;
@@ -150,7 +150,12 @@ async fn an_unreadable_create_response_deletes_the_server(
         vec![unreadable, deleted],
         async |backend| {
             backend
-                .create_instance_stopped(&base_request, "img-test", &local_plan())
+                .create_instance_stopped(
+                    &base_request,
+                    "img-test",
+                    &local_plan(),
+                    &super::test_ledger(),
+                )
                 .await
         },
     )
@@ -191,7 +196,12 @@ async fn a_non_json_create_response_reports_the_unclean_server(
 
     let (result, requests) = with_stub(backend_fixture, vec![unreadable], async |backend| {
         backend
-            .create_instance_stopped(&base_request, "img-test", &local_plan())
+            .create_instance_stopped(
+                &base_request,
+                "img-test",
+                &local_plan(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;

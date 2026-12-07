@@ -4,6 +4,8 @@ use std::{sync::LazyLock, time::Duration};
 
 use serde::Deserialize;
 
+pub(in crate::scaleway) mod api;
+pub(in crate::scaleway) mod block_volumes;
 mod boot_capture;
 mod boot_plan;
 mod create;
@@ -13,15 +15,24 @@ mod http;
 mod image;
 mod image_model;
 mod image_source;
+mod instances;
+mod ips;
+pub(in crate::scaleway) mod models;
+mod power;
 mod products;
+mod reconcile;
+pub(in crate::scaleway) mod records;
 mod root_capture;
 mod server_id;
 mod user_data;
 mod volume_attach;
 mod volume_create;
 mod volume_detach;
+mod volume_types;
+mod volumes;
 mod wait;
 
+pub(in crate::scaleway) use api::ListQuery;
 #[cfg(test)]
 pub(super) use boot_capture::CreateFailure;
 pub(super) use boot_capture::{CreatedInstance, ResolvedBoot};

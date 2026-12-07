@@ -211,7 +211,8 @@ fn append_teardown_note_appends_teardown_failure() {
     let teardown = SyncError::InvalidConfig {
         field: String::from("ssh_user"),
     };
-    let note = super::append_teardown_note(String::from("provision failed"), Some(&teardown));
+    let note =
+        crate::teardown::append_teardown_note(String::from("provision failed"), Some(&teardown));
     assert_eq!(
         note,
         format!("provision failed (teardown also failed: {teardown})")

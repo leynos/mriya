@@ -1,14 +1,10 @@
 //! The shared bootstrap readiness sequence for `run` and `init`.
 //!
-//! Both workflows start one budget, wait for the backend's TCP readiness,
-//! authenticate as the configured user with whatever remains, and — on any
-//! failure — detach a configured cache volume before tearing the instance
-//! down. A failed detach retains the instance and reports that detachment
-//! could not be confirmed, because deleting an instance can delete an attached
-//! volume. Keeping this in one unit makes the budget, the retry hand-off and
-//! the teardown policy identical for both workflows.
-
-use std::fmt::Display;
+//! Both workflows start one budget, wait for the backend's TCP readiness, and
+//! authenticate as the configured user with whatever remains. Cleanup is
+//! deliberately separate: each workflow's single exit runs ownership-aware
+//! cleanup from its ledger, so a failed readiness step and its teardown are
+//! reported as different phases.
 
 use mockable::Env;
 
@@ -16,7 +12,6 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     readiness::{AccessReadiness, AccessReadinessFailure},
     sync::{CommandRunner, Syncer},
-    teardown::append_teardown_note,
     volume::VolumeBackend,
 };
 
@@ -105,56 +100,4 @@ where
             failure: BootstrapFailure::Authentication(source),
         }),
     }
-}
-
-/// The outcome of detaching a cache volume and destroying an instance.
-pub(crate) struct Cleanup {
-    /// Message with any detach or teardown note.
-    pub(crate) message: String,
-    /// Whether the instance is confirmed gone.
-    pub(crate) confirmed: bool,
-}
-
-/// Detaches a configured cache volume and destroys the instance.
-///
-/// A failed detach returns the message with the single
-/// [`detach_failure_note`] suffix and leaves the instance running, because
-/// detachment could not be confirmed and deleting the instance could delete an
-/// attached volume.
-pub(crate) async fn detach_and_destroy<B>(
-    backend: &B,
-    handle: &InstanceHandle,
-    volume_id: Option<&str>,
-    message: String,
-) -> Cleanup
-where
-    B: Backend + VolumeBackend,
-{
-    if let Some(cache_volume) = volume_id
-        && let Err(detach) = backend.detach_volume(handle, cache_volume).await
-    {
-        return Cleanup {
-            message: format!("{message}{}", detach_failure_note(&detach)),
-            confirmed: false,
-        };
-    }
-    let teardown = backend.destroy(handle.clone()).await.err();
-    Cleanup {
-        message: append_teardown_note(message, teardown.as_ref()),
-        confirmed: teardown.is_none(),
-    }
-}
-
-/// Describes a failed cache detach that left the instance running.
-///
-/// One helper owns the wording. The provider error is preserved so an operator
-/// can check the actual state before retrying cleanup.
-pub(crate) fn detach_failure_note(err: &impl Display) -> String {
-    format!(
-        concat!(
-            " (cache detach failed: {err}; the instance was retained because ",
-            "detachment could not be confirmed)"
-        ),
-        err = err
-    )
 }

@@ -18,7 +18,7 @@ use classification::{MountFailure, MountOutcome, observe};
 
 use super::{RunError, RunOrchestrator};
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{Backend, InstanceNetworking, InstanceRequest},
     bench::{observe::Observation, record::PhaseKind},
     sync::CommandRunner,
     volume::VolumeBackend,
@@ -43,7 +43,6 @@ where
     /// that follows.
     pub(super) async fn mount_volume_if_needed(
         &self,
-        handle: &InstanceHandle,
         networking: &InstanceNetworking,
         request: &InstanceRequest,
     ) -> Result<(), RunError<B::Error>> {
@@ -51,30 +50,16 @@ where
             return Ok(());
         }
 
-        // The observation ends before failure cleanup starts, so teardown is
-        // not attributed to the cache-restore phase.
         let mounted = self.observe_cache_restore(|| self.mount_cache(networking));
         match mounted {
             Ok(()) => Ok(()),
-            Err(MountFailure::Command(err)) => {
-                let message = self
-                    .cleanup_after_failure(handle, request.volume_id.as_deref(), err.to_string())
-                    .await;
-                Err(RunError::Sync {
-                    message,
-                    source: err,
-                })
-            }
-            Err(failure @ MountFailure::Transport { .. }) => {
-                let message = self
-                    .cleanup_after_failure(
-                        handle,
-                        request.volume_id.as_deref(),
-                        failure.to_string(),
-                    )
-                    .await;
-                Err(RunError::CacheMount { message })
-            }
+            Err(MountFailure::Command(err)) => Err(RunError::Sync {
+                message: err.to_string(),
+                source: err,
+            }),
+            Err(failure @ MountFailure::Transport { .. }) => Err(RunError::CacheMount {
+                message: failure.to_string(),
+            }),
         }
     }
 

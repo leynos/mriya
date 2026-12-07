@@ -2,7 +2,17 @@
 
 use std::time::Duration;
 
-use mriya::{AccessReadiness, InitError, InitOrchestrator, VolumeIdSource, sync::Syncer};
+use mriya::{
+    AccessReadiness,
+    AllocationScope,
+    Cancellation,
+    InitError,
+    InitErrorKind,
+    InitOrchestrator,
+    ResourceLedger,
+    VolumeIdSource,
+    sync::Syncer,
+};
 use rstest_bdd_macros::{given, when};
 use tokio::runtime::Runtime;
 
@@ -87,19 +97,19 @@ fn instance_readiness_fails(
     Ok(Ok(init_context))
 }
 
-#[given("volume detachment fails")]
-fn volume_detachment_fails(
-    init_context_result: InitContextResult,
-) -> Result<InitContextResult, StepError> {
+#[given("cleanup fails")]
+fn cleanup_fails(init_context_result: InitContextResult) -> Result<InitContextResult, StepError> {
     let init_context = init_context_result?;
-    init_context.backend.fail_detach();
+    init_context.backend.fail_cleanup();
     Ok(Ok(init_context))
 }
 
-#[given("teardown fails")]
-fn teardown_fails(init_context_result: InitContextResult) -> Result<InitContextResult, StepError> {
+#[given("the configuration write fails")]
+fn configuration_write_fails(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
     let init_context = init_context_result?;
-    init_context.backend.fail_destroy();
+    init_context.config_store.fail_write();
     Ok(Ok(init_context))
 }
 
@@ -191,7 +201,16 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
     }
 
     let request_clone = request.clone();
-    let result = runtime.block_on(async move { orchestrator.execute(&request_clone).await });
+    let ledger = ResourceLedger::in_memory(AllocationScope::new(
+        request_clone.volume.zone.clone(),
+        request_clone.volume.project_id.clone(),
+    ));
+    let cancellation = Cancellation::never();
+    let result = runtime.block_on(async move {
+        orchestrator
+            .execute(&request_clone, &ledger, &cancellation)
+            .await
+    });
     let outcome = match result {
         Ok(_) => InitResult::Success,
         Err(err) => InitResult::Failure(InitFailure {
@@ -214,18 +233,15 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
 const fn map_failure_kind(
     err: &InitError<super::test_doubles::ScriptedVolumeBackendError>,
 ) -> InitFailureKind {
-    match err {
-        InitError::Config(_)
-        | InitError::EnvironmentVolumeIdSource { .. }
-        | InitError::BlankVolumeIdSource { .. }
-        | InitError::FileVolumeIdSourceWithoutId
-        | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
-        InitError::Volume(_) => InitFailureKind::Volume,
-        InitError::Provision(_) => InitFailureKind::Provision,
-        InitError::Wait { .. } | InitError::BootstrapTimeout { .. } => InitFailureKind::Wait,
-        InitError::SshReadiness { .. } => InitFailureKind::SshReadiness,
-        InitError::Format { .. } => InitFailureKind::Format,
-        InitError::Detach { .. } => InitFailureKind::Detach,
-        InitError::Teardown(_) => InitFailureKind::Teardown,
+    match err.kind() {
+        InitErrorKind::Config => InitFailureKind::Config,
+        InitErrorKind::Volume => InitFailureKind::Volume,
+        InitErrorKind::Provision => InitFailureKind::Provision,
+        InitErrorKind::Wait => InitFailureKind::Wait,
+        InitErrorKind::SshReadiness => InitFailureKind::SshReadiness,
+        InitErrorKind::Format => InitFailureKind::Format,
+        InitErrorKind::Cleanup | InitErrorKind::Cancelled | InitErrorKind::Ledger => {
+            InitFailureKind::Cleanup
+        }
     }
 }

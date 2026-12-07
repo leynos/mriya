@@ -11,17 +11,22 @@ use super::*;
 
 async fn dispatch_with_hook<F, Fut>(hook: F) -> Result<i32, CliError>
 where
-    F: Fn(RunCommand) -> Fut + Send + Sync + 'static,
+    F: Fn(RunCommand, Cancellation) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<i32, CliError>> + Send + 'static,
 {
-    *RUN_COMMAND_HOOK.lock().await = Some(Box::new(move |cmd| Box::pin(hook(cmd))));
-    let result = exec_run(RunCommand {
-        instance_type: None,
-        image: None,
-        cloud_init: None,
-        cloud_init_file: None,
-        command: vec![String::from("echo")],
-    })
+    *RUN_COMMAND_HOOK.lock().await = Some(Box::new(move |cmd, cancellation| {
+        Box::pin(hook(cmd, cancellation))
+    }));
+    let result = exec_run(
+        RunCommand {
+            instance_type: None,
+            image: None,
+            cloud_init: None,
+            cloud_init_file: None,
+            command: vec![String::from("echo")],
+        },
+        &Cancellation::never(),
+    )
     .await;
     // Clear the hook after use to prevent interference with other tests
     *RUN_COMMAND_HOOK.lock().await = None;
@@ -194,7 +199,7 @@ fn fake_outcome_is_none_unless_enabled_and_selected(#[case] vars: &[(&str, &str)
 
 #[tokio::test]
 async fn dispatch_uses_hook_result() {
-    let result = dispatch_with_hook(|_| async { Ok(42) }).await;
+    let result = dispatch_with_hook(|_, _| async { Ok(42) }).await;
     assert!(matches!(result, Ok(42)));
 }
 

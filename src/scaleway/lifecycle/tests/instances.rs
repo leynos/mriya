@@ -67,7 +67,12 @@ async fn create_instance_stopped_posts_the_accepted_fields(
     let (result, requests) =
         with_stub(backend_fixture, vec![created_instance()], async |backend| {
             backend
-                .create_instance_stopped(&base_request, "img-test", &local_plan())
+                .create_instance_stopped(
+                    &base_request,
+                    "img-test",
+                    &local_plan(),
+                    &super::test_ledger(),
+                )
                 .await
         })
         .await?;
@@ -102,7 +107,6 @@ async fn create_instance_stopped_posts_the_accepted_fields(
             "project": "proj",
             "routed_ip_enabled": true,
             "dynamic_ip_required": true,
-            "tags": ["mriya", "ephemeral"],
             "volumes": {
                 "0": {
                     "volume_type": "l_ssd",
@@ -111,6 +115,21 @@ async fn create_instance_stopped_posts_the_accepted_fields(
                 }
             },
         })
+    );
+    // The allocation tag is generated per call, so it is asserted by shape:
+    // the two identifying tags followed by exactly one correlation tag.
+    let tags = body
+        .get("tags")
+        .and_then(serde_json::Value::as_array)
+        .context("creation body has no tags")?;
+    assert_eq!(tags.len(), 3, "unexpected tags: {tags:?}");
+    assert_eq!(tags[0], "mriya");
+    assert_eq!(tags[1], "ephemeral");
+    assert!(
+        tags[2]
+            .as_str()
+            .is_some_and(|tag| tag.starts_with("mriya-alloc-")),
+        "the allocation tag must be recorded: {tags:?}"
     );
     assert!(
         body.get("organization").is_none(),
@@ -143,13 +162,33 @@ async fn create_instance_stopped_keeps_user_data_out_of_the_body(
     let (result, requests) =
         with_stub(backend_fixture, vec![created_instance()], async |backend| {
             backend
-                .create_instance_stopped(&base_request, "img-test", &local_plan())
+                .create_instance_stopped(
+                    &base_request,
+                    "img-test",
+                    &local_plan(),
+                    &super::test_ledger(),
+                )
                 .await
         })
         .await?;
     result?;
 
     let body = request_body(only_request(&requests)?)?;
+    // The allocation tag is generated per call, so it is asserted by shape:
+    // the two identifying tags followed by exactly one correlation tag.
+    let tags = body
+        .get("tags")
+        .and_then(serde_json::Value::as_array)
+        .context("creation body has no tags")?;
+    assert_eq!(tags.len(), 3, "unexpected tags: {tags:?}");
+    assert_eq!(tags[0], "mriya");
+    assert_eq!(tags[1], "ephemeral");
+    assert!(
+        tags[2]
+            .as_str()
+            .is_some_and(|tag| tag.starts_with("mriya-alloc-")),
+        "the allocation tag must be recorded: {tags:?}"
+    );
     assert!(
         body.get("stopped").is_none(),
         "the provider rejects `stopped` on the create body: {body}"
@@ -177,7 +216,12 @@ async fn create_instance_stopped_keeps_the_cache_volume_out_of_the_boot_entry(
     let (result, requests) =
         with_stub(backend_fixture, vec![created_instance()], async |backend| {
             backend
-                .create_instance_stopped(&base_request, "img-test", &local_plan())
+                .create_instance_stopped(
+                    &base_request,
+                    "img-test",
+                    &local_plan(),
+                    &super::test_ledger(),
+                )
                 .await
         })
         .await?;
@@ -206,6 +250,7 @@ fn without_name(body: &serde_json::Value) -> Result<serde_json::Value> {
         .context("creation body is not an object")?
         .clone();
     fields.remove("name");
+    fields.remove("tags");
     Ok(serde_json::Value::Object(fields))
 }
 
@@ -221,7 +266,12 @@ async fn create_instance_stopped_preserves_a_provider_rejection(
 ) -> Result<()> {
     let (result, requests) = with_stub(backend_fixture, vec![rejected()], async |backend| {
         backend
-            .create_instance_stopped(&base_request, "img-test", &local_plan())
+            .create_instance_stopped(
+                &base_request,
+                "img-test",
+                &local_plan(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;

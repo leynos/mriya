@@ -101,12 +101,15 @@ async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend)
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         let request = request_with_cache();
         let failure = backend
-            .finish_created_server(CreatedInstance {
-                request: &request,
-                server: &server,
-                plan: &plan,
-                handle: handle(),
-            })
+            .finish_created_server(
+                CreatedInstance {
+                    request: &request,
+                    server: &server,
+                    plan: &plan,
+                    handle: handle(),
+                },
+                &super::test_ledger(),
+            )
             .await
             .expect_err("a refused power-on must fail the create");
         Ok::<_, ScalewayBackendError>(failure)
@@ -162,12 +165,15 @@ async fn a_failed_detach_keeps_the_server_running(backend_fixture: ScalewayBacke
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         let request = request_with_cache();
         let failure = backend
-            .finish_created_server(CreatedInstance {
-                request: &request,
-                server: &server,
-                plan: &plan,
-                handle: handle(),
-            })
+            .finish_created_server(
+                CreatedInstance {
+                    request: &request,
+                    server: &server,
+                    plan: &plan,
+                    handle: handle(),
+                },
+                &super::test_ledger(),
+            )
             .await
             .expect_err("a refused power-on must fail the create");
         Ok::<_, ScalewayBackendError>(failure)

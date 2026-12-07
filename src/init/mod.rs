@@ -1,9 +1,16 @@
 //! Volume initialization orchestration for `mriya init`.
+//!
+//! Initialization creates a volume, formats it through a helper instance, and
+//! records its identifier. Every exit — success, failure, or cancellation —
+//! runs the same ownership-aware cleanup. The volume is promoted to `Retained`
+//! before that cleanup runs so formatting survives, and a failure before
+//! formatting leaves the volume `Owned`, so cleanup deletes it.
 
 use std::{fmt::Display, sync::Arc};
 
 use camino::Utf8PathBuf;
-use format::{FormatFailure, format_failure_message, format_spawn_failure};
+use finish::InitContext;
+use format::{format_failure_message, format_spawn_failure};
 use guards::{refuse_environment_source, refuse_file_source};
 use helpers::{format_command, volume_name_for_project, volume_size_bytes};
 use mockable::{DefaultEnv, Env};
@@ -11,11 +18,13 @@ use mockable::{DefaultEnv, Env};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bootstrap::BootstrapFailure,
+    cancel::{Cancellation, until_cancelled},
+    cleanup::{CleanupFailure, CleanupReport},
     config_store::{ConfigStoreError, ConfigWriter},
+    ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
     sync::{CommandRunner, Syncer},
-    teardown::append_teardown_note,
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
@@ -25,15 +34,21 @@ mod guards;
 
 mod error;
 
+mod finish;
+
 mod format;
 
 mod helpers;
 
 pub use config::InitConfig;
-pub use error::{InitConfigError, InitError, InitRequestError};
+pub use error::{InitConfigError, InitError, InitErrorKind, InitRequestError};
+
+mod outcome;
 
 mod request;
 pub use request::{InitRequest, InitRequestInputs, VolumeIdSource};
+
+mod retain;
 
 /// Outcome returned after successfully preparing a cache volume.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -42,19 +57,39 @@ pub struct InitOutcome {
     pub volume_id: String,
     /// Configuration file path that was updated.
     pub config_path: Utf8PathBuf,
+    /// Non-fatal notes, such as a journal that could not be removed.
+    pub warnings: Vec<String>,
+}
+
+/// Why the initialization steps stopped.
+pub(super) enum StepFailure<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    /// A step failed; cleanup still runs.
+    Error(InitError<BackendError>),
+    /// A signal interrupted a step or arrived between steps.
+    Cancelled,
+}
+
+/// How ownership-aware cleanup ended.
+pub(super) enum CleanupOutcome {
+    /// Cleanup verified every postcondition.
+    Completed(CleanupReport),
+    /// Cleanup ran but could not verify its postconditions.
+    Failed(CleanupFailure),
+    /// A second signal stopped cleanup before it finished.
+    Interrupted,
 }
 
 /// Coordinates volume creation, formatting, and configuration updates.
 pub struct InitOrchestrator<B, R: CommandRunner, W> {
-    /// Backend that creates the volume and destroys the helper instance.
+    /// Backend that creates the volume and cleans up the allocation.
     ///
-    /// The volume is deliberately not destroyed on failure: no method bound
-    /// here can delete one, so a failed run leaves it in place (issue #154).
-    /// Janitor cleanup is not a safety net for it in general: the janitor
-    /// sweeps only volumes carrying an `mriya-test-run-<id>` tag, and this
-    /// volume carries one only when `MRIYA_TEST_RUN_ID` holds a non-blank
-    /// value. Without that variable the janitor will not remove a leaked
-    /// volume, and it remains until an operator deletes it manually.
+    /// The volume survives a successful run because it is promoted to
+    /// `Retained` before cleanup; a failure before formatting leaves it
+    /// `Owned`, so cleanup deletes it rather than leaking an unformatted
+    /// volume.
     backend: B,
     /// Runs the format command on the helper instance over SSH.
     syncer: Syncer<R>,
@@ -131,15 +166,23 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`InitError`] when volume creation, formatting, teardown, or
-    /// configuration updates fail.
-    pub async fn execute(&self, request: &InitRequest) -> Result<InitOutcome, InitError<B::Error>> {
+    /// Returns [`InitError`] when volume creation, formatting, cleanup, or
+    /// configuration updates fail, or when a signal interrupts the workflow.
+    pub async fn execute(
+        &self,
+        request: &InitRequest,
+        ledger: &ResourceLedger,
+        cancellation: &Cancellation,
+    ) -> Result<InitOutcome, InitError<B::Error>> {
         self.ensure_configurable(request)?;
+        let context = InitContext {
+            request,
+            ledger,
+            cancellation,
+        };
 
         // Reject an impossible boot-storage combination before creating the
-        // cache volume, so a preflight refusal costs no volume. A failure
-        // after the volume exists leaves it in place: deleting volumes is
-        // ownership-aware cleanup, tracked in issue #154.
+        // cache volume, so a preflight refusal costs no volume.
         let plan = self
             .backend
             .preflight(&request.instance_request)
@@ -149,42 +192,29 @@ where
             reporter.plan_resolved(&plan);
         }
 
-        let volume = self
-            .backend
-            .create_volume(&request.volume)
-            .await
-            .map_err(InitError::Volume)?;
-
-        let (handle, networking) = self.prepare_instance(request, &volume).await?;
-        let format_result = self.format_volume(&networking, &volume.id);
-        self.handle_failure_or_destroy(&handle, format_result, |message, failure| {
-            InitError::Format {
-                message,
-                source: failure.source,
+        let created = self.backend.create_volume(&request.volume, ledger);
+        let volume = match until_cancelled(created, cancellation).await {
+            None => {
+                // The POST may have reached the provider before the future was
+                // dropped, and a volume it created has no recorded identifier.
+                // The flag keeps the journal so `mriya recover` reconciles it
+                // by tag instead of clearing a record of an unknown outcome.
+                ledger.mark_outcome_unknown();
+                return Err(self.finish_cancelled(&context).await);
             }
-        })
-        .await?;
+            Some(Err(error)) => {
+                return Err(self.finish_failure_without_volume(&context, error).await);
+            }
+            Some(Ok(volume)) => volume,
+        };
 
-        let detach_result = self.backend.detach_volume(&handle, &volume.id).await;
-        self.handle_failure_or_destroy(&handle, detach_result, |message, err| InitError::Detach {
-            message,
-            source: err,
-        })
-        .await?;
-
-        self.backend
-            .destroy(handle)
-            .await
-            .map_err(InitError::Teardown)?;
-
-        let config_path = self
-            .config_writer
-            .write_volume_id(&volume.id, request.overwrite_existing_volume_id)?;
-
-        Ok(InitOutcome {
-            volume_id: volume.id,
-            config_path,
-        })
+        match self.prepare_and_format(&context, &volume).await {
+            Ok(()) => self.finish_success(&context, &volume).await,
+            Err(StepFailure::Cancelled) => Err(self.finish_cancelled(&context).await),
+            Err(StepFailure::Error(error)) => Err(self
+                .finish_failure_after_volume(&context, &volume, error)
+                .await),
+        }
     }
 
     /// Fails before creating anything when a volume ID is already configured
@@ -221,24 +251,32 @@ where
         Ok(())
     }
 
-    /// Creates a helper instance with the new volume attached and waits for it
-    /// to be reachable.
-    ///
-    /// Cloud-init user-data is cleared so the helper boots with defaults.
-    async fn prepare_instance(
+    /// Creates the helper instance, waits for readiness, and formats the
+    /// volume.
+    async fn prepare_and_format(
         &self,
-        request: &InitRequest,
+        context: &InitContext<'_>,
         volume: &VolumeHandle,
-    ) -> Result<(InstanceHandle, InstanceNetworking), InitError<B::Error>> {
+    ) -> Result<(), StepFailure<B::Error>> {
+        let InitContext {
+            request,
+            ledger,
+            cancellation,
+        } = *context;
         let mut instance_request = request.instance_request.clone();
         instance_request.volume_id = Some(volume.id.clone());
         instance_request.cloud_init_user_data = None;
 
-        let handle = self
-            .backend
-            .create(&instance_request)
-            .await
-            .map_err(InitError::Provision)?;
+        let created = self.backend.create(&instance_request, ledger);
+        let handle = match until_cancelled(created, cancellation).await {
+            None => {
+                // The helper-instance POST may have reached the provider.
+                ledger.mark_outcome_unknown();
+                return Err(StepFailure::Cancelled);
+            }
+            Some(Err(error)) => return Err(StepFailure::Error(InitError::Provision(error))),
+            Some(Ok(handle)) => handle,
+        };
 
         // The instance is billing from here, so its allocation is reported
         // before readiness checks. The cache line is the volume this run is
@@ -247,60 +285,68 @@ where
             reporter.instance_created(&handle, instance_request.volume_id.as_deref());
         }
 
-        let readiness = crate::bootstrap::wait_for_readiness(
-            crate::bootstrap::BootstrapInputs {
-                backend: &self.backend,
-                syncer: &self.syncer,
-                handle: &handle,
-                readiness: self.access_readiness,
-            },
-            self.env.as_ref(),
-        )
-        .await;
-        match readiness {
-            Ok(networking) => Ok((handle, networking)),
-            Err(stop) => {
-                let cleanup = crate::bootstrap::detach_and_destroy(
-                    &self.backend,
-                    &handle,
-                    Some(volume.id.as_str()),
-                    stop.message,
-                )
-                .await;
-                Err(match stop.failure {
-                    BootstrapFailure::Backend(source) => InitError::Wait {
-                        message: cleanup.message,
-                        source,
-                    },
-                    BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
-                        message: cleanup.message,
-                    },
-                    BootstrapFailure::Authentication(source) => InitError::SshReadiness {
-                        message: cleanup.message,
-                        source,
-                    },
-                })
+        let networking = self.wait_for_ready(&handle, cancellation).await?;
+        if cancellation.is_cancelled() {
+            return Err(StepFailure::Cancelled);
+        }
+
+        // Persist the formatting transition before mkfs starts: a crash after
+        // this point must make recovery preserve the volume, because it may
+        // already hold the user's data.
+        if let Err(error) = ledger.mark_format_pending() {
+            return Err(StepFailure::Error(InitError::Ledger(format!(
+                "the format transition could not be recorded: {message}",
+                message = error.message
+            ))));
+        }
+
+        match self.format_volume(&networking, &volume.id) {
+            Ok(()) => Ok(()),
+            // A signal kills the format child, so a non-zero status is an
+            // interruption rather than a formatting defect.
+            Err(_) if cancellation.is_cancelled() => Err(StepFailure::Cancelled),
+            Err(error) => {
+                // A failed format leaves the volume unformatted; clearing the
+                // marker lets failure cleanup delete it. If the clear cannot
+                // be written the journal keeps the marker and recovery
+                // preserves the volume instead, which is the safe direction.
+                let _cleared = ledger.clear_format_pending();
+                Err(StepFailure::Error(error))
             }
         }
     }
 
-    /// Passes `Ok` through. On failure, destroys the instance and builds the
-    /// error with `make_error` from the message and original error.
-    async fn handle_failure_or_destroy<E>(
+    /// Waits for the helper to accept authenticated SSH.
+    async fn wait_for_ready(
         &self,
         handle: &InstanceHandle,
-        result: Result<(), E>,
-        make_error: impl FnOnce(String, E) -> InitError<B::Error>,
-    ) -> Result<(), InitError<B::Error>>
-    where
-        E: Display,
-    {
-        match result {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(make_error(message, err))
-            }
+        cancellation: &Cancellation,
+    ) -> Result<InstanceNetworking, StepFailure<B::Error>> {
+        let readiness = crate::bootstrap::wait_for_readiness(
+            crate::bootstrap::BootstrapInputs {
+                backend: &self.backend,
+                syncer: &self.syncer,
+                handle,
+                readiness: self.access_readiness,
+            },
+            self.env.as_ref(),
+        );
+        match until_cancelled(readiness, cancellation).await {
+            None => Err(StepFailure::Cancelled),
+            Some(Ok(networking)) => Ok(networking),
+            Some(Err(stop)) => Err(StepFailure::Error(match stop.failure {
+                BootstrapFailure::Backend(source) => InitError::Wait {
+                    message: stop.message,
+                    source,
+                },
+                BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
+                    message: stop.message,
+                },
+                BootstrapFailure::Authentication(source) => InitError::SshReadiness {
+                    message: stop.message,
+                    source,
+                },
+            })),
         }
     }
 
@@ -310,27 +356,26 @@ where
         &self,
         networking: &InstanceNetworking,
         volume_id: &str,
-    ) -> Result<(), FormatFailure> {
+    ) -> Result<(), InitError<B::Error>> {
         let output = self
             .syncer
             .run_remote_raw_with_env(networking, &format_command(volume_id), self.env.as_ref())
-            .map_err(format_spawn_failure)?;
+            .map_err(|err| {
+                let failure = format_spawn_failure(err);
+                InitError::Format {
+                    message: failure.message,
+                    source: failure.source,
+                }
+            })?;
 
         if output.exit_code == Some(0) {
             return Ok(());
         }
 
-        Err(FormatFailure {
+        Err(InitError::Format {
             message: format_failure_message(&output),
             source: None,
         })
-    }
-
-    /// Destroys the instance and returns `err` as text, with a note appended
-    /// when the teardown also fails.
-    async fn destroy_with_note<E: Display>(&self, handle: &InstanceHandle, err: &E) -> String {
-        let teardown_error = self.backend.destroy(handle.clone()).await.err();
-        append_teardown_note(err.to_string(), teardown_error.as_ref())
     }
 }
 

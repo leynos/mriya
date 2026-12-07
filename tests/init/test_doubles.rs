@@ -9,10 +9,13 @@ use mriya::{
     Backend,
     BootVolumePlan,
     BootVolumeType,
+    CleanupFailure,
+    CleanupReport,
     CompatibilityDefault,
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ResourceLedger,
     VolumeBackend,
     VolumeHandle,
     VolumeRequest,
@@ -65,6 +68,9 @@ struct State {
     preflight_calls: u32,
     create_volume_calls: u32,
     destroy_calls: u32,
+    cleanup_calls: u32,
+    removed: Vec<String>,
+    preserved: Vec<String>,
     events: Vec<&'static str>,
 }
 
@@ -122,20 +128,13 @@ impl ScriptedVolumeBackend {
             .set(FailureMode::Wait);
     }
 
-    pub fn fail_detach(&self) {
+    /// Makes ownership-aware cleanup report a residual resource.
+    pub fn fail_cleanup(&self) {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failures
             .set(FailureMode::Detach);
-    }
-
-    pub fn fail_destroy(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .failures
-            .set(FailureMode::Destroy);
     }
 
     pub fn preflight_calls(&self) -> u32 {
@@ -161,11 +160,30 @@ impl ScriptedVolumeBackend {
             .clone()
     }
 
-    pub fn destroy_calls(&self) -> u32 {
+    /// Returns how many times ownership-aware cleanup ran.
+    pub fn cleanup_calls(&self) -> u32 {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .destroy_calls
+            .cleanup_calls
+    }
+
+    /// Returns the identifiers the fake cleanup reported as removed.
+    pub fn removed_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .removed
+            .clone()
+    }
+
+    /// Returns the identifiers the fake cleanup reported as preserved.
+    pub fn preserved_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .preserved
+            .clone()
     }
 
     /// Execute an operation with scripted failure checking.
@@ -256,8 +274,9 @@ impl Backend for ScriptedVolumeBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
-        self.run_operation(
+        let future = self.run_operation(
             OperationSpec {
                 context: "create",
                 failure_mode: FailureMode::Provision,
@@ -269,7 +288,19 @@ impl Backend for ScriptedVolumeBackend {
                 zone: String::from("test-zone"),
                 boot_volume: None,
             },
-        )
+        );
+        Box::pin(async move {
+            let handle = future.await?;
+            ledger.record(
+                mriya::ResourceRef::server(&handle.id, &handle.zone),
+                mriya::Disposition::Owned,
+            );
+            ledger.record(
+                mriya::ResourceRef::instance_volume("vol-root", &handle.zone),
+                mriya::Disposition::Owned,
+            );
+            Ok(handle)
+        })
     }
 
     fn wait_for_ready<'a>(
@@ -316,14 +347,60 @@ impl Backend for ScriptedVolumeBackend {
             || (),
         )
     }
+
+    fn cleanup<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        let entries = ledger.entries();
+        let result = self
+            .state
+            .lock()
+            .map_err(|err| {
+                ScriptedVolumeBackendError::Lock(format!("lock poisoned in cleanup: {err}"))
+            })
+            .and_then(|mut state| {
+                state.events.push("cleanup");
+                state.cleanup_calls += 1;
+                state.destroy_calls += 1;
+                if state.failures.contains(FailureMode::Detach) {
+                    return Err(ScriptedVolumeBackendError::Detach);
+                }
+                if state.failures.contains(FailureMode::Destroy) {
+                    return Err(ScriptedVolumeBackendError::Destroy);
+                }
+                // The disposition the orchestrator recorded decides what
+                // cleanup may remove: the promoted cache survives, everything
+                // else is owned and deleted.
+                state.removed = entries
+                    .iter()
+                    .filter(|entry| entry.is_deletable())
+                    .map(|entry| entry.resource.id().to_owned())
+                    .collect();
+                state.preserved = entries
+                    .iter()
+                    .filter(|entry| !entry.is_deletable())
+                    .map(|entry| entry.resource.id().to_owned())
+                    .collect();
+                Ok(())
+            });
+        Box::pin(async move {
+            result.map(|()| CleanupReport::default()).map_err(|error| {
+                let mut failure = CleanupFailure::new();
+                failure.add_cause(error.to_string());
+                failure
+            })
+        })
+    }
 }
 
 impl VolumeBackend for ScriptedVolumeBackend {
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
-        self.run_operation(
+        let future = self.run_operation(
             OperationSpec {
                 context: "create_volume",
                 failure_mode: FailureMode::CreateVolume,
@@ -336,35 +413,11 @@ impl VolumeBackend for ScriptedVolumeBackend {
                 id: String::from("vol-123"),
                 zone: String::from("test-zone"),
             },
-        )
-    }
-
-    /// Records the detach and reports a scripted failure.
-    ///
-    /// This is written out rather than routed through `run_operation` so the
-    /// double's operations stay visibly distinct: the detach has one boolean
-    /// outcome and one counter, and mirroring the other operations' shape
-    /// makes four copy-pasted-looking methods.
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        let result = self
-            .state
-            .lock()
-            .map_err(|err| {
-                ScriptedVolumeBackendError::Lock(format!("lock poisoned in detach_volume: {err}"))
-            })
-            .and_then(|mut state| {
-                state.events.push("detach_volume");
-                if state.failures.contains(FailureMode::Detach) {
-                    Err(ScriptedVolumeBackendError::Detach)
-                } else {
-                    Ok(())
-                }
-            });
-
-        Box::pin(async move { result })
+        );
+        Box::pin(async move {
+            let handle = future.await?;
+            handle.record_owned(ledger);
+            Ok(handle)
+        })
     }
 }

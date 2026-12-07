@@ -10,7 +10,15 @@ use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
     boot_volume::BootVolumePlan,
-    scaleway::lifecycle::{CreatedInstance, CreatedServer, ResolvedBoot, ShutdownOutcome},
+    cleanup::{CleanupFailure, CleanupReport},
+    ownership::{Disposition, PendingCreate, ResourceLedger, ResourceRef},
+    scaleway::lifecycle::{
+        CreatedInstance,
+        CreatedServer,
+        ResolvedBoot,
+        ShutdownOutcome,
+        records::record_created_server,
+    },
     volume::{VolumeBackend, VolumeHandle, VolumeRequest},
 };
 
@@ -51,10 +59,19 @@ impl ScalewayBackend {
         &self,
         request: &InstanceRequest,
         resolved: &ResolvedBoot,
+        ledger: &ResourceLedger,
     ) -> Result<InstanceHandle, ScalewayBackendError> {
         let server = self
-            .create_instance_stopped_observed(request, &resolved.image_id, &resolved.plan)
+            .create_instance_stopped_observed(request, &resolved.image_id, &resolved.plan, ledger)
             .await?;
+
+        // The server is billing from this point, so record it before any step
+        // that can fail. The in-flight marker is dropped only once the create's
+        // resources are durable.
+        record_created_server(&server, ledger).map_err(|error| ScalewayBackendError::Journal {
+            message: error.to_string(),
+        })?;
+        settle_create(ledger);
 
         let handle = InstanceHandle {
             id: server.id.clone(),
@@ -82,7 +99,7 @@ impl ScalewayBackend {
             plan: &resolved.plan,
             handle,
         };
-        match self.finish_created_server(created).await {
+        match self.finish_created_server(created, ledger).await {
             Ok(finished) => Ok(finished),
             Err(failure) => {
                 self.notify_lifecycle(
@@ -302,6 +319,7 @@ impl Backend for ScalewayBackend {
     fn create<'a>(
         &'a self,
         request: &'a InstanceRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
             // Resolve once per create: the plan and the image ID come from the
@@ -309,7 +327,32 @@ impl Backend for ScalewayBackend {
             // so a provider change between the two calls can still alter the
             // plan or fail the create.
             let resolved = self.resolve_plan_and_image(request).await?;
-            self.create_with_resolved_image(request, &resolved).await
+
+            // Nothing has been created yet, so the journal's in-flight marker
+            // is written only once the request is about to be sent.
+            ledger.persist_initial().map_err(journal_error)?;
+            ledger
+                .mark_pending_create(PendingCreate::Server)
+                .map_err(journal_error)?;
+            ledger.record(
+                ResourceRef::image(&resolved.image_id, &request.zone),
+                Disposition::Borrowed,
+            );
+
+            match self
+                .create_with_resolved_image(request, &resolved, ledger)
+                .await
+            {
+                Ok(handle) => Ok(handle),
+                Err(error @ ScalewayBackendError::AllocationOutcomeUnknown { .. }) => {
+                    ledger.mark_outcome_unknown();
+                    Err(error)
+                }
+                Err(error) => {
+                    settle_create(ledger);
+                    Err(error)
+                }
+            }
         })
     }
 
@@ -359,22 +402,37 @@ impl Backend for ScalewayBackend {
             }
         })
     }
+
+    fn cleanup<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        Box::pin(async move { self.cleanup_ledger(ledger).await })
+    }
 }
 
 impl VolumeBackend for ScalewayBackend {
     fn create_volume<'a>(
         &'a self,
         request: &'a VolumeRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
-        Box::pin(async move { Self::create_volume(self, request).await })
+        Box::pin(async move { Self::create_volume(self, request, ledger).await })
     }
+}
 
-    fn detach_volume<'a>(
-        &'a self,
-        handle: &'a InstanceHandle,
-        volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async move { Self::detach_volume(self, handle, volume_id).await })
+/// Maps a journal persistence failure onto the backend error.
+fn journal_error(error: crate::ownership::LedgerPersistError) -> ScalewayBackendError {
+    ScalewayBackendError::Journal {
+        message: error.to_string(),
+    }
+}
+
+/// Clears the in-flight create marker, keeping the journal unresolved on
+/// failure.
+fn settle_create(ledger: &ResourceLedger) {
+    if ledger.clear_pending_create().is_err() {
+        ledger.mark_outcome_unknown();
     }
 }
 

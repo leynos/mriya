@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use mriya::{InitError, InitOrchestrator, sync::Syncer};
 
-use super::test_helpers::build_init_context;
+use super::test_helpers::{build_init_context, ledger_for};
 
 #[test]
 fn a_slow_tcp_wait_leaves_only_the_remaining_readiness_budget() {
@@ -30,10 +30,28 @@ fn a_slow_tcp_wait_leaves_only_the_remaining_readiness_budget() {
         .build()
         .expect("the paused runtime should start");
 
-    let result = runtime.block_on(async { orchestrator.execute(&context.request).await });
+    let result = runtime.block_on(async {
+        orchestrator
+            .execute(
+                &context.request,
+                &ledger_for(&context.request),
+                &mriya::Cancellation::never(),
+            )
+            .await
+    });
 
     match result {
-        Err(InitError::SshReadiness { source, .. }) => {
+        // The failure after the volume exists is annotated with what happened
+        // to that volume, so the typed primary sits in the wrapper's cause.
+        Err(InitError::AfterVolume { cause, note, .. }) => {
+            let Some(cause) = cause.as_deref() else {
+                panic!("expected a typed primary failure, got note {note}");
+            };
+            let Some(InitError::SshReadiness { source, .. }) =
+                cause.downcast_ref::<InitError<super::test_doubles::ScriptedVolumeBackendError>>()
+            else {
+                panic!("expected an SSH readiness failure, got {note}");
+            };
             assert_eq!(source.attempts(), 1, "only the remaining 5 s is probed");
             assert!(
                 source.reason().contains("5s budget"),
@@ -68,13 +86,31 @@ fn a_tcp_wait_past_the_bootstrap_budget_fails_as_a_bootstrap_timeout() {
         .build()
         .expect("the paused runtime should start");
 
-    let result = runtime.block_on(async { orchestrator.execute(&context.request).await });
+    let result = runtime.block_on(async {
+        orchestrator
+            .execute(
+                &context.request,
+                &ledger_for(&context.request),
+                &mriya::Cancellation::never(),
+            )
+            .await
+    });
 
     match result {
-        Err(InitError::BootstrapTimeout { message }) => assert!(
-            message.contains("300s"),
-            "the diagnostic must name the shared budget: {message}"
-        ),
+        Err(InitError::AfterVolume { cause, note, .. }) => {
+            let Some(cause) = cause.as_deref() else {
+                panic!("expected a typed primary failure, got note {note}");
+            };
+            let Some(InitError::BootstrapTimeout { message }) =
+                cause.downcast_ref::<InitError<super::test_doubles::ScriptedVolumeBackendError>>()
+            else {
+                panic!("expected a bootstrap timeout, got note {note}");
+            };
+            assert!(
+                message.contains("300s"),
+                "the diagnostic must name the shared budget: {message}"
+            );
+        }
         other => panic!("expected a bootstrap timeout, got {other:?}"),
     }
     assert!(
@@ -82,10 +118,14 @@ fn a_tcp_wait_past_the_bootstrap_budget_fails_as_a_bootstrap_timeout() {
         "no probe may run after the bootstrap budget expires"
     );
     let events = context.backend.events();
-    let detach = events.iter().position(|event| *event == "detach_volume");
-    let destroy = events.iter().position(|event| *event == "destroy");
-    assert!(
-        matches!((detach, destroy), (Some(detach_at), Some(destroy_at)) if detach_at < destroy_at),
-        "the cache must be detached before teardown: {events:?}"
+    assert_eq!(
+        events.last(),
+        Some(&"cleanup"),
+        "the single top-level exit must run ownership-aware cleanup last: {events:?}"
+    );
+    assert_eq!(
+        events.iter().filter(|event| **event == "cleanup").count(),
+        1,
+        "cleanup must run exactly once: {events:?}"
     );
 }

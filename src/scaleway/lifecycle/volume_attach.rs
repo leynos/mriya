@@ -179,10 +179,17 @@ impl ScalewayBackend {
             VolumeAttachment::boot_root(root.id.clone(), Some(root.volume_type)),
         );
 
-        // Add cache volume at index "1".
+        // Add the cache volume at index "1". A server accepts only volumes
+        // from its own storage family, so the root's type also names the
+        // cache's: an SBS server must declare `sbs_volume` on this entry, and
+        // a local server must omit it.
+        let cache_family = match root.volume_type {
+            crate::boot_volume::BootVolumeType::Sbs => crate::ownership::StorageFamily::Block,
+            crate::boot_volume::BootVolumeType::Local => crate::ownership::StorageFamily::Instance,
+        };
         volumes.insert(
             String::from("1"),
-            VolumeAttachment::cache(volume_id.to_owned()),
+            VolumeAttachment::new(volume_id.to_owned(), false, cache_family),
         );
 
         let request = UpdateInstanceVolumesRequest { volumes };

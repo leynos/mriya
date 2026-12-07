@@ -30,6 +30,13 @@ use crate::{
     },
 };
 
+/// Builds an in-memory ledger for a test that exercises an ownership-aware call.
+pub(super) fn test_ledger() -> crate::ownership::ResourceLedger {
+    crate::ownership::ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
+        "zone", "project",
+    ))
+}
+
 fn snapshot(
     id: impl Into<InstanceId>,
     state: impl Into<InstanceState>,

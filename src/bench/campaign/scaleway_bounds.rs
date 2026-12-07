@@ -69,7 +69,7 @@ pub(super) fn run_bounded(
         )
         .await
     });
-    let (handle, observed) = match body {
+    let (ledger, observed) = match body {
         Ok(Ok(completed)) => completed,
         Ok(Err(err)) => return Err(BoundedOutcome::Failed(format!("run failed: {err}"))),
         Err(_elapsed) => return Err(BoundedOutcome::Expired { observed: None }),
@@ -80,7 +80,7 @@ pub(super) fn run_bounded(
         .unwrap_or(call.deadline);
     let grace = teardown_deadline.saturating_duration_since(Instant::now());
     match runtime.block_on(async {
-        tokio::time::timeout(grace, call.orchestrator.teardown_observed(handle)).await
+        tokio::time::timeout(grace, call.orchestrator.teardown_observed(&ledger)).await
     }) {
         Ok(Ok(())) => Ok(observed),
         Ok(Err(err)) => Err(BoundedOutcome::TeardownFailed {

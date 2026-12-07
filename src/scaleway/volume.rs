@@ -39,15 +39,23 @@ impl VolumeAttachment {
         }
     }
 
-    /// Builds a non-boot entry, which is always left without a volume type so
-    /// existing local attachments keep their current payload.
+    /// Builds an entry for a volume of the given API family.
     ///
-    /// For example, the cache volume at index `"1"` renders `{"id": ...}`.
-    pub(crate) const fn cache(id: String) -> Self {
+    /// A preserved Block Storage volume must keep its `volume_type` when the
+    /// whole map is re-sent, or the provider rejects the detach of an SBS
+    /// server; a local volume must omit it. This is the family-aware form used
+    /// by detach, where the server's own map is being rebuilt.
+    pub(crate) fn new(id: String, boot: bool, family: crate::ownership::StorageFamily) -> Self {
+        let volume_type = match family {
+            crate::ownership::StorageFamily::Block => Some(
+                crate::scaleway::provider_id(crate::boot_volume::BootVolumeType::Sbs).to_owned(),
+            ),
+            crate::ownership::StorageFamily::Instance => None,
+        };
         Self {
             id,
-            boot: false,
-            volume_type: None,
+            boot,
+            volume_type,
         }
     }
 }
@@ -115,7 +123,11 @@ mod tests {
         );
         volumes.insert(
             String::from("1"),
-            VolumeAttachment::cache(String::from("cache-vol")),
+            VolumeAttachment::new(
+                String::from("cache-vol"),
+                false,
+                crate::ownership::StorageFamily::Instance,
+            ),
         );
         let request = UpdateInstanceVolumesRequest { volumes };
         let json = serde_json::to_value(&request).expect("serialize");

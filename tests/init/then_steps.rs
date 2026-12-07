@@ -112,54 +112,77 @@ fn config_updated(init_context_result: &InitContextResult) -> Result<(), StepErr
     )
 }
 
-#[then("the instance is destroyed")]
-fn instance_destroyed(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    assert_counter_condition(
-        init_context_result,
-        |ctx| ctx.backend.destroy_calls(),
-        |count| count > 0,
-        "backend.destroy should be invoked",
-    )
-}
-
-/// Returns whether `detach_volume` appears before `destroy` in `events`.
-///
-/// Checking occurrence alone would accept a teardown that destroys the helper
-/// before detaching the cache, which is exactly the order the scenario must
-/// reject.
-fn detach_precedes_destroy(events: &[&'static str]) -> bool {
-    let position = |name: &str| events.iter().position(|event| *event == name);
-    match (position("detach_volume"), position("destroy")) {
-        (Some(detach), Some(destroy)) => detach < destroy,
-        _ => false,
-    }
-}
-
-#[then("the cache volume is detached before teardown")]
-fn cache_volume_detached(init_context_result: &InitContextResult) -> Result<(), StepError> {
+#[then("the instance is cleaned up")]
+fn instance_cleaned_up(init_context_result: &InitContextResult) -> Result<(), StepError> {
     let init_context = init_context_result
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let events = init_context.backend.events();
-    if detach_precedes_destroy(&events) {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected detach_volume before destroy, got {events:?}"
-        )))
+    if init_context.backend.cleanup_calls() == 0 {
+        return Err(StepError::Assertion(String::from(
+            "backend.cleanup should be invoked",
+        )));
     }
+    // The helper server and its root volume must be in the verified report,
+    // not merely attempted.
+    let removed = init_context.backend.removed_ids();
+    for expected in ["instance-123", "vol-root"] {
+        if !removed.iter().any(|id| id == expected) {
+            return Err(StepError::Assertion(format!(
+                "cleanup must report {expected} as removed, got {removed:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
-/// Proves the ordering assertion rejects a destroy-before-detach sequence.
-#[test]
-fn detach_precedes_destroy_rejects_the_reversed_order() {
-    assert!(detach_precedes_destroy(&["detach_volume", "destroy"]));
-    assert!(!detach_precedes_destroy(&["destroy", "detach_volume"]));
-    assert!(!detach_precedes_destroy(&["detach_volume"]));
+#[then("the formatted volume is retained")]
+fn formatted_volume_retained(init_context_result: &InitContextResult) -> Result<(), StepError> {
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let preserved = init_context.backend.preserved_ids();
+    let removed = init_context.backend.removed_ids();
+    if !preserved.iter().any(|id| id == "vol-123") {
+        return Err(StepError::Assertion(format!(
+            "cleanup must preserve vol-123, got preserved={preserved:?} removed={removed:?}"
+        )));
+    }
+    if removed.iter().any(|id| id == "vol-123") {
+        return Err(StepError::Assertion(String::from(
+            "cleanup must not delete the formatted volume",
+        )));
+    }
+    Ok(())
 }
 
-#[then("the init error mentions the cache detach failure")]
-fn init_error_mentions_cache_detach_failure(
+#[then("the retained volume is named with configuration instructions")]
+fn retained_volume_named(init_context_result: &InitContextResult) -> Result<(), StepError> {
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let Some(InitResult::Failure(failure)) = &init_context.outcome else {
+        return Err(StepError::Assertion(String::from(
+            "expected failure outcome",
+        )));
+    };
+    for expected in [
+        "vol-123",
+        "default_volume_id",
+        "SCW_DEFAULT_VOLUME_ID",
+        "mriya recover",
+    ] {
+        if !failure.message.contains(expected) {
+            return Err(StepError::Assertion(format!(
+                "`{expected}` should appear in the message: {message}",
+                message = failure.message
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[then("the init error mentions the cleanup failure")]
+fn init_error_mentions_cleanup_failure(
     init_context_result: &InitContextResult,
 ) -> Result<(), StepError> {
     let init_context = init_context_result
@@ -167,34 +190,19 @@ fn init_error_mentions_cache_detach_failure(
         .map_err(|err| StepError::Assertion(err.to_string()))?;
     match &init_context.outcome {
         Some(InitResult::Failure(failure))
-            if failure.message.contains("cache detach failed")
-                && failure.message.contains("retained") =>
+            if failure.message.contains("cleanup failed")
+                && failure.message.contains("vol-123") =>
         {
             Ok(())
         }
         Some(InitResult::Failure(failure)) => Err(StepError::Assertion(format!(
-            "expected a cache detach failure note, got: {}",
+            "expected a cleanup failure note, got: {}",
             failure.message
         ))),
         Some(InitResult::Success) => Err(StepError::Assertion(String::from(
             "expected failure, got success",
         ))),
         None => Err(StepError::Assertion(String::from("missing outcome"))),
-    }
-}
-
-#[then("the instance is retained")]
-fn instance_retained(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    let init_context = init_context_result
-        .as_ref()
-        .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let events = init_context.backend.events();
-    if events.contains(&"destroy") {
-        Err(StepError::Assertion(format!(
-            "the helper must be retained while its cache is attached, got {events:?}"
-        )))
-    } else {
-        Ok(())
     }
 }
 
@@ -226,8 +234,7 @@ fn parse_failure_kind(kind: &str) -> Result<InitFailureKind, StepError> {
         "wait" => Ok(InitFailureKind::Wait),
         "ssh-readiness" => Ok(InitFailureKind::SshReadiness),
         "format" => Ok(InitFailureKind::Format),
-        "detach" => Ok(InitFailureKind::Detach),
-        "teardown" => Ok(InitFailureKind::Teardown),
+        "cleanup" => Ok(InitFailureKind::Cleanup),
         _ => Err(StepError::Assertion(format!(
             "unknown failure kind: {kind}"
         ))),

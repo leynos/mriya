@@ -7,9 +7,9 @@
 
 use std::{future::Future, time::Instant};
 
-use super::{RunError, RunOrchestrator};
+use super::RunOrchestrator;
 use crate::{
-    backend::{Backend, InstanceHandle},
+    backend::Backend,
     bench::{observe::Observation, record::PhaseKind},
     sync::CommandRunner,
 };
@@ -64,20 +64,5 @@ where
             succeeded: result.is_ok(),
         });
         result
-    }
-
-    /// Destroys the instance as the final phase.
-    ///
-    /// Teardown is the phase whose success cannot be assumed: the backend's
-    /// `destroy` resolves once the provider has confirmed the resource is
-    /// gone, so a resolved call is a verified teardown and a rejected one is
-    /// not.
-    pub(super) async fn destroy_observed(
-        &self,
-        handle: InstanceHandle,
-    ) -> Result<(), RunError<B::Error>> {
-        self.observe_async(PhaseKind::Teardown, self.backend.destroy(handle))
-            .await
-            .map_err(RunError::Teardown)
     }
 }

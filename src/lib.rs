@@ -8,10 +8,14 @@ pub mod backend;
 pub mod bench;
 pub mod boot_volume;
 mod bootstrap;
+pub mod cancel;
+pub mod cleanup;
 pub mod cloud_init;
 pub mod config;
 pub mod config_store;
 pub mod init;
+pub mod ownership;
+pub mod recovery;
 
 mod config_diagnostics;
 mod init_composition;
@@ -44,11 +48,14 @@ pub use boot_volume::{
     CompatibilityDefault,
     RootVolume,
 };
+pub use cancel::{CancelHandle, Cancellation, Signal, until_cancelled};
+pub use cleanup::{CleanupFailure, CleanupReport, ResidualResource};
 pub use config::ScalewayConfig;
 pub use config_store::{ConfigStore, ConfigStoreError, ConfigWriter};
 pub use init::{
     InitConfig,
     InitError,
+    InitErrorKind,
     InitOrchestrator,
     InitOutcome,
     InitRequest,
@@ -69,10 +76,34 @@ pub use janitor::{
     TEST_RUN_ID_ENV,
     TEST_RUN_TAG_PREFIX,
 };
+pub use ownership::{
+    AllocationScope,
+    AllocationTag,
+    Disposition,
+    LedgerEntry,
+    LedgerSink,
+    ResourceKind,
+    ResourceLedger,
+    ResourceRef,
+    StorageFamily,
+};
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
-pub use run::{ObservedRun, RunError, RunOrchestrator};
-pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
+pub use recovery::{JournalError, JournalRecord, JournalStore, RecoveryJournal};
+pub use run::{
+    ObservedRun,
+    RunCancellation,
+    RunCleanupFailure,
+    RunError,
+    RunOrchestrator,
+    RunOutcome,
+};
+pub use scaleway::{
+    ResourceInventory,
+    ScalewayBackend,
+    ScalewayBackendError,
+    UnreadableCreateResponseDetails,
+};
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,

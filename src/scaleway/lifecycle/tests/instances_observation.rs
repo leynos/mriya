@@ -50,7 +50,12 @@ async fn a_successful_creation_reports_the_resource_it_created(
     );
     let (result, _) = with_stub(backend, vec![created_instance()], async |stubbed| {
         stubbed
-            .create_instance_stopped_observed(&base_request, "img-test", &plan)
+            .create_instance_stopped_observed(
+                &base_request,
+                "img-test",
+                &plan,
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -91,7 +96,12 @@ async fn an_unreadable_create_response_reports_an_uncertain_allocation(
     );
     let (result, _) = with_stub(backend, vec![created_but_unreadable()], async |stubbed| {
         stubbed
-            .create_instance_stopped_observed(&base_request, "img-test", &plan)
+            .create_instance_stopped_observed(
+                &base_request,
+                "img-test",
+                &plan,
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -197,7 +207,12 @@ async fn recoverable_create(
         vec![unreadable_with_id(), delete],
         async |stubbed| {
             stubbed
-                .create_instance_stopped_observed(&base_request, "img-test", &plan)
+                .create_instance_stopped_observed(
+                    &base_request,
+                    "img-test",
+                    &plan,
+                    &super::test_ledger(),
+                )
                 .await
         },
     )

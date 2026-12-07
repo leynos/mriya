@@ -143,7 +143,11 @@ impl LiveRun<'_> {
         let Some((request, plan)) = self.resolve_case(case).await else {
             return;
         };
-        let handle = match self.backend.create(&request).await {
+        let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+            request.zone.clone(),
+            request.project_id.clone(),
+        ));
+        let handle = match self.backend.create(&request, &ledger).await {
             Ok(handle) => handle,
             Err(error) => {
                 self.assertion_failures

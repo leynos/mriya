@@ -161,7 +161,7 @@ pub(super) async fn run_create(
 )> {
     let observed = backend.with_lifecycle_sink(sink.clone());
     let (result, requests) = with_stub(observed, replies, async |stubbed| {
-        stubbed.create(&request()).await
+        stubbed.create(&request(), &super::test_ledger()).await
     })
     .await?;
     Ok((result, requests, sink.events()))

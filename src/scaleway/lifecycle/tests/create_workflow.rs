@@ -43,7 +43,11 @@ async fn user_data_is_uploaded_before_attachment_and_power_on(
     ];
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -109,7 +113,11 @@ async fn a_create_without_user_data_skips_the_upload(
     let replies = vec![create_reply("stopped")?, patched(), powered_on()];
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_without_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_without_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
