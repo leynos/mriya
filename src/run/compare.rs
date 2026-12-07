@@ -65,7 +65,7 @@ pub struct PairedOutcome {
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -157,6 +157,7 @@ where
             let message = self
                 .destroy_with_note(
                     &handle,
+                    request.volume_id.as_deref(),
                     &stop.message("after provisioning"),
                     Some(&mut *recorder),
                 )
@@ -165,13 +166,14 @@ where
         }
 
         let networking = self
-            .wait_for_ready_or_destroy(&handle, Some(&mut *recorder))
+            .wait_for_ready_or_destroy(&handle, request, Some(&mut *recorder))
             .await?;
         recorder.record_ready(self.clock);
         if let Some(stop) = self.stop_now(request) {
             let message = self
                 .destroy_with_note(
                     &handle,
+                    request.volume_id.as_deref(),
                     &stop.message("after readiness"),
                     Some(&mut *recorder),
                 )
@@ -271,8 +273,11 @@ where
 
         let started_at = self.clock.now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
-            self.syncer
-                .run_remote_raw(invocation.resources.networking, &channel.command)
+            self.syncer.run_remote_raw_with_env(
+                invocation.resources.networking,
+                &channel.command,
+                self.env.as_ref(),
+            )
         });
         let finished_at = self.clock.now_rfc3339();
         // Authentication happens once, before recording, so the manifest and
@@ -318,6 +323,7 @@ where
                         let message = self
                             .destroy_with_note(
                                 invocation.resources.handle,
+                                invocation.resources.request.volume_id.as_deref(),
                                 &reason,
                                 Some(&mut *recorder),
                             )
@@ -330,6 +336,7 @@ where
                         let message = self
                             .destroy_with_note(
                                 invocation.resources.handle,
+                                invocation.resources.request.volume_id.as_deref(),
                                 &"the declared lifetime expired during the invocation",
                                 Some(&mut *recorder),
                             )
@@ -343,7 +350,12 @@ where
             Err(err) => {
                 let deadline_stop = matches!(&err, crate::sync::SyncError::DeadlineExceeded { .. });
                 let message = self
-                    .destroy_with_note(invocation.resources.handle, &err, Some(&mut *recorder))
+                    .destroy_with_note(
+                        invocation.resources.handle,
+                        invocation.resources.request.volume_id.as_deref(),
+                        &err,
+                        Some(&mut *recorder),
+                    )
                     .await;
                 if deadline_stop {
                     Err(RunStop::Expired.into_error(message))

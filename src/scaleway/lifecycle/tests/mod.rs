@@ -104,6 +104,12 @@ fn base_request() -> InstanceRequest {
 
 /// Uses short poll settings and a loopback API base to keep lifecycle tests
 /// local.
+///
+/// The wait budget is seconds rather than milliseconds. A few milliseconds is
+/// below the scheduling jitter of a loaded test runtime: a scripted rollback
+/// that needs three polls could time out mid-script and surface as an
+/// unconsumed HTTP reply. Tests that need an expired budget construct
+/// `short_wait_backend` explicitly.
 #[fixture]
 fn backend_fixture() -> ScalewayBackend {
     ScalewayBackend {
@@ -113,7 +119,7 @@ fn backend_fixture() -> ScalewayBackend {
         test_run_id: None,
         ssh_port: DEFAULT_SSH_PORT,
         poll_interval: Duration::from_millis(1),
-        wait_timeout: Duration::from_millis(5),
+        wait_timeout: Duration::from_secs(5),
         lifecycle_sink: None,
     }
 }
@@ -290,6 +296,7 @@ mod create_shutdown;
 mod create_workflow;
 
 mod decode;
+
 mod decode_cleanup;
 
 mod image;

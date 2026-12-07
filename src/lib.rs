@@ -7,15 +7,18 @@
 pub mod backend;
 pub mod bench;
 pub mod boot_volume;
+mod bootstrap;
 pub mod cloud_init;
 pub mod config;
 pub mod config_store;
 pub mod init;
 
+mod config_diagnostics;
 mod init_composition;
 pub mod janitor;
 pub mod provenance;
 pub mod provisioning;
+pub mod readiness;
 pub mod run;
 pub mod scaleway;
 pub mod sync;
@@ -91,6 +94,7 @@ pub use provenance::{
     run_id,
 };
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
+pub use readiness::{AccessReadiness, AccessReadinessFailure};
 pub use run::{
     Cancellation,
     ObservedRun,
@@ -110,15 +114,24 @@ pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateRespon
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,
+    DEFAULT_SSH_READINESS_INTERVAL,
+    DEFAULT_SSH_READINESS_TIMEOUT,
+    HOST_PROBE_COMMAND,
+    HostProbe,
     ProcessCommandRunner,
     RemoteCommandOutput,
+    SshReadinessError,
+    SshReadinessPolicy,
+    SshReadinessTimeout,
     StreamingCommandRunner,
     SyncConfig,
     SyncConfigLoadError,
     SyncDestination,
     SyncError,
     Syncer,
+    WrapperOutcome,
+    parse_host_probe,
+    probe_host,
+    probe_host_with_env,
 };
 pub use volume::{VolumeBackend, VolumeHandle, VolumeRequest};
-// weave: run 'weave explain src/lib.rs' for per-hunk detail, 'weave check' to verify your
-// resolution

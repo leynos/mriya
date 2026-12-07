@@ -1,6 +1,6 @@
 //! Core sync types and command runner abstraction.
 
-use std::{ffi::OsString, process::Command};
+use std::{ffi::OsString, process::Command, time::Instant};
 
 use camino::Utf8PathBuf;
 
@@ -140,6 +140,44 @@ pub trait CommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         self.run_with_env(program, args, removed)
     }
+
+    /// Runs `program`, stopping it if it outlives `deadline`.
+    ///
+    /// The deadline is absolute and applies to this call alone. The provided
+    /// default delegates to [`CommandRunner::run`] and ignores the deadline, so
+    /// a runner that cannot bound its children still satisfies the contract.
+    /// Process-backed runners override it with a real bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::Spawn`] if the command cannot be started, or
+    /// [`SyncError::DeadlineExceeded`] when an overriding runner stops the
+    /// child at the deadline.
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        _deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
+    }
+
+    /// Runs `program` quietly, stopping it if it outlives `deadline`.
+    ///
+    /// The default delegates to [`CommandRunner::run_captured`]. A runner that
+    /// can bound its children overrides it so the quiet call keeps the bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`CommandRunner::run_until`].
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        _deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.run_captured(program, args)
+    }
 }
 
 /// Real command runner that shells out to the host operating system.
@@ -172,5 +210,32 @@ impl CommandRunner for ProcessCommandRunner {
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
+    }
+
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        deadline::run_streaming(
+            program,
+            args,
+            deadline::StreamOptions {
+                deadline: Some(deadline),
+                forward: false,
+                removed_env: &[],
+                isolate_process_group: true,
+            },
+        )
+    }
+
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.run_until(program, args, deadline)
     }
 }

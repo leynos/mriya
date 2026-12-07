@@ -5,4 +5,10 @@
 //! it records in the manifest, which keeps provider and guest details out of
 //! the orchestration module.
 
-pub use crate::sync::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};
+pub use crate::sync::{
+    HOST_PROBE_COMMAND,
+    HostProbe,
+    parse_host_probe,
+    probe_host,
+    probe_host_with_env,
+};

@@ -65,7 +65,7 @@ pub(super) fn run_bounded(
     let body = runtime.block_on(async {
         tokio::time::timeout(
             body_limit,
-            call.orchestrator.execute_phases(&RunInputs {
+            call.orchestrator.execute_phases_inputs(&RunInputs {
                 request: call.request,
                 source: call.source,
                 remote_command: call.rendered,

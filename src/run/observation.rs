@@ -16,7 +16,7 @@ use crate::{
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {

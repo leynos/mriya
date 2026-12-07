@@ -8,6 +8,7 @@ use crate::{
     backend::InstanceRequest,
     boot_volume::BootVolumeRequest,
     cloud_init::{CloudInitError, resolve_cloud_init_user_data_with_env},
+    config_diagnostics::render_without_cli_routes,
 };
 
 /// Scaleway specific configuration derived from environment variables,
@@ -146,7 +147,7 @@ impl ScalewayConfig {
     /// Returns [`ConfigError::Parse`] when the merge fails.
     pub fn load_without_cli_args() -> Result<Self, ConfigError> {
         Self::load_from_iter([std::ffi::OsString::from("mriya")])
-            .map_err(|err| ConfigError::Parse(err.to_string()))
+            .map_err(|err| ConfigError::Parse(render_without_cli_routes(&err)))
     }
 
     /// Builds an [`InstanceRequest`] using the configured defaults.

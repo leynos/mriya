@@ -20,6 +20,9 @@ use mriya::{
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    VolumeBackend,
+    VolumeHandle,
+    VolumeRequest,
     backend::BackendFuture,
     sync::{CommandOutput, CommandRunner, SyncError},
     test_support::CommandInvocation,
@@ -91,6 +94,9 @@ pub enum CountingBackendError {
     /// The scenario asked readiness to fail.
     #[error("readiness failure")]
     Wait,
+    /// The counting backend does not provision standalone volumes.
+    #[error("volume unsupported")]
+    VolumeUnsupported,
 }
 
 impl Backend for CountingBackend {
@@ -290,5 +296,22 @@ impl RecordingRunner {
             stdout: String::new(),
             stderr: String::new(),
         })
+    }
+}
+
+impl VolumeBackend for CountingBackend {
+    fn create_volume<'a>(
+        &'a self,
+        _request: &'a VolumeRequest,
+    ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
+        Box::pin(async { Err(CountingBackendError::VolumeUnsupported) })
+    }
+
+    fn detach_volume<'a>(
+        &'a self,
+        _handle: &'a InstanceHandle,
+        _volume_id: &'a str,
+    ) -> BackendFuture<'a, (), Self::Error> {
+        Box::pin(async { Ok(()) })
     }
 }

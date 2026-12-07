@@ -27,7 +27,7 @@ where
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -39,6 +39,8 @@ where
             syncer,
             cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
             cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
+            access_readiness: crate::readiness::AccessReadiness::default(),
+            env: Box::new(mockable::DefaultEnv),
             observer: Box::new(NoopObserver),
             pre_workload_command: None,
             post_workload_command: None,
@@ -52,6 +54,31 @@ where
     #[must_use]
     pub fn with_clock(mut self, clock: &'static dyn crate::provenance::Clock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Overrides how long the workflow waits for authentication.
+    ///
+    /// The default budget is 300 seconds, matching the Scaleway backend's TCP
+    /// readiness settings; the sync adapter supplies the probe interval. A
+    /// shorter budget is primarily useful in tests that need the gate to give
+    /// up quickly.
+    #[must_use]
+    pub const fn with_ssh_readiness_policy(
+        mut self,
+        readiness: crate::readiness::AccessReadiness,
+    ) -> Self {
+        self.access_readiness = readiness;
+        self
+    }
+
+    /// Injects the environment used for `~/` identity expansion.
+    ///
+    /// Production constructors use `DefaultEnv`; tests and embedding callers
+    /// can install a fixed environment so no process-wide `HOME` is read.
+    #[must_use]
+    pub fn with_env(mut self, env: impl mockable::Env + 'static) -> Self {
+        self.env = Box::new(env);
         self
     }
 }

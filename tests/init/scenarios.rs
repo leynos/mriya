@@ -76,6 +76,22 @@ fn scenario_wait_failure(init_context_result: InitContextResult) { drop(init_con
 
 #[scenario(
     path = "tests/features/init.feature",
+    name = "Surface SSH authentication failure before formatting"
+)]
+fn scenario_ssh_readiness_failure(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Surface SSH authentication failure when cache detachment also fails"
+)]
+fn scenario_ssh_readiness_detach_failure(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
     name = "Surface detachment failures and still teardown"
 )]
 fn scenario_detach_failure(init_context_result: InitContextResult) { drop(init_context_result); }

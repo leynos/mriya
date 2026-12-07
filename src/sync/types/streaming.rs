@@ -140,6 +140,7 @@ fn join_bounded(
             kill_group(wait.group);
             return Err(SyncError::DeadlineExceeded {
                 program: wait.program.to_owned(),
+                stop_note: String::new(),
             });
         }
         let now = Instant::now();
@@ -159,6 +160,9 @@ fn terminate_forwarder(
     drop(wait_for_forwarder(handle, wait));
     Err(SyncError::DeadlineExceeded {
         program: wait.program.to_owned(),
+        stop_note: String::from(
+            " (output forwarder did not finish; a descendant may remain alive)",
+        ),
     })
 }
 
@@ -214,10 +218,11 @@ pub(super) const FORWARDER_CLEANUP_GRACE: Duration = Duration::from_secs(1);
 pub struct StreamingCommandRunner;
 
 impl StreamingCommandRunner {
-    /// Runs one child with no deadline under the requested stream policy.
+    /// Runs one child under the requested deadline and stream policy.
     fn execute(
         program: &str,
         args: &[OsString],
+        deadline: Option<Instant>,
         forward: bool,
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
@@ -225,10 +230,10 @@ impl StreamingCommandRunner {
             program,
             args,
             super::deadline::StreamOptions {
-                deadline: None,
+                deadline,
                 forward,
                 removed_env: removed,
-                isolate_process_group: false,
+                isolate_process_group: deadline.is_some(),
             },
         )
     }
@@ -236,7 +241,7 @@ impl StreamingCommandRunner {
 
 impl CommandRunner for StreamingCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, true, &[])
+        Self::execute(program, args, None, true, &[])
     }
 
     /// Runs the command without forwarding either stream.
@@ -245,7 +250,7 @@ impl CommandRunner for StreamingCommandRunner {
     /// override keeps the same streaming capture machinery while staying
     /// quiet.
     fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, false, &[])
+        Self::execute(program, args, None, false, &[])
     }
 
     fn run_with_env(
@@ -254,7 +259,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, true, removed)
+        Self::execute(program, args, None, true, removed)
     }
 
     fn run_captured_with_env(
@@ -263,6 +268,24 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, false, removed)
+        Self::execute(program, args, None, false, removed)
+    }
+
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        Self::execute(program, args, Some(deadline), true, &[])
+    }
+
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        Self::execute(program, args, Some(deadline), false, &[])
     }
 }

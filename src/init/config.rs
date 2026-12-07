@@ -10,6 +10,7 @@ use ortho_config::OrthoConfig;
 use serde::Deserialize;
 
 use super::InitConfigError;
+use crate::config_diagnostics::render_without_cli_routes;
 
 /// Init-specific configuration values layered via `OrthoConfig`.
 #[derive(Clone, Debug, Deserialize, OrthoConfig, PartialEq, Eq)]
@@ -37,7 +38,7 @@ impl InitConfig {
     /// Returns [`InitConfigError::Parse`] when merging sources fails.
     pub fn load_without_cli_args() -> Result<Self, InitConfigError> {
         Self::load_from_iter([OsString::from("mriya")])
-            .map_err(|err| InitConfigError::Parse(err.to_string()))
+            .map_err(|err| InitConfigError::Parse(render_without_cli_routes(&err)))
     }
 
     /// Validates init configuration.

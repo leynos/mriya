@@ -9,6 +9,8 @@
 //! The command text and its `/proc` parsing live here, behind the sync
 //! adapter, so the run layer only sees typed facts.
 
+use mockable::{DefaultEnv, Env};
+
 use super::{CommandRunner, Syncer};
 use crate::{backend::InstanceNetworking, provenance::HostRecord};
 
@@ -18,7 +20,7 @@ use crate::{backend::InstanceNetworking, provenance::HostRecord};
 /// the same facts. Every line is best-effort: a missing file or tool prints an
 /// empty value rather than failing the probe.
 pub const HOST_PROBE_COMMAND: &str = concat!(
-    "printf 'cpu_model=%s\\n' \"$(awk -F: '/^model name/ {sub(/^[ \\t]+/, \"\", $2); ",
+    "printf 'cpu_model=%s\\n' \"$(awk -F: '/^(model name|Hardware)/ {sub(/^[ \\t]+/, \"\", $2); ",
     "print $2; exit}' /proc/cpuinfo 2>/dev/null)\"\n",
     "printf 'cpu_count=%s\\n' \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"\n",
     "printf 'kernel=%s\\n' \"$(uname -r 2>/dev/null)\"\n",
@@ -53,7 +55,20 @@ pub fn probe_host<R: CommandRunner>(
     syncer: &Syncer<R>,
     networking: &InstanceNetworking,
 ) -> HostProbe {
-    match syncer.run_remote_raw_captured(networking, HOST_PROBE_COMMAND) {
+    probe_host_with_env(syncer, networking, &DefaultEnv)
+}
+
+/// Runs the host probe, reading `HOME` from `env` for the SSH identity.
+///
+/// # Errors
+///
+/// This function never returns an error: a probe failure is part of the record.
+pub fn probe_host_with_env<R: CommandRunner>(
+    syncer: &Syncer<R>,
+    networking: &InstanceNetworking,
+    env: &(impl Env + ?Sized),
+) -> HostProbe {
+    match syncer.run_remote_raw_captured_with_env(networking, HOST_PROBE_COMMAND, env) {
         Ok(output) if output.exit_code == Some(0) => {
             let facts = parse_host_probe(&output.stdout);
             let error = all_facts_absent(&facts).then(|| {
@@ -116,6 +131,13 @@ pub fn parse_host_probe(output: &str) -> HostRecord {
             "memory_kb" => facts.memory_bytes = parse_kib_bytes(value),
             _ => {}
         }
+    }
+
+    // An arm64 guest has no `model name` line and may have no `Hardware`
+    // line either. The field must then say that the model is unknown rather
+    // than leaving the manifest to imply no probe ran.
+    if facts.cpu_model.is_none() && !all_facts_absent(&facts) {
+        facts.cpu_model = Some(String::from("unknown"));
     }
 
     facts
@@ -201,6 +223,19 @@ mod tests {
         assert_eq!(facts.kernel.as_deref(), Some("6.8.0-45-generic"));
         assert_eq!(facts.architecture.as_deref(), Some("x86_64"));
         assert_eq!(facts.memory_bytes, Some(16_384_000 * 1024));
+    }
+
+    #[test]
+    fn an_arm64_guest_without_a_model_line_records_an_explicit_unknown() {
+        let facts = parse_host_probe(concat!(
+            "cpu_count=8\n",
+            "kernel=6.8.0-45-generic\n",
+            "architecture=aarch64\n",
+            "memory_kb=16384000 kB\n"
+        ));
+
+        assert_eq!(facts.cpu_model.as_deref(), Some("unknown"));
+        assert!(HOST_PROBE_COMMAND.contains("model name|Hardware"));
     }
 
     #[test]

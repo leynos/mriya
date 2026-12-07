@@ -5,7 +5,7 @@
 
 use thiserror::Error;
 
-use crate::provenance::RunStatus;
+use crate::{provenance::RunStatus, readiness::AccessReadinessFailure};
 
 /// Errors surfaced while performing a remote run.
 #[derive(Debug, Error)]
@@ -24,6 +24,21 @@ where
         /// Provider-specific error.
         #[source]
         source: BackendError,
+    },
+    /// Raised when SSH does not authenticate as the configured user.
+    #[error("SSH readiness failed: {message}")]
+    SshReadiness {
+        /// Human-readable description of the failure.
+        message: String,
+        /// Underlying readiness error.
+        #[source]
+        source: AccessReadinessFailure,
+    },
+    /// Raised when the shared bootstrap budget expires before TCP readiness.
+    #[error("instance did not become TCP-ready within the bootstrap budget: {message}")]
+    BootstrapTimeout {
+        /// Human-readable description of the failure.
+        message: String,
     },
     /// Raised when cloud-init provisioning does not complete.
     #[error("instance provisioning did not complete: {message}")]
@@ -48,6 +63,16 @@ where
         /// Underlying synchronization error.
         #[source]
         source: crate::sync::SyncError,
+    },
+    /// Raised when the cache volume mount fails at the SSH transport level.
+    ///
+    /// A mount that ran and failed is tolerated; this variant means the call
+    /// did not complete, so the mount's result is unknown and the connection
+    /// cannot be trusted for the sync that follows.
+    #[error("cache volume mount failed: {message}")]
+    CacheMount {
+        /// Human-readable description of the failure.
+        message: String,
     },
     /// Raised when the remote command fails to start.
     #[error("remote command failed to start: {message}")]
@@ -167,9 +192,12 @@ where
             } => RunStatus::Expired,
             Self::Provision(_)
             | Self::Wait { .. }
+            | Self::SshReadiness { .. }
+            | Self::BootstrapTimeout { .. }
             | Self::Provisioning { .. }
             | Self::ProvisioningTimeout { .. }
             | Self::Sync { .. }
+            | Self::CacheMount { .. }
             | Self::Remote { .. }
             | Self::Teardown(_)
             | Self::TeardownAfterWorkload { .. }
@@ -188,6 +216,9 @@ where
         match self {
             Self::Provision(_) => String::from("instance provisioning failed"),
             Self::Wait { .. } => String::from("instance did not become ready"),
+            Self::SshReadiness { message, .. }
+            | Self::BootstrapTimeout { message }
+            | Self::CacheMount { message } => message.clone(),
             Self::Provisioning { source, .. } => {
                 format!("cloud-init provisioning failed: {}", sync_problem(source))
             }
@@ -291,6 +322,7 @@ mod tests {
                     message: String::from("transfer"),
                     source: SyncError::DeadlineExceeded {
                         program: String::from("rsync"),
+                        stop_note: String::new(),
                     },
                 },
                 status: RunStatus::Expired,
@@ -378,6 +410,7 @@ mod tests {
             },
             SyncError::DeadlineExceeded {
                 program: String::from("ssh"),
+                stop_note: String::new(),
             },
             SyncError::CommandFailure {
                 program: String::from("rsync"),

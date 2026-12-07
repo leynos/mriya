@@ -4,8 +4,10 @@
 
 mod config;
 mod host_probe;
-mod remote;
+mod mount_outcome;
+mod readiness;
 mod remote_command;
+mod ssh;
 mod syncer;
 mod types;
 mod util;
@@ -18,7 +20,21 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
-pub use host_probe::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};
+pub use host_probe::{
+    HOST_PROBE_COMMAND,
+    HostProbe,
+    parse_host_probe,
+    probe_host,
+    probe_host_with_env,
+};
+pub(crate) use mount_outcome::CacheMountOutcome;
+pub use readiness::{
+    DEFAULT_SSH_READINESS_INTERVAL,
+    DEFAULT_SSH_READINESS_TIMEOUT,
+    SshReadinessError,
+    SshReadinessPolicy,
+    SshReadinessTimeout,
+};
 #[cfg(test)]
 pub(crate) use remote_command::WRAPPER_TIMEOUT_EXIT_STATUS;
 pub(crate) use remote_command::{
@@ -26,10 +42,12 @@ pub(crate) use remote_command::{
     CommandResult,
     WrapperChannel,
     build_arm_command,
+    mount_cache_command,
     unbounded_channel,
     wrapper_channel,
 };
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
+pub use ssh::BoundedRemoteCommand;
 pub use syncer::Syncer;
 pub use types::{
     CommandOutput,

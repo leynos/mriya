@@ -18,7 +18,7 @@ use crate::{
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -31,7 +31,12 @@ where
     ) -> PairedOutcome {
         let stop_message = report.stop.message(report.stage);
         let message = self
-            .destroy_with_note(resources.handle, &stop_message, Some(&mut *recorder))
+            .destroy_with_note(
+                resources.handle,
+                resources.request.volume_id.as_deref(),
+                &stop_message,
+                Some(&mut *recorder),
+            )
             .await;
         recorder.finish(
             crate::provenance::OutcomeRecord::new(report.stop.status(), Some(1), Some(message)),

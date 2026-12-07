@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 
 use camino::Utf8Path;
-use mockable::DefaultEnv;
+use mockable::{DefaultEnv, Env};
 
 use super::{
     WrapperOutcome,
@@ -122,12 +122,28 @@ impl<R: CommandRunner> Syncer<R> {
         networking: &InstanceNetworking,
         path: &Utf8Path,
     ) -> Result<(), SyncError> {
+        self.ensure_remote_directory_with_env(networking, path, &DefaultEnv)
+    }
+
+    /// Creates a remote directory, reading `HOME` from `env`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::ensure_remote_directory`].
+    pub fn ensure_remote_directory_with_env(
+        &self,
+        networking: &InstanceNetworking,
+        path: &Utf8Path,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), SyncError> {
         let escaped = shell_escape::unix::escape(path.as_str().into());
-        let output = self.run_remote_raw(networking, &format!("mkdir -p -- {escaped}"))?;
+        let output =
+            self.run_remote_raw_with_env(networking, &format!("mkdir -p -- {escaped}"), env)?;
         match output.wrapper {
             WrapperOutcome::DeadlineExceeded => {
                 return Err(SyncError::DeadlineExceeded {
                     program: String::from("mkdir"),
+                    stop_note: String::new(),
                 });
             }
             WrapperOutcome::WrapperFailed => {
@@ -185,7 +201,21 @@ impl<R: CommandRunner> Syncer<R> {
     /// absent, or [`SyncError::CommandFailure`] if `rsync` returns a non-zero
     /// exit code.
     pub fn sync(&self, source: &Utf8Path, destination: &SyncDestination) -> Result<(), SyncError> {
-        self.sync_with(source, destination, RsyncFilter::GitIgnore)
+        self.sync_with_env(source, destination, &DefaultEnv)
+    }
+
+    /// Runs git-aware rsync, reading `HOME` from `env` for the `--rsh` identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::sync`].
+    pub fn sync_with_env(
+        &self,
+        source: &Utf8Path,
+        destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), SyncError> {
+        self.sync_with(source, destination, RsyncFilter::GitIgnore, env)
     }
 
     /// Transfers `source` exactly as staged.
@@ -204,7 +234,21 @@ impl<R: CommandRunner> Syncer<R> {
         source: &Utf8Path,
         destination: &SyncDestination,
     ) -> Result<(), SyncError> {
-        self.sync_with(source, destination, RsyncFilter::Exact)
+        self.sync_exact_with_env(source, destination, &DefaultEnv)
+    }
+
+    /// Transfers a staged tree exactly, reading `HOME` from `env`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::sync_exact`].
+    pub fn sync_exact_with_env(
+        &self,
+        source: &Utf8Path,
+        destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), SyncError> {
+        self.sync_with(source, destination, RsyncFilter::Exact, env)
     }
 
     /// Runs one rsync transfer with the chosen filter policy.
@@ -213,8 +257,9 @@ impl<R: CommandRunner> Syncer<R> {
         source: &Utf8Path,
         destination: &SyncDestination,
         filter: RsyncFilter,
+        env: &(impl Env + ?Sized),
     ) -> Result<(), SyncError> {
-        let args = self.build_rsync_args(source, destination, filter)?;
+        let args = self.build_rsync_args_with_filter(source, destination, filter, env)?;
         let output = self.runner.run(&self.config.rsync_bin, &args)?;
         if output.is_success() {
             return Ok(());
@@ -279,12 +324,24 @@ impl<R: CommandRunner> Syncer<R> {
         }
     }
 
-    /// Builds the rsync argument list for one transfer.
+    /// Builds the rsync argument list for a git-aware transfer.
+    #[cfg(test)]
     pub(super) fn build_rsync_args(
         &self,
         source: &Utf8Path,
         destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
+    ) -> Result<Vec<OsString>, SyncError> {
+        self.build_rsync_args_with_filter(source, destination, RsyncFilter::GitIgnore, env)
+    }
+
+    /// Builds the rsync argument list for one transfer with `filter`.
+    fn build_rsync_args_with_filter(
+        &self,
+        source: &Utf8Path,
+        destination: &SyncDestination,
         filter: RsyncFilter,
+        env: &(impl Env + ?Sized),
     ) -> Result<Vec<OsString>, SyncError> {
         if !source.is_dir() {
             return Err(SyncError::MissingSource {
@@ -316,7 +373,7 @@ impl<R: CommandRunner> Syncer<R> {
                 port,
                 path,
             } => {
-                let remote_shell = self.build_remote_shell(*port, &DefaultEnv)?;
+                let remote_shell = self.build_remote_shell(*port, env)?;
                 let rsync_host = if host.contains(':') {
                     format!("[{host}]")
                 } else {

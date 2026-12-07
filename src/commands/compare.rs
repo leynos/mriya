@@ -24,7 +24,6 @@ use super::{
     build_backend_and_request,
     build_syncer,
     install_signal_stop,
-    request_deadline,
     staging_status,
     write_manifest,
 };
@@ -94,7 +93,7 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
 
     let cancellation = Cancellation::new();
     install_signal_stop(&cancellation);
-    let gate = RunGate::new(request_deadline(&request)?, Some(cancellation));
+    let gate = RunGate::new(syncer.command_deadline(), Some(cancellation));
     let orchestrator = RunOrchestrator::new(backend, syncer)
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
         .with_gate(gate);

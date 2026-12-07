@@ -7,13 +7,6 @@ Feature: Remote execution via mriya run
     Then the run result exit code is "7"
     And the instance is destroyed
 
-  Scenario: Cancel during readiness
-    Given a ready backend and sync pipeline
-    And the run is cancelled during readiness
-    When I orchestrate a recorded run for "echo ok"
-    Then the recorded manifest status is "interrupted"
-    And the instance is destroyed
-
   Scenario: Surface sync failures and still teardown
     Given a ready backend and sync pipeline
     And sync fails with status "12"
@@ -116,6 +109,69 @@ Feature: Remote execution via mriya run
     Then the mount command does not create cache subdirectories
     And the instance is destroyed
 
+  Scenario: Wait for authentication after the SSH port becomes reachable
+    Given a ready backend and sync pipeline
+    And a readiness policy with a short retry interval
+    And SSH authentication fails twice before it succeeds
+    And a volume ID "vol-12345" is configured
+    And the mount command succeeds
+    And the scripted runner returns exit code "0"
+    When I orchestrate a remote run for "cargo test"
+    Then the run result exit code is "0"
+    And the SSH invocations run two authentication probes before mounting
+    And the instance is destroyed
+
+  Scenario: Surface SSH authentication failure at the readiness deadline
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And a short SSH readiness policy
+    And SSH authentication always fails
+    When I orchestrate a remote run for "cargo test"
+    Then the run error is an SSH readiness failure
+    And the run error names the configured user and identity
+    And no files are synced and no remote command runs
+    And no cache mount is attempted
+    And the instance is destroyed
+
+  Scenario: Surface SSH authentication failure and a failed teardown
+    Given a ready backend and sync pipeline
+    And a backend that fails during teardown
+    And a volume ID "vol-12345" is configured
+    And a short SSH readiness policy
+    And SSH authentication always fails
+    When I orchestrate a remote run for "cargo test"
+    Then the run error is an SSH readiness failure
+    And the run error includes a teardown failure note
+    And the instance is destroyed
+
+  Scenario: Surface a cache mount transport failure and tear down
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command fails over SSH with status "255"
+    When I orchestrate a remote run for "cargo build"
+    Then the run error is a cache mount failure
+    And the run error names the mount destination
+    And no files are synced and no remote command runs
+    And the instance is destroyed
+
+  Scenario: Surface a cache mount call without an exit status
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command terminates without an exit status
+    When I orchestrate a remote run for "cargo build"
+    Then the run error is a cache mount failure
+    And no files are synced and no remote command runs
+    And the instance is destroyed
+
+  Scenario: Surface a cache mount that cannot start
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command cannot be started
+    When I orchestrate a remote run for "cargo build"
+    Then the run error mentions sync failure
+    And no files are synced and no remote command runs
+    And the instance is destroyed
+
   Scenario: Record provenance on a successful run
     Given a ready backend and sync pipeline
     And the host probe reports a known CPU
@@ -130,4 +186,10 @@ Feature: Remote execution via mriya run
     And sync fails with status "12"
     When I orchestrate a recorded run for "cargo test"
     Then the recorded manifest reports a failed run
+
+  Scenario: Cancel during readiness
+    Given a ready backend and sync pipeline
+    And the run is cancelled during readiness
+    When I orchestrate a recorded run for "echo ok"
+    Then the recorded manifest status is "interrupted"
     And the instance is destroyed

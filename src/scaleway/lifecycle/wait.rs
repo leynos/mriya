@@ -53,7 +53,10 @@ impl ScalewayBackend {
     /// Probes the instance's SSH port until a TCP connection succeeds.
     ///
     /// This checks only that the port accepts connections, not that SSH
-    /// authentication works.
+    /// authentication works. A first-boot script may install the configured
+    /// account's key several seconds after the port opens, so the run and init
+    /// orchestrators follow this pre-gate with an authenticated probe as the
+    /// configured user.
     ///
     /// # Errors
     ///
@@ -61,10 +64,12 @@ impl ScalewayBackend {
     /// deadline.
     ///
     /// The deadline is checked only before each attempt, not while one is in
-    /// flight. A connection that starts just before the deadline and completes
-    /// after it still returns `Ok(())`, so the wait can overrun the configured
-    /// budget by up to the per-attempt connection timeout. Do not treat the
-    /// deadline as a hard upper bound on how long this call can take.
+    /// flight, and a failed final attempt is still followed by a whole polling
+    /// interval before the loop rechecks the deadline. A connection that starts
+    /// just before the deadline and completes after it still returns `Ok(())`,
+    /// and a timeout path can overrun the configured budget by the in-flight
+    /// attempt plus one interval. Do not treat the deadline as a hard upper
+    /// bound on how long this call can take.
     ///
     /// # Examples
     ///

@@ -64,11 +64,22 @@ impl DeadlineCommandRunner {
         args: &[OsString],
         policy: RunPolicy<'_>,
     ) -> Result<CommandOutput, SyncError> {
+        self.execute_at(program, args, policy, self.deadline)
+    }
+
+    /// Runs one child under `deadline` and the supplied stream policy.
+    fn execute_at(
+        &self,
+        program: &str,
+        args: &[OsString],
+        policy: RunPolicy<'_>,
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
         run_streaming(
             program,
             args,
             StreamOptions {
-                deadline: Some(self.deadline),
+                deadline: Some(deadline),
                 forward: policy.forward,
                 removed_env: policy.removed_env,
                 isolate_process_group: self.isolate_process_group,
@@ -146,6 +157,34 @@ impl CommandRunner for DeadlineCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         self.execute(program, args, RunPolicy::capturing_without(removed))
     }
+
+    fn run_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.execute_at(
+            program,
+            args,
+            RunPolicy::forwarding(),
+            self.deadline.min(deadline),
+        )
+    }
+
+    fn run_captured_until(
+        &self,
+        program: &str,
+        args: &[OsString],
+        deadline: Instant,
+    ) -> Result<CommandOutput, SyncError> {
+        self.execute_at(
+            program,
+            args,
+            RunPolicy::capturing(),
+            self.deadline.min(deadline),
+        )
+    }
 }
 
 /// Runs a child, forwarding its streams, and waits for it.
@@ -182,6 +221,7 @@ pub(super) fn run_streaming(
     if deadline.is_some_and(|limit| Instant::now() >= limit) {
         return Err(SyncError::DeadlineExceeded {
             program: program.to_owned(),
+            stop_note: String::new(),
         });
     }
     let mut command = Command::new(program);
@@ -254,9 +294,25 @@ pub(super) fn kill_tree(pid: u32, group: Option<u32>) {
     kill_process(pid);
 }
 
+/// Returns `id` only when it names one ordinary process or process group.
+///
+/// `/usr/bin/kill` reads its argument as a signed 32-bit value, so an id
+/// above `i32::MAX` wraps negative: `4294967295` becomes `-1`, which signals
+/// every process the user owns. `0` names the caller's own process group, and
+/// `1` is init, or, as the group `-1`, again every process. Refuse all of
+/// these, so a stray or placeholder id can never widen a kill beyond the
+/// child it was meant for.
+#[cfg(unix)]
+fn signal_target(id: u32) -> Option<u32> {
+    (id > 1 && i32::try_from(id).is_ok()).then_some(id)
+}
+
 /// Sends an immediate termination signal to one process.
 #[cfg(unix)]
 fn kill_process(pid: u32) {
+    let Some(pid) = signal_target(pid) else {
+        return;
+    };
     Command::new("kill")
         .arg("-KILL")
         .arg(pid.to_string())
@@ -283,7 +339,7 @@ fn kill_process(_pid: u32) {}
 /// Sends `SIGKILL` to the process group `group`, when one was created.
 #[cfg(unix)]
 pub(super) fn kill_group(group: Option<u32>) {
-    let Some(pgid) = group else {
+    let Some(pgid) = group.and_then(signal_target) else {
         return;
     };
     // `kill -KILL -<pgid>` stops the whole group, including pipe holders.

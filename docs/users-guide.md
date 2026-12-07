@@ -29,7 +29,11 @@ prefix:
 For configuration files, place `mriya.toml` under the usual XDG (X Desktop
 Group) config locations. Values are merged with the same precedence; CLI flags
 override everything. Set `MRIYA_CONFIG_PATH` to point to a specific config file
-to override discovery.
+to override discovery. A non-empty value is a required selection: a missing,
+unreadable, or malformed file fails the load rather than falling back to
+another candidate. Unset the variable, or set it to an empty value, to use
+automatic discovery. For the 0.2.0 migration steps for this behaviour, see
+[Migrating to 0.2.0](migration-0.2.0.md#required-configuration-selectors-and-diagnostics).
 
 Example `mriya.toml`:
 
@@ -51,10 +55,39 @@ though `mriya run` ignores the table. If `init` reports an existing volume ID
 that is not at the root, look for that legacy key, move it to the root, or
 rerun with `--force`.
 
+### SSH paths and remote-shell quoting
+
+`ssh_bin` and `ssh_identity_file` may contain spaces and quote characters.
+Mriya passes each value to the SSH client as one argument on both the direct
+SSH path and the rsync `--rsh` path, so a key at `/opt/ssh tools/id_ed25519`
+does not split. `ssh_bin` names one executable path; it is not a command string
+with flags. Use the dedicated settings (`ssh_batch_mode`,
+`ssh_strict_host_key_checking`, and `ssh_known_hosts_file`) for SSH flags.
+
+Mriya passes `ssh_known_hosts_file` verbatim as
+`-o UserKnownHostsFile=<value>`. OpenSSH parses that value as configuration
+text, not as one filename: unquoted whitespace separates filenames, so a path
+containing spaces needs inner double quotes. For example:
+
+<!-- tested-example: ssh-known-hosts-quoted-path -->
+
+```toml
+ssh_known_hosts_file = '"/home/me/known hosts/mriya_known_hosts"'
+```
+
+The TOML literal string keeps the double quotes for OpenSSH. Without them,
+OpenSSH reads two filenames and neither names the intended file.
+
 ## Configuration validation
 
-Mriya validates all required fields at startup. If a required field is missing,
-the error message includes guidance on how to provide the value:
+Mriya validates all required fields at startup. An absent required key is
+reported by the configuration loader, which lists every missing root key in
+declaration order together with the environment variables and file keys that
+supply them. The binary's report lists only those environment and file routes;
+the derived loader's command-line flags are omitted because `mriya run` and
+`mriya init` use the handwritten parser. A key that is present but blank passes
+that check and is then rejected by Mriya's own validation, whose message names
+the value to set:
 
 <!-- tested-example: users-config-missing-field -->
 
@@ -62,11 +95,12 @@ the error message includes guidance on how to provide the value:
 missing Scaleway API secret key: set SCW_SECRET_KEY or add secret_key to mriya.toml
 ```
 
-Required fields for Scaleway credentials: `secret_key`, `default_project_id`,
-`default_image`, `default_instance_type`, `default_zone`,
-`default_architecture`.
+Required credentials: `secret_key` and `default_project_id`. The other Scaleway
+settings (`default_image`, `default_instance_type`, `default_zone`, and
+`default_architecture`) have defaults, but a present blank value is rejected.
 
-Required sync settings: `ssh_identity_file`.
+Optional sync setting: `ssh_identity_file`. When present it must not be blank;
+when absent, SSH falls back to its default key locations.
 
 ## File sync semantics
 
@@ -465,9 +499,9 @@ working directory, or SSH flags via the `MRIYA_SYNC_` variables described below.
 
 Sync settings use `ortho-config` layering with the `MRIYA_SYNC_` prefix:
 
-- `MRIYA_SYNC_SSH_IDENTITY_FILE` (required) — path to the SSH private key file
-  for remote authentication. Supports tilde expansion (e.g.,
-  `~/.ssh/id_ed25519`).
+- `MRIYA_SYNC_SSH_IDENTITY_FILE` (optional) — path to the SSH private key
+  file for remote authentication. Supports tilde expansion (e.g.,
+  `~/.ssh/id_ed25519`). When unset, SSH falls back to its default key locations.
 - `MRIYA_SYNC_RSYNC_BIN` — path to the `rsync` executable (default: `rsync`).
 - `MRIYA_SYNC_SSH_BIN` — path to the `ssh` executable (default: `ssh`).
 - `MRIYA_SYNC_SSH_USER` — remote user for rsync and SSH (default: `root`).
@@ -494,6 +528,15 @@ user-data, attaches the volume to the newly created, stopped server, and then
 powers it on; after boot it attempts to mount the volume at `/mriya`. Place
 build caches (such as Cargo's target directory) on this volume to persist
 compiled dependencies across runs.
+
+The mount reports its own result. When the remote mount command exits non-zero,
+the run continues without the cache and records the cache-restore phase as
+unverified; the mount's stderr is forwarded rather than discarded. A mount call
+that does not complete over SSH — status 255, or no exit status at all — is a
+transport failure: the run fails and Mriya attempts to destroy the instance. If
+that teardown also fails, check the provider for a leftover instance, because a
+failed delete can leave it running and billable. Syncing over a connection that
+has already broken would only produce a later, less informative error.
 
 > Important: `mriya init` is expected to fail against Scaleway today. It calls
 > the Instances API volume endpoint with the `b_ssd` type, and Scaleway's
@@ -542,9 +585,9 @@ The steps are:
    [Concurrency](#concurrency)). Then delete the temporary instance, and check
    that its boot volume and any public IP it held are gone too; a leftover
    instance, volume, or address stays billable. Mriya does not check the
-   filesystem or the attachment state: an unformatted volume fails to mount
-   silently (the mount discards its error), and cache routing is then skipped,
-   so builds write to the root disk instead.
+   filesystem or the attachment state: an unformatted volume fails to mount,
+   the failure's status and stderr are reported, cache routing is then skipped,
+   and builds write to the root disk instead.
 2. Record its ID in configuration, either by exporting
    `SCW_DEFAULT_VOLUME_ID` with the volume's UUID as its value, or by setting
    root-level `default_volume_id` in `mriya.toml`.
@@ -567,7 +610,9 @@ at the time, the unmodified revision failed earlier, at server creation.
 with an error naming the file and its format. Supply a `mriya.toml`. If
 `MRIYA_CONFIG_PATH` points at the rejected file, update or unset that override
 as well: while it stays in place, discovery keeps selecting the non-TOML file
-and the command refuses again.
+and the command refuses again. A selected path that is not valid UTF-8 is
+refused as well: `mriya init` reports the error and leaves the project file
+untouched.
 
 `mriya init` is intended to create and format a volume in the configured zone
 and write the new volume ID into `mriya.toml`, but its creation call does not
@@ -704,8 +749,18 @@ they are part of the configuration surface users already have on disk.
   After boot, the volume is mounted to `/mriya`. The mount is attempted, not
   guaranteed; see [Persistent cache volume](#persistent-cache-volume).
 - Polls every five seconds until the instance is running with a public IP, then
-  probes TCP port 22. Each of those two waits has its own 300-second budget, so
-  the combined readiness phase can run for about ten minutes.
+  probes TCP port 22. The backend's public-IP and TCP waits use their own
+  300-second settings.
+- After the port accepts a connection, runs `true` over SSH as the configured
+  `MRIYA_SYNC_SSH_USER`, presenting `MRIYA_SYNC_SSH_IDENTITY_FILE` (or SSH's
+  default identities when none is configured). A first-boot script can install
+  the account's key several seconds after the port opens, so authentication
+  failures are retried every five seconds inside the remaining part of a
+  300-second bootstrap budget that starts before the backend readiness wait,
+  rather than failing the run immediately. If no probe authenticates in time,
+  the run fails with an error naming the user, host and port, the identity
+  presented, the number of attempts, and the last exit status and stderr.
+  `mriya init` runs the same gate before it formats the volume.
 - Sends a delete request for the instance and polls until the API no longer
   lists it, failing when the server is still listed at the deadline. A live
   probe using the #176/#177 scratch patches found the raw `DELETE` rejected
@@ -713,8 +768,9 @@ they are part of the configuration surface users already have on disk.
   ([issue #154](https://github.com/leynos/mriya/issues/154)); at the time, the
   unmodified revision could not reach this path because creation failed. With
   #176 landed it does reach the path, but whether the raw delete succeeds for a
-  running server remains unverified. Mriya does not detach the cache before
-  deleting; Scaleway's
+  running server remains unverified. A readiness or mount failure detaches the
+  cache before teardown, but the final teardown after a completed run does not;
+  Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
   warns that an API deletion can delete attached volumes and advises detaching
   first. Cache survival through teardown is unverified.
@@ -735,18 +791,35 @@ retrying, as the request may have reached Scaleway even though its response did
 not arrive. Image lookup is the exception: it goes through the Scaleway SDK,
 which applies no such bound.
 
-The two 300-second readiness deadlines and the 600-second cloud-init deadline
-are polling settings, not guarantees about how long a run takes or how long it
-is billed. Each deadline is checked before an attempt starts, not while one is
-in flight, and a failed attempt is followed by a whole polling interval before
-the loop rechecks the deadline. The interval differs by phase: readiness polls
-every five seconds, while cloud-init polls every two. A wait that ends in a
-timeout can therefore overrun its budget by the in-flight attempt plus one
-interval. That overrun has no small fixed ceiling for the public-IP phase,
-because one lookup can issue several paginated requests that each carry the
-30-second request timeout; the SSH phase is bounded by its 2-second connection
-timeout plus the interval. A successful attempt returns before sleeping, so the
-extra interval applies only to failed waits.
+The 300-second public-IP deadline, the 300-second TCP readiness deadline and
+the 600-second cloud-init deadline are polling settings, not guarantees about
+how long a run takes or how long it is billed. The public-IP and TCP waits each
+keep their own independent 300-second limit, and the orchestrator also caps the
+whole bootstrap at a 300-second budget started before those waits. A backend
+wait that outlives that budget fails the run and attempts to destroy the
+instance, detaching a configured cache volume first and retaining the instance
+when the detach fails. Whatever time the backend waits use reduces the budget
+left for authentication.
+
+Each TCP and cloud-init deadline is checked before an attempt starts, not while
+one is in flight, and a failed attempt is followed by a whole polling interval
+before the loop rechecks the deadline. The interval differs by phase: readiness
+polls every five seconds, while cloud-init polls every two. A TCP wait that
+ends in a timeout can therefore overrun its budget by the in-flight attempt
+plus one interval. That overrun has no small fixed ceiling for the public-IP
+phase, because one lookup can issue several paginated requests that each carry
+the 30-second request timeout; the SSH phase is bounded by its 2-second
+connection timeout plus the interval. A successful attempt returns before
+sleeping, so the extra interval applies only to failed waits.
+
+The authentication gate computes one absolute deadline when it starts, gives
+each probe the remaining budget as its own deadline, and never starts a probe
+once that budget is spent. It sleeps for the smaller of the five-second
+interval and the remaining budget. With the process-backed runners, a probe
+still running at the deadline is stopped, so the gate cannot overrun by a whole
+interval the way the TCP loop can. A runner that ignores per-call deadlines
+cannot be interrupted; the gate rejects a success it returns after the deadline
+but still has to wait for the call to return.
 
 ## Running the integration check
 

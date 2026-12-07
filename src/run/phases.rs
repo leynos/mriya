@@ -5,9 +5,8 @@
 //! makes that invariant reviewable in one place: no helper may return an error
 //! while leaving an instance running.
 
-use std::{fmt::Display, time::Instant};
+use std::{fmt::Display, io::Write as _, time::Instant};
 
-use shell_escape::unix::escape;
 use tokio::time::sleep;
 
 use super::{RunError, RunOrchestrator, RunPhase, RunRecorder, RunStop, VolumePhase};
@@ -15,7 +14,7 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
     run::record::InvocationTiming,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, create_cache_directories_command},
+    sync::{CommandRunner, RemoteCommandOutput, SyncError},
     teardown::append_teardown_note,
 };
 
@@ -55,6 +54,27 @@ fn invocation_status(
     }
 }
 
+/// What a completed cache mount settled.
+enum MountOutcome {
+    /// The volume is mounted, including when it already was.
+    Mounted,
+    /// The mount failed, which a run tolerates.
+    BestEffortFailure {
+        /// Status reported by the remote mount.
+        status: i32,
+        /// Trimmed stderr reported by the remote mount.
+        stderr: String,
+    },
+}
+
+/// Why the cache mount did not settle the volume's state.
+enum MountFailure {
+    /// SSH itself failed, so the remote mount's result is unknown.
+    Transport(String),
+    /// The mount call could not run.
+    Command(SyncError),
+}
+
 /// Why cloud-init polling did not finish.
 enum CloudInitFailure {
     /// A poll command could not run.
@@ -69,7 +89,7 @@ enum CloudInitFailure {
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -78,18 +98,44 @@ where
     pub(super) async fn wait_for_ready_or_destroy(
         &self,
         handle: &InstanceHandle,
+        request: &crate::backend::InstanceRequest,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
-        match self
-            .observe_async(PhaseKind::Bootstrap, self.backend.wait_for_ready(handle))
-            .await
-        {
-            Ok(net) => Ok(net),
-            Err(err) => {
-                let message = self.destroy_with_note(handle, &err, recorder).await;
-                Err(RunError::Wait {
-                    message,
-                    source: err,
+        let readiness = self
+            .observe_async(
+                PhaseKind::Bootstrap,
+                crate::bootstrap::wait_for_readiness(
+                    crate::bootstrap::BootstrapInputs {
+                        backend: &self.backend,
+                        syncer: &self.syncer,
+                        handle,
+                        readiness: self.access_readiness,
+                    },
+                    self.env.as_ref(),
+                ),
+            )
+            .await;
+        match readiness {
+            Ok(networking) => Ok(networking),
+            Err(stop) => {
+                let message = self
+                    .destroy_with_note(
+                        handle,
+                        request.volume_id.as_deref(),
+                        &stop.message,
+                        recorder,
+                    )
+                    .await;
+                Err(match stop.failure {
+                    crate::bootstrap::BootstrapFailure::Backend(source) => {
+                        RunError::Wait { message, source }
+                    }
+                    crate::bootstrap::BootstrapFailure::BackendTimeout => {
+                        RunError::BootstrapTimeout { message }
+                    }
+                    crate::bootstrap::BootstrapFailure::Authentication(source) => {
+                        RunError::SshReadiness { message, source }
+                    }
                 })
             }
         }
@@ -105,21 +151,75 @@ where
         phase: &VolumePhase<'_>,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
-        if phase.request.volume_id.is_some() {
-            // The observation ends before failure cleanup starts, so teardown
-            // is not attributed to the cache-restore phase.
-            let mounted = self.observe_sync(PhaseKind::CacheRestore, || {
-                self.mount_cache(phase.networking)
-            });
-            if let Err(err) = mounted {
-                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
-                return Err(RunError::Sync {
-                    message,
-                    source: err,
-                });
+        if phase.request.volume_id.is_none() {
+            return Ok(());
+        }
+        self.observer
+            .observe(crate::bench::observe::Observation::PhaseStarted(
+                PhaseKind::CacheRestore,
+            ));
+        let started = Instant::now();
+        let mounted = self.mount_cache_outcome(phase.networking);
+        let duration = started.elapsed();
+        match &mounted {
+            Ok(MountOutcome::Mounted) => {
+                self.observer
+                    .observe(crate::bench::observe::Observation::PhaseFinished {
+                        phase: PhaseKind::CacheRestore,
+                        duration,
+                        succeeded: true,
+                    });
+            }
+            Ok(MountOutcome::BestEffortFailure { status, stderr }) => {
+                let reason = if stderr.is_empty() {
+                    format!("cache mount exited with status {status}")
+                } else {
+                    format!("cache mount exited with status {status}: {stderr}")
+                };
+                self.observer
+                    .observe(crate::bench::observe::Observation::PhaseUnverified {
+                        phase: PhaseKind::CacheRestore,
+                        duration,
+                        reason: &reason,
+                    });
+            }
+            Err(_) => {
+                self.observer
+                    .observe(crate::bench::observe::Observation::PhaseFinished {
+                        phase: PhaseKind::CacheRestore,
+                        duration,
+                        succeeded: false,
+                    });
             }
         }
-        Ok(())
+        match mounted {
+            Ok(_) => Ok(()),
+            Err(MountFailure::Command(err)) => {
+                let message = self
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &err,
+                        recorder,
+                    )
+                    .await;
+                Err(RunError::Sync {
+                    message,
+                    source: err,
+                })
+            }
+            Err(MountFailure::Transport(message)) => {
+                let cleaned = self
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &message,
+                        recorder,
+                    )
+                    .await;
+                Err(RunError::CacheMount { message: cleaned })
+            }
+        }
     }
 
     /// Syncs the workspace to `dest`, destroying the instance if that fails.
@@ -135,9 +235,11 @@ where
     ) -> Result<(), RunError<B::Error>> {
         let synced = self.observe_sync(PhaseKind::Sync, || {
             if phase.sync_exact {
-                self.syncer.sync_exact(phase.source, dest)
+                self.syncer
+                    .sync_exact_with_env(phase.source, dest, self.env.as_ref())
             } else {
-                self.syncer.sync(phase.source, dest)
+                self.syncer
+                    .sync_with_env(phase.source, dest, self.env.as_ref())
             }
         });
         match synced {
@@ -148,7 +250,14 @@ where
                 Ok(())
             }
             Err(err) => {
-                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                let message = self
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &err,
+                        recorder,
+                    )
+                    .await;
                 Err(RunError::Sync {
                     message,
                     source: err,
@@ -172,8 +281,11 @@ where
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
         let started_at = self.clock.now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
-            self.syncer
-                .run_remote(phase.networking, phase.remote_command)
+            self.syncer.run_remote_with_env(
+                phase.networking,
+                phase.remote_command,
+                self.env.as_ref(),
+            )
         });
         let finished_at = self.clock.now_rfc3339();
         match result {
@@ -202,7 +314,14 @@ where
                     });
                     active.record_invocation(invocation);
                 }
-                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                let message = self
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &err,
+                        recorder,
+                    )
+                    .await;
                 Err(RunError::Remote {
                     message,
                     source: err,
@@ -211,57 +330,21 @@ where
         }
     }
 
-    /// Mounts the cache volume via SSH and creates cache subdirectories.
-    ///
-    /// The mount command is idempotent: it creates the mount point directory
-    /// and attempts to mount `/dev/vdb`. The mount itself is best-effort
-    /// because the command uses `|| true` for graceful degradation. Only SSH
-    /// execution failures are surfaced as errors.
-    ///
-    /// When `create_cache_directories` is enabled in the sync configuration,
-    /// the cache subdirectories are created after mounting so that language
-    /// toolchains can write immediately.
-    ///
-    /// For example, with cache directories enabled and the path already a
-    /// mount point, `/mnt/mriya-cache/npm` and its siblings are created before
-    /// the remote command runs, so a toolchain usually does not have to create
-    /// them itself.
-    ///
-    /// Creation is only *attempted*, never guaranteed. The guard
-    /// `mountpoint -q` tests whether the path *is* a mount point rather than
-    /// whether this mount attempt succeeded, so an earlier mount can satisfy
-    /// it; when the path is not a mount point at all, nothing is attempted.
-    /// The creation command itself ends in `2>/dev/null || true`, so a
-    /// read-only or full filesystem also leaves no directories without failing
-    /// the run. A toolchain must therefore cope with their absence.
-    fn mount_cache(&self, networking: &InstanceNetworking) -> Result<(), SyncError> {
-        let config = self.syncer.config();
-        let mount_path = &config.volume_mount_path;
-        let escaped_mount_path = escape(mount_path.as_str().into());
-
-        let mkdir_cache_dirs = if config.create_cache_directories {
-            format!(
-                " && if mountpoint -q {path} 2>/dev/null; then {create_dirs}; fi",
-                path = escaped_mount_path,
-                create_dirs = create_cache_directories_command(mount_path)
-            )
-        } else {
-            String::new()
-        };
-
-        let mount_command = format!(
-            concat!(
-                "sudo mkdir -p {path} && ",
-                "sudo mount /dev/vdb {path} 2>/dev/null || true"
-            ),
-            path = escaped_mount_path
-        );
-
-        let full_command = format!("{mount_command}{mkdir_cache_dirs}");
-
-        self.syncer
-            .run_remote_raw(networking, &full_command)
-            .map(|_| ())
+    /// Mounts the cache volume via SSH and classifies the completed call.
+    fn mount_cache_outcome(
+        &self,
+        networking: &InstanceNetworking,
+    ) -> Result<MountOutcome, MountFailure> {
+        match self.syncer.mount_cache(networking, self.env.as_ref()) {
+            Ok(crate::sync::CacheMountOutcome::Mounted) => Ok(MountOutcome::Mounted),
+            Ok(crate::sync::CacheMountOutcome::TolerableFailure { status, stderr }) => {
+                Ok(MountOutcome::BestEffortFailure { status, stderr })
+            }
+            Ok(crate::sync::CacheMountOutcome::TransportFailure(failure)) => {
+                Err(MountFailure::Transport(failure.to_string()))
+            }
+            Err(err) => Err(MountFailure::Command(err)),
+        }
     }
 
     /// Polls for cloud-init's `boot-finished` marker until it appears or the
@@ -296,7 +379,14 @@ where
             Ok(()) => Ok(()),
             Err(CloudInitFailure::Command(err)) => {
                 let stopped_at_deadline = matches!(&err, SyncError::DeadlineExceeded { .. });
-                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                let message = self
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &err,
+                        recorder,
+                    )
+                    .await;
                 if stopped_at_deadline {
                     Err(RunStop::Expired.into_error(message))
                 } else {
@@ -312,21 +402,36 @@ where
                     self.cloud_init_wait_timeout.as_secs()
                 );
                 let message = self
-                    .destroy_with_note(phase.handle, &timeout_message, recorder)
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &timeout_message,
+                        recorder,
+                    )
                     .await;
                 Err(RunError::ProvisioningTimeout { message })
             }
             Err(CloudInitFailure::Stopped(stop)) => {
                 let stop_message = stop.message("during the cloud-init wait");
                 let message = self
-                    .destroy_with_note(phase.handle, &stop_message, recorder)
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &stop_message,
+                        recorder,
+                    )
                     .await;
                 Err(stop.into_error(message))
             }
             Err(CloudInitFailure::WrapperFailed) => {
                 let reason = crate::run::error::WRAPPER_FAILED_REASON;
                 let message = self
-                    .destroy_with_note(phase.handle, &reason, recorder)
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &reason,
+                        recorder,
+                    )
                     .await;
                 Err(RunError::WrapperFailed { message })
             }
@@ -349,7 +454,11 @@ where
             if let Some(stop) = self.gate.stop() {
                 return Err(CloudInitFailure::Stopped(stop));
             }
-            if cloud_init_finished(self.syncer.run_remote(networking, &command))? {
+            if cloud_init_finished(self.syncer.run_remote_with_env(
+                networking,
+                &command,
+                self.env.as_ref(),
+            ))? {
                 return Ok(());
             }
             sleep(self.cloud_init_poll_interval).await;
@@ -358,38 +467,55 @@ where
         Err(CloudInitFailure::Timeout)
     }
 
-    /// Destroys the instance and returns `err` as text, with a note appended
-    /// when the teardown also fails.
+    /// Tears down the instance and returns `err` as text, with a note appended
+    /// when the detach or teardown also fails.
     ///
-    /// For example, `destroy` failing yields `"<err> (teardown also failed:
-    /// ...)"` rather than discarding the original error.
+    /// The cache volume is detached before the destroy, because deleting an
+    /// instance can delete an attached volume. A failed detach retains the
+    /// instance and reports that the cache was not confirmed detached.
+    ///
+    /// For example, a destroy with no cache volume appends
+    /// `" (teardown also failed: the instance may still exist)"` when the
+    /// provider does not confirm the instance is gone.
     pub(super) async fn destroy_with_note<E: Display>(
         &self,
         handle: &InstanceHandle,
+        volume_id: Option<&str>,
         err: &E,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> String {
-        // Cleanup after a failure is still teardown work, so the observer sees
-        // its cost on every path rather than only on a clean run.
-        let teardown_error = self
-            .observe_async(PhaseKind::Teardown, self.backend.destroy(handle.clone()))
-            .await
-            .err();
-        // Provider text can quote a request or a response and must not reach
-        // the manifest, so it is reported on stderr and the manifest carries
-        // only a fixed note that the resource may remain.
-        if let Some(failure) = &teardown_error {
-            use std::io::Write as _;
+        self.observer
+            .observe(crate::bench::observe::Observation::PhaseStarted(
+                PhaseKind::Teardown,
+            ));
+        let started = Instant::now();
+        let cleanup =
+            crate::bootstrap::detach_and_destroy(&self.backend, handle, volume_id, err.to_string())
+                .await;
+        self.observer
+            .observe(crate::bench::observe::Observation::PhaseFinished {
+                phase: PhaseKind::Teardown,
+                duration: started.elapsed(),
+                succeeded: cleanup.confirmed,
+            });
+        if !cleanup.confirmed {
             drop(writeln!(
                 std::io::stderr(),
-                "mriya: instance teardown failed: {failure}"
+                "mriya: instance cleanup failed: {message}",
+                message = cleanup.message
             ));
         }
-        let note = teardown_error
-            .as_ref()
-            .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+        let note = (!cleanup.confirmed).then(|| {
+            if cleanup.message.contains("cache detach failed") {
+                String::from(
+                    " (cache detach failed; detachment could not be confirmed, so the instance was retained)",
+                )
+            } else {
+                String::from(crate::run::error::TEARDOWN_FAILED_NOTE)
+            }
+        });
         if let Some(active) = recorder {
-            active.record_teardown(teardown_error.is_none(), note.clone(), self.clock);
+            active.record_teardown(cleanup.confirmed, note.clone(), self.clock);
         }
         append_teardown_note(err.to_string(), note.as_ref())
     }

@@ -4,7 +4,7 @@
 //! needs both halves as separate steps. The ordinary `execute_observed` path
 //! keeps them together.
 
-use super::{ObservedRun, RunError, RunInputs, RunOrchestrator, RunPhase, RunRecorder, probe_host};
+use super::{ObservedRun, RunError, RunInputs, RunOrchestrator, RunPhase, RunRecorder};
 use crate::{
     backend::{Backend, InstanceHandle},
     bench::record::PhaseKind,
@@ -13,7 +13,7 @@ use crate::{
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -29,6 +29,26 @@ where
     /// Returns [`RunError`] for the same reasons [`RunOrchestrator::execute`]
     /// does.
     pub async fn execute_phases(
+        &self,
+        request: &crate::backend::InstanceRequest,
+        source: &camino::Utf8Path,
+        remote_command: &str,
+    ) -> Result<(InstanceHandle, ObservedRun), RunError<B::Error>> {
+        self.execute_phases_inputs(&RunInputs {
+            request,
+            source,
+            remote_command,
+            staged: false,
+        })
+        .await
+    }
+
+    /// Runs the phases from an explicit [`RunInputs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`RunOrchestrator::execute_phases`].
+    pub async fn execute_phases_inputs(
         &self,
         inputs: &RunInputs<'_>,
     ) -> Result<(InstanceHandle, ObservedRun), RunError<B::Error>> {
@@ -60,6 +80,7 @@ where
             let message = self
                 .destroy_with_note(
                     &handle,
+                    inputs.request.volume_id.as_deref(),
                     &stop.message("after provisioning"),
                     recorder.as_deref_mut(),
                 )
@@ -67,7 +88,7 @@ where
             return Err(stop.into_error(message));
         }
         let networking = self
-            .wait_for_ready_or_destroy(&handle, recorder.as_deref_mut())
+            .wait_for_ready_or_destroy(&handle, inputs.request, recorder.as_deref_mut())
             .await?;
         // Readiness is a fact the moment the wait succeeds, so it is recorded
         // before a stop check or the probe can delay it.
@@ -79,6 +100,7 @@ where
             let message = self
                 .destroy_with_note(
                     &handle,
+                    inputs.request.volume_id.as_deref(),
                     &stop.message("after readiness"),
                     recorder.as_deref_mut(),
                 )
@@ -86,7 +108,8 @@ where
             return Err(stop.into_error(message));
         }
         if let Some(active) = recorder.as_deref_mut() {
-            let probe = probe_host(&self.syncer, &networking);
+            let probe =
+                crate::sync::probe_host_with_env(&self.syncer, &networking, self.env.as_ref());
             active.record_host(&probe);
         }
         let phase = RunPhase {

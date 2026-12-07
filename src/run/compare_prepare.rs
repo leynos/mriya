@@ -23,7 +23,7 @@ use crate::{
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -64,7 +64,12 @@ where
     ) -> Result<(), RunError<B::Error>> {
         if let Err(err) = self.prepare_arm_targets(resources) {
             let message = self
-                .destroy_with_note(resources.handle, &err, Some(&mut *recorder))
+                .destroy_with_note(
+                    resources.handle,
+                    resources.request.volume_id.as_deref(),
+                    &err,
+                    Some(&mut *recorder),
+                )
                 .await;
             return Err(RunError::Sync {
                 message,
@@ -102,7 +107,12 @@ where
         };
         let stop_message = stop.message(stage);
         let message = self
-            .destroy_with_note(resources.handle, &stop_message, Some(&mut *recorder))
+            .destroy_with_note(
+                resources.handle,
+                resources.request.volume_id.as_deref(),
+                &stop_message,
+                Some(&mut *recorder),
+            )
             .await;
         Err(stop.into_error(message))
     }
@@ -114,12 +124,18 @@ where
         recorder: &mut RunRecorder<'_>,
     ) -> Result<(), RunError<B::Error>> {
         let remote_path = Utf8PathBuf::from(&self.syncer.config().remote_path);
-        if let Err(err) = self
-            .syncer
-            .ensure_remote_directory(resources.networking, &remote_path)
-        {
+        if let Err(err) = self.syncer.ensure_remote_directory_with_env(
+            resources.networking,
+            &remote_path,
+            self.env.as_ref(),
+        ) {
             let message = self
-                .destroy_with_note(resources.handle, &err, Some(&mut *recorder))
+                .destroy_with_note(
+                    resources.handle,
+                    resources.request.volume_id.as_deref(),
+                    &err,
+                    Some(&mut *recorder),
+                )
                 .await;
             return Err(RunError::Sync {
                 message,
@@ -135,11 +151,17 @@ where
                 .syncer
                 .arm_destination_for(resources.networking, &arm.name);
             let synced = self.observe_sync(PhaseKind::Sync, || {
-                self.syncer.sync_exact(arm.source.root(), &destination)
+                self.syncer
+                    .sync_exact_with_env(arm.source.root(), &destination, self.env.as_ref())
             });
             if let Err(err) = synced {
                 let message = self
-                    .destroy_with_note(resources.handle, &err, Some(&mut *recorder))
+                    .destroy_with_note(
+                        resources.handle,
+                        resources.request.volume_id.as_deref(),
+                        &err,
+                        Some(&mut *recorder),
+                    )
                     .await;
                 return Err(RunError::Sync {
                     message,

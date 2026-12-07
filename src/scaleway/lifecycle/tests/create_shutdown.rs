@@ -40,9 +40,9 @@ use crate::{
 async fn a_stopping_server_is_polled_until_stopped_before_deletion(
     mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    // The fixture's five-millisecond budget is too tight for a loopback stub
-    // on a loaded host; polling still happens at the fixture's one-millisecond
-    // interval, so the scenario keeps its meaning.
+    // This case exercises the polling loop, not the timeout branch. A five
+    // millisecond budget is too tight when the suite runs on a loaded host,
+    // so give the two scripted polls room while keeping the 1 ms interval.
     backend_fixture.wait_timeout = Duration::from_secs(2);
     let replies = vec![
         create_reply("running")?,
@@ -238,3 +238,5 @@ async fn a_server_that_disappears_during_shutdown_is_not_deleted(
     );
     Ok(())
 }
+// weave: run 'weave explain src/scaleway/lifecycle/tests/create_shutdown.rs' for per-hunk detail,
+// 'weave check' to verify your resolution

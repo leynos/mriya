@@ -111,6 +111,24 @@ replace such a volume, unset `SCW_DEFAULT_VOLUME_ID` and rerun
 configuration file, which discovery may place at an explicit path, a home
 dotfile, or `mriya.toml`.
 
+## Required configuration selectors and diagnostics
+
+A non-empty `MRIYA_CONFIG_PATH` is now a required selector. A missing,
+unreadable, malformed, or relative-to-missing file fails the load, even when a
+valid `mriya.toml` exists. Unset the variable, or set it to an empty value, to
+restore automatic discovery. A drive-relative selector also fails closed.
+
+`mriya init` refuses to write a selected path that is not valid UTF-8, reports
+the error, and leaves the project file untouched.
+
+Absent required keys are reported by the loader as
+`OrthoError::MissingRequiredValues`, listing `secret_key` and
+`default_project_id` with their environment and file routes. Update any script
+that matches the old message text.
+
+`ssh_identity_file` is optional. When it is absent, SSH uses its default key
+locations; blank values remain rejected.
+
 ## Runs are bounded by a maximum lifetime
 
 Every `mriya run` and `mriya compare` is now bounded by `max_lifetime_minutes`.
@@ -165,8 +183,10 @@ Three features arrive beside the lifetime bound:
 - `VolumeIdSource` is new: `None`, `File`, or
   `Environment { variable, value }`, where an empty `value` means the variable
   was present but blank.
-- `ConfigStoreError` gains `UnsupportedFormat { path, format }`; add a match
-  arm to exhaustive matches.
+- `ConfigStoreError` gains `UnsupportedFormat { path, format }`;
+  `Selection { message }`, for a failed explicit selector or a broken automatic
+  candidate that no layer superseded; and `NonUtf8Path`, for a selected path
+  the store cannot edit as UTF-8. Add match arms to exhaustive matches.
 - `InitError` gains `EnvironmentVolumeIdSource { variable, value }`,
   `BlankVolumeIdSource { variable }`,
   `FileVolumeAlreadyConfigured { volume_id }`, and
@@ -176,6 +196,40 @@ Three features arrive beside the lifetime bound:
 - New public re-exports: `VolumeIdSource`, `InitRequestInputs`,
   `InitCompositionError`, `VOLUME_ID_ENV_VAR`, `environment_volume_id`, and
   `request_from_loaded_config`.
+- `CommandRunner` gains `run_until(program, args, deadline)`. Its provided
+  default delegates to `run` and ignores the deadline, so existing
+  implementations compile unchanged; a runner that can bound its children
+  overrides it. `Syncer::run_remote_raw_until` exposes the same bound for one
+  raw SSH command.
+- `mriya::readiness` is new and is also re-exported at the crate root.
+  `AccessReadiness` carries the budget a workflow waits for authentication,
+  `AccessReadinessFailure` reports the attempt count, elapsed time and a
+  reason, and `DEFAULT_READINESS_BUDGET` is 300 seconds.
+  `Syncer::wait_for_authenticated_ssh` takes an `AccessReadiness` and returns
+  `AccessReadinessFailure`.
+- `SshReadinessPolicy`, `SshReadinessError`, and `SshReadinessTimeout` remain
+  in `mriya::sync` for callers that control the probe interval.
+  `Syncer::wait_for_authenticated_ssh_with_policy` exposes that adapter-level
+  policy, and `DEFAULT_SSH_READINESS_INTERVAL` and
+  `DEFAULT_SSH_READINESS_TIMEOUT` remain. `SshReadinessError::Command` gains
+  `attempts` and `elapsed` fields; add them to exhaustive matches.
+- `InitOrchestrator::new` is no longer a `const fn`. Both orchestrators gain
+  `with_ssh_readiness_policy(readiness)`, which takes an `AccessReadiness` and
+  replaces the default 300-second budget. The adapter supplies the five-second
+  probe interval. Both also gain `with_env(env)`, which injects the environment
+  used for `~/` identity expansion across every SSH and rsync call; the
+  constructors use `DefaultEnv`. `Syncer` gains `sync_with_env`,
+  `run_remote_with_env` and `run_remote_raw_with_env` beside the existing entry
+  points, which keep using `DefaultEnv`.
+- `SyncError::DeadlineExceeded` gains a `stop_note` field. Add it to exhaustive
+  matches and constructors.
+- `RunError` and `InitError` gain `BootstrapTimeout { message }` for a backend
+  readiness wait that outlives the shared budget. `RunError::SshReadiness` and
+  `InitError::SshReadiness` carry `source: AccessReadinessFailure`.
+  `RunError::CacheMount` keeps its `message` field only; the SSH status and
+  identity details stay inside the sync adapter and are rendered into that
+  message. Add match arms to exhaustive matches for the new variants.
+
 - `RemoteCommandOutput` gains a required `wrapper: WrapperOutcome` field, so
   every struct literal must set it. `WrapperOutcome` is new, with the variants
   `WorkloadFinished`, `DeadlineExceeded` and `WrapperFailed`, and is reachable
@@ -245,6 +299,25 @@ that records the volume-ID scan exception.
 
 ### Behaviour changes
 
+- `mriya run` and `mriya init` now require authentication, not just a listening
+  SSH port. After the TCP readiness wait they run `true` as the configured
+  `ssh_user`, presenting `ssh_identity_file` or SSH's default identities, and
+  retry every five seconds inside the remainder of a 300-second bootstrap
+  budget that starts before the backend readiness wait and caps that wait. A
+  readiness or mount failure attempts to detach a configured cache volume
+  before teardown; when the detach fails both `mriya run` and `mriya init`
+  retain the instance because detachment could not be confirmed. A host that
+  accepts TCP before its key is installed therefore no longer proceeds into
+  rsync and fails with `Permission denied (publickey)`. A timeout names the
+  user, host, port, identity, attempt count, and last status and stderr, and
+  attempts to destroy the instance or helper, including any teardown failure in
+  the returned error.
+- A cache mount that completes with a non-zero status below 255 remains
+  best-effort: the run continues without the cache and reports the
+  cache-restore phase as unverified with the status and stderr. Status 255 or a
+  missing status means the SSH call itself failed, so the run is aborted and
+  the orchestrator attempts to destroy the instance, including any teardown
+  failure in the error, rather than syncing over a broken connection.
 - A `~/` path with a `HOME` that is not valid UTF-8 is now an error rather than
   a lossily converted path. The message names the file and suggests an absolute
   path: an absolute `--cloud-init-file`, or an absolute `ssh_identity_file`.

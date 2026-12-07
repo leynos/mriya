@@ -23,7 +23,6 @@ use super::{
     build_syncer,
     current_directory,
     install_signal_stop,
-    request_deadline,
     staging_status,
     write_manifest,
 };
@@ -89,7 +88,7 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     // gate itself stays a pure value built from the declared deadline.
     let cancellation = Cancellation::new();
     install_signal_stop(&cancellation);
-    let gate = RunGate::new(request_deadline(&request)?, Some(cancellation));
+    let gate = RunGate::new(syncer.command_deadline(), Some(cancellation));
 
     let setup = RunSetup {
         backend,
@@ -140,7 +139,7 @@ async fn run_unrecorded(setup: RunSetup<'_>) -> Result<i32, CliError> {
         remote_command,
         staged: false,
     };
-    let output = orchestrator.execute(&inputs).await?;
+    let output = orchestrator.execute_inputs(&inputs).await?;
     output.exit_code.ok_or(CliError::MissingExitCode)
 }
 

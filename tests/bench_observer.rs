@@ -24,6 +24,9 @@ use mriya::{
     InstanceRequestBuilder,
     RunOrchestrator,
     SyncConfig,
+    VolumeBackend,
+    VolumeHandle,
+    VolumeRequest,
     backend::BackendFuture,
     bench::{
         observe::{Observation, RecordedObservation, RecordingObserver, RunObserver},
@@ -40,6 +43,9 @@ enum ScriptedError {
     /// Raised when the scenario asked teardown to fail.
     #[error("scripted teardown failure")]
     Teardown,
+    /// Raised if a run test ever asks the backend to create a volume.
+    #[error("scripted backend does not create volumes")]
+    VolumeUnsupported,
 }
 
 /// A backend that succeeds at everything, for the happy-path scenarios.
@@ -223,7 +229,7 @@ fn run_once(
     };
     let result = runtime.block_on(async {
         orchestrator
-            .execute(&mriya::RunInputs {
+            .execute_inputs(&mriya::RunInputs {
                 request: &request,
                 source: &fixture.source,
                 remote_command: "cargo test",
@@ -238,8 +244,10 @@ fn run_once(
 #[test]
 fn a_complete_run_reports_every_phase_in_order() {
     let fixture = fixture().expect("a fixture");
-    // rsync and the remote command each consume a scripted status.
-    let (result, observer) = run_once(&fixture, ScriptedBackend::default(), [0, 0], None);
+    // The authenticated readiness probe, rsync, and the remote command each
+    // consume a scripted status. The probe belongs to the Bootstrap phase, so
+    // it must not add a phase of its own.
+    let (result, observer) = run_once(&fixture, ScriptedBackend::default(), [0, 0, 0], None);
     result.expect("the run should succeed");
 
     assert_eq!(
@@ -258,11 +266,12 @@ fn a_complete_run_reports_every_phase_in_order() {
 #[test]
 fn a_mounted_cache_is_reported_as_the_cache_restore_phase() {
     let fixture = fixture().expect("a fixture");
-    // The mount call, rsync, and the remote command each consume a status.
+    // The readiness probe, mount, rsync, and remote command each consume a
+    // status.
     let (result, observer) = run_once(
         &fixture,
         ScriptedBackend::default(),
-        [0, 0, 0],
+        [0, 0, 0, 0],
         Some("vol-1"),
     );
     result.expect("the run should succeed");
@@ -282,7 +291,7 @@ fn a_failed_teardown_is_reported_as_a_failed_phase() {
         ScriptedBackend {
             fail_teardown: true,
         },
-        [0, 0],
+        [0, 0, 0],
         None,
     );
     assert!(result.is_err(), "the teardown failure must surface");
@@ -306,9 +315,10 @@ fn a_failed_teardown_is_reported_as_a_failed_phase() {
 #[test]
 fn the_default_observer_changes_nothing_about_the_result() {
     let fixture = fixture().expect("a fixture");
-    // The rsync call and the remote command each consume a scripted status.
+    // The readiness probe, the rsync call, and the remote command each consume
+    // a scripted status.
     let syncer =
-        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0])).expect("a syncer");
+        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0, 0])).expect("a syncer");
     let orchestrator = RunOrchestrator::new(ScriptedBackend::default(), syncer);
 
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -316,7 +326,7 @@ fn the_default_observer_changes_nothing_about_the_result() {
     let result = runtime
         .block_on(async {
             orchestrator
-                .execute(&mriya::RunInputs {
+                .execute_inputs(&mriya::RunInputs {
                     request: &request,
                     source: &fixture.source,
                     remote_command: "cargo test",
@@ -331,10 +341,10 @@ fn the_default_observer_changes_nothing_about_the_result() {
 #[test]
 fn a_hook_that_exits_non_zero_fails_the_run() {
     let fixture = fixture().expect("a fixture");
-    // rsync succeeds, the pre-workload hook exits 1, and the workload would
-    // succeed if it ran.
+    // The readiness probe succeeds, rsync succeeds, the pre-workload hook exits
+    // 1, and the workload would succeed if it ran.
     let syncer =
-        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 1, 0])).expect("a syncer");
+        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0, 1, 0])).expect("a syncer");
     let orchestrator =
         RunOrchestrator::new(ScriptedBackend::default(), syncer).with_pre_workload_command("probe");
 
@@ -342,7 +352,7 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
     let request = request(None).expect("a valid instance request");
     let result = runtime.block_on(async {
         orchestrator
-            .execute(&mriya::RunInputs {
+            .execute_inputs(&mriya::RunInputs {
                 request: &request,
                 source: &fixture.source,
                 remote_command: "cargo test",
@@ -356,58 +366,19 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
     );
 }
 
-#[test]
-fn every_run_error_explains_itself() {
-    use mriya::RunError;
+impl VolumeBackend for ScriptedBackend {
+    fn create_volume<'a>(
+        &'a self,
+        _request: &'a VolumeRequest,
+    ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
+        Box::pin(async { Err(ScriptedError::VolumeUnsupported) })
+    }
 
-    let sync = SyncError::MissingSource {
-        path: Utf8PathBuf::from("/missing"),
-    };
-    let cases: Vec<(RunError<ScriptedError>, &str)> = vec![
-        (
-            RunError::Provision(ScriptedError::Teardown),
-            "failed to create instance",
-        ),
-        (
-            RunError::Wait {
-                message: String::from("not ready"),
-                source: ScriptedError::Teardown,
-            },
-            "did not become ready",
-        ),
-        (
-            RunError::Provisioning {
-                message: String::from("provisioning"),
-                source: sync.clone(),
-            },
-            "did not complete",
-        ),
-        (
-            RunError::ProvisioningTimeout {
-                message: String::from("timed out"),
-            },
-            "did not complete",
-        ),
-        (
-            RunError::Sync {
-                message: String::from("sync"),
-                source: sync.clone(),
-            },
-            "sync failed",
-        ),
-        (
-            RunError::Remote {
-                message: String::from("remote"),
-                source: sync,
-            },
-            "remote command failed",
-        ),
-        (
-            RunError::Teardown(ScriptedError::Teardown),
-            "failed to destroy instance",
-        ),
-    ];
-    for (error, needle) in cases {
-        assert!(error.to_string().contains(needle), "{error}");
+    fn detach_volume<'a>(
+        &'a self,
+        _handle: &'a InstanceHandle,
+        _volume_id: &'a str,
+    ) -> BackendFuture<'a, (), Self::Error> {
+        Box::pin(async { Ok(()) })
     }
 }

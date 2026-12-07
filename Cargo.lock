@@ -413,9 +413,9 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "4.6.9"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "844c5c0b65be192cb68d570cca1b21a6444431d24e39c084dc0336177015337c"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -455,9 +455,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1986,9 +1986,9 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "ortho_config"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f461a88d7d08b164a74d455bf0c9af9c5f282358c3013f132ed02996fdba445"
+checksum = "9bcc5c13540e5fb4a505900a4ec100ab90bab22e014ddf9430ac62770124c434"
 dependencies = [
  "camino",
  "cap-std",
@@ -2014,9 +2014,9 @@ dependencies = [
 
 [[package]]
 name = "ortho_config_macros"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c757603b8a90d461af03fff6717ec84bbd4ef5e5f9582f2688d5dfcd6a587850"
+checksum = "b5e0862ada610b73db490b8b5cc76ae8cd6b33527a0b174a723c679c736f0b80"
 dependencies = [
  "heck",
  "ortho_l10n",
@@ -2029,9 +2029,9 @@ dependencies = [
 
 [[package]]
 name = "ortho_l10n"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a62dcd5f05b830dfca629d04878c4cf436fb31e7901c9163dbed556e8d7ad812"
+checksum = "703022936d14171abe703734016f052b9401f32f4b5a1b89baf468b8e49c2860"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",

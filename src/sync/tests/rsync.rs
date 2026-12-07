@@ -1,75 +1,196 @@
 //! Tests for rsync argument construction and sync behaviour.
 
+use std::ffi::OsString;
+
 use camino::Utf8Path;
 use rstest::rstest;
 use tempfile::TempDir;
 
-use super::{
-    super::{syncer::RsyncFilter, *},
-    fixtures::{base_config, networking},
-};
+use super::{super::*, fixtures::base_config};
 use crate::test_support::ScriptedRunner;
 
+/// The options every sync passes before its operands.
+const COMMON_OPTIONS: [&str; 5] = [
+    "-az",
+    "--delete",
+    "--filter=:- .gitignore",
+    "--exclude",
+    ".git/",
+];
+
+/// Builds the complete local argv the builder must produce.
+fn expected_local_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
+    COMMON_OPTIONS
+        .into_iter()
+        .map(OsString::from)
+        .chain([
+            OsString::from("--"),
+            OsString::from(format!("{source}/")),
+            OsString::from(destination),
+        ])
+        .collect()
+}
+
+/// Builds the complete remote argv for the deterministic base configuration.
+///
+/// The base configuration carries no identity file, so the remote shell holds
+/// only the port and the two fixed options and no `HOME` lookup can vary it.
+fn expected_remote_args(source: &Utf8Path, destination: &str) -> Vec<OsString> {
+    COMMON_OPTIONS
+        .into_iter()
+        .map(OsString::from)
+        .chain([
+            OsString::from("--rsh"),
+            OsString::from(concat!(
+                "\"ssh\" \"-p\" \"2222\" \"-o\" \"BatchMode=yes\" ",
+                "\"-o\" \"StrictHostKeyChecking=no\" ",
+                "\"-o\" \"UserKnownHostsFile=/dev/null\"",
+            )),
+            OsString::from("--"),
+            OsString::from(format!("{source}/")),
+            OsString::from(destination),
+        ])
+        .collect()
+}
+
+/// A syncer whose remote shell does not depend on the process environment.
+fn syncer_without_identity(base_config: SyncConfig) -> Syncer<ScriptedRunner> {
+    let config = SyncConfig {
+        ssh_identity_file: None,
+        ..base_config
+    };
+    Syncer::new(config, ScriptedRunner::new()).expect("config should validate")
+}
+
+fn utf8_temp_dir() -> (TempDir, Utf8PathBuf) {
+    let dir = TempDir::new().expect("temp dir");
+    let path = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+    (dir, path)
+}
+
 #[rstest]
-fn build_rsync_args_remote_includes_gitignore_filter(base_config: SyncConfig) {
-    let runner = ScriptedRunner::new();
-    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+fn build_rsync_args_local_pins_complete_argv(base_config: SyncConfig) {
+    let syncer = syncer_without_identity(base_config);
+    let (_source_dir, source) = utf8_temp_dir();
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+
+    let args = syncer
+        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
+        .expect("args should build");
+
+    assert_eq!(
+        args,
+        expected_local_args(&source, "/tmp/dst"),
+        "the local argv must keep every option before the terminator"
+    );
+}
+
+#[rstest]
+fn build_rsync_args_remote_pins_complete_argv(base_config: SyncConfig) {
+    let syncer = syncer_without_identity(base_config);
+    let (_source_dir, source) = utf8_temp_dir();
     let destination = SyncDestination::Remote {
         user: String::from("ubuntu"),
         host: String::from("1.2.3.4"),
         port: 2222,
         path: Utf8PathBuf::from("/remote"),
     };
-    let source_dir = TempDir::new().expect("temp dir");
-    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
+
     let args = syncer
-        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
+        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
         .expect("args should build");
 
-    let args_strs: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    assert!(args_strs.contains(&String::from("--filter=:- .gitignore")));
-    assert!(args_strs.contains(&String::from("--exclude")));
-    assert!(args_strs.contains(&String::from(".git/")));
-    assert!(
-        args_strs.iter().any(|arg| arg.starts_with("--rsh")),
-        "expected --rsh wrapper"
-    );
-    let rsh = args_strs
-        .windows(2)
-        .find(|pair| pair.first().is_some_and(|arg| arg == "--rsh"))
-        .and_then(|pair| pair.get(1));
-    assert!(
-        rsh.is_some_and(|value| {
-            value.contains("'ssh'") && value.contains("'-p'") && value.contains("'2222'")
-        }),
-        "expected the rsync-quoted ssh command with its port: {args_strs:?}"
+    assert_eq!(
+        args,
+        expected_remote_args(&source, "ubuntu@1.2.3.4:/remote"),
+        "the remote argv must place -- after the --rsh value and before both operands"
     );
 }
 
+/// A cwd-relative source whose name begins with `-e` must reach rsync as an
+/// operand, not as the `-e`/`--rsh` option.
 #[rstest]
-fn build_rsync_args_local_omits_remote_shell(base_config: SyncConfig) {
-    let runner = ScriptedRunner::new();
-    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+fn build_rsync_args_terminates_options_before_option_shaped_source(base_config: SyncConfig) {
+    let source_dir = tempfile::Builder::new()
+        .prefix("-e")
+        .tempdir_in(".")
+        .expect("cwd-relative temp dir");
+    let name = source_dir
+        .path()
+        .file_name()
+        .expect("temp dir has a name")
+        .to_str()
+        .expect("temp dir name is UTF-8")
+        .to_owned();
+    let source = Utf8PathBuf::from(&name);
+    assert!(
+        source.is_dir(),
+        "the fixture must exist relative to the process working directory"
+    );
+
+    let syncer = syncer_without_identity(base_config);
     let destination = SyncDestination::Local {
         path: Utf8PathBuf::from("/tmp/dst"),
     };
-    let source_dir = TempDir::new().expect("temp dir");
-    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
     let args = syncer
-        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
+        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
         .expect("args should build");
-    let args_strs: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    assert!(
-        !args_strs.iter().any(|arg| arg.starts_with("--rsh")),
-        "local sync should not set --rsh"
+
+    let terminator = args
+        .len()
+        .checked_sub(3)
+        .expect("the argv ends with --, the source and the destination");
+    assert_eq!(
+        args.get(terminator),
+        Some(&OsString::from("--")),
+        "the terminator must be third-last: {args:?}"
     );
-    assert_eq!(args_strs.last().map(String::as_str), Some("/tmp/dst"));
+    assert_eq!(
+        args.get(terminator + 1),
+        Some(&OsString::from(format!("{name}/"))),
+        "the option-shaped source must be second-last: {args:?}"
+    );
+    let leading = args
+        .get(..terminator)
+        .expect("the terminator is inside the argv");
+    assert!(
+        !leading
+            .iter()
+            .any(|arg| arg.to_string_lossy().contains(&name)),
+        "no option may carry the source name: {args:?}"
+    );
+}
+
+/// A destination that begins with `-` must also follow the terminator; the
+/// builder does not require the destination to exist.
+#[rstest]
+fn build_rsync_args_keeps_option_shaped_destination_after_terminator(base_config: SyncConfig) {
+    let syncer = syncer_without_identity(base_config);
+    let (_source_dir, source) = utf8_temp_dir();
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("-edest"),
+    };
+
+    let args = syncer
+        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
+        .expect("args should build");
+
+    assert_eq!(
+        args.last(),
+        Some(&OsString::from("-edest")),
+        "the option-shaped destination must be the final operand: {args:?}"
+    );
+    let terminator = args
+        .len()
+        .checked_sub(3)
+        .expect("the argv ends with --, the source and the destination");
+    assert_eq!(
+        args.get(terminator),
+        Some(&OsString::from("--")),
+        "the destination must sit after the terminator: {args:?}"
+    );
 }
 
 #[rstest]
@@ -104,212 +225,4 @@ fn sync_succeeds_on_zero_status(base_config: SyncConfig) {
         path: Utf8PathBuf::from("/tmp/dst"),
     };
     assert!(syncer.sync(Utf8Path::new("/"), &destination).is_ok());
-}
-
-#[rstest]
-#[case::local(false)]
-#[case::remote(true)]
-fn exact_sync_drops_the_gitignore_filter(#[case] remote: bool) {
-    let runner = ScriptedRunner::new();
-    let syncer = Syncer::new(base_config(), runner).expect("config should validate");
-    let destination = if remote {
-        SyncDestination::Remote {
-            user: String::from("ubuntu"),
-            host: String::from("1.2.3.4"),
-            port: 22,
-            path: Utf8PathBuf::from("/remote/path/arm"),
-        }
-    } else {
-        SyncDestination::Local {
-            path: Utf8PathBuf::from("/tmp/dst"),
-        }
-    };
-    let source_dir = TempDir::new().expect("temp dir");
-    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
-    let args = syncer
-        .build_rsync_args(&source, &destination, RsyncFilter::Exact)
-        .expect("args should build");
-    let args_strs: Vec<String> = args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-
-    assert!(
-        !args_strs.iter().any(|arg| arg.contains("--filter")),
-        "the staged tree must not be filtered again: {args_strs:?}"
-    );
-    assert!(args_strs.iter().any(|arg| arg == "--delete"));
-    assert!(args_strs.iter().any(|arg| arg == "--checksum"));
-    assert!(args_strs.iter().any(|arg| arg == ".git/"));
-    assert!(
-        !args_strs.iter().any(|arg| arg == "--mkpath"),
-        "the remote path is created separately: {args_strs:?}"
-    );
-    if remote {
-        assert!(args_strs.iter().any(|arg| arg == "--rsh"));
-    } else {
-        assert!(!args_strs.iter().any(|arg| arg == "--rsh"));
-    }
-}
-
-#[test]
-fn ensuring_a_remote_directory_sends_mkdir_p() {
-    let runner = ScriptedRunner::new();
-    runner.push_success();
-    let syncer = Syncer::new(base_config(), runner.clone()).expect("config should validate");
-
-    syncer
-        .ensure_remote_directory(&networking(), Utf8Path::new("/remote/path"))
-        .expect("the directory command should run");
-
-    let invocation = runner
-        .invocations()
-        .into_iter()
-        .next()
-        .expect("the ssh invocation");
-    let payload = invocation
-        .args
-        .last()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .expect("the remote payload");
-    assert!(payload.contains("mkdir -p -- /remote/path"), "{payload}");
-}
-
-#[test]
-fn a_failed_remote_directory_creation_is_an_error() {
-    let runner = ScriptedRunner::new();
-    runner.push_output(Some(1), "", "not a directory");
-    let syncer = Syncer::new(base_config(), runner).expect("config should validate");
-
-    let error = syncer
-        .ensure_remote_directory(&networking(), Utf8Path::new("/remote/path"))
-        .expect_err("a failed mkdir must fail");
-
-    assert!(error.to_string().contains("mkdir"), "{error}");
-    assert!(error.to_string().contains("not a directory"), "{error}");
-}
-
-/// A destination that begins with `-` must follow the operand terminator.
-///
-/// Without `--`, rsync reads such a path as an option and can exit zero
-/// without transferring anything, which would make the recorded digest
-/// describe a tree that never reached the instance.
-#[test]
-fn an_option_shaped_destination_follows_the_terminator() {
-    let runner = ScriptedRunner::new();
-    let syncer = Syncer::new(base_config(), runner).expect("config should validate");
-    let source_dir = TempDir::new().expect("temp dir");
-    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
-    let destination = SyncDestination::Local {
-        path: Utf8PathBuf::from("-edest"),
-    };
-
-    let args = syncer
-        .build_rsync_args(&source, &destination, RsyncFilter::Exact)
-        .expect("args should build");
-    let suffix = args
-        .iter()
-        .skip_while(|arg| arg.to_string_lossy() != "--")
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        suffix,
-        vec![
-            String::from("--"),
-            format!("{source}/"),
-            String::from("-edest")
-        ],
-        "nothing may follow the terminator except the two paths: {args:?}"
-    );
-}
-
-/// A remote transfer must put its operand terminator immediately before the
-/// paths, after `--rsh` and its value.
-#[test]
-fn a_remote_transfer_terminates_options_after_the_remote_shell() {
-    let runner = ScriptedRunner::new();
-    let syncer = Syncer::new(base_config(), runner).expect("config should validate");
-    let source_dir = TempDir::new().expect("temp dir");
-    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
-    let destination = SyncDestination::Remote {
-        user: String::from("ubuntu"),
-        host: String::from("1.2.3.4"),
-        port: 22,
-        path: Utf8PathBuf::from("/remote/path"),
-    };
-
-    let args = syncer
-        .build_rsync_args(&source, &destination, RsyncFilter::Exact)
-        .expect("args should build");
-    let values = args
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-
-    let rsh_index = values
-        .iter()
-        .position(|arg| arg == "--rsh")
-        .expect("the remote shell flag");
-    assert_eq!(
-        values.get(rsh_index + 2).map(String::as_str),
-        Some("--"),
-        "the terminator must follow the remote shell value: {values:?}"
-    );
-}
-
-/// Builds one remote transfer with `config` and returns its `--rsh` value.
-fn remote_shell_value(config: SyncConfig) -> String {
-    let runner = ScriptedRunner::new();
-    let syncer = Syncer::new(config, runner).expect("config should validate");
-    let destination = SyncDestination::Remote {
-        user: String::from("ubuntu"),
-        host: String::from("1.2.3.4"),
-        port: 22,
-        path: Utf8PathBuf::from("/remote/path"),
-    };
-    let source_dir = TempDir::new().expect("temp dir");
-    let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
-    let args = syncer
-        .build_rsync_args(&source, &destination, RsyncFilter::GitIgnore)
-        .expect("args should build");
-    args.windows(2)
-        .find(|pair| {
-            pair.first()
-                .is_some_and(|arg| arg.to_string_lossy() == "--rsh")
-        })
-        .and_then(|pair| pair.get(1))
-        .map(|value| value.to_string_lossy().into_owned())
-        .expect("the remote shell value")
-}
-
-#[test]
-fn the_remote_shell_quotes_an_identity_path_with_spaces() {
-    let mut config = base_config();
-    config.ssh_identity_file = Some(String::from("/home/user/My Keys/id_ed25519"));
-
-    let rsh = remote_shell_value(config);
-
-    assert!(
-        rsh.contains("'/home/user/My Keys/id_ed25519'"),
-        "the identity path must stay one shell word: {rsh}"
-    );
-}
-
-#[test]
-fn the_remote_shell_uses_rsync_quoting_for_the_program_and_apostrophes() {
-    let mut config = base_config();
-    config.ssh_bin = String::from("/opt/My Keys/ssh");
-    config.ssh_identity_file = Some(String::from("/home/O'Brien/id_ed25519"));
-
-    let rsh = remote_shell_value(config);
-
-    assert!(
-        rsh.starts_with("'/opt/My Keys/ssh' "),
-        "the program path must stay one rsync token: {rsh}"
-    );
-    assert!(
-        rsh.contains("'/home/O''Brien/id_ed25519'"),
-        "an apostrophe must be doubled for rsync, not backslash-escaped: {rsh}"
-    );
 }

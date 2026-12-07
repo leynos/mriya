@@ -10,7 +10,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::types::SyncDestination;
-use crate::backend::InstanceNetworking;
+use crate::{backend::InstanceNetworking, config_diagnostics::render_without_cli_routes};
 
 /// Default remote working directory used for rsync.
 pub const DEFAULT_REMOTE_PATH: &str = "/home/ubuntu/project";
@@ -120,7 +120,7 @@ impl SyncConfig {
     /// Returns [`SyncConfigLoadError::Parse`] when merging sources fails.
     pub fn load_without_cli_args() -> Result<Self, SyncConfigLoadError> {
         Self::load_from_iter([std::ffi::OsString::from("mriya")])
-            .map_err(|err| SyncConfigLoadError::Parse(err.to_string()))
+            .map_err(|err| SyncConfigLoadError::Parse(render_without_cli_routes(&err)))
     }
 
     /// Loads configuration using the default argument iterator.
@@ -194,10 +194,15 @@ pub enum SyncError {
     /// This is distinct from a command failure: the command may have been
     /// progressing normally, but the attempt's declared lifetime left no time
     /// for it to finish, so it was stopped rather than allowed to overrun.
-    #[error("{program} was stopped because the attempt reached its declared lifetime")]
+    #[error("{program} was stopped because the attempt reached its declared lifetime{stop_note}")]
     DeadlineExceeded {
         /// Command that was stopped.
         program: String,
+        /// Why the process group could not be signalled, when it could not.
+        ///
+        /// Empty in the ordinary case. A non-empty note means the direct
+        /// child was killed but descendants in its group may have survived.
+        stop_note: String,
     },
     /// Raised when `rsync` completes with a non-zero exit code.
     #[error("{program} exited with status {status_text}: {stderr}")]

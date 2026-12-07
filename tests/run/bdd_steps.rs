@@ -6,8 +6,11 @@
 use std::time::Duration;
 
 use mriya::{
+    Cancellation,
+    RunGate,
+    RunInputs,
     RunOrchestrator,
-    sync::{RemoteCommandOutput, Syncer},
+    sync::{RemoteCommandOutput, SyncError, Syncer},
     test_support::ScriptedRunner,
 };
 use rstest_bdd_macros::{given, then, when};
@@ -117,10 +120,14 @@ fn cloud_init_check_fails(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
     let run_context = run_context_result?;
-    let ssh_bin = run_context.sync_config.ssh_bin.as_str();
-    run_context
-        .runner
-        .fail_next_spawn(ssh_bin, "simulated cloud-init readiness check failure");
+    let ssh_bin = run_context.sync_config.ssh_bin.clone();
+    // Queue the failure rather than arming it for the next call: the
+    // readiness probe and the rsync run first, and this failure must land on
+    // the cloud-init check that follows them.
+    run_context.runner.push_error(SyncError::Spawn {
+        program: ssh_bin,
+        message: String::from("simulated cloud-init readiness check failure"),
+    });
     Ok(Ok(run_context))
 }
 
@@ -170,7 +177,7 @@ fn outcome(
     let requested_command = command.clone();
     let result = runtime.block_on(async move {
         orchestrator
-            .execute(&mriya::RunInputs {
+            .execute_inputs(&RunInputs {
                 request: &request,
                 source: &source,
                 remote_command: command.as_str(),
@@ -179,7 +186,7 @@ fn outcome(
             .await
     });
 
-    let outcome = classify_run(result);
+    let outcome = run_result(result);
     Ok(Ok(run_context.after_run(outcome, &requested_command, None)))
 }
 
@@ -193,9 +200,9 @@ fn orchestrator_for(
     let mut orchestrator: RunOrchestrator<ScriptedBackend, ScriptedRunner> =
         RunOrchestrator::new(run_context.backend.clone(), syncer);
     if run_context.cancel_on_ready {
-        let cancellation = mriya::Cancellation::new();
+        let cancellation = Cancellation::new();
         run_context.backend.cancel_on_ready(cancellation.clone());
-        orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
+        orchestrator = orchestrator.with_gate(RunGate::new(None, Some(cancellation)));
     }
     if let Some(interval) = run_context.cloud_init_poll_interval_override {
         orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
@@ -203,33 +210,37 @@ fn orchestrator_for(
     if let Some(timeout) = run_context.cloud_init_wait_timeout_override {
         orchestrator = orchestrator.with_cloud_init_wait_timeout(timeout);
     }
+    if let Some(readiness) = run_context.access_readiness {
+        orchestrator = orchestrator.with_ssh_readiness_policy(readiness);
+    }
     Ok(orchestrator)
 }
 
-/// Classifies one orchestrator result for the scenario's assertions.
-fn classify_run(
+/// Reduces the orchestrator's outcome to the value a scenario asserts on.
+fn run_result(
     result: Result<RemoteCommandOutput, mriya::RunError<ScriptedBackendError>>,
 ) -> RunResult {
     match result {
         Ok(output) => RunResult::Success(output),
         Err(err) => RunResult::Failure(RunFailure {
-            kind: failure_kind(&err),
+            kind: run_failure_kind(&err),
             message: err.to_string(),
         }),
     }
 }
 
-/// Maps a run failure onto the kind the scenarios assert against.
-fn failure_kind<BackendError>(err: &mriya::RunError<BackendError>) -> RunFailureKind
-where
-    BackendError: std::error::Error + 'static,
-{
+/// Maps a run error to the scenario-level failure kind.
+fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKind {
     match err {
         mriya::RunError::Provision(_) => RunFailureKind::Provision,
-        mriya::RunError::Wait { .. } => RunFailureKind::Wait,
+        mriya::RunError::Wait { .. } | mriya::RunError::BootstrapTimeout { .. } => {
+            RunFailureKind::Wait
+        }
+        mriya::RunError::SshReadiness { .. } => RunFailureKind::SshReadiness,
         mriya::RunError::Provisioning { .. } => RunFailureKind::Provisioning,
         mriya::RunError::ProvisioningTimeout { .. } => RunFailureKind::ProvisioningTimeout,
         mriya::RunError::Sync { .. } => RunFailureKind::Sync,
+        mriya::RunError::CacheMount { .. } => RunFailureKind::CacheMount,
         mriya::RunError::Remote { .. } => RunFailureKind::Remote,
         mriya::RunError::Teardown(_)
         | mriya::RunError::TeardownAfterWorkload { .. }
@@ -276,7 +287,7 @@ fn instance_destroyed(run_context_result: &RunContextResult) -> Result<(), StepE
     }
 }
 
-fn assert_failure_contains(
+pub(super) fn assert_failure_contains(
     run_context: &RunContext,
     expected_substring: &str,
 ) -> Result<(), StepError> {
@@ -320,43 +331,25 @@ fn teardown_failure_note_present(run_context_result: &RunContextResult) -> Resul
     assert_failure_contains(run_context, "teardown also failed")
 }
 
-/// Direction for SSH invocation lookup.
-#[derive(Clone, Copy)]
-pub enum SshLookupDirection {
-    /// Return the first matching SSH invocation.
-    First,
-    /// Return the last matching SSH invocation.
-    Last,
-}
-
-/// Finds an SSH invocation's remote command string.
+/// Returns the remote payload of the last SSH invocation.
 ///
-/// Common logic for extracting the remote command from SSH invocations.
-pub fn find_ssh_command(
-    run_context: &RunContext,
-    direction: SshLookupDirection,
-) -> Result<String, StepError> {
+/// The workload is the final SSH call in a successful run, so this is the
+/// command whose wrapping or cache routing a scenario asserts.
+pub fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepError> {
     let ssh_bin = run_context.sync_config.ssh_bin.as_str();
-    let invocations = run_context.runner.invocations();
-
-    let invocation = match direction {
-        SshLookupDirection::First => invocations.into_iter().find(|inv| inv.program == ssh_bin),
-        SshLookupDirection::Last => invocations
-            .into_iter()
-            .rev()
-            .find(|inv| inv.program == ssh_bin),
-    }
-    .ok_or_else(|| StepError::Assertion(String::from("missing ssh invocation")))?;
+    let invocation = run_context
+        .runner
+        .invocations()
+        .into_iter()
+        .rev()
+        .find(|inv| inv.program == ssh_bin)
+        .ok_or_else(|| StepError::Assertion(String::from("missing ssh invocation")))?;
 
     let command = invocation.args.last().ok_or_else(|| {
         StepError::Assertion(String::from("ssh invocation missing remote command"))
     })?;
 
     Ok(command.to_string_lossy().into_owned())
-}
-
-pub fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepError> {
-    find_ssh_command(run_context, SshLookupDirection::Last)
 }
 
 #[then("the run error mentions sync failure")]

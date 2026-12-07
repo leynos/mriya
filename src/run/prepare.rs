@@ -11,7 +11,7 @@ use crate::{
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -111,7 +111,12 @@ where
         };
         let stop_message = stop.message(stage);
         let message = self
-            .destroy_with_note(phase.handle, &stop_message, recorder)
+            .destroy_with_note(
+                phase.handle,
+                phase.request.volume_id.as_deref(),
+                &stop_message,
+                recorder,
+            )
             .await;
         Err(stop.into_error(message))
     }
@@ -129,21 +134,34 @@ where
         let Some(command) = hook else {
             return Ok(None);
         };
-        match self.syncer.run_remote_raw(phase.networking, command) {
+        match self
+            .syncer
+            .run_remote_raw_with_env(phase.networking, command, self.env.as_ref())
+        {
             // The wrapper's own outcome is checked before the exit status:
             // its sentinel is not a status the hook reported.
             Ok(output) => match output.wrapper {
                 crate::sync::WrapperOutcome::DeadlineExceeded => {
                     let reason = String::from("the hook stopped at the declared lifetime");
                     let message = self
-                        .destroy_with_note(phase.handle, &reason, recorder)
+                        .destroy_with_note(
+                            phase.handle,
+                            phase.request.volume_id.as_deref(),
+                            &reason,
+                            recorder,
+                        )
                         .await;
                     Err(RunStop::Expired.into_error(message))
                 }
                 crate::sync::WrapperOutcome::WrapperFailed => {
                     let reason = crate::run::error::WRAPPER_FAILED_REASON;
                     let message = self
-                        .destroy_with_note(phase.handle, &reason, recorder)
+                        .destroy_with_note(
+                            phase.handle,
+                            phase.request.volume_id.as_deref(),
+                            &reason,
+                            recorder,
+                        )
                         .await;
                     Err(RunError::WrapperFailed { message })
                 }
@@ -163,7 +181,14 @@ where
                         status_text: status,
                         stderr: output.stderr,
                     };
-                    let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                    let message = self
+                        .destroy_with_note(
+                            phase.handle,
+                            phase.request.volume_id.as_deref(),
+                            &err,
+                            recorder,
+                        )
+                        .await;
                     Err(RunError::Remote {
                         message,
                         source: err,
@@ -172,7 +197,14 @@ where
             },
             Err(err) => {
                 let stopped_at_deadline = matches!(&err, SyncError::DeadlineExceeded { .. });
-                let message = self.destroy_with_note(phase.handle, &err, recorder).await;
+                let message = self
+                    .destroy_with_note(
+                        phase.handle,
+                        phase.request.volume_id.as_deref(),
+                        &err,
+                        recorder,
+                    )
+                    .await;
                 if stopped_at_deadline {
                     Err(RunStop::Expired.into_error(message))
                 } else {

@@ -7,6 +7,8 @@
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
+use camino::Utf8Path;
+
 mod builder;
 mod compare;
 mod compare_finish;
@@ -59,6 +61,16 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     cloud_init_poll_interval: Duration,
     /// Time allowed for cloud-init before a `ProvisioningTimeout` error.
     cloud_init_wait_timeout: Duration,
+    /// Policy governing the authenticated SSH readiness gate.
+    ///
+    /// The defaults match the Scaleway backend's TCP readiness settings, so a
+    /// run that used to become ready within its existing budget still does.
+    access_readiness: crate::readiness::AccessReadiness,
+    /// Environment used for identity expansion.
+    ///
+    /// Production constructors install `DefaultEnv`; a caller can inject a
+    /// fixed environment with [`RunOrchestrator::with_env`].
+    env: Box<dyn mockable::Env>,
     /// Receives the phase timings of each run.
     ///
     /// Defaults to [`crate::bench::observe::NoopObserver`], so a caller that does not ask for
@@ -92,7 +104,7 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
@@ -204,9 +216,29 @@ where
     /// synchronization, remote execution, or teardown fail.
     pub async fn execute(
         &self,
+        request: &crate::backend::InstanceRequest,
+        source: &Utf8Path,
+        remote_command: &str,
+    ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
+        self.execute_inputs(&RunInputs {
+            request,
+            source,
+            remote_command,
+            staged: false,
+        })
+        .await
+    }
+
+    /// Runs the workflow from an explicit [`RunInputs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`RunOrchestrator::execute`].
+    pub async fn execute_inputs(
+        &self,
         inputs: &RunInputs<'_>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        let observed = self.execute_observed(inputs).await?;
+        let observed = self.execute_observed_inputs(inputs).await?;
         match observed.output.wrapper {
             crate::sync::WrapperOutcome::DeadlineExceeded => {
                 let stop = self.gate.stop().unwrap_or(RunStop::Expired);
@@ -236,6 +268,26 @@ where
     /// does. A hook that fails is reported as a remote failure, because a
     /// benchmark that could not measure the guest has not measured the run.
     pub async fn execute_observed(
+        &self,
+        request: &crate::backend::InstanceRequest,
+        source: &Utf8Path,
+        remote_command: &str,
+    ) -> Result<ObservedRun, RunError<B::Error>> {
+        self.execute_observed_inputs(&RunInputs {
+            request,
+            source,
+            remote_command,
+            staged: false,
+        })
+        .await
+    }
+
+    /// Runs the workflow from an explicit [`RunInputs`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`RunOrchestrator::execute_observed`].
+    pub async fn execute_observed_inputs(
         &self,
         inputs: &RunInputs<'_>,
     ) -> Result<ObservedRun, RunError<B::Error>> {
