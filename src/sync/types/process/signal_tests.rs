@@ -11,7 +11,10 @@ use std::{
     cell::Cell,
     io,
     os::unix::process::CommandExt as _,
-    process::{Child, Command},
+    process::Command,
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 use proptest::prelude::*;
@@ -79,35 +82,88 @@ fn a_failed_signal_is_reported() {
     assert_eq!(note, " (could not stop the process group: no kill binary)");
 }
 
-/// Spawns a harmless child that leads its own process group, as a bounded
-/// command's child does.
-fn group_leader() -> io::Result<Child> { Command::new("sleep").arg("30").process_group(0).spawn() }
+/// How long a stop sequence may take before a test treats it as hung.
+const STOP_BUDGET: Duration = Duration::from_secs(5);
+
+/// What one stop sequence did to a real, long-lived child.
+struct StopOutcome {
+    /// The child's own process-group ID.
+    own_group: u32,
+    /// The group the recording signaller was handed, if any.
+    signalled: Option<u32>,
+    /// The note `stop_tree` returned.
+    note: String,
+    /// Whether the child had exited and been reaped afterwards.
+    reaped: bool,
+}
+
+/// Runs [`stop_tree`] on a harmless `sleep` child that leads its own process
+/// group, as a bounded command's child does, and requires it to finish within
+/// [`STOP_BUDGET`].
+///
+/// The child sleeps far longer than the budget and the recording signaller
+/// sends nothing, so only `stop_tree`'s own `child.kill()` can end it in time.
+/// Without that call `stop_tree` blocks in `child.wait()`, and this helper
+/// fails the test when the budget runs out rather than passing slowly. The
+/// stop runs on a worker thread so the deadline holds even then.
+///
+/// `requested` maps the child's own group ID to the ID handed to `stop_tree`.
+///
+/// # Errors
+///
+/// Returns why the stop could not be observed: the budget ran out, or the
+/// child could not be started or waited on.
+fn stop_in_time(requested: fn(u32) -> u32) -> Result<StopOutcome, String> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let outcome = Command::new("sleep")
+            .arg("120")
+            .process_group(0)
+            .spawn()
+            .and_then(|mut child| {
+                let own_group = child.id();
+                let signalled = Cell::new(None);
+                let note = stop_tree(&mut child, Some(requested(own_group)), |id| {
+                    signalled.set(Some(id.get()));
+                    Ok(())
+                });
+                let reaped = child.try_wait()?.is_some();
+                Ok(StopOutcome {
+                    own_group,
+                    signalled: signalled.get(),
+                    note,
+                    reaped,
+                })
+            });
+        sender.send(outcome).ok();
+    });
+    match receiver.recv_timeout(STOP_BUDGET) {
+        Ok(observed) => {
+            observed.map_err(|err| format!("sleep should start and stay waitable: {err}"))
+        }
+        Err(err) => Err(format!(
+            "stop_tree should stop its child within the budget: {err}"
+        )),
+    }
+}
 
 /// The stop sequence refuses a bad group, names it, and still stops the child.
 #[rstest]
-#[case::own_group(0)]
-#[case::every_process(1)]
-#[case::first_wrapping(2_147_483_648)]
-#[case::wraps_to_minus_one(u32::MAX)]
-fn stopping_a_tree_refuses_a_bad_group_and_still_stops_the_child(#[case] pgid: u32) {
-    let mut child = group_leader().expect("sleep should start");
-    let signalled = Cell::new(None);
+#[case::own_group(|_| 0)]
+#[case::every_process(|_| 1)]
+#[case::first_wrapping(|_| 2_147_483_648)]
+#[case::wraps_to_minus_one(|_| u32::MAX)]
+fn stopping_a_tree_refuses_a_bad_group_and_still_stops_the_child(#[case] bad: fn(u32) -> u32) {
+    let outcome = stop_in_time(bad).expect("the stop sequence should finish in time");
+    let pgid = bad(outcome.own_group);
 
-    let note = stop_tree(&mut child, Some(pgid), |id| {
-        signalled.set(Some(id.get()));
-        Ok(())
-    });
-
-    assert_eq!(signalled.get(), None);
+    assert_eq!(outcome.signalled, None);
     assert_eq!(
-        note,
+        outcome.note,
         format!(" (refused to signal process group {pgid}: not an ordinary group ID)")
     );
     assert!(
-        child
-            .try_wait()
-            .expect("the child should be waitable")
-            .is_some(),
+        outcome.reaped,
         "the child should have been stopped and reaped"
     );
 }
@@ -115,22 +171,12 @@ fn stopping_a_tree_refuses_a_bad_group_and_still_stops_the_child(#[case] pgid: u
 /// The stop sequence signals the child's own group once and stops the child.
 #[test]
 fn stopping_a_tree_signals_the_group_of_the_child() {
-    let mut child = group_leader().expect("sleep should start");
-    let pgid = child.id();
-    let signalled = Cell::new(None);
+    let outcome = stop_in_time(|own| own).expect("the stop sequence should finish in time");
 
-    let note = stop_tree(&mut child, Some(pgid), |id| {
-        signalled.set(Some(id.get()));
-        Ok(())
-    });
-
-    assert_eq!(signalled.get(), Some(pgid));
-    assert!(note.is_empty(), "{note:?}");
+    assert_eq!(outcome.signalled, Some(outcome.own_group));
+    assert!(outcome.note.is_empty(), "{:?}", outcome.note);
     assert!(
-        child
-            .try_wait()
-            .expect("the child should be waitable")
-            .is_some(),
+        outcome.reaped,
         "the child should have been stopped and reaped"
     );
 }
