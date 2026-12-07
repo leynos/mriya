@@ -134,8 +134,11 @@ where
     /// Readiness and formatting run against a borrow of the helper handle, and
     /// the provisioned scope tears the helper down after either outcome. The
     /// configuration is written only after the scope resolves successfully, so
-    /// a failed run never records the new volume ID. The created volume itself
-    /// is never deleted: ownership-aware cleanup is tracked in issue #154.
+    /// a failed run never records the new volume ID. Mriya sends no explicit
+    /// volume-delete request, so a failed run can leave the volume for manual
+    /// cleanup; destroying a helper whose detach failed after formatting can
+    /// still delete the attached volume. Ownership-aware cleanup is tracked in
+    /// issue #154.
     ///
     /// # Errors
     ///

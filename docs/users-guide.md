@@ -445,11 +445,12 @@ unverified; the mount's stderr is forwarded rather than discarded. A mount call
 that cannot be started at all is reported as a cache mount failure, not as a
 workspace sync failure, because the mount is not part of the transfer. A mount
 call that does not complete over SSH — status 255, or no exit status at all —
-is a transport failure: the run fails and Mriya attempts to destroy the
-instance. If that teardown also fails, check the provider for a leftover
-instance, because a failed delete can leave it running and billable. Syncing
-over a connection that has already broken would only produce a later, less
-informative error.
+is a transport failure: the run fails, detaches a configured cache volume, and
+then attempts to destroy the instance. If the detach cannot be confirmed, the
+instance is retained and no destruction is attempted. If that teardown also
+fails, check the provider for a leftover instance, because a failed delete can
+leave it running and billable. Syncing over a connection that has already
+broken would only produce a later, less informative error.
 
 > Important: `mriya init` is expected to fail against Scaleway today. It calls
 > the Instances API volume endpoint with the `b_ssd` type, and Scaleway's
@@ -547,7 +548,7 @@ readiness or formatting, the helper is deliberately retained if its detach
 fails; after formatting succeeds, a failed detach still destroys the helper,
 and the provider may delete the attached cache volume along with it. The
 cleanup itself can fail, and a response whose identifier cannot be recovered
-can also leave one behind. `mriya init` never deletes the volume it created
+can also leave one behind. `mriya init` sends no explicit volume-delete request
 either: a failed run can leave an unrecorded volume that only manual cleanup
 removes, because the janitor sweeps only resources carrying a
 `mriya-test-run-<id>` tag.

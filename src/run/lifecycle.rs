@@ -2,9 +2,10 @@
 //!
 //! A benchmark bounds the work and the teardown by separate deadlines, so it
 //! needs both halves as separate steps. The ordinary `execute_observed` path
-//! keeps them together. Both routes go through [`crate::provisioned`], so a
-//! resolved outcome can never leave the instance running without a teardown
-//! attempt.
+//! keeps them together. A resolved work failure attempts teardown through
+//! [`crate::provisioned`]; a successful split execution returns a live handle
+//! and transfers teardown responsibility to the caller, who must call
+//! [`RunOrchestrator::teardown_observed`].
 
 use std::{convert::Infallible, fmt, time::Instant};
 
