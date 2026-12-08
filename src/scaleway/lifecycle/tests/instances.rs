@@ -121,15 +121,7 @@ async fn create_instance_stopped_posts_the_accepted_fields(
         .get("tags")
         .and_then(serde_json::Value::as_array)
         .context("creation body has no tags")?;
-    assert_eq!(tags.len(), 3, "unexpected tags: {tags:?}");
-    assert_eq!(tags[0], "mriya");
-    assert_eq!(tags[1], "ephemeral");
-    assert!(
-        tags[2]
-            .as_str()
-            .is_some_and(|tag| tag.starts_with("mriya-alloc-")),
-        "the allocation tag must be recorded: {tags:?}"
-    );
+    super::assert_tagged(tags, "ephemeral");
     assert!(
         body.get("organization").is_none(),
         "the provider rejects a create body containing both project and organization: {body}"
@@ -178,15 +170,7 @@ async fn create_instance_stopped_keeps_user_data_out_of_the_body(
         .get("tags")
         .and_then(serde_json::Value::as_array)
         .context("creation body has no tags")?;
-    assert_eq!(tags.len(), 3, "unexpected tags: {tags:?}");
-    assert_eq!(tags[0], "mriya");
-    assert_eq!(tags[1], "ephemeral");
-    assert!(
-        tags[2]
-            .as_str()
-            .is_some_and(|tag| tag.starts_with("mriya-alloc-")),
-        "the allocation tag must be recorded: {tags:?}"
-    );
+    super::assert_tagged(tags, "ephemeral");
     assert!(
         body.get("stopped").is_none(),
         "the provider rejects `stopped` on the create body: {body}"

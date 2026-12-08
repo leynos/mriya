@@ -35,8 +35,26 @@ use crate::{
 pub(super) fn resolved_boot(image_id: &str, plan: &BootVolumePlan) -> ResolvedBoot {
     ResolvedBoot {
         image_id: image_id.to_owned(),
-        plan: plan.clone(),
+        plan: *plan,
     }
+}
+
+/// Asserts the identifying tags and exactly one allocation correlation tag.
+///
+/// The allocation tag is generated per call, so the payload is asserted by
+/// shape rather than by value.
+pub(super) fn assert_tagged(tags: &[serde_json::Value], category: &str) {
+    let [identity, kind, allocation] = tags else {
+        panic!("expected three tags, got {tags:?}");
+    };
+    assert_eq!(identity.as_str(), Some("mriya"));
+    assert_eq!(kind.as_str(), Some(category));
+    assert!(
+        allocation
+            .as_str()
+            .is_some_and(|tag| tag.starts_with("mriya-alloc-")),
+        "the allocation tag must be recorded: {tags:?}"
+    );
 }
 
 /// Builds an in-memory ledger for a test that exercises an ownership-aware call.

@@ -250,15 +250,7 @@ async fn create_volume_posts_the_request_and_returns_the_handle(
         .get("tags")
         .and_then(serde_json::Value::as_array)
         .context("create volume body has no tags")?;
-    assert_eq!(tags.len(), 3, "unexpected tags: {tags:?}");
-    assert_eq!(tags[0], "mriya");
-    assert_eq!(tags[1], "cache");
-    assert!(
-        tags[2]
-            .as_str()
-            .is_some_and(|tag| tag.starts_with("mriya-alloc-")),
-        "the allocation tag must be recorded: {tags:?}"
-    );
+    super::assert_tagged(tags, "cache");
     let mut without_tags = body.as_object().context("body is not an object")?.clone();
     without_tags.remove("tags");
     assert_eq!(

@@ -44,11 +44,11 @@ fn a_slow_tcp_wait_leaves_only_the_remaining_readiness_budget() {
         // The failure after the volume exists is annotated with what happened
         // to that volume, so the typed primary sits in the wrapper's cause.
         Err(InitError::AfterVolume { cause, note, .. }) => {
-            let Some(cause) = cause.as_deref() else {
+            let Some(primary) = cause.as_deref() else {
                 panic!("expected a typed primary failure, got note {note}");
             };
-            let Some(InitError::SshReadiness { source, .. }) =
-                cause.downcast_ref::<InitError<super::test_doubles::ScriptedVolumeBackendError>>()
+            let Some(InitError::SshReadiness { source, .. }) = primary
+                .downcast_ref::<InitError<super::test_doubles::ScriptedVolumeBackendError>>()
             else {
                 panic!("expected an SSH readiness failure, got {note}");
             };
@@ -98,11 +98,11 @@ fn a_tcp_wait_past_the_bootstrap_budget_fails_as_a_bootstrap_timeout() {
 
     match result {
         Err(InitError::AfterVolume { cause, note, .. }) => {
-            let Some(cause) = cause.as_deref() else {
+            let Some(primary) = cause.as_deref() else {
                 panic!("expected a typed primary failure, got note {note}");
             };
-            let Some(InitError::BootstrapTimeout { message }) =
-                cause.downcast_ref::<InitError<super::test_doubles::ScriptedVolumeBackendError>>()
+            let Some(InitError::BootstrapTimeout { message }) = primary
+                .downcast_ref::<InitError<super::test_doubles::ScriptedVolumeBackendError>>()
             else {
                 panic!("expected a bootstrap timeout, got note {note}");
             };
