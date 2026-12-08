@@ -4,8 +4,10 @@
 //! provisioned is the one the plan chose rather than a provider default. It
 //! carries only the fields the provider accepts: `stopped` and `cloud_init`
 //! are deliberately absent, because the provider rejects both as extra keys
-//! and cloud-init is uploaded separately once the server exists. The response
-//! model and the lifecycle methods live in `create.rs`.
+//! and cloud-init is uploaded separately once the server exists. The body
+//! scopes the instance to `project` alone: the Instances API accepts precisely
+//! one of `project` and `organization` and rejects a body containing both.
+//! The response model and the lifecycle methods live in `create.rs`.
 
 use std::collections::HashMap;
 
@@ -18,18 +20,21 @@ pub(super) const BOOT_VOLUME_INDEX: &str = "0";
 
 /// JSON body for the create-server call.
 ///
-/// This mirrors what the code sends: the explicit boot volume and the optional
-/// organization. `stopped` and `cloud_init` are deliberately absent, because
-/// the provider rejects both as extra keys; user-data is uploaded separately
-/// once the server exists.
+/// This mirrors what the code sends: the explicit boot volume and the project
+/// that owns the instance. The body never carries `organization`, because the
+/// Instances API accepts precisely one of `project` and `organization` and
+/// rejects a body containing both. `stopped` and `cloud_init` are likewise
+/// absent: the provider rejects them as extra keys, and user-data is uploaded
+/// separately once the server exists.
 ///
 /// # Examples
 ///
 /// ```ignore
-/// // An unset organization is omitted from the body, while the boot volume is
-/// // always present at index "0".
+/// // The project scopes the instance, the boot volume is always present at
+/// // index "0", and no organization is sent.
 /// let body = CreateServerRequest { .. };
 /// let json = serde_json::to_value(&body)?;
+/// assert_eq!(json["project"], "proj-1");
 /// assert!(json.get("organization").is_none());
 /// assert_eq!(json["volumes"]["0"]["boot"], true);
 /// ```
@@ -49,9 +54,6 @@ pub(super) struct CreateServerRequest {
     pub(super) dynamic_ip_required: bool,
     /// Tags for identifying and cleaning up mriya-created instances.
     pub(super) tags: Vec<String>,
-    /// Optional organization identifier, omitted from the body when unset.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) organization: Option<String>,
     /// The boot volume, always at index `"0"`.
     pub(super) volumes: HashMap<String, CreateBootVolume>,
 }

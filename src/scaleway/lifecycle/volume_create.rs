@@ -10,20 +10,24 @@ const VOLUME_TYPE_BLOCK: &str = "b_ssd";
 
 /// JSON body for the create-volume call.
 ///
+/// The body scopes the volume to `project` alone: the Instances API accepts
+/// precisely one of `project` and `organization`, marks `organization`
+/// deprecated, and rejects a body containing both.
+///
 /// # Examples
 ///
 /// ```ignore
-/// // Untagged and organisation-less volumes omit those keys entirely.
+/// // An untagged volume omits that key entirely; the project scopes it.
 /// let body = CreateVolumeRequest {
 ///     name: String::from("mriya-cache"),
 ///     size: 20_000_000_000,
 ///     volume_type: String::from(VOLUME_TYPE_BLOCK),
 ///     project: String::from("proj-1"),
-///     organization: None,
 ///     tags: Vec::new(),
 /// };
 /// let json = serde_json::to_value(&body)?;
 /// assert_eq!(json["volume_type"], "b_ssd");
+/// assert_eq!(json["project"], "proj-1");
 /// assert!(json.get("organization").is_none());
 /// assert!(json.get("tags").is_none());
 /// ```
@@ -37,9 +41,6 @@ struct CreateVolumeRequest {
     volume_type: String,
     /// Project that will own the volume.
     project: String,
-    /// Optional organization identifier, omitted from the body when unset.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    organization: Option<String>,
     /// Tags for identifying cache volumes; omitted from the body when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
@@ -143,7 +144,6 @@ impl ScalewayBackend {
             size: request.size_bytes,
             volume_type: String::from(VOLUME_TYPE_BLOCK),
             project: request.project_id.clone(),
-            organization: request.organisation_id.clone(),
             tags: Self::volume_tags(self.test_run_id.as_deref()),
         };
 
