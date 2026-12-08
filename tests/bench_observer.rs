@@ -206,16 +206,19 @@ impl RunObserver for SharedObserver {
     fn observe(&self, observation: Observation<'_>) { self.0.observe(observation); }
 }
 
+/// One attempt's own result, before its observations are attached.
+type AttemptResult = std::result::Result<(), mriya::RunError<ScriptedError>>;
+
+/// One attempt's result paired with the observations it produced.
+type RunOutcome = (AttemptResult, Arc<RecordingObserver>);
+
 /// Runs one attempt and returns its outcome with the observations it produced.
 fn run_once(
     fixture: &Fixture,
     backend: ScriptedBackend,
     codes: impl IntoIterator<Item = i32>,
     volume_id: Option<&str>,
-) -> Result<(
-    std::result::Result<(), mriya::RunError<ScriptedError>>,
-    Arc<RecordingObserver>,
-)> {
+) -> Result<RunOutcome> {
     let syncer = Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes))
         .context("a valid syncer")?;
     let observer = Arc::new(RecordingObserver::default());
