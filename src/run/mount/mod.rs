@@ -41,7 +41,7 @@ where
     /// through the runner. A transport failure is not tolerated, because the
     /// mount's result is unknown and the same SSH break would corrupt the sync
     /// that follows.
-    pub(super) async fn mount_volume_if_needed(
+    pub(super) fn mount_volume_if_needed(
         &self,
         networking: &InstanceNetworking,
         request: &InstanceRequest,

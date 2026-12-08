@@ -326,14 +326,13 @@ impl ScalewayBackend {
     async fn create_instance_stopped_observed(
         &self,
         request: &InstanceRequest,
-        image_id: &str,
-        plan: &crate::boot_volume::BootVolumePlan,
+        resolved: &lifecycle::ResolvedBoot,
         ledger: &crate::ownership::ResourceLedger,
     ) -> Result<lifecycle::CreatedServer, ScalewayBackendError> {
         use crate::bench::lifecycle::LifecycleEvent;
 
         match self
-            .create_instance_stopped(request, image_id, plan, ledger)
+            .create_instance_stopped(request, resolved, ledger)
             .await
         {
             Ok(server) => {

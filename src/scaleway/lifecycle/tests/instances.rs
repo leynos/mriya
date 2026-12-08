@@ -69,8 +69,7 @@ async fn create_instance_stopped_posts_the_accepted_fields(
             backend
                 .create_instance_stopped(
                     &base_request,
-                    "img-test",
-                    &local_plan(),
+                    &super::resolved_boot("img-test", &local_plan()),
                     &super::test_ledger(),
                 )
                 .await
@@ -164,8 +163,7 @@ async fn create_instance_stopped_keeps_user_data_out_of_the_body(
             backend
                 .create_instance_stopped(
                     &base_request,
-                    "img-test",
-                    &local_plan(),
+                    &super::resolved_boot("img-test", &local_plan()),
                     &super::test_ledger(),
                 )
                 .await
@@ -218,8 +216,7 @@ async fn create_instance_stopped_keeps_the_cache_volume_out_of_the_boot_entry(
             backend
                 .create_instance_stopped(
                     &base_request,
-                    "img-test",
-                    &local_plan(),
+                    &super::resolved_boot("img-test", &local_plan()),
                     &super::test_ledger(),
                 )
                 .await
@@ -268,8 +265,7 @@ async fn create_instance_stopped_preserves_a_provider_rejection(
         backend
             .create_instance_stopped(
                 &base_request,
-                "img-test",
-                &local_plan(),
+                &super::resolved_boot("img-test", &local_plan()),
                 &super::test_ledger(),
             )
             .await

@@ -139,9 +139,9 @@ pub(super) fn terminate_registered_child(id: u64) {
     }
 }
 
-/// Returns the process group a freshly spawned `child` leads, if any.
+/// Returns the process group a freshly spawned `child` leads.
 #[cfg(unix)]
-fn spawned_group(child: &Child) -> Option<GroupId> { Some(child.id()) }
+fn spawned_group(child: &Child) -> GroupId { child.id() }
 
 /// Reports whether a child should be given its own process group.
 ///
@@ -167,7 +167,7 @@ pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -
     let cancelled = registry.cancelled_scopes.contains(&scope);
     #[cfg(unix)]
     let pgid = if isolated {
-        spawned_group(&child)
+        Some(spawned_group(&child))
     } else {
         None
     };

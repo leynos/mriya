@@ -52,8 +52,7 @@ async fn a_successful_creation_reports_the_resource_it_created(
         stubbed
             .create_instance_stopped_observed(
                 &base_request,
-                "img-test",
-                &plan,
+                &super::resolved_boot("img-test", &plan),
                 &super::test_ledger(),
             )
             .await
@@ -98,8 +97,7 @@ async fn an_unreadable_create_response_reports_an_uncertain_allocation(
         stubbed
             .create_instance_stopped_observed(
                 &base_request,
-                "img-test",
-                &plan,
+                &super::resolved_boot("img-test", &plan),
                 &super::test_ledger(),
             )
             .await
@@ -209,8 +207,7 @@ async fn recoverable_create(
             stubbed
                 .create_instance_stopped_observed(
                     &base_request,
-                    "img-test",
-                    &plan,
+                    &super::resolved_boot("img-test", &plan),
                     &super::test_ledger(),
                 )
                 .await

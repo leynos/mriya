@@ -433,9 +433,21 @@ where
                     warnings: Vec::new(),
                 }),
             }),
-            CleanupOutcome::Interrupted => {
-                unreachable!("cleanup cannot be interrupted by a cancellation that never fires")
-            }
+            // A cancellation that never fires cannot interrupt cleanup, but
+            // the arm is handled rather than asserted: a stray interruption
+            // must still be reported as an unverified cleanup.
+            CleanupOutcome::Interrupted => Err(RunError::Cleanup {
+                failure: Box::new(RunCleanupFailure {
+                    primary: None,
+                    output: None,
+                    cleanup: None,
+                    cleanup_verified: false,
+                    journal: ledger.journal_path(),
+                    interrupted: true,
+                    signal: None,
+                    warnings: Vec::new(),
+                }),
+            }),
         }
     }
 
@@ -479,7 +491,7 @@ where
         let warnings = self.release_cache(inputs.request, networking.as_ref());
         match outcome {
             StepOutcome::Completed(observed) => {
-                let outcome = self
+                let finished = self
                     .finish_success(
                         inputs.ledger,
                         RunCompletion {
@@ -491,10 +503,10 @@ where
                     .await?;
                 Ok((
                     ObservedRun {
-                        output: outcome.output,
+                        output: finished.output,
                         ..observed
                     },
-                    outcome.warnings,
+                    finished.warnings,
                 ))
             }
             StepOutcome::Failed(error) => Err(self
@@ -583,7 +595,6 @@ where
         cancellation: &Cancellation,
     ) -> Result<ObservedRun, StepFailure<B::Error>> {
         self.mount_volume_if_needed(phase.networking, phase.request)
-            .await
             .map_err(StepFailure::Error)?;
 
         check_cancelled(cancellation)?;

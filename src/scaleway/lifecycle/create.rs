@@ -35,11 +35,12 @@ use super::{
     super::{ScalewayBackend, ScalewayBackendError},
     InstanceSnapshot,
     api::{Operation, classify_error, request_error},
+    boot_capture::ResolvedBoot,
     create_request::{CreateBootVolume, CreateServerRequest},
 };
 use crate::{
     backend::InstanceRequest,
-    boot_volume::{BootVolumePlan, BootVolumeType},
+    boot_volume::BootVolumeType,
     ownership::{AllocationScope, AllocationTag, ResourceKind, ResourceLedger},
     scaleway::types::{Action, Zone},
 };
@@ -279,13 +280,13 @@ impl ScalewayBackend {
     /// ```ignore
     /// // A well-formed request returns the instance as the provider reports it.
     /// let instance = backend
-    ///     .create_instance_stopped(&request, "img-1", &plan, &ledger)
+    ///     .create_instance_stopped(&request, &resolved, &ledger)
     ///     .await?;
     /// assert_eq!(instance.state, "stopped");
     ///
     /// // An instance type the zone does not offer is reported by name.
     /// let err = backend
-    ///     .create_instance_stopped(&request, "img-1", &plan, &ledger)
+    ///     .create_instance_stopped(&request, &resolved, &ledger)
     ///     .await
     ///     .unwrap_err();
     /// assert!(matches!(err, ScalewayBackendError::InstanceTypeUnavailable { .. }));
@@ -293,8 +294,7 @@ impl ScalewayBackend {
     pub(in crate::scaleway) async fn create_instance_stopped(
         &self,
         request: &InstanceRequest,
-        image_id: &str,
-        plan: &BootVolumePlan,
+        resolved: &ResolvedBoot,
         ledger: &ResourceLedger,
     ) -> Result<CreatedServer, ScalewayBackendError> {
         let tag = ledger.tag();
@@ -305,12 +305,12 @@ impl ScalewayBackend {
         let mut volumes = HashMap::new();
         volumes.insert(
             CreateBootVolume::index().to_owned(),
-            CreateBootVolume::from_plan(plan),
+            CreateBootVolume::from_plan(&resolved.plan),
         );
         let payload = CreateServerRequest {
             name,
             commercial_type: request.instance_type.clone(),
-            image: image_id.to_owned(),
+            image: resolved.image_id.clone(),
             project: request.project_id.clone(),
             routed_ip_enabled: true,
             dynamic_ip_required: true,
@@ -323,7 +323,7 @@ impl ScalewayBackend {
             .json(&payload)
             .timeout(super::HTTP_TIMEOUT);
         let (status, body) = match self
-            .create_server_response(request, request_body, &tag, &scope)
+            .create_server_response(request, request_body, ledger)
             .await?
         {
             CreateReply::Received { status, body } => (status, body),
@@ -350,9 +350,10 @@ impl ScalewayBackend {
         &self,
         request: &InstanceRequest,
         request_body: reqwest::RequestBuilder,
-        tag: &AllocationTag,
-        scope: &AllocationScope,
+        ledger: &ResourceLedger,
     ) -> Result<CreateReply<CreatedServer>, ScalewayBackendError> {
+        let tag = ledger.tag();
+        let scope = ledger.scope();
         let response = match request_body.send().await {
             Ok(response) => response,
             Err(error) if error.is_connect() => {
@@ -360,7 +361,7 @@ impl ScalewayBackend {
             }
             Err(error) => {
                 return self
-                    .reconcile_created_server(tag, scope, &error.to_string())
+                    .reconcile_created_server(&tag, &scope, &error.to_string())
                     .await
                     .map(CreateReply::Reconciled);
             }
@@ -388,7 +389,7 @@ impl ScalewayBackend {
             }
             Some(error) => {
                 // No body arrived at all, so the tag is the only correlation.
-                self.reconcile_created_server(tag, scope, &error)
+                self.reconcile_created_server(&tag, &scope, &error)
                     .await
                     .map(CreateReply::Reconciled)
             }

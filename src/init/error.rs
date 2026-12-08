@@ -223,8 +223,8 @@ where
     #[must_use]
     pub const fn kind(&self) -> InitErrorKind {
         match self {
-            Self::Config(_) => InitErrorKind::Config,
-            Self::EnvironmentVolumeIdSource { .. }
+            Self::Config(_)
+            | Self::EnvironmentVolumeIdSource { .. }
             | Self::BlankVolumeIdSource { .. }
             | Self::FileVolumeAlreadyConfigured { .. }
             | Self::FileVolumeIdSourceWithoutId => InitErrorKind::Config,

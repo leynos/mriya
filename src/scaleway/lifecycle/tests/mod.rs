@@ -6,6 +6,7 @@ use rstest::{fixture, rstest};
 
 use super::{
     InstanceSnapshot,
+    ResolvedBoot,
     image_model::{Image, ImageRootVolume},
 };
 use crate::{
@@ -29,6 +30,14 @@ use crate::{
         types::{Action, InstanceId, InstanceState, Zone},
     },
 };
+
+/// Pairs a create's image and plan as `create_instance_stopped` expects them.
+pub(super) fn resolved_boot(image_id: &str, plan: &BootVolumePlan) -> ResolvedBoot {
+    ResolvedBoot {
+        image_id: image_id.to_owned(),
+        plan: plan.clone(),
+    }
+}
 
 /// Builds an in-memory ledger for a test that exercises an ownership-aware call.
 pub(super) fn test_ledger() -> crate::ownership::ResourceLedger {

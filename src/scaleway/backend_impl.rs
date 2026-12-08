@@ -62,7 +62,7 @@ impl ScalewayBackend {
         ledger: &ResourceLedger,
     ) -> Result<InstanceHandle, ScalewayBackendError> {
         let server = self
-            .create_instance_stopped_observed(request, &resolved.image_id, &resolved.plan, ledger)
+            .create_instance_stopped_observed(request, resolved, ledger)
             .await?;
 
         // The server is billing from this point, so record it before any step
@@ -330,10 +330,12 @@ impl Backend for ScalewayBackend {
 
             // Nothing has been created yet, so the journal's in-flight marker
             // is written only once the request is about to be sent.
-            ledger.persist_initial().map_err(journal_error)?;
+            ledger
+                .persist_initial()
+                .map_err(|error| journal_error(&error))?;
             ledger
                 .mark_pending_create(PendingCreate::Server)
-                .map_err(journal_error)?;
+                .map_err(|error| journal_error(&error))?;
             ledger.record(
                 ResourceRef::image(&resolved.image_id, &request.zone),
                 Disposition::Borrowed,
@@ -422,7 +424,7 @@ impl VolumeBackend for ScalewayBackend {
 }
 
 /// Maps a journal persistence failure onto the backend error.
-fn journal_error(error: crate::ownership::LedgerPersistError) -> ScalewayBackendError {
+fn journal_error(error: &crate::ownership::LedgerPersistError) -> ScalewayBackendError {
     ScalewayBackendError::Journal {
         message: error.to_string(),
     }
