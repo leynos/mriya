@@ -127,10 +127,10 @@ pub(super) fn run_streaming(
         terminate_registered_child(id);
     }
 
-    let status = match deadline {
-        Some(limit) => wait_bounded(id, limit, program),
-        None => wait_for_registered_child(id).map_err(|err| spawn_error(program, &err)),
-    };
+    let status = deadline.map_or_else(
+        || wait_for_registered_child(id).map_err(|err| spawn_error(program, &err)),
+        |limit| wait_bounded(id, limit, program),
+    );
 
     // Join both forwarders even when the child failed: each reports whether
     // output collection had to be detached, and dropping a handle would hide a
