@@ -9,6 +9,7 @@ pub(in crate::scaleway) mod block_volumes;
 mod boot_capture;
 mod boot_plan;
 mod create;
+mod create_models;
 mod create_request;
 mod create_response;
 mod http;

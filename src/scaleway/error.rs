@@ -3,12 +3,14 @@
 use scaleway_rs::ScalewayError;
 use thiserror::Error;
 
-pub use super::boot_volume_mismatch::BootVolumeMismatchDetails;
+pub use super::{
+    boot_volume_mismatch::BootVolumeMismatchDetails,
+    image_storage_details::ImageStorageIncompatibleDetails,
+};
 use crate::{
     backend::BackendError,
-    boot_volume::BootVolumeType,
     config::ConfigError,
-    scaleway::{provider_id, unreadable_create::UnreadableCreateResponseDetails},
+    scaleway::unreadable_create::UnreadableCreateResponseDetails,
 };
 
 /// Errors raised by the Scaleway backend.
@@ -362,34 +364,6 @@ pub enum ScalewayBackendError {
 ///
 /// Kept separate from the error enum so the enum stays small enough to travel
 /// by value; see `ScalewayBackendError::ImageStorageIncompatible`.
-#[derive(Clone, Debug, Eq, PartialEq, Error)]
-#[error(
-    "image '{label}' (arch {arch}) in zone {zone} has root volume type \
-     '{observed}', which cannot back {requested}",
-    requested = requested.map_or_else(
-        || String::from("any boot volume"),
-        |kind| format!("a {} boot volume", provider_id(kind)),
-    )
-)]
-pub struct ImageStorageIncompatibleDetails {
-    /// Image label passed by the caller.
-    pub label: String,
-    /// Architecture requested by the caller.
-    pub arch: String,
-    /// Zone used for the lookup.
-    pub zone: String,
-    /// Distinct root-volume types the candidate images reported.
-    pub observed: String,
-    /// Storage type the profile asked for, if any.
-    pub requested: Option<BootVolumeType>,
-}
-
-impl From<ImageStorageIncompatibleDetails> for ScalewayBackendError {
-    fn from(value: ImageStorageIncompatibleDetails) -> Self {
-        Self::ImageStorageIncompatible(Box::new(value))
-    }
-}
-
 impl From<ScalewayError> for ScalewayBackendError {
     fn from(value: ScalewayError) -> Self {
         Self::Provider {

@@ -10,7 +10,7 @@ use std::{
 
 use tokio::time::sleep;
 
-use super::{RunOrchestrator, StepFailure, check_cancelled, error::RunError};
+use super::{RunOrchestrator, StepFailure, error::RunError, support::check_cancelled};
 use crate::{
     backend::{Backend, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},

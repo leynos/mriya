@@ -192,21 +192,7 @@ where
             reporter.plan_resolved(&plan);
         }
 
-        let created = self.backend.create_volume(&request.volume, ledger);
-        let volume = match until_cancelled(created, cancellation).await {
-            None => {
-                // The POST may have reached the provider before the future was
-                // dropped, and a volume it created has no recorded identifier.
-                // The flag keeps the journal so `mriya recover` reconciles it
-                // by tag instead of clearing a record of an unknown outcome.
-                ledger.mark_outcome_unknown();
-                return Err(self.finish_cancelled(&context).await);
-            }
-            Some(Err(error)) => {
-                return Err(self.finish_failure_without_volume(&context, error).await);
-            }
-            Some(Ok(volume)) => volume,
-        };
+        let volume = self.create_volume_step(&context).await?;
 
         match self.prepare_and_format(&context, &volume).await {
             Ok(()) => self.finish_success(&context, &volume).await,
@@ -214,6 +200,32 @@ where
             Err(StepFailure::Error(error)) => Err(self
                 .finish_failure_after_volume(&context, &volume, error)
                 .await),
+        }
+    }
+
+    /// Creates the cache volume, finishing the workflow when that fails.
+    ///
+    /// A cancellation marks the outcome unknown before cleanup: the POST may
+    /// have reached the provider, and a volume it created has no recorded
+    /// identifier. A failure before any identifier is recorded needs no volume
+    /// context in its error.
+    async fn create_volume_step(
+        &self,
+        context: &InitContext<'_>,
+    ) -> Result<VolumeHandle, InitError<B::Error>> {
+        let InitContext {
+            request,
+            ledger,
+            cancellation,
+        } = *context;
+        let created = self.backend.create_volume(&request.volume, ledger);
+        match until_cancelled(created, cancellation).await {
+            None => {
+                ledger.mark_outcome_unknown();
+                Err(self.finish_cancelled(context).await)
+            }
+            Some(Err(error)) => Err(self.finish_failure_without_volume(context, error).await),
+            Some(Ok(volume)) => Ok(volume),
         }
     }
 
