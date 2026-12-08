@@ -9,6 +9,7 @@ use super::{
     RunOrchestrator,
     RunRecorder,
     compare_support::{PairedResources, StopReport},
+    phases::TeardownTarget,
 };
 use crate::{
     backend::{Backend, InstanceHandle},
@@ -32,8 +33,7 @@ where
         let stop_message = report.stop.message(report.stage);
         let message = self
             .destroy_with_note(
-                resources.handle,
-                resources.request.volume_id.as_deref(),
+                &TeardownTarget::new(resources.handle, resources.request.volume_id.as_deref()),
                 &stop_message,
                 Some(&mut *recorder),
             )

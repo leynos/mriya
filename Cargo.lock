@@ -1864,6 +1864,7 @@ dependencies = [
  "clap",
  "clap_mangen",
  "mockable",
+ "mriya-process-group",
  "mriya-test-macros",
  "ortho_config",
  "predicates 3.1.4",
@@ -1885,6 +1886,15 @@ dependencies = [
  "toml 1.1.0+spec-1.1.0",
  "typos-cli",
  "uuid",
+]
+
+[[package]]
+name = "mriya-process-group"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "rstest",
+ "trybuild",
 ]
 
 [[package]]

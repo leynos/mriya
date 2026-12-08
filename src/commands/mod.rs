@@ -39,8 +39,8 @@ pub(crate) fn build_syncer(
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     // Every run and comparison carries an expiry, but a library-style request
     // without one still gets a generous bound rather than an unbounded child.
-    let deadline = request_deadline(request)?
-        .unwrap_or_else(|| Instant::now() + Duration::from_secs(24 * 60 * 60));
+    let deadline =
+        request_deadline(request)?.unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
     // Interactive SSH may read the terminal for a passphrase, so it must stay
     // in the foreground process group. Batch mode keeps full descendant
     // cleanup under the deadline.

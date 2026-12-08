@@ -13,6 +13,7 @@ use super::{
     RunRecorder,
     VolumePhase,
     compare_support::{PairedInvocation, PairedResources},
+    phases::TeardownTarget,
 };
 use crate::{
     backend::{Backend, InstanceRequest},
@@ -65,8 +66,7 @@ where
         if let Err(err) = self.prepare_arm_targets(resources) {
             let message = self
                 .destroy_with_note(
-                    resources.handle,
-                    resources.request.volume_id.as_deref(),
+                    &TeardownTarget::new(resources.handle, resources.request.volume_id.as_deref()),
                     &err,
                     Some(&mut *recorder),
                 )
@@ -108,8 +108,7 @@ where
         let stop_message = stop.message(stage);
         let message = self
             .destroy_with_note(
-                resources.handle,
-                resources.request.volume_id.as_deref(),
+                &TeardownTarget::new(resources.handle, resources.request.volume_id.as_deref()),
                 &stop_message,
                 Some(&mut *recorder),
             )
@@ -131,8 +130,7 @@ where
         ) {
             let message = self
                 .destroy_with_note(
-                    resources.handle,
-                    resources.request.volume_id.as_deref(),
+                    &TeardownTarget::new(resources.handle, resources.request.volume_id.as_deref()),
                     &err,
                     Some(&mut *recorder),
                 )
@@ -157,8 +155,10 @@ where
             if let Err(err) = synced {
                 let message = self
                     .destroy_with_note(
-                        resources.handle,
-                        resources.request.volume_id.as_deref(),
+                        &TeardownTarget::new(
+                            resources.handle,
+                            resources.request.volume_id.as_deref(),
+                        ),
                         &err,
                         Some(&mut *recorder),
                     )

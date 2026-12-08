@@ -4,36 +4,16 @@
 //! lifetime bound. Configuration, destination and runner types live in their
 //! own modules so this file reads as one adapter.
 
-use std::ffi::OsString;
-
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
 
 use super::{
     WrapperOutcome,
     config::SyncConfig,
+    transfer::{RsyncFilter, RsyncTransfer},
     types::{CommandRunner, ProcessCommandRunner, RemoteCommandOutput, SyncDestination},
 };
 use crate::{backend::InstanceNetworking, provenance::SourceEnvironment, sync::SyncError};
-
-/// Which filter policy an rsync transfer applies.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum RsyncFilter {
-    /// Apply the source's `.gitignore` filter and exclude `.git/`.
-    GitIgnore,
-    /// Transfer the staged tree exactly, excluding only `.git/`.
-    Exact,
-}
-
-impl RsyncFilter {
-    /// Returns the rsync option that implements the policy, if any.
-    const fn option(self) -> Option<&'static str> {
-        match self {
-            Self::GitIgnore => Some("--filter=:- .gitignore"),
-            Self::Exact => None,
-        }
-    }
-}
 
 /// Orchestrates rsync plus remote execution.
 #[derive(Clone, Debug)]
@@ -215,7 +195,10 @@ impl<R: CommandRunner> Syncer<R> {
         destination: &SyncDestination,
         env: &(impl Env + ?Sized),
     ) -> Result<(), SyncError> {
-        self.sync_with(source, destination, RsyncFilter::GitIgnore, env)
+        self.sync_with(
+            &RsyncTransfer::new(source, destination, RsyncFilter::GitIgnore),
+            env,
+        )
     }
 
     /// Transfers `source` exactly as staged.
@@ -248,18 +231,19 @@ impl<R: CommandRunner> Syncer<R> {
         destination: &SyncDestination,
         env: &(impl Env + ?Sized),
     ) -> Result<(), SyncError> {
-        self.sync_with(source, destination, RsyncFilter::Exact, env)
+        self.sync_with(
+            &RsyncTransfer::new(source, destination, RsyncFilter::Exact),
+            env,
+        )
     }
 
     /// Runs one rsync transfer with the chosen filter policy.
     fn sync_with(
         &self,
-        source: &Utf8Path,
-        destination: &SyncDestination,
-        filter: RsyncFilter,
+        transfer: &RsyncTransfer<'_>,
         env: &(impl Env + ?Sized),
     ) -> Result<(), SyncError> {
-        let args = self.build_rsync_args_with_filter(source, destination, filter, env)?;
+        let args = self.build_rsync_args_with_filter(transfer, env)?;
         let output = self.runner.run(&self.config.rsync_bin, &args)?;
         if output.is_success() {
             return Ok(());
@@ -322,76 +306,5 @@ impl<R: CommandRunner> Syncer<R> {
             port: networking.ssh_port,
             path,
         }
-    }
-
-    /// Builds the rsync argument list for a git-aware transfer.
-    #[cfg(test)]
-    pub(super) fn build_rsync_args(
-        &self,
-        source: &Utf8Path,
-        destination: &SyncDestination,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<OsString>, SyncError> {
-        self.build_rsync_args_with_filter(source, destination, RsyncFilter::GitIgnore, env)
-    }
-
-    /// Builds the rsync argument list for one transfer with `filter`.
-    fn build_rsync_args_with_filter(
-        &self,
-        source: &Utf8Path,
-        destination: &SyncDestination,
-        filter: RsyncFilter,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<OsString>, SyncError> {
-        if !source.is_dir() {
-            return Err(SyncError::MissingSource {
-                path: source.to_path_buf(),
-            });
-        }
-
-        let mut args = vec![OsString::from("-az"), OsString::from("--delete")];
-        if let Some(option) = filter.option() {
-            args.push(OsString::from(option));
-        }
-        if filter == RsyncFilter::Exact {
-            // Same-size, same-mtime files can differ; an exact transfer must
-            // compare contents rather than trust the quick check.
-            args.push(OsString::from("--checksum"));
-        }
-        args.push(OsString::from("--exclude"));
-        args.push(OsString::from(".git/"));
-
-        // `--` must follow every option and option value: an earlier
-        // terminator would make rsync read the remaining flags as operands.
-        // It must also immediately precede the paths, because a source or
-        // destination that begins with `-` would otherwise be parsed as an
-        // option and could silently transfer nothing.
-        match destination {
-            SyncDestination::Remote {
-                user,
-                host,
-                port,
-                path,
-            } => {
-                let remote_shell = self.build_remote_shell(*port, env)?;
-                let rsync_host = if host.contains(':') {
-                    format!("[{host}]")
-                } else {
-                    host.clone()
-                };
-                args.push(OsString::from("--rsh"));
-                args.push(OsString::from(remote_shell));
-                args.push(OsString::from("--"));
-                args.push(OsString::from(format!("{source}/")));
-                args.push(OsString::from(format!("{user}@{rsync_host}:{path}")));
-            }
-            SyncDestination::Local { path } => {
-                args.push(OsString::from("--"));
-                args.push(OsString::from(format!("{source}/")));
-                args.push(OsString::from(path));
-            }
-        }
-
-        Ok(args)
     }
 }

@@ -9,10 +9,18 @@ use std::{
     time::Instant,
 };
 
+use mriya_process_group::SignallableGroup;
+
 use super::{
     CommandOutput,
     CommandRunner,
-    streaming::{ForwarderWait, forward_stream, join_forwarder},
+    streaming::{
+        collect_output,
+        forward_stream,
+        forwarder_note,
+        join_streams,
+        with_forwarder_cleanup,
+    },
     waiter::wait_bounded,
 };
 use crate::sync::SyncError;
@@ -64,28 +72,43 @@ impl DeadlineCommandRunner {
         args: &[OsString],
         policy: RunPolicy<'_>,
     ) -> Result<CommandOutput, SyncError> {
-        self.execute_at(program, args, policy, self.deadline)
+        self.execute_at(
+            program,
+            args,
+            RunBound {
+                policy,
+                deadline: self.deadline,
+            },
+        )
     }
 
-    /// Runs one child under `deadline` and the supplied stream policy.
+    /// Runs one child under `bound`'s deadline and stream policy.
     fn execute_at(
         &self,
         program: &str,
         args: &[OsString],
-        policy: RunPolicy<'_>,
-        deadline: Instant,
+        bound: RunBound<'_>,
     ) -> Result<CommandOutput, SyncError> {
         run_streaming(
             program,
             args,
             StreamOptions {
-                deadline: Some(deadline),
-                forward: policy.forward,
-                removed_env: policy.removed_env,
+                deadline: Some(bound.deadline),
+                forward: bound.policy.forward,
+                removed_env: bound.policy.removed_env,
                 isolate_process_group: self.isolate_process_group,
             },
         )
     }
+}
+
+/// The stream policy and absolute deadline of one bounded run.
+#[derive(Clone, Copy)]
+struct RunBound<'a> {
+    /// Output forwarding and environment policy.
+    policy: RunPolicy<'a>,
+    /// Absolute time by which the child must finish.
+    deadline: Instant,
 }
 
 /// The stream policy of one call, without the runner's own deadline.
@@ -167,8 +190,10 @@ impl CommandRunner for DeadlineCommandRunner {
         self.execute_at(
             program,
             args,
-            RunPolicy::forwarding(),
-            self.deadline.min(deadline),
+            RunBound {
+                policy: RunPolicy::forwarding(),
+                deadline: self.deadline.min(deadline),
+            },
         )
     }
 
@@ -181,8 +206,10 @@ impl CommandRunner for DeadlineCommandRunner {
         self.execute_at(
             program,
             args,
-            RunPolicy::capturing(),
-            self.deadline.min(deadline),
+            RunBound {
+                policy: RunPolicy::capturing(),
+                deadline: self.deadline.min(deadline),
+            },
         )
     }
 }
@@ -234,15 +261,16 @@ pub(super) fn run_streaming(
     }
     // A bounded command gets its own process group, so a timeout can stop the
     // descendants it started rather than only the direct child. Interactive
-    // sessions keep the foreground group so SSH can read the terminal.
-    let isolated = deadline.is_some() && isolate_process_group;
+    // sessions keep the foreground group so SSH can read the terminal. Only
+    // Unix creates the group, so only Unix may signal one.
+    let isolated = deadline.is_some() && isolate_process_group && cfg!(unix);
     #[cfg(unix)]
     if isolated {
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
     }
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
-    let group = isolated.then(|| child.id());
+    let group = group_for_child(child.id(), isolated);
 
     let stdout_handle = child
         .stdout
@@ -254,112 +282,76 @@ pub(super) fn run_streaming(
         .map(|stderr| forward_stream(stderr, true, program, forward));
 
     let status = if let Some(limit) = deadline {
-        wait_bounded(child, limit, program, group)?
+        wait_bounded(child, limit, program, group)
     } else {
-        child.wait().map_err(|err| spawn_error(program, &err))?
+        child.wait().map_err(|err| spawn_error(program, &err))
     };
 
-    let stdout = join_forwarder(
-        stdout_handle,
-        &ForwarderWait {
-            program,
-            stream_name: "stdout",
-            deadline,
-            group,
-        },
-    )?;
-    let stderr = join_forwarder(
-        stderr_handle,
-        &ForwarderWait {
-            program,
-            stream_name: "stderr",
-            deadline,
-            group,
-        },
-    )?;
+    let (stdout, stderr) = join_streams(program, deadline, stdout_handle, stderr_handle);
 
-    Ok(CommandOutput {
-        code: status.code(),
-        stdout,
-        stderr,
-    })
+    // Merge both forwarders' cleanup notes even when the child itself failed:
+    // a detached stream may still have a descendant holding the other pipe.
+    match status {
+        Err(err) => Err(with_forwarder_cleanup(
+            err,
+            [forwarder_note(&stdout), forwarder_note(&stderr)],
+        )),
+        Ok(exit_status) => collect_output(exit_status.code(), stdout, stderr),
+    }
 }
 
-/// Stops a bounded child and every descendant that stayed in its group.
+/// Admits the child's own group ID when it is safe to signal.
 ///
-/// The waiter thread owns the `Child` and reaps it, so this signals the
-/// process directly rather than through `Child::kill`.
-pub(super) fn kill_tree(pid: u32, group: Option<u32>) {
-    kill_group(group);
-    kill_process(pid);
+/// Isolation makes the child the leader of a new group, so its own ID names
+/// the group. The guard is applied before any signal can be sent: a refused
+/// ID yields no group, and the direct child is still stopped by `Child::kill`.
+fn group_for_child(child_id: u32, isolated: bool) -> Option<SignallableGroup> {
+    isolated.then_some(child_id).and_then(SignallableGroup::new)
 }
-
-/// Returns `id` only when it names one ordinary process or process group.
-///
-/// `/usr/bin/kill` reads its argument as a signed 32-bit value, so an id
-/// above `i32::MAX` wraps negative: `4294967295` becomes `-1`, which signals
-/// every process the user owns. `0` names the caller's own process group, and
-/// `1` is init, or, as the group `-1`, again every process. Refuse all of
-/// these, so a stray or placeholder id can never widen a kill beyond the
-/// child it was meant for.
-#[cfg(unix)]
-fn signal_target(id: u32) -> Option<u32> {
-    (id > 1 && i32::try_from(id).is_ok()).then_some(id)
-}
-
-/// Sends an immediate termination signal to one process.
-#[cfg(unix)]
-fn kill_process(pid: u32) {
-    let Some(pid) = signal_target(pid) else {
-        return;
-    };
-    Command::new("kill")
-        .arg("-KILL")
-        .arg(pid.to_string())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok();
-}
-
-/// Terminates one process and its descendants on Windows.
-#[cfg(windows)]
-fn kill_process(pid: u32) {
-    Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok();
-}
-
-/// No portable way to signal a process the standard library does not own.
-#[cfg(not(any(unix, windows)))]
-fn kill_process(_pid: u32) {}
-/// Sends `SIGKILL` to the process group `group`, when one was created.
-#[cfg(unix)]
-pub(super) fn kill_group(group: Option<u32>) {
-    let Some(pgid) = group.and_then(signal_target) else {
-        return;
-    };
-    // `kill -KILL -<pgid>` stops the whole group, including pipe holders.
-    Command::new("kill")
-        .arg("-KILL")
-        .arg(format!("-{pgid}"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok();
-}
-
-/// Non-Unix builds cannot create a process group here, so no group is killed.
-#[cfg(not(unix))]
-pub(super) fn kill_group(_group: Option<u32>) {}
 
 /// Builds the error a failed spawn or wait reports.
 fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
     SyncError::Spawn {
         program: program.to_owned(),
         message: err.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Admission of a spawned child's process-group ID.
+
+    use rstest::rstest;
+
+    use super::group_for_child;
+
+    /// Isolation admits the child's own group.
+    #[test]
+    fn isolation_admits_the_child_process_group() {
+        let group = group_for_child(4_242, true).expect("an ordinary group ID");
+
+        assert_eq!(group.get(), 4_242);
+    }
+
+    /// Without isolation no group exists, so none may be signalled.
+    #[test]
+    fn without_isolation_no_group_is_admitted() {
+        assert!(
+            group_for_child(4_242, false).is_none(),
+            "a child outside a group of its own must not be signalled by group"
+        );
+    }
+
+    /// A refused ID never becomes a group, even when isolation was requested.
+    #[rstest]
+    #[case::own_group(0)]
+    #[case::every_process(1)]
+    #[case::first_wrapping(2_147_483_648)]
+    #[case::wraps_to_minus_one(u32::MAX)]
+    fn a_refused_id_yields_no_group(#[case] child_id: u32) {
+        assert!(
+            group_for_child(child_id, true).is_none(),
+            "{child_id} must not become a signallable group"
+        );
     }
 }

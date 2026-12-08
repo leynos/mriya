@@ -22,8 +22,33 @@ use std::{
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::forward_stream;
+use super::{collect_output, forward_stream};
 use crate::sync::SyncError;
+
+/// A stdout error with an empty note keeps the stderr survivor warning.
+#[test]
+fn collect_output_merges_the_other_streams_cleanup_note() {
+    let stdout = Err(SyncError::DeadlineExceeded {
+        program: String::from("ssh"),
+        stop_note: String::new(),
+    });
+    let stderr = Err(SyncError::DeadlineExceeded {
+        program: String::from("ssh"),
+        stop_note: String::from(
+            " (output forwarder did not finish; a descendant may remain alive)",
+        ),
+    });
+
+    let err = collect_output(None, stdout, stderr).expect_err("both joins failed");
+
+    match err {
+        SyncError::DeadlineExceeded { stop_note, .. } => assert!(
+            stop_note.contains("descendant may remain alive"),
+            "the stderr warning must survive the stdout error: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
+}
 
 /// One scripted outcome for a [`ScriptedReader`] read call.
 enum ReadStep {

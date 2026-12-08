@@ -6,9 +6,10 @@ the project-wide guidance in `AGENTS.md` first.
 ## Workspace layout
 
 The root `Cargo.toml` is both the `mriya` package and a Cargo workspace root.
-The one other member is `crates/mriya-test-macros`, a private
-(`publish = false`) proc-macro crate. The lint tables live in
-`[workspace.lints.*]` and both members inherit them with
+The other members are `crates/mriya-test-macros`, a private (`publish = false`)
+proc-macro crate, and `crates/mriya-process-group`, the private crate that owns
+process-group signalling (see the process module notes below). The lint tables
+live in `[workspace.lints.*]` and every member inherits them with
 `[lints] workspace = true`, so a new member must do the same. `make` passes
 `--workspace` to Cargo because, with a root package, Cargo otherwise selects
 only that package and a member escapes every gate.
@@ -627,21 +628,22 @@ distinct boundary, and each publishes only what its parent needs:
   writing the root-level key. It publishes those functions to its parent only,
   plus the two key names for tests. It reads no environment.
 
-- `src/sync/types/destination.rs` owns the destination and output values.
+- `src/sync/types/mod.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
   for tests. `RemoteCommandOutput` and `CommandOutput` carry an optional exit
   code, stdout and stderr; `CommandOutput::is_success` is true only for
   `Some(0)`, and the conversion to `RemoteCommandOutput` keeps all three fields.
 
-- `src/sync/types/command.rs` defines the `CommandRunner` port and its
-  `run_until(program, args, deadline)` default. The default delegates to `run`
-  and ignores the deadline, so a runner that cannot bound its children still
-  satisfies the port; callers must treat the bound as best effort for runners
-  they do not own. `StreamingCommandRunner` and `ProcessCommandRunner` in
-  `src/sync/types/runner.rs` and `src/sync/types/process/mod.rs` enforce the
-  deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound and
-  the caller's, so a benchmark campaign's overall limit is never extended by a
-  single call.
+- `src/sync/types/mod.rs` defines the `CommandRunner` port, including the
+  `run_until(program, args, deadline)` default and its environment-aware
+  variants. The default delegates to `run` and ignores the deadline, so a
+  runner that cannot bound its children still satisfies the port; callers must
+  treat the bound as best effort for runners they do not own.
+  `StreamingCommandRunner` in `src/sync/types/streaming.rs` and
+  `ProcessCommandRunner` in `src/sync/types/mod.rs` enforce the deadline, and
+  `DeadlineCommandRunner` in `src/sync/types/deadline.rs` keeps the earlier of
+  its own bound and the caller's, so a benchmark campaign's overall limit is
+  never extended by a single call.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, the authenticated gate
@@ -674,10 +676,11 @@ distinct boundary, and each publishes only what its parent needs:
     `AccessReadiness` and the default interval;
     `wait_for_authenticated_ssh_with_policy` consumes an explicit policy.
 
-- `src/sync/ssh.rs` owns every SSH invocation: argument construction,
-  environment-injected identity expansion, and the optional deadline through
-  `SshCall`. Each remote entry point has an env-accepting variant
-  (`sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env` and
+- `src/sync/ssh/mod.rs` owns every SSH invocation, with
+  `src/sync/ssh/args.rs` building the argument list and environment-injected
+  identity expansion; the optional deadline travels through `SshCall`. Each
+  remote entry point has an env-accepting variant (`sync_with_env`,
+  `run_remote_with_env`, `run_remote_raw_with_env` and
   `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. The
   readiness gate exposes `wait_for_authenticated_ssh_with_policy_and_env`
   beside its policy wrapper. `Syncer::mount_cache` also lives here, so the
@@ -703,12 +706,53 @@ distinct boundary, and each publishes only what its parent needs:
   start keeps the attempts and elapsed time it had reached. The modules emit no
   process output and add no logging framework.
 
-- `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
-  child, including the process-group signal used only while the leader is
-  unreaped. `src/sync/types/process/forwarding.rs` owns the stdout/stderr
-  forwarders and their bounded joins. Keeping them apart lets each file stay
-  inside the module line limit and keeps the unsafe-free process-group
+- `src/sync/types/deadline.rs` owns spawning, bounding and stopping one child.
+  `src/sync/types/streaming.rs` owns the stdout/stderr forwarders and their
+  bounded joins, and `src/sync/types/waiter.rs` owns the waiter thread that
+  observes completion and carries out a requested stop. Keeping them apart lets
+  each file stay inside the module line limit and keeps the process-group
   invariant next to the code that relies on it.
+
+  Every process-group signal goes through the `crates/mriya-process-group`
+  crate. Its `send_group_kill` takes a `SignallableGroup`, which can only be
+  built through `SignallableGroup::new` and admits only IDs in `2..=i32::MAX`.
+  `/bin/kill` reads `-<pgid>` as a signed 32-bit value, so `0` would signal the
+  caller's own group, `1` every process the user owns, and an ID above
+  `i32::MAX` wraps around (`u32::MAX` also becomes `-1`). `group_for_child`
+  applies that guard when a bounded child's group is created, so a refused ID
+  yields no group at all, and the waiter still stops the direct child through
+  `Child::kill`, so the deadline holds.
+
+  Only the waiter thread signals the group. It polls the child, so it can tell
+  an unreaped leader from a reaped one: once the leader has been reaped, its
+  group ID may have been reused, and the group must not be signalled. The
+  caller asks for a stop through shared state and waits a bounded time for it.
+
+  Three suites pin the boundary, and none of them runs `/bin/kill` with a
+  refused ID:
+
+  - `crates/mriya-process-group/tests/ui.rs` is a `trybuild` suite. Its pass
+    case builds a group through `new`; its compile-fail cases hand a raw `u32`
+    to `send_group_kill` and build a `SignallableGroup` without the guard, with
+    committed `.stderr` snapshots. The guard lives in its own crate so that
+    these external cases are in the same position as every other caller,
+    without exposing anything from `mriya` itself.
+  - `tests/process_group_boundary.rs` scans every file under `src/` for the
+    primitives that signal a process (`"/bin/kill"`, `libc::kill` and similar)
+    and fails if one appears, so a raw call added beside the guarded path is
+    caught without being run. It reads source text only. It is a tripwire, not
+    a proof: a program name assembled at run time would pass it. Its allow list
+    names `src/sync/tests/streaming.rs`, whose `kill -0` liveness probe
+    delivers no signal.
+  - `src/sync/types/waiter_tests.rs` drives the stop sequence with a real
+    `sleep` child and a recording signaller, so a regression cannot signal
+    anything. The crate's own unit tests cover `SignallableGroup::new` and the
+    `kill` arguments.
+
+  The real signal path is covered by the behavioural test
+  `deadline_runner_kills_the_descendant_it_detaches_from`, which only ever uses
+  the child's own group. Never test a refused ID through the real `/bin/kill`:
+  if the guard regressed, that test would itself run `kill -KILL -1`.
 
 - `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
   one failure vocabulary without any file growing past the line limit.
@@ -719,9 +763,11 @@ distinct boundary, and each publishes only what its parent needs:
   failure to the error. Every failure teardown goes through
   `destroy_after_failure`, which detaches a configured cache volume first and
   retains the instance when that detach fails. The SSH status contract belongs
-  to the sync adapter: `src/sync/remote_command.rs` builds the payload and its
-  255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies the completed
-  call into `CacheMountOutcome`. The run layer never matches a raw status.
+  to the sync adapter: `src/sync/remote_command/build.rs` builds the payload
+  and its 255-to-1 rewrite, `src/sync/remote_command/mod.rs` owns the wrapper
+  channel and its classification, and `src/sync/mount_outcome.rs` classifies
+  the completed call into `CacheMountOutcome`. The run layer never matches a
+  raw status.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit, leaving

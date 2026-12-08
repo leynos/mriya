@@ -1,9 +1,9 @@
 //! Streamed command execution with an optional absolute deadline.
 //!
-//! The forwarders copy child pipes while capturing them, and the deadline
-//! runner stops a whole process group once its bound passes. Keeping the
-//! machinery apart from the type definitions makes each file read as one
-//! concern.
+//! The forwarders copy child pipes while capturing them, and their join is
+//! bounded so a descendant that inherited a pipe cannot hold an attempt past
+//! its lifetime. Keeping the machinery apart from the type definitions makes
+//! each file read as one concern.
 
 use std::{
     ffi::OsString,
@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{CommandOutput, CommandRunner, deadline::kill_group};
+use super::{CommandOutput, CommandRunner};
 use crate::sync::SyncError;
 
 #[cfg(test)]
@@ -137,7 +137,8 @@ fn join_bounded(
             if forwarded.finished_at < limit {
                 return Ok(forwarded.text);
             }
-            kill_group(wait.group);
+            // The child has already been reaped, so its process-group ID may
+            // have been reused; this must not signal the group.
             return Err(SyncError::DeadlineExceeded {
                 program: wait.program.to_owned(),
                 stop_note: String::new(),
@@ -145,24 +146,29 @@ fn join_bounded(
         }
         let now = Instant::now();
         if now >= limit {
-            return terminate_forwarder(handle, wait);
+            return detach_forwarder(handle, wait);
         }
         thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
     }
 }
 
-/// Stops a forwarder that outlived its deadline and reports the overrun.
-fn terminate_forwarder(
+/// Detaches a forwarder that outlived its deadline and reports the overrun.
+///
+/// The child has already been reaped by the bounded wait, so the group is
+/// never signalled here. A forwarder that finishes inside the cleanup grace
+/// leaves no survivor note; one that is still running is detached, and the
+/// note reports that a descendant may hold the pipe.
+fn detach_forwarder(
     handle: thread::JoinHandle<Result<Forwarded, SyncError>>,
     wait: &ForwarderWait<'_>,
 ) -> Result<String, SyncError> {
-    kill_group(wait.group);
-    drop(wait_for_forwarder(handle, wait));
+    let stop_note = match wait_for_forwarder(handle, wait)? {
+        Some(_) => String::new(),
+        None => String::from(" (output forwarder did not finish; a descendant may remain alive)"),
+    };
     Err(SyncError::DeadlineExceeded {
         program: wait.program.to_owned(),
-        stop_note: String::from(
-            " (output forwarder did not finish; a descendant may remain alive)",
-        ),
+        stop_note,
     })
 }
 
@@ -174,8 +180,78 @@ pub(super) struct ForwarderWait<'a> {
     pub(super) stream_name: &'a str,
     /// Absolute deadline the join must not exceed.
     pub(super) deadline: Option<Instant>,
-    /// Process group to stop when the deadline passes.
-    pub(super) group: Option<u32>,
+}
+
+/// Joins both stream forwarders, retaining each outcome for note merging.
+///
+/// Both handles are always joined: an error from one stream must not drop the
+/// other handle before its cleanup note has been observed.
+pub(super) fn join_streams(
+    program: &str,
+    deadline: Option<Instant>,
+    stdout: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
+    stderr: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
+) -> (Result<String, SyncError>, Result<String, SyncError>) {
+    let wait = |stream_name| ForwarderWait {
+        program,
+        stream_name,
+        deadline,
+    };
+    (
+        join_forwarder(stdout, &wait("stdout")),
+        join_forwarder(stderr, &wait("stderr")),
+    )
+}
+
+/// Returns the captured output, or the first forwarder error with the other
+/// forwarder's cleanup warning merged in.
+///
+/// Both joins have already completed when this runs, so an error from one
+/// stream must not discard the other stream's warning.
+pub(super) fn collect_output(
+    code: Option<i32>,
+    stdout: Result<String, SyncError>,
+    stderr: Result<String, SyncError>,
+) -> Result<CommandOutput, SyncError> {
+    match (stdout, stderr) {
+        (Ok(captured_out), Ok(captured_err)) => Ok(CommandOutput {
+            code,
+            stdout: captured_out,
+            stderr: captured_err,
+        }),
+        (Err(err), other) => Err(with_forwarder_cleanup(err, [None, forwarder_note(&other)])),
+        (Ok(_), Err(err)) => Err(with_forwarder_cleanup(err, [None, None])),
+    }
+}
+
+/// Appends the forwarders' cleanup warnings to a deadline error.
+///
+/// The child's own error stays the primary failure; a non-empty note from
+/// either forwarder is merged into it, without signalling any process group.
+pub(super) fn with_forwarder_cleanup(mut err: SyncError, notes: [Option<&str>; 2]) -> SyncError {
+    if let SyncError::DeadlineExceeded { stop_note, .. } = &mut err {
+        for note in notes.into_iter().flatten() {
+            if should_merge_note(note, stop_note) {
+                stop_note.push_str(note);
+            }
+        }
+    }
+    err
+}
+
+/// Returns whether `note` adds information the diagnostic does not have yet.
+fn should_merge_note(note: &str, stop_note: &str) -> bool {
+    !note.is_empty() && !stop_note.contains(note)
+}
+
+/// Returns the cleanup note a forwarded stream reported, if any.
+pub(super) fn forwarder_note(result: &Result<String, SyncError>) -> Option<&str> {
+    match result {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) if !stop_note.is_empty() => {
+            Some(stop_note)
+        }
+        _ => None,
+    }
 }
 
 /// Waits a short, bounded time for a forwarder after its pipes were closed.
@@ -218,30 +294,33 @@ pub(super) const FORWARDER_CLEANUP_GRACE: Duration = Duration::from_secs(1);
 pub struct StreamingCommandRunner;
 
 impl StreamingCommandRunner {
-    /// Runs one child under the requested deadline and stream policy.
+    /// Runs one child under the supplied stream options.
     fn execute(
         program: &str,
         args: &[OsString],
+        options: super::deadline::StreamOptions<'_>,
+    ) -> Result<CommandOutput, SyncError> {
+        super::deadline::run_streaming(program, args, options)
+    }
+
+    /// Builds the options for one call, isolating the group only when bounded.
+    const fn options<'a>(
         deadline: Option<Instant>,
         forward: bool,
-        removed: &[&str],
-    ) -> Result<CommandOutput, SyncError> {
-        super::deadline::run_streaming(
-            program,
-            args,
-            super::deadline::StreamOptions {
-                deadline,
-                forward,
-                removed_env: removed,
-                isolate_process_group: deadline.is_some(),
-            },
-        )
+        removed: &'a [&'a str],
+    ) -> super::deadline::StreamOptions<'a> {
+        super::deadline::StreamOptions {
+            deadline,
+            forward,
+            removed_env: removed,
+            isolate_process_group: deadline.is_some(),
+        }
     }
 }
 
 impl CommandRunner for StreamingCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, None, true, &[])
+        Self::execute(program, args, Self::options(None, true, &[]))
     }
 
     /// Runs the command without forwarding either stream.
@@ -250,7 +329,7 @@ impl CommandRunner for StreamingCommandRunner {
     /// override keeps the same streaming capture machinery while staying
     /// quiet.
     fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, None, false, &[])
+        Self::execute(program, args, Self::options(None, false, &[]))
     }
 
     fn run_with_env(
@@ -259,7 +338,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, None, true, removed)
+        Self::execute(program, args, Self::options(None, true, removed))
     }
 
     fn run_captured_with_env(
@@ -268,7 +347,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, None, false, removed)
+        Self::execute(program, args, Self::options(None, false, removed))
     }
 
     fn run_until(
@@ -277,7 +356,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, Some(deadline), true, &[])
+        Self::execute(program, args, Self::options(Some(deadline), true, &[]))
     }
 
     fn run_captured_until(
@@ -286,6 +365,6 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, Some(deadline), false, &[])
+        Self::execute(program, args, Self::options(Some(deadline), false, &[]))
     }
 }

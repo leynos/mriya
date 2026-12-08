@@ -4,7 +4,15 @@
 //! needs both halves as separate steps. The ordinary `execute_observed` path
 //! keeps them together.
 
-use super::{ObservedRun, RunError, RunInputs, RunOrchestrator, RunPhase, RunRecorder};
+use super::{
+    ObservedRun,
+    RunError,
+    RunInputs,
+    RunOrchestrator,
+    RunPhase,
+    RunRecorder,
+    phases::TeardownTarget,
+};
 use crate::{
     backend::{Backend, InstanceHandle},
     bench::record::PhaseKind,
@@ -79,8 +87,7 @@ where
         if let Some(stop) = self.gate.stop() {
             let message = self
                 .destroy_with_note(
-                    &handle,
-                    inputs.request.volume_id.as_deref(),
+                    &TeardownTarget::new(&handle, inputs.request.volume_id.as_deref()),
                     &stop.message("after provisioning"),
                     recorder.as_deref_mut(),
                 )
@@ -99,8 +106,7 @@ where
         if let Some(stop) = self.gate.stop() {
             let message = self
                 .destroy_with_note(
-                    &handle,
-                    inputs.request.volume_id.as_deref(),
+                    &TeardownTarget::new(&handle, inputs.request.volume_id.as_deref()),
                     &stop.message("after readiness"),
                     recorder.as_deref_mut(),
                 )

@@ -9,6 +9,7 @@ mod readiness;
 mod remote_command;
 mod ssh;
 mod syncer;
+mod transfer;
 mod types;
 mod util;
 

@@ -86,7 +86,7 @@ fn assert_bounded_hold_open(script: &str) {
 /// The shell records the background `sleep`'s pid, then outlives the deadline
 /// in its own foreground sleep. The process-group kill must reach both, so the
 /// recorded descendant cannot still be alive after the call returns. Replacing
-/// `kill_group` with a no-op makes this test fail.
+/// `send_group_kill` with a no-op makes this test fail.
 #[rstest]
 fn deadline_runner_kills_the_descendant_it_detaches_from() {
     let sandbox = TempDir::new().expect("the sandbox should be created");
