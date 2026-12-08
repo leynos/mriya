@@ -121,15 +121,19 @@ of the MVP include:
 ```toml
 [profile.scaleway]
 api_token      = "<SCW_API_TOKEN>"
-project_id     = "<SCW_PROJECT_ID>"      # Project/Organization to bill the VM
+project_id     = "<SCW_PROJECT_ID>"      # Project to bill the VM
 default_zone   = "fr-par-1"              # e.g. Paris zone
 default_type   = "DEV1-S"                # Instance type (small dev instance)
 default_image  = "ubuntu_focal"          # Base image name or ID
 ssh_public_key = "~/.ssh/id_rsa.pub"     # Path to SSH pub key to use on VM
 ```
 
-In MVP, the **Scaleway API token** (and project or organization ID) are
-required to authenticate API calls. We also allow configuration of the default
+In MVP, the **Scaleway API token** and a **project ID** are required to
+authenticate and scope API calls. The optional organization ID is used only to
+filter the project-scoped image lookup: the Instances API accepts precisely one
+of `project` and `organization` on create, marks `organization` deprecated, and
+rejects a body containing both, so Mriya sends `project` alone and never the
+organization ID in a create request. We also allow configuration of the default
 instance type and image to use for the test VM. The `ssh_public_key` is the key
 that will be injected into the VM for SSH access – on Scaleway this can be done
 by referencing an SSH key that’s been added to the account or by using

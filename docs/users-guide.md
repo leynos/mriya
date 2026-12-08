@@ -15,7 +15,11 @@ prefix:
   (API) secret key.
 - `SCW_ACCESS_KEY` (optional) — recorded for future audit features.
 - `SCW_DEFAULT_PROJECT_ID` (required) — project to bill instances to.
-- `SCW_DEFAULT_ORGANIZATION_ID` (optional) — only needed for org-scoped calls.
+- `SCW_DEFAULT_ORGANIZATION_ID` (optional) — filters the project-scoped
+  image lookup. Mriya never sends it in a create request: the provider accepts
+  precisely one of `project` and `organization` and rejects a body containing
+  both, so `SCW_DEFAULT_PROJECT_ID` alone selects the scope for created
+  resources.
 - `SCW_DEFAULT_ZONE` — defaults to `fr-par-1`.
 - `SCW_DEFAULT_INSTANCE_TYPE` — defaults to `DEV1-S`. The default is a
   starting point, not a cost guarantee; see

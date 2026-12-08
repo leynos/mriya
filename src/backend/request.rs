@@ -15,7 +15,12 @@ pub struct InstanceRequest {
     pub zone: String,
     /// Project identifier used for billing and ownership.
     pub project_id: String,
-    /// Optional organization identifier when the provider requires one.
+    /// Optional organization identifier used only to filter the project-scoped
+    /// image lookup.
+    ///
+    /// Create requests never send it: the Instances API accepts precisely one
+    /// of `project` and `organization`, and rejects a body containing both.
+    /// The project identifier alone selects the scope for created instances.
     pub organisation_id: Option<String>,
     /// CPU architecture requested for the instance.
     pub architecture: String,
@@ -143,7 +148,8 @@ pub struct InstanceRequestBuilder {
     zone: String,
     /// Project identifier; trimmed on build.
     project_id: String,
-    /// Optional organization identifier; trimmed on build when present.
+    /// Optional organization identifier, used only for image lookup; trimmed
+    /// on build when present.
     organisation_id: Option<String>,
     /// CPU architecture; trimmed on build.
     architecture: String,
@@ -192,7 +198,8 @@ impl InstanceRequestBuilder {
         self
     }
 
-    /// Sets the optional organization identifier.
+    /// Sets the optional organization identifier, which filters the
+    /// project-scoped image lookup and is never sent in a create request.
     #[must_use]
     pub fn organisation_id(mut self, value: Option<String>) -> Self {
         self.organisation_id = value;

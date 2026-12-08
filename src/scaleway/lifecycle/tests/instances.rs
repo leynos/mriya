@@ -51,13 +51,19 @@ pub(super) fn local_plan() -> BootVolumePlan {
 ///
 /// Invariant: the POST targets the configured zone on the substitutable base
 /// and sends only accepted fields, tagged as ephemeral, and the provider's
-/// server is returned to the caller.
+/// server is returned to the caller. Configuring an organization identifier
+/// must not add it to the body: the provider accepts precisely one of
+/// `project` and `organization`.
 #[rstest]
+#[case::project_only(None)]
+#[case::both_identifiers(Some("org-test"))]
 #[tokio::test]
 async fn create_instance_stopped_posts_the_accepted_fields(
     backend_fixture: ScalewayBackend,
-    base_request: InstanceRequest,
+    mut base_request: InstanceRequest,
+    #[case] organisation_id: Option<&str>,
 ) -> Result<()> {
+    base_request.organisation_id = organisation_id.map(str::to_owned);
     let (result, requests) =
         with_stub(backend_fixture, vec![created_instance()], async |backend| {
             backend
@@ -105,6 +111,10 @@ async fn create_instance_stopped_posts_the_accepted_fields(
                 }
             },
         })
+    );
+    assert!(
+        body.get("organization").is_none(),
+        "the provider rejects a create body containing both project and organization: {body}"
     );
     assert!(
         body.get("stopped").is_none(),

@@ -2,9 +2,12 @@
 //!
 //! The create request sends only the fields the Instances API accepts, and
 //! names the boot volume explicitly so the disk that gets provisioned is the
-//! one the plan chose rather than a provider default. It deliberately omits
-//! `stopped` and `cloud_init`: the provider rejects both as extra keys, and a
-//! server created without `stopped` is returned powered off anyway.
+//! one the plan chose rather than a provider default. The body scopes the
+//! server to the project identifier alone: the provider accepts precisely one
+//! of `project` and `organization` and rejects a body containing both. It
+//! deliberately omits `stopped` and `cloud_init`: the provider rejects both as
+//! extra keys, and a server created without `stopped` is returned powered off
+//! anyway.
 //!
 //! Because the payload cannot carry user-data, cloud-init is uploaded through
 //! the separate user-data endpoint after creation and before the instance is
@@ -226,9 +229,12 @@ impl ScalewayBackend {
     ///
     /// The boot volume is sent explicitly at index `"0"`, so the disk size and
     /// storage type are the resolved plan's rather than a provider default.
-    /// The request carries no lifecycle or user-data fields: the provider
-    /// creates the server stopped without being asked, and cloud-init
-    /// user-data is uploaded separately before power-on.
+    /// The body scopes the server to `request.project_id` and never sends
+    /// `organisation_id`: the Instances API accepts precisely one of `project`
+    /// and `organization` and rejects a body containing both. The request
+    /// carries no lifecycle or user-data fields either: the provider creates
+    /// the server stopped without being asked, and cloud-init user-data is
+    /// uploaded separately before power-on.
     ///
     /// # Errors
     ///
@@ -277,7 +283,6 @@ impl ScalewayBackend {
             routed_ip_enabled: true,
             dynamic_ip_required: true,
             tags,
-            organization: request.organisation_id.clone(),
             volumes,
         };
 
