@@ -6,7 +6,6 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
 use mriya::{AccessReadiness, RunCleanupFailure, RunError, RunOrchestrator, sync::Syncer};
 use rstest::{fixture, rstest};
 
@@ -43,8 +42,8 @@ fn run(context: &RunContext) -> RunError<super::test_doubles::ScriptedBackendErr
 }
 
 #[rstest]
-fn a_readiness_failure_runs_cleanup(volume_context: RunContextResult) -> Result<()> {
-    let context = volume_context?;
+fn a_readiness_failure_runs_cleanup(volume_context: RunContextResult) {
+    let context = volume_context.expect("the fixture should build");
     for _ in 0..64 {
         context.runner.push_front_exit_code(255);
     }
@@ -59,14 +58,13 @@ fn a_readiness_failure_runs_cleanup(volume_context: RunContextResult) -> Result<
         "the single top-level exit must run ownership-aware cleanup"
     );
     assert_eq!(context.backend.destroy_calls(), 1);
-    Ok(())
 }
 
 #[rstest]
 fn a_failed_cleanup_reports_the_residue_beside_the_primary_failure(
     volume_context: RunContextResult,
-) -> Result<()> {
-    let context = volume_context?;
+) {
+    let context = volume_context.expect("the fixture should build");
     context.backend.fail_on_detach();
     for _ in 0..64 {
         context.runner.push_front_exit_code(255);
@@ -92,14 +90,13 @@ fn a_failed_cleanup_reports_the_residue_beside_the_primary_failure(
     let rendered = err.to_string();
     assert!(rendered.contains("cleanup failed"), "{rendered}");
     assert!(rendered.contains("SSH readiness failed"), "{rendered}");
-    Ok(())
 }
 
 #[rstest]
 fn a_mount_transport_failure_with_a_failed_cleanup_reports_the_residue(
     volume_context: RunContextResult,
-) -> Result<()> {
-    let context = volume_context?;
+) {
+    let context = volume_context.expect("the fixture should build");
     context.backend.fail_on_detach();
     // The fixture queues the readiness probe; the mount then reports an SSH
     // transport failure, and the cache release that follows succeeds.
@@ -123,5 +120,4 @@ fn a_mount_transport_failure_with_a_failed_cleanup_reports_the_residue(
         "a failed detach never reaches the destroy step: {:?}",
         context.backend.events()
     );
-    Ok(())
 }

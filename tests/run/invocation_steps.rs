@@ -259,8 +259,7 @@ fn cloud_init_checked_before_remote_command(
         .iter()
         .enumerate()
         .map(|(index, invocation)| (index, classify_invocation(invocation, ssh_bin, command)))
-        .filter(|(_, role)| *role == InvocationRole::RemoteCommand)
-        .next_back()
+        .rfind(|(_, role)| *role == InvocationRole::RemoteCommand)
     else {
         return Err(StepError::Assertion(String::from(
             "missing the requested remote command",
