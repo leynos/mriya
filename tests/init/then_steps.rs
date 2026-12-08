@@ -133,19 +133,29 @@ fn instance_destroyed(init_context_result: &InitContextResult) -> Result<(), Ste
     }
 }
 
-#[then("the init error includes a teardown failure note")]
-fn init_error_includes_teardown_note(
+/// Asserts that the init failure message contains every expected fragment.
+///
+/// `description` names the expected diagnostic in the failure report. For
+/// example, one fragment `"teardown also failed"` accepts a message carrying
+/// that note.
+fn assert_init_failure_contains(
     init_context_result: &InitContextResult,
+    expected: &[&str],
+    description: &str,
 ) -> Result<(), StepError> {
     let init_context = init_context_result
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
     match &init_context.outcome {
-        Some(InitResult::Failure(failure)) if failure.message.contains("teardown also failed") => {
+        Some(InitResult::Failure(failure))
+            if expected
+                .iter()
+                .all(|fragment| failure.message.contains(fragment)) =>
+        {
             Ok(())
         }
         Some(InitResult::Failure(failure)) => Err(StepError::Assertion(format!(
-            "expected a teardown failure note, got: {}",
+            "expected {description}, got: {}",
             failure.message
         ))),
         Some(InitResult::Success) => Err(StepError::Assertion(String::from(
@@ -153,6 +163,17 @@ fn init_error_includes_teardown_note(
         ))),
         None => Err(StepError::Assertion(String::from("missing outcome"))),
     }
+}
+
+#[then("the init error includes a teardown failure note")]
+fn init_error_includes_teardown_note(
+    init_context_result: &InitContextResult,
+) -> Result<(), StepError> {
+    assert_init_failure_contains(
+        init_context_result,
+        &["teardown also failed"],
+        "a teardown failure note",
+    )
 }
 
 /// Returns whether `detach_volume` appears before `destroy` in `events`.
@@ -195,25 +216,11 @@ fn detach_precedes_destroy_rejects_the_reversed_order() {
 fn init_error_mentions_cache_detach_failure(
     init_context_result: &InitContextResult,
 ) -> Result<(), StepError> {
-    let init_context = init_context_result
-        .as_ref()
-        .map_err(|err| StepError::Assertion(err.to_string()))?;
-    match &init_context.outcome {
-        Some(InitResult::Failure(failure))
-            if failure.message.contains("cache detach failed")
-                && failure.message.contains("retained") =>
-        {
-            Ok(())
-        }
-        Some(InitResult::Failure(failure)) => Err(StepError::Assertion(format!(
-            "expected a cache detach failure note, got: {}",
-            failure.message
-        ))),
-        Some(InitResult::Success) => Err(StepError::Assertion(String::from(
-            "expected failure, got success",
-        ))),
-        None => Err(StepError::Assertion(String::from("missing outcome"))),
-    }
+    assert_init_failure_contains(
+        init_context_result,
+        &["cache detach failed", "retained"],
+        "a cache detach failure note",
+    )
 }
 
 #[then("the instance is retained")]
