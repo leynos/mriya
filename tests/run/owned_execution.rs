@@ -16,11 +16,12 @@ use mriya::{
     sync::Syncer,
     test_support::ScriptedRunner,
 };
+use rstest::rstest;
 use tokio::runtime::Runtime;
 
 use super::{
     test_doubles::ScriptedBackend,
-    test_helpers::{RunContext, build_run_context},
+    test_helpers::{RunContext, RunContextResult, run_context_result},
 };
 
 /// Builds the orchestrator for the context's scripted doubles.
@@ -31,15 +32,20 @@ fn orchestrator(context: &RunContext) -> Result<RunOrchestrator<ScriptedBackend,
 }
 
 /// Builds an in-memory ledger scoped to the fixture request.
-fn ledger() -> ResourceLedger { ResourceLedger::in_memory(AllocationScope::new("zone", "proj")) }
+fn ledger(context: &RunContext) -> ResourceLedger {
+    ResourceLedger::in_memory(AllocationScope::new(
+        context.request.zone.clone(),
+        context.request.project_id.clone(),
+    ))
+}
 
-#[test]
-fn execute_owned_returns_the_remote_output_and_cleans_up() {
-    let context = build_run_context().expect("the fixture should build");
+#[rstest]
+fn execute_owned_returns_the_remote_output_and_cleans_up(run_context_result: RunContextResult) {
+    let context = run_context_result.expect("the fixture should build");
     context.runner.push_success();
     context.runner.push_exit_code(0);
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
-    let ledger = ledger();
+    let ledger = ledger(&context);
     let (_cancel, cancellation) = CancelHandle::channel();
     let runtime = Runtime::new().expect("the async runtime should start");
 
@@ -57,9 +63,9 @@ fn execute_owned_returns_the_remote_output_and_cleans_up() {
     assert_eq!(context.backend.events(), vec!["destroy"]);
 }
 
-#[test]
-fn execute_phases_returns_the_ledger_and_teardown_cleans_up() {
-    let context = build_run_context().expect("the fixture should build");
+#[rstest]
+fn execute_phases_returns_the_ledger_and_teardown_cleans_up(run_context_result: RunContextResult) {
+    let context = run_context_result.expect("the fixture should build");
     context.runner.push_success();
     context.runner.push_exit_code(0);
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
@@ -82,9 +88,9 @@ fn execute_phases_returns_the_ledger_and_teardown_cleans_up() {
     assert_eq!(context.backend.events(), vec!["destroy"]);
 }
 
-#[test]
-fn execute_phases_cleans_up_a_failed_step() {
-    let context = build_run_context().expect("the fixture should build");
+#[rstest]
+fn execute_phases_cleans_up_a_failed_step(run_context_result: RunContextResult) {
+    let context = run_context_result.expect("the fixture should build");
     context.runner.push_failure(7);
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
     let runtime = Runtime::new().expect("the async runtime should start");
@@ -97,13 +103,15 @@ fn execute_phases_cleans_up_a_failed_step() {
     assert_eq!(context.backend.events(), vec!["destroy"]);
 }
 
-#[test]
-fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown() {
-    let context = build_run_context().expect("the fixture should build");
+#[rstest]
+fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown(
+    run_context_result: RunContextResult,
+) {
+    let context = run_context_result.expect("the fixture should build");
     context.runner.push_success();
     context.runner.push_exit_code(0);
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
-    let ledger = ledger();
+    let ledger = ledger(&context);
     ledger.mark_outcome_unknown();
     let (_cancel, cancellation) = CancelHandle::channel();
     let runtime = Runtime::new().expect("the async runtime should start");
@@ -128,9 +136,9 @@ fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown() {
     );
 }
 
-#[test]
-fn teardown_observed_reports_a_cleanup_failure() {
-    let context = build_run_context().expect("the fixture should build");
+#[rstest]
+fn teardown_observed_reports_a_cleanup_failure(run_context_result: RunContextResult) {
+    let context = run_context_result.expect("the fixture should build");
     context.runner.push_success();
     context.runner.push_exit_code(0);
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
