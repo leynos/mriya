@@ -11,8 +11,6 @@ use crate::{cleanup::CleanupFailure, ownership::ResourceLedger, volume::VolumeHa
 
 /// Configuration key that holds the cache volume identifier.
 const VOLUME_KEY: &str = "default_volume_id";
-/// Configuration section that holds the cache volume identifier.
-const SCALEWAY_SECTION: &str = "scaleway";
 /// Environment variable that overrides the cache volume identifier.
 const VOLUME_ENV_VAR: &str = "SCW_DEFAULT_VOLUME_ID";
 
@@ -73,7 +71,7 @@ where
 pub(super) fn retained_note(volume_id: &str) -> String {
     format!(
         "the new volume {volume_id} is retained; configure it with \
-         [{SCALEWAY_SECTION}] {VOLUME_KEY} = \"{volume_id}\" or {VOLUME_ENV_VAR}={volume_id}, \
+         {VOLUME_KEY} = \"{volume_id}\" or {VOLUME_ENV_VAR}={volume_id}, \
          then run `mriya recover` to confirm it"
     )
 }

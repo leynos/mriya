@@ -299,7 +299,10 @@ impl RetentionCase {
 )]
 #[case::config_write_failure(
     RetentionCase::ConfigWriteFailure,
-    Some(&["vol-1", "default_volume_id"] as &[&str])
+    Some(&[
+        "the new volume vol-1 is retained; configure it with default_volume_id = \"vol-1\" \
+         or SCW_DEFAULT_VOLUME_ID=vol-1, then run `mriya recover` to confirm it",
+    ] as &[&str])
 )]
 #[case::unpersistable(
     RetentionCase::Unpersistable,

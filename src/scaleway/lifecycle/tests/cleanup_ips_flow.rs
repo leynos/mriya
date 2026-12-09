@@ -1,9 +1,9 @@
 //! Release of owned public IPs through a loopback Scaleway API.
 //!
-//! A dynamic address is released with its server, so absence is the expected
-//! outcome and needs no delete. A static address is released explicitly and
-//! then verified absent; an address the provider still reports after the
-//! release is residue, not success.
+//! Cleanup deletes any present owned address, regardless of the dynamic flag.
+//! A 404 from the release is tolerated, and absence is confirmed by listing;
+//! an address the provider still reports after the release is residue, not
+//! success.
 
 use anyhow::Result;
 use rstest::rstest;

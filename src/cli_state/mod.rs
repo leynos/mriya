@@ -362,7 +362,7 @@ fn report_recovered(
     for resource in &report.preserved {
         writeln!(
             stdout,
-            "  retained {resource}; configure it with [scaleway] default_volume_id = \"{id}\" \
+            "  retained {resource}; configure it with default_volume_id = \"{id}\" \
              or SCW_DEFAULT_VOLUME_ID={id}",
             id = resource.id()
         )

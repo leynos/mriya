@@ -5,6 +5,7 @@
 //! tests live in the sibling [`main_request_tests`](super::main_request_tests)
 //! module, which keeps both files inside the module-size budget.
 
+use mriya::{CleanupFailure, RunCancellation, RunCleanupFailure, Signal};
 use rstest::rstest;
 
 use super::*;
@@ -261,4 +262,97 @@ fn write_error_writes_cli_error() {
         rendered.contains("remote command terminated without an exit status"),
         "rendered: {rendered}"
     );
+}
+
+/// A cleanup failure that makes a cancellation report incomplete teardown.
+fn failed_cleanup() -> Box<RunCleanupFailure<ScalewayBackendError>> {
+    Box::new(RunCleanupFailure {
+        primary: None,
+        output: None,
+        cleanup: None,
+        cleanup_verified: false,
+        journal: None,
+        interrupted: true,
+        signal: Some(Signal::Interrupt),
+        warnings: Vec::new(),
+    })
+}
+
+/// A cancelled run carrying an optional cleanup failure.
+fn cancelled_run(
+    signal: Signal,
+    cleanup: Option<Box<RunCleanupFailure<ScalewayBackendError>>>,
+) -> RunError<ScalewayBackendError> {
+    RunError::Cancelled(Box::new(RunCancellation {
+        signal,
+        cleanup,
+        journal: None,
+        warnings: Vec::new(),
+    }))
+}
+
+/// A cancelled init carrying an optional cleanup failure.
+fn cancelled_init(
+    signal: Signal,
+    cleanup: Option<Box<CleanupFailure>>,
+) -> InitError<ScalewayBackendError> {
+    InitError::Cancelled {
+        message: String::from("interrupted"),
+        signal,
+        cleanup,
+        journal: None,
+    }
+}
+
+#[rstest]
+#[case::run_sigint_clean(CliError::Run(Box::new(cancelled_run(Signal::Interrupt, None))), 130)]
+#[case::run_sigterm_clean(CliError::Run(Box::new(cancelled_run(Signal::Terminate, None))), 143)]
+#[case::run_failed_cleanup(
+    CliError::Run(Box::new(cancelled_run(Signal::Interrupt, Some(failed_cleanup()),))),
+    1
+)]
+#[case::init_sigint_clean(CliError::Init(Box::new(cancelled_init(Signal::Interrupt, None))), 130)]
+#[case::init_sigterm_clean(CliError::Init(Box::new(cancelled_init(Signal::Terminate, None))), 143)]
+#[case::init_failed_cleanup(
+    CliError::Init(Box::new(cancelled_init(
+        Signal::Interrupt,
+        Some(Box::new(CleanupFailure::new())),
+    ))),
+    1
+)]
+#[case::other_failure(CliError::MissingExitCode, 1)]
+fn exit_code_for_reports_cancellation_and_failure(#[case] error: CliError, #[case] expected: i32) {
+    assert_eq!(exit_code_for(&error), expected);
+}
+
+#[rstest]
+#[case::interrupt(cancelled_run(Signal::Interrupt, None), 130)]
+#[case::terminate(cancelled_run(Signal::Terminate, None), 143)]
+#[case::failed_cleanup(cancelled_run(Signal::Terminate, Some(failed_cleanup())), 1)]
+#[case::other_failure(
+    RunError::ProvisioningTimeout {
+        message: String::from("late"),
+    },
+    1
+)]
+fn run_exit_code_reports_only_a_clean_cancellation(
+    #[case] error: RunError<ScalewayBackendError>,
+    #[case] expected: i32,
+) {
+    assert_eq!(run_exit_code(&error), expected);
+}
+
+#[rstest]
+#[case::interrupt(cancelled_init(Signal::Interrupt, None), 130)]
+#[case::terminate(cancelled_init(Signal::Terminate, None), 143)]
+#[case::failed_cleanup(
+    cancelled_init(Signal::Interrupt, Some(Box::new(CleanupFailure::new()))),
+    1
+)]
+#[case::other_failure(InitError::Ledger(String::from("ledger failed")), 1)]
+fn init_exit_code_reports_only_a_clean_cancellation(
+    #[case] error: InitError<ScalewayBackendError>,
+    #[case] expected: i32,
+) {
+    assert_eq!(init_exit_code(&error), expected);
 }

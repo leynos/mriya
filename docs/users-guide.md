@@ -976,7 +976,8 @@ handle, and it verifies the state it leaves behind:
   volume after `init` has formatted it — are confirmed present and detached.
   They are never deleted by cleanup.
 - **Borrowed** resources, such as the image and any volume attached outside
-  Mriya, are left untouched.
+  Mriya, are never deleted. A borrowed volume is detached before the server
+  is deleted.
 
 Before deleting a server, cleanup powers it off and detaches every volume the
 ledger does not own, because the provider deletes attached volumes with the

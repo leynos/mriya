@@ -76,8 +76,8 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
     .expect("the journal directory must be created");
     let tag = AllocationTag::generate();
     let journal = journal_dir.store.handle(&tag);
-    let mut record = crate::recovery::JournalRecord {
-        version: 1,
+    let record = crate::recovery::JournalRecord {
+        version: crate::recovery::JOURNAL_VERSION,
         allocation: tag,
         scope,
         entries: Vec::new(),
@@ -90,7 +90,6 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
             start_time: 0,
         }),
     };
-    record.version = 1;
     let path = journal.path().to_path_buf();
     write_file(
         &path,

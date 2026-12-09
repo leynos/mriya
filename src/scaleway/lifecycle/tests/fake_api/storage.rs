@@ -141,16 +141,7 @@ fn block_volume_json(volume: &FakeVolume) -> Value {
 pub(super) fn get_block_volume(state: &FakeState, id: &str) -> Response {
     state.block_volumes.get(id).map_or_else(
         || Response::error(404, "no such block volume"),
-        |volume| {
-            Response::json(
-                200,
-                &json!({
-                    "id": volume.id,
-                    "zone": volume.zone,
-                    "status": if volume.attached_to.is_some() { "in_use" } else { "available" },
-                }),
-            )
-        },
+        |volume| Response::json(200, &block_volume_json(volume)),
     )
 }
 

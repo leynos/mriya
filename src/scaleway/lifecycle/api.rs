@@ -1,11 +1,12 @@
-//! HTTP boundary for every direct Scaleway request.
+//! HTTP support for Mriya's direct Scaleway requests.
 //!
-//! The base URLs are fields on the backend rather than constants so a test can
-//! point the whole lifecycle at a loopback server. Every request is bounded by
-//! the shared per-request timeout, and every failure is classified once here so
-//! the rest of the lifecycle can distinguish a 404 (evidence that a resource
-//! may be absent) from a 401 or 403 (a failure to act) and from a 5xx (an
-//! outcome that may still have been applied).
+//! `lifecycle/http.rs` retains its own request helpers for the SDK-backed
+//! calls, while this module serves the direct requests. The base URLs are
+//! fields on the backend rather than constants so a test can point the whole
+//! lifecycle at a loopback server. Every request is bounded by the shared
+//! per-request timeout, and a non-success status on a direct request is
+//! classified here: 401 and 403 become `AccessDenied`, 404 becomes `NotFound`,
+//! and every other status becomes `Provider`.
 
 use std::{fmt, future::Future};
 

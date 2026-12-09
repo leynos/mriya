@@ -205,7 +205,7 @@ async fn an_unreadable_block_volume_in_use_wait_is_residual(
         failure
             .residual
             .iter()
-            .any(|residual| residual.cause.contains("an instance")),
+            .any(|residual| residual.cause.contains("read refused")),
         "{failure:?}"
     );
     Ok(())

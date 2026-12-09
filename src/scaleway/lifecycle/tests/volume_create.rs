@@ -129,24 +129,29 @@ async fn an_unreconciled_create_reports_an_unknown_outcome(
 
 #[rstest]
 #[tokio::test]
-async fn a_connection_failure_is_not_reconciled(backend_fixture: ScalewayBackend) -> Result<()> {
+async fn a_connection_failure_is_not_reconciled(
+    mut backend_fixture: ScalewayBackend,
+) -> Result<()> {
     let ledger = test_ledger();
-    // Port 9 is closed, so the request never reaches a provider.
-    let (result, requests) = with_stub(backend_fixture, Vec::new(), async |backend| {
-        backend
-            .create_volume(
-                &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
-                &ledger,
-            )
-            .await
-    })
-    .await?;
+    // Bind a loopback port and release it immediately, so a connection attempt
+    // is refused rather than racing with a stub listener that may already have
+    // been dropped. Pointing the backend at that address keeps the outcome a
+    // deterministic connect error.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    drop(listener);
+    let base = format!("http://{address}");
+    backend_fixture.instance_api_base = format!("{base}/instance/v1");
+    backend_fixture.block_api_base = format!("{base}/block/v1");
+
+    let result = backend_fixture
+        .create_volume(&volume_request(), &ledger)
+        .await;
     let error = result.expect_err("a connection failure must be reported");
-    assert!(
-        matches!(error, ScalewayBackendError::Provider { .. }),
-        "{error:?}"
-    );
+    let ScalewayBackendError::Provider { message } = &error else {
+        anyhow::bail!("a connection failure must be a provider error: {error:?}");
+    };
+    assert!(message.contains("create volume: Request:"), "{message}");
     assert!(matches!(ledger.entries().as_slice(), []));
-    assert_eq!(requests.len(), 0);
     Ok(())
 }

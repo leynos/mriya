@@ -110,7 +110,6 @@ async fn a_missing_block_volume_reports_not_found(#[case] call: MissingCall) -> 
 #[rstest]
 #[case::detached(None, false)]
 #[case::in_use(Some("srv-1"), true)]
-#[rstest]
 #[tokio::test]
 async fn block_volume_presence_reports_the_status(
     #[case] attached_to: Option<&str>,

@@ -71,7 +71,7 @@ impl ScalewayBackend {
         }
         match self.wait_for_block_volume_idle(resource).await {
             Ok(()) => self.delete_and_verify_volume(resource, acc).await,
-            Err(error) => acc.add(resource.clone(), format!("{server}: {error}")),
+            Err(error) => acc.add(resource.clone(), error.to_string()),
         }
     }
 

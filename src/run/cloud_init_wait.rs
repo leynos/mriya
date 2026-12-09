@@ -15,7 +15,7 @@ use crate::{
     backend::{Backend, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
     cancel::Cancellation,
-    sync::CommandRunner,
+    sync::{CommandRunner, SyncError},
 };
 
 impl<B, R> RunOrchestrator<B, R>
@@ -78,12 +78,7 @@ where
             }
         }
 
-        Err(StepFailure::Error(RunError::ProvisioningTimeout {
-            message: format!(
-                "cloud-init did not finish within {} seconds",
-                self.cloud_init_wait_timeout.as_secs()
-            ),
-        }))
+        Err(self.cloud_init_timeout_error())
     }
 }
 
@@ -93,12 +88,26 @@ where
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
+    /// Builds the timeout failure for a wait that outlived its budget.
+    ///
+    /// Both the expired loop and a probe the deadline stopped share this
+    /// error, because neither produced an exit code to report as a failure.
+    fn cloud_init_timeout_error(&self) -> StepFailure<B::Error> {
+        StepFailure::Error(RunError::ProvisioningTimeout {
+            message: format!(
+                "cloud-init did not finish within {} seconds",
+                self.cloud_init_wait_timeout.as_secs()
+            ),
+        })
+    }
+
     /// Runs one cloud-init probe bounded by the wait's remaining budget.
     ///
     /// The probe is a blocking SSH call, so a bound on the following sleep
     /// alone would let a probe that started inside the window answer long after
     /// it closed. The call itself is bounded, and a probe cut off at the bound
-    /// has no exit code, which the wait treats as the window ending.
+    /// has no exit code, so it is reported as the provisioning timeout rather
+    /// than as a provisioning failure.
     fn probe_cloud_init(
         &self,
         networking: &InstanceNetworking,
@@ -110,6 +119,7 @@ where
             .run_remote_raw_until(networking, command, Instant::now() + remaining)
         {
             Ok(output) => Ok(matches!(output.exit_code, Some(0))),
+            Err(SyncError::DeadlineExceeded { .. }) => Err(self.cloud_init_timeout_error()),
             Err(error) => Err(StepFailure::Error(RunError::Provisioning {
                 message: error.to_string(),
                 source: error,
