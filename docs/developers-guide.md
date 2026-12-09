@@ -747,10 +747,10 @@ distinct boundary, and each publishes only what its parent needs:
   `src/init/teardown.rs` owns the helper's detach-and-destroy policy, which
   retains the helper when any work step failed and a detach cannot be
   confirmed, including a formatting failure; after formatting succeeds, a
-  failed detach still destroys the helper. `src/init/guards.rs` refuses an
-  unhonourable volume-ID source before any provider call, and
-  `src/init/debug.rs` renders `InitOrchestrator` without requiring the injected
-  environment to implement `Debug`.
+  failed detach still attempts to destroy the helper, and that attempt can fail.
+  `src/init/guards.rs` refuses an unhonourable volume-ID source before any
+  provider call, and `src/init/debug.rs` renders `InitOrchestrator` without
+  requiring the injected environment to implement `Debug`.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a

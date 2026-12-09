@@ -140,6 +140,15 @@ where
     /// still delete the attached volume. Ownership-aware cleanup is tracked in
     /// issue #154.
     ///
+    /// # Parameters
+    ///
+    /// - `request`: the cache-volume request, including the volume and helper instance settings.
+    ///
+    /// # Returns
+    ///
+    /// The created volume identifier and the configuration path that recorded
+    /// it.
+    ///
     /// # Errors
     ///
     /// Returns [`InitError`] when volume creation, formatting, teardown, or

@@ -212,6 +212,18 @@ type AttemptResult = std::result::Result<(), mriya::RunError<ScriptedError>>;
 /// One attempt's result paired with the observations it produced.
 type RunOutcome = (AttemptResult, Arc<RecordingObserver>);
 
+/// Builds the orchestrator for one attempt over the supplied observer.
+fn orchestrator(
+    fixture: &Fixture,
+    backend: ScriptedBackend,
+    codes: impl IntoIterator<Item = i32>,
+    observer: Arc<RecordingObserver>,
+) -> Result<RunOrchestrator<ScriptedBackend, ScriptedRunner>> {
+    let syncer = Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes))
+        .context("a valid syncer")?;
+    Ok(RunOrchestrator::new(backend, syncer).with_observer(Box::new(SharedObserver(observer))))
+}
+
 /// Runs one attempt and returns its outcome with the observations it produced.
 fn run_once(
     fixture: &Fixture,
@@ -219,11 +231,8 @@ fn run_once(
     codes: impl IntoIterator<Item = i32>,
     volume_id: Option<&str>,
 ) -> Result<RunOutcome> {
-    let syncer = Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes))
-        .context("a valid syncer")?;
     let observer = Arc::new(RecordingObserver::default());
-    let orchestrator = RunOrchestrator::new(backend, syncer)
-        .with_observer(Box::new(SharedObserver(observer.clone())));
+    let orchestrator = orchestrator(fixture, backend, codes, Arc::clone(&observer))?;
 
     let runtime = tokio::runtime::Runtime::new().context("a runtime")?;
     let request = request(volume_id).context("a valid instance request")?;

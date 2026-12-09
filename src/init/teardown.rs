@@ -4,10 +4,13 @@
 //! as soon as the volume is detached. The policy still distinguishes a failed
 //! work closure from a completed one: after readiness failed, a detach that
 //! cannot be confirmed retains the helper, because deleting it could delete the
-//! attached volume; after formatting succeeded, the helper is destroyed even
-//! when the detach fails, which is the behaviour `mriya init` already had.
+//! attached volume; after formatting succeeded, init still attempts to destroy
+//! the helper even when the detach fails, and that attempt can fail, which is
+//! the behaviour `mriya init` already had.
 
 use std::fmt;
+
+use thiserror::Error;
 
 use super::{InitError, InitOrchestrator};
 use crate::{
@@ -19,38 +22,30 @@ use crate::{
 };
 
 /// Why one init helper's teardown did not confirm the instance is gone.
-#[derive(Debug)]
+#[derive(Debug, Error)]
 pub(super) enum InitTeardownError<BackendError> {
     /// A detach failed after a work failure; the helper was retained.
+    #[error("{message}")]
     Retained {
         /// Human-readable retention note.
         message: String,
         /// Provider-specific detach error.
+        #[source]
         source: BackendError,
     },
-    /// A detach failed after formatting; the helper was destroyed anyway.
+    /// A detach failed after formatting; init still attempted to destroy the
+    /// helper.
+    #[error("{message}")]
     Detach {
         /// Human-readable detach note, including any destroy failure.
         message: String,
         /// Provider-specific detach error.
+        #[source]
         source: BackendError,
     },
     /// The helper could not be destroyed.
+    #[error(transparent)]
     Destroy(BackendError),
-}
-
-impl<BackendError> fmt::Display for InitTeardownError<BackendError>
-where
-    BackendError: fmt::Display,
-{
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Retained { message, .. } | Self::Detach { message, .. } => {
-                formatter.write_str(message)
-            }
-            Self::Destroy(source) => write!(formatter, "{source}"),
-        }
-    }
 }
 
 impl<BackendError> InitTeardownError<BackendError>
@@ -115,10 +110,12 @@ where
 
     /// Detaches and destroys after formatting succeeded.
     ///
-    /// The helper is destroyed even when the detach fails, so the command does
-    /// not leave a billable formatter behind on the path where no volume could
-    /// be in use. A destroy failure is folded into the detach message so the
-    /// operator sees both outcomes.
+    /// Init attempts to destroy the helper even when the detach fails, so the
+    /// command does not normally leave a billable formatter behind on the path
+    /// where no volume could be in use. The attempt can fail, leaving the
+    /// helper billable, and the provider may delete the attached volume. A
+    /// destroy failure is folded into the detach message so the operator sees
+    /// both outcomes.
     async fn tear_down_completed_work(
         &self,
         handle: InstanceHandle,

@@ -60,9 +60,11 @@ where
     /// Runs every phase up to the post-workload probe and returns the instance.
     ///
     /// The instance is not destroyed, so a caller with two separate deadlines
-    /// can bound the work and the teardown independently. Any failure before
-    /// the return destroys the instance, exactly as [`RunOrchestrator::execute`]
-    /// does; a caller that receives a handle owns the teardown.
+    /// can bound the work and the teardown independently. Any resolved failure
+    /// after the handle exists attempts teardown, exactly as
+    /// [`RunOrchestrator::execute`] does; a failed cache detach can retain the
+    /// instance with a retention note instead of destroying it, and a caller
+    /// that receives a handle owns the teardown.
     ///
     /// # Errors
     ///

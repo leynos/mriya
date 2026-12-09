@@ -200,10 +200,12 @@ Feature: Remote execution via mriya run
   Scenario: Retain the instance when a sync failure is followed by a failed detach
     Given a ready backend and sync pipeline
     And a volume ID "vol-12345" is configured
+    And the mount command succeeds
     And cache detachment fails
     And sync fails with status "12"
     When I orchestrate a remote run for "cargo test"
     Then the run error mentions sync failure
+    And the run error reports sync status "12"
     And the run error includes a teardown failure note
     And the run error reports that the instance was retained
     And the instance is retained

@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use mriya::{AccessReadinessFailure, ObservedRun, RemoteCommandOutput, RunError, sync::SyncError};
+use rstest::rstest;
 use thiserror::Error;
 
 /// A stand-in backend error, used only to name the generic parameter.
@@ -168,6 +169,35 @@ fn teardown_failure_reports_a_missing_remote_status() {
             .to_string()
             .contains("(remote command terminated without an exit status)"),
         "the display must use the missing-status wording: {error}"
+    );
+}
+
+#[rstest]
+#[case::mount(
+    RunError::Mount {
+        message: String::from("failed to spawn ssh: denied"),
+        source: SyncError::Spawn {
+            program: String::from("ssh"),
+            message: String::from("denied"),
+        },
+    },
+    "cache volume mount failed: failed to spawn ssh: denied",
+)]
+#[case::teardown(
+    RunError::Teardown {
+        completed: Some(Box::new(observed_run(Some(7)))),
+        source: StubError::Stub,
+    },
+    "failed to destroy instance: stub backend failure (remote command exited with status 7)",
+)]
+fn constructible_errors_render_their_contract(
+    #[case] error: RunError<StubError>,
+    #[case] expected: &str,
+) {
+    assert_eq!(
+        error.to_string(),
+        expected,
+        "the display must name its own failure without borrowing another prefix"
     );
 }
 

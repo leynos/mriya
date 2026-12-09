@@ -8,7 +8,8 @@ use rstest_bdd_macros::{given, then};
 
 use super::{
     bdd_steps::{StepError, assert_failure_contains, context},
-    test_helpers::{RunContextResult, RunResult},
+    test_doubles::ScriptedBackend,
+    test_helpers::{RunContextResult, RunFailure, RunResult},
 };
 
 #[given("cache detachment fails")]
@@ -20,23 +21,64 @@ fn cache_detachment_fails(
     Ok(Ok(run_context))
 }
 
-#[then("the instance is destroyed exactly once")]
-fn instance_destroyed(run_context_result: &RunContextResult) -> Result<(), StepError> {
+/// Asserts a property of the scripted backend, naming the expectation.
+///
+/// The failure report includes the observed destroy count and events, so a
+/// scenario that reaches the wrong teardown path is diagnosable from the step
+/// output alone.
+fn assert_backend(
+    run_context_result: &RunContextResult,
+    expected: &str,
+    check: impl FnOnce(&ScriptedBackend) -> bool,
+) -> Result<(), StepError> {
     let run_context = context(run_context_result)?;
-    if run_context.backend.destroy_calls() != 1 {
-        return Err(StepError::Assertion(format!(
-            "backend.destroy should be invoked exactly once, got {}",
-            run_context.backend.destroy_calls()
-        )));
-    }
-    let destroyed = run_context.backend.destroyed_ids();
-    if destroyed == ["scripted-id"] {
+    if check(&run_context.backend) {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "teardown must consume the created handle, got {destroyed:?}"
+            "expected {expected}; destroy calls: {}, events: {:?}",
+            run_context.backend.destroy_calls(),
+            run_context.backend.events()
         )))
     }
+}
+
+/// Asserts a property of the recorded failure, naming the expectation.
+fn assert_failure(
+    run_context_result: &RunContextResult,
+    expected: &str,
+    check: impl FnOnce(&RunFailure) -> bool,
+) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let Some(RunResult::Failure(failure)) = &run_context.outcome else {
+        return Err(StepError::Assertion(String::from("expected a run failure")));
+    };
+    if check(failure) {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected {expected}, got status {:?}: {}",
+            failure.exit_code, failure.message
+        )))
+    }
+}
+
+#[then("the instance is destroyed exactly once")]
+fn instance_destroyed(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    assert_backend(
+        run_context_result,
+        "one destroy with the created handle",
+        |backend| backend.destroy_calls() == 1 && backend.destroyed_ids() == ["scripted-id"],
+    )
+}
+
+#[then("the run error reports sync status \"{code}\"")]
+fn run_error_reports_sync_status(
+    run_context_result: &RunContextResult,
+    code: i32,
+) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    assert_failure_contains(run_context, &format!("status {code}"))
 }
 
 #[then("the run error reports that the instance was retained")]
@@ -47,21 +89,11 @@ fn run_error_reports_retention(run_context_result: &RunContextResult) -> Result<
 
 #[then("the instance is retained")]
 fn instance_retained(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    if run_context.backend.destroy_calls() != 0 {
-        return Err(StepError::Assertion(format!(
-            "the instance must be retained, got {} destroy calls",
-            run_context.backend.destroy_calls()
-        )));
-    }
-    let events = run_context.backend.events();
-    if events == ["detach_volume"] {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected only a failed detach, got {events:?}"
-        )))
-    }
+    assert_backend(
+        run_context_result,
+        "a retained instance after a failed detach",
+        |backend| backend.destroy_calls() == 0 && backend.events() == ["detach_volume"],
+    )
 }
 
 #[then("the preserved remote exit code is \"{code}\"")]
@@ -69,40 +101,19 @@ fn preserved_remote_exit_code(
     run_context_result: &RunContextResult,
     code: i32,
 ) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let Some(RunResult::Failure(failure)) = &run_context.outcome else {
-        return Err(StepError::Assertion(String::from(
-            "expected a teardown failure",
-        )));
-    };
-    if failure.exit_code == Some(code) {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected the preserved status {code}, got {:?}: {}",
-            failure.exit_code, failure.message
-        )))
-    }
+    assert_failure(
+        run_context_result,
+        &format!("the preserved status {code}"),
+        |failure| failure.exit_code == Some(code),
+    )
 }
 
 #[then("the teardown error reports a missing remote exit status")]
 fn teardown_reports_missing_status(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let Some(RunResult::Failure(failure)) = &run_context.outcome else {
-        return Err(StepError::Assertion(String::from(
-            "expected a teardown failure",
-        )));
-    };
-    if failure.exit_code.is_none()
-        && failure
-            .message
-            .contains("terminated without an exit status")
-    {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected a missing-status note, got {:?}: {}",
-            failure.exit_code, failure.message
-        )))
-    }
+    assert_failure(run_context_result, "a missing-status note", |failure| {
+        failure.exit_code.is_none()
+            && failure
+                .message
+                .contains("terminated without an exit status")
+    })
 }

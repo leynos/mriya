@@ -8,6 +8,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use rstest::{fixture, rstest};
+
 use super::{ProvisionedFailure, TeardownCause, release, run_or_destroy, with_provisioned};
 use crate::backend::InstanceHandle;
 
@@ -82,10 +84,17 @@ fn instance(id: &str) -> InstanceHandle {
 /// Fails the second step of a two-step work closure.
 fn later_step(_value: u32) -> Result<u32, WorkFailure> { Err(WorkFailure("later step failed")) }
 
-#[tokio::test]
-async fn successful_work_hands_the_handle_back_without_teardown() {
+/// A recorder and its teardown-side clone, isolated per test.
+#[fixture]
+fn recorders() -> (Recorder, Recorder) {
     let recorder = Recorder::default();
-    let teardown_recorder = recorder.clone();
+    (recorder.clone(), recorder)
+}
+
+#[rstest]
+#[tokio::test]
+async fn successful_work_hands_the_handle_back_without_teardown(recorders: (Recorder, Recorder)) {
+    let (recorder, teardown_recorder) = recorders;
 
     let mut teardown = async |handle, cause| teardown_recorder.record(handle, cause, None);
     let result = run_or_destroy(
@@ -104,10 +113,10 @@ async fn successful_work_hands_the_handle_back_without_teardown() {
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn with_provisioned_destroys_once_after_successful_work() {
-    let recorder = Recorder::default();
-    let teardown_recorder = recorder.clone();
+async fn with_provisioned_destroys_once_after_successful_work(recorders: (Recorder, Recorder)) {
+    let (recorder, teardown_recorder) = recorders;
 
     let value = with_provisioned::<u32, WorkFailure, TeardownFailure, _, _>(
         instance("srv-1"),
@@ -128,10 +137,10 @@ async fn with_provisioned_destroys_once_after_successful_work() {
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn failed_work_tears_the_handle_down_exactly_once() {
-    let recorder = Recorder::default();
-    let teardown_recorder = recorder.clone();
+async fn failed_work_tears_the_handle_down_exactly_once(recorders: (Recorder, Recorder)) {
+    let (recorder, teardown_recorder) = recorders;
 
     let mut teardown = async |handle, cause| teardown_recorder.record(handle, cause, None);
     let result = run_or_destroy(
@@ -152,10 +161,10 @@ async fn failed_work_tears_the_handle_down_exactly_once() {
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn a_work_failure_and_a_teardown_failure_are_both_reported() {
-    let recorder = Recorder::default();
-    let teardown_recorder = recorder.clone();
+async fn a_work_failure_and_a_teardown_failure_are_both_reported(recorders: (Recorder, Recorder)) {
+    let (_, teardown_recorder) = recorders;
 
     let result = with_provisioned::<u32, WorkFailure, TeardownFailure, _, _>(
         instance("srv-1"),
@@ -181,10 +190,12 @@ async fn a_work_failure_and_a_teardown_failure_are_both_reported() {
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn a_teardown_failure_after_success_preserves_the_completed_value() {
-    let recorder = Recorder::default();
-    let teardown_recorder = recorder.clone();
+async fn a_teardown_failure_after_success_preserves_the_completed_value(
+    recorders: (Recorder, Recorder),
+) {
+    let (_, teardown_recorder) = recorders;
 
     let result = with_provisioned::<u32, WorkFailure, TeardownFailure, _, _>(
         instance("srv-1"),
@@ -207,10 +218,10 @@ async fn a_teardown_failure_after_success_preserves_the_completed_value() {
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn a_failure_at_a_later_step_still_tears_down_once() {
-    let recorder = Recorder::default();
-    let teardown_recorder = recorder.clone();
+async fn a_failure_at_a_later_step_still_tears_down_once(recorders: (Recorder, Recorder)) {
+    let (recorder, teardown_recorder) = recorders;
 
     let mut teardown = async |handle, cause| teardown_recorder.record(handle, cause, None);
     let result = run_or_destroy(
@@ -240,10 +251,10 @@ async fn a_failure_at_a_later_step_still_tears_down_once() {
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn release_tears_down_an_already_completed_attempt() {
-    let recorder = Recorder::default();
-    let teardown_recorder = recorder.clone();
+async fn release_tears_down_an_already_completed_attempt(recorders: (Recorder, Recorder)) {
+    let (recorder, teardown_recorder) = recorders;
 
     let mut teardown = async |handle, cause| teardown_recorder.record(handle, cause, None);
     release(instance("srv-1"), &mut teardown)
@@ -260,10 +271,10 @@ async fn release_tears_down_an_already_completed_attempt() {
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn release_reports_a_teardown_failure_as_the_only_failure() {
-    let recorder = Recorder::default();
-    let teardown_recorder = recorder.clone();
+async fn release_reports_a_teardown_failure_as_the_only_failure(recorders: (Recorder, Recorder)) {
+    let (_, teardown_recorder) = recorders;
 
     let mut teardown = async |handle, cause| {
         teardown_recorder.record(handle, cause, Some(TeardownFailure("cleanup broke")))

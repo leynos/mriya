@@ -171,7 +171,14 @@ where
             | Self::BootstrapTimeout { message }
             | Self::Format { message, .. }
             | Self::Detach { message, .. } => message.clone(),
-            other => other.to_string(),
+            other @ (Self::Config(_)
+            | Self::EnvironmentVolumeIdSource { .. }
+            | Self::BlankVolumeIdSource { .. }
+            | Self::FileVolumeAlreadyConfigured { .. }
+            | Self::FileVolumeIdSourceWithoutId
+            | Self::Volume(_)
+            | Self::Provision(_)
+            | Self::Teardown(_)) => other.to_string(),
         }
     }
 
@@ -185,7 +192,14 @@ where
             Self::BootstrapTimeout { .. } => Self::BootstrapTimeout { message },
             Self::Format { source, .. } => Self::Format { message, source },
             Self::Detach { source, .. } => Self::Detach { message, source },
-            other => other,
+            other @ (Self::Config(_)
+            | Self::EnvironmentVolumeIdSource { .. }
+            | Self::BlankVolumeIdSource { .. }
+            | Self::FileVolumeAlreadyConfigured { .. }
+            | Self::FileVolumeIdSourceWithoutId
+            | Self::Volume(_)
+            | Self::Provision(_)
+            | Self::Teardown(_)) => other,
         }
     }
 }

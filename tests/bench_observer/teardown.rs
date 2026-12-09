@@ -51,16 +51,16 @@ fn a_teardown_failure_keeps_the_workload_status_visible() {
 fn a_post_hook_failure_with_a_failed_teardown_preserves_the_primary_error() {
     let fixture = fixture().expect("a fixture");
     // The readiness probe, rsync and workload succeed; the post-hook exits 1.
-    let syncer =
-        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0, 0, 1])).expect("a syncer");
     let observer = Arc::new(RecordingObserver::default());
-    let orchestrator = RunOrchestrator::new(
+    let orchestrator = orchestrator(
+        &fixture,
         ScriptedBackend {
             fail_teardown: true,
         },
-        syncer,
+        [0, 0, 0, 1],
+        Arc::clone(&observer),
     )
-    .with_observer(Box::new(SharedObserver(Arc::clone(&observer))))
+    .expect("a valid orchestrator")
     .with_post_workload_command("probe");
 
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -99,45 +99,5 @@ fn a_post_hook_failure_with_a_failed_teardown_preserves_the_primary_error() {
             (PhaseKind::Teardown, false),
         ],
         "the failed post-hook must be followed only by one failed teardown"
-    );
-}
-
-#[test]
-fn mount_and_teardown_failures_explain_themselves() {
-    let sync = SyncError::Spawn {
-        program: String::from("ssh"),
-        message: String::from("denied"),
-    };
-    let message = sync.to_string();
-    let mount: mriya::RunError<ScriptedError> = mriya::RunError::Mount {
-        message,
-        source: sync,
-    };
-    assert_eq!(
-        mount.to_string(),
-        "cache volume mount failed: failed to spawn ssh: denied",
-        "a mount invocation failure must not be described as a sync failure"
-    );
-
-    let completed = mriya::ObservedRun {
-        output: mriya::RemoteCommandOutput {
-            exit_code: Some(7),
-            stdout: String::new(),
-            stderr: String::new(),
-        },
-        pre_stdout: None,
-        post_stdout: None,
-    };
-    let teardown = mriya::RunError::Teardown {
-        completed: Some(Box::new(completed)),
-        source: ScriptedError::Teardown,
-    };
-    assert_eq!(
-        teardown.to_string(),
-        concat!(
-            "failed to destroy instance: scripted teardown failure",
-            " (remote command exited with status 7)"
-        ),
-        "a teardown failure must name both the teardown and the preserved status"
     );
 }
