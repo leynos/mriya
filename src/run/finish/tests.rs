@@ -206,3 +206,101 @@ async fn a_cancelled_run_with_verified_cleanup_reports_the_signal() {
     assert_eq!(cancelled.signal.exit_code(), 130);
     assert!(cancelled.cleanup.is_none());
 }
+
+/// A successful remote command output for composition tests.
+fn success_output() -> RemoteCommandOutput {
+    RemoteCommandOutput {
+        exit_code: Some(0),
+        stdout: String::new(),
+        stderr: String::new(),
+    }
+}
+
+/// Sink whose journal writes succeed but whose removal fails.
+#[derive(Debug)]
+struct UnclearableSink;
+
+impl crate::ownership::LedgerSink for UnclearableSink {
+    fn persist(
+        &self,
+        _snapshot: &crate::ownership::LedgerSnapshot,
+    ) -> Result<(), crate::ownership::LedgerPersistError> {
+        Ok(())
+    }
+
+    fn location(&self) -> Option<camino::Utf8PathBuf> {
+        Some(camino::Utf8PathBuf::from("/tmp/journal.json"))
+    }
+
+    fn clear(&self) -> Result<(), crate::ownership::LedgerPersistError> {
+        Err(crate::ownership::LedgerPersistError::new("read-only"))
+    }
+}
+
+#[tokio::test]
+async fn a_journal_that_cannot_be_removed_is_reported_as_a_warning() {
+    let backend = FakeBackend {
+        mode: Mode::Completed,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let orchestrator = orchestrator(backend);
+    let ledger = ResourceLedger::with_sink(
+        crate::ownership::AllocationScope::new("zone", "project"),
+        Arc::new(UnclearableSink),
+    );
+    let cancellation = Cancellation::never();
+
+    let outcome = orchestrator
+        .finish_success(
+            &ledger,
+            RunCompletion {
+                output: success_output(),
+                warnings: Vec::new(),
+            },
+            &cancellation,
+        )
+        .await
+        .expect("verified cleanup succeeds");
+
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("could not remove the recovery journal")),
+        "{:?}",
+        outcome.warnings
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_outcome_keeps_the_journal_and_warns() {
+    let backend = FakeBackend {
+        mode: Mode::Completed,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let orchestrator = orchestrator(backend);
+    let ledger = ledger();
+    ledger.mark_outcome_unknown();
+    let cancellation = Cancellation::never();
+
+    let outcome = orchestrator
+        .finish_success(
+            &ledger,
+            RunCompletion {
+                output: success_output(),
+                warnings: Vec::new(),
+            },
+            &cancellation,
+        )
+        .await
+        .expect("verified cleanup succeeds");
+
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("kept the recovery journal")),
+        "{:?}",
+        outcome.warnings
+    );
+}

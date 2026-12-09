@@ -60,3 +60,81 @@ where
             .map(|cleanup| cleanup as &(dyn std::error::Error + 'static))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Rendering and error-source behaviour of a cancellation result.
+
+    use super::*;
+    use crate::run::error::RunCleanupFailure;
+
+    /// A cancellation whose cleanup verified every postcondition.
+    fn clean() -> RunCancellation<std::io::Error> {
+        RunCancellation {
+            signal: Signal::Interrupt,
+            cleanup: None,
+            journal: None,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// A cleanup failure carrying an interrupted cleanup.
+    fn failed_cleanup() -> RunCleanupFailure<std::io::Error> {
+        RunCleanupFailure {
+            primary: None,
+            output: None,
+            cleanup: None,
+            cleanup_verified: false,
+            journal: None,
+            interrupted: true,
+            signal: Some(Signal::Interrupt),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_clean_cancellation_names_the_signal_and_cleanup() {
+        let rendered = clean().to_string();
+
+        assert!(rendered.starts_with("SIGINT received"), "{rendered}");
+        assert!(
+            rendered.contains("provisioned resources were cleaned up"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn a_failed_cancellation_renders_cleanup_journal_and_warnings() {
+        let mut cancelled = clean();
+        cancelled.cleanup = Some(Box::new(failed_cleanup()));
+        cancelled.journal = Some(Utf8PathBuf::from("/tmp/journal.json"));
+        cancelled
+            .warnings
+            .push(String::from("cache release failed"));
+
+        let rendered = cancelled.to_string();
+
+        assert!(
+            rendered.contains("ownership-aware cleanup did not complete"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("/tmp/journal.json"), "{rendered}");
+        assert!(rendered.contains("mriya recover"), "{rendered}");
+        assert!(rendered.contains("cache release failed"), "{rendered}");
+    }
+
+    #[test]
+    fn the_source_is_the_cleanup_failure() {
+        let mut cancelled = clean();
+        assert!(
+            std::error::Error::source(&cancelled).is_none(),
+            "a clean cancellation has no source"
+        );
+
+        cancelled.cleanup = Some(Box::new(failed_cleanup()));
+        assert!(
+            std::error::Error::source(&cancelled).is_some(),
+            "the cleanup failure is the source"
+        );
+    }
+}
