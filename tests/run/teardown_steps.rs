@@ -7,7 +7,7 @@
 use rstest_bdd_macros::{given, then};
 
 use super::{
-    bdd_steps::{StepError, context},
+    bdd_steps::{StepError, assert_failure_contains, context},
     test_helpers::{RunContextResult, RunResult},
 };
 
@@ -37,6 +37,12 @@ fn instance_destroyed(run_context_result: &RunContextResult) -> Result<(), StepE
             "teardown must consume the created handle, got {destroyed:?}"
         )))
     }
+}
+
+#[then("the run error reports that the instance was retained")]
+fn run_error_reports_retention(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    assert_failure_contains(run_context, "retained")
 }
 
 #[then("the instance is retained")]

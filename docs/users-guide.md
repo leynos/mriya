@@ -533,21 +533,22 @@ every run, so `init` refuses even with `--force`; unset the variable and rerun
 to replace the recorded volume. A variable that is set but blank is rejected
 rather than treated as unset. Once the formatter instance handle exists, any
 later failure — including the instance read it performs before detaching the
-volume — makes the command attempt to destroy that instance before reporting
-the error, and adds a note when the teardown also fails. A teardown failure
-leaves the server's final state unknown: the delete may have succeeded before
-the poll failed, or the server may still exist and be billable, so check the
-provider console. A failure during instance creation itself, after the server
-request succeeds but before a handle is returned, is attempted as a cleanup
-when the response still names the server. When work fails, including during
-readiness or formatting, the helper is deliberately retained if its detach
-fails; after formatting succeeds, a failed detach still destroys the helper,
-and the provider may delete the attached cache volume along with it. The
-cleanup itself can fail, and a response whose identifier cannot be recovered
-can also leave one behind. `mriya init` sends no explicit volume-delete request
-either: a failed run can leave an unrecorded volume that only manual cleanup
-removes, because the janitor sweeps only resources carrying a
-`mriya-test-run-<id>` tag.
+volume — makes the command run its teardown policy before reporting the error.
+That policy attempts a detach and then a destroy, and retains the helper when
+the detach cannot be confirmed; it adds a note when the teardown also fails. A
+teardown failure leaves the server's final state unknown: the delete may have
+succeeded before the poll failed, or the server may still exist and be
+billable, so check the provider console. A failure during instance creation
+itself, after the server request succeeds but before a handle is returned, is
+attempted as a cleanup when the response still names the server. When work
+fails, including during readiness or formatting, the helper is deliberately
+retained if its detach fails; after formatting succeeds, a failed detach still
+destroys the helper, and the provider may delete the attached cache volume
+along with it. The cleanup itself can fail, and a response whose identifier
+cannot be recovered can also leave one behind. `mriya init` sends no explicit
+volume-delete request either: a failed run can leave an unrecorded volume that
+only manual cleanup removes, because the janitor sweeps only resources carrying
+a `mriya-test-run-<id>` tag.
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has
@@ -978,9 +979,10 @@ those fields is unusable six months later and misleading immediately.
 
 ### Cleanup: what is and is not verified
 
-Whenever provisioning has returned a server handle, Mriya sends a delete
-request for that server after the run and polls until the provider stops
-listing it. That is the extent of the guarantee:
+Whenever provisioning has returned a server handle, Mriya attempts teardown. A
+resolved outcome normally deletes the server and polls until the provider stops
+listing it; a failed cache detach deliberately retains it, and cancellation, a
+panic or a signal can prevent the attempt. That is the extent of the guarantee:
 
 - Teardown is **attempted** whenever the workflow resolves with a server
   handle, and a teardown failure is reported rather than swallowed. A cancelled
