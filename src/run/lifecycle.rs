@@ -96,7 +96,7 @@ where
         .await
         .map_err(|failure| {
             failure.into_error(
-                |teardown, error| error.with_teardown_note(teardown),
+                |teardown_failure, error| error.with_teardown_note(teardown_failure),
                 |impossible: Infallible, _error| match impossible {},
             )
         })

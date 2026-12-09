@@ -196,11 +196,11 @@ where
     Work: AsyncFnOnce(&InstanceHandle) -> Result<T, WorkError>,
     Teardown: AsyncFnMut(InstanceHandle, TeardownCause) -> Result<(), TeardownError>,
 {
-    let (handle, value) = match run_or_destroy(handle, work, &mut teardown).await {
+    let (released, value) = match run_or_destroy(handle, work, &mut teardown).await {
         Ok(completed) => completed,
         Err(failure) => return Err(failure.into_composed()),
     };
-    match release(handle, &mut teardown).await {
+    match release(released, &mut teardown).await {
         Ok(()) => Ok(value),
         Err(failure) => Err(failure.with_completed(value)),
     }
