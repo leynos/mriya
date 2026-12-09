@@ -249,9 +249,11 @@ where
 
     /// Runs the end-to-end workflow and returns the remote command output.
     ///
-    /// The remote exit code is returned even when non-zero. Teardown is
-    /// always attempted; when teardown fails the error is surfaced even if
-    /// the remote command succeeded. In that case
+    /// The remote exit code is returned even when non-zero. Every resolved
+    /// outcome attempts teardown; cancellation, a panic or a signal can end
+    /// the scope before it runs, and a failed cache detach deliberately
+    /// retains the instance without a delete attempt. When teardown fails the
+    /// error is surfaced even if the remote command succeeded. In that case
     /// [`RunError::completed_run`] and [`RunError::exit_code`] still expose
     /// the completed workload and its status.
     ///
@@ -293,11 +295,8 @@ where
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
         let (handle, observed) = self.execute_phases(request, source, remote_command).await?;
-        match provisioned::release(handle, async |instance, _cause| {
-            self.destroy_observed(instance).await
-        })
-        .await
-        {
+        let mut teardown = async |instance, _cause| self.destroy_observed(instance).await;
+        match provisioned::release(handle, &mut teardown).await {
             Ok(()) => Ok(observed),
             Err(failure) => Err(failure.into_error(
                 |_teardown, impossible: Infallible| match impossible {},

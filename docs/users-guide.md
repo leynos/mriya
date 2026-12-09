@@ -982,14 +982,16 @@ Whenever provisioning has returned a server handle, Mriya sends a delete
 request for that server after the run and polls until the provider stops
 listing it. That is the extent of the guarantee:
 
-- The delete is **attempted** whenever the workflow reaches teardown with a
-  server handle, and a teardown failure is reported rather than swallowed. In
-  the reported probe, which used scratch patches for #176 and #177 to reach
-  teardown, the raw `DELETE` was rejected with `precondition_failed` while the
-  server was running, so that server stayed up. At the time, the unmodified
-  revision failed earlier at creation; with #176 landed this revision reaches
-  the teardown path, so whether its delete attempt succeeds for a running
-  server is unverified
+- Teardown is **attempted** whenever the workflow resolves with a server
+  handle, and a teardown failure is reported rather than swallowed. A cancelled
+  future, a panic or a signal can end the scope before teardown runs, and a
+  failed cache detach deliberately retains the instance without a delete
+  attempt. In the reported probe, which used scratch patches for #176 and #177
+  to reach teardown, the raw `DELETE` was rejected with `precondition_failed`
+  while the server was running, so that server stayed up. At the time, the
+  unmodified revision failed earlier at creation; with #176 landed this
+  revision reaches the teardown path, so whether its delete attempt succeeds
+  for a running server is unverified
   ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya does not
   handle `SIGINT` or `SIGTERM` either, so an interrupted process — including
   Ctrl+C during a run — exits without sending the delete at all. The roadmap

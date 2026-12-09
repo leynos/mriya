@@ -119,3 +119,13 @@ Feature: mriya init prepares a cache volume
     Then the init error kind is "format"
     And the init error includes a teardown failure note
     And the instance is destroyed exactly once
+
+  Scenario: Retain the helper when formatting fails and detachment also fails
+    Given a ready init workflow
+    And the formatter fails with exit code "1"
+    And volume detachment fails
+    When I prepare the cache volume
+    Then the init error kind is "format"
+    And the init error includes a teardown failure note
+    And the init error mentions the cache detach failure
+    And the instance is retained

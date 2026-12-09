@@ -109,3 +109,11 @@ fn scenario_teardown_failure(init_context_result: InitContextResult) { drop(init
 fn scenario_format_and_teardown_failure(init_context_result: InitContextResult) {
     drop(init_context_result);
 }
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Retain the helper when formatting fails and detachment also fails"
+)]
+fn scenario_format_and_detach_failure(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}

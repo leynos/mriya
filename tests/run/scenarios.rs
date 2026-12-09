@@ -159,3 +159,11 @@ fn scenario_preserve_remote_status_on_teardown_failure(run_context_result: RunCo
 fn scenario_missing_remote_status_on_teardown_failure(run_context_result: RunContextResult) {
     drop(run_context_result);
 }
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Retain the instance when a sync failure is followed by a failed detach"
+)]
+fn scenario_sync_failure_with_failed_detach(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}

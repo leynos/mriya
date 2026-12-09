@@ -196,3 +196,13 @@ Feature: Remote execution via mriya run
     Then teardown failure is reported
     And the teardown error reports a missing remote exit status
     And the instance is destroyed exactly once
+
+  Scenario: Retain the instance when a sync failure is followed by a failed detach
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And cache detachment fails
+    And sync fails with status "12"
+    When I orchestrate a remote run for "cargo test"
+    Then the run error mentions sync failure
+    And the run error includes a teardown failure note
+    And the instance is retained

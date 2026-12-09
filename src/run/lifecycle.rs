@@ -86,10 +86,12 @@ where
             source,
             remote_command,
         };
+        let mut teardown =
+            async |instance, cause| self.tear_down(instance, cause, volume_id.as_deref()).await;
         provisioned::run_or_destroy(
             handle,
             async |instance: &InstanceHandle| self.run_phases(instance, &work).await,
-            async |instance, cause| self.tear_down(instance, cause, volume_id.as_deref()).await,
+            &mut teardown,
         )
         .await
         .map_err(|failure| {
@@ -113,19 +115,18 @@ where
         &self,
         handle: InstanceHandle,
     ) -> Result<(), RunError<B::Error>> {
-        provisioned::release(handle, async |instance, _cause| {
-            self.destroy_observed(instance).await
-        })
-        .await
-        .map_err(|failure| {
-            failure.into_error(
-                |_teardown, impossible: Infallible| match impossible {},
-                |(), source| RunError::Teardown {
-                    completed: None,
-                    source,
-                },
-            )
-        })
+        let mut teardown = async |instance, _cause| self.destroy_observed(instance).await;
+        provisioned::release(handle, &mut teardown)
+            .await
+            .map_err(|failure| {
+                failure.into_error(
+                    |_teardown, impossible: Infallible| match impossible {},
+                    |(), source| RunError::Teardown {
+                        completed: None,
+                        source,
+                    },
+                )
+            })
     }
 
     /// Runs readiness and every later phase against the borrowed handle.
