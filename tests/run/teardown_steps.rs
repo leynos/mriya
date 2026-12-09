@@ -4,12 +4,21 @@
 //! provisioned scope did after work resolved: exactly one destroy, the handle
 //! it consumed, and the remote status a teardown failure preserved.
 
-use rstest_bdd_macros::then;
+use rstest_bdd_macros::{given, then};
 
 use super::{
     bdd_steps::{StepError, context},
     test_helpers::{RunContextResult, RunResult},
 };
+
+#[given("cache detachment fails")]
+fn cache_detachment_fails(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    run_context.backend.fail_on_detach();
+    Ok(Ok(run_context))
+}
 
 #[then("the instance is destroyed exactly once")]
 fn instance_destroyed(run_context_result: &RunContextResult) -> Result<(), StepError> {
@@ -26,6 +35,25 @@ fn instance_destroyed(run_context_result: &RunContextResult) -> Result<(), StepE
     } else {
         Err(StepError::Assertion(format!(
             "teardown must consume the created handle, got {destroyed:?}"
+        )))
+    }
+}
+
+#[then("the instance is retained")]
+fn instance_retained(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    if run_context.backend.destroy_calls() != 0 {
+        return Err(StepError::Assertion(format!(
+            "the instance must be retained, got {} destroy calls",
+            run_context.backend.destroy_calls()
+        )));
+    }
+    let events = run_context.backend.events();
+    if events == ["detach_volume"] {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected only a failed detach, got {events:?}"
         )))
     }
 }

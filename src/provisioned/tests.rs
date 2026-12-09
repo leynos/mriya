@@ -87,10 +87,11 @@ async fn successful_work_hands_the_handle_back_without_teardown() {
     let recorder = Recorder::default();
     let teardown_recorder = recorder.clone();
 
+    let mut teardown = async |handle, cause| teardown_recorder.record(handle, cause, None);
     let result = run_or_destroy(
         instance("srv-1"),
         async |_handle: &InstanceHandle| Ok::<u32, WorkFailure>(7),
-        async move |handle, cause| teardown_recorder.record(handle, cause, None),
+        &mut teardown,
     )
     .await;
 
@@ -104,14 +105,39 @@ async fn successful_work_hands_the_handle_back_without_teardown() {
 }
 
 #[tokio::test]
+async fn with_provisioned_destroys_once_after_successful_work() {
+    let recorder = Recorder::default();
+    let teardown_recorder = recorder.clone();
+
+    let value = with_provisioned::<u32, WorkFailure, TeardownFailure, _, _>(
+        instance("srv-1"),
+        async |_handle: &InstanceHandle| Ok(42),
+        async |handle, cause| teardown_recorder.record(handle, cause, None),
+    )
+    .await
+    .expect("both closures should succeed");
+
+    assert_eq!(value, 42, "the work value should be returned");
+    assert_eq!(
+        recorder.attempts(),
+        vec![Recorded {
+            id: String::from("srv-1"),
+            cause: TeardownCause::WorkSucceeded,
+        }],
+        "the composed scope must destroy the handle exactly once"
+    );
+}
+
+#[tokio::test]
 async fn failed_work_tears_the_handle_down_exactly_once() {
     let recorder = Recorder::default();
     let teardown_recorder = recorder.clone();
 
+    let mut teardown = async |handle, cause| teardown_recorder.record(handle, cause, None);
     let result = run_or_destroy(
         instance("srv-1"),
         async |_handle: &InstanceHandle| Err::<u32, WorkFailure>(WorkFailure("work broke")),
-        async move |handle, cause| teardown_recorder.record(handle, cause, None),
+        &mut teardown,
     )
     .await;
 
@@ -134,7 +160,7 @@ async fn a_work_failure_and_a_teardown_failure_are_both_reported() {
     let result = with_provisioned::<u32, WorkFailure, TeardownFailure, _, _>(
         instance("srv-1"),
         async |_handle: &InstanceHandle| Err(WorkFailure("work broke")),
-        async move |handle, cause| {
+        async |handle, cause| {
             teardown_recorder.record(handle, cause, Some(TeardownFailure("cleanup broke")))
         },
     )
@@ -163,7 +189,7 @@ async fn a_teardown_failure_after_success_preserves_the_completed_value() {
     let result = with_provisioned::<u32, WorkFailure, TeardownFailure, _, _>(
         instance("srv-1"),
         async |_handle: &InstanceHandle| Ok(42),
-        async move |handle, cause| {
+        async |handle, cause| {
             teardown_recorder.record(handle, cause, Some(TeardownFailure("cleanup broke")))
         },
     )
@@ -186,6 +212,7 @@ async fn a_failure_at_a_later_step_still_tears_down_once() {
     let recorder = Recorder::default();
     let teardown_recorder = recorder.clone();
 
+    let mut teardown = async |handle, cause| teardown_recorder.record(handle, cause, None);
     let result = run_or_destroy(
         instance("srv-1"),
         async |_handle: &InstanceHandle| {
@@ -193,7 +220,7 @@ async fn a_failure_at_a_later_step_still_tears_down_once() {
             let second = later_step(first)?;
             Ok::<u32, WorkFailure>(first + second)
         },
-        async move |handle, cause| teardown_recorder.record(handle, cause, None),
+        &mut teardown,
     )
     .await;
 
@@ -218,11 +245,10 @@ async fn release_tears_down_an_already_completed_attempt() {
     let recorder = Recorder::default();
     let teardown_recorder = recorder.clone();
 
-    release(instance("srv-1"), async move |handle, cause| {
-        teardown_recorder.record(handle, cause, None)
-    })
-    .await
-    .expect("release should succeed");
+    let mut teardown = async |handle, cause| teardown_recorder.record(handle, cause, None);
+    release(instance("srv-1"), &mut teardown)
+        .await
+        .expect("release should succeed");
 
     assert_eq!(
         recorder.attempts(),
@@ -239,11 +265,12 @@ async fn release_reports_a_teardown_failure_as_the_only_failure() {
     let recorder = Recorder::default();
     let teardown_recorder = recorder.clone();
 
-    let failure = release(instance("srv-1"), async move |handle, cause| {
+    let mut teardown = async |handle, cause| {
         teardown_recorder.record(handle, cause, Some(TeardownFailure("cleanup broke")))
-    })
-    .await
-    .expect_err("the teardown should fail");
+    };
+    let failure = release(instance("srv-1"), &mut teardown)
+        .await
+        .expect_err("the teardown should fail");
 
     let mapped: Result<(), String> = failure.into_error(
         |_teardown, impossible: std::convert::Infallible| match impossible {},

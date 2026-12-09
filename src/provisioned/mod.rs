@@ -85,6 +85,40 @@ impl<T, WorkError, TeardownError> ProvisionedFailure<T, WorkError, TeardownError
     }
 }
 
+impl<WorkError, TeardownError> ProvisionedFailure<Infallible, WorkError, TeardownError> {
+    /// Widens a failure from [`run_or_destroy`] to a caller's completed type.
+    ///
+    /// The completed value is impossible here, because this half never
+    /// destroys a successful attempt.
+    fn into_composed<T>(self) -> ProvisionedFailure<T, WorkError, TeardownError> {
+        match self {
+            Self::WorkFailed { error, teardown } => {
+                ProvisionedFailure::WorkFailed { error, teardown }
+            }
+            Self::TeardownFailed { completed, .. } => match completed {},
+        }
+    }
+}
+
+impl<TeardownError> ProvisionedFailure<(), Infallible, TeardownError> {
+    /// Adds the completed work value to a failure from [`release`].
+    fn with_completed<T, WorkError>(
+        self,
+        value: T,
+    ) -> ProvisionedFailure<T, WorkError, TeardownError> {
+        match self {
+            Self::WorkFailed { error, .. } => match error {},
+            Self::TeardownFailed {
+                completed: (),
+                error,
+            } => ProvisionedFailure::TeardownFailed {
+                completed: value,
+                error,
+            },
+        }
+    }
+}
+
 /// Runs `work` against a provisioned instance, destroying it if the work fails.
 ///
 /// On success the instance is handed back without being destroyed, so a caller
@@ -99,11 +133,11 @@ impl<T, WorkError, TeardownError> ProvisionedFailure<T, WorkError, TeardownError
 pub(crate) async fn run_or_destroy<T, WorkError, TeardownError, Work, Teardown>(
     handle: InstanceHandle,
     work: Work,
-    teardown: Teardown,
+    teardown: &mut Teardown,
 ) -> Result<(InstanceHandle, T), ProvisionedFailure<Infallible, WorkError, TeardownError>>
 where
     Work: AsyncFnOnce(&InstanceHandle) -> Result<T, WorkError>,
-    Teardown: AsyncFnOnce(InstanceHandle, TeardownCause) -> Result<(), TeardownError>,
+    Teardown: AsyncFnMut(InstanceHandle, TeardownCause) -> Result<(), TeardownError>,
 {
     match work(&handle).await {
         Ok(value) => Ok((handle, value)),
@@ -127,10 +161,10 @@ where
 /// Returns [`ProvisionedFailure::TeardownFailed`] when the teardown fails.
 pub(crate) async fn release<TeardownError, Teardown>(
     handle: InstanceHandle,
-    teardown: Teardown,
+    teardown: &mut Teardown,
 ) -> Result<(), ProvisionedFailure<(), Infallible, TeardownError>>
 where
-    Teardown: AsyncFnOnce(InstanceHandle, TeardownCause) -> Result<(), TeardownError>,
+    Teardown: AsyncFnMut(InstanceHandle, TeardownCause) -> Result<(), TeardownError>,
 {
     match teardown(handle, TeardownCause::WorkSucceeded).await {
         Ok(()) => Ok(()),
@@ -155,27 +189,19 @@ where
 pub(crate) async fn with_provisioned<T, WorkError, TeardownError, Work, Teardown>(
     handle: InstanceHandle,
     work: Work,
-    teardown: Teardown,
+    mut teardown: Teardown,
 ) -> Result<T, ProvisionedFailure<T, WorkError, TeardownError>>
 where
     Work: AsyncFnOnce(&InstanceHandle) -> Result<T, WorkError>,
-    Teardown: AsyncFnOnce(InstanceHandle, TeardownCause) -> Result<(), TeardownError>,
+    Teardown: AsyncFnMut(InstanceHandle, TeardownCause) -> Result<(), TeardownError>,
 {
-    match work(&handle).await {
-        Ok(value) => match teardown(handle, TeardownCause::WorkSucceeded).await {
-            Ok(()) => Ok(value),
-            Err(error) => Err(ProvisionedFailure::TeardownFailed {
-                completed: value,
-                error,
-            }),
-        },
-        Err(error) => {
-            let teardown_error = teardown(handle, TeardownCause::WorkFailed).await.err();
-            Err(ProvisionedFailure::WorkFailed {
-                error,
-                teardown: teardown_error,
-            })
-        }
+    let (handle, value) = match run_or_destroy(handle, work, &mut teardown).await {
+        Ok(completed) => completed,
+        Err(failure) => return Err(failure.into_composed()),
+    };
+    match release(handle, &mut teardown).await {
+        Ok(()) => Ok(value),
+        Err(failure) => Err(failure.with_completed(value)),
     }
 }
 
