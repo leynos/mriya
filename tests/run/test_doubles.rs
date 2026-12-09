@@ -139,6 +139,11 @@ impl ScriptedBackend {
     }
 
     /// Returns the identifiers of the handles passed to `destroy`.
+    ///
+    /// # Returns
+    ///
+    /// A snapshot of every handle offered to `destroy`, including attempts
+    /// whose provider call failed.
     pub fn destroyed_ids(&self) -> Vec<String> {
         self.state
             .lock()
