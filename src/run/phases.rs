@@ -1,11 +1,11 @@
-//! The individual phases of a run, each destroying the instance on failure.
+//! The individual phases of a run.
 //!
-//! Every helper here either completes its phase or tears the instance down and
-//! returns the error with the teardown outcome appended. Keeping them together
-//! makes that invariant reviewable in one place: no helper may return an error
-//! while leaving an instance running.
+//! Every helper here reports its own failure and returns it. None of them
+//! destroys the instance: a resolved error leaves the work closure, and the
+//! provisioned scope runs teardown once for every outcome. Keeping that rule
+//! here makes it visible that no phase can skip or duplicate cleanup.
 
-use std::{fmt::Display, time::Instant};
+use std::time::Instant;
 
 use camino::Utf8Path;
 use tokio::time::sleep;
@@ -14,9 +14,8 @@ use super::{RunError, RunOrchestrator};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
-    bootstrap::BootstrapFailure,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError},
-    teardown::append_teardown_note,
+    bootstrap::{self, BootstrapFailure, BootstrapInputs},
+    sync::{CommandRunner, RemoteCommandOutput, SyncDestination, SyncError},
     volume::VolumeBackend,
 };
 
@@ -34,31 +33,7 @@ where
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Detaches the cache volume, destroys the instance and reports teardown.
-    ///
-    /// The teardown is its own observation, separate from the readiness phase
-    /// that failed. A failed detach or destroy reports the phase as failed.
-    pub(super) async fn cleanup_after_failure(
-        &self,
-        handle: &InstanceHandle,
-        volume_id: Option<&str>,
-        message: String,
-    ) -> String {
-        self.observer
-            .observe(Observation::PhaseStarted(PhaseKind::Teardown));
-        let started = Instant::now();
-        let cleanup =
-            crate::bootstrap::detach_and_destroy(&self.backend, handle, volume_id, message).await;
-        self.observer.observe(Observation::PhaseFinished {
-            phase: PhaseKind::Teardown,
-            duration: started.elapsed(),
-            succeeded: cleanup.confirmed,
-        });
-        cleanup.message
-    }
-
-    /// Waits for TCP reachability and then authenticated SSH, destroying the
-    /// instance if either fails.
+    /// Waits for TCP reachability and then authenticated SSH.
     ///
     /// The two waits share one `Bootstrap` observation because they are one
     /// readiness phase: a benchmark records the time the host took to become
@@ -67,16 +42,15 @@ where
     /// For example, a host whose port accepts connections before its key is
     /// installed proceeds past the backend wait and then retries authentication
     /// until the readiness policy's deadline.
-    pub(super) async fn wait_for_ready_or_destroy(
+    pub(super) async fn wait_for_readiness(
         &self,
         handle: &InstanceHandle,
-        volume_id: Option<&str>,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
         let readiness = self
             .observe_async(
                 PhaseKind::Bootstrap,
-                crate::bootstrap::wait_for_readiness(
-                    crate::bootstrap::BootstrapInputs {
+                bootstrap::wait_for_readiness(
+                    BootstrapInputs {
                         backend: &self.backend,
                         syncer: &self.syncer,
                         handle,
@@ -87,87 +61,68 @@ where
             )
             .await;
 
-        match readiness {
-            Ok(networking) => Ok(networking),
-            Err(stop) => {
-                let message = self
-                    .cleanup_after_failure(handle, volume_id, stop.message)
-                    .await;
-                Err(match stop.failure {
-                    BootstrapFailure::Backend(source) => RunError::Wait { message, source },
-                    BootstrapFailure::BackendTimeout => RunError::BootstrapTimeout { message },
-                    BootstrapFailure::Authentication(source) => {
-                        RunError::SshReadiness { message, source }
-                    }
-                })
-            }
-        }
+        readiness.map_err(|stop| match stop.failure {
+            BootstrapFailure::Backend(source) => RunError::Wait {
+                message: stop.message,
+                source,
+            },
+            BootstrapFailure::BackendTimeout => RunError::BootstrapTimeout {
+                message: stop.message,
+            },
+            BootstrapFailure::Authentication(source) => RunError::SshReadiness {
+                message: stop.message,
+                source,
+            },
+        })
     }
 
-    /// Syncs the workspace to `dest`, destroying the instance if that fails.
+    /// Syncs the workspace to `dest`.
     ///
-    /// For example, a failed rsync returns the sync error with the teardown
-    /// outcome appended, so a leaked instance is never reported as a plain
-    /// sync failure.
-    pub(super) async fn sync_or_destroy(
+    /// For example, a failed rsync returns the sync error unchanged; the
+    /// provisioned scope appends the teardown outcome if teardown also fails.
+    pub(super) fn sync(
         &self,
-        handle: &InstanceHandle,
         source: &Utf8Path,
-        dest: &crate::sync::SyncDestination,
+        dest: &SyncDestination,
     ) -> Result<(), RunError<B::Error>> {
-        let synced = self.observe_sync(PhaseKind::Sync, || {
+        self.observe_sync(PhaseKind::Sync, || {
             self.syncer.sync_with_env(source, dest, self.env.as_ref())
-        });
-        if let Err(err) = synced {
-            let message = self.destroy_with_note(handle, &err).await;
-            return Err(RunError::Sync {
-                message,
-                source: err,
-            });
-        }
-        Ok(())
+        })
+        .map_err(|failure| RunError::Sync {
+            message: failure.to_string(),
+            source: failure,
+        })
     }
 
-    /// Runs `remote_command`, destroying the instance only if it could not be
-    /// started.
+    /// Runs `remote_command`.
     ///
-    /// A non-zero exit code from the command is a successful result here.
-    ///
-    /// For example, a command exiting 7 returns that status in
-    /// [`RemoteCommandOutput`], while a failure to start the command destroys
-    /// the instance and returns the error text.
-    pub(super) async fn run_remote_or_destroy(
+    /// A non-zero exit code from the command is a successful result here. For
+    /// example, a command exiting 7 returns that status in
+    /// [`RemoteCommandOutput`], while a failure to start the command reports
+    /// [`RunError::Remote`].
+    pub(super) fn run_remote(
         &self,
-        handle: &InstanceHandle,
         networking: &InstanceNetworking,
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        match self.observe_sync(PhaseKind::RemoteExecution, || {
+        self.observe_sync(PhaseKind::RemoteExecution, || {
             self.syncer
                 .run_remote_with_env(networking, remote_command, self.env.as_ref())
-        }) {
-            Ok(result) => Ok(result),
-            Err(err) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-        }
+        })
+        .map_err(|failure| RunError::Remote {
+            message: failure.to_string(),
+            source: failure,
+        })
     }
 
     /// Polls for cloud-init's `boot-finished` marker until it appears or the
     /// timeout elapses.
     ///
-    /// A failure to run the check, or a timeout, destroys the instance.
-    ///
     /// For example, the marker `/var/lib/cloud/instance/boot-finished`
-    /// appearing ends the wait successfully, while the deadline passing
-    /// destroys the instance and reports the timeout.
+    /// appearing ends the wait successfully, while the deadline passing reports
+    /// [`RunError::ProvisioningTimeout`].
     pub(super) async fn wait_for_cloud_init(
         &self,
-        handle: &InstanceHandle,
         networking: &InstanceNetworking,
     ) -> Result<(), RunError<B::Error>> {
         // Cloud-init readiness is part of bootstrap: it is the guest still
@@ -187,25 +142,20 @@ where
         });
         match outcome {
             Ok(()) => Ok(()),
-            Err(CloudInitFailure::Command(err)) => {
-                let message = self.destroy_with_note(handle, &err).await;
-                Err(RunError::Provisioning {
-                    message,
-                    source: err,
-                })
-            }
-            Err(CloudInitFailure::Timeout) => {
-                let timeout_message = format!(
+            Err(CloudInitFailure::Command(source)) => Err(RunError::Provisioning {
+                message: source.to_string(),
+                source,
+            }),
+            Err(CloudInitFailure::Timeout) => Err(RunError::ProvisioningTimeout {
+                message: format!(
                     "cloud-init did not finish within {} seconds",
                     self.cloud_init_wait_timeout.as_secs()
-                );
-                let message = self.destroy_with_note(handle, &timeout_message).await;
-                Err(RunError::ProvisioningTimeout { message })
-            }
+                ),
+            }),
         }
     }
 
-    /// Polls for cloud-init's completion marker without destroying anything.
+    /// Polls for cloud-init's completion marker.
     ///
     /// Split from [`RunOrchestrator::wait_for_cloud_init`] so the observation
     /// ends before failure cleanup begins and teardown gets its own span.
@@ -235,24 +185,5 @@ where
         }
 
         Err(CloudInitFailure::Timeout)
-    }
-
-    /// Destroys the instance and returns `err` as text, with a note appended
-    /// when the teardown also fails.
-    ///
-    /// For example, `destroy` failing yields `"<err> (teardown also failed:
-    /// ...)"` rather than discarding the original error.
-    pub(super) async fn destroy_with_note<E: Display>(
-        &self,
-        handle: &InstanceHandle,
-        err: &E,
-    ) -> String {
-        // Cleanup after a failure is still teardown work, so the observer sees
-        // its cost on every path rather than only on a clean run.
-        let teardown_error = self
-            .observe_async(PhaseKind::Teardown, self.backend.destroy(handle.clone()))
-            .await
-            .err();
-        append_teardown_note(err.to_string(), teardown_error.as_ref())
     }
 }
