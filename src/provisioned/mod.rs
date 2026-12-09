@@ -175,12 +175,13 @@ where
     }
 }
 
-/// Runs `work` against a provisioned instance and always tears it down.
+/// Runs `work` against a provisioned instance and always invokes teardown.
 ///
 /// This composes [`run_or_destroy`] and [`release`] for a caller that does not
-/// need the two halves separated. The handle is destroyed whether the work
-/// succeeds or fails, and a teardown failure after successful work preserves
-/// the completed value.
+/// need the two halves separated. Every resolved outcome invokes the teardown
+/// closure; that closure may deliberately retain the instance, and
+/// cancellation or a panic can prevent it from running. A teardown failure
+/// after successful work preserves the completed value.
 ///
 /// # Errors
 ///

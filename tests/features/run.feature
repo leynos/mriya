@@ -205,4 +205,5 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then the run error mentions sync failure
     And the run error includes a teardown failure note
+    And the run error reports that the instance was retained
     And the instance is retained
