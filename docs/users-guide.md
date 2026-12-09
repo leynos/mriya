@@ -982,23 +982,26 @@ those fields is unusable six months later and misleading immediately.
 
 Whenever provisioning has returned a server handle, Mriya attempts teardown. A
 resolved outcome normally deletes the server and polls until the provider stops
-listing it; a failed cache detach deliberately retains it, and cancellation, a
-panic or a signal can prevent the attempt. That is the extent of the guarantee:
+listing it. A failed cache detach deliberately retains it, except for
+`mriya init` after formatting succeeds, where the helper is still destroyed and
+the provider may delete the attached cache volume; cancellation, a panic or a
+signal can also prevent the attempt. That is the extent of the guarantee:
 
 - Teardown is **attempted** whenever the workflow resolves with a server
   handle, and a teardown failure is reported rather than swallowed. A cancelled
   future, a panic or a signal can end the scope before teardown runs, and a
   failed cache detach deliberately retains the instance without a delete
-  attempt. In the reported probe, which used scratch patches for #176 and #177
-  to reach teardown, the raw `DELETE` was rejected with `precondition_failed`
-  while the server was running, so that server stayed up. At the time, the
-  unmodified revision failed earlier at creation; with #176 landed this
-  revision reaches the teardown path, so whether its delete attempt succeeds
-  for a running server is unverified
-  ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya does not
-  handle `SIGINT` or `SIGTERM` either, so an interrupted process — including
-  Ctrl+C during a run — exits without sending the delete at all. The roadmap
-  lists that handling as unfinished.
+  attempt, except for `mriya init` after formatting succeeds, where the helper
+  is destroyed and the attached volume may be lost. In the reported probe,
+  which used scratch patches for #176 and #177 to reach teardown, the raw
+  `DELETE` was rejected with `precondition_failed` while the server was
+  running, so that server stayed up. At the time, the unmodified revision
+  failed earlier at creation; with #176 landed this revision reaches the
+  teardown path, so whether its delete attempt succeeds for a running server is
+  unverified ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya
+  does not handle `SIGINT` or `SIGTERM` either, so an interrupted process —
+  including Ctrl+C during a run — exits without sending the delete at all. The
+  roadmap lists that handling as unfinished.
 - Ordinary teardown does not detach the cache volume before deleting the
   server. Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
