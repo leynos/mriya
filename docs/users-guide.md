@@ -682,9 +682,10 @@ they are part of the configuration surface users already have on disk.
   ([issue #154](https://github.com/leynos/mriya/issues/154)); at the time, the
   unmodified revision could not reach this path because creation failed. With
   #176 landed it does reach the path, but whether the raw delete succeeds for a
-  running server remains unverified. Any failure before teardown detaches the
-  cache before destroying the instance, but the final teardown after a
-  completed run does not; Scaleway's
+  running server remains unverified. A failure inside the post-handle work
+  scope attempts to detach the cache before destroying the instance, but the
+  final teardown after a completed run does not; an ambiguous cache-attachment
+  failure during provisioning retains the server instead. Scaleway's
   [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
   warns that an API deletion can delete attached volumes and advises detaching
   first. Cache survival through teardown is unverified.
