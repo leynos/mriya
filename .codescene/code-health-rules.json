@@ -1,0 +1,35 @@
+{
+  "usage": "Test code repeats the same provider scenarios with different fixtures. These weights keep that structural repetition from masking production findings; critical rules such as Bumpy Road Ahead keep their default weight everywhere.",
+  "rule_sets": [
+    {
+      "matching_content_path": "**/tests/**",
+      "matching_content_path_doc": "Inline test modules and fixtures beside the code they cover.",
+      "rules": [
+        { "name": "Code Duplication", "weight": 0.0 },
+        { "name": "Large Assertion Blocks", "weight": 0.0 },
+        { "name": "Large Method", "weight": 0.0 },
+        { "name": "String Heavy Function Arguments", "weight": 0.0 }
+      ]
+    },
+    {
+      "matching_content_path": "**/tests.rs",
+      "matching_content_path_doc": "Test modules stored as a sibling file.",
+      "rules": [
+        { "name": "Code Duplication", "weight": 0.0 },
+        { "name": "Large Assertion Blocks", "weight": 0.0 },
+        { "name": "Large Method", "weight": 0.0 },
+        { "name": "String Heavy Function Arguments", "weight": 0.0 }
+      ]
+    },
+    {
+      "matching_content_path": "tests/**",
+      "matching_content_path_doc": "Workspace-level integration tests.",
+      "rules": [
+        { "name": "Code Duplication", "weight": 0.0 },
+        { "name": "Large Assertion Blocks", "weight": 0.0 },
+        { "name": "Large Method", "weight": 0.0 },
+        { "name": "String Heavy Function Arguments", "weight": 0.0 }
+      ]
+    }
+  ]
+}

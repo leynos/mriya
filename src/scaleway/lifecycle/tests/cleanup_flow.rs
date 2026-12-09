@@ -278,7 +278,7 @@ async fn cleanup_rejects_a_server_recorded_in_another_zone(
     )]);
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, Vec::new()).await?;
-    let failure = result.expect_err("a mis-scoped record cannot be cleaned");
+    let failure = result.expect_err("a record from another zone cannot be cleaned");
 
     assert!(
         failure.residual.iter().any(|residual| {

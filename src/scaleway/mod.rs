@@ -237,52 +237,56 @@ impl ScalewayBackend {
         Ok(())
     }
 
-    /// Appends the test-run tag to `base_tags` when `test_run_id` is non-blank.
+    /// Builds the `mriya`/`kind` base plus the optional correlation tags.
     ///
     /// # Examples
     ///
     /// ```ignore
     /// // A blank identifier adds nothing; a real one is appended after a trim.
     /// assert_eq!(
-    ///     ScalewayBackend::build_tags(vec![String::from("mriya")], None),
-    ///     vec![String::from("mriya")]
+    ///     ScalewayBackend::build_tags("ephemeral", None, None),
+    ///     vec![String::from("mriya"), String::from("ephemeral")]
     /// );
     /// assert_eq!(
-    ///     ScalewayBackend::build_tags(vec![String::from("mriya")], Some(" abc ")),
-    ///     vec![String::from("mriya"), format!("{TEST_RUN_TAG_PREFIX}abc")]
+    ///     ScalewayBackend::build_tags("ephemeral", Some(" abc "), None),
+    ///     vec![
+    ///         String::from("mriya"),
+    ///         String::from("ephemeral"),
+    ///         format!("{TEST_RUN_TAG_PREFIX}abc"),
+    ///     ]
     /// );
     /// ```
     fn build_tags(
-        base_tags: Vec<String>,
+        kind: &str,
         test_run_id: Option<&str>,
         allocation_tag: Option<&str>,
     ) -> Vec<String> {
-        let mut tags = base_tags;
-        if let Some(id) = test_run_id {
-            let trimmed = id.trim();
-            if !trimmed.is_empty() {
-                tags.push(format!("{TEST_RUN_TAG_PREFIX}{trimmed}"));
-            }
-        }
+        let mut tags = vec![String::from("mriya"), kind.to_owned()];
+        Self::push_trimmed_tag(&mut tags, test_run_id, TEST_RUN_TAG_PREFIX);
         // The allocation tag is the durable correlation an interrupted create
         // is reconciled by, so it must travel on every resource the run makes.
-        if let Some(tag) = allocation_tag {
-            let trimmed = tag.trim();
-            if !trimmed.is_empty() {
-                tags.push(trimmed.to_owned());
-            }
-        }
+        Self::push_trimmed_tag(&mut tags, allocation_tag, "");
         tags
     }
 
+    /// Appends `value`, trimmed, to `tags` with `prefix`, when non-blank.
+    fn push_trimmed_tag(tags: &mut Vec<String>, value: Option<&str>, prefix: &str) {
+        if let Some(trimmed) = value
+            .map(str::trim)
+            .filter(|candidate| !candidate.is_empty())
+        {
+            tags.push(format!("{prefix}{trimmed}"));
+        }
+    }
+
     /// Tags applied to created instances: `mriya`, `ephemeral`, and the
-    /// optional test-run tag.
+    /// optional correlation tags.
     ///
     /// # Examples
     ///
     /// ```ignore
     /// assert_eq!(
-    ///     ScalewayBackend::instance_tags(None),
+    ///     ScalewayBackend::instance_tags(None, None),
     ///     vec![String::from("mriya"), String::from("ephemeral")]
     /// );
     /// ```
@@ -290,21 +294,17 @@ impl ScalewayBackend {
         test_run_id: Option<&str>,
         allocation_tag: Option<&str>,
     ) -> Vec<String> {
-        Self::build_tags(
-            vec![String::from("mriya"), String::from("ephemeral")],
-            test_run_id,
-            allocation_tag,
-        )
+        Self::build_tags("ephemeral", test_run_id, allocation_tag)
     }
 
     /// Tags applied to created cache volumes: `mriya`, `cache`, and the
-    /// optional test-run tag.
+    /// optional correlation tags.
     ///
     /// # Examples
     ///
     /// ```ignore
     /// assert_eq!(
-    ///     ScalewayBackend::volume_tags(None),
+    ///     ScalewayBackend::volume_tags(None, None),
     ///     vec![String::from("mriya"), String::from("cache")]
     /// );
     /// ```
@@ -312,11 +312,7 @@ impl ScalewayBackend {
         test_run_id: Option<&str>,
         allocation_tag: Option<&str>,
     ) -> Vec<String> {
-        Self::build_tags(
-            vec![String::from("mriya"), String::from("cache")],
-            test_run_id,
-            allocation_tag,
-        )
+        Self::build_tags("cache", test_run_id, allocation_tag)
     }
 
     /// Creates a stopped instance and reports the outcome to the sink.

@@ -76,25 +76,36 @@ fn the_fake_run_module_is_guarded_by_cfg_test_alone() -> Result<(), String> {
         &format!("#[cfg(test)]\nuse crate::{FAKE_RUN_MODULE}::"),
         "the module import guard",
     )?;
-    for (path, source) in [("src/main.rs", &main), ("src/cli_commands.rs", &commands)] {
-        if source.contains(RETIRED_FEATURE) {
-            return Err(format!(
-                "{path} names `{RETIRED_FEATURE}`; the guard must be `#[cfg(test)]` alone"
-            ));
-        }
+    require_test_only_guards("src/main.rs", &main)?;
+    require_test_only_guards("src/cli_commands.rs", &commands)?;
+    Ok(())
+}
 
-        for (index, line) in source.lines().enumerate() {
-            let trimmed = line.trim_start();
-            let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
-            if is_condition && !trimmed.contains("test") {
-                return Err(format!(
-                    "{path}:{}: `{trimmed}` is not a test guard",
-                    index + 1
-                ));
-            }
+/// Requires every conditional-compilation guard in `source` to name `test`.
+fn require_test_only_guards(path: &str, source: &str) -> Result<(), String> {
+    if source.contains(RETIRED_FEATURE) {
+        return Err(format!(
+            "{path} names `{RETIRED_FEATURE}`; the guard must be `#[cfg(test)]` alone"
+        ));
+    }
+    for (index, line) in source.lines().enumerate() {
+        if is_non_test_guard(line) {
+            return Err(format!(
+                "{path}:{}: `{}` is not a test guard",
+                index + 1,
+                line.trim_start()
+            ));
         }
     }
     Ok(())
+}
+
+/// Reports whether `line` is a conditional-compilation attribute that does not
+/// mention `test`.
+fn is_non_test_guard(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    (trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr("))
+        && !trimmed.contains("test")
 }
 
 /// Returns the source of `run_command` alone.
