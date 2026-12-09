@@ -97,30 +97,6 @@ impl FakeApi {
     pub(super) fn configure(&self, change: impl FnOnce(&mut Knobs)) {
         change(&mut self.lock().knobs);
     }
-
-    /// Returns the recorded server identifiers.
-    pub(super) fn server_ids(&self) -> Vec<String> { self.lock().servers.keys().cloned().collect() }
-
-    /// Returns the recorded Instances API volume identifiers.
-    pub(super) fn volume_ids(&self) -> Vec<String> {
-        self.lock().instance_volumes.keys().cloned().collect()
-    }
-
-    /// Returns the recorded Block Storage volume identifiers.
-    pub(super) fn block_volume_ids(&self) -> Vec<String> {
-        self.lock().block_volumes.keys().cloned().collect()
-    }
-
-    /// Returns the recorded IP identifiers.
-    pub(super) fn ip_ids(&self) -> Vec<String> { self.lock().ips.keys().cloned().collect() }
-
-    /// Returns whether `volume_id` is attached to any server.
-    pub(super) fn is_attached(&self, volume_id: &str) -> bool {
-        self.lock()
-            .servers
-            .values()
-            .any(|server| server.volumes.values().any(|v| v.id == volume_id))
-    }
 }
 
 impl Drop for FakeApi {

@@ -6,7 +6,7 @@ use rstest::rstest;
 use super::{
     backend_fixture,
     http_stub::{Reply, with_stub},
-    ledger,
+    test_ledger,
 };
 use crate::{
     ownership::{Disposition, ResourceKind},
@@ -31,22 +31,14 @@ fn tagged_volume_page(id: &str, tag: &str) -> String {
 }
 
 /// Builds an empty Instances API volume page.
-fn empty_volume_page() -> Reply {
-    Reply {
-        status: 200,
-        body: String::from(r#"{"volumes":[]}"#),
-    }
-}
+fn empty_volume_page() -> Reply { Reply::new(200, r#"{"volumes":[]}"#) }
 
 /// Builds the replies for a create that must be reconciled by allocation tag.
 fn reconciliation_replies(create: Reply, tag: &str) -> Vec<Reply> {
     vec![
         create,
         empty_volume_page(),
-        Reply {
-            status: 200,
-            body: tagged_volume_page("vol-recon", tag),
-        },
+        Reply::new(200, tagged_volume_page("vol-recon", tag)),
         empty_volume_page(),
     ]
 }
@@ -61,14 +53,8 @@ async fn a_failed_or_unreadable_create_is_reconciled_by_tag(
     #[case] status: u16,
     #[case] body: &str,
 ) -> Result<()> {
-    let ledger = ledger();
-    let replies = reconciliation_replies(
-        Reply {
-            status,
-            body: body.to_owned(),
-        },
-        ledger.tag().as_str(),
-    );
+    let ledger = test_ledger();
+    let replies = reconciliation_replies(Reply::new(status, body), ledger.tag().as_str());
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend.create_volume(&volume_request(), &ledger).await
     })
@@ -91,13 +77,13 @@ async fn a_failed_or_unreadable_create_is_reconciled_by_tag(
 async fn a_created_volume_in_another_zone_is_rejected(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let ledger = ledger();
+    let ledger = test_ledger();
     let (result, _) = with_stub(
         backend_fixture,
-        vec![Reply {
-            status: 201,
-            body: String::from(r#"{"volume":{"id":"vol-1","zone":"elsewhere"}}"#),
-        }],
+        vec![Reply::new(
+            201,
+            r#"{"volume":{"id":"vol-1","zone":"elsewhere"}}"#,
+        )],
         async |backend| backend.create_volume(&volume_request(), &ledger).await,
     )
     .await?;
@@ -115,18 +101,12 @@ async fn a_created_volume_in_another_zone_is_rejected(
 async fn an_unreconciled_create_reports_an_unknown_outcome(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let ledger = ledger();
+    let ledger = test_ledger();
     // The reconciliation lookup is denied, which is not proof of absence, so
     // the outcome stays unknown rather than being reported as a rejection.
     let replies = vec![
-        Reply {
-            status: 500,
-            body: String::from("gateway"),
-        },
-        Reply {
-            status: 403,
-            body: String::from(r#"{"message":"denied","type":"error"}"#),
-        },
+        Reply::new(500, "gateway"),
+        Reply::new(403, r#"{"message":"denied","type":"error"}"#),
     ];
     let (result, _) = with_stub(backend_fixture, replies, async |backend| {
         backend
@@ -150,7 +130,7 @@ async fn an_unreconciled_create_reports_an_unknown_outcome(
 #[rstest]
 #[tokio::test]
 async fn a_connection_failure_is_not_reconciled(backend_fixture: ScalewayBackend) -> Result<()> {
-    let ledger = ledger();
+    let ledger = test_ledger();
     // Port 9 is closed, so the request never reaches a provider.
     let (result, requests) = with_stub(backend_fixture, Vec::new(), async |backend| {
         backend

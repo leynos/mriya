@@ -301,9 +301,27 @@ fn resolve(
     })
 }
 
+mod block_volumes;
+
 mod boot_plan;
 
 mod boot_plan_defaults;
+
+mod cleanup_edge_paths;
+
+mod cleanup_edge_volumes;
+
+mod cleanup_failures;
+
+mod cleanup_flow;
+
+mod cleanup_ips_flow;
+
+mod cleanup_reconcile;
+
+mod cleanup_records;
+
+mod cleanup_volumes_flow;
 
 mod create_cleanup;
 
@@ -332,6 +350,8 @@ mod image;
 
 mod wait;
 
+mod fake_api;
+
 mod http_stub;
 
 mod instances;
@@ -339,6 +359,14 @@ mod instances;
 mod instances_observation;
 
 mod instances_sbs;
+
+mod inventory;
+
+mod inventory_reads;
+
+mod lifecycle_edges;
+
+mod models_access;
 
 mod network;
 
@@ -348,11 +376,17 @@ mod products;
 
 mod properties;
 
+mod reconcile;
+
 mod root_volume;
 
 mod server_id_properties;
 
 mod user_data;
+
+mod volume_create;
+
+mod volume_edges;
 
 mod volume_sbs;
 

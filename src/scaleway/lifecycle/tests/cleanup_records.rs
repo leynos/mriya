@@ -1,0 +1,222 @@
+//! Recording and classifying resources for ownership-aware cleanup.
+//!
+//! Creation records what the provider allocated; cleanup then refreshes the
+//! server and decides what an entry it has never seen must mean. These cases
+//! pin those decisions, because recording the wrong disposition either leaks a
+//! resource or deletes the user's volume.
+
+use rstest::rstest;
+
+use crate::{
+    ownership::{
+        AllocationScope,
+        Disposition,
+        ResourceKind,
+        ResourceLedger,
+        ResourceRef,
+        StorageFamily,
+    },
+    scaleway::{
+        cleanup_support::{DetachSet, owned_ids},
+        lifecycle::{
+            models::{ServerModel, VolumeModel},
+            records::{classify_unrecorded, disposition_of, record_server_creation, volume_ref},
+        },
+    },
+};
+
+/// A fresh in-memory ledger scoped to `zone`/`proj`.
+fn ledger() -> ResourceLedger { ResourceLedger::in_memory(AllocationScope::new("zone", "proj")) }
+
+/// Decodes a server model from `json`.
+fn server(json: &str) -> ServerModel {
+    serde_json::from_str(json).expect("the server fixture should decode")
+}
+
+/// Decodes a volume model from `json`.
+fn volume(json: &str) -> VolumeModel {
+    serde_json::from_str(json).expect("the volume fixture should decode")
+}
+
+/// A server whose root is at index `"0"` and a user volume at index `"1"`.
+fn server_with_two_volumes() -> ServerModel {
+    server(concat!(
+        r#"{"id":"srv-1","zone":"zone","project":"proj","volumes":{"#,
+        r#""0":{"id":"root","volume_type":"l_ssd","zone":"zone"},"#,
+        r#""1":{"id":"user","volume_type":"l_ssd","zone":"zone"}}}"#,
+    ))
+}
+
+#[test]
+fn an_unrecorded_root_is_owned_and_other_volumes_are_borrowed() {
+    let ledger = ledger();
+    let server = server_with_two_volumes();
+
+    classify_unrecorded(&server, &ledger).expect("the in-memory journal accepts the records");
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "root")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned)
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "user")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Borrowed)
+    );
+}
+
+#[test]
+fn a_recorded_disposition_is_not_downgraded() {
+    let ledger = ledger();
+    ledger.record(
+        ResourceRef::instance_volume("root", "zone"),
+        Disposition::Retained,
+    );
+
+    classify_unrecorded(&server_with_two_volumes(), &ledger).expect("the journal accepts records");
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "root")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Retained)
+    );
+}
+
+#[test]
+fn unrecorded_dynamic_ips_are_owned_and_static_ips_borrowed() {
+    let ledger = ledger();
+    let server = server(concat!(
+        r#"{"id":"srv-1","zone":"zone","project":"proj","public_ips":["#,
+        r#"{"id":"ip-dyn","address":"10.0.0.1","dynamic":true},"#,
+        r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
+    ));
+
+    classify_unrecorded(&server, &ledger).expect("the journal accepts records");
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-dyn")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned)
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-static")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Borrowed)
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-dyn")
+            .map(|entry| entry.resource.ip_dynamic()),
+        Some(Some(true))
+    );
+}
+
+#[test]
+fn a_server_creation_records_its_server_root_and_addresses() {
+    let ledger = ledger();
+    let server = server(concat!(
+        r#"{"id":"srv-1","zone":"zone","project":"proj","#,
+        r#""volumes":{"0":{"id":"root","volume_type":"sbs_volume","zone":"zone"}},"#,
+        r#""public_ips":[{"id":"ip-1","address":"10.0.0.1","dynamic":true}]}"#,
+    ));
+
+    record_server_creation(&server, &ledger);
+
+    assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
+    assert_eq!(
+        ledger
+            .find(ResourceKind::BlockVolume, "root")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned)
+    );
+    assert!(ledger.find(ResourceKind::PublicIp, "ip-1").is_some());
+}
+
+#[rstest]
+#[case::sbs("sbs_volume", ResourceKind::BlockVolume, StorageFamily::Block)]
+#[case::local("l_ssd", ResourceKind::InstanceVolume, StorageFamily::Instance)]
+fn a_volume_reference_follows_the_storage_family(
+    #[case] volume_type: &str,
+    #[case] kind: ResourceKind,
+    #[case] family: StorageFamily,
+) {
+    let model = volume(&format!(
+        r#"{{"id":"vol-1","volume_type":"{volume_type}"}}"#
+    ));
+
+    let reference = volume_ref(&model, "zone");
+
+    assert_eq!(reference.kind(), kind);
+    assert_eq!(reference.storage_family(), Some(family));
+    assert_eq!(reference.zone(), "zone");
+}
+
+#[test]
+fn the_recorded_disposition_is_returned_and_unknown_volumes_yield_none() {
+    let ledger = ledger();
+    ledger.record(
+        ResourceRef::instance_volume("root", "zone"),
+        Disposition::Retained,
+    );
+
+    assert_eq!(
+        disposition_of(&ledger, &volume(r#"{"id":"root"}"#), "zone"),
+        Some(Disposition::Retained)
+    );
+    assert_eq!(
+        disposition_of(&ledger, &volume(r#"{"id":"other"}"#), "zone"),
+        None
+    );
+}
+
+#[test]
+fn a_detach_set_names_every_volume_the_run_must_preserve() {
+    let ledger = ledger();
+    ledger.record(
+        ResourceRef::instance_volume("root", "zone"),
+        Disposition::Owned,
+    );
+    ledger.record(
+        ResourceRef::instance_volume("cache", "zone"),
+        Disposition::Retained,
+    );
+    let server = server(concat!(
+        r#"{"id":"srv-1","zone":"zone","volumes":{"#,
+        r#""0":{"id":"root","volume_type":"l_ssd","zone":"zone"},"#,
+        r#""1":{"id":"cache","volume_type":"l_ssd","zone":"zone"},"#,
+        r#""2":{"id":"user","volume_type":"l_ssd","zone":"zone"}}}"#,
+    ));
+
+    let detach = DetachSet::for_server(&server, &ledger, "zone");
+
+    let mut ids = detach.volume_ids.clone();
+    ids.sort();
+    assert_eq!(ids, vec![String::from("cache"), String::from("user")]);
+    let mut attached = detach
+        .attached_volumes()
+        .map(|volume| volume.id.as_str())
+        .collect::<Vec<_>>();
+    attached.sort_unstable();
+    assert_eq!(attached, vec!["cache", "user"]);
+}
+
+#[test]
+fn owned_ids_selects_one_kind_and_disposition() {
+    let ledger = ledger();
+    ledger.record(ResourceRef::server("srv-1", "zone"), Disposition::Owned);
+    ledger.record(ResourceRef::server("srv-2", "zone"), Disposition::Borrowed);
+    ledger.record(
+        ResourceRef::instance_volume("vol-1", "zone"),
+        Disposition::Owned,
+    );
+
+    let servers = owned_ids(&ledger, ResourceKind::Server);
+
+    assert_eq!(servers, vec![ResourceRef::server("srv-1", "zone")]);
+}

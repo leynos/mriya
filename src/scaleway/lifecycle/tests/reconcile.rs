@@ -73,7 +73,7 @@ fn tagged_page(kind: TaggedKind, entries: &[(&str, &str)]) -> String {
 fn empty_page(kind: TaggedKind) -> String { page(kind, Vec::new()) }
 
 /// Wraps a listing body in a successful reply.
-fn ok(body: String) -> Reply { Reply { status: 200, body } }
+fn ok(body: String) -> Reply { Reply::new(200, body) }
 
 /// The reconciliation paths exercised by the table.
 #[derive(Clone, Copy, Debug)]
