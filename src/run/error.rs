@@ -131,6 +131,11 @@ where
     ///
     /// For example, a run whose remote command exited 7 and whose teardown
     /// then failed returns that completed run here.
+    ///
+    /// # Returns
+    ///
+    /// The completed workload, or `None` when the failure was not a teardown
+    /// failure or no workload value was available.
     #[must_use]
     pub const fn completed_run(&self) -> Option<&ObservedRun> {
         match self {
@@ -145,8 +150,12 @@ where
     /// Returns the remote exit status preserved through a teardown failure.
     ///
     /// For example, exit status 7 is returned even though the CLI exits 1
-    /// because teardown failed. `None` means either no workload completed or
-    /// the completed workload reported no status.
+    /// because teardown failed.
+    ///
+    /// # Returns
+    ///
+    /// The preserved remote status. `None` means either no workload completed
+    /// or the completed workload reported no status.
     #[must_use]
     pub fn exit_code(&self) -> Option<i32> {
         self.completed_run()
