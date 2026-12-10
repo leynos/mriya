@@ -5,89 +5,19 @@
 //! read back from the Block Storage API. A disagreement with the plan must
 //! fail, so a provider substitution cannot silently change the disk.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rstest::rstest;
 
+pub(super) use super::root_volume_support::*;
 use super::{
     backend_fixture,
     http_stub::{Reply, request_url, with_stub},
     is_differing_mismatch,
 };
 use crate::{
-    boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault, RootVolume},
-    scaleway::{
-        BootVolumeMismatchDetails,
-        ScalewayBackend,
-        ScalewayBackendError,
-        lifecycle::create::CreatedServer,
-    },
+    boot_volume::{BootVolumeType, RootVolume},
+    scaleway::{BootVolumeMismatchDetails, ScalewayBackend, ScalewayBackendError},
 };
-
-/// A 20 GB local plan, matching `local_server`.
-fn local_plan() -> BootVolumePlan {
-    BootVolumePlan::new(
-        BootVolumeType::Local,
-        20_000_000_000,
-        CompatibilityDefault::default(),
-    )
-}
-
-/// A 20 GB Block Storage plan, matching `sbs_server` plus its block read.
-fn sbs_plan() -> BootVolumePlan {
-    BootVolumePlan::new(
-        BootVolumeType::Sbs,
-        20_000_000_000,
-        CompatibilityDefault::default(),
-    )
-}
-
-/// Builds a created-server response whose boot entry is described by `json`.
-fn server(body: serde_json::Value) -> Result<CreatedServer> {
-    serde_json::from_value(body).context("created-server fixture should decode")
-}
-
-/// A server whose root volume is a 20 GB local disk.
-pub(super) fn local_server() -> Result<CreatedServer> {
-    server(serde_json::json!({
-        "id": "srv-1",
-        "state": "stopped",
-        "volumes": {
-            "0": {
-                "id": "vol-root",
-                "size": 20_000_000_000u64,
-                "volume_type": "l_ssd",
-                "boot": true,
-            }
-        }
-    }))
-}
-
-/// A server whose root volume is a Block Storage disk.
-///
-/// The recorded fixture omits the root volume's `name` and reports
-/// `"size": null` on purpose: those are the provider shapes that broke SBS
-/// parsing, and a null size is why the Block Storage read exists. Keeping the
-/// response wrapper lets the same file serve the stubbed create tests that
-/// post it as a raw body; the synthetic `create-server-sbs.json` remains the
-/// minimal fixture those tests use.
-fn sbs_server() -> Result<CreatedServer> {
-    #[derive(serde::Deserialize)]
-    struct Wrapper {
-        server: CreatedServer,
-    }
-    let wrapped: Wrapper =
-        serde_json::from_str(include_str!("fixtures/create-server-sbs-recorded.json"))
-            .context("recorded SBS create fixture should decode")?;
-    Ok(wrapped.server)
-}
-
-/// A Block Storage read reporting the recorded fixture's 20 GB volume.
-fn block_volume_reply() -> Reply {
-    Reply::new(
-        200,
-        String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
-    )
-}
 
 /// Scenario: a local root that matches the plan.
 ///
@@ -151,38 +81,6 @@ async fn sbs_root_is_read_from_the_block_api(backend_fixture: ScalewayBackend) -
         "the read must authenticate: {request}"
     );
     Ok(())
-}
-
-/// A server whose root entry reports no `volume_type`.
-fn untyped_server(size: Option<u64>) -> Result<CreatedServer> {
-    let volume = size.map_or_else(
-        || {
-            serde_json::json!({
-                "id": "vol-untyped",
-                "boot": true,
-            })
-        },
-        |bytes| {
-            serde_json::json!({
-                "id": "vol-untyped",
-                "boot": true,
-                "size": bytes,
-            })
-        },
-    );
-    server(serde_json::json!({
-        "id": "srv-1",
-        "state": "stopped",
-        "volumes": {"0": volume}
-    }))
-}
-
-/// A Block Storage read for the untyped fixture's volume.
-fn untyped_block_reply() -> Reply {
-    Reply::new(
-        200,
-        String::from(r#"{"id":"vol-untyped","type":"sbs_5k","size":20000000000}"#),
-    )
 }
 
 /// Scenario: the response omits the root's storage type.
