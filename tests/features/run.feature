@@ -170,7 +170,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo build"
     Then the run error is a mount failure
     And no files are synced and no remote command runs
-And the instance is destroyed exactly once
+    And the instance is destroyed exactly once
 
   Scenario: Record provenance on a successful run
     Given a ready backend and sync pipeline
@@ -178,7 +178,7 @@ And the instance is destroyed exactly once
     And the scripted runner returns exit code "0"
     When I orchestrate a recorded run for "echo ok"
     Then the recorded manifest contains the instance, host and invocation
-    And the instance is destroyed
+    And the instance is destroyed exactly once
 
   Scenario: Record a failed run in the manifest
     Given a ready backend and sync pipeline
@@ -192,7 +192,7 @@ And the instance is destroyed exactly once
     And the run is cancelled during readiness
     When I orchestrate a recorded run for "echo ok"
     Then the recorded manifest status is "interrupted"
-    And the instance is destroyed
+    And the instance is destroyed exactly once
 
   Scenario: Surface a backend readiness failure and still teardown
     Given a ready backend and sync pipeline
