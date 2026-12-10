@@ -14,17 +14,89 @@ use super::{
     InitOrchestrator,
     InitOutcome,
     finish::InitContext,
-    outcome::{after_volume, interrupted_note, retained_note},
+    outcome::{after_volume, retained_note},
 };
 use crate::{
     backend::Backend,
     cancel::Signal,
     cleanup::CleanupFailure,
     config_store::ConfigWriter,
-    ownership::{Disposition, LedgerError, ResourceKind, ResourceLedger, ResourceRef},
+    ownership::{
+        ClearOutcome,
+        Disposition,
+        LedgerError,
+        ResourceKind,
+        ResourceLedger,
+        ResourceRef,
+    },
     sync::CommandRunner,
     volume::{VolumeBackend, VolumeHandle},
 };
+
+/// Why helper cleanup did not complete, before the volume context is added.
+///
+/// Keeping the cause unwrapped lets the caller attach the retained-volume note
+/// exactly once and keeps the typed failure available for the error chain.
+pub(super) enum CleanupStop {
+    /// Cleanup ran but could not verify its postconditions.
+    Failed(CleanupFailure),
+    /// A second signal stopped cleanup.
+    Interrupted,
+}
+
+/// Composes the retained-volume note for a cleanup that did not complete.
+///
+/// The journal still says `Owned`. The promotion is retried once cleanup has
+/// run; a success means recovery preserves the volume instead of deleting it.
+/// Otherwise the journal is removed when possible, because replaying an
+/// `Owned` entry would delete a formatted cache.
+fn incomplete_cleanup_note(
+    context: &InitContext<'_>,
+    volume: &VolumeHandle,
+    stop: CleanupStop,
+) -> (String, Option<CleanupFailure>) {
+    let persisted = context
+        .ledger
+        .promote(
+            ResourceKind::InstanceVolume,
+            &volume.id,
+            Disposition::Retained,
+        )
+        .is_ok();
+    let journal_state = if persisted {
+        String::from("the journal now records the volume as retained")
+    } else {
+        match context.ledger.clear_journal() {
+            Ok(ClearOutcome::Cleared) => {
+                String::from("the journal was removed so `mriya recover` cannot delete it")
+            }
+            Ok(ClearOutcome::KeptUnknownOutcome) | Err(_) => format!(
+                "the journal {journal} may still record the volume as owned; \
+                 remove it before running `mriya recover`",
+                journal = context
+                    .ledger
+                    .journal_path()
+                    .map_or_else(|| String::from("(unknown path)"), |path| path.to_string())
+            ),
+        }
+    };
+    let (cleanup_note, cleanup_failure) = match stop {
+        CleanupStop::Failed(failure) => (format!("cleanup also failed: {failure}"), Some(failure)),
+        CleanupStop::Interrupted => (
+            String::from(
+                "cleanup was interrupted by a second signal; run `mriya recover` to finish it",
+            ),
+            None,
+        ),
+    };
+    (
+        format!(
+            "{retained}; {cleanup_note}; {journal_state}",
+            retained = retained_note(&volume.id)
+        ),
+        cleanup_failure,
+    )
+}
 
 impl<B, R, W> InitOrchestrator<B, R, W>
 where
@@ -51,18 +123,13 @@ where
             Ok(()) => {}
             Err(LedgerError::Persist { ref message }) => {
                 // The journal still records the volume as owned, so letting
-                // recovery replay it would delete the formatted cache. Report a
-                // typed failure; `finish_success` runs helper cleanup with the
-                // in-memory disposition still `Retained` and removes the
-                // journal so recovery cannot delete the volume.
-                return Err(after_volume(
-                    InitError::Ledger(format!(
-                        "the ledger could not record the retention: {message}"
-                    )),
-                    volume,
-                    retained_note(&volume.id),
-                    None,
-                ));
+                // recovery replay it would delete the formatted cache. Report
+                // the ledger failure unwrapped; `finish_success` runs helper
+                // cleanup with the in-memory disposition still `Retained` and
+                // attaches the retained-volume note exactly once.
+                return Err(InitError::Ledger(format!(
+                    "the ledger could not record the retention: {message}"
+                )));
             }
             Err(LedgerError::NotRecorded { .. }) => ledger.record(
                 ResourceRef::instance_volume(&volume.id, &volume.zone),
@@ -76,15 +143,9 @@ where
             // A failed record() leaves the previous `Owned` entry in place; the
             // journal must not be trusted to preserve a volume it still marks
             // for deletion.
-            return Err(after_volume(
-                InitError::Cleanup(CleanupFailure::new()),
-                volume,
-                format!(
-                    "{retained}; the ledger still records the volume as owned",
-                    retained = retained_note(&volume.id)
-                ),
-                None,
-            ));
+            return Err(InitError::Ledger(String::from(
+                "the ledger still records the volume as owned",
+            )));
         }
         Ok(())
     }
@@ -107,10 +168,10 @@ where
             "{retained}; the journal was removed so `mriya recover` cannot delete it",
             retained = retained_note(&volume.id)
         );
-        match self.cleanup_retained(context, volume).await {
+        match self.cleanup_retained(context).await {
             Ok(warnings) => {
                 if let Some(journal) = context.ledger.journal_path()
-                    && context.ledger.clear_journal().is_err()
+                    && context.ledger.clear_journal() != Ok(ClearOutcome::Cleared)
                 {
                     note = format!(
                         "{retained}; the journal {journal} still records the volume as owned, \
@@ -124,79 +185,27 @@ where
                 }
                 after_volume(error, volume, note, None)
             }
-            Err(cleanup) => {
-                // The journal still says `Owned`. Try the persistence once more
-                // now that cleanup has run; a success means recovery preserves
-                // the volume instead of deleting it.
-                let persisted = context
-                    .ledger
-                    .promote(
-                        ResourceKind::InstanceVolume,
-                        &volume.id,
-                        Disposition::Retained,
-                    )
-                    .is_ok();
-                let journal_state = if persisted {
-                    String::from("the journal now records the volume as retained")
-                } else if !context.ledger.has_unknown_outcome()
-                    && context.ledger.clear_journal().is_ok()
-                {
-                    // The journal cannot be made safe, so remove it rather
-                    // than let recovery replay an `Owned` entry and delete a
-                    // formatted cache.
-                    String::from("the journal was removed so `mriya recover` cannot delete it")
-                } else {
-                    format!(
-                        "the journal {journal} may still record the volume as owned; \
-                         remove it before running `mriya recover`",
-                        journal = context.ledger.journal_path().map_or_else(
-                            || String::from("(unknown path)"),
-                            |path| path.to_string()
-                        )
-                    )
-                };
-                after_volume(
-                    error,
-                    volume,
-                    format!(
-                        "{retained}; cleanup also failed: {cleanup}; {journal_state}",
-                        retained = retained_note(&volume.id)
-                    ),
-                    None,
-                )
+            Err(stop) => {
+                let (cleanup_note, cleanup_failure) =
+                    incomplete_cleanup_note(context, volume, stop);
+                after_volume(error, volume, cleanup_note, cleanup_failure)
             }
         }
     }
 
     /// Runs the ownership-aware cleanup and keeps the warnings it reports.
+    ///
+    /// The cause stays unwrapped so the caller can attach the retained-volume
+    /// note once and keep the typed failure.
     pub(super) async fn cleanup_retained(
         &self,
         context: &InitContext<'_>,
-        volume: &VolumeHandle,
-    ) -> Result<Vec<String>, InitError<B::Error>> {
+    ) -> Result<Vec<String>, CleanupStop> {
         let mut warnings = Vec::new();
         match self.cleanup(context.ledger, context.cancellation).await {
             CleanupOutcome::Completed(report) => warnings.extend(report.warnings),
-            CleanupOutcome::Failed(failure) => {
-                let note = format!(
-                    "{retained}; cleanup could not verify it: {failure}",
-                    retained = retained_note(&volume.id)
-                );
-                return Err(after_volume(
-                    InitError::Cleanup(failure.clone()),
-                    volume,
-                    note,
-                    Some(failure),
-                ));
-            }
-            CleanupOutcome::Interrupted => {
-                return Err(after_volume(
-                    InitError::Cleanup(CleanupFailure::new()),
-                    volume,
-                    interrupted_note(context.ledger),
-                    None,
-                ));
-            }
+            CleanupOutcome::Failed(failure) => return Err(CleanupStop::Failed(failure)),
+            CleanupOutcome::Interrupted => return Err(CleanupStop::Interrupted),
         }
         Ok(warnings)
     }
@@ -216,13 +225,10 @@ where
             .config_writer
             .write_volume_id(&volume.id, request.overwrite_existing_volume_id);
         let journal = match &written {
-            Ok(_) => {
-                if ledger.clear_journal().is_ok() {
-                    None
-                } else {
-                    ledger.journal_path()
-                }
-            }
+            Ok(_) => match ledger.clear_journal() {
+                Ok(ClearOutcome::Cleared) => None,
+                Ok(ClearOutcome::KeptUnknownOutcome) | Err(_) => ledger.journal_path(),
+            },
             Err(_) => ledger.journal_path(),
         };
         InitError::Cancelled {
@@ -247,7 +253,7 @@ where
         &self,
         context: &InitContext<'_>,
         volume: &VolumeHandle,
-        warnings: Vec<String>,
+        mut warnings: Vec<String>,
     ) -> Result<InitOutcome, InitError<B::Error>> {
         let InitContext {
             request,
@@ -262,7 +268,22 @@ where
             .write_volume_id(&volume.id, request.overwrite_existing_volume_id)
         {
             Ok(config_path) => {
-                ledger.clear_journal().ok();
+                match ledger.clear_journal() {
+                    Ok(ClearOutcome::Cleared) => {}
+                    Ok(ClearOutcome::KeptUnknownOutcome) => warnings.push(format!(
+                        "an allocation outcome is unknown; kept the recovery journal{note}",
+                        note = ledger
+                            .journal_path()
+                            .map_or_else(String::new, |path| format!(" at {path}"))
+                    )),
+                    Err(error) => warnings.push(format!(
+                        "could not remove the recovery journal{note}: {message}",
+                        note = ledger
+                            .journal_path()
+                            .map_or_else(String::new, |path| format!(" at {path}")),
+                        message = error.message
+                    )),
+                }
                 Ok(InitOutcome {
                     volume_id: volume.id.clone(),
                     config_path,

@@ -22,11 +22,13 @@ use super::{
 };
 
 mod record;
+mod transitions;
 
 #[derive(Debug, Default)]
 struct RecordingSink {
     snapshots: Mutex<Vec<LedgerSnapshot>>,
     fail: Mutex<bool>,
+    clears: Mutex<u32>,
 }
 
 impl LedgerSink for RecordingSink {
@@ -42,6 +44,11 @@ impl LedgerSink for RecordingSink {
     }
 
     fn location(&self) -> Option<Utf8PathBuf> { Some(Utf8PathBuf::from("/tmp/journal.json")) }
+
+    fn clear(&self) -> Result<(), LedgerPersistError> {
+        *self.clears.lock().expect("clears") += 1;
+        Ok(())
+    }
 }
 
 #[fixture]
@@ -361,20 +368,6 @@ fn a_failed_promotion_persist_reports_the_error(scope: AllocationScope) {
             .map(|entry| entry.disposition),
         Some(Disposition::Retained)
     );
-}
-
-#[rstest]
-fn clearing_the_journal_is_skipped_while_the_outcome_is_unknown(scope: AllocationScope) {
-    let ledger = ResourceLedger::in_memory(scope);
-    ledger.mark_outcome_unknown();
-
-    ledger
-        .clear_journal()
-        .expect("no journal exists to remove, and the unknown outcome keeps it");
-    assert!(ledger.has_unknown_outcome());
-
-    ledger.resolve_outcome().expect("the in-memory flag clears");
-    assert!(!ledger.has_unknown_outcome());
 }
 
 #[rstest]

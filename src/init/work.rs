@@ -146,7 +146,9 @@ where
         match self.format_volume(&networking, &volume.id) {
             Ok(()) => Ok(()),
             // A signal kills the format child, so a non-zero status is an
-            // interruption rather than a formatting defect.
+            // interruption rather than a formatting defect. The format marker
+            // is still set, so the failure teardown promotes the volume to
+            // `Retained`: mkfs may have written a filesystem before it died.
             Err(_) if cancellation.is_cancelled() => Err(StepFailure::Cancelled),
             Err(error) => {
                 // A failed format leaves the volume unformatted; clearing the

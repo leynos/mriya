@@ -80,6 +80,7 @@ pub use janitor::{
 pub use ownership::{
     AllocationScope,
     AllocationTag,
+    ClearOutcome,
     Disposition,
     LedgerEntry,
     LedgerSink,

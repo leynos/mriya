@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 /// A process id alone is not enough: ids are reused, so the kernel's start time
 /// for that id is recorded too. Both must match for the owner to count as
 /// alive. On a platform without `/proc`, the owner is not identified and the
-/// liveness check is unavailable.
+/// liveness check is unavailable, so `mriya recover` treats the journal as
+/// possibly live until the operator passes `--force`.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ProcessIdentity {
     /// Process identifier.

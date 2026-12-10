@@ -213,7 +213,9 @@ impl VolumeBackend for ScriptedVolumeBackend {
         );
         Box::pin(async move {
             let handle = future.await?;
-            handle.record_owned(ledger);
+            handle
+                .record_owned(ledger)
+                .map_err(|error| ScriptedVolumeBackendError::Ledger(error.to_string()))?;
             Ok(handle)
         })
     }

@@ -8,9 +8,11 @@
 //!
 //! The policy is ownership-aware rather than handle-based. A successful format
 //! promotes the volume to `Retained` before cleanup, so cleanup detaches but
-//! never deletes the user's cache; a failed work closure leaves the volume
-//! `Owned`, so cleanup deletes it. The cleanup outcome is recorded for the
-//! caller, which composes the primary failure with any residue.
+//! never deletes the user's cache. A failed work closure deletes an `Owned`
+//! volume, except when formatting may already have started: the format marker
+//! then promotes it to `Retained` too, matching what `mriya recover` does with
+//! the same marker. The cleanup outcome is recorded for the caller, which
+//! composes the primary failure with any residue.
 
 use std::sync::Mutex;
 
@@ -18,10 +20,35 @@ use super::{CleanupOutcome, InitError, InitOrchestrator, InitOutcome, finish::In
 use crate::{
     backend::Backend,
     config_store::ConfigWriter,
+    ownership::{Disposition, ResourceKind, ResourceLedger},
     provisioned::TeardownCause,
     sync::CommandRunner,
     volume::{VolumeBackend, VolumeHandle},
 };
+
+/// Promotes the created cache volume once formatting may have started.
+///
+/// Only the volume this run created is promoted: the helper instance's root
+/// volume is a separate owned allocation that cleanup must still delete. The
+/// in-memory disposition is what this process's cleanup acts on. A persistence
+/// failure still leaves the journal's `format_pending` marker set, which is the
+/// signal `mriya recover` uses to preserve the volume, so the promotion is
+/// deliberately best-effort here.
+fn preserve_possibly_formatted(ledger: &ResourceLedger, volume: &VolumeHandle) {
+    if !ledger.has_format_pending() {
+        return;
+    }
+    let is_owned = ledger
+        .find(ResourceKind::InstanceVolume, &volume.id)
+        .is_some_and(|entry| entry.disposition == Disposition::Owned);
+    if is_owned {
+        let _promoted = ledger.promote(
+            ResourceKind::InstanceVolume,
+            &volume.id,
+            Disposition::Retained,
+        );
+    }
+}
 
 /// What one init teardown produced.
 ///
@@ -81,6 +108,12 @@ where
                 Ok(())
             }
             TeardownCause::WorkFailed => {
+                // A signal that killed mkfs, or a format failure whose marker
+                // could not be cleared, may have left a filesystem behind.
+                // Recovery preserves a volume while the marker is set, so the
+                // cancellation path must make the same choice before cleanup
+                // reads the ledger.
+                preserve_possibly_formatted(scope.context.ledger, scope.volume);
                 let cleanup = self
                     .cleanup(scope.context.ledger, scope.context.cancellation)
                     .await;
@@ -202,6 +235,98 @@ mod tests {
         assert!(
             matches!(record.cleanup.as_ref(), Some(CleanupOutcome::Completed(_))),
             "the verified cleanup outcome must be recorded"
+        );
+    }
+
+    /// A cancellation that killed mkfs leaves the format marker set, so the
+    /// volume may already hold a filesystem and cleanup must preserve it.
+    #[tokio::test]
+    async fn a_cancelled_format_preserves_the_volume() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
+        let request = request();
+        let ledger = ledger();
+        // The helper's root volume is another owned allocation; only the
+        // cache volume may be preserved.
+        ledger.record(
+            ResourceRef::instance_volume("vol-root", "fr-par-1"),
+            Disposition::Owned,
+        );
+        ledger
+            .mark_format_pending()
+            .expect("the in-memory ledger records the marker");
+        let cancellation = Cancellation::never();
+        let context = context(&request, &ledger, &cancellation);
+        let outcome = Mutex::new(TeardownOutcome::default());
+
+        orchestrator
+            .tear_down(
+                TeardownScope {
+                    context: &context,
+                    volume: &volume(),
+                },
+                TeardownCause::WorkFailed,
+                &outcome,
+            )
+            .await
+            .expect("the failure policy should record the outcome");
+
+        assert_eq!(
+            backend.preserved_ids(),
+            vec![String::from("vol-1")],
+            "a possibly formatted volume must be preserved"
+        );
+        assert_eq!(
+            backend.removed_ids(),
+            vec![String::from("vol-root")],
+            "the helper's root volume must still be deleted"
+        );
+        assert_eq!(
+            ledger
+                .find(ResourceKind::InstanceVolume, "vol-1")
+                .map(|entry| entry.disposition),
+            Some(Disposition::Retained)
+        );
+    }
+
+    /// A cancellation before formatting began leaves the volume unformatted,
+    /// so it is safe to delete instead of leaking it.
+    #[tokio::test]
+    async fn a_cancellation_before_formatting_deletes_the_volume() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
+        let request = request();
+        let ledger = ledger();
+        let cancellation = Cancellation::never();
+        let context = context(&request, &ledger, &cancellation);
+        let outcome = Mutex::new(TeardownOutcome::default());
+
+        orchestrator
+            .tear_down(
+                TeardownScope {
+                    context: &context,
+                    volume: &volume(),
+                },
+                TeardownCause::WorkFailed,
+                &outcome,
+            )
+            .await
+            .expect("the failure policy should record the outcome");
+
+        assert_eq!(
+            backend.removed_ids(),
+            vec![String::from("vol-1")],
+            "an unformatted volume must be deleted"
+        );
+        assert!(
+            backend.preserved_ids().is_empty(),
+            "nothing is retained before formatting starts"
+        );
+        assert_eq!(
+            ledger
+                .find(ResourceKind::InstanceVolume, "vol-1")
+                .map(|entry| entry.disposition),
+            Some(Disposition::Owned)
         );
     }
 

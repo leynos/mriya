@@ -262,6 +262,8 @@ pub enum ScriptedVolumeBackendError {
     Detach,
     #[error("destroy failure")]
     Destroy,
+    #[error("ownership ledger failure: {0}")]
+    Ledger(String),
     #[error("{0}")]
     Lock(String),
 }

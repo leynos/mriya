@@ -68,11 +68,19 @@ pub(crate) struct InitCommand {
 
 /// Arguments for the `mriya recover` subcommand.
 ///
-/// Recovery is deliberately argument-free: it replays every journal in the
-/// state directory, so an operator never has to know which allocation was
+/// Recovery needs no journal argument: it replays every journal in the state
+/// directory, so an operator never has to know which allocation was
 /// interrupted.
 #[derive(Debug, Parser)]
-pub(crate) struct RecoverCommand;
+pub(crate) struct RecoverCommand {
+    /// Replay journals whose owning process could not be identified.
+    ///
+    /// A journal records no owner on a host where `/proc` is unavailable, so
+    /// recovery cannot tell an interrupted run from a live one. Such a journal
+    /// is kept unless this flag asserts that no run owns it.
+    #[arg(long)]
+    pub(crate) force: bool,
+}
 
 #[cfg(test)]
 mod tests {
@@ -129,6 +137,27 @@ mod tests {
         let error = Cli::try_parse_from(["mriya", "init", "--unknown"])
             .expect_err("unknown flag should be rejected");
         assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+    }
+
+    /// `mriya recover --force` parses and sets the force flag.
+    #[test]
+    fn recover_accepts_force() {
+        let cli = Cli::try_parse_from(["mriya", "recover", "--force"])
+            .expect("recover --force should parse");
+        let Cli::Recover(command) = cli else {
+            panic!("expected the recover subcommand");
+        };
+        assert!(command.force);
+    }
+
+    /// Recovery without `--force` still parses and refuses ownerless journals.
+    #[test]
+    fn recover_defaults_to_refusing_ownerless_journals() {
+        let cli = Cli::try_parse_from(["mriya", "recover"]).expect("recover should parse");
+        let Cli::Recover(command) = cli else {
+            panic!("expected the recover subcommand");
+        };
+        assert!(!command.force);
     }
 
     /// A run without a remote command is rejected.

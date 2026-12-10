@@ -114,15 +114,27 @@ impl Cancellation {
         wait_for_signal(receiver.clone()).await
     }
 
-    /// Resolves when a second signal arrives, or never resolves when no
-    /// channel is attached.
+    /// Resolves when a signal arrives after this future starts, or never
+    /// resolves when no channel is attached.
+    ///
+    /// The signal count is captured inside the async body, when the future is
+    /// first polled, rather than when it is created. Cleanup starts after the
+    /// first signal by definition, so a total count of two cannot mean "stop":
+    /// two signals received before cleanup began are still one cancellation.
+    /// Only an increase beyond the captured baseline aborts the cleanup that
+    /// starts afterwards.
     pub async fn repeated(&self) {
         let Some(receiver) = self.receiver.as_ref() else {
             pending::<()>().await;
             return;
         };
         let mut waiting = receiver.clone();
-        if waiting.wait_for(|state| state.is_repeated()).await.is_err() {
+        let baseline = waiting.borrow().count;
+        if waiting
+            .wait_for(|state| state.count > baseline)
+            .await
+            .is_err()
+        {
             pending::<()>().await;
         }
     }
@@ -281,7 +293,48 @@ mod tests {
         handle.cancel(Signal::Terminate);
         assert_eq!(cancellation.signal(), Some(Signal::Terminate));
         assert!(cancellation.state().is_repeated());
-        cancellation.repeated().await;
+    }
+
+    #[test]
+    fn repeated_ignores_signals_received_before_it_starts() {
+        // `Future` is in the 2024 prelude; only the task types need importing.
+        use std::task::{Context, Poll, Waker};
+
+        let (handle, cancellation) = CancelHandle::channel();
+        handle.cancel(Signal::Interrupt);
+        let mut repeated = std::pin::pin!(cancellation.repeated());
+        let mut context = Context::from_waker(Waker::noop());
+
+        assert!(
+            repeated.as_mut().poll(&mut context).is_pending(),
+            "a signal received before the wait started must not resolve it"
+        );
+
+        handle.cancel(Signal::Terminate);
+        assert!(
+            matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
+            "a signal received after the wait started must resolve it"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn two_signals_before_cleanup_do_not_abort_the_cleanup_that_starts() {
+        let (handle, cancellation) = CancelHandle::channel();
+        handle.cancel(Signal::Interrupt);
+        handle.cancel(Signal::Terminate);
+
+        // Virtual time advances as soon as the runtime is otherwise idle, so
+        // an immediately-resolved `repeated` would beat this timeout.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(10),
+            cancellation.repeated(),
+        )
+        .await;
+
+        assert!(
+            result.is_err(),
+            "signals received before cleanup started must not stop it"
+        );
     }
 
     #[tokio::test]
