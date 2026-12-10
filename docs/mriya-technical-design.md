@@ -195,8 +195,10 @@ provisioning) that will guide subsequent optimizations.
   unmounted reports 1. A remote 255 is mapped to 1 so SSH's reserved status
   stays unambiguous. Mount stderr is not suppressed. An ordinary non-zero mount
   status degrades gracefully; a 255 or missing status is a transport failure
-  that aborts the run and attempts to destroy the instance, appending any
-  teardown failure to the error.
+  that aborts the run. Every resolved exit runs ownership-aware cleanup, which
+  detaches preserved volumes before deleting owned resources and reports a
+  detach it cannot confirm as residual rather than destroying the instance. Any
+  cleanup failure is reported beside the primary failure.
 - Device path `/dev/vdb` is used because Scaleway assigns block devices
   sequentially: root at `/dev/vda`, first additional volume at `/dev/vdb`.
 - Add `volume_mount_path` to `SyncConfig` (default `/mriya`) to allow
@@ -269,11 +271,11 @@ provisioning) that will guide subsequent optimizations.
 - Record the server, its root volume, and its routed address in the run's
   ownership ledger as soon as the create response names them, before user-data,
   attachment, or power-on can fail. A post-POST failure then returns the
-  original error, and the run's single top-level exit cleans up from the
-  ledger; nothing deletes a server from inside the create path except two
-  guarded rollbacks: the user-data failure, which runs while nothing persistent
-  is attached, and the recovered identifier from an unreadable create, which
-  records the server first and verifies its absence.
+  original error, and the run's single top-level exit cleans up from the ledger
+  through the shared provisioned scope; nothing deletes a server from inside
+  the create path except two guarded rollbacks: the user-data failure, which
+  runs while nothing persistent is attached, and the recovered identifier from
+  an unreadable create, which records the server first and verifies its absence.
 - A cache volume is recorded as retained before its attach PATCH, so a crash
   between attach and success leaves cleanup detaching and preserving it. An
   attachment failure is classified by HTTP status: a 4xx response is a
@@ -380,9 +382,11 @@ proceed into rsync and fail with `Permission denied (publickey)`.
   `Syncer::mount_cache` returns a typed `CacheMountOutcome`, and a remote 255
   is mapped to 1 in the remote payload so the SSH client's reserved status
   remains unambiguous. Ordinary non-zero mount statuses are best-effort; 255 or
-  a missing status aborts the run and attempts to destroy the instance,
-  appending any teardown failure to the error. The run layer observes the typed
-  outcome and never matches a raw SSH status.
+  a missing status aborts the run. Every resolved exit runs ownership-aware
+  cleanup, which detaches preserved volumes before deleting owned resources and
+  reports a detach it cannot confirm as residual rather than destroying the
+  instance. Any cleanup failure is reported beside the primary failure. The run
+  layer observes the typed outcome and never matches a raw SSH status.
 
 The resulting provisioning order is:
 
@@ -416,6 +420,7 @@ sequenceDiagram
     O->>H: optional cloud-init wait
     O->>H: remote command
     O->>B: destroy(handle)
+    Note over O,B: failed work detaches first, completed work does not
 ```
 
 ### Implementation status (October 2026)
@@ -440,10 +445,12 @@ sequenceDiagram
   deadline, and requires a `running` state with a parseable public IP.
 - **Teardown verification:** Destruction calls the Instances API delete
   endpoint then polls until the server stops being listed, failing the
-  integration test if the server is still listed at the deadline. Volumes and
-  IP addresses are not inventoried; see the status notes below. Integration
-  coverage provisions the smallest shape (`DEV1-S`) to keep cost and blast
-  radius low.
+  integration test if the server is still listed at the deadline. Failed work
+  detaches a configured cache volume before destroy and retains the instance
+  when detachment cannot be confirmed; a completed run destroys without
+  detaching. Volumes and IP addresses are not inventoried; see the status notes
+  below. Integration coverage provisions the smallest shape (`DEV1-S`) to keep
+  cost and blast radius low.
 - **Environment boundary:** Process-environment reads go through
   `mockable::Env`, injected at each boundary and defaulting to `DefaultEnv` at
   the entry points. The decision is recorded in
@@ -528,6 +535,15 @@ sequenceDiagram
   an interrupted cleanup is replayed by `mriya recover`. The live inventory
   scenarios compare provider listings around a run but have no recorded
   executed result.
+- **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
+  shared by run and init. `RunError::Mount { message, source }` reports a mount
+  invocation failure, and `RunError::Teardown { completed, source }` carries
+  the completed run so the CLI reports the preserved remote status and exits 1.
+  The scope's teardown step runs the ownership-aware cleanup, so a resolved
+  outcome cleans up exactly once. `mriya init` promotes a formatted volume to
+  `Retained` before cleanup, so the cache is detached and preserved rather than
+  deleted with the helper. See `docs/developers-guide.md` and
+  `docs/migration-0.2.0.md`.
 - **Volume size is binary:** root-level `volume_size_gb` is multiplied by 1024³
   in `src/init/helpers.rs`, so the configured number counts gibibytes (GiB),
   not decimal gigabytes. The `_gb` and `_GB` identifiers keep their current
@@ -1864,20 +1880,22 @@ ensure that we don’t leak resources:
   the create-request and user-data contract.
 
 - If VM created but we fail to SSH (maybe cloud-init misconfigured the key, or
-  network issue), Mriya will **destroy the VM** and report the error. We will
-  fetch the instance logs if possible (some clouds allow retrieving the console
-  log which might contain cloud-init output or boot errors) to help the user
-  debug, but that can be a later addition. At minimum, we ensure a failed SSH
-  doesn’t leave a running VM.
+  network issue), Mriya will **attempt teardown**, which normally destroys the
+  VM, and report the error. A failed cache detach retains the instance with a
+  retention note, so the guarantee is a teardown attempt rather than confirmed
+  destruction. We will fetch the instance logs if possible (some clouds allow
+  retrieving the console log which might contain cloud-init output or boot
+  errors) to help the user debug, but that can be a later addition.
 
 - If the rsync fails (perhaps network issue mid-transfer), similarly, we
-  destroy the VM and error out.
+  attempt teardown; a failed cache detach retains the instance, and any
+  teardown failure is reported with the primary error.
 
 - If the test command fails (non-zero exit), that’s not an “infrastructure
   failure” so we *don’t* destroy the VM immediately in a different way – we
   proceed with normal teardown like a successful run, just forwarding the exit
-  code to indicate test failure. The VM is still removed because it’s ephemeral
-  by design.
+  code to indicate test failure. A successful teardown still removes the VM
+  because it’s ephemeral by design; a failed teardown is reported.
 
 - If something weird happens like our process crashes, we can’t guarantee
   cleanup unless the user runs some recovery. However, we might build a safety

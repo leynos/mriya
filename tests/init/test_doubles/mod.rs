@@ -50,6 +50,8 @@ struct State {
     preflight_calls: u32,
     create_volume_calls: u32,
     destroy_calls: u32,
+    /// Identifiers of the helper handles teardown consumed.
+    destroyed_ids: Vec<String>,
     cleanup_calls: u32,
     removed: Vec<String>,
     preserved: Vec<String>,
@@ -119,6 +121,24 @@ impl ScriptedVolumeBackend {
             .set(FailureMode::Detach);
     }
 
+    /// Makes the cache detachment inside ownership-aware cleanup fail.
+    pub fn fail_detach(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failures
+            .set(FailureMode::Detach);
+    }
+
+    /// Makes the helper destroy inside ownership-aware cleanup fail.
+    pub fn fail_destroy(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failures
+            .set(FailureMode::Destroy);
+    }
+
     pub fn preflight_calls(&self) -> u32 {
         self.state
             .lock()
@@ -142,12 +162,34 @@ impl ScriptedVolumeBackend {
             .clone()
     }
 
+    /// Returns the identifiers of the handles teardown consumed.
+    ///
+    /// # Returns
+    ///
+    /// A snapshot of every helper identifier the teardown path offered,
+    /// including attempts whose provider operation failed.
+    pub fn destroyed_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .destroyed_ids
+            .clone()
+    }
+
     /// Returns how many times ownership-aware cleanup ran.
     pub fn cleanup_calls(&self) -> u32 {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .cleanup_calls
+    }
+
+    /// Returns how many helper destroys the teardown path performed.
+    pub fn destroy_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .destroy_calls
     }
 
     /// Returns the identifiers the fake cleanup reported as removed.

@@ -104,6 +104,22 @@ fn cleanup_fails(init_context_result: InitContextResult) -> Result<InitContextRe
     Ok(Ok(init_context))
 }
 
+#[given("volume detachment fails")]
+fn volume_detachment_fails(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let init_context = init_context_result?;
+    init_context.backend.fail_detach();
+    Ok(Ok(init_context))
+}
+
+#[given("teardown fails")]
+fn teardown_fails(init_context_result: InitContextResult) -> Result<InitContextResult, StepError> {
+    let init_context = init_context_result?;
+    init_context.backend.fail_destroy();
+    Ok(Ok(init_context))
+}
+
 #[given("the configuration write fails")]
 fn configuration_write_fails(
     init_context_result: InitContextResult,

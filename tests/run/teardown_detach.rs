@@ -115,9 +115,9 @@ fn a_mount_transport_failure_with_a_failed_cleanup_reports_the_residue(
         ),
         "the mount transport failure must be preserved: {failure:?}"
     );
-    assert!(
-        context.backend.events().is_empty(),
-        "a failed detach never reaches the destroy step: {:?}",
-        context.backend.events()
+    assert_eq!(
+        context.backend.events(),
+        vec!["detach_volume"],
+        "a failed detach never reaches the destroy step"
     );
 }

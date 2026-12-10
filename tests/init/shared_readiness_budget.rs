@@ -120,8 +120,8 @@ fn a_tcp_wait_past_the_bootstrap_budget_fails_as_a_bootstrap_timeout() {
     let events = context.backend.events();
     assert_eq!(
         events.last(),
-        Some(&"cleanup"),
-        "the single top-level exit must run ownership-aware cleanup last: {events:?}"
+        Some(&"destroy"),
+        "the single top-level exit must finish tearing down last: {events:?}"
     );
     assert_eq!(
         events.iter().filter(|event| **event == "cleanup").count(),

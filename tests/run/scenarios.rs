@@ -135,3 +135,35 @@ fn scenario_cache_mount_missing_status(run_context_result: RunContextResult) {
 fn scenario_cache_mount_spawn_failure(run_context_result: RunContextResult) {
     drop(run_context_result);
 }
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Surface a backend readiness failure and still teardown"
+)]
+fn scenario_backend_readiness_failure(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Preserve the remote exit status when teardown fails"
+)]
+fn scenario_preserve_remote_status_on_teardown_failure(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Report a missing remote status when teardown fails"
+)]
+fn scenario_missing_remote_status_on_teardown_failure(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Retain the instance when a sync failure is followed by a failed detach"
+)]
+fn scenario_sync_failure_with_failed_detach(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}

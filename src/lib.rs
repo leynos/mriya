@@ -20,6 +20,7 @@ pub mod recovery;
 mod config_diagnostics;
 mod init_composition;
 pub mod janitor;
+mod provisioned;
 pub mod provisioning;
 pub mod readiness;
 pub mod run;

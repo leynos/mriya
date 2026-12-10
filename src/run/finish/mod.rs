@@ -1,8 +1,11 @@
 //! Cleanup and outcome composition for the run orchestrator.
 //!
-//! Every exit passes through one place: the successful path, the failure path,
-//! and the cancellation path all call the same interruptible cleanup, then
-//! compose the structured result the CLI prints.
+//! Every exit passes through one place: the provisioned scope runs the same
+//! interruptible ownership-aware cleanup once, and these functions compose the
+//! structured result the CLI prints from the outcome it recorded. Keeping
+//! composition separate from the cleanup call lets the scope own the single
+//! teardown invocation while the primary failure and the cleanup residue are
+//! still reported together.
 
 use std::fmt::Display;
 
@@ -10,8 +13,9 @@ use camino::Utf8PathBuf;
 
 use super::{
     CleanupOutcome,
+    ObservedRun,
     RunOrchestrator,
-    error::{RunCancellation, RunCleanupFailure, RunError, RunOutcome},
+    error::{RunCancellation, RunCleanupFailure, RunError},
 };
 use crate::{
     backend::Backend,
@@ -19,7 +23,7 @@ use crate::{
     cancel::{Cancellation, Signal},
     cleanup::CleanupReport,
     ownership::ResourceLedger,
-    sync::{CommandRunner, RemoteCommandOutput},
+    sync::CommandRunner,
 };
 
 impl<B, R> RunOrchestrator<B, R>
@@ -28,183 +32,12 @@ where
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Returns cached provisioning output on success, or the cleanup failure.
-    pub(super) async fn finish_success(
-        &self,
-        ledger: &ResourceLedger,
-        completion: RunCompletion,
-        cancellation: &Cancellation,
-    ) -> Result<RunOutcome, RunError<B::Error>> {
-        let RunCompletion {
-            output,
-            mut warnings,
-        } = completion;
-        match self.cleanup(ledger, cancellation).await {
-            CleanupOutcome::Completed(report) => {
-                collect_report_notes(&report, &mut warnings);
-                let kept = clear_journal(ledger, &mut warnings);
-                // A signal that arrived while cleanup ran still makes this an
-                // interrupted run, even though every postcondition verified.
-                if let Some(signal) = cancellation.signal() {
-                    return Err(RunError::Cancelled(Box::new(RunCancellation {
-                        signal,
-                        cleanup: None,
-                        journal: kept,
-                        warnings,
-                    })));
-                }
-                Ok(RunOutcome { output, warnings })
-            }
-            CleanupOutcome::Failed(error) => Err(RunError::Cleanup {
-                failure: Box::new(RunCleanupFailure {
-                    primary: None,
-                    output: Some(output),
-                    cleanup: Some(error),
-                    cleanup_verified: false,
-                    journal: ledger.journal_path(),
-                    interrupted: false,
-                    signal: cancellation.signal(),
-                    warnings,
-                }),
-            }),
-            CleanupOutcome::Interrupted => Err(RunError::Cleanup {
-                failure: Box::new(RunCleanupFailure {
-                    primary: None,
-                    output: Some(output),
-                    cleanup: None,
-                    cleanup_verified: false,
-                    journal: ledger.journal_path(),
-                    interrupted: true,
-                    signal: cancellation.signal(),
-                    warnings,
-                }),
-            }),
-        }
-    }
-
-    /// Cleans up after a failed step and returns the error to report.
-    pub(super) async fn finish_failure(
-        &self,
-        ledger: &ResourceLedger,
-        failure: RunFailureInputs<B::Error>,
-        cancellation: &Cancellation,
-    ) -> RunError<B::Error> {
-        let RunFailureInputs {
-            primary,
-            mut warnings,
-        } = failure;
-        match self.cleanup(ledger, cancellation).await {
-            CleanupOutcome::Completed(report) => {
-                // Cleanup verified every postcondition, so the journal has
-                // nothing left to recover; leaving it would make every later
-                // `mriya recover` replay a settled allocation.
-                collect_report_notes(&report, &mut warnings);
-                let kept = clear_journal(ledger, &mut warnings);
-                // The primary failure is still the reason the run failed, but
-                // preserved volumes, a kept journal, or a signal during cleanup
-                // must reach the operator rather than be dropped with it.
-                let signal = cancellation.signal();
-                let no_signal_or_journal = signal.is_none() && kept.is_none();
-                let nothing_to_report = no_signal_or_journal && warnings.is_empty();
-                if nothing_to_report {
-                    return primary;
-                }
-                RunError::Cleanup {
-                    failure: Box::new(RunCleanupFailure {
-                        primary: Some(Box::new(primary)),
-                        output: None,
-                        cleanup: None,
-                        cleanup_verified: true,
-                        journal: kept,
-                        interrupted: false,
-                        signal,
-                        warnings,
-                    }),
-                }
-            }
-            CleanupOutcome::Failed(error) => RunError::Cleanup {
-                failure: Box::new(RunCleanupFailure {
-                    primary: Some(Box::new(primary)),
-                    output: None,
-                    cleanup: Some(error),
-                    cleanup_verified: false,
-                    journal: ledger.journal_path(),
-                    interrupted: false,
-                    signal: cancellation.signal(),
-                    warnings,
-                }),
-            },
-            CleanupOutcome::Interrupted => RunError::Cleanup {
-                failure: Box::new(RunCleanupFailure {
-                    primary: Some(Box::new(primary)),
-                    output: None,
-                    cleanup: None,
-                    cleanup_verified: false,
-                    journal: ledger.journal_path(),
-                    interrupted: true,
-                    signal: cancellation.signal(),
-                    warnings,
-                }),
-            },
-        }
-    }
-
-    /// Cleans up after a cancellation and returns the cancellation to report.
-    pub(super) async fn finish_cancelled(
-        &self,
-        ledger: &ResourceLedger,
-        mut warnings: Vec<String>,
-        cancellation: &Cancellation,
-    ) -> RunError<B::Error> {
-        let signal = cancellation.signal().unwrap_or(Signal::Interrupt);
-        match self.cleanup(ledger, cancellation).await {
-            CleanupOutcome::Completed(report) => {
-                collect_report_notes(&report, &mut warnings);
-                let kept = clear_journal(ledger, &mut warnings);
-                RunError::Cancelled(Box::new(RunCancellation {
-                    signal,
-                    cleanup: None,
-                    journal: kept,
-                    warnings,
-                }))
-            }
-            CleanupOutcome::Failed(error) => RunError::Cancelled(Box::new(RunCancellation {
-                signal,
-                cleanup: Some(Box::new(RunCleanupFailure {
-                    primary: None,
-                    output: None,
-                    cleanup: Some(error),
-                    cleanup_verified: false,
-                    journal: ledger.journal_path(),
-                    interrupted: false,
-                    signal: Some(signal),
-                    warnings,
-                })),
-                journal: ledger.journal_path(),
-                warnings: Vec::new(),
-            })),
-            CleanupOutcome::Interrupted => RunError::Cancelled(Box::new(RunCancellation {
-                signal,
-                cleanup: Some(Box::new(RunCleanupFailure {
-                    primary: None,
-                    output: None,
-                    cleanup: None,
-                    cleanup_verified: false,
-                    journal: ledger.journal_path(),
-                    interrupted: true,
-                    signal: Some(signal),
-                    warnings,
-                })),
-                journal: ledger.journal_path(),
-                warnings: Vec::new(),
-            })),
-        }
-    }
-
     /// Runs backend cleanup, aborting it when a second signal arrives.
     ///
     /// Cleanup is reported as the teardown phase on every exit, so a benchmark
-    /// sees what teardown cost rather than only that it happened.
+    /// sees what teardown cost rather than only that it happened. The
+    /// provisioned scope calls this from its teardown closure, so every
+    /// resolved outcome runs it exactly once.
     pub(super) async fn cleanup(
         &self,
         ledger: &ResourceLedger,
@@ -226,6 +59,191 @@ where
             succeeded: matches!(outcome, CleanupOutcome::Completed(_)),
         });
         outcome
+    }
+}
+
+/// Composes a successful run from the outcome its teardown recorded.
+///
+/// A cleanup that verified every postcondition returns the observed run and
+/// the notes gathered before teardown. A cleanup that could not verify its
+/// postconditions is a teardown failure carrying the completed run, so the
+/// workload's measurements and remote status are not discarded. An interrupted
+/// cleanup keeps the completed output in the structured cleanup failure.
+pub(super) fn finish_success<BackendError>(
+    ledger: &ResourceLedger,
+    completion: RunCompletion,
+    cancellation: &Cancellation,
+    outcome: CleanupOutcome,
+) -> Result<(ObservedRun, Vec<String>), RunError<BackendError>>
+where
+    BackendError: std::error::Error + 'static,
+{
+    let RunCompletion {
+        observed,
+        mut warnings,
+    } = completion;
+    match outcome {
+        CleanupOutcome::Completed(report) => {
+            collect_report_notes(&report, &mut warnings);
+            let kept = clear_journal(ledger, &mut warnings);
+            // A signal that arrived while cleanup ran still makes this an
+            // interrupted run, even though every postcondition verified.
+            if let Some(signal) = cancellation.signal() {
+                return Err(RunError::Cancelled(Box::new(RunCancellation {
+                    signal,
+                    cleanup: None,
+                    journal: kept,
+                    warnings,
+                })));
+            }
+            Ok((observed, warnings))
+        }
+        CleanupOutcome::Failed(error) => Err(RunError::Teardown {
+            completed: Some(Box::new(observed)),
+            source: Box::new(error),
+            warnings,
+        }),
+        CleanupOutcome::Interrupted => Err(RunError::Cleanup {
+            failure: Box::new(RunCleanupFailure {
+                primary: None,
+                output: Some(observed.output),
+                cleanup: None,
+                cleanup_verified: false,
+                journal: ledger.journal_path(),
+                interrupted: true,
+                signal: cancellation.signal(),
+                warnings,
+            }),
+        }),
+    }
+}
+
+/// Composes a failed run from the outcome its teardown recorded.
+///
+/// A cleanup that verified every postcondition settles the journal and leaves
+/// the primary failure as the report, unless preserved resources, a signal
+/// during cleanup, or a kept journal still need the operator's attention.
+pub(super) fn finish_failure<BackendError>(
+    ledger: &ResourceLedger,
+    failure: RunFailureInputs<BackendError>,
+    cancellation: &Cancellation,
+    outcome: CleanupOutcome,
+) -> RunError<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    let RunFailureInputs {
+        primary,
+        mut warnings,
+    } = failure;
+    match outcome {
+        CleanupOutcome::Completed(report) => {
+            // Cleanup verified every postcondition, so the journal has
+            // nothing left to recover; leaving it would make every later
+            // `mriya recover` replay a settled allocation.
+            collect_report_notes(&report, &mut warnings);
+            let kept = clear_journal(ledger, &mut warnings);
+            // The primary failure is still the reason the run failed, but
+            // preserved volumes, a kept journal, or a signal during cleanup
+            // must reach the operator rather than be dropped with it.
+            let signal = cancellation.signal();
+            let no_signal_or_journal = signal.is_none() && kept.is_none();
+            let nothing_to_report = no_signal_or_journal && warnings.is_empty();
+            if nothing_to_report {
+                return primary;
+            }
+            RunError::Cleanup {
+                failure: Box::new(RunCleanupFailure {
+                    primary: Some(Box::new(primary)),
+                    output: None,
+                    cleanup: None,
+                    cleanup_verified: true,
+                    journal: kept,
+                    interrupted: false,
+                    signal,
+                    warnings,
+                }),
+            }
+        }
+        CleanupOutcome::Failed(error) => RunError::Cleanup {
+            failure: Box::new(RunCleanupFailure {
+                primary: Some(Box::new(primary)),
+                output: None,
+                cleanup: Some(error),
+                cleanup_verified: false,
+                journal: ledger.journal_path(),
+                interrupted: false,
+                signal: cancellation.signal(),
+                warnings,
+            }),
+        },
+        CleanupOutcome::Interrupted => RunError::Cleanup {
+            failure: Box::new(RunCleanupFailure {
+                primary: Some(Box::new(primary)),
+                output: None,
+                cleanup: None,
+                cleanup_verified: false,
+                journal: ledger.journal_path(),
+                interrupted: true,
+                signal: cancellation.signal(),
+                warnings,
+            }),
+        },
+    }
+}
+
+/// Composes a cancelled run from the outcome its teardown recorded.
+pub(super) fn finish_cancelled<BackendError>(
+    ledger: &ResourceLedger,
+    mut warnings: Vec<String>,
+    cancellation: &Cancellation,
+    outcome: CleanupOutcome,
+) -> RunError<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    let signal = cancellation.signal().unwrap_or(Signal::Interrupt);
+    match outcome {
+        CleanupOutcome::Completed(report) => {
+            collect_report_notes(&report, &mut warnings);
+            let kept = clear_journal(ledger, &mut warnings);
+            RunError::Cancelled(Box::new(RunCancellation {
+                signal,
+                cleanup: None,
+                journal: kept,
+                warnings,
+            }))
+        }
+        CleanupOutcome::Failed(error) => RunError::Cancelled(Box::new(RunCancellation {
+            signal,
+            cleanup: Some(Box::new(RunCleanupFailure {
+                primary: None,
+                output: None,
+                cleanup: Some(error),
+                cleanup_verified: false,
+                journal: ledger.journal_path(),
+                interrupted: false,
+                signal: Some(signal),
+                warnings,
+            })),
+            journal: ledger.journal_path(),
+            warnings: Vec::new(),
+        })),
+        CleanupOutcome::Interrupted => RunError::Cancelled(Box::new(RunCancellation {
+            signal,
+            cleanup: Some(Box::new(RunCleanupFailure {
+                primary: None,
+                output: None,
+                cleanup: None,
+                cleanup_verified: false,
+                journal: ledger.journal_path(),
+                interrupted: true,
+                signal: Some(signal),
+                warnings,
+            })),
+            journal: ledger.journal_path(),
+            warnings: Vec::new(),
+        })),
     }
 }
 
@@ -254,6 +272,15 @@ fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<
     None
 }
 
+/// A completed run and the notes gathered before cleanup.
+#[derive(Debug)]
+pub struct RunCompletion {
+    /// The run that completed, including its optional probe outputs.
+    pub observed: ObservedRun,
+    /// Notes gathered before cleanup ran, such as a failed cache release.
+    pub warnings: Vec<String>,
+}
+
 /// A failed step and the notes gathered before cleanup.
 #[derive(Debug)]
 pub struct RunFailureInputs<BackendError>
@@ -262,15 +289,6 @@ where
 {
     /// The failure that triggered cleanup.
     pub primary: RunError<BackendError>,
-    /// Notes gathered before cleanup ran, such as a failed cache release.
-    pub warnings: Vec<String>,
-}
-
-/// A completed remote command and the notes gathered before cleanup.
-#[derive(Debug)]
-pub struct RunCompletion {
-    /// Output of the remote command.
-    pub output: RemoteCommandOutput,
     /// Notes gathered before cleanup ran, such as a failed cache release.
     pub warnings: Vec<String>,
 }

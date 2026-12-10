@@ -143,10 +143,20 @@ a fresh VM. The `.git` directory is excluded from transfer.
 Remote commands execute through the system `ssh` client, and Mriya mirrors the
 remote exit code when teardown succeeds. If `cargo test` fails remotely with
 exit status 101, the local process will also exit 101. If teardown then fails,
-the run exits with the teardown error and the remote status is not carried
-through. Commands run via `sync_and_run` automatically `cd` into
-`MRIYA_SYNC_REMOTE_PATH` before execution, so callers do not need to prefix
-their commands with a directory change.
+the process exits 1 with the teardown error, and the error text still reports
+the remote status (for example, `remote command exited with status 101`) or
+says that the command terminated without one. Commands run via `sync_and_run`
+automatically `cd` into `MRIYA_SYNC_REMOTE_PATH` before execution, so callers
+do not need to prefix their commands with a directory change.
+
+Teardown is structural for every resolved outcome. Readiness, the optional
+cache mount, workspace sync, the optional cloud-init wait, the optional hooks
+and the workload all run inside one scope, and any error they return is
+followed by exactly one teardown attempt. The guarantee does not cover outcomes
+that never resolve: a cancelled future, a panic, a killed process or a signal
+can end the scope before teardown runs, and a provider may delete an instance
+for its own reasons. A teardown failure also cannot prove that nothing billable
+remains; check the provider console.
 
 ## Run a command remotely
 
@@ -154,14 +164,15 @@ Use `mriya run -- <command>` to provision a VM, sync the working tree, and run
 the provided command over SSH. Output streams live to the local terminal using
 the system `ssh` client and the configured `rsync` binary. When teardown
 succeeds, the CLI exits with the remote command's status code; a teardown
-failure exits with the teardown error instead. Two less common cases are
-different. When a remote command is killed by a signal, the status depends on
-how the remote shell ran it: with the default cache-routing preamble the shell
-forks and reports 128 plus the signal number (143 for `SIGTERM`, 139 for
-`SIGSEGV`), and Mriya returns that unchanged; when the shell instead replaces
-itself with the command, OpenSSH reports 255, and Mriya returns 255. If the
-local `ssh` process itself ends without an exit status — for example, because a
-signal terminates it — Mriya exits with code 1 and reports the missing status.
+failure exits 1 and reports the teardown error together with the remote status
+it preserved. Two less common cases are different. When a remote command is
+killed by a signal, the status depends on how the remote shell ran it: with the
+default cache-routing preamble the shell forks and reports 128 plus the signal
+number (143 for `SIGTERM`, 139 for `SIGSEGV`), and Mriya returns that
+unchanged; when the shell instead replaces itself with the command, OpenSSH
+reports 255, and Mriya returns 255. If the local `ssh` process itself ends
+without an exit status — for example, because a signal terminates it — Mriya
+exits with code 1 and reports the missing status.
 
 To override the Scaleway instance type or image for a single run, pass
 `--instance-type` and/or `--image`:
@@ -440,12 +451,15 @@ compiled dependencies across runs.
 The mount reports its own result. When the remote mount command exits non-zero,
 the run continues without the cache and records the cache-restore phase as
 unverified; the mount's stderr is forwarded rather than discarded. A mount call
-that does not complete over SSH — status 255, or no exit status at all — is a
-transport failure: the run fails and Mriya runs ownership-aware cleanup. If
-that cleanup also fails, the error names the resources that may remain and the
-journal `mriya recover` replays, because a failed delete can leave a billable
-resource behind. Syncing over a connection that has already broken would only
-produce a later, less informative error.
+that cannot be started at all is reported as a cache mount failure, not as a
+workspace sync failure, because the mount is not part of the transfer. A mount
+call that does not complete over SSH — status 255, or no exit status at all —
+is a transport failure: the run fails and Mriya runs ownership-aware cleanup,
+which detaches preserved and retained volumes before deleting owned resources.
+If that cleanup cannot verify its postconditions, the error names the resources
+that may remain and the journal `mriya recover` replays, because a failed
+delete can leave a billable resource behind. Syncing over a connection that has
+already broken would only produce a later, less informative error.
 
 > Important: `mriya init` is expected to fail against Scaleway today. It calls
 > the Instances API volume endpoint with the `b_ssd` type, and Scaleway's
@@ -528,18 +542,24 @@ every run, so `init` refuses even with `--force`; unset the variable and rerun
 to replace the recorded volume. A variable that is set but blank is rejected
 rather than treated as unset. Once the formatter instance handle exists, any
 later failure — including the instance read it performs before detaching the
-volume — makes the command attempt to destroy that instance before reporting
-the error, and adds a note when the teardown also fails. A teardown failure
-leaves the server's final state unknown: the delete may have succeeded before
-the poll failed, or the server may still exist and be billable, so check the
-provider console. A failure during instance creation itself, after the server
-request succeeds but before a handle is returned, is attempted as a cleanup
-when the response still names the server. The server is deliberately retained
-when the cache may still be attached or a detach fails, and the cleanup itself
-can fail; a response whose identifier cannot be recovered can also leave one
-behind. `mriya init` never deletes the volume it created either: a failed run
-can leave an unrecorded volume that only manual cleanup removes, because the
-janitor sweeps only resources carrying a `mriya-test-run-<id>` tag.
+volume — makes the command run its teardown policy before reporting the error.
+That policy attempts a detach and then a destroy. It retains the helper when
+the detach cannot be confirmed after failed work; after formatting succeeds, a
+failed detach still attempts to destroy the helper, and that destroy can fail.
+It adds a note when the teardown also fails. A teardown failure leaves the
+server's final state unknown: the delete may have succeeded before the poll
+failed, or the server may still exist and be billable, so check the provider
+console. A failure during instance creation itself, after the server request
+succeeds but before a handle is returned, is attempted as a cleanup when the
+response still names the server. When work fails, including during readiness or
+formatting, the helper is deliberately retained if its detach fails. After
+formatting succeeds, a failed detach still attempts to destroy the helper, so
+the provider may delete the attached cache volume with it and the destroy can
+fail. The cleanup itself can fail, and a response whose identifier cannot be
+recovered can also leave one behind. `mriya init` sends no explicit
+volume-delete request either: a failed run can leave an unrecorded volume that
+only manual cleanup removes, because the janitor sweeps only resources carrying
+a `mriya-test-run-<id>` tag.
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has
@@ -666,15 +686,18 @@ they are part of the configuration surface users already have on disk.
   the run fails with an error naming the user, host and port, the identity
   presented, the number of attempts, and the last exit status and stderr.
   `mriya init` runs the same gate before it formats the volume.
-- Runs ownership-aware cleanup on every exit. Before deleting a server it
-  powers the guest off and detaches every volume the ledger records as retained
-  or borrowed, because the provider deletes attached volumes with the server; a
-  volume it cannot detach is reported as residual and the server is kept. It
-  then deletes the server, the volumes the run owns, and the routed public
-  address, and confirms each absence with an identity-checked listing. A
+- Runs ownership-aware cleanup on every resolved exit. Before deleting a server
+  it powers the guest off and detaches every volume the ledger records as
+  retained or borrowed, because the provider deletes attached volumes with the
+  server; a volume it cannot detach is reported as residual and the server is
+  kept. It then deletes the server, the volumes the run owns, and the routed
+  public address, and confirms each absence with an identity-checked listing. A
   retained cache volume is confirmed present and detached rather than deleted.
   The verification covers servers, both volume families, and public addresses;
-  see [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
+  see
+  [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation). A
+  cancelled future, a panic, or a process signal can end the scope before
+  cleanup runs; the journal then lets `mriya recover` reconcile the run.
 
 Each API request to read or list instances, create a server or volume, power an
 instance on, attach or detach a volume, or delete an instance has a 30-second
@@ -965,7 +988,12 @@ those fields is unusable six months later and misleading immediately.
 Each `mriya run` and `mriya init` records every allocation it makes in an
 ownership ledger, and persists that ledger to a journal before the provider can
 create anything. Cleanup works from the ledger rather than from one server
-handle, and it verifies the state it leaves behind:
+handle, and it verifies the state it leaves behind. The guarantee covers
+resolved outcomes only: a future cancelled at an await, a panic, or a process
+signal can end the scope before cleanup runs, and a provider that deletes a
+resource for its own reasons is not observable here. A teardown that resolves
+successfully is only as strong as the backend's contract that the provider
+confirmed the resource is gone.
 
 - **Owned** resources — the server, its root volume, a cache volume `init`
   created, and the routed public address — are deleted through the API that
@@ -987,8 +1015,8 @@ safe: a resource already confirmed absent counts as success.
 
 A confirmed absence is never an error. An authentication or authorization
 denial always is: cleanup cannot prove the state, and reporting a leak as clean
-would be worse than failing. Cleanup runs on every exit — success, a failed
-step, and cancellation — and a failure is reported with the resource
+would be worse than failing. Cleanup runs on every resolved exit — success, a
+failed step, and cancellation — and a failure is reported with the resource
 identifiers that may remain, the remote command's status when one ran, and the
 journal path.
 

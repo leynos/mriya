@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use mriya::{AccessReadinessFailure, RunError, sync::SyncError};
+use mriya::{AccessReadinessFailure, ObservedRun, RemoteCommandOutput, RunError, sync::SyncError};
+use rstest::rstest;
 use thiserror::Error;
 
 /// A stand-in backend error, used only to name the generic parameter.
@@ -90,6 +91,13 @@ fn execution_cases() -> Vec<(RunError<StubError>, &'static str)> {
             "sync failed",
         ),
         (
+            RunError::Mount {
+                message: String::from("spawn"),
+                source: sync.clone(),
+            },
+            "cache volume mount failed",
+        ),
+        (
             RunError::CacheMount {
                 message: String::from("mount"),
             },
@@ -103,7 +111,11 @@ fn execution_cases() -> Vec<(RunError<StubError>, &'static str)> {
             "remote command failed",
         ),
         (
-            RunError::Teardown(StubError::Stub),
+            RunError::Teardown {
+                completed: None,
+                source: Box::new(StubError::Stub),
+                warnings: Vec::new(),
+            },
             "failed to destroy instance",
         ),
     ]
@@ -114,4 +126,97 @@ fn every_run_error_explains_itself() {
     for (error, needle) in error_cases() {
         assert!(error.to_string().contains(needle), "{error}");
     }
+}
+
+/// Builds a completed run with the supplied remote status.
+fn observed_run(exit_code: Option<i32>) -> ObservedRun {
+    ObservedRun {
+        output: RemoteCommandOutput {
+            exit_code,
+            stdout: String::new(),
+            stderr: String::new(),
+        },
+        pre_stdout: None,
+        post_stdout: None,
+    }
+}
+
+#[test]
+fn teardown_failure_keeps_the_remote_status_visible() {
+    let error: RunError<StubError> = RunError::Teardown {
+        completed: Some(Box::new(observed_run(Some(7)))),
+        source: Box::new(StubError::Stub),
+        warnings: Vec::new(),
+    };
+
+    assert_eq!(error.exit_code(), Some(7), "the status must be accessible");
+    assert!(
+        error
+            .to_string()
+            .contains("(remote command exited with status 7)"),
+        "the display must report the preserved status: {error}"
+    );
+}
+
+#[test]
+fn teardown_failure_reports_a_missing_remote_status() {
+    let error: RunError<StubError> = RunError::Teardown {
+        completed: Some(Box::new(observed_run(None))),
+        source: Box::new(StubError::Stub),
+        warnings: Vec::new(),
+    };
+
+    assert_eq!(error.exit_code(), None);
+    assert!(
+        error
+            .to_string()
+            .contains("(remote command terminated without an exit status)"),
+        "the display must use the missing-status wording: {error}"
+    );
+}
+
+#[rstest]
+#[case::mount(
+    RunError::Mount {
+        message: String::from("failed to spawn ssh: denied"),
+        source: SyncError::Spawn {
+            program: String::from("ssh"),
+            message: String::from("denied"),
+        },
+    },
+    "cache volume mount failed: failed to spawn ssh: denied",
+)]
+#[case::teardown(
+    RunError::Teardown {
+        completed: Some(Box::new(observed_run(Some(7)))),
+        source: Box::new(StubError::Stub),
+        warnings: Vec::new(),
+    },
+    "failed to destroy instance: stub backend failure (remote command exited with status 7)",
+)]
+fn constructible_errors_render_their_contract(
+    #[case] error: RunError<StubError>,
+    #[case] expected: &str,
+) {
+    assert_eq!(
+        error.to_string(),
+        expected,
+        "the display must name its own failure without borrowing another prefix"
+    );
+}
+
+#[test]
+fn teardown_failure_without_a_completed_run_adds_no_status_suffix() {
+    let error: RunError<StubError> = RunError::Teardown {
+        completed: None,
+        source: Box::new(StubError::Stub),
+        warnings: Vec::new(),
+    };
+
+    assert!(error.completed_run().is_none());
+    assert_eq!(
+        error.to_string(),
+        "failed to destroy instance: stub backend failure",
+        "a split-lifecycle teardown has no workload status to report"
+    );
 }

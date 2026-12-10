@@ -356,3 +356,48 @@ fn init_exit_code_reports_only_a_clean_cancellation(
 ) {
     assert_eq!(init_exit_code(&error), expected);
 }
+
+/// Builds a teardown failure that completed a workload with `exit_code`.
+fn teardown_failure_with_status(exit_code: Option<i32>) -> RunError<ScalewayBackendError> {
+    RunError::Teardown {
+        completed: Some(Box::new(mriya::ObservedRun {
+            output: mriya::RemoteCommandOutput {
+                exit_code,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+            pre_stdout: None,
+            post_stdout: None,
+        })),
+        source: Box::new(ScalewayBackendError::Validation(String::from(
+            "cannot delete",
+        ))),
+        warnings: Vec::new(),
+    }
+}
+
+#[rstest]
+#[case::status_7(Some(7), "remote command exited with status 7")]
+#[case::status_0(Some(0), "remote command exited with status 0")]
+#[case::missing(None, "remote command terminated without an exit status")]
+fn teardown_failure_reports_the_preserved_remote_status(
+    #[case] exit_code: Option<i32>,
+    #[case] expected: &str,
+) {
+    let error = teardown_failure_with_status(exit_code);
+    assert_eq!(
+        error.exit_code(),
+        exit_code,
+        "the accessor must preserve the remote status through teardown"
+    );
+
+    let rendered = CliError::Run(Box::new(error)).to_string();
+    assert!(
+        rendered.contains("failed to destroy instance"),
+        "the teardown failure must still be named: {rendered}"
+    );
+    assert!(
+        rendered.contains(expected),
+        "the preserved status must be reported: {rendered}"
+    );
+}
