@@ -1,12 +1,10 @@
 //! The shared bootstrap readiness sequence for `run` and `init`.
 //!
-//! Both workflows start one budget, wait for the backend's TCP readiness,
-//! authenticate as the configured user with whatever remains, and — on any
-//! failure — detach a configured cache volume before tearing the instance
-//! down. A failed detach retains the instance and reports that detachment
-//! could not be confirmed, because deleting an instance can delete an attached
-//! volume. Keeping this in one unit makes the budget, the retry hand-off and
-//! the teardown policy identical for both workflows.
+//! Both workflows start one budget, wait for the backend's TCP readiness, and
+//! authenticate as the configured user with whatever remains. The teardown
+//! policy belongs to each workflow's provisioned scope; this module keeps the
+//! budget, the retry hand-off and the detach-failure wording identical for
+//! both.
 
 use std::fmt::Display;
 
@@ -16,7 +14,6 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     readiness::{AccessReadiness, AccessReadinessFailure},
     sync::{CommandRunner, Syncer},
-    teardown::append_teardown_note,
     volume::VolumeBackend,
 };
 
@@ -104,44 +101,6 @@ where
             message: source.to_string(),
             failure: BootstrapFailure::Authentication(source),
         }),
-    }
-}
-
-/// The outcome of detaching a cache volume and destroying an instance.
-pub(crate) struct Cleanup {
-    /// Message with any detach or teardown note.
-    pub(crate) message: String,
-    /// Whether the instance is confirmed gone.
-    pub(crate) confirmed: bool,
-}
-
-/// Detaches a configured cache volume and destroys the instance.
-///
-/// A failed detach returns the message with the single
-/// [`detach_failure_note`] suffix and leaves the instance running, because
-/// detachment could not be confirmed and deleting the instance could delete an
-/// attached volume.
-pub(crate) async fn detach_and_destroy<B>(
-    backend: &B,
-    handle: &InstanceHandle,
-    volume_id: Option<&str>,
-    message: String,
-) -> Cleanup
-where
-    B: Backend + VolumeBackend,
-{
-    if let Some(cache_volume) = volume_id
-        && let Err(detach) = backend.detach_volume(handle, cache_volume).await
-    {
-        return Cleanup {
-            message: format!("{message}{}", detach_failure_note(&detach)),
-            confirmed: false,
-        };
-    }
-    let teardown = backend.destroy(handle.clone()).await.err();
-    Cleanup {
-        message: append_teardown_note(message, teardown.as_ref()),
-        confirmed: teardown.is_none(),
     }
 }
 

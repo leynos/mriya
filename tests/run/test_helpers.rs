@@ -52,6 +52,7 @@ pub enum RunFailureKind {
     Provisioning,
     ProvisioningTimeout,
     Sync,
+    Mount,
     CacheMount,
     Remote,
     Teardown,
@@ -62,6 +63,8 @@ pub enum RunFailureKind {
 pub struct RunFailure {
     pub kind: RunFailureKind,
     pub message: String,
+    /// The remote exit status a teardown failure preserved, when there was one.
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Clone, Debug)]

@@ -1,5 +1,7 @@
 //! Error types for the init workflow.
 
+use std::fmt::Display;
+
 use thiserror::Error;
 
 use crate::{
@@ -7,6 +9,7 @@ use crate::{
     config_store::ConfigStoreError,
     readiness::AccessReadinessFailure,
     sync::SyncError,
+    teardown::append_teardown_note,
 };
 
 /// Errors raised while loading init configuration.
@@ -142,4 +145,61 @@ where
     /// Raised when teardown fails after formatting succeeds.
     #[error("failed to destroy formatter instance: {0}")]
     Teardown(#[source] BackendError),
+}
+
+impl<BackendError> InitError<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    /// Appends the shared teardown note to this error's own diagnostic.
+    ///
+    /// The provisioned scope calls this after the handle has passed to
+    /// teardown, so the note lands on the primary message while the variant
+    /// and its source survive. Formatting the note from the base message,
+    /// rather than from this error's display, keeps a variant's prefix from
+    /// being repeated inside its own field.
+    pub(crate) fn with_teardown_note<D: Display>(self, teardown: Option<&D>) -> Self {
+        let message = append_teardown_note(self.base_message(), teardown);
+        self.with_message(message)
+    }
+
+    /// Returns the diagnostic this variant carries before its prefix.
+    fn base_message(&self) -> String {
+        match self {
+            Self::Wait { message, .. }
+            | Self::SshReadiness { message, .. }
+            | Self::BootstrapTimeout { message }
+            | Self::Format { message, .. }
+            | Self::Detach { message, .. } => message.clone(),
+            other @ (Self::Config(_)
+            | Self::EnvironmentVolumeIdSource { .. }
+            | Self::BlankVolumeIdSource { .. }
+            | Self::FileVolumeAlreadyConfigured { .. }
+            | Self::FileVolumeIdSourceWithoutId
+            | Self::Volume(_)
+            | Self::Provision(_)
+            | Self::Teardown(_)) => other.to_string(),
+        }
+    }
+
+    /// Rebuilds this error with `message` as its diagnostic.
+    ///
+    /// A variant that carries no work message is returned unchanged.
+    fn with_message(self, message: String) -> Self {
+        match self {
+            Self::Wait { source, .. } => Self::Wait { message, source },
+            Self::SshReadiness { source, .. } => Self::SshReadiness { message, source },
+            Self::BootstrapTimeout { .. } => Self::BootstrapTimeout { message },
+            Self::Format { source, .. } => Self::Format { message, source },
+            Self::Detach { source, .. } => Self::Detach { message, source },
+            other @ (Self::Config(_)
+            | Self::EnvironmentVolumeIdSource { .. }
+            | Self::BlankVolumeIdSource { .. }
+            | Self::FileVolumeAlreadyConfigured { .. }
+            | Self::FileVolumeIdSourceWithoutId
+            | Self::Volume(_)
+            | Self::Provision(_)
+            | Self::Teardown(_)) => other,
+        }
+    }
 }

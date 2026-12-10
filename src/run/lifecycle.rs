@@ -1,36 +1,60 @@
-//! The split between an attempt's work and its teardown.
+//! The provisioned lifetime of a run: allocation, work, and teardown.
 //!
 //! A benchmark bounds the work and the teardown by separate deadlines, so it
 //! needs both halves as separate steps. The ordinary `execute_observed` path
-//! keeps them together.
+//! keeps them together. A resolved work failure attempts teardown through
+//! [`crate::provisioned`]; a successful split execution returns a live handle
+//! and transfers teardown responsibility to the caller, who must call
+//! [`RunOrchestrator::teardown_observed`].
 
-use super::{
-    ObservedRun,
-    RunError,
-    RunInputs,
-    RunOrchestrator,
-    RunPhase,
-    RunRecorder,
-    phases::TeardownTarget,
-};
+use std::{convert::Infallible, fmt, time::Instant};
+
+use camino::Utf8Path;
+
+use super::{ObservedRun, RunError, RunInputs, RunOrchestrator, RunPhase, RunRecorder};
 use crate::{
-    backend::{Backend, InstanceHandle},
-    bench::record::PhaseKind,
+    backend::{Backend, InstanceHandle, InstanceRequest},
+    bench::{observe::Observation, record::PhaseKind},
+    provisioned::{self, TeardownCause},
     sync::CommandRunner,
+    volume::VolumeBackend,
 };
+
+/// Why one run's teardown did not confirm the instance is gone.
+#[derive(Debug)]
+pub(super) enum RunTeardownError<BackendError> {
+    /// A cache detach failed, so the instance was deliberately retained.
+    Retained(String),
+    /// The provider did not confirm the instance is gone.
+    Destroy(BackendError),
+}
+
+impl<BackendError> fmt::Display for RunTeardownError<BackendError>
+where
+    BackendError: fmt::Display,
+{
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Retained(note) => formatter.write_str(note),
+            Self::Destroy(source) => write!(formatter, "{source}"),
+        }
+    }
+}
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend + crate::volume::VolumeBackend,
-    B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
+    B: Backend + VolumeBackend,
+    B::Error: fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
     /// Runs every phase up to the post-workload probe and returns the instance.
     ///
     /// The instance is not destroyed, so a caller with two separate deadlines
-    /// can bound the work and the teardown independently. Any failure before
-    /// the return destroys the instance, exactly as [`RunOrchestrator::execute`]
-    /// does; a caller that receives a handle owns the teardown.
+    /// can bound the work and the teardown independently. Any resolved failure
+    /// after the handle exists attempts teardown exactly as
+    /// [`RunOrchestrator::execute`] does; a failed cache detach can retain the
+    /// instance with a retention note instead of destroying it, and a caller
+    /// that receives a handle owns the teardown.
     ///
     /// # Errors
     ///
@@ -38,8 +62,8 @@ where
     /// does.
     pub async fn execute_phases(
         &self,
-        request: &crate::backend::InstanceRequest,
-        source: &camino::Utf8Path,
+        request: &InstanceRequest,
+        source: &Utf8Path,
         remote_command: &str,
     ) -> Result<(InstanceHandle, ObservedRun), RunError<B::Error>> {
         self.execute_phases_inputs(&RunInputs {
@@ -67,7 +91,9 @@ where
     ///
     /// Ordinary callers pass `None` and make exactly the remote calls they
     /// always did. A recording caller gets the created instance identity, the
-    /// host probe and the workload invocation.
+    /// host probe and the workload invocation. Every resolved failure after
+    /// allocation is torn down by the provisioned scope, and the teardown
+    /// outcome is recorded beside it.
     pub(super) async fn execute_phases_inner(
         &self,
         inputs: &RunInputs<'_>,
@@ -84,53 +110,43 @@ where
         if let Some(active) = recorder.as_deref_mut() {
             active.record_created(&handle, |kind| self.backend.volume_type_name(kind));
         }
-        if let Some(stop) = self.gate.stop() {
-            let message = self
-                .destroy_with_note(
-                    &TeardownTarget::new(&handle, inputs.request.volume_id.as_deref()),
-                    &stop.message("after provisioning"),
-                    recorder.as_deref_mut(),
-                )
-                .await;
-            return Err(stop.into_error(message));
+
+        let volume_id = inputs.request.volume_id.clone();
+        let mut teardown =
+            async |instance, cause| self.tear_down(instance, cause, volume_id.as_deref()).await;
+        let result = provisioned::run_or_destroy(
+            handle,
+            async |instance: &InstanceHandle| {
+                self.run_phases(instance, inputs, recorder.as_deref_mut())
+                    .await
+            },
+            &mut teardown,
+        )
+        .await;
+
+        match result {
+            Ok((handle, observed)) => Ok((handle, observed)),
+            Err(provisioned::ProvisionedFailure::WorkFailed { error, teardown }) => {
+                if let Some(active) = recorder.as_deref_mut() {
+                    active.record_teardown(
+                        teardown.is_none(),
+                        teardown.as_ref().map(ToString::to_string),
+                        self.clock,
+                    );
+                }
+                Err(error.with_teardown_note(teardown.as_ref()))
+            }
+            Err(provisioned::ProvisionedFailure::TeardownFailed {
+                completed: impossible,
+                ..
+            }) => match impossible {},
         }
-        let networking = self
-            .wait_for_ready_or_destroy(&handle, inputs.request, recorder.as_deref_mut())
-            .await?;
-        // Readiness is a fact the moment the wait succeeds, so it is recorded
-        // before a stop check or the probe can delay it.
-        if let Some(active) = recorder.as_deref_mut() {
-            active.record_ready(self.clock);
-        }
-        // A signal during readiness must not be followed by a host probe.
-        if let Some(stop) = self.gate.stop() {
-            let message = self
-                .destroy_with_note(
-                    &TeardownTarget::new(&handle, inputs.request.volume_id.as_deref()),
-                    &stop.message("after readiness"),
-                    recorder.as_deref_mut(),
-                )
-                .await;
-            return Err(stop.into_error(message));
-        }
-        if let Some(active) = recorder.as_deref_mut() {
-            let probe =
-                crate::sync::probe_host_with_env(&self.syncer, &networking, self.env.as_ref());
-            active.record_host(&probe);
-        }
-        let phase = RunPhase {
-            handle: &handle,
-            networking: &networking,
-            request: inputs.request,
-            source: inputs.source,
-            remote_command: inputs.remote_command,
-            sync_exact: inputs.staged,
-        };
-        let observed = self.prepare_and_run(&phase, recorder).await?;
-        Ok((handle, observed))
     }
 
     /// Tears down an instance returned by [`RunOrchestrator::execute_phases`].
+    ///
+    /// The teardown is observed as one `Teardown` phase. A failure is reported
+    /// without a completed workload, because the caller owns that value.
     ///
     /// # Errors
     ///
@@ -140,6 +156,132 @@ where
         &self,
         handle: InstanceHandle,
     ) -> Result<(), RunError<B::Error>> {
-        self.destroy_observed(handle).await
+        let mut teardown = async |instance, _cause| self.destroy_observed(instance).await;
+        provisioned::release(handle, &mut teardown)
+            .await
+            .map_err(|failure| {
+                failure.into_error(
+                    |_teardown, impossible: Infallible| match impossible {},
+                    |(), source| RunError::Teardown {
+                        completed: None,
+                        source,
+                    },
+                )
+            })
+    }
+
+    /// Runs readiness and every later phase against the borrowed handle.
+    ///
+    /// Readiness is the first step here so a new phase cannot be added ahead of
+    /// the gate that makes the connection usable. The gate is checked after
+    /// readiness, so a signal during the wait stops the probe and phases that
+    /// follow.
+    async fn run_phases(
+        &self,
+        handle: &InstanceHandle,
+        inputs: &RunInputs<'_>,
+        mut recorder: Option<&mut RunRecorder<'_>>,
+    ) -> Result<ObservedRun, RunError<B::Error>> {
+        // A signal that arrived between allocation and readiness must stop the
+        // comparison before it waits on a guest that may never be ready.
+        if let Some(stop) = self.gate.stop() {
+            return Err(stop.into_error(stop.message("after provisioning")));
+        }
+        let networking = self.wait_for_readiness(handle).await?;
+        // Readiness is a fact the moment the wait succeeds, so it is recorded
+        // before a stop check or the probe can delay it.
+        if let Some(active) = recorder.as_deref_mut() {
+            active.record_ready(self.clock);
+        }
+        if let Some(stop) = self.gate.stop() {
+            return Err(stop.into_error(stop.message("after readiness")));
+        }
+        if let Some(active) = recorder.as_deref_mut() {
+            let probe =
+                crate::sync::probe_host_with_env(&self.syncer, &networking, self.env.as_ref());
+            active.record_host(&probe);
+        }
+        let phase = RunPhase {
+            networking: &networking,
+            request: inputs.request,
+            source: inputs.source,
+            remote_command: inputs.remote_command,
+            sync_exact: inputs.staged,
+        };
+        self.prepare_and_run(&phase, recorder).await
+    }
+
+    /// Applies the teardown policy for the outcome the scope resolved.
+    ///
+    /// A failure detaches a configured cache volume before destroying the
+    /// instance, and retains the instance when the detach cannot be confirmed.
+    /// A completed workload destroys the instance without detaching, matching
+    /// the behaviour the split lifecycle had.
+    pub(super) async fn tear_down(
+        &self,
+        handle: InstanceHandle,
+        cause: TeardownCause,
+        volume_id: Option<&str>,
+    ) -> Result<(), RunTeardownError<B::Error>> {
+        match cause {
+            TeardownCause::WorkFailed => self.cleanup_after_failure(handle, volume_id).await,
+            TeardownCause::WorkSucceeded => self
+                .destroy_observed(handle)
+                .await
+                .map_err(RunTeardownError::Destroy),
+        }
+    }
+
+    /// Detaches the cache volume, destroys the instance, and reports teardown.
+    ///
+    /// The teardown is its own observation, separate from the phase that
+    /// failed. A failed detach or destroy reports the phase as failed.
+    async fn cleanup_after_failure(
+        &self,
+        handle: InstanceHandle,
+        volume_id: Option<&str>,
+    ) -> Result<(), RunTeardownError<B::Error>> {
+        self.observer
+            .observe(Observation::PhaseStarted(PhaseKind::Teardown));
+        let started = Instant::now();
+        let result = self.detach_and_destroy(handle, volume_id).await;
+        self.observer.observe(Observation::PhaseFinished {
+            phase: PhaseKind::Teardown,
+            duration: started.elapsed(),
+            succeeded: result.is_ok(),
+        });
+        result
+    }
+
+    /// Detaches a configured cache volume before destroying the instance.
+    ///
+    /// A failed detach leaves the instance running, because deleting an
+    /// instance can delete an attached volume; the retention note says so.
+    async fn detach_and_destroy(
+        &self,
+        handle: InstanceHandle,
+        volume_id: Option<&str>,
+    ) -> Result<(), RunTeardownError<B::Error>> {
+        if let Some(volume) = volume_id
+            && let Err(detach) = self.backend.detach_volume(&handle, volume).await
+        {
+            let note = crate::bootstrap::detach_failure_note(&detach);
+            return Err(RunTeardownError::Retained(note.trim_start().to_owned()));
+        }
+        self.backend
+            .destroy(handle)
+            .await
+            .map_err(RunTeardownError::Destroy)
+    }
+
+    /// Destroys the instance as the final phase.
+    ///
+    /// Teardown is the phase whose success cannot be assumed: the backend's
+    /// `destroy` resolves once the provider has confirmed the resource is
+    /// gone, so a resolved call is a verified teardown and a rejected one is
+    /// not.
+    pub(super) async fn destroy_observed(&self, handle: InstanceHandle) -> Result<(), B::Error> {
+        self.observe_async(PhaseKind::Teardown, self.backend.destroy(handle))
+            .await
     }
 }

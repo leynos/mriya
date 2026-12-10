@@ -12,11 +12,13 @@ mod compare;
 mod compare_finish;
 mod compare_prepare;
 mod compare_support;
+mod compare_teardown;
 mod error;
 mod execution;
 mod gate;
 pub mod host;
 mod lifecycle;
+mod mount;
 mod observation;
 mod phases;
 mod prepare;
@@ -34,8 +36,8 @@ pub use gate::{Cancellation, RunGate, RunStop};
 pub use host::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};
 pub use record::RunRecorder;
 pub use schedule::{PairedArmSchedule, ScheduledInvocation};
+pub(crate) use types::RunPhase;
 pub use types::{ObservedRun, RunInputs};
-pub(crate) use types::{RunPhase, VolumePhase};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceRequest},

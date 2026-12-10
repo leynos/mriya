@@ -6,7 +6,7 @@
 use camino::Utf8Path;
 
 use crate::{
-    backend::{InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{InstanceNetworking, InstanceRequest},
     sync::RemoteCommandOutput,
 };
 
@@ -15,8 +15,6 @@ use crate::{
 /// Grouped so the phase sequence takes one argument rather than five, and so a
 /// future phase cannot be added without deciding what it needs.
 pub(crate) struct RunPhase<'a> {
-    /// The instance the phases act on.
-    pub(crate) handle: &'a InstanceHandle,
     /// How to reach it.
     pub(crate) networking: &'a InstanceNetworking,
     /// The request that created it.
@@ -27,28 +25,6 @@ pub(crate) struct RunPhase<'a> {
     pub(crate) remote_command: &'a str,
     /// Whether the source is a staged tree that must be sent exactly.
     pub(crate) sync_exact: bool,
-}
-
-/// The instance details a volume or provisioning phase needs.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct VolumePhase<'a> {
-    /// The instance the phase acts on.
-    pub(crate) handle: &'a InstanceHandle,
-    /// How to reach it.
-    pub(crate) networking: &'a InstanceNetworking,
-    /// The request that created it.
-    pub(crate) request: &'a InstanceRequest,
-}
-
-impl<'a> RunPhase<'a> {
-    /// Returns the instance details a volume phase needs.
-    pub(crate) const fn volume_phase(&self) -> VolumePhase<'a> {
-        VolumePhase {
-            handle: self.handle,
-            networking: self.networking,
-            request: self.request,
-        }
-    }
 }
 
 /// The request, source and command one run executes.

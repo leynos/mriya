@@ -92,6 +92,7 @@ fn recorded_run(
         Err(err) => RunResult::Failure(RunFailure {
             kind: RunFailureKind::Other,
             message: err.to_string(),
+            exit_code: err.exit_code(),
         }),
     };
     Ok(Ok(run_context.after_run(outcome, &command, Some(manifest))))

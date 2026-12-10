@@ -9,7 +9,6 @@ use super::{
     RunOrchestrator,
     RunRecorder,
     compare_support::{PairedResources, StopReport},
-    phases::TeardownTarget,
 };
 use crate::{
     backend::{Backend, InstanceHandle},
@@ -33,7 +32,8 @@ where
         let stop_message = report.stop.message(report.stage);
         let message = self
             .destroy_with_note(
-                &TeardownTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+                resources.handle,
+                resources.request.volume_id.as_deref(),
                 &stop_message,
                 Some(&mut *recorder),
             )
@@ -66,11 +66,15 @@ where
                 Ok(PairedOutcome { exit_code })
             }
             Err(err) => {
+                let source = match err {
+                    RunError::Teardown { source, .. } => source,
+                    other => return Err(other),
+                };
                 // The workload failed *and* teardown failed. Reporting only
                 // the workload's status would hide a resource that may still
                 // be billing, so the operator sees both. Provider text stays
                 // on stderr; the manifest carries a fixed note.
-                super::teardown_note::report_teardown_failure(&err);
+                super::teardown_note::report_teardown_failure(&source);
                 let note = String::from(crate::run::error::TEARDOWN_FAILED_NOTE);
                 recorder.record_teardown(false, Some(note.clone()), self.clock);
                 let message = format!(
@@ -85,11 +89,14 @@ where
                     crate::provenance::OutcomeRecord::new(
                         RunStatus::CommandFailed,
                         Some(exit_code),
-                        Some(message.clone()),
+                        Some(message),
                     ),
                     self.clock,
                 );
-                Err(RunError::TeardownAfterWorkload { exit_code, message })
+                Err(RunError::Teardown {
+                    completed: None,
+                    source,
+                })
             }
         }
     }

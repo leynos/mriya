@@ -30,7 +30,6 @@ use super::{
         validate_arms,
         validate_deadlines,
     },
-    phases::TeardownTarget,
     probe_host,
 };
 use crate::{
@@ -157,7 +156,8 @@ where
         if let Some(stop) = self.stop_now(request) {
             let message = self
                 .destroy_with_note(
-                    &TeardownTarget::new(&handle, request.volume_id.as_deref()),
+                    &handle,
+                    request.volume_id.as_deref(),
                     &stop.message("after provisioning"),
                     Some(&mut *recorder),
                 )
@@ -165,14 +165,25 @@ where
             return Err(stop.into_error(message));
         }
 
-        let networking = self
-            .wait_for_ready_or_destroy(&handle, request, Some(&mut *recorder))
-            .await?;
+        let networking = match self.wait_for_readiness(&handle).await {
+            Ok(networking) => networking,
+            Err(err) => {
+                return Err(self
+                    .fail_after_teardown(
+                        &handle,
+                        request.volume_id.as_deref(),
+                        err,
+                        Some(&mut *recorder),
+                    )
+                    .await);
+            }
+        };
         recorder.record_ready(self.clock);
         if let Some(stop) = self.stop_now(request) {
             let message = self
                 .destroy_with_note(
-                    &TeardownTarget::new(&handle, request.volume_id.as_deref()),
+                    &handle,
+                    request.volume_id.as_deref(),
                     &stop.message("after readiness"),
                     Some(&mut *recorder),
                 )
@@ -321,10 +332,8 @@ where
                         let reason = crate::run::error::WRAPPER_FAILED_REASON;
                         let message = self
                             .destroy_with_note(
-                                &TeardownTarget::new(
-                                    invocation.resources.handle,
-                                    invocation.resources.request.volume_id.as_deref(),
-                                ),
+                                invocation.resources.handle,
+                                invocation.resources.request.volume_id.as_deref(),
                                 &reason,
                                 Some(&mut *recorder),
                             )
@@ -336,10 +345,8 @@ where
                     crate::sync::WrapperOutcome::DeadlineExceeded => {
                         let message = self
                             .destroy_with_note(
-                                &TeardownTarget::new(
-                                    invocation.resources.handle,
-                                    invocation.resources.request.volume_id.as_deref(),
-                                ),
+                                invocation.resources.handle,
+                                invocation.resources.request.volume_id.as_deref(),
                                 &"the declared lifetime expired during the invocation",
                                 Some(&mut *recorder),
                             )
@@ -354,10 +361,8 @@ where
                 let deadline_stop = matches!(&err, crate::sync::SyncError::DeadlineExceeded { .. });
                 let message = self
                     .destroy_with_note(
-                        &TeardownTarget::new(
-                            invocation.resources.handle,
-                            invocation.resources.request.volume_id.as_deref(),
-                        ),
+                        invocation.resources.handle,
+                        invocation.resources.request.volume_id.as_deref(),
                         &err,
                         Some(&mut *recorder),
                     )

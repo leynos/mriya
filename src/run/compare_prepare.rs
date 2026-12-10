@@ -11,12 +11,10 @@ use super::{
     RunError,
     RunOrchestrator,
     RunRecorder,
-    VolumePhase,
     compare_support::{PairedInvocation, PairedResources},
-    phases::TeardownTarget,
 };
 use crate::{
-    backend::{Backend, InstanceRequest},
+    backend::{Backend, InstanceNetworking, InstanceRequest},
     bench::record::PhaseKind,
     provenance::SourceEnvironment,
     sync::{CommandRunner, SyncConfig},
@@ -36,15 +34,9 @@ where
         resources: &PairedResources<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<(), RunError<B::Error>> {
-        let volume = VolumePhase {
-            handle: resources.handle,
-            networking: resources.networking,
-            request,
-        };
         self.check_paired_gate(resources, recorder, "before mounting the cache")
             .await?;
-        self.mount_volume_if_needed(&volume, Some(&mut *recorder))
-            .await?;
+        self.mount_volume_if_needed(resources.networking, request)?;
         self.check_paired_gate(resources, recorder, "before preparing arm targets")
             .await?;
         self.prepare_targets_or_destroy(resources, recorder).await?;
@@ -53,7 +45,7 @@ where
         self.sync_paired_arms(resources, recorder).await?;
         self.check_paired_gate(resources, recorder, "before the cloud-init wait")
             .await?;
-        self.wait_for_paired_cloud_init(request, &volume, recorder)
+        self.wait_for_paired_cloud_init(request, resources.networking)
             .await
     }
 
@@ -66,7 +58,8 @@ where
         if let Err(err) = self.prepare_arm_targets(resources) {
             let message = self
                 .destroy_with_note(
-                    &TeardownTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+                    resources.handle,
+                    resources.request.volume_id.as_deref(),
                     &err,
                     Some(&mut *recorder),
                 )
@@ -83,11 +76,10 @@ where
     async fn wait_for_paired_cloud_init(
         &self,
         request: &InstanceRequest,
-        volume: &VolumePhase<'_>,
-        recorder: &mut RunRecorder<'_>,
+        networking: &InstanceNetworking,
     ) -> Result<(), RunError<B::Error>> {
         if request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(volume, Some(recorder)).await?;
+            self.wait_for_cloud_init(networking).await?;
         }
         Ok(())
     }
@@ -108,7 +100,8 @@ where
         let stop_message = stop.message(stage);
         let message = self
             .destroy_with_note(
-                &TeardownTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+                resources.handle,
+                resources.request.volume_id.as_deref(),
                 &stop_message,
                 Some(&mut *recorder),
             )
@@ -130,7 +123,8 @@ where
         ) {
             let message = self
                 .destroy_with_note(
-                    &TeardownTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+                    resources.handle,
+                    resources.request.volume_id.as_deref(),
                     &err,
                     Some(&mut *recorder),
                 )
@@ -155,10 +149,8 @@ where
             if let Err(err) = synced {
                 let message = self
                     .destroy_with_note(
-                        &TeardownTarget::new(
-                            resources.handle,
-                            resources.request.volume_id.as_deref(),
-                        ),
+                        resources.handle,
+                        resources.request.volume_id.as_deref(),
                         &err,
                         Some(&mut *recorder),
                     )

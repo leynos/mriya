@@ -1,7 +1,11 @@
 //! Error classification.
 
-use super::{RunError, sync_problem};
-use crate::{backend::BackendError, provenance::RunStatus, sync::SyncError};
+use super::{ObservedRun, RunError, sync_problem};
+use crate::{
+    backend::BackendError,
+    provenance::RunStatus,
+    sync::{RemoteCommandOutput, SyncError},
+};
 
 /// One error with the status and manifest text it must produce.
 struct Case {
@@ -94,14 +98,26 @@ fn sync_and_teardown_cases() -> Vec<Case> {
             fragment: "remote command",
         },
         Case {
-            error: RunError::Teardown(BackendError::Validation(String::from("delete"))),
+            error: RunError::Teardown {
+                completed: None,
+                source: BackendError::Validation(String::from("delete")),
+            },
             status: RunStatus::Failed,
             fragment: "teardown",
         },
         Case {
-            error: RunError::TeardownAfterWorkload {
-                exit_code: 7,
-                message: String::from("delete failed"),
+            error: RunError::Teardown {
+                completed: Some(Box::new(ObservedRun {
+                    output: RemoteCommandOutput {
+                        exit_code: Some(7),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        wrapper: crate::sync::WrapperOutcome::WorkloadFinished,
+                    },
+                    pre_stdout: None,
+                    post_stdout: None,
+                })),
+                source: BackendError::Validation(String::from("delete failed")),
             },
             status: RunStatus::Failed,
             fragment: "teardown",

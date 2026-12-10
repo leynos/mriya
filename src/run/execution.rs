@@ -7,15 +7,7 @@ use std::fmt::Display;
 
 use camino::Utf8Path;
 
-use super::{
-    ObservedRun,
-    RunError,
-    RunInputs,
-    RunOrchestrator,
-    RunRecorder,
-    RunStop,
-    teardown_note,
-};
+use super::{ObservedRun, RunError, RunInputs, RunOrchestrator, RunRecorder, RunStop};
 use crate::{
     backend::Backend,
     provenance::RunStatus,
@@ -70,7 +62,7 @@ where
             }
             crate::sync::WrapperOutcome::WrapperFailed => {
                 return Err(RunError::WrapperFailed {
-                    message: String::from("the guest deadline wrapper could not run the workload"),
+                    message: String::from(crate::run::error::WRAPPER_FAILED_REASON),
                 });
             }
             crate::sync::WrapperOutcome::WorkloadFinished => {}
@@ -237,14 +229,21 @@ where
                 Ok(observed)
             }
             Err(err) => {
+                let source = match err {
+                    RunError::Teardown { source, .. } => source,
+                    other => return Err(other),
+                };
                 // Provider text stays out of the manifest; the operator still
                 // sees it on stderr.
-                teardown_note::report_teardown_failure(&err);
+                super::teardown_note::report_teardown_failure(&source);
                 let note = String::from(crate::run::error::TEARDOWN_FAILED_NOTE);
                 if let Some(active) = recorder {
                     active.record_teardown(false, Some(note), self.clock);
                 }
-                Err(teardown_note::teardown_failure_error(err, &observed.output))
+                Err(RunError::Teardown {
+                    completed: Some(Box::new(observed)),
+                    source,
+                })
             }
         }
     }
