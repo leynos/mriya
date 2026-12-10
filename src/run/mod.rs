@@ -6,26 +6,26 @@
 //! tears the instance down. Remote exit codes are preserved so callers observe
 //! the same status locally.
 
-use std::{convert::Infallible, fmt::Display, sync::Arc, time::Duration};
+use std::{fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
 
 mod error;
 mod lifecycle;
-mod mount;
 mod observation;
 mod phases;
+mod steps;
 
 pub use error::RunError;
+pub use lifecycle::CleanupToken;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
-    provisioned,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    sync::{CommandRunner, RemoteCommandOutput, Syncer},
     volume::VolumeBackend,
 };
 
@@ -37,11 +37,11 @@ const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 /// The inputs one run's phases need after readiness is established.
 ///
 /// Grouped so the phase sequence takes one argument rather than five, and so a
-/// future phase cannot be added without deciding what it needs. The handle is
-/// deliberately absent: after readiness, the phases act on the connection, and
-/// teardown is the provisioned scope's job rather than a phase's.
+/// future phase cannot be added without deciding what it needs.
 struct RunPhase<'a> {
-    /// How to reach the instance.
+    /// The instance the phases act on.
+    handle: &'a InstanceHandle,
+    /// How to reach it.
     networking: &'a InstanceNetworking,
     /// The request that created it.
     request: &'a InstanceRequest,
@@ -49,6 +49,31 @@ struct RunPhase<'a> {
     source: &'a Utf8Path,
     /// The command to run.
     remote_command: &'a str,
+}
+
+/// Instance references shared by the steps after provisioning.
+#[derive(Clone, Copy)]
+pub(super) struct ProvisionedInstance<'a> {
+    /// Server created for this run.
+    pub(super) handle: &'a InstanceHandle,
+    /// Configured cache volume, when one was attached.
+    pub(super) volume_id: Option<&'a str>,
+}
+
+/// A provisioned instance plus its reachable networking details.
+#[derive(Clone, Copy)]
+pub(super) struct StepContext<'a> {
+    /// Instance created for this run.
+    pub(super) instance: ProvisionedInstance<'a>,
+    /// Public address and port used for SSH.
+    pub(super) networking: &'a InstanceNetworking,
+}
+
+/// Cache mount verified before the user command runs.
+#[derive(Clone, Debug)]
+pub(super) struct VerifiedCache {
+    /// Guest device path the mount script resolved and verified.
+    pub(super) device: String,
 }
 
 /// The result of a run that also ran the optional benchmark probes.
@@ -66,37 +91,37 @@ pub struct ObservedRun {
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
     /// Backend that creates, waits for, and destroys the instance.
-    backend: B,
+    pub(super) backend: B,
     /// Syncer used for workspace transfer and remote command execution.
-    syncer: Syncer<R>,
+    pub(super) syncer: Syncer<R>,
     /// Delay between cloud-init completion checks.
-    cloud_init_poll_interval: Duration,
+    pub(super) cloud_init_poll_interval: Duration,
     /// Time allowed for cloud-init before a `ProvisioningTimeout` error.
-    cloud_init_wait_timeout: Duration,
+    pub(super) cloud_init_wait_timeout: Duration,
     /// Policy governing the authenticated SSH readiness gate.
     ///
     /// The defaults match the Scaleway backend's TCP readiness settings, so a
     /// run that used to become ready within its existing budget still does.
-    access_readiness: AccessReadiness,
+    pub(super) access_readiness: AccessReadiness,
     /// Environment used for identity expansion.
     ///
     /// Production constructors install [`DefaultEnv`]; a caller can inject a
     /// fixed environment with [`Self::with_env`].
-    env: Box<dyn Env>,
+    pub(super) env: Box<dyn Env>,
     /// Receives the phase timings of each run.
     ///
     /// Defaults to [`NoopObserver`], so a caller that does not ask for
     /// observation gets the same behaviour, the same return values, and the
     /// same phase order as before this field existed.
-    observer: Box<dyn RunObserver>,
+    pub(super) observer: Box<dyn RunObserver>,
     /// Optional remote command run immediately before the workload.
     ///
     /// `None` on every ordinary run, which is why `mriya run` makes exactly the
     /// same remote calls it always did. A benchmark sets it to a probe command
     /// so the record can state what the guest actually provided.
-    pre_workload_command: Option<String>,
+    pub(super) pre_workload_command: Option<String>,
     /// Optional remote command run immediately after the workload.
-    post_workload_command: Option<String>,
+    pub(super) post_workload_command: Option<String>,
     /// Receives the boot and cache allocation facts an operator should see.
     ///
     /// `None` by default, so an orchestrator built without a reporter keeps
@@ -128,6 +153,15 @@ where
     R: CommandRunner,
 {
     /// Creates a new orchestrator.
+    ///
+    /// # Parameters
+    ///
+    /// - `backend`: provisions, waits for and tears down the instance.
+    /// - `syncer`: transfers the workspace and runs remote commands.
+    ///
+    /// # Returns
+    ///
+    /// A new orchestrator with the default cloud-init timing.
     #[must_use]
     pub fn new(backend: B, syncer: Syncer<R>) -> Self {
         Self {
@@ -249,13 +283,12 @@ where
 
     /// Runs the end-to-end workflow and returns the remote command output.
     ///
-    /// The remote exit code is returned even when non-zero. Every resolved
-    /// outcome attempts teardown; cancellation, a panic or a signal can end
-    /// the scope before it runs, and a failed cache detach deliberately
-    /// retains the instance without a delete attempt. When teardown fails the
-    /// error is surfaced even if the remote command succeeded. In that case
-    /// [`RunError::completed_run`] and [`RunError::exit_code`] still expose
-    /// the completed workload and its status.
+    /// The remote exit code is returned even when non-zero. Teardown is
+    /// attempted for every resolved outcome; when teardown fails the error is
+    /// surfaced even if the remote command succeeded. A caller that cancels the
+    /// future while readiness is pending, before a cleanup token is returned,
+    /// is responsible for cleaning up whatever was allocated: this method
+    /// cannot attempt teardown for a future it never saw resolve.
     ///
     /// # Errors
     ///
@@ -285,98 +318,41 @@ where
     /// Returns [`RunError`] for the same reasons [`RunOrchestrator::execute`]
     /// does. A hook that fails is reported as a remote failure, because a
     /// benchmark that could not measure the guest has not measured the run.
-    /// A teardown failure after the workload completed is
-    /// [`RunError::Teardown`], carrying the completed run so its measurements
-    /// are not discarded.
     pub async fn execute_observed(
         &self,
         request: &InstanceRequest,
         source: &Utf8Path,
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
-        let (handle, observed) = self.execute_phases(request, source, remote_command).await?;
-        let mut teardown = async |instance, _cause| self.destroy_observed(instance).await;
-        match provisioned::release(handle, &mut teardown).await {
-            Ok(()) => Ok(observed),
-            Err(failure) => Err(failure.into_error(
-                |_teardown, impossible: Infallible| match impossible {},
-                |(), teardown_error| RunError::Teardown {
-                    completed: Some(Box::new(observed)),
-                    source: teardown_error,
-                },
-            )),
-        }
-    }
-
-    /// Runs every phase between readiness and teardown.
-    ///
-    /// Split from [`RunOrchestrator::execute_observed`] so the sequence reads
-    /// as one list of phases. No step destroys the instance: a resolved error
-    /// leaves the work closure and the provisioned scope runs teardown once.
-    async fn prepare_and_run(
-        &self,
-        phase: &RunPhase<'_>,
-    ) -> Result<ObservedRun, RunError<B::Error>> {
-        self.mount_volume_if_needed(phase.networking, phase.request)?;
-        let dest = self.syncer.destination_for(phase.networking);
-        self.sync(phase.source, &dest)?;
-        if phase.request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(phase.networking).await?;
-        }
-        let pre_stdout = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
-        let output = self.run_remote(phase.networking, phase.remote_command)?;
-        let post_stdout = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
-        Ok(ObservedRun {
-            output,
-            pre_stdout,
-            post_stdout,
-        })
-    }
-
-    /// Runs an optional hook command.
-    ///
-    /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip. Teardown is left to the provisioned
-    /// scope, so this helper only classifies the hook's own failure.
-    fn run_hook(
-        &self,
-        networking: &InstanceNetworking,
-        hook: Option<&str>,
-    ) -> Result<Option<String>, RunError<B::Error>> {
-        let Some(command) = hook else {
-            return Ok(None);
-        };
+        let (cleanup, observed) = self.execute_phases(request, source, remote_command).await?;
         match self
-            .syncer
-            .run_remote_raw_with_env(networking, command, self.env.as_ref())
+            .teardown_observed(cleanup, request.volume_id.as_deref())
+            .await
         {
-            // A hook that exits non-zero has not done its job: its output may
-            // be a partial probe or no probe at all, and a benchmark must not
-            // record a measurement the hook did not make.
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                let message = err.to_string();
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-            Err(err) => {
-                let message = err.to_string();
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
+            Ok(()) => Ok(observed),
+            // Both cleanup failures keep the completed workload so the remote
+            // exit status stays reportable even though the run failed.
+            Err(RunError::Teardown {
+                stage: teardown_stage,
+                source: teardown_source,
+                ..
+            }) => Err(RunError::Teardown {
+                completed: Some(Box::new(observed)),
+                stage: teardown_stage,
+                source: teardown_source,
+            }),
+            Err(RunError::Unmount {
+                message: unmount_message,
+                source: unmount_source,
+                stage: unmount_stage,
+                ..
+            }) => Err(RunError::Unmount {
+                message: unmount_message,
+                source: unmount_source,
+                stage: unmount_stage,
+                completed: Some(Box::new(observed)),
+            }),
+            Err(other) => Err(other),
         }
     }
 }

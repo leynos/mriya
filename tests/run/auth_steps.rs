@@ -75,11 +75,6 @@ fn cache_mount_failure(run_context_result: &RunContextResult) -> Result<(), Step
     assert_failure_kind(run_context_result, RunFailureKind::CacheMount)
 }
 
-#[then("the run error is a mount failure")]
-fn mount_failure(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    assert_failure_kind(run_context_result, RunFailureKind::Mount)
-}
-
 #[then("the run error is a backend readiness failure")]
 fn backend_readiness_failure(run_context_result: &RunContextResult) -> Result<(), StepError> {
     assert_failure_kind(run_context_result, RunFailureKind::Wait)

@@ -17,7 +17,7 @@ use mriya::{
 use rstest::fixture;
 
 use super::{
-    memory_config_store::MemoryConfigStore,
+    config_store_double::MemoryConfigStore,
     test_helpers::{InitContext, build_init_context},
 };
 
@@ -32,9 +32,13 @@ fn reporting_context() -> Result<(InitContext, RecordingReporter)> {
 fn run_init(context: &InitContext, reporter: Option<&RecordingReporter>) -> Result<()> {
     let runner = ScriptedRunner::new();
     // One response for the authenticated readiness probe and one for the
-    // format command over SSH.
+    // format command over SSH; the latter carries the real script's status.
     runner.push_success();
-    runner.push_success();
+    runner.push_output(
+        Some(0),
+        "MRIYA_CACHE_STATUS=formatted DEVICE=/dev/sdb\n",
+        "",
+    );
     let syncer = Syncer::new(context.sync_config.clone(), runner)
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;
     let base = InitOrchestrator::new(context.backend.clone(), syncer, MemoryConfigStore::new());

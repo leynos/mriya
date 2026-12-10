@@ -9,8 +9,8 @@ use mockable::{DefaultEnv, Env};
 
 use crate::backend::InstanceNetworking;
 
+mod cache_sync;
 mod config;
-mod mount_outcome;
 mod readiness;
 mod remote_command;
 mod ssh;
@@ -25,7 +25,6 @@ pub use config::{
     SyncConfigLoadError,
     SyncError,
 };
-pub(crate) use mount_outcome::CacheMountOutcome;
 pub use readiness::{
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,
@@ -33,9 +32,10 @@ pub use readiness::{
     SshReadinessPolicy,
     SshReadinessTimeout,
 };
+#[cfg(test)]
 pub(crate) use remote_command::mount_cache_command;
-pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
-pub use ssh::BoundedRemoteCommand;
+pub use remote_command::{CACHE_SUBDIRECTORIES, CacheRouting, create_cache_directories_command};
+pub use ssh::{BoundedRemoteCommand, CachedRemoteCommand};
 pub use types::{
     CommandOutput,
     CommandRunner,
@@ -62,6 +62,52 @@ pub struct Syncer<R: CommandRunner> {
     runner: R,
 }
 
+/// Whether a transfer must protect a mounted cache volume.
+///
+/// Selects the rsync policy: an attached cache is excluded from `--delete`
+/// and a workspace at or inside its mount is refused, while an unprotected
+/// transfer leaves any project directory below the mount path alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CacheProtection {
+    /// No cache is attached; the workspace transfers as-is.
+    Unprotected,
+    /// A verified cache is mounted and must survive the transfer.
+    Attached,
+}
+
+impl CacheProtection {
+    /// Builds the rsync state this protection selects for `env`.
+    ///
+    /// For example, [`CacheProtection::Attached`] yields the state that
+    /// excludes the verified mount from rsync's `--delete`.
+    const fn state<E: Env + ?Sized>(self, env: &E) -> cache_sync::SyncState<'_, E> {
+        match self {
+            Self::Unprotected => cache_sync::SyncState::without_cache(env),
+            Self::Attached => cache_sync::SyncState::with_cache(env),
+        }
+    }
+}
+
+/// How one transfer reads its environment and protects a cache.
+///
+/// Grouped so [`Syncer::sync_with_env`] stays within the repository's
+/// argument budget while every transfer still names both choices explicitly.
+#[derive(Clone, Copy, Debug)]
+pub struct TransferPolicy<'a, E: Env + ?Sized> {
+    /// Environment used to expand a `~/` SSH identity.
+    pub env: &'a E,
+    /// Cache protection for this transfer.
+    pub cache: CacheProtection,
+}
+
+impl<'a, E: Env + ?Sized> TransferPolicy<'a, E> {
+    /// Builds the policy for `env` with `cache` protection.
+    ///
+    /// For example, `TransferPolicy::new(&mock_env, CacheProtection::Attached)`
+    /// protects a verified mount while expanding `~/` through `mock_env`.
+    pub const fn new(env: &'a E, cache: CacheProtection) -> Self { Self { env, cache } }
+}
+
 impl Syncer<ProcessCommandRunner> {
     /// Convenience constructor that wires the real process runner.
     ///
@@ -79,9 +125,17 @@ impl<R: CommandRunner> Syncer<R> {
     /// # Errors
     ///
     /// Returns [`SyncError::InvalidConfig`] when configuration validation
-    /// fails.
+    /// fails. Returns [`SyncError::MountPathLineBreak`] when the mount path
+    /// carries a newline or carriage return: the cache-device status protocol
+    /// carries the path on one line, so either character would make every
+    /// report name a truncated path. Paths containing spaces remain valid.
     pub fn new(config: SyncConfig, runner: R) -> Result<Self, SyncError> {
         config.validate()?;
+        if config.volume_mount_path.contains(['\n', '\r']) {
+            return Err(SyncError::MountPathLineBreak {
+                field: String::from("volume_mount_path"),
+            });
+        }
         Ok(Self { config, runner })
     }
 
@@ -89,7 +143,27 @@ impl<R: CommandRunner> Syncer<R> {
     #[must_use]
     pub const fn config(&self) -> &SyncConfig { &self.config }
 
+    /// Returns a syncer with the same configuration and a different runner.
+    ///
+    /// The configuration was validated when this syncer was built, so the
+    /// replacement cannot introduce an invalid setting. A cleanup path uses
+    /// this to install a runner whose deadline differs from the workload's.
+    #[must_use]
+    pub(crate) fn with_runner<R2: CommandRunner>(&self, runner: R2) -> Syncer<R2> {
+        Syncer {
+            config: self.config.clone(),
+            runner,
+        }
+    }
+
     /// Runs git-aware rsync from `source` to the chosen destination.
+    ///
+    /// This is the generic transfer path: no cache is assumed to be attached,
+    /// so a project directory below the configured mount path transfers
+    /// normally. A run that verified an attached cache calls
+    /// [`Syncer::sync_with_env`] with a [`TransferPolicy`] naming
+    /// [`CacheProtection::Attached`] instead, which protects the mount from
+    /// `--delete`.
     ///
     /// Both paths are passed to rsync as operands after a standalone `--`
     /// terminator, so a directory whose name begins with `-` is treated as a
@@ -103,38 +177,42 @@ impl<R: CommandRunner> Syncer<R> {
     /// absent, or [`SyncError::CommandFailure`] if `rsync` returns a non-zero
     /// exit code.
     pub fn sync(&self, source: &Utf8Path, destination: &SyncDestination) -> Result<(), SyncError> {
-        self.sync_with_env(source, destination, &DefaultEnv)
+        self.sync_with_env(
+            source,
+            destination,
+            &TransferPolicy::new(&DefaultEnv, CacheProtection::Unprotected),
+        )
     }
 
-    /// Copies the workspace, reading `HOME` from `env` for the `--rsh` identity.
+    /// Copies the workspace, reading `HOME` from the policy's environment for
+    /// the `--rsh` identity.
+    ///
+    /// With [`CacheProtection::Attached`] the caller must have verified that
+    /// the cache is mounted: the mount is excluded from the transfer so
+    /// rsync's `--delete` cannot remove cache entries, and a workspace that is
+    /// the mount or sits inside it is refused. With
+    /// [`CacheProtection::Unprotected`] a project directory below the mount
+    /// path transfers normally.
     ///
     /// # Errors
     ///
-    /// Returns the same failures as [`Syncer::sync`].
-    pub fn sync_with_env(
+    /// Returns the same failures as [`Syncer::sync`], and
+    /// [`SyncError::WorkspaceInsideCache`] when the cache is attached and the
+    /// destination is at or below the cache mount.
+    pub fn sync_with_env<E: Env + ?Sized>(
         &self,
         source: &Utf8Path,
         destination: &SyncDestination,
-        env: &(impl Env + ?Sized),
+        policy: &TransferPolicy<'_, E>,
     ) -> Result<(), SyncError> {
-        let args = self.build_rsync_args(source, destination, env)?;
-        let output = self.runner.run(&self.config.rsync_bin, &args)?;
-        if output.is_success() {
-            return Ok(());
-        }
-
-        let status_text = output
-            .code
-            .map_or_else(|| String::from("unknown"), |code| code.to_string());
-        Err(SyncError::CommandFailure {
-            program: self.config.rsync_bin.clone(),
-            status: output.code,
-            status_text,
-            stderr: output.stderr,
-        })
+        self.sync_with_state(source, destination, &policy.cache.state(policy.env))
     }
 
     /// Performs a sync followed by execution of `remote_command` via SSH.
+    ///
+    /// The sync uses the generic no-cache path. A caller with a verified cache
+    /// calls [`Syncer::sync_with_env`] with a [`TransferPolicy`] naming
+    /// [`CacheProtection::Attached`] itself before running the command.
     ///
     /// # Errors
     ///
@@ -193,58 +271,9 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
-        let remote_cmd_wrapped = self.build_remote_command(remote_command);
+        let remote_cmd_wrapped =
+            self.build_remote_command(remote_command, &CacheRouting::Unconfigured);
         self.run_remote_raw_with_env(networking, &remote_cmd_wrapped, env)
-    }
-
-    /// Builds the rsync argument list for one transfer.
-    fn build_rsync_args(
-        &self,
-        source: &Utf8Path,
-        destination: &SyncDestination,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<OsString>, SyncError> {
-        if !source.is_dir() {
-            return Err(SyncError::MissingSource {
-                path: source.to_path_buf(),
-            });
-        }
-
-        let mut args = vec![
-            OsString::from("-az"),
-            OsString::from("--delete"),
-            OsString::from("--filter=:- .gitignore"),
-            OsString::from("--exclude"),
-            OsString::from(".git/"),
-        ];
-
-        // `--` must follow every option and option value: an earlier
-        // terminator would make rsync read the remaining flags as operands.
-        // It must also immediately precede the paths, because a source or
-        // destination that begins with `-` would otherwise be parsed as an
-        // option.
-        match destination {
-            SyncDestination::Remote {
-                user,
-                host,
-                port,
-                path,
-            } => {
-                let remote_shell = self.build_remote_shell(*port, env)?;
-                args.push(OsString::from("--rsh"));
-                args.push(OsString::from(remote_shell));
-                args.push(OsString::from("--"));
-                args.push(OsString::from(format!("{source}/")));
-                args.push(OsString::from(format!("{user}@{host}:{path}")));
-            }
-            SyncDestination::Local { path } => {
-                args.push(OsString::from("--"));
-                args.push(OsString::from(format!("{source}/")));
-                args.push(OsString::from(path));
-            }
-        }
-
-        Ok(args)
     }
 
     /// Builds the `ssh` argument list for one remote command.
@@ -305,6 +334,18 @@ impl<R: CommandRunner> Syncer<R> {
             args.push(OsString::from("BatchMode=yes"));
         }
 
+        // Bound an unresponsive peer: a dead session is noticed within three
+        // keepalive intervals instead of hanging the readiness or cloud-init
+        // probe past its deadline.
+        for option in [
+            String::from("ConnectTimeout=15"),
+            String::from("ServerAliveInterval=15"),
+            String::from("ServerAliveCountMax=3"),
+        ] {
+            args.push(OsString::from("-o"));
+            args.push(OsString::from(option));
+        }
+
         if !self.config.ssh_strict_host_key_checking {
             args.push(OsString::from("-o"));
             args.push(OsString::from("StrictHostKeyChecking=no"));
@@ -321,41 +362,9 @@ impl<R: CommandRunner> Syncer<R> {
         Ok(args)
     }
 
-    /// Builds the `--rsh` value rsync uses to reach the instance.
-    ///
-    /// The remote shell is one command string, so it shares the option set
-    /// `ssh` itself receives rather than growing a second copy of it; the
-    /// identity flag is therefore expanded here exactly as it is for `ssh`.
-    ///
-    /// Every token is encoded with rsync's own remote-shell quoting rather
-    /// than joined with bare spaces. Joining raw tokens let a configured path
-    /// containing a space, or option syntax such as `-o ProxyCommand=...`,
-    /// split into extra arguments to the transport. That is CWE-88 argument
-    /// injection, reported as finding `3d77f6d0-63ec-4c78-a288-f4a0e6ecdd01`
-    /// in issue #189. The direct SSH path already passes each option as its
-    /// own argument, so both paths deliver the same argv after decoding.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::HomeUnavailable`] for the same reason as
-    /// [`Syncer::common_ssh_options`], because this delegates to it.
-    fn build_remote_shell(
-        &self,
-        port: u16,
-        env: &(impl Env + ?Sized),
-    ) -> Result<String, SyncError> {
-        let mut tokens = vec![self.config.ssh_bin.clone()];
-        tokens.extend(
-            self.common_ssh_options(port, env)?
-                .iter()
-                .map(|arg| arg.to_string_lossy().into_owned()),
-        );
-        Ok(util::encode_remote_shell(&tokens))
-    }
-
     /// Wraps `remote_command` in the configured shell invocation.
-    fn build_remote_command(&self, remote_command: &str) -> String {
-        remote_command::build_remote_command(&self.config, remote_command)
+    fn build_remote_command(&self, remote_command: &str, routing: &CacheRouting) -> String {
+        remote_command::build_remote_command(&self.config, remote_command, routing)
     }
 }
 

@@ -14,11 +14,13 @@ use super::super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     boot_volume::{BootVolumePlan, ImageStorage},
-    scaleway::lifecycle::{
-        boot_plan::{ImageFacts, Resolution, resolve_boot_volume},
-        create::CreatedServer,
+    scaleway::{
+        lifecycle::{
+            boot_plan::{ImageFacts, Resolution, resolve_boot_volume},
+            create::CreatedServer,
+        },
+        volume::{ExpectedVolumeMap, ServerVolumeEntry, has_usable_root},
     },
-    teardown::append_teardown_note,
 };
 
 /// A resolved boot plan together with the image it was resolved against.
@@ -64,6 +66,45 @@ pub(in crate::scaleway) struct CreateFailure {
     /// failure that leaves the cache attached, or that cannot prove it is
     /// detached, must not be followed by a delete.
     pub(in crate::scaleway) keep_server: bool,
+}
+
+/// Builds the expected volume map from a server the provider reported.
+///
+/// The create and get responses carry each entry's identifier and, when the
+/// provider sends it, type. Comparing those before and after an attachment
+/// proves the request added the cache without replacing or dropping an
+/// unrelated volume.
+///
+/// For example, a server with only its root sends a map with one entry, while
+/// a server reporting no `volumes` object yields an empty map rather than an
+/// error.
+///
+/// # Errors
+///
+/// Returns the decoding failure for an entry that does not carry the
+/// identifier this backend reads. An entry is decoded only when a caller
+/// builds this map, so an unfamiliar shape cannot fail the create response
+/// itself; once the map is needed for verification, an unreadable entry is
+/// refused rather than silently dropped.
+pub(in crate::scaleway) fn expected_map(
+    server: &CreatedServer,
+) -> Result<ExpectedVolumeMap, String> {
+    let Some(volumes) = server.volumes.as_ref() else {
+        return Ok(ExpectedVolumeMap::new());
+    };
+    volumes
+        .iter()
+        .map(|(index, raw)| {
+            serde_json::from_value::<ServerVolumeEntry>(raw.clone())
+                .map(|entry| (index.clone(), entry))
+                .map_err(|error| {
+                    format!(
+                        "instance {} volume {index} could not be decoded: {error}",
+                        server.id
+                    )
+                })
+        })
+        .collect()
 }
 
 impl ScalewayBackend {
@@ -179,30 +220,8 @@ impl ScalewayBackend {
             .map_err(|error| fail(error, &handle))?;
         handle.boot_volume = Some(allocation);
 
-        if let Some(cache_volume_id) = request.volume_id.as_deref() {
-            let root = handle
-                .boot_volume
-                .as_ref()
-                .map(|record| record.root.clone())
-                .ok_or_else(|| {
-                    fail(
-                        ScalewayBackendError::VolumeNotFound {
-                            volume_id: String::from("0"),
-                            zone: request.zone.clone(),
-                        },
-                        &handle,
-                    )
-                })?;
-            Self::validate_cache_volume_id(cache_volume_id, &root.id, &handle)
-                .map_err(|error| fail(error, &handle))?;
-            if let Err(attach_error) = self.attach_volume(&handle, cache_volume_id, &root).await {
-                return Err(Self::classify_attachment_failure(
-                    &handle,
-                    cache_volume_id,
-                    attach_error,
-                ));
-            }
-        }
+        self.attach_cache_before_power_on(&handle, server, request)
+            .await?;
 
         let zone = crate::scaleway::types::Zone::from(request.zone.as_str());
         if let Err(power_error) = self.power_on_if_needed(&zone, &server.snapshot_ref()).await {
@@ -234,94 +253,69 @@ impl ScalewayBackend {
         Ok(handle)
     }
 
-    /// Decides whether the server may be destroyed after an attachment
-    /// failure.
+    /// Attaches the configured cache after the root has been verified.
     ///
-    /// Only a client error proves the PATCH did not apply: the provider
-    /// rejected the request outright. A server error or a transport failure
-    /// leaves the outcome unknown — a proxy can report 5xx after the provider
-    /// acted, and a timed-out request can still commit after any read-back — so
-    /// the server is kept and named in the error instead. Destroying it could
-    /// delete the cache the retention exists to protect.
-    pub(in crate::scaleway) fn classify_attachment_failure(
+    /// The expected map is the one the create response reported, so the
+    /// attachment is verified against what was actually bought. A 4xx
+    /// rejection leaves the server deletable; any other failure is classified
+    /// by [`Self::classify_attachment_failure`].
+    async fn attach_cache_before_power_on(
+        &self,
         handle: &InstanceHandle,
-        cache_volume_id: &str,
-        attach_error: ScalewayBackendError,
-    ) -> Box<CreateFailure> {
-        let rejected = matches!(
-            attach_error,
-            ScalewayBackendError::VolumeAttachmentFailed { status, .. }
-                if (400..500).contains(&status)
-        );
-        if rejected {
-            return Box::new(CreateFailure {
-                error: attach_error,
+        server: &CreatedServer,
+        request: &InstanceRequest,
+    ) -> Result<(), Box<CreateFailure>> {
+        let Some(cache_volume_id) = request.volume_id.as_deref() else {
+            return Ok(());
+        };
+        let fail = |error: ScalewayBackendError| {
+            Box::new(CreateFailure {
+                error,
                 handle: handle.clone(),
                 keep_server: false,
-            });
+            })
+        };
+        let root = handle
+            .boot_volume
+            .as_ref()
+            .map(|record| record.root.clone())
+            .ok_or_else(|| {
+                fail(ScalewayBackendError::VolumeNotFound {
+                    volume_id: String::from("0"),
+                    zone: request.zone.clone(),
+                })
+            })?;
+        Self::validate_cache_volume_id(cache_volume_id, &root.id, handle).map_err(fail)?;
+        let expected = expected_map(server).map_err(|message| {
+            fail(ScalewayBackendError::VolumeAttachmentFailed {
+                volume_id: cache_volume_id.to_owned(),
+                instance_id: handle.id.clone(),
+                status: 0,
+                message,
+            })
+        })?;
+        // The detach path requires index "0" to survive, so the create path
+        // must attach only when that entry names the root just captured. A
+        // boot-flagged entry at another index would otherwise be accepted by
+        // the create response and by attachment verification, yet leave a
+        // later detach refusing the server it cannot verify.
+        let root_at_zero = expected
+            .get("0")
+            .is_some_and(|entry| entry.id.trim() == root.id.trim());
+        if !root_at_zero || !has_usable_root(&expected, cache_volume_id) {
+            return Err(fail(ScalewayBackendError::VolumeAttachmentFailed {
+                volume_id: cache_volume_id.to_owned(),
+                instance_id: handle.id.clone(),
+                status: 0,
+                message: concat!(
+                    "the create response did not identify the captured root volume at index 0, ",
+                    "so the cache could not be attached safely"
+                )
+                .to_owned(),
+            }));
         }
-
-        Box::new(CreateFailure {
-            error: ScalewayBackendError::CreateCleanupFailed {
-                message: format!(
-                    "{attach_error} (the cache volume {cache_volume_id} may be attached; \
-                     instance {} in zone {} was left running rather than risk deleting \
-                     the cache)",
-                    handle.id, handle.zone
-                ),
-                source: Box::new(attach_error),
-            },
-            handle: handle.clone(),
-            keep_server: true,
-        })
-    }
-
-    /// Destroys the instance after a failed create and returns the original
-    /// error, with the teardown outcome appended only when that also failed.
-    ///
-    /// The original error is preserved as the source of the combined error, so
-    /// a caller can still classify it while the message carries both outcomes.
-    ///
-    /// For example, a root-volume mismatch whose cleanup succeeded returns the
-    /// mismatch unchanged, while one whose cleanup failed appends
-    /// `(teardown also failed: ...)`.
-    pub(in crate::scaleway) async fn clean_up_after_failed_create(
-        &self,
-        failure: Box<CreateFailure>,
-    ) -> ScalewayBackendError {
-        let CreateFailure {
-            error,
-            handle,
-            keep_server,
-        } = *failure;
-        if keep_server {
-            return ScalewayBackendError::CreateCleanupFailed {
-                message: format!(
-                    "{error} (instance {} in zone {} was left running because the cache \
-                     volume may still be attached)",
-                    handle.id, handle.zone
-                ),
-                source: Box::new(error),
-            };
-        }
-        match self.destroy_for_cleanup(&handle).await {
-            Ok(()) => error,
-            Err(teardown_error) => ScalewayBackendError::CreateCleanupFailed {
-                message: append_teardown_note(error.to_string(), Some(&teardown_error)),
-                source: Box::new(error),
-            },
-        }
-    }
-
-    /// Deletes the instance without waiting for its disappearance.
-    ///
-    /// A create that failed part-way has no readiness contract to honour, so
-    /// this makes the single delete call rather than the full `destroy`
-    /// sequence. The janitor still sweeps anything a failed call leaves.
-    async fn destroy_for_cleanup(
-        &self,
-        handle: &InstanceHandle,
-    ) -> Result<(), ScalewayBackendError> {
-        self.delete_instance(handle).await
+        self.attach_volume(handle, cache_volume_id, &expected)
+            .await
+            .map_err(|error| Self::classify_attachment_failure(handle, cache_volume_id, error))
     }
 }

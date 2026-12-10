@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::oneshot,
     task::JoinHandle,
 };
 
@@ -24,6 +25,7 @@ pub(super) struct StubApi {
     /// volume after the create response reaches the same stub without a second
     /// listener.
     pub(super) block_base_url: String,
+    stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<Result<Vec<String>>>,
 }
 
@@ -61,38 +63,35 @@ impl StubApi {
     /// Starts a loopback API returning each scripted response in order.
     ///
     /// For example, two empty-list replies serve exactly two requests, whose
-    /// complete request text is returned by `finish` for assertions.
+    /// complete request text is returned by `finish` for assertions. The
+    /// listener keeps accepting after the script is exhausted so a request
+    /// sent by a buggy cleanup path is recorded and fails the test instead of
+    /// being silently refused.
     pub(super) async fn start(replies: Vec<Reply>) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        let task = tokio::spawn(async move {
-            let mut requests = Vec::new();
-            for reply in replies {
-                let (mut stream, _) = listener.accept().await?;
-                requests.push(read_request(&mut stream).await?);
-                let response = format!(
-                    "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    reply.status,
-                    reply.body.len() + reply.withheld,
-                    reply.body,
-                );
-                stream.write_all(response.as_bytes()).await?;
-                stream.shutdown().await?;
-            }
-            Ok(requests)
-        });
+        let (stop, stop_rx) = oneshot::channel();
+        let task = tokio::spawn(serve(listener, replies, stop_rx));
         Ok(Self {
             base_url: format!("http://{address}/instance/v1"),
             block_base_url: format!("http://{address}/block/v1"),
+            stop: Some(stop),
             task,
         })
     }
 
-    /// Waits for all exchanges, failing if a production call was skipped.
+    /// Stops the stub and returns the captured requests.
     ///
-    /// For example, a script expecting DELETE followed by GET fails after two
-    /// seconds if teardown incorrectly returns before its GET request.
-    pub(super) async fn finish(self) -> Result<Vec<String>> {
+    /// # Errors
+    ///
+    /// Fails when a scripted reply was not consumed, or when the lifecycle sent
+    /// a request after the script ended. Both mean the production path differs
+    /// from the script the test wrote.
+    pub(super) async fn finish(mut self) -> Result<Vec<String>> {
+        if let Some(stop) = self.stop.take() {
+            // The receiver is gone only when the stub task already finished.
+            let _sent = stop.send(());
+        }
         tokio::time::timeout(Duration::from_secs(2), self.task)
             .await
             .context("lifecycle did not consume the HTTP script")?
@@ -100,14 +99,95 @@ impl StubApi {
     }
 }
 
+/// Serves the script, then records any further request until stopped.
+async fn serve(
+    listener: TcpListener,
+    replies: Vec<Reply>,
+    stop: oneshot::Receiver<()>,
+) -> Result<Vec<String>> {
+    tokio::pin!(stop);
+    let mut requests = Vec::new();
+    for reply in replies {
+        let Some(mut stream) = next_stream(&listener, &mut stop).await? else {
+            bail!("lifecycle did not consume the HTTP script");
+        };
+        let request = read_request(&mut stream).await?;
+        write_reply(&mut stream, &reply, &request).await?;
+        requests.push(request);
+    }
+    if let Some(mut stream) = next_stream(&listener, &mut stop).await? {
+        let request = read_request(&mut stream).await?;
+        write_reply(&mut stream, &Reply::new(500, String::from("{}")), &request).await?;
+        bail!("lifecycle sent a request after the script ended: {request}");
+    }
+    Ok(requests)
+}
+
+/// Waits for the next connection, or for the caller to stop the stub.
+async fn next_stream(
+    listener: &TcpListener,
+    stop: &mut std::pin::Pin<&mut oneshot::Receiver<()>>,
+) -> Result<Option<TcpStream>> {
+    tokio::select! {
+        biased;
+        accepted = listener.accept() => {
+            let (stream, _) = accepted?;
+            Ok(Some(stream))
+        }
+        _ = &mut **stop => Ok(None),
+    }
+}
+
+/// Replaces `{{name}}` and `{{tag}}` with the request's query values.
+///
+/// A reply that has to echo a value the test cannot know in advance, such as a
+/// generated server name or an attempt tag, uses the placeholder instead of a
+/// copied fixture.
+fn substitute_request(body: &str, request: &str) -> String {
+    if !body.contains("{{name}}") && !body.contains("{{tag}}") {
+        return body.to_owned();
+    }
+    let url = request
+        .split_whitespace()
+        .nth(1)
+        .and_then(|target| reqwest::Url::parse(&format!("http://localhost{target}")).ok());
+    let query = |key: &str| {
+        url.as_ref()
+            .and_then(|parsed| {
+                parsed
+                    .query_pairs()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.into_owned())
+            })
+            .unwrap_or_default()
+    };
+    body.replace("{{name}}", &query("name"))
+        .replace("{{tag}}", &query("tags"))
+}
+
+/// Writes one scripted response and closes the connection.
+async fn write_reply(stream: &mut TcpStream, reply: &Reply, request: &str) -> Result<()> {
+    let body = substitute_request(&reply.body, request);
+    let response = format!(
+        "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        reply.status,
+        body.len() + reply.withheld,
+        body,
+    );
+    stream.write_all(response.as_bytes()).await?;
+    stream.shutdown().await?;
+    Ok(())
+}
+
 /// Runs `call` against a loopback API scripting `replies` in order.
 ///
-/// The backend is pointed at the stub before `call` runs, so a wrapper that
-/// formats its URL from `instance_api_base` reaches the stub while one that
-/// hard-codes the production host fails to connect. Both the call's result and
-/// the captured requests are returned, letting each suite assert on what the
-/// provider would have received. For example, a single 200 reply around an
-/// attachment yields one captured PATCH request and `Ok(())`.
+/// The backend is pointed at the stub's Instances and Block Storage bases
+/// before `call` runs, so a wrapper that formats its URL from either field
+/// reaches the stub while one that hard-codes the production host fails to
+/// connect. Both the call's result and the captured requests are returned,
+/// letting each suite assert on what the provider would have received. For
+/// example, a tier listing followed by a 200 create yields two captured
+/// requests and `Ok(handle)`.
 pub(super) async fn with_stub<T, F>(
     mut backend: ScalewayBackend,
     replies: Vec<Reply>,

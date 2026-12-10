@@ -17,7 +17,7 @@ fn loaded_request_with_environment(
 ) -> Result<mriya::InitRequest, StepError> {
     use std::sync::Arc;
 
-    use mriya::{InitConfig, ScalewayConfig, request_from_loaded_config};
+    use mriya::{ScalewayConfig, request_from_loaded_config};
     use ortho_config::{MapEnv, OrthoConfig as _};
 
     let tmp = tempfile::TempDir::new().map_err(|err| StepError::Assertion(err.to_string()))?;
@@ -47,7 +47,7 @@ fn loaded_request_with_environment(
     request_from_loaded_config(
         mriya::InitRequestInputs {
             scaleway: &scaleway,
-            init_config: &InitConfig { volume_size_gb: 20 },
+            init_config: &init_config(),
             project_name: "project",
             overwrite_existing_volume_id: true,
         },
@@ -57,16 +57,22 @@ fn loaded_request_with_environment(
 }
 
 /// The init configuration every connected case uses.
-const INIT_CONFIG: mriya::InitConfig = mriya::InitConfig { volume_size_gb: 20 };
+fn init_config() -> mriya::InitConfig {
+    mriya::InitConfig {
+        volume_size_gb: 20,
+        ..mriya::InitConfig::default()
+    }
+}
 
 /// Builds the loaded-configuration inputs a request constructor takes.
-fn request_inputs(
-    scaleway: &mriya::ScalewayConfig,
+fn request_inputs<'a>(
+    scaleway: &'a mriya::ScalewayConfig,
+    init_config: &'a mriya::InitConfig,
     overwrite_existing_volume_id: bool,
-) -> mriya::InitRequestInputs<'_> {
+) -> mriya::InitRequestInputs<'a> {
     mriya::InitRequestInputs {
         scaleway,
-        init_config: &INIT_CONFIG,
+        init_config,
         project_name: "project",
         overwrite_existing_volume_id,
     }
@@ -100,7 +106,7 @@ fn init_refuses_an_environment_volume_id(
     use mriya::InitError;
 
     use super::{
-        memory_config_store::MemoryConfigStore,
+        config_store_double::MemoryConfigStore,
         test_doubles::ScriptedVolumeBackend,
         test_helpers::InitTestError,
     };
@@ -159,14 +165,14 @@ fn orchestrator_with_store(
         InitOrchestrator<
             super::test_doubles::ScriptedVolumeBackend,
             mriya::test_support::ScriptedRunner,
-            super::memory_config_store::MemoryConfigStore,
+            super::config_store_double::MemoryConfigStore,
         >,
         super::test_doubles::ScriptedVolumeBackend,
     ),
     StepError,
 > {
     use super::{
-        memory_config_store::MemoryConfigStore,
+        config_store_double::MemoryConfigStore,
         test_doubles::ScriptedVolumeBackend,
         test_helpers::InitTestError,
     };
@@ -232,7 +238,7 @@ fn file_source_refuses_without_force_when_the_store_is_empty() -> Result<(), Ste
 
     let scaleway = scaleway_with_volume_id(Some("inherited-volume"));
     let request = InitRequest::from_config_with_source(
-        request_inputs(&scaleway, false),
+        request_inputs(&scaleway, &init_config(), false),
         VolumeIdSource::None,
     )
     .map_err(|err| StepError::Assertion(err.to_string()))?;
@@ -261,9 +267,11 @@ fn environment_source_refuses_with_force_through_the_public_constructor() -> Res
     use mriya::{InitRequest, VolumeIdSource};
 
     let scaleway = scaleway_with_volume_id(None);
-    let configured =
-        InitRequest::from_config_with_source(request_inputs(&scaleway, true), VolumeIdSource::None)
-            .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let configured = InitRequest::from_config_with_source(
+        request_inputs(&scaleway, &init_config(), true),
+        VolumeIdSource::None,
+    )
+    .map_err(|err| StepError::Assertion(err.to_string()))?;
     let request = InitRequest::new(
         configured.volume.clone(),
         configured.instance_request.clone(),
@@ -300,9 +308,11 @@ fn file_source_without_a_configured_id_is_refused_before_creating_anything(
     use mriya::{InitError, InitRequest, VolumeIdSource};
 
     let scaleway = scaleway_with_volume_id(None);
-    let parts =
-        InitRequest::from_config_with_source(request_inputs(&scaleway, true), VolumeIdSource::None)
-            .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let parts = InitRequest::from_config_with_source(
+        request_inputs(&scaleway, &init_config(), true),
+        VolumeIdSource::None,
+    )
+    .map_err(|err| StepError::Assertion(err.to_string()))?;
     let request = InitRequest::new(
         parts.volume,
         parts.instance_request,
@@ -326,13 +336,7 @@ fn file_source_without_a_configured_id_is_refused_before_creating_anything(
 fn inherited_file_id_is_refused_through_the_composition_path() -> Result<(), StepError> {
     use std::sync::Arc;
 
-    use mriya::{
-        InitConfig,
-        InitError,
-        ScalewayConfig,
-        VolumeIdSource,
-        request_from_loaded_config,
-    };
+    use mriya::{InitError, ScalewayConfig, VolumeIdSource, request_from_loaded_config};
     use ortho_config::{MapEnv, OrthoConfig as _};
 
     let tmp = tempfile::TempDir::new().map_err(|err| StepError::Assertion(err.to_string()))?;
@@ -362,7 +366,7 @@ fn inherited_file_id_is_refused_through_the_composition_path() -> Result<(), Ste
     let request = request_from_loaded_config(
         mriya::InitRequestInputs {
             scaleway: &scaleway,
-            init_config: &InitConfig { volume_size_gb: 20 },
+            init_config: &init_config(),
             project_name: "project",
             overwrite_existing_volume_id: false,
         },

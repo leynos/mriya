@@ -3,6 +3,7 @@
 //! The test suite is split across focused submodules to keep individual files
 //! below the 400-line guideline while remaining easy to navigate.
 
+mod cache_command;
 mod config;
 pub(super) mod fixtures;
 #[cfg(unix)]

@@ -72,6 +72,7 @@ extend-ignore-re = [
     "\\bcompiler-artifact\\b",
     "\\binstall-mold\\b",
     "\\bld\\.mold\\b",
+    "\\bmke2fs\\b",
     "\\bmold (?:\\{version\\}|\\{pin\\}|\\d+\\.\\d+\\.\\d+) \\(compatible with GNU ld\\)",
     "\\bmold --version\\b",
     "\\bmold-(?:\\d|\\$version|\\{VERSION\\}|\\{\\}|<version>)",

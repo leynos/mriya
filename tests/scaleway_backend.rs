@@ -76,7 +76,35 @@ fn scaleway_backend(scaleway_config: Option<ScalewayConfig>) -> Option<ScalewayB
 
 #[fixture]
 fn base_request(scaleway_config: Option<ScalewayConfig>) -> Option<InstanceRequest> {
-    scaleway_config.and_then(|cfg| cfg.as_request().ok())
+    scaleway_config
+        .and_then(|cfg| cfg.as_request().ok())
+        .map(|mut request| {
+            // This suite deletes servers with `Backend::destroy`, which does
+            // not detach a cache. A configured cache must not ride along.
+            request.volume_id = None;
+            request
+        })
+}
+
+#[test]
+fn live_test_requests_never_attach_a_configured_cache() {
+    let config = ScalewayConfig {
+        access_key: None,
+        secret_key: String::from("dummy"),
+        default_organization_id: None,
+        default_project_id: String::from("11111111-2222-3333-4444-555555555555"),
+        default_zone: String::from("fr-par-1"),
+        default_instance_type: String::from("DEV1-S"),
+        default_image: String::from("Ubuntu 24.04 Noble Numbat"),
+        default_architecture: String::from("x86_64"),
+        default_volume_id: Some(String::from("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")),
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
+        cloud_init_user_data: None,
+        cloud_init_user_data_file: None,
+    };
+    let request = base_request(Some(config)).expect("a request should be built");
+    assert!(request.volume_id.is_none());
 }
 
 fn provision_and_cleanup(

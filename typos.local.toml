@@ -12,6 +12,8 @@ accepted = []
 
 [patterns]
 ignore = [
+  # e2fsprogs' mkfs front-end is named `mke2fs`; the tool name is not a typo.
+  '\bmke2fs\b',
   # Cargo JSON uses this exact external protocol identifier, quoted or in a code span.
   '\bcompiler-artifact\b',
   # `mold` is the linker's name, not a misspelling of `mould`. Exempt only the

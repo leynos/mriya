@@ -1,0 +1,91 @@
+//! File-backed volume-ID resolution for the configuration loader.
+
+use super::{ConfigError, ConfigStore, ConfigStoreError, ScalewayConfig, VOLUME_ID_ENV_VAR};
+use crate::ConfigWriter;
+
+/// Reports whether the loader's environment layer supplies a volume ID.
+///
+/// The loader matches its environment keys case-insensitively, so the
+/// lowercase `scw_default_volume_id` overrides the file just as the uppercase
+/// spelling does. Both spellings are checked with `Env::raw`; enumerating the
+/// environment would panic on a non-Unicode value such as an undecodable
+/// `HOME`, which the configuration loader must report rather than abort on.
+fn environment_sets_volume_id(env: &impl mockable::Env) -> bool {
+    env.raw(VOLUME_ID_ENV_VAR).is_ok() || env.raw("scw_default_volume_id").is_ok()
+}
+
+/// Reports whether the merged loader already supplied a usable volume ID.
+fn loader_supplied_volume_id(
+    config: &ScalewayConfig,
+    env: &impl mockable::Env,
+    cli_supplied: bool,
+) -> bool {
+    cli_supplied
+        || environment_sets_volume_id(env)
+        || config
+            .default_volume_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+}
+
+impl ScalewayConfig {
+    /// Applies the volume ID from the documented `[scaleway]` table.
+    ///
+    /// The derived loader merges the file at its root and does not read TOML
+    /// sections (issue #195). A root-level `default_volume_id` is therefore
+    /// visible to the loader while a value an earlier release wrote under
+    /// `[scaleway]` is not. The store prefers a usable root-level value and
+    /// falls back to the legacy section, so an earlier release's ID is still
+    /// honoured when the root holds none. An environment or CLI value keeps
+    /// the loader's precedence over both.
+    ///
+    /// A `cli_supplied` value is kept as-is: the derived loader has already
+    /// merged an explicit `--default-volume-id` above the environment and file
+    /// values, so applying the section here would silently replace the
+    /// caller's choice. Passing `true` with a value the loader did not derive
+    /// from that flag is therefore not meaningful.
+    ///
+    /// A YAML or JSON5 file is reported as [`ConfigStoreError::UnsupportedFormat`]
+    /// because the store edits TOML only. That is not a load failure: the
+    /// derived loader has already read the root-level value from those formats,
+    /// so the lookup contributes nothing and the configuration still loads.
+    ///
+    /// # Parameters
+    ///
+    /// - `store`: configuration store that reads the root-level and legacy volume IDs.
+    /// - `env`: environment lookup used to detect the documented `SCW_DEFAULT_VOLUME_ID` override.
+    /// - `cli_supplied`: whether the derived loader took the value from an explicit
+    ///   `--default-volume-id` flag.
+    ///
+    /// # Returns
+    ///
+    /// The updated configuration. An explicit CLI value is kept as-is, and the
+    /// legacy section is consulted only when the merged configuration holds no
+    /// usable root-level ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError::Parse`] when the configuration file cannot be
+    /// read or parsed.
+    pub fn with_file_volume_id(
+        mut self,
+        store: &ConfigStore,
+        env: &impl mockable::Env,
+        cli_supplied: bool,
+    ) -> Result<Self, ConfigError> {
+        if loader_supplied_volume_id(&self, env, cli_supplied) {
+            return Ok(self);
+        }
+        let file_volume_id = store
+            .current_volume_id()
+            .or_else(|err| match err {
+                ConfigStoreError::UnsupportedFormat { .. } => Ok(None),
+                other => Err(other),
+            })
+            .map_err(|err| ConfigError::Parse(err.to_string()))?;
+        if let Some(volume_id) = file_volume_id {
+            self.default_volume_id = Some(volume_id);
+        }
+        Ok(self)
+    }
+}

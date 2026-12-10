@@ -54,8 +54,11 @@ pub(super) enum BoundedOutcome {
 ///
 /// The body is bounded by the declared deadline alone, so a provisioning or
 /// readiness call cannot consume the teardown grace. Teardown receives the
-/// grace as its own bound. A body that overruns is abandoned to the
-/// campaign-tagged reconciliation sweep.
+/// grace as its own bound, including the guest unmount: the syncer used for
+/// cleanup is rebuilt around the grace deadline, because a runner bounded by
+/// the work deadline would refuse to spawn an unmount that starts after it. A
+/// body that overruns is abandoned to the campaign-tagged reconciliation
+/// sweep.
 pub(super) fn run_bounded(
     runtime: &tokio::runtime::Runtime,
     call: &AttemptCall<'_>,
@@ -80,7 +83,15 @@ pub(super) fn run_bounded(
         .unwrap_or(call.deadline);
     let grace = teardown_deadline.saturating_duration_since(Instant::now());
     match runtime.block_on(async {
-        tokio::time::timeout(grace, call.orchestrator.teardown_observed(handle)).await
+        tokio::time::timeout(
+            grace,
+            call.orchestrator.teardown_observed_until(
+                handle,
+                call.request.volume_id.as_deref(),
+                teardown_deadline,
+            ),
+        )
+        .await
     }) {
         Ok(Ok(())) => Ok(observed),
         Ok(Err(err)) => Err(BoundedOutcome::TeardownFailed {

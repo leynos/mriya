@@ -2,24 +2,19 @@
 
 use std::time::Duration;
 
-use mriya::{AccessReadiness, InitError, InitOrchestrator, VolumeIdSource, sync::Syncer};
+use mriya::{AccessReadiness, InitOrchestrator, VolumeIdSource, sync::Syncer};
 use rstest_bdd_macros::{given, when};
 use tokio::runtime::Runtime;
 
+pub(super) use super::then_steps::assert_counter_condition;
 use super::{
-    memory_config_store::MemoryConfigStore,
-    test_helpers::{
-        InitContext,
-        InitContextResult,
-        InitFailure,
-        InitFailureKind,
-        InitResult,
-        InitTestError,
-    },
+    config_store_double::MemoryConfigStore,
+    failure_kind::map_failure_kind,
+    test_helpers::{InitContext, InitContextResult, InitFailure, InitResult, InitTestError},
 };
 
 #[derive(Debug, thiserror::Error)]
-pub enum StepError {
+pub(super) enum StepError {
     #[error(transparent)]
     Setup(#[from] InitTestError),
     #[error("assertion failed: {0}")]
@@ -37,7 +32,11 @@ fn formatter_succeeds(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
     let init_context = init_context_result?;
-    init_context.runner.push_success();
+    init_context.runner.push_output(
+        Some(0),
+        "MRIYA_CACHE_STATUS=formatted DEVICE=/dev/sdb\n",
+        "",
+    );
     Ok(Ok(init_context))
 }
 
@@ -69,12 +68,21 @@ fn volume_creation_fails(
     Ok(Ok(init_context))
 }
 
-#[given("instance provisioning fails")]
-fn instance_provisioning_fails(
+#[given("volume readiness fails")]
+fn volume_readiness_fails(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
     let init_context = init_context_result?;
-    init_context.backend.fail_provision();
+    init_context.backend.fail_volume_ready();
+    Ok(Ok(init_context))
+}
+
+#[given("volume deletion fails")]
+fn volume_deletion_fails(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let init_context = init_context_result?;
+    init_context.backend.fail_delete_volume();
     Ok(Ok(init_context))
 }
 
@@ -193,7 +201,7 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
     let request_clone = request.clone();
     let result = runtime.block_on(async move { orchestrator.execute(&request_clone).await });
     let outcome = match result {
-        Ok(_) => InitResult::Success,
+        Ok(_outcome) => InitResult::Success,
         Err(err) => InitResult::Failure(InitFailure {
             kind: map_failure_kind(&err),
             message: err.to_string(),
@@ -209,23 +217,4 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
         access_readiness,
         outcome: Some(outcome),
     }))
-}
-
-const fn map_failure_kind(
-    err: &InitError<super::test_doubles::ScriptedVolumeBackendError>,
-) -> InitFailureKind {
-    match err {
-        InitError::Config(_)
-        | InitError::EnvironmentVolumeIdSource { .. }
-        | InitError::BlankVolumeIdSource { .. }
-        | InitError::FileVolumeIdSourceWithoutId
-        | InitError::FileVolumeAlreadyConfigured { .. } => InitFailureKind::Config,
-        InitError::Volume(_) => InitFailureKind::Volume,
-        InitError::Provision(_) => InitFailureKind::Provision,
-        InitError::Wait { .. } | InitError::BootstrapTimeout { .. } => InitFailureKind::Wait,
-        InitError::SshReadiness { .. } => InitFailureKind::SshReadiness,
-        InitError::Format { .. } => InitFailureKind::Format,
-        InitError::Detach { .. } => InitFailureKind::Detach,
-        InitError::Teardown(_) => InitFailureKind::Teardown,
-    }
 }
