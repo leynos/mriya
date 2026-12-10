@@ -507,9 +507,11 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/scaleway/unreadable_create.rs` defines
   `UnreadableCreateResponseDetails`, the boxed payload of the
   `ScalewayBackendError::UnreadableCreateResponse` variant. It carries the
-  recovered `server_id`, `zone`, decoding `message`, optional
-  `teardown_failure`, and the decoding error as `source`, and is re-exported
-  from the crate root.
+  recovered `server_id`, `zone`, decoding `message`, a `teardown_failure` field
+  retained for rendering compatibility, and the decoding error as `source`, and
+  is re-exported from the crate root. The recovery path reports an unknown
+  allocation outcome when teardown cannot be verified rather than populating
+  that field.
 
 - `src/scaleway/boot_volume_mismatch.rs` holds `BootVolumeMismatchDetails` and
   its conversion from the domain's `BootVolumeMismatch`, moved out of
@@ -519,8 +521,14 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/scaleway/lifecycle/create_response.rs` keeps the two side-effecting
   hand-offs: `finish_create_response` for a body that was read, and
   `finish_interrupted_create_response` for a success response whose body read
-  failed part-way. Both emit one uncertain allocation before the best-effort
-  DELETE, and the error keeps the decoding failure as its source.
+  failed part-way. When an unreadable body yields a usable identifier, both
+  emit one uncertain allocation and record the recovered server, plus any root
+  volume and public address the response reports, durably through
+  `record_created_server` before rollback. The delete is followed by an
+  identity-checked `server_presence` read: a confirmed absence returns
+  `UnreadableCreateResponse` with the decoding failure as its source, while a
+  recording or verification that cannot settle the outcome marks the ledger
+  unknown and returns `AllocationOutcomeUnknown`.
 
 - `null_as_default` in `src/scaleway/lifecycle/mod.rs` is the shared serde
   helper that reads a missing or null field as its default. It is used only for

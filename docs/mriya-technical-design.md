@@ -270,8 +270,10 @@ provisioning) that will guide subsequent optimizations.
   ownership ledger as soon as the create response names them, before user-data,
   attachment, or power-on can fail. A post-POST failure then returns the
   original error, and the run's single top-level exit cleans up from the
-  ledger; nothing deletes a server from inside the create path except the
-  user-data rollback, which runs while nothing persistent is attached.
+  ledger; nothing deletes a server from inside the create path except two
+  guarded rollbacks: the user-data failure, which runs while nothing persistent
+  is attached, and the recovered identifier from an unreadable create, which
+  records the server first and verifies its absence.
 - A cache volume is recorded as retained before its attach PATCH, so a crash
   between attach and success leaves cleanup detaching and preserving it. An
   attachment failure is classified by HTTP status: a 4xx response is a
@@ -477,13 +479,18 @@ sequenceDiagram
   live verification needs only a credentialed capture, which this environment
   did not have.
 - **Allocation identity survives a parse failure:** a successful create whose
-  response cannot be decoded now returns
+  response cannot be decoded records the recovered server, plus any root volume
+  and public address the response reports, durably in the ownership ledger
+  before rollback. It then deletes the server and confirms its absence with an
+  identity-checked read. A confirmed absence returns
   `ScalewayBackendError::UnreadableCreateResponse`, carrying the recovered
-  server identifier and zone as fields alongside the best-effort teardown
-  outcome. A blank or unsafe identifier is treated as unrecoverable, so no
-  delete is aimed at a value that could name a different server. A case whose
-  response is lost entirely is reconciled by the run's allocation tag, and the
-  journal keeps the outcome unknown for `mriya recover` when that finds nothing.
+  server identifier and zone as fields; a recording or verification that cannot
+  settle the outcome marks the ledger unknown and returns
+  `ScalewayBackendError::AllocationOutcomeUnknown` instead. A blank or unsafe
+  identifier is treated as unrecoverable, so no delete is aimed at a value that
+  could name a different server. A case whose response is lost entirely is
+  reconciled by the run's allocation tag, and the journal keeps the outcome
+  unknown for `mriya recover` when that finds nothing.
 - **Deleting a running server is refused by the provider:** a live report found
   the raw `DELETE /servers/{id}` rejected with `precondition_failed` while the
   server was running. Ownership-aware cleanup therefore powers the guest off
