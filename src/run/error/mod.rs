@@ -6,19 +6,17 @@
 //! — primary error, completed remote output, and typed cleanup failure with
 //! residual resource identifiers — for the CLI to print together.
 
-use std::fmt;
-
-use camino::Utf8PathBuf;
 use thiserror::Error;
 
 use super::ObservedRun;
 pub use super::cancel_error::RunCancellation;
 use crate::{
-    cancel::Signal,
-    cleanup::CleanupFailure,
     readiness::AccessReadinessFailure,
     sync::{RemoteCommandOutput, SyncError},
 };
+
+mod cleanup_failure;
+pub use cleanup_failure::RunCleanupFailure;
 
 /// Errors surfaced while performing a remote run.
 #[derive(Debug, Error)]
@@ -116,7 +114,7 @@ where
     /// remote exit status even though the process still exits with a failure.
     /// The source is boxed because the failure may come either from the
     /// provider's destroy call or from ownership-aware cleanup, which reports
-    /// a [`CleanupFailure`] rather than a backend error.
+    /// a [`crate::cleanup::CleanupFailure`] rather than a backend error.
     #[error(
         "failed to destroy instance: {source}{status}{notes}",
         status = teardown_status_note(completed.as_deref()),
@@ -139,8 +137,9 @@ where
     /// Raised when ownership-aware cleanup cannot verify its postconditions.
     ///
     /// The wrapper is its own source, so a chain walker reaches the typed
-    /// [`CleanupFailure`] rather than stopping at the outer error. `Display`
-    /// is the wrapper's message, which already renders the primary error.
+    /// [`crate::cleanup::CleanupFailure`] rather than stopping at the outer
+    /// error. `Display` is the wrapper's message, which already renders the
+    /// primary error.
     #[error("{failure}")]
     Cleanup {
         /// Everything known when cleanup could not verify its postconditions.
@@ -204,108 +203,6 @@ where
     }
 }
 
-/// Everything known when cleanup could not verify its postconditions.
-#[derive(Debug)]
-pub struct RunCleanupFailure<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// The failure that triggered cleanup, when there was one.
-    pub primary: Option<Box<RunError<BackendError>>>,
-    /// Output of a remote command that completed before cleanup ran.
-    pub output: Option<RemoteCommandOutput>,
-    /// Typed cleanup failure, absent when a second signal interrupted cleanup.
-    pub cleanup: Option<CleanupFailure>,
-    /// Whether cleanup verified every postcondition.
-    ///
-    /// A failure that merely carries notes — a signal during cleanup, or a
-    /// journal that could not be removed — has verified cleanup, and the
-    /// message must not call it incomplete.
-    pub cleanup_verified: bool,
-    /// Journal that `mriya recover` can replay.
-    pub journal: Option<Utf8PathBuf>,
-    /// Whether a second signal stopped cleanup early.
-    pub interrupted: bool,
-    /// A signal that arrived while cleanup was running.
-    pub signal: Option<Signal>,
-    /// Non-fatal notes gathered before and during cleanup.
-    pub warnings: Vec<String>,
-}
-
-impl<BackendError> RunCleanupFailure<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// Describes the cleanup part of the failure.
-    fn cleanup_message(&self) -> String {
-        if self.interrupted {
-            return String::from(
-                "cleanup was interrupted by a second signal; run `mriya recover` to finish it",
-            );
-        }
-        if let Some(error) = self.cleanup.as_ref() {
-            return format!("cleanup failed: {error}");
-        }
-        if self.cleanup_verified {
-            return String::from("cleanup verified every postcondition");
-        }
-        String::from("cleanup did not complete")
-    }
-
-    /// Describes the remote command's status, when one ran.
-    fn output_message(&self) -> Option<String> {
-        self.output.as_ref().map(|output| {
-            output.exit_code.map_or_else(
-                || String::from("remote command terminated without an exit status"),
-                |code| format!("remote command exited with status {code}"),
-            )
-        })
-    }
-}
-
-impl<BackendError> fmt::Display for RunCleanupFailure<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut parts = Vec::new();
-        if let (true, Some(primary)) = (self.cleanup_verified, self.primary.as_deref()) {
-            parts.push(primary.to_string());
-            parts.push(self.cleanup_message());
-        } else {
-            parts.push(self.cleanup_message());
-            if let Some(primary) = self.primary.as_deref() {
-                parts.push(format!("after: {primary}"));
-            }
-        }
-        if let Some(output) = self.output_message() {
-            parts.push(output);
-        }
-        if let Some(journal) = self.journal.as_ref() {
-            parts.push(format!("journal: {journal}"));
-        }
-        if let Some(signal) = self.signal {
-            parts.push(format!("{} arrived during cleanup", signal.as_str()));
-        }
-        formatter.write_str(&parts.join("; "))?;
-        for warning in &self.warnings {
-            write!(formatter, "; note: {warning}")?;
-        }
-        Ok(())
-    }
-}
-
-impl<BackendError> std::error::Error for RunCleanupFailure<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.cleanup
-            .as_ref()
-            .map(|error| error as &(dyn std::error::Error + 'static))
-    }
-}
-
 /// Successful run result, including notes the CLI prints on standard error.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunOutcome {
@@ -347,9 +244,11 @@ fn teardown_warnings_note(warnings: &[String]) -> String {
 mod tests {
     //! Unit tests for composing the structured failure messages.
 
+    use camino::Utf8PathBuf;
     use rstest::rstest;
 
     use super::*;
+    use crate::cleanup::CleanupFailure;
 
     #[derive(Debug, thiserror::Error)]
     #[error("backend said no")]
