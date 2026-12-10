@@ -161,27 +161,6 @@ fn remote_command_exit_code(
     Ok(Ok(run_context))
 }
 
-#[given("the backend readiness wait fails")]
-fn backend_readiness_fails(
-    run_context_result: RunContextResult,
-) -> Result<RunContextResult, StepError> {
-    let run_context = run_context_result?;
-    run_context.backend.fail_on_wait();
-    Ok(Ok(run_context))
-}
-
-#[given("the remote command terminates without an exit status")]
-fn remote_command_terminates_without_status(
-    run_context_result: RunContextResult,
-) -> Result<RunContextResult, StepError> {
-    let run_context = run_context_result?;
-    // The rsync precedes the workload and still succeeds; the workload itself
-    // reports no status, as a command killed by a signal would.
-    run_context.runner.push_success();
-    run_context.runner.push_output(None, "", "");
-    Ok(Ok(run_context))
-}
-
 #[when("I orchestrate a remote run for \"{command}\"")]
 fn outcome(
     run_context_result: RunContextResult,
