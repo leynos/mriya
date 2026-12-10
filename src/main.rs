@@ -48,6 +48,9 @@ mod cli_args;
 mod main_request_tests;
 
 #[cfg(test)]
+mod main_exit_tests;
+
+#[cfg(test)]
 mod main_tests;
 
 /// Failure modes of a CLI invocation, each rendered as one line on stderr.
