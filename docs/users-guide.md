@@ -1064,6 +1064,8 @@ recovery cannot tell an interrupted allocation from a live one. Such a journal
 is kept by default with a diagnostic naming it. Confirm that no `mriya run` or
 `mriya init` owns the allocation, then replay it explicitly:
 
+<!-- tested-example: recover-force -->
+
 ```bash
 mriya recover --force
 ```
