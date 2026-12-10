@@ -195,7 +195,7 @@ jobs:
 
       - name: Build release binary
         uses: >-
-          leynos/shared-actions/.github/actions/rust-build-release@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+          leynos/shared-actions/.github/actions/rust-build-release@a84a9e93fef3e4698bc736833c0900e52a9fc3a1
         with:
           target: ${{ matrix.target }}
           bin-name: ${{ needs.metadata.outputs.bin_name }}

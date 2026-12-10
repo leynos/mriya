@@ -6,14 +6,18 @@
 //! before that cleanup runs so formatting survives, and a failure before
 //! formatting leaves the volume `Owned`, so cleanup deletes it.
 
-use std::{fmt::Display, sync::Arc};
+use std::{
+    fmt::Display,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use camino::Utf8PathBuf;
-use finish::InitContext;
+use finish::{InitContext, finish_cancelled_after, finish_failure_after_volume};
 use format::{format_failure_message, format_spawn_failure};
 use guards::{refuse_environment_source, refuse_file_source};
 use helpers::{format_command, volume_name_for_project, volume_size_bytes};
 use mockable::{DefaultEnv, Env};
+use teardown::{TeardownOutcome, TeardownScope};
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -22,6 +26,7 @@ use crate::{
     cleanup::{CleanupFailure, CleanupReport},
     config_store::{ConfigStoreError, ConfigWriter},
     ownership::ResourceLedger,
+    provisioned::{self, ProvisionedFailure, TeardownCause},
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
     sync::{CommandRunner, Syncer},
@@ -50,6 +55,8 @@ pub use request::{InitRequest, InitRequestInputs, VolumeIdSource};
 
 mod retain;
 
+mod teardown;
+
 /// Outcome returned after successfully preparing a cache volume.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitOutcome {
@@ -73,6 +80,7 @@ where
 }
 
 /// How ownership-aware cleanup ended.
+#[derive(Debug)]
 pub(super) enum CleanupOutcome {
     /// Cleanup verified every postcondition.
     Completed(CleanupReport),
@@ -80,6 +88,18 @@ pub(super) enum CleanupOutcome {
     Failed(CleanupFailure),
     /// A second signal stopped cleanup before it finished.
     Interrupted,
+}
+
+/// The helper and inputs the init work closure needs.
+struct InitWork<'a> {
+    /// The helper instance being formatted.
+    handle: &'a InstanceHandle,
+    /// The cache volume this run created.
+    volume: &'a VolumeHandle,
+    /// The run's ownership ledger.
+    ledger: &'a ResourceLedger,
+    /// Cancellation view shared with the signal listener.
+    cancellation: &'a Cancellation,
 }
 
 /// Coordinates volume creation, formatting, and configuration updates.
@@ -193,14 +213,7 @@ where
         }
 
         let volume = self.create_volume_step(&context).await?;
-
-        match self.prepare_and_format(&context, &volume).await {
-            Ok(()) => self.finish_success(&context, &volume).await,
-            Err(StepFailure::Cancelled) => Err(self.finish_cancelled(&context).await),
-            Err(StepFailure::Error(error)) => Err(self
-                .finish_failure_after_volume(&context, &volume, error)
-                .await),
-        }
+        self.prepare_and_format(&context, &volume).await
     }
 
     /// Creates the cache volume, finishing the workflow when that fails.
@@ -263,13 +276,19 @@ where
         Ok(())
     }
 
-    /// Creates the helper instance, waits for readiness, and formats the
-    /// volume.
+    /// Creates the helper instance, formats the volume, and tears the helper
+    /// down through the shared provisioned scope.
+    ///
+    /// The scope borrows the helper for the work closure and consumes it for
+    /// teardown, so every resolved outcome runs the ownership-aware cleanup
+    /// exactly once. A failed work closure is composed with the cleanup
+    /// outcome the teardown closure recorded; a successful work closure is
+    /// promoted to `Retained` and cleaned up by the teardown policy.
     async fn prepare_and_format(
         &self,
         context: &InitContext<'_>,
         volume: &VolumeHandle,
-    ) -> Result<(), StepFailure<B::Error>> {
+    ) -> Result<InitOutcome, InitError<B::Error>> {
         let InitContext {
             request,
             ledger,
@@ -284,9 +303,21 @@ where
             None => {
                 // The helper-instance POST may have reached the provider.
                 ledger.mark_outcome_unknown();
-                return Err(StepFailure::Cancelled);
+                return Err(self.finish_cancelled(context).await);
             }
-            Some(Err(error)) => return Err(StepFailure::Error(InitError::Provision(error))),
+            Some(Err(error)) => {
+                // The helper create failed after the cache volume was
+                // created, so cleanup must still run and the volume context
+                // is preserved. The failure stays a provisioning failure; it
+                // is not the volume-creation failure the earlier step reports.
+                let outcome = self.cleanup(ledger, cancellation).await;
+                return Err(finish_failure_after_volume(
+                    context,
+                    volume,
+                    InitError::Provision(error),
+                    outcome,
+                ));
+            }
             Some(Ok(handle)) => handle,
         };
 
@@ -297,7 +328,49 @@ where
             reporter.instance_created(&handle, instance_request.volume_id.as_deref());
         }
 
-        let networking = self.wait_for_ready(&handle, cancellation).await?;
+        let teardown_outcome = Mutex::new(TeardownOutcome::default());
+        let work = async |instance: &InstanceHandle| -> Result<(), StepFailure<B::Error>> {
+            self.run_work(InitWork {
+                handle: instance,
+                volume,
+                ledger,
+                cancellation,
+            })
+            .await
+        };
+        let teardown = async |_instance: InstanceHandle, cause: TeardownCause| {
+            self.tear_down(TeardownScope { context, volume }, cause, &teardown_outcome)
+                .await
+        };
+
+        match provisioned::with_provisioned(handle, work, teardown).await {
+            Ok(()) => take_completed(&teardown_outcome),
+            Err(ProvisionedFailure::WorkFailed { error, .. }) => {
+                let outcome = take_cleanup_outcome(&teardown_outcome);
+                match error {
+                    StepFailure::Cancelled => Err(finish_cancelled_after(context, outcome)),
+                    StepFailure::Error(primary) => Err(finish_failure_after_volume(
+                        context, volume, primary, outcome,
+                    )),
+                }
+            }
+            Err(ProvisionedFailure::TeardownFailed { error, .. }) => Err(error),
+        }
+    }
+
+    /// Waits for readiness, records the formatting transition, and formats the
+    /// volume.
+    ///
+    /// Readiness is the first step inside the work closure, so a later step
+    /// cannot run against a helper whose SSH connection is not authenticated.
+    async fn run_work(&self, work: InitWork<'_>) -> Result<(), StepFailure<B::Error>> {
+        let InitWork {
+            handle,
+            volume,
+            ledger,
+            cancellation,
+        } = work;
+        let networking = self.wait_for_ready(handle, cancellation).await?;
         if cancellation.is_cancelled() {
             return Err(StepFailure::Cancelled);
         }
@@ -389,6 +462,43 @@ where
             source: None,
         })
     }
+}
+
+/// Takes the completed outcome the success teardown stored.
+///
+/// The scope's success path always runs the success teardown, which stores the
+/// outcome before returning; a missing value means the policy and the scope
+/// disagreed, and that is reported rather than panicking.
+fn take_completed<BackendError>(
+    outcome: &Mutex<TeardownOutcome>,
+) -> Result<InitOutcome, InitError<BackendError>>
+where
+    BackendError: std::error::Error + 'static,
+{
+    let completed = outcome
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .completed
+        .take();
+    completed.ok_or_else(|| {
+        InitError::Ledger(String::from(
+            "the init scope completed without a teardown outcome",
+        ))
+    })
+}
+
+/// Takes the cleanup outcome the failure teardown stored.
+///
+/// A resolved work failure always runs the failure teardown. If it somehow did
+/// not, the interrupted outcome is the safe report: it claims no verification
+/// and keeps the journal's recovery guidance.
+fn take_cleanup_outcome(outcome: &Mutex<TeardownOutcome>) -> CleanupOutcome {
+    outcome
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .cleanup
+        .take()
+        .unwrap_or(CleanupOutcome::Interrupted)
 }
 
 #[cfg(test)]

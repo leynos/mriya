@@ -20,6 +20,7 @@ use mriya::{
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ResourceKind,
     ResourceLedger,
     RootVolume,
     VolumeBackend,
@@ -36,14 +37,49 @@ pub struct ScriptedBackend {
     state: Arc<Mutex<State>>,
 }
 
+/// One scripted failure point the backend can arm.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FailureMode {
+    /// Fail the instance destroy.
+    Destroy,
+    /// Fail the cache detach.
+    Detach,
+    /// Fail the backend readiness wait.
+    Wait,
+}
+
+impl FailureMode {
+    /// Returns the bit this failure mode owns.
+    const fn flag(self) -> u8 {
+        match self {
+            Self::Destroy => 0b001,
+            Self::Detach => 0b010,
+            Self::Wait => 0b100,
+        }
+    }
+}
+
+/// The failure points a test has armed.
+#[derive(Clone, Copy, Debug, Default)]
+struct Failures(u8);
+
+impl Failures {
+    /// Arms one failure point.
+    const fn set(&mut self, mode: FailureMode) { self.0 |= mode.flag(); }
+
+    /// Returns whether `mode` is armed.
+    const fn contains(self, mode: FailureMode) -> bool { self.0 & mode.flag() != 0 }
+}
+
 /// Internal mutable state tracked by the scripted backend.
 #[derive(Debug, Default)]
 struct State {
-    fail_on_destroy: bool,
-    fail_on_detach: bool,
+    failures: Failures,
     wait_delay: Option<Duration>,
     preflight_calls: u32,
     destroy_calls: u32,
+    /// Identifiers of the instances teardown consumed.
+    destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
     record_boot_volume: bool,
 }
@@ -67,7 +103,8 @@ impl ScriptedBackend {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .fail_on_destroy = true;
+            .failures
+            .set(FailureMode::Destroy);
     }
 
     /// Makes `create` record a boot allocation, so a test can prove the report
@@ -91,7 +128,31 @@ impl ScriptedBackend {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .fail_on_detach = true;
+            .failures
+            .set(FailureMode::Detach);
+    }
+
+    /// Makes the backend's TCP readiness wait fail.
+    pub fn fail_on_wait(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failures
+            .set(FailureMode::Wait);
+    }
+
+    /// Returns the identifiers of the handles passed to `destroy`.
+    ///
+    /// # Returns
+    ///
+    /// A snapshot of every handle the teardown path consumed, including
+    /// attempts whose provider call failed.
+    pub fn destroyed_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .destroyed_ids
+            .clone()
     }
 
     /// Returns the teardown events in call order.
@@ -118,6 +179,9 @@ pub enum ScriptedBackendError {
     /// Raised when the scripted backend is instructed to fail teardown.
     #[error("destroy failure")]
     Destroy,
+    /// Raised when the scripted backend is instructed to fail readiness.
+    #[error("wait failure")]
+    Wait,
     /// Raised if a run test ever asks the backend to create a volume.
     #[error("scripted backend does not create volumes")]
     VolumeUnsupported,
@@ -145,7 +209,7 @@ impl Backend for ScriptedBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
-        _ledger: &'a ResourceLedger,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
             let record = self
@@ -154,7 +218,7 @@ impl Backend for ScriptedBackend {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .record_boot_volume;
             let plan = scripted_plan();
-            Ok(InstanceHandle {
+            let handle = InstanceHandle {
                 id: String::from("scripted-id"),
                 zone: String::from("test-zone"),
                 boot_volume: record.then(|| BootVolumeAllocation {
@@ -165,7 +229,12 @@ impl Backend for ScriptedBackend {
                         size_bytes: plan.size_bytes,
                     },
                 }),
-            })
+            };
+            ledger.record(
+                mriya::ResourceRef::server(&handle.id, &handle.zone),
+                mriya::Disposition::Owned,
+            );
+            Ok(handle)
         })
     }
 
@@ -174,13 +243,18 @@ impl Backend for ScriptedBackend {
         _handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
         Box::pin(async move {
-            let delay = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .wait_delay;
+            let (delay, should_fail) = {
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (state.wait_delay, state.failures.contains(FailureMode::Wait))
+            };
             if let Some(pause) = delay {
                 tokio::time::sleep(pause).await;
+            }
+            if should_fail {
+                return Err(ScriptedBackendError::Wait);
             }
             Ok(InstanceNetworking {
                 public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -189,26 +263,43 @@ impl Backend for ScriptedBackend {
         })
     }
 
-    fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
-        Box::pin(async move { self.record_teardown(TeardownStep::Destroy) })
+    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
+        Box::pin(async move { self.record_destroy(handle.id) })
     }
 
     fn cleanup<'a>(
         &'a self,
-        _ledger: &'a ResourceLedger,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
         let fail_on_detach = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .fail_on_detach;
+            .failures
+            .contains(FailureMode::Detach);
+        let destroyed_id = ledger
+            .entries()
+            .iter()
+            .find(|entry| entry.resource.kind() == ResourceKind::Server)
+            .map_or_else(
+                || String::from("scripted-id"),
+                |entry| entry.resource.id().to_owned(),
+            );
         Box::pin(async move {
             if fail_on_detach {
+                self.state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .events
+                    .push("detach_volume");
                 let mut failure = CleanupFailure::new();
-                failure.add_cause("cache detach failed");
+                failure.add_cause(
+                    "cache detach failed; the instance was retained because detachment could not \
+                     be confirmed",
+                );
                 return Err(failure);
             }
-            match self.record_teardown(TeardownStep::Destroy) {
+            match self.record_destroy(destroyed_id) {
                 Ok(()) => Ok(CleanupReport::default()),
                 Err(error) => {
                     let mut failure = CleanupFailure::new();
@@ -229,28 +320,18 @@ pub fn scripted_plan() -> BootVolumePlan {
     )
 }
 
-/// One teardown step the scripted backend can record or fail.
-#[derive(Clone, Copy)]
-enum TeardownStep {
-    /// The instance destroy.
-    Destroy,
-}
-
 impl ScriptedBackend {
-    /// Records one teardown step and reports whether it should fail.
-    fn record_teardown(&self, step: TeardownStep) -> Result<(), ScriptedBackendError> {
+    /// Records one destroy, including the handle, and reports the scripted
+    /// failure.
+    fn record_destroy(&self, id: String) -> Result<(), ScriptedBackendError> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let failed = match step {
-            TeardownStep::Destroy => {
-                state.destroy_calls += 1;
-                state.events.push("destroy");
-                state.fail_on_destroy
-            }
-        };
-        if failed {
+        state.destroy_calls += 1;
+        state.events.push("destroy");
+        state.destroyed_ids.push(id);
+        if state.failures.contains(FailureMode::Destroy) {
             return Err(ScriptedBackendError::Destroy);
         }
         Ok(())

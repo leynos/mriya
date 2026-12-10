@@ -38,9 +38,11 @@ where
     ///
     /// A mount that ran and failed is tolerated: the run continues, the phase
     /// is reported as unverified, and the remote stderr reaches the operator
-    /// through the runner. A transport failure is not tolerated, because the
-    /// mount's result is unknown and the same SSH break would corrupt the sync
-    /// that follows.
+    /// through the runner. A call that could not be made reports
+    /// [`RunError::Mount`], not a sync failure, because the mount is not part
+    /// of the workspace transfer. A transport failure is reported separately,
+    /// because the mount's result is unknown and the same SSH break would
+    /// corrupt the sync that follows.
     pub(super) fn mount_volume_if_needed(
         &self,
         networking: &InstanceNetworking,
@@ -53,10 +55,10 @@ where
         let mounted = self.observe_cache_restore(|| self.mount_cache(networking));
         match mounted {
             Ok(()) => Ok(()),
-            Err(MountFailure::Command(err)) => Err(RunError::Sync {
-                message: err.to_string(),
-                source: err,
-            }),
+            Err(MountFailure::Command(source)) => {
+                let message = source.to_string();
+                Err(RunError::Mount { message, source })
+            }
             Err(failure @ MountFailure::Transport { .. }) => Err(RunError::CacheMount {
                 message: failure.to_string(),
             }),

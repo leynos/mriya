@@ -15,6 +15,7 @@ use mriya::{
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ResourceKind,
     ResourceLedger,
     VolumeBackend,
     VolumeHandle,
@@ -116,15 +117,16 @@ impl Backend for ScriptedVolumeBackend {
         })
     }
 
-    fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
+    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         self.run_operation(
             OperationSpec {
                 context: "destroy",
                 failure_mode: FailureMode::Destroy,
                 error: ScriptedVolumeBackendError::Destroy,
             },
-            |state| {
+            move |state| {
                 state.destroy_calls += 1;
+                state.destroyed_ids.push(handle.id);
             },
             || (),
         )
@@ -144,10 +146,23 @@ impl Backend for ScriptedVolumeBackend {
             .and_then(|mut state| {
                 state.events.push("cleanup");
                 state.cleanup_calls += 1;
-                state.destroy_calls += 1;
+                // Ownership-aware cleanup detaches preserved volumes before it
+                // deletes any owned server, so the order is observable even in
+                // the fake.
+                state.events.push("detach_volume");
                 if state.failures.contains(FailureMode::Detach) {
                     return Err(ScriptedVolumeBackendError::Detach);
                 }
+                state.events.push("destroy");
+                state.destroy_calls += 1;
+                state.destroyed_ids.extend(
+                    entries
+                        .iter()
+                        .filter(|entry| {
+                            entry.is_deletable() && entry.resource.kind() == ResourceKind::Server
+                        })
+                        .map(|entry| entry.resource.id().to_owned()),
+                );
                 if state.failures.contains(FailureMode::Destroy) {
                     return Err(ScriptedVolumeBackendError::Destroy);
                 }

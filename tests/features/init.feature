@@ -9,6 +9,7 @@ Feature: mriya init prepares a cache volume
     And the config is updated
     And the formatted volume is retained
     And the instance is cleaned up
+    And the instance is destroyed exactly once
 
   Scenario: Surface formatting failures and still clean up
     Given a ready init workflow
@@ -16,6 +17,7 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "format"
     And the instance is cleaned up
+    And the instance is destroyed exactly once
 
   Scenario: Reject overwriting an existing volume ID without force
     Given a ready init workflow
@@ -76,6 +78,7 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "wait"
     And the instance is cleaned up
+    And the instance is destroyed exactly once
 
   Scenario: Surface SSH authentication failure before formatting
     Given a ready init workflow
@@ -84,7 +87,9 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "ssh-readiness"
     And the volume is not formatted
+    And the cache volume is detached before teardown
     And the instance is cleaned up
+    And the instance is destroyed exactly once
 
   Scenario: Surface SSH authentication failure when cleanup also fails
     Given a ready init workflow
@@ -94,6 +99,44 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "ssh-readiness"
     And the init error mentions the cleanup failure
+    And the init error mentions the cache detach failure
+    And the instance is retained
+
+  Scenario: Surface detachment failures and still teardown
+    Given a ready init workflow
+    And the formatter succeeds
+    And volume detachment fails
+    When I prepare the cache volume
+    Then the init error kind is "cleanup"
+    And the init error mentions the cache detach failure
+    And the instance is retained
+
+  Scenario: Surface teardown failures after success
+    Given a ready init workflow
+    And the formatter succeeds
+    And teardown fails
+    When I prepare the cache volume
+    Then the init error kind is "cleanup"
+    And the init error mentions the cleanup failure
+    And the retained volume is named with configuration instructions
+
+  Scenario: Preserve the format failure when teardown also fails
+    Given a ready init workflow
+    And the formatter fails with exit code "1"
+    And teardown fails
+    When I prepare the cache volume
+    Then the init error kind is "format"
+    And the init error mentions the cleanup failure
+
+  Scenario: Retain the helper when formatting fails and detachment also fails
+    Given a ready init workflow
+    And the formatter fails with exit code "1"
+    And volume detachment fails
+    When I prepare the cache volume
+    Then the init error kind is "format"
+    And the init error mentions the cleanup failure
+    And the init error mentions the cache detach failure
+    And the instance is retained
 
   Scenario: Surface cleanup failures and still report the volume
     Given a ready init workflow

@@ -37,6 +37,9 @@ use mriya::{
 use tempfile::TempDir;
 use thiserror::Error;
 
+#[path = "bench_observer/teardown.rs"]
+mod teardown;
+
 /// Errors a scripted backend can produce.
 #[derive(Clone, Debug, Error)]
 enum ScriptedError {
@@ -220,36 +223,56 @@ impl RunObserver for SharedObserver {
     fn observe(&self, observation: Observation<'_>) { self.0.observe(observation); }
 }
 
+/// One attempt's own result, before its observations are attached.
+type AttemptResult = std::result::Result<(), mriya::RunError<ScriptedError>>;
+
+/// One attempt's result paired with the observations it produced.
+type RunOutcome = (AttemptResult, Arc<RecordingObserver>);
+
+/// Builds the orchestrator for one attempt over the supplied observer.
+fn orchestrator(
+    fixture: &Fixture,
+    backend: ScriptedBackend,
+    codes: impl IntoIterator<Item = i32>,
+    observer: Arc<RecordingObserver>,
+) -> Result<RunOrchestrator<ScriptedBackend, ScriptedRunner>> {
+    let syncer = Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes))
+        .context("a valid syncer")?;
+    Ok(RunOrchestrator::new(backend, syncer).with_observer(Box::new(SharedObserver(observer))))
+}
+
 /// Runs one attempt and returns its outcome with the observations it produced.
 fn run_once(
     fixture: &Fixture,
     backend: ScriptedBackend,
     codes: impl IntoIterator<Item = i32>,
     volume_id: Option<&str>,
-) -> (std::result::Result<(), String>, Arc<RecordingObserver>) {
-    let Ok(syncer) = Syncer::new(fixture.config.clone(), ScriptedRunner::new(codes)) else {
-        return (
-            Err(String::from("a valid syncer")),
-            Arc::new(RecordingObserver::default()),
-        );
-    };
+) -> Result<RunOutcome> {
     let observer = Arc::new(RecordingObserver::default());
-    let orchestrator = RunOrchestrator::new(backend, syncer)
-        .with_observer(Box::new(SharedObserver(observer.clone())));
+    let orchestrator = orchestrator(fixture, backend, codes, Arc::clone(&observer))?;
 
-    let Ok(runtime) = tokio::runtime::Runtime::new() else {
-        return (Err(String::from("a runtime")), observer);
-    };
-    let Ok(request) = request(volume_id) else {
-        return (Err(String::from("a valid instance request")), observer);
-    };
+    let runtime = tokio::runtime::Runtime::new().context("a runtime")?;
+    let request = request(volume_id).context("a valid instance request")?;
     let result = runtime.block_on(async {
         orchestrator
             .execute(&request, &fixture.source, "cargo test")
             .await
     });
-    let summary = result.map(|_| ()).map_err(|err| err.to_string());
-    (summary, observer)
+    Ok((result.map(|_| ()), observer))
+}
+
+/// Returns every finished phase with its success flag, in reporting order.
+fn finished_phases(observer: &RecordingObserver) -> Vec<(PhaseKind, bool)> {
+    observer
+        .observations()
+        .into_iter()
+        .filter_map(|observation| match observation {
+            RecordedObservation::Finished {
+                phase, succeeded, ..
+            } => Some((phase, succeeded)),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -258,7 +281,8 @@ fn a_complete_run_reports_every_phase_in_order() {
     // The authenticated readiness probe, rsync, and the remote command each
     // consume a scripted status. The probe belongs to the Bootstrap phase, so
     // it must not add a phase of its own.
-    let (result, observer) = run_once(&fixture, ScriptedBackend::default(), [0, 0, 0], None);
+    let (result, observer) = run_once(&fixture, ScriptedBackend::default(), [0, 0, 0], None)
+        .expect("the run fixture should build");
     result.expect("the run should succeed");
 
     assert_eq!(
@@ -284,7 +308,8 @@ fn a_mounted_cache_is_reported_as_the_cache_restore_phase() {
         ScriptedBackend::default(),
         [0, 0, 0, 0],
         Some("vol-1"),
-    );
+    )
+    .expect("the run fixture should build");
     result.expect("the run should succeed");
 
     assert!(
@@ -304,19 +329,11 @@ fn a_failed_teardown_is_reported_as_a_failed_phase() {
         },
         [0, 0, 0],
         None,
-    );
+    )
+    .expect("the run fixture should build");
     assert!(result.is_err(), "the teardown failure must surface");
 
-    let finished = observer
-        .observations()
-        .into_iter()
-        .filter_map(|observation| match observation {
-            RecordedObservation::Finished {
-                phase, succeeded, ..
-            } => Some((phase, succeeded)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+    let finished = finished_phases(&observer);
     assert!(
         finished.contains(&(PhaseKind::Teardown, false)),
         "a failed teardown is reported as failed, not omitted: {finished:?}"

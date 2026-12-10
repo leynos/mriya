@@ -71,7 +71,7 @@ fn execute_phases_returns_the_ledger_and_teardown_cleans_up(run_context_result: 
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
     let runtime = Runtime::new().expect("the async runtime should start");
 
-    let (phases_ledger, observed) = runtime
+    let (handle, phases_ledger, observed) = runtime
         .block_on(orchestrator.execute_phases(&context.request, &context.source, "echo ok"))
         .expect("the phases complete");
 
@@ -82,7 +82,7 @@ fn execute_phases_returns_the_ledger_and_teardown_cleans_up(run_context_result: 
     );
 
     runtime
-        .block_on(orchestrator.teardown_observed(&phases_ledger))
+        .block_on(orchestrator.teardown_observed(handle, &phases_ledger))
         .expect("teardown verifies cleanup");
 
     assert_eq!(context.backend.events(), vec!["destroy"]);
@@ -143,18 +143,25 @@ fn teardown_observed_reports_a_cleanup_failure(run_context_result: RunContextRes
     context.runner.push_exit_code(0);
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
     let runtime = Runtime::new().expect("the async runtime should start");
-    let (phases_ledger, _observed) = runtime
+    let (handle, phases_ledger, _observed) = runtime
         .block_on(orchestrator.execute_phases(&context.request, &context.source, "echo ok"))
         .expect("the phases complete");
 
     context.backend.fail_on_detach();
     let error = runtime
-        .block_on(orchestrator.teardown_observed(&phases_ledger))
+        .block_on(orchestrator.teardown_observed(handle, &phases_ledger))
         .expect_err("an unverifiable cleanup is an error");
 
-    let RunError::Cleanup { failure } = &error else {
-        panic!("expected a cleanup failure, got {error:?}");
+    let RunError::Teardown {
+        completed, source, ..
+    } = &error
+    else {
+        panic!("expected a teardown failure, got {error:?}");
     };
-    assert!(failure.cleanup.is_some(), "{failure:?}");
-    assert!(!failure.cleanup_verified);
+    assert!(
+        completed.is_none(),
+        "the split lifecycle has no completed workload"
+    );
+    let rendered = source.to_string();
+    assert!(rendered.contains("cache detach failed"), "{rendered}");
 }

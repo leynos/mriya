@@ -203,6 +203,45 @@ locations; blank values remain rejected.
   identity details stay inside the sync adapter and are rendered into that
   message. Add match arms to exhaustive matches for the new variants.
 
+### Structural teardown changes `RunError`
+
+`mriya run` and `mriya init` now share one teardown point, so every resolved
+work outcome attempts cleanup. The public error contract changes:
+
+- `RunError::Teardown` is now a struct variant whose fields are
+  `completed: Option<Box<ObservedRun>>`,
+  `source: Box<dyn Error + Send + Sync>`, and `warnings: Vec<String>`. Update
+  exhaustive matches and constructors. `completed` preserves the workload when
+  only teardown failed; it is `None` on the benchmark's split lifecycle, where
+  no workload value is available. The workload is boxed because its output is
+  large and the error travels by value through the CLI. The source is boxed
+  because teardown can fail either in the provider's destroy call or in
+  ownership-aware cleanup, which reports a typed `CleanupFailure`. `warnings`
+  carries the notes gathered before teardown, such as a cache volume that could
+  not be unmounted.
+- `RunError::Mount { message, source }` is new, for a cache mount call that
+  could not be invoked. That failure previously appeared as `RunError::Sync`.
+  `RunError::CacheMount` remains for a call that completed over SSH but did not
+  settle the mount's state.
+- `RunError::completed_run()` and `RunError::exit_code()` expose the completed
+  workload and its remote status through a teardown failure. The CLI still
+  exits 1 when teardown fails; the status is reported in the error text as
+  `(remote command exited with status <n>)` or
+  `(remote command terminated without an exit status)`.
+- When work fails, `run` now runs ownership-aware cleanup on every failure
+  path, not only readiness and mount failures. Cleanup detaches every retained
+  or borrowed volume before deleting an owned resource, and reports a detach it
+  cannot confirm as residual instead of destroying the instance. A completed
+  run also cleans up from the ledger, which destroys the instance and its owned
+  resources while preserving the cache volume.
+- `mriya init` promotes a formatted volume to `Retained` before cleanup runs,
+  so the cache is detached and preserved even though the helper is destroyed.
+  The configuration is written only after teardown resolves successfully. A
+  failure before formatting leaves the volume `Owned`, so cleanup deletes it
+  rather than leaking an unformatted volume. `init` sends no explicit
+  volume-delete request; ownership-aware cleanup only deletes a volume the
+  ledger records as owned.
+
 ## What did not change
 
 - macOS and Windows keep their platform linker; the preflight skips the linker

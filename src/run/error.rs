@@ -11,6 +11,7 @@ use std::fmt;
 use camino::Utf8PathBuf;
 use thiserror::Error;
 
+use super::ObservedRun;
 pub use super::cancel_error::RunCancellation;
 use crate::{
     cancel::Signal,
@@ -76,6 +77,20 @@ where
         #[source]
         source: SyncError,
     },
+    /// Raised when the cache volume mount cannot be invoked.
+    ///
+    /// This is distinct from [`RunError::Sync`]: the mount is not part of the
+    /// workspace transfer, so reporting it as a sync failure misdirects the
+    /// operator. A mount that ran and failed is tolerated; this variant means
+    /// the call could not be made at all.
+    #[error("cache volume mount failed: {message}")]
+    Mount {
+        /// Human-readable description of the failure.
+        message: String,
+        /// Underlying synchronization error.
+        #[source]
+        source: SyncError,
+    },
     /// Raised when the cache volume mount fails at the SSH transport level.
     ///
     /// A mount that ran and failed is tolerated; this variant means the call
@@ -95,12 +110,32 @@ where
         #[source]
         source: SyncError,
     },
-    /// Raised when teardown fails after the primary operation succeeded.
+    /// Raised when teardown fails after the workload completed.
     ///
-    /// This is the narrow handle-only teardown used by the benchmark harness;
-    /// a workflow with an ownership ledger reports [`RunError::Cleanup`].
-    #[error("failed to destroy instance: {0}")]
-    Teardown(#[source] BackendError),
+    /// The workload's own result is carried so the caller can report the
+    /// remote exit status even though the process still exits with a failure.
+    /// The source is boxed because the failure may come either from the
+    /// provider's destroy call or from ownership-aware cleanup, which reports
+    /// a [`CleanupFailure`] rather than a backend error.
+    #[error(
+        "failed to destroy instance: {source}{status}{notes}",
+        status = teardown_status_note(completed.as_deref()),
+        notes = teardown_warnings_note(warnings)
+    )]
+    Teardown {
+        /// The completed workload, when the teardown followed successful work.
+        ///
+        /// `None` when a caller tears down an instance it never ran work on,
+        /// as the benchmark's split lifecycle does. Boxed because the workload
+        /// output is large and this error travels by value through the CLI.
+        completed: Option<Box<ObservedRun>>,
+        /// The provider or cleanup error that stopped teardown.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+        /// Non-fatal notes gathered before and during teardown, such as a
+        /// cache volume that could not be unmounted.
+        warnings: Vec<String>,
+    },
     /// Raised when ownership-aware cleanup cannot verify its postconditions.
     ///
     /// The wrapper is its own source, so a chain walker reaches the typed
@@ -117,6 +152,56 @@ where
     /// The variant is distinct so the CLI can exit 130 or 143 rather than 1.
     #[error("{0}")]
     Cancelled(#[source] Box<RunCancellation<BackendError>>),
+}
+
+impl<BackendError> RunError<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    /// Returns the workload that completed before a teardown failure.
+    ///
+    /// For example, a run whose remote command exited 7 and whose teardown
+    /// then failed returns that completed run here.
+    ///
+    /// # Returns
+    ///
+    /// The completed workload, or `None` when the failure was not a teardown
+    /// failure or no workload value was available.
+    #[must_use]
+    pub const fn completed_run(&self) -> Option<&ObservedRun> {
+        match self {
+            Self::Teardown {
+                completed: Some(run),
+                ..
+            } => Some(run),
+            _ => None,
+        }
+    }
+
+    /// Returns the remote exit status preserved through a teardown failure.
+    ///
+    /// For example, exit status 7 is returned even though the CLI exits 1
+    /// because teardown failed.
+    ///
+    /// # Returns
+    ///
+    /// The preserved remote status. `None` means either no workload completed
+    /// or the completed workload reported no status.
+    #[must_use]
+    pub fn exit_code(&self) -> Option<i32> {
+        match self {
+            Self::Teardown {
+                completed: Some(run),
+                ..
+            } => run.output.exit_code,
+            // A cleanup failure also preserves the completed output, even
+            // though it does not retain the full observed run.
+            Self::Cleanup { failure } => {
+                failure.output.as_ref().and_then(|output| output.exit_code)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Everything known when cleanup could not verify its postconditions.
@@ -228,6 +313,34 @@ pub struct RunOutcome {
     pub output: RemoteCommandOutput,
     /// Non-fatal notes, such as a cache volume that could not be unmounted.
     pub warnings: Vec<String>,
+}
+
+/// Describes the status a completed workload reported.
+///
+/// A teardown failure after a completed workload keeps the status visible even
+/// though the CLI exits 1. An absent status uses the same wording as
+/// `CliError::MissingExitCode`, so the two paths cannot describe the same
+/// condition differently.
+fn teardown_status_note(completed: Option<&ObservedRun>) -> String {
+    completed.map_or_else(String::new, |run| {
+        run.output.exit_code.map_or_else(
+            || String::from(" (remote command terminated without an exit status)"),
+            |code| format!(" (remote command exited with status {code})"),
+        )
+    })
+}
+
+/// Renders the non-fatal notes gathered before teardown failed.
+///
+/// The notes are appended rather than dropped so a cache volume that could not
+/// be unmounted, or a journal that could not be removed, still reaches the
+/// operator beside the teardown failure.
+fn teardown_warnings_note(warnings: &[String]) -> String {
+    warnings.iter().fold(String::new(), |mut note, warning| {
+        note.push_str("; note: ");
+        note.push_str(warning);
+        note
+    })
 }
 
 #[cfg(test)]
