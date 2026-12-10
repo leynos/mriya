@@ -1,0 +1,244 @@
+//! Cache-family resolution before a cache volume is recorded or attached.
+//!
+//! The root's family is what the server requires, not proof of the family that
+//! owns the cache. These cases pin the refusal to guess: an unprovable family,
+//! or one that contradicts the root, must fail before the PATCH and must leave
+//! no retention record behind for cleanup to verify through the wrong API.
+
+use anyhow::{Context, Result};
+use rstest::rstest;
+
+use super::{
+    backend_fixture,
+    handle,
+    http_stub::{Reply, with_stub},
+};
+use crate::{
+    backend::InstanceRequest,
+    boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault},
+    ownership::ResourceKind,
+    scaleway::{
+        ScalewayBackend,
+        ScalewayBackendError,
+        lifecycle::{CreatedInstance, CreatedServer},
+    },
+};
+
+/// A create request carrying the cache the cases resolve.
+fn request_with_cache() -> InstanceRequest {
+    InstanceRequest::builder()
+        .image_label("image")
+        .instance_type("type")
+        .zone("zone")
+        .project_id("proj")
+        .architecture("x86_64")
+        .volume_id(Some(String::from("vol-cache")))
+        .build()
+        .expect("a complete request should build")
+}
+
+/// A stopped server with a local root the plan verifies without a provider
+/// read.
+fn stopped_local_server() -> Result<CreatedServer> {
+    serde_json::from_value(serde_json::json!({
+        "id": "srv-1",
+        "state": "stopped",
+        "allowed_actions": ["poweron"],
+        "volumes": {
+            "0": {
+                "id": "vol-root",
+                "size": 20_000_000_000_u64,
+                "volume_type": "l_ssd",
+                "boot": true,
+            }
+        }
+    }))
+    .context("the local-server fixture should decode")
+}
+
+/// The 20 GB local plan that fixture's root matches.
+fn local_plan() -> BootVolumePlan {
+    BootVolumePlan::new(
+        BootVolumeType::Local,
+        20_000_000_000,
+        CompatibilityDefault::default(),
+    )
+}
+
+/// The Instances API direct miss and the empty pages of both provider types.
+fn instance_cache_absent() -> Vec<Reply> {
+    vec![
+        Reply::new(404, String::from("gone")),
+        Reply::new(200, String::from(r#"{"volumes":[]}"#)),
+        Reply::new(200, String::from(r#"{"volumes":[]}"#)),
+    ]
+}
+
+/// The Block Storage direct miss and the empty listing page that confirms it.
+fn block_cache_absent() -> Vec<Reply> {
+    vec![
+        Reply::new(404, String::from("gone")),
+        Reply::new(200, String::from(r#"{"volumes":[]}"#)),
+    ]
+}
+
+/// The outcome of finishing a create whose cache cannot be placed.
+type FinishResult =
+    Result<crate::backend::InstanceHandle, Box<crate::scaleway::lifecycle::CreateFailure>>;
+
+/// Runs `finish_created_server` over `replies` and returns the result and the
+/// ledger the cache would have been recorded in.
+async fn finish_cache_attach(
+    backend: ScalewayBackend,
+    replies: Vec<Reply>,
+) -> Result<(FinishResult, crate::ownership::ResourceLedger, Vec<String>)> {
+    let ledger = super::test_ledger();
+    let request = request_with_cache();
+    let server = stopped_local_server()?;
+    let plan = local_plan();
+    let (outcome, requests) = with_stub(backend, replies, async |stubbed| {
+        let result: FinishResult = stubbed
+            .finish_created_server(
+                CreatedInstance {
+                    request: &request,
+                    server: &server,
+                    plan: &plan,
+                    handle: handle(),
+                },
+                &ledger,
+            )
+            .await;
+        Ok::<FinishResult, ScalewayBackendError>(result)
+    })
+    .await?;
+    let result = outcome.expect("finish_created_server reports failure as its value");
+    Ok((result, ledger, requests))
+}
+
+/// Scenario: neither API knows the configured cache identifier.
+///
+/// Invariant: the attach fails before the PATCH, no retention record is made,
+/// and the error names the missing volume.
+#[rstest]
+#[tokio::test]
+async fn an_unprovable_cache_family_is_rejected_before_the_patch(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let mut replies = instance_cache_absent();
+    replies.extend(block_cache_absent());
+
+    let (result, ledger, requests) = finish_cache_attach(backend_fixture, replies).await?;
+    let failure = result.expect_err("a cache no API can place must not be attached");
+
+    assert!(
+        matches!(
+            &failure.error,
+            ScalewayBackendError::VolumeNotFound { volume_id, .. }
+                if volume_id.as_str() == "vol-cache"
+        ),
+        "{:?}",
+        failure.error
+    );
+    assert!(
+        !requests.iter().any(|request| request.starts_with("PATCH ")),
+        "no attachment may be attempted: {requests:?}"
+    );
+    assert_no_cache_record(&ledger);
+    Ok(())
+}
+
+/// Scenario: the Instances and Block Storage APIs both report the identifier.
+///
+/// Invariant: the family cannot be proven, so the attach fails before the PATCH
+/// and records nothing.
+#[rstest]
+#[tokio::test]
+async fn an_ambiguous_cache_family_is_rejected_before_the_patch(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let replies = vec![
+        Reply::new(
+            200,
+            String::from(r#"{"volume":{"id":"vol-cache","volume_type":"b_ssd","zone":"zone"}}"#),
+        ),
+        Reply::new(
+            200,
+            String::from(
+                r#"{"id":"vol-cache","status":"available","zone":"zone","project_id":"proj"}"#,
+            ),
+        ),
+    ];
+
+    let (result, ledger, requests) = finish_cache_attach(backend_fixture, replies).await?;
+    let failure = result.expect_err("a cache in both API families cannot be placed");
+
+    assert!(
+        matches!(
+            &failure.error,
+            ScalewayBackendError::Provider { message }
+                if message.contains("both the Instances and Block Storage")
+        ),
+        "{:?}",
+        failure.error
+    );
+    assert!(
+        !requests.iter().any(|request| request.starts_with("PATCH ")),
+        "no attachment may be attempted: {requests:?}"
+    );
+    assert_no_cache_record(&ledger);
+    Ok(())
+}
+
+/// Scenario: the cache is a Block Storage volume while the root is local.
+///
+/// Invariant: the solver refuses before the PATCH and records nothing, because
+/// the server cannot accept the cache and its retention would name the wrong
+/// API.
+#[rstest]
+#[tokio::test]
+async fn a_cache_family_contradicting_the_root_is_rejected_before_the_patch(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let mut replies = instance_cache_absent();
+    replies.push(Reply::new(
+        200,
+        String::from(
+            r#"{"id":"vol-cache","status":"available","zone":"zone","project_id":"proj"}"#,
+        ),
+    ));
+
+    let (result, ledger, requests) = finish_cache_attach(backend_fixture, replies).await?;
+    let failure = result.expect_err("a cache from the other family must be refused");
+
+    assert!(
+        matches!(
+            &failure.error,
+            ScalewayBackendError::Validation(message)
+                if message.contains("Block Storage") && message.contains("Instances API")
+        ),
+        "{:?}",
+        failure.error
+    );
+    assert!(
+        !requests.iter().any(|request| request.starts_with("PATCH ")),
+        "no attachment may be attempted: {requests:?}"
+    );
+    assert_no_cache_record(&ledger);
+    Ok(())
+}
+
+/// Asserts the cache was not recorded under either volume kind.
+fn assert_no_cache_record(ledger: &crate::ownership::ResourceLedger) {
+    assert!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-cache")
+            .is_none(),
+        "an unproven cache must not be recorded as an Instances volume"
+    );
+    assert!(
+        ledger
+            .find(ResourceKind::BlockVolume, "vol-cache")
+            .is_none(),
+        "an unproven cache must not be recorded as a Block Storage volume"
+    );
+}

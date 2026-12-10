@@ -27,9 +27,11 @@ use crate::{
     scaleway::ScalewayBackend,
 };
 
-/// A server with no volumes attached.
-const BARE_SERVER: &str =
-    r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped"}}"#;
+/// A server with no volumes attached, reporting the map explicitly.
+const BARE_SERVER: &str = concat!(
+    r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
+    r#""volumes":{}}}"#,
+);
 
 /// The same server still running.
 const BARE_SERVER_RUNNING: &str =
@@ -128,6 +130,10 @@ async fn an_unreadable_presence_check_after_delete_is_residual(
 ) -> Result<()> {
     let ledger = ledger_with(&[(ResourceRef::server("srv-1", "zone"), Disposition::Owned)]);
     let replies = vec![
+        Reply::new(200, BARE_SERVER),
+        Reply::new(200, BARE_SERVER),
+        // The detach read and its post-patch verification both find nothing
+        // without confirmed ownership attached.
         Reply::new(200, BARE_SERVER),
         Reply::new(200, BARE_SERVER),
         Reply::new(204, NO_CONTENT),

@@ -49,9 +49,11 @@ impl ScalewayBackend {
     /// A volume the ledger already knows keeps its disposition: `mriya init`
     /// records its new volume as owned so a failure before formatting still
     /// deletes it. A volume the caller only borrowed from configuration is
-    /// recorded with the family its server's root proves: the provider accepts
-    /// only volumes from the same storage family on one server, so no lookup is
-    /// needed to know which API must later detach and preserve it.
+    /// recorded with `family`, which the caller must have proven from the
+    /// provider: an identifier belongs to exactly one API family, and cleanup
+    /// can only detach and verify it through that family. When the ledger
+    /// already knows the volume, the family it recorded is returned so the
+    /// caller can check it against the provider's answer before attaching.
     ///
     /// # Errors
     ///
@@ -301,8 +303,13 @@ fn record_unrecorded_volumes(
     server: &ServerModel,
     ledger: &ResourceLedger,
 ) -> Result<(), LedgerPersistError> {
+    // A response without an attachment map reports no volumes to classify;
+    // the teardown read that follows refuses to treat that as detached.
+    let Some(volumes) = server.volumes.as_ref() else {
+        return Ok(());
+    };
     let zone = ledger.scope().zone;
-    for (index, volume) in &server.volumes {
+    for (index, volume) in volumes {
         record_unrecorded_volume(ledger, volume, &zone, index)?;
     }
     Ok(())
@@ -366,4 +373,20 @@ pub(in crate::scaleway) fn disposition_of(
     ledger
         .find(resource.kind(), resource.id())
         .map(|entry| entry.disposition)
+}
+
+/// Reports whether the ledger confirms the run owns `volume`.
+///
+/// Only an `Owned` entry is confirmation. A retained, borrowed, or unrecorded
+/// volume has no such proof, so teardown detaches and preserves it rather than
+/// deleting data the run may not have created.
+pub(in crate::scaleway) fn is_confirmed_owned(
+    ledger: &ResourceLedger,
+    volume: &VolumeModel,
+    zone: &str,
+) -> bool {
+    matches!(
+        disposition_of(ledger, volume, zone),
+        Some(Disposition::Owned)
+    )
 }

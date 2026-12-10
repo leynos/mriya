@@ -13,7 +13,10 @@ use serde::Deserialize;
 use super::InstanceSnapshot;
 use crate::{
     ownership::StorageFamily,
-    scaleway::types::{Action, InstanceId, InstanceState},
+    scaleway::{
+        ScalewayBackendError,
+        types::{Action, InstanceId, InstanceState},
+    },
 };
 
 /// Response wrapper for a single server.
@@ -61,8 +64,16 @@ pub(in crate::scaleway) struct ServerModel {
     #[serde(default)]
     pub(in crate::scaleway) public_ips: Vec<PublicIpModel>,
     /// Volumes attached to the server, keyed by index (`"0"` is the root).
+    ///
+    /// The outer option records whether the provider reported the map at all.
+    /// Teardown must not read an absent map as "nothing is attached": a
+    /// provider revision that omits the field would then let cleanup delete a
+    /// server holding a preserved volume. Non-teardown readers may keep
+    /// accepting an absent map, because they do not delete anything based on
+    /// it; teardown reads go through
+    /// [`Self::attached_volumes`] or `get_server_for_teardown`.
     #[serde(default)]
-    pub(in crate::scaleway) volumes: HashMap<String, VolumeModel>,
+    pub(in crate::scaleway) volumes: Option<HashMap<String, VolumeModel>>,
 }
 
 impl ServerModel {
@@ -114,8 +125,39 @@ impl ServerModel {
     }
 
     /// Returns the volume mapped at index `"0"`.
+    ///
+    /// An absent map has no root volume. A caller that must distinguish "no
+    /// root" from "the provider did not report attachments" uses
+    /// [`Self::attached_volumes`] instead.
     #[must_use]
-    pub(in crate::scaleway) fn root_volume(&self) -> Option<&VolumeModel> { self.volumes.get("0") }
+    pub(in crate::scaleway) fn root_volume(&self) -> Option<&VolumeModel> {
+        self.volumes.as_ref()?.get("0")
+    }
+
+    /// Returns the attachment map a teardown read requires.
+    ///
+    /// An omitted map is not evidence that nothing is attached, so teardown
+    /// refuses to proceed rather than treating it as empty and deleting a
+    /// server that may still hold a preserved volume. An explicit empty map is
+    /// valid and means the provider reported no attachments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScalewayBackendError::Provider`] when the response carried no
+    /// attachment map.
+    pub(in crate::scaleway) fn attached_volumes(
+        &self,
+    ) -> Result<&HashMap<String, VolumeModel>, ScalewayBackendError> {
+        self.volumes
+            .as_ref()
+            .ok_or_else(|| ScalewayBackendError::Provider {
+                message: format!(
+                    "server {} response omitted the attached-volume map; refusing to treat \
+                     the server as detached",
+                    self.id
+                ),
+            })
+    }
 
     /// Reports whether the server carries `tag` exactly.
     #[must_use]
@@ -187,6 +229,13 @@ pub(in crate::scaleway) struct VolumeModel {
     /// Zone that holds the volume.
     #[serde(default)]
     pub(in crate::scaleway) zone: String,
+    /// Project that owns the volume, when the response reports it.
+    ///
+    /// Some responses omit it; the request URL and query already scope the
+    /// call, so an omitted value is accepted. A contradicting value names a
+    /// different volume and must be rejected before the identifier is acted on.
+    #[serde(default)]
+    pub(in crate::scaleway) project: String,
     /// Tags attached to the volume.
     #[serde(default)]
     pub(in crate::scaleway) tags: Vec<String>,

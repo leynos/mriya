@@ -241,7 +241,10 @@ fn a_detach_set_names_every_volume_the_run_must_preserve() {
         r#""2":{"id":"user","volume_type":"l_ssd","zone":"zone"}}}"#,
     ));
 
-    let detach = DetachSet::for_server(&server, &ledger, "zone");
+    let attachments = server
+        .attached_volumes()
+        .expect("the fixture reports its attachments");
+    let detach = DetachSet::for_volumes(attachments, &ledger, "zone");
 
     let mut ids = detach.volume_ids.clone();
     ids.sort();

@@ -5,13 +5,12 @@
 //! detached before a server can be deleted, and one enum reduces a volume to
 //! the states cleanup decides on.
 
+use std::collections::HashMap;
+
 use crate::{
     cleanup::{CleanupFailure, CleanupReport},
     ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
-    scaleway::lifecycle::{
-        models::{ServerModel, VolumeModel},
-        records::disposition_of,
-    },
+    scaleway::lifecycle::{models::VolumeModel, records::is_confirmed_owned},
 };
 
 /// How the detachment of preserved volumes ended.
@@ -76,32 +75,34 @@ impl CleanupAccumulator {
 
 /// The volumes to detach before deleting a server, and where they live.
 pub(super) struct DetachSet<'a> {
-    /// The server that holds them.
-    server: &'a ServerModel,
+    /// The attachments the provider reported for the server.
+    volumes: &'a HashMap<String, VolumeModel>,
     /// Zone the server lives in.
     pub(super) zone: &'a str,
+    /// Ledger that confirms which attachments the run owns.
+    pub(super) ledger: &'a ResourceLedger,
     /// Identifiers of the volumes to detach.
     pub(super) volume_ids: Vec<String>,
 }
 
 impl<'a> DetachSet<'a> {
     /// Builds the set of volumes that must survive the server.
-    pub(super) fn for_server(
-        server: &'a ServerModel,
-        ledger: &ResourceLedger,
+    pub(super) fn for_volumes(
+        volumes: &'a HashMap<String, VolumeModel>,
+        ledger: &'a ResourceLedger,
         zone: &'a str,
     ) -> Self {
         Self {
-            server,
+            volumes,
             zone,
-            volume_ids: volumes_to_preserve(server, ledger, zone),
+            ledger,
+            volume_ids: volumes_to_preserve(volumes, ledger, zone),
         }
     }
 
     /// Returns the attached volumes named by this set.
     pub(super) fn attached_volumes(&self) -> impl Iterator<Item = &'a VolumeModel> + '_ {
-        self.server
-            .volumes
+        self.volumes
             .values()
             .filter(|volume| self.volume_ids.iter().any(|id| id == &volume.id))
     }
@@ -112,16 +113,14 @@ impl<'a> DetachSet<'a> {
 /// Owned volumes are transient and are deleted after the server; everything
 /// else — retained caches and attachments the ledger never recorded — is
 /// detached first and preserved.
-fn volumes_to_preserve(server: &ServerModel, ledger: &ResourceLedger, zone: &str) -> Vec<String> {
-    server
-        .volumes
+fn volumes_to_preserve(
+    volumes: &HashMap<String, VolumeModel>,
+    ledger: &ResourceLedger,
+    zone: &str,
+) -> Vec<String> {
+    volumes
         .values()
-        .filter(|volume| {
-            !matches!(
-                disposition_of(ledger, volume, zone),
-                Some(Disposition::Owned)
-            )
-        })
+        .filter(|volume| !is_confirmed_owned(ledger, volume, zone))
         .map(|volume| volume.id.clone())
         .collect()
 }

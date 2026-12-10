@@ -276,6 +276,66 @@ async fn an_instance_volume_read_must_agree_with_the_zone(
 
 #[rstest]
 #[tokio::test]
+async fn an_instance_volume_read_must_agree_with_the_project(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let reply = vec![Reply::new(
+        200,
+        r#"{"volume":{"id":"vol-1","zone":"zone","project":"other"}}"#,
+    )];
+    let (backend, stub) = stub_backend(backend_fixture, reply).await?;
+
+    let result = backend
+        .instance_volume_presence(&ResourceRef::instance_volume("vol-1", "zone"), "proj")
+        .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(ScalewayBackendError::Provider { ref message })
+                if message.contains("is in project other")
+        ),
+        "{result:?}"
+    );
+    drop(stub);
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
+async fn an_instance_volume_listing_must_agree_with_the_project(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let replies = vec![
+        Reply::new(404, "gone"),
+        Reply::new(
+            200,
+            r#"{"volumes":[{"id":"vol-1","volume_type":"l_ssd","zone":"zone","project":"other"}]}"#,
+        ),
+        // The terminal page of the first provider type, then the second type.
+        Reply::new(200, r#"{"volumes":[]}"#),
+        Reply::new(200, r#"{"volumes":[]}"#),
+    ];
+    let (backend, stub) = stub_backend(backend_fixture, replies).await?;
+
+    let result = backend
+        .instance_volume_presence(&ResourceRef::instance_volume("vol-1", "zone"), "proj")
+        .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(ScalewayBackendError::Provider { ref message })
+                if message.contains("is in project other")
+        ),
+        "{result:?}"
+    );
+    drop(stub);
+    Ok(())
+}
+
+#[rstest]
+#[tokio::test]
 async fn a_block_volume_read_must_agree_with_the_project(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {

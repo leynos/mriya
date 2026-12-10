@@ -65,6 +65,22 @@ fn ok() -> Reply { Reply::new(200, String::from("{}")) }
 /// A provider rejection.
 fn rejected() -> Reply { Reply::new(500, String::from(r#"{"message":"boom"}"#)) }
 
+/// The cache's Instances API read: the fixture's cache is a `b_ssd` volume.
+fn instance_cache_reply() -> Reply {
+    Reply::new(
+        200,
+        String::from(r#"{"volume":{"id":"vol-cache","volume_type":"b_ssd","zone":"zone"}}"#),
+    )
+}
+
+/// The Block Storage miss and the terminal listing page that confirm it.
+fn block_cache_miss() -> Vec<Reply> {
+    vec![
+        Reply::new(404, String::from("gone")),
+        Reply::new(200, String::from(r#"{"volumes":[]}"#)),
+    ]
+}
+
 /// The instance read the detach performs to preserve the root entry.
 fn instance_read() -> Reply {
     Reply::new(
@@ -96,7 +112,9 @@ fn instance_read() -> Reply {
 async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend) -> Result<()> {
     let server = power_on_server()?;
     let plan = local_plan();
-    let replies = vec![ok(), rejected(), instance_read(), ok()];
+    let mut replies = vec![instance_cache_reply()];
+    replies.extend(block_cache_miss());
+    replies.extend([ok(), rejected(), instance_read(), ok()]);
 
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         let request = request_with_cache();
@@ -126,9 +144,30 @@ async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend)
         "the power-on rejection must survive unchanged: {:?}",
         failure.error
     );
-    let [attach, action, read, detach] = requests.as_slice() else {
-        panic!("expected four requests, got {}", requests.len());
+    let [
+        instance_read,
+        block_read,
+        block_list,
+        attach,
+        action,
+        read,
+        detach,
+    ] = requests.as_slice()
+    else {
+        panic!("expected seven requests, got {}", requests.len());
     };
+    assert_eq!(
+        request_url(instance_read)?.path(),
+        "/instance/v1/zones/zone/volumes/vol-cache"
+    );
+    assert_eq!(
+        request_url(block_read)?.path(),
+        "/block/v1/zones/zone/volumes/vol-cache"
+    );
+    assert_eq!(
+        request_url(block_list)?.path(),
+        "/block/v1/zones/zone/volumes"
+    );
     assert!(attach.starts_with("PATCH "), "{attach}");
     assert!(action.starts_with("POST "), "{action}");
     assert_eq!(
@@ -160,7 +199,9 @@ async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend)
 async fn a_failed_detach_keeps_the_server_running(backend_fixture: ScalewayBackend) -> Result<()> {
     let server = power_on_server()?;
     let plan = local_plan();
-    let replies = vec![ok(), rejected(), instance_read(), rejected()];
+    let mut replies = vec![instance_cache_reply()];
+    replies.extend(block_cache_miss());
+    replies.extend([ok(), rejected(), instance_read(), rejected()]);
 
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         let request = request_with_cache();
@@ -197,6 +238,6 @@ async fn a_failed_detach_keeps_the_server_running(backend_fixture: ScalewayBacke
         matches!(&**source, ScalewayBackendError::Provider { .. }),
         "the power-on rejection must be preserved as the source: {source:?}"
     );
-    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert_eq!(requests.len(), 7, "{requests:?}");
     Ok(())
 }
