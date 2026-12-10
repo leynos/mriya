@@ -6,21 +6,42 @@
 //! seen as borrowed, so an attachment mriya did not create is detached and
 //! preserved rather than deleted.
 
+use thiserror::Error;
+
 use super::{
-    create::{CreatedServer, reported_volume_type},
+    create::{CreatedServer, CreatedVolume, reported_volume_type},
     models::{ServerModel, VolumeModel},
 };
 use crate::{
+    boot_volume::BootVolumeType,
     ownership::{
         Disposition,
+        LedgerError,
         LedgerPersistError,
         ResourceKind,
         ResourceLedger,
         ResourceRef,
         StorageFamily,
     },
-    scaleway::ScalewayBackend,
+    scaleway::{ScalewayBackend, ScalewayBackendError},
 };
+
+/// Why recording a created server's allocation could not be completed.
+#[derive(Debug, Error)]
+pub(in crate::scaleway) enum RecordCreateError {
+    /// The journal could not persist the allocation.
+    #[error(transparent)]
+    Persist(#[from] LedgerError),
+    /// The root volume's storage family could not be resolved, so the volume
+    /// cannot be recorded under the API that owns it.
+    #[error("root volume {volume_id} storage family could not be resolved: {reason}")]
+    UnresolvedRootFamily {
+        /// Identifier of the root volume that could not be placed.
+        volume_id: String,
+        /// Why the family lookup could not decide.
+        reason: String,
+    },
+}
 
 impl ScalewayBackend {
     /// Records a configured cache volume as retained before it is attached.
@@ -78,58 +99,157 @@ pub(in crate::scaleway) fn volume_ref(volume: &VolumeModel, zone: &str) -> Resou
     }
 }
 
-/// Records everything a create response reports as owned.
-///
-/// This runs as soon as the server exists, before user-data, cache attachment,
-/// or power-on can fail, so a crash at any later point leaves a journal that
-/// names the server, its root volume, and its routed address. The volume's
-/// family decides which API must later delete it; an unreadable or unknown
-/// type is recorded as an instance volume, which is where the create response
-/// reported it.
-pub(in crate::scaleway) fn record_created_server(
-    server: &CreatedServer,
-    ledger: &ResourceLedger,
-) -> Result<(), LedgerPersistError> {
-    let zone = ledger.scope().zone;
-    let mut resources = vec![ResourceRef::server(&server.id, &zone)];
-    if let Ok(Some((_index, volume))) = server.boot_volume()
-        && let Some(family) = reported_volume_type(&volume).map(|kind| match kind {
-            crate::boot_volume::BootVolumeType::Sbs => StorageFamily::Block,
-            crate::boot_volume::BootVolumeType::Local => StorageFamily::Instance,
+impl ScalewayBackend {
+    /// Records everything a create response reports as owned.
+    ///
+    /// This runs as soon as the server exists, before user-data, cache
+    /// attachment, or power-on can fail, so a crash at any later point leaves a
+    /// journal that names the server, its root volume, and its routed address.
+    /// The whole allocation is upserted and persisted in one snapshot, so a
+    /// journal write failure still leaves every identifier in memory.
+    ///
+    /// The root volume's family decides which API must later delete it. It comes
+    /// from the type the response reports; when that is missing or unrecognized,
+    /// the Block Storage API is asked, and an identifier it does not know belongs
+    /// to the Instances API. When neither answers, the server and address are
+    /// still recorded and the caller reports the root as unresolved rather than
+    /// guessing an API that may not own it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RecordCreateError::Persist`] when the single journal write fails,
+    /// after marking the outcome unknown, or
+    /// [`RecordCreateError::UnresolvedRootFamily`] when the root volume cannot be
+    /// placed under either API.
+    pub(in crate::scaleway) async fn record_created_server(
+        &self,
+        server: &CreatedServer,
+        ledger: &ResourceLedger,
+    ) -> Result<(), RecordCreateError> {
+        let zone = ledger.scope().zone;
+        let mut entries = vec![(ResourceRef::server(&server.id, &zone), Disposition::Owned)];
+        let mut root_failure = None;
+        if let Ok(Some((_index, volume))) = server.boot_volume()
+            && !volume.id.trim().is_empty()
+        {
+            match self.root_storage_family(&zone, &volume).await {
+                Ok(family) => entries.push((
+                    ResourceRef::new(root_kind(family), volume.id.as_str(), &zone)
+                        .with_storage_family(family),
+                    Disposition::Owned,
+                )),
+                Err(reason) => root_failure = Some((volume.id.clone(), reason)),
+            }
+        }
+        if let Some(ip) = server.public_ip.as_ref()
+            && let Some(id) = ip.id.as_deref()
+        {
+            // The create requested a routed dynamic address, so a dynamic address
+            // the response reports was allocated for this run. A statically
+            // reported address is preserved exactly as classify_unrecorded would.
+            let is_dynamic = ip.dynamic.unwrap_or(true);
+            entries.push((
+                ResourceRef::public_ip(id, &zone, is_dynamic),
+                ip_disposition(is_dynamic),
+            ));
+        }
+        ledger.record_all_durable(entries).map_err(|error| {
+            ledger.mark_outcome_unknown();
+            RecordCreateError::Persist(error)
+        })?;
+        root_failure.map_or(Ok(()), |(volume_id, reason)| {
+            Err(RecordCreateError::UnresolvedRootFamily { volume_id, reason })
         })
-    {
-        let kind = match family {
-            StorageFamily::Block => ResourceKind::BlockVolume,
-            StorageFamily::Instance => ResourceKind::InstanceVolume,
-        };
-        resources
-            .push(ResourceRef::new(kind, volume.id.as_str(), &zone).with_storage_family(family));
     }
-    if let Some(ip) = server.public_ip.as_ref()
-        && let Some(id) = ip.id.as_deref()
-    {
-        // The create requested a routed dynamic address, so an address the
-        // response reports was allocated for this run. Recording it before
-        // power-on means recovery can release it even if the server is gone.
-        resources.push(ResourceRef::public_ip(
-            id,
-            &zone,
-            ip.dynamic.unwrap_or(true),
-        ));
+}
+
+/// Returns the resource kind that owns a volume of `family`.
+const fn root_kind(family: StorageFamily) -> ResourceKind {
+    match family {
+        StorageFamily::Block => ResourceKind::BlockVolume,
+        StorageFamily::Instance => ResourceKind::InstanceVolume,
     }
-    for resource in resources {
-        ledger
-            .record_durable(resource, Disposition::Owned)
-            .map_err(|error| LedgerPersistError::new(error.to_string()))?;
+}
+
+/// Returns the disposition of a created address from its allocation mode.
+const fn ip_disposition(is_dynamic: bool) -> Disposition {
+    if is_dynamic {
+        Disposition::Owned
+    } else {
+        Disposition::Borrowed
     }
-    Ok(())
+}
+
+impl ScalewayBackend {
+    /// Resolves the storage family of a create response's root volume.
+    ///
+    /// A reported type is authoritative. Without one the Block Storage API is
+    /// asked: a volume it returns is a Block Storage volume, and a 404 means
+    /// the identifier belongs to the Instances API. Any other failure is
+    /// propagated so the caller can keep the allocation unresolved instead of
+    /// guessing the API.
+    async fn root_storage_family(
+        &self,
+        zone: &str,
+        volume: &CreatedVolume,
+    ) -> Result<StorageFamily, String> {
+        match reported_volume_type(volume) {
+            Some(BootVolumeType::Sbs) => Ok(StorageFamily::Block),
+            Some(BootVolumeType::Local) => Ok(StorageFamily::Instance),
+            None => self
+                .resolve_storage_family(zone, &volume.id)
+                .await
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    /// Decides whether `volume_id` belongs to the Block Storage or Instances API.
+    ///
+    /// The Block Storage API owns a different identifier namespace, so a
+    /// successful read names an SBS volume and a definite 404 names an Instances
+    /// API volume. A transport failure or denial decides nothing and is returned
+    /// to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider failure when the Block Storage read cannot decide, and
+    /// a provider error when the read returns a different identifier.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// // A volume the Block Storage API knows is a Block volume; a 404 means the
+    /// // identifier belongs to the Instances API.
+    /// let family = backend.resolve_storage_family("fr-par-1", "vol-1").await?;
+    /// assert_eq!(family, StorageFamily::Block);
+    /// ```
+    pub(in crate::scaleway) async fn resolve_storage_family(
+        &self,
+        zone: &str,
+        volume_id: &str,
+    ) -> Result<StorageFamily, ScalewayBackendError> {
+        let resource = ResourceRef::block_volume(volume_id, zone);
+        match self.get_block_volume(&resource).await {
+            Ok(volume) if volume.id == volume_id => Ok(StorageFamily::Block),
+            Ok(volume) => Err(ScalewayBackendError::Provider {
+                message: format!(
+                    "block volume read returned {actual}, but {volume_id} was requested",
+                    actual = volume.id
+                ),
+            }),
+            Err(ScalewayBackendError::NotFound { .. }) => Ok(StorageFamily::Instance),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Records everything a server was created with as owned.
 ///
-/// The server, its root volume, and every public IP allocated with it are
-/// billable resources of this run. The image is recorded separately as
-/// borrowed.
+/// The server and its root volume are billable resources of this run, and so
+/// is every dynamic public IP. A static IP is recorded as `Borrowed`, because
+/// a pre-existing address attached after creation is the user's. An entry the
+/// ledger already knows keeps its disposition, so a reconciling pass cannot
+/// downgrade an owned address.
 pub(in crate::scaleway) fn record_server_creation(server: &ServerModel, ledger: &ResourceLedger) {
     let zone = ledger.scope().zone;
     ledger.record(ResourceRef::server(&server.id, &zone), Disposition::Owned);
@@ -137,9 +257,12 @@ pub(in crate::scaleway) fn record_server_creation(server: &ServerModel, ledger: 
         ledger.record(volume_ref(root, &zone), Disposition::Owned);
     }
     for ip in server.ip_allocations() {
+        if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
+            continue;
+        }
         ledger.record(
             ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
-            Disposition::Owned,
+            ip_disposition(ip.dynamic),
         );
     }
 }

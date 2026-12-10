@@ -20,6 +20,7 @@ use super::{
         image_page,
         power_on_reply,
         request,
+        request_ledger,
     },
     http_stub::{Reply, request_url, with_stub},
 };
@@ -59,7 +60,7 @@ async fn create_with_user_data_uploads_before_the_sbs_root_is_verified(
 
     let backend = backend_fixture.with_lifecycle_sink(sink.clone());
     let (result, requests) = with_stub(backend, replies, async |stubbed| {
-        stubbed.create(&request, &super::test_ledger()).await
+        stubbed.create(&request, &request_ledger()).await
     })
     .await?;
     let handle = result?;

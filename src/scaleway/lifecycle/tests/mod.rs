@@ -57,10 +57,15 @@ pub(super) fn assert_tagged(tags: &[serde_json::Value], category: &str) {
     );
 }
 
-/// Builds an in-memory ledger for a test that exercises an ownership-aware call.
+/// Builds an in-memory ledger for a test that exercises an ownership-aware
+/// call.
+///
+/// The scope matches the request fixtures' `zone` and `proj`, so the
+/// create-time scope guard and the tag reconciliation list against the same
+/// provider coordinates the request targets.
 pub(super) fn test_ledger() -> crate::ownership::ResourceLedger {
     crate::ownership::ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
-        "zone", "project",
+        "zone", "proj",
     ))
 }
 
@@ -330,6 +335,8 @@ mod create_fixtures;
 mod create_flow;
 
 mod create_flow_recovery;
+
+mod create_flow_settlement;
 
 mod create_flow_user_data;
 

@@ -9,7 +9,7 @@ use super::{
     test_ledger,
 };
 use crate::{
-    ownership::{Disposition, ResourceKind},
+    ownership::{Disposition, PendingCreate, ResourceKind},
     scaleway::{ScalewayBackend, ScalewayBackendError},
     volume::VolumeRequest,
 };
@@ -74,7 +74,7 @@ async fn a_failed_or_unreadable_create_is_reconciled_by_tag(
 
 #[rstest]
 #[tokio::test]
-async fn a_created_volume_in_another_zone_is_rejected(
+async fn a_created_volume_in_another_zone_stays_unknown(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let ledger = test_ledger();
@@ -88,10 +88,23 @@ async fn a_created_volume_in_another_zone_is_rejected(
     )
     .await?;
 
-    let error = result.expect_err("a contradicting zone must be rejected");
+    let error = result.expect_err("a contradicting zone cannot be reported settled");
     assert!(
-        matches!(error, ScalewayBackendError::Provider { .. }),
+        matches!(
+            error,
+            ScalewayBackendError::AllocationOutcomeUnknown { ref detail, .. }
+                if detail.contains("elsewhere")
+        ),
         "{error:?}"
+    );
+    assert!(
+        ledger.has_unknown_outcome(),
+        "the create must mark its outcome unknown for recovery"
+    );
+    assert_eq!(
+        ledger.pending_create(),
+        Some(PendingCreate::Volume),
+        "the in-flight marker must survive an unknown outcome"
     );
     Ok(())
 }

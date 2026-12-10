@@ -1,7 +1,9 @@
 //! Create-response recovery cases for an interrupted or ambiguous response.
 //!
 //! These share the create-flow script but cover the body-read and identity
-//! failures that a whole-body parse would mishandle.
+//! failures that a whole-body parse would mishandle. A body that still names
+//! its server is recorded and rolled back; one that names nothing is
+//! reconciled by allocation tag, and a failed lookup stays unknown.
 
 use std::sync::Arc;
 
@@ -11,47 +13,126 @@ use rstest::rstest;
 use super::{
     backend_fixture,
     create_flow::{
+        REQUEST_ZONE,
         catalogue_reply,
         delete_reply,
         empty_image_page,
         image_page,
+        request_ledger,
         run_create,
+        run_create_with_ledger,
         truncated_create_response,
     },
     http_stub::{Reply, request_url},
 };
 use crate::{
     bench::lifecycle::{LifecycleEvent, RecordingSink},
+    ownership::{PendingCreate, ResourceKind},
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
+
+/// The recorded response made undecodable by a non-string `state`.
+pub(super) fn unreadable_create_response() -> Reply {
+    let mut body: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/create-server-sbs-recorded.json"))
+            .expect("the recorded create fixture should be JSON");
+    *body
+        .pointer_mut("/server/state")
+        .expect("the recorded server should carry a state") = serde_json::json!(42);
+    Reply::new(
+        201,
+        serde_json::to_string(&body).expect("the unreadable variation should encode"),
+    )
+}
+
+/// Replies that confirm a server is gone after its delete was accepted.
+pub(super) fn verified_absent() -> Vec<Reply> {
+    vec![
+        Reply::new(404, String::from(r#"{"message":"not found"}"#)),
+        empty_server_page(),
+    ]
+}
+
+/// An empty server listing, which ends pagination and confirms absence.
+pub(super) fn empty_server_page() -> Reply { Reply::new(200, String::from(r#"{"servers":[]}"#)) }
+
+/// A listing page carrying one server tagged with `tag` in the request zone.
+pub(super) fn tagged_server_page(tag: &str, id: &str) -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
+            "servers": [{
+                "id": id,
+                "zone": REQUEST_ZONE,
+                "project": "proj",
+                "state": "stopped",
+                "tags": [tag],
+            }]
+        })
+        .to_string(),
+    )
+}
+
+/// A single-server read reply.
+pub(super) fn server_read(id: &str) -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
+            "server": {"id": id, "state": "stopped"}
+        })
+        .to_string(),
+    )
+}
+
+/// A 5xx create rejection whose body names the commercial type.
+///
+/// Only a 4xx is a refusal, so this body must still be reconciled by tag even
+/// though it names the requested type.
+pub(super) fn server_error_naming_type() -> Reply {
+    Reply::new(
+        500,
+        String::from(
+            r#"{"message":"type unavailable","type":"invalid_arguments",\
+               "resource":"commercial_type"}"#,
+        ),
+    )
+}
 
 /// Scenario: the HTTP body read fails after the identifier arrived.
 ///
 /// Invariant: the bytes received before the failure still name the server, so
-/// the DELETE targets it and the error carries it. A whole-body read would
-/// discard those bytes and lose the only record of a billing server.
+/// it is recorded durably, the DELETE targets it, and the verified absence is
+/// reported. A whole-body read would discard those bytes and lose the only
+/// record of a billing server.
 #[rstest]
 #[tokio::test]
 async fn an_interrupted_body_still_cleans_up_the_named_server(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
-    let replies = vec![
+    let ledger = request_ledger();
+    let mut replies = vec![
         catalogue_reply(),
         image_page(),
         empty_image_page(),
         truncated_create_response().interrupted(16),
         delete_reply(204),
     ];
+    replies.extend(verified_absent());
 
-    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let (result, requests, events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
     let error = result.expect_err("an interrupted body must fail the create");
     let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
         panic!("expected an unreadable-response failure, got {error:?}");
     };
     assert_eq!(details.server_id, "srv-truncated");
+    assert!(
+        ledger.find(ResourceKind::Server, "srv-truncated").is_some(),
+        "the recovered server must be recorded before rollback"
+    );
 
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 7);
     let delete = requests.get(4).context("cleanup delete missing")?;
     assert_eq!(
         request_url(delete)?.path(),
@@ -67,25 +148,35 @@ async fn an_interrupted_body_still_cleans_up_the_named_server(
 
 /// Scenario: the HTTP body read fails before any identifier arrived.
 ///
-/// Invariant: nothing is named, so no DELETE is aimed at a guessed target and
-/// the message says the server was not cleaned up.
+/// Invariant: nothing is named, so the create is reconciled by its allocation
+/// tag; a listing that cannot settle it leaves the outcome unknown, keeps the
+/// pending marker, and aims no DELETE at a guessed target.
 #[rstest]
 #[tokio::test]
-async fn an_interrupted_body_without_an_id_sends_no_delete(
-    backend_fixture: ScalewayBackend,
+async fn an_interrupted_body_without_an_id_stays_unknown(
+    mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
+    backend_fixture.wait_timeout = std::time::Duration::ZERO;
     let sink = Arc::new(RecordingSink::default());
+    let ledger = request_ledger();
     let replies = vec![
         catalogue_reply(),
         image_page(),
         empty_image_page(),
         Reply::new(201, r#"{"server":{"id":"srv-"#).interrupted(16),
+        empty_server_page(),
     ];
 
-    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let (result, requests, events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
     let error = result.expect_err("an interrupted body must fail the create");
-    assert!(error.to_string().contains("not cleaned up"), "{error}");
-    assert_eq!(requests.len(), 4, "no DELETE may follow an unknown id");
+    assert!(
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_eq!(requests.len(), 5, "no DELETE may follow an unknown id");
+    assert_eq!(ledger.pending_create(), Some(PendingCreate::Server));
+    assert!(ledger.has_unknown_outcome());
     let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
         panic!("expected one uncertain allocation, got {events:?}");
     };
@@ -93,12 +184,57 @@ async fn an_interrupted_body_without_an_id_sends_no_delete(
     Ok(())
 }
 
-/// Scenario: a response names two different servers.
+/// A create response whose decoded identifier is blank.
+fn blank_id_create_response() -> Reply {
+    Reply::new(
+        201,
+        String::from(r#"{"server":{"id":"   ","state":"stopped"}}"#),
+    )
+}
+
+/// Scenario: the create response decodes but its identifier is blank.
 ///
-/// Invariant: the identity is ambiguous, so no DELETE is aimed at either one.
+/// Invariant: no handle is built and no DELETE is sent, because no identifier
+/// can address the server. The tag is the only correlation, so the create is
+/// reconciled and a failed lookup leaves the outcome unknown.
 #[rstest]
 #[tokio::test]
-async fn a_duplicate_create_id_sends_no_delete(backend_fixture: ScalewayBackend) -> Result<()> {
+async fn a_blank_create_id_is_reconciled_by_tag(
+    mut backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    let sink = Arc::new(RecordingSink::default());
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        blank_id_create_response(),
+        empty_server_page(),
+    ];
+
+    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let error = result.expect_err("a blank identifier cannot produce a handle");
+    assert!(
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_eq!(requests.len(), 5, "no DELETE may follow a blank id");
+
+    let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
+        panic!("expected one uncertain allocation, got {events:?}");
+    };
+    assert_eq!(*resource_id, None);
+    Ok(())
+}
+
+/// Scenario: a response names two different servers.
+///
+/// Invariant: the identity is ambiguous, so no DELETE is aimed at either one;
+/// the tag is reconciled instead and a failed lookup stays unknown.
+#[rstest]
+#[tokio::test]
+async fn a_duplicate_create_id_sends_no_delete(mut backend_fixture: ScalewayBackend) -> Result<()> {
+    backend_fixture.wait_timeout = std::time::Duration::ZERO;
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         catalogue_reply(),
@@ -108,12 +244,16 @@ async fn a_duplicate_create_id_sends_no_delete(backend_fixture: ScalewayBackend)
             201,
             r#"{"server":{"id":"srv-a","id":"srv-b","state":"stopped"}}"#,
         ),
+        empty_server_page(),
     ];
 
     let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
     let error = result.expect_err("a duplicate id must fail the create");
-    assert!(error.to_string().contains("not cleaned up"), "{error}");
-    assert_eq!(requests.len(), 4, "no DELETE may target an ambiguous id");
+    assert!(
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_eq!(requests.len(), 5, "no DELETE may target an ambiguous id");
     let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
         panic!("expected one uncertain allocation, got {events:?}");
     };
@@ -127,7 +267,10 @@ async fn a_duplicate_create_id_sends_no_delete(backend_fixture: ScalewayBackend)
 /// so no DELETE is aimed at the earlier string.
 #[rstest]
 #[tokio::test]
-async fn a_conflicting_create_id_sends_no_delete(backend_fixture: ScalewayBackend) -> Result<()> {
+async fn a_conflicting_create_id_sends_no_delete(
+    mut backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    backend_fixture.wait_timeout = std::time::Duration::ZERO;
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         catalogue_reply(),
@@ -137,12 +280,16 @@ async fn a_conflicting_create_id_sends_no_delete(backend_fixture: ScalewayBacken
             201,
             r#"{"server":{"id":"srv-a","id":null,"state":"stopped"}}"#,
         ),
+        empty_server_page(),
     ];
 
     let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
     let error = result.expect_err("a conflicting id must fail the create");
-    assert!(error.to_string().contains("not cleaned up"), "{error}");
-    assert_eq!(requests.len(), 4, "no DELETE may target an ambiguous id");
+    assert!(
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_eq!(requests.len(), 5, "no DELETE may target an ambiguous id");
     let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
         panic!("expected one uncertain allocation, got {events:?}");
     };
@@ -153,22 +300,28 @@ async fn a_conflicting_create_id_sends_no_delete(backend_fixture: ScalewayBacken
 /// Scenario: an unreadable response carries a padded identifier.
 ///
 /// Invariant: the value is not trimmed into a DELETE target, because the
-/// provider did not name that trimmed server.
+/// provider did not name that trimmed server; reconciliation by tag is the
+/// only safe route.
 #[rstest]
 #[tokio::test]
-async fn a_padded_create_id_sends_no_delete(backend_fixture: ScalewayBackend) -> Result<()> {
+async fn a_padded_create_id_sends_no_delete(mut backend_fixture: ScalewayBackend) -> Result<()> {
+    backend_fixture.wait_timeout = std::time::Duration::ZERO;
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         catalogue_reply(),
         image_page(),
         empty_image_page(),
         Reply::new(201, r#"{"server":{"id":" srv-a ","state":42}}"#),
+        empty_server_page(),
     ];
 
     let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
     let error = result.expect_err("a padded identifier must fail the create");
-    assert!(error.to_string().contains("not cleaned up"), "{error}");
-    assert_eq!(requests.len(), 4, "no DELETE may target a trimmed id");
+    assert!(
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_eq!(requests.len(), 5, "no DELETE may target a trimmed id");
     let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
         panic!("expected one uncertain allocation, got {events:?}");
     };

@@ -308,7 +308,7 @@ impl ScalewayBackend {
                         .await
                 }
                 Ok(parsed) => {
-                    Self::ensure_created_zone(&parsed.volume, &request.zone)?;
+                    Self::ensure_created_zone(&parsed.volume, request, tag, scope)?;
                     Ok(VolumeHandle::new(parsed.volume.id, request.zone.clone()))
                 }
                 Err(error) => {
@@ -338,20 +338,28 @@ impl ScalewayBackend {
 
     /// Rejects a create response that names a zone other than the request's.
     ///
-    /// Adopting the response zone would make cleanup act where the volume is not,
-    /// and a 404 there could be read as absence while the volume survives.
+    /// Adopting the response zone would make cleanup act where the volume is
+    /// not. The volume exists but cannot be addressed under the ledger's
+    /// scope, so the outcome is reported as unknown: an ordinary provider
+    /// error would clear the pending marker and lose the recovery tag.
     fn ensure_created_zone(
         volume: &ScalewayVolume,
-        zone: &str,
+        request: &VolumeRequest,
+        tag: &AllocationTag,
+        scope: &AllocationScope,
     ) -> Result<(), ScalewayBackendError> {
-        if volume.zone.trim().is_empty() || volume.zone == zone {
+        if volume.zone.trim().is_empty() || volume.zone == request.zone {
             return Ok(());
         }
-        Err(ScalewayBackendError::Provider {
-            message: format!(
+        Err(ScalewayBackendError::AllocationOutcomeUnknown {
+            kind: ResourceKind::InstanceVolume,
+            tag: tag.as_str().to_owned(),
+            zone: scope.zone.clone(),
+            detail: format!(
                 "create volume returned {id} in zone {actual}, but {zone} was requested",
                 id = volume.id,
-                actual = volume.zone
+                actual = volume.zone,
+                zone = request.zone
             ),
         })
     }

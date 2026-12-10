@@ -31,6 +31,12 @@ impl Backend for ScalewayBackend {
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
+            // The POST and reconciliation must use the same scope: the request
+            // names the zone and project, while recovery lists by the ledger's
+            // scope. A mismatch would create a server the journal cannot find,
+            // so it is refused before the catalogue or any provider request.
+            ensure_request_scope(request, ledger)?;
+
             // Resolve once per create: the plan and the image ID come from the
             // same reading of the catalogue. A separate preflight reads again,
             // so a provider change between the two calls can still alter the
@@ -55,12 +61,13 @@ impl Backend for ScalewayBackend {
                 .await
             {
                 Ok(handle) => Ok(handle),
-                Err(error @ ScalewayBackendError::AllocationOutcomeUnknown { .. }) => {
-                    ledger.mark_outcome_unknown();
-                    Err(error)
-                }
                 Err(error) => {
-                    settle_create(ledger);
+                    // Only a refusal the provider actually made proves nothing
+                    // was allocated. Every other failure - a transport error, a
+                    // journal failure, an unreadable or malformed success, or a
+                    // failed reconciliation - keeps the in-flight marker and
+                    // marks the outcome unknown so recovery reconciles the tag.
+                    settle_failed_create(ledger, &error);
                     Err(error)
                 }
             }
@@ -159,6 +166,67 @@ impl ScalewayBackend {
 fn journal_error(error: &crate::ownership::LedgerPersistError) -> ScalewayBackendError {
     ScalewayBackendError::Journal {
         message: error.to_string(),
+    }
+}
+
+/// Refuses a create whose request scope differs from the ledger's.
+///
+/// The POST is addressed by the request's zone and project, while recovery
+/// lists by the ledger's scope. A mismatch would create a server the durable
+/// tag cannot find, so it is refused before any provider request.
+///
+/// # Errors
+///
+/// Returns [`ScalewayBackendError::Validation`] naming the first field that
+/// differs.
+fn ensure_request_scope(
+    request: &InstanceRequest,
+    ledger: &ResourceLedger,
+) -> Result<(), ScalewayBackendError> {
+    let scope = ledger.scope();
+    if request.zone != scope.zone {
+        return Err(ScalewayBackendError::Validation(format!(
+            "request zone {request_zone} does not match the ownership ledger scope {ledger_zone}; \
+             refusing to create a server reconciliation cannot find",
+            request_zone = request.zone,
+            ledger_zone = scope.zone,
+        )));
+    }
+    if request.project_id != scope.project_id {
+        return Err(ScalewayBackendError::Validation(format!(
+            "request project {request_project} does not match the ownership ledger scope \
+             {ledger_project}; refusing to create a server reconciliation cannot find",
+            request_project = request.project_id,
+            ledger_project = scope.project_id,
+        )));
+    }
+    Ok(())
+}
+
+/// Reports whether `error` proves the provider created nothing.
+///
+/// A validation refusal never reached the provider, and a rejection or an
+/// unavailable instance type is the provider's own 4xx decision. Every other
+/// failure may have left an allocation behind, so it must not settle the
+/// pending marker.
+pub(super) const fn settles_create(error: &ScalewayBackendError) -> bool {
+    matches!(
+        error,
+        ScalewayBackendError::Validation(_)
+            | ScalewayBackendError::Rejected { .. }
+            | ScalewayBackendError::InstanceTypeUnavailable { .. }
+    )
+}
+
+/// Settles or keeps the in-flight marker after a failed create.
+///
+/// A definite refusal settles the marker; every other failure keeps it and
+/// marks the outcome unknown, so recovery reconciles the allocation tag.
+fn settle_failed_create(ledger: &ResourceLedger, error: &ScalewayBackendError) {
+    if settles_create(error) {
+        settle_create(ledger);
+    } else {
+        ledger.mark_outcome_unknown();
     }
 }
 

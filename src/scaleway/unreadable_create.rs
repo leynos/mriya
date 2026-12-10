@@ -12,10 +12,10 @@ use super::ScalewayBackendError;
 /// response.
 ///
 /// The identifier and zone are carried structurally because the message is the
-/// only other record of a resource that may still be billing. A best-effort
-/// delete runs first; `teardown_failure` records why it did not confirm the
-/// server gone, and `source` keeps the decoding failure so a caller can still
-/// classify it.
+/// only other record of a resource that may still be billing. The recovered
+/// server is recorded durably before the rollback; `teardown_failure` records a
+/// delete or verification that did not settle the outcome, and `source` keeps
+/// the decoding failure so a caller can still classify it.
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 #[error(
     "created server {server_id} in zone {zone} response could not be read: {message}{}",
@@ -29,7 +29,7 @@ pub struct UnreadableCreateResponseDetails {
     pub zone: String,
     /// Why the response did not decode.
     pub message: String,
-    /// Teardown failure, when the best-effort delete was not accepted.
+    /// Teardown failure, when the rollback could not be verified.
     pub teardown_failure: Option<String>,
     /// The decoding failure, kept so callers can still classify it.
     #[source]

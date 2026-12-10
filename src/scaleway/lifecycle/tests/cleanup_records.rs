@@ -138,6 +138,54 @@ fn a_server_creation_records_its_server_root_and_addresses() {
     assert!(ledger.find(ResourceKind::PublicIp, "ip-1").is_some());
 }
 
+#[test]
+fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed() {
+    let ledger = ledger();
+    let server = server(concat!(
+        r#"{"id":"srv-1","zone":"zone","project":"proj","public_ips":["#,
+        r#"{"id":"ip-dyn","address":"10.0.0.1","dynamic":true},"#,
+        r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
+    ));
+
+    record_server_creation(&server, &ledger);
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-dyn")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned)
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-static")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Borrowed)
+    );
+}
+
+#[test]
+fn a_server_creation_does_not_downgrade_a_recorded_address() {
+    let ledger = ledger();
+    ledger.record(
+        ResourceRef::public_ip("ip-static", "zone", false),
+        Disposition::Owned,
+    );
+    let server = server(concat!(
+        r#"{"id":"srv-1","zone":"zone","project":"proj","public_ips":["#,
+        r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
+    ));
+
+    record_server_creation(&server, &ledger);
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-static")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned),
+        "an owned address must not become borrowed"
+    );
+}
+
 #[rstest]
 #[case::sbs("sbs_volume", ResourceKind::BlockVolume, StorageFamily::Block)]
 #[case::local("l_ssd", ResourceKind::InstanceVolume, StorageFamily::Instance)]

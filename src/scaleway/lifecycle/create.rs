@@ -42,6 +42,7 @@ use super::{
     api::{Operation, classify_error, request_error},
     boot_capture::ResolvedBoot,
     create_request::{CreateBootVolume, CreateServerRequest},
+    create_response::CreateRecovery,
 };
 use crate::{
     backend::InstanceRequest,
@@ -64,12 +65,8 @@ pub(in crate::scaleway) enum CreateReply<Server> {
 
 /// A create-server response awaiting classification.
 struct CreateResponse<'a> {
-    /// The request that produced the response.
-    request: &'a InstanceRequest,
-    /// Allocation tag used to reconcile an ambiguous outcome.
-    tag: &'a AllocationTag,
-    /// Scope used to reconcile an ambiguous outcome.
-    scope: &'a AllocationScope,
+    /// Request, tag, scope, and ledger shared with the recovery paths.
+    recovery: CreateRecovery<'a>,
     /// HTTP status the provider returned.
     status: reqwest::StatusCode,
     /// Response body bytes.
@@ -164,6 +161,12 @@ impl ScalewayBackend {
     ) -> Result<CreatedServer, ScalewayBackendError> {
         let tag = ledger.tag();
         let scope = ledger.scope();
+        let recovery = CreateRecovery {
+            request,
+            tag: &tag,
+            scope: &scope,
+            ledger,
+        };
         let url = self.instance_zone_url(&request.zone, "servers");
         let name = format!("mriya-{}", tag.suffix());
         let tags = Self::instance_tags(self.test_run_id.as_deref(), Some(tag.as_str()));
@@ -187,18 +190,13 @@ impl ScalewayBackend {
             .authorized(super::HTTP_CLIENT.post(&url))
             .json(&payload)
             .timeout(super::HTTP_TIMEOUT);
-        let (status, body) = match self
-            .create_server_response(request, request_body, ledger)
-            .await?
-        {
+        let (status, body) = match self.create_server_response(&recovery, request_body).await? {
             CreateReply::Received { status, body } => (status, body),
             CreateReply::Reconciled(server) => return Ok(server),
         };
 
         self.classify_create_response(CreateResponse {
-            request,
-            tag: &tag,
-            scope: &scope,
+            recovery,
             status,
             body: &body,
         })
@@ -213,12 +211,9 @@ impl ScalewayBackend {
     /// exist.
     async fn create_server_response(
         &self,
-        request: &InstanceRequest,
+        recovery: &CreateRecovery<'_>,
         request_body: reqwest::RequestBuilder,
-        ledger: &ResourceLedger,
     ) -> Result<CreateReply<CreatedServer>, ScalewayBackendError> {
-        let tag = ledger.tag();
-        let scope = ledger.scope();
         let response = match request_body.send().await {
             Ok(response) => response,
             Err(error) if error.is_connect() => {
@@ -226,7 +221,7 @@ impl ScalewayBackend {
             }
             Err(error) => {
                 return self
-                    .reconcile_created_server(&tag, &scope, &error.to_string())
+                    .reconcile_created_server(recovery.tag, recovery.scope, &error.to_string())
                     .await
                     .map(CreateReply::Reconciled);
             }
@@ -247,14 +242,15 @@ impl ScalewayBackend {
             Some(error) if !body.is_empty() => {
                 // Bytes already received may name the server even though the
                 // document is incomplete, so the identifier scan runs over
-                // them and any named server is deleted rather than leaked.
-                Err(self
-                    .finish_interrupted_create_response(request, &body, &error)
-                    .await)
+                // them and a named server is recorded and rolled back rather
+                // than leaked.
+                self.finish_interrupted_create_response(recovery, &body, &error)
+                    .await
+                    .map(CreateReply::Reconciled)
             }
             Some(error) => {
                 // No body arrived at all, so the tag is the only correlation.
-                self.reconcile_created_server(&tag, &scope, &error)
+                self.reconcile_created_server(recovery.tag, recovery.scope, &error)
                     .await
                     .map(CreateReply::Reconciled)
             }
@@ -284,34 +280,35 @@ impl ScalewayBackend {
         response: CreateResponse<'_>,
     ) -> Result<CreatedServer, ScalewayBackendError> {
         let CreateResponse {
-            request,
-            tag,
-            scope,
+            recovery,
             status,
             body,
         } = response;
         if status.is_success() {
-            return self.finish_create_response(request, body).await;
+            return self.finish_create_response(&recovery, body).await;
         }
 
         let text = String::from_utf8_lossy(body).into_owned();
-        if let Ok(api_err) = serde_json::from_slice::<ScalewayApiError>(body)
-            && Self::is_instance_type_error(&api_err, request)
-        {
-            return Err(ScalewayBackendError::InstanceTypeUnavailable {
-                instance_type: request.instance_type.clone(),
-                zone: request.zone.clone(),
-            });
-        }
         if status.is_client_error() {
-            // The provider rejected the request outright, so nothing was
-            // created and reconciliation would only burn calls.
+            // A refusal is the only status that proves nothing was created.
+            // The type classifier is consulted here, and only here, so a 5xx
+            // body that happens to name the commercial type cannot bypass
+            // reconciliation.
+            if let Ok(api_err) = serde_json::from_slice::<ScalewayApiError>(body)
+                && Self::is_instance_type_error(&api_err, recovery.request)
+            {
+                return Err(ScalewayBackendError::InstanceTypeUnavailable {
+                    instance_type: recovery.request.instance_type.clone(),
+                    zone: recovery.request.zone.clone(),
+                });
+            }
             return Err(ScalewayBackendError::Rejected {
                 message: classify_error(Operation("create server"), status, text.as_bytes())
                     .to_string(),
             });
         }
-        self.reconcile_created_server(tag, scope, &text).await
+        self.reconcile_created_server(recovery.tag, recovery.scope, &text)
+            .await
     }
 
     /// Finds the server a lost create may have produced, or reports that its
@@ -319,28 +316,65 @@ impl ScalewayBackend {
     ///
     /// Reconciliation lists by the allocation tag, then re-reads the server
     /// through the ordinary instance endpoint so the caller receives the same
-    /// shape a create response would have produced.
-    async fn reconcile_created_server(
+    /// shape a create response would have produced. A failed listing or
+    /// re-read does not prove the allocation absent, so both are reported as
+    /// an unknown outcome rather than an ordinary provider error; the pending
+    /// marker and the benchmark event then keep recovery looking for the tag.
+    pub(in crate::scaleway) async fn reconcile_created_server(
         &self,
         tag: &AllocationTag,
         scope: &AllocationScope,
         detail: &str,
     ) -> Result<CreatedServer, ScalewayBackendError> {
-        match self.reconcile_server(tag, scope).await? {
-            Some(server) => {
-                let handle = crate::backend::InstanceHandle {
-                    id: server.id,
-                    zone: scope.zone.clone(),
-                    boot_volume: None,
-                };
-                self.get_instance(&handle).await
-            }
-            None => Err(ScalewayBackendError::AllocationOutcomeUnknown {
-                kind: ResourceKind::Server,
-                tag: tag.as_str().to_owned(),
-                zone: scope.zone.clone(),
-                detail: detail.to_owned(),
-            }),
+        let Some(server) = self.reconcile_server(tag, scope).await.map_err(|error| {
+            self.unknown_allocation(
+                tag,
+                scope,
+                format!("{detail}; reconciliation failed: {error}"),
+            )
+        })?
+        else {
+            return Err(self.unknown_allocation(tag, scope, detail.to_owned()));
+        };
+        let id = server.id.clone();
+        let handle = crate::backend::InstanceHandle {
+            id: server.id,
+            zone: scope.zone.clone(),
+            boot_volume: None,
+        };
+        self.get_instance(&handle).await.map_err(|error| {
+            self.unknown_allocation(
+                tag,
+                scope,
+                format!("{detail}; the reconciled server {id} could not be read: {error}"),
+            )
+        })
+    }
+
+    /// Builds an unknown-outcome error and reports it to the lifecycle sink.
+    ///
+    /// The event carries no identifier because reconciliation is precisely
+    /// the case where no trustworthy identifier is known; the tag in the error
+    /// is the durable correlation recovery uses.
+    fn unknown_allocation(
+        &self,
+        tag: &AllocationTag,
+        scope: &AllocationScope,
+        detail: String,
+    ) -> ScalewayBackendError {
+        self.notify_lifecycle(
+            &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                provider: String::from(crate::scaleway::backend_impl::PROVIDER_NAME),
+                location: scope.zone.clone(),
+                reason: detail.clone(),
+                resource_id: None,
+            },
+        );
+        ScalewayBackendError::AllocationOutcomeUnknown {
+            kind: ResourceKind::Server,
+            tag: tag.as_str().to_owned(),
+            zone: scope.zone.clone(),
+            detail,
         }
     }
 }

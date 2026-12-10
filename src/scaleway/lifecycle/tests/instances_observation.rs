@@ -81,11 +81,12 @@ async fn a_successful_creation_reports_the_resource_it_created(
 #[rstest]
 #[tokio::test]
 async fn an_unreadable_create_response_reports_an_uncertain_allocation(
-    backend_fixture: ScalewayBackend,
+    mut backend_fixture: ScalewayBackend,
     base_request: InstanceRequest,
 ) -> Result<()> {
     use crate::bench::lifecycle::{LifecycleEvent, RecordingSink};
 
+    backend_fixture.wait_timeout = std::time::Duration::ZERO;
     let sink = std::sync::Arc::new(RecordingSink::default());
     let backend = backend_fixture.with_lifecycle_sink(sink.clone());
     let plan = BootVolumePlan::new(
@@ -93,7 +94,11 @@ async fn an_unreadable_create_response_reports_an_uncertain_allocation(
         20_000_000_000,
         CompatibilityDefault::default(),
     );
-    let (result, _) = with_stub(backend, vec![created_but_unreadable()], async |stubbed| {
+    let replies = vec![
+        created_but_unreadable(),
+        super::create_flow_recovery::empty_server_page(),
+    ];
+    let (result, _) = with_stub(backend, replies, async |stubbed| {
         stubbed
             .create_instance_stopped_observed(
                 &base_request,
@@ -103,9 +108,9 @@ async fn an_unreadable_create_response_reports_an_uncertain_allocation(
             .await
     })
     .await?;
-    let error = result.expect_err("an unreadable body is a provider error");
+    let error = result.expect_err("an unreadable body is an unknown outcome");
     assert!(
-        matches!(error, ScalewayBackendError::Provider { .. }),
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
         "{error:?}"
     );
 
@@ -185,6 +190,7 @@ fn delete_rejected() -> Reply { Reply::new(500, String::from(r#"{"message":"boom
 async fn recoverable_create(
     backend_fixture: ScalewayBackend,
     delete: Reply,
+    verification: Vec<Reply>,
     base_request: InstanceRequest,
 ) -> Result<(
     ScalewayBackendError,
@@ -199,20 +205,18 @@ async fn recoverable_create(
         20_000_000_000,
         CompatibilityDefault::default(),
     );
+    let mut replies = vec![unreadable_with_id(), delete];
+    replies.extend(verification);
 
-    let (result, _) = with_stub(
-        backend,
-        vec![unreadable_with_id(), delete],
-        async |stubbed| {
-            stubbed
-                .create_instance_stopped_observed(
-                    &base_request,
-                    &super::resolved_boot("img-test", &plan),
-                    &super::test_ledger(),
-                )
-                .await
-        },
-    )
+    let (result, _) = with_stub(backend, replies, async |stubbed| {
+        stubbed
+            .create_instance_stopped_observed(
+                &base_request,
+                &super::resolved_boot("img-test", &plan),
+                &super::test_ledger(),
+            )
+            .await
+    })
     .await?;
     let error = result.expect_err("an unreadable body must fail the create");
     Ok((error, sink.events()))
@@ -232,7 +236,8 @@ enum CleanupOutcome {
 ///
 /// Invariant: the recovered identifier reaches the lifecycle sink structurally
 /// as an uncertain allocation, so a benchmark residual record can name it even
-/// when the create fails and the delete does not confirm disappearance.
+/// when the create fails. A delete verified as absent reports the structured
+/// unreadable-response error; one whose verification fails stays unknown.
 #[rstest]
 #[case::successful_delete(CleanupOutcome::Deleted)]
 #[case::failed_delete(CleanupOutcome::Rejected)]
@@ -242,22 +247,30 @@ async fn a_recoverable_unreadable_create_reports_its_id(
     base_request: InstanceRequest,
     #[case] outcome: CleanupOutcome,
 ) -> Result<()> {
-    let delete = match outcome {
-        CleanupOutcome::Deleted => deleted(),
-        CleanupOutcome::Rejected => delete_rejected(),
+    let (delete, verification) = match outcome {
+        CleanupOutcome::Deleted => (deleted(), super::create_flow_recovery::verified_absent()),
+        CleanupOutcome::Rejected => (delete_rejected(), Vec::new()),
     };
-    let (error, events) = recoverable_create(backend_fixture, delete, base_request).await?;
-    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
-        panic!("expected an unreadable-response failure, got {error:?}");
-    };
-    assert_eq!(details.server_id, "srv-9");
-    assert_eq!(details.zone, "zone");
-    assert_eq!(
-        details.teardown_failure.is_some(),
-        matches!(outcome, CleanupOutcome::Rejected),
-        "the teardown field must reflect the delete outcome: {:?}",
-        details.teardown_failure
-    );
+    let (error, events) =
+        recoverable_create(backend_fixture, delete, verification, base_request).await?;
+    match outcome {
+        CleanupOutcome::Deleted => {
+            let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
+                panic!("expected an unreadable-response failure, got {error:?}");
+            };
+            assert_eq!(details.server_id, "srv-9");
+            assert_eq!(details.zone, "zone");
+            assert!(
+                details.teardown_failure.is_none(),
+                "{:?}",
+                details.teardown_failure
+            );
+        }
+        CleanupOutcome::Rejected => assert!(
+            matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+            "{error:?}"
+        ),
+    }
     let [event] = events.as_slice() else {
         panic!("expected one event, got {events:?}");
     };

@@ -148,9 +148,9 @@ pub enum ScalewayBackendError {
     /// server it names may exist without a handle to destroy it later.
     ///
     /// The allocation identity is carried structurally because the message is
-    /// the only other record of a resource that may still be billing. A
-    /// best-effort delete runs first; the details record why it did not confirm
-    /// the server gone, and keep the decoding failure as the source.
+    /// the only other record of a resource that may still be billing. The
+    /// details record a rollback that did not confirm the server gone and keep
+    /// the decoding failure as the source.
     ///
     /// Boxed because the details are large and this error travels by value
     /// through every backend result.

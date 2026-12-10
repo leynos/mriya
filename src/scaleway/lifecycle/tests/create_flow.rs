@@ -13,12 +13,14 @@ use rstest::rstest;
 
 use super::{
     backend_fixture,
+    create_flow_recovery::{unreadable_create_response, verified_absent},
     http_stub::{Reply, request_url, with_stub},
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceRequest},
     bench::lifecycle::{LifecycleEvent, RecordingSink},
     boot_volume::{BootVolumeRequest, BootVolumeType},
+    ownership::{AllocationScope, ResourceKind, ResourceLedger},
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -36,6 +38,15 @@ pub(super) fn request() -> InstanceRequest {
         .boot_volume(BootVolumeRequest::new(BootVolumeType::Sbs, 20))
         .build()
         .expect("a complete request should build")
+}
+
+/// A ledger scoped to the request's zone and project.
+///
+/// The create POST and tag reconciliation must use the same scope; the shared
+/// `test_ledger` fixture targets the other suites' `zone`/`proj`, which a
+/// `fr-par-2` request must not silently accept.
+pub(super) fn request_ledger() -> ResourceLedger {
+    ResourceLedger::in_memory(AllocationScope::new(REQUEST_ZONE, "proj"))
 }
 
 /// A catalogue page returning `DEV1-S` with both storage kinds.
@@ -95,28 +106,6 @@ pub(super) fn created_response() -> Reply {
     )
 }
 
-/// The recorded response made undecodable by a non-string `state`.
-fn unreadable_create_response() -> Reply {
-    let mut body: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/create-server-sbs-recorded.json"))
-            .expect("the recorded create fixture should be JSON");
-    *body
-        .pointer_mut("/server/state")
-        .expect("the recorded server should carry a state") = serde_json::json!(42);
-    Reply::new(
-        201,
-        serde_json::to_string(&body).expect("the unreadable variation should encode"),
-    )
-}
-
-/// A create response whose decoded identifier is blank.
-fn blank_id_create_response() -> Reply {
-    Reply::new(
-        201,
-        String::from(r#"{"server":{"id":"   ","state":"stopped"}}"#),
-    )
-}
-
 /// A create response truncated after a complete identifier.
 pub(super) fn truncated_create_response() -> Reply {
     Reply::new(
@@ -159,9 +148,23 @@ pub(super) async fn run_create(
     Vec<String>,
     Vec<LifecycleEvent>,
 )> {
+    run_create_with_ledger(backend, request_ledger(), replies, sink).await
+}
+
+/// Runs `create` with an explicit ledger, so a case can inspect it afterwards.
+pub(super) async fn run_create_with_ledger(
+    backend: ScalewayBackend,
+    ledger: ResourceLedger,
+    replies: Vec<Reply>,
+    sink: Arc<RecordingSink>,
+) -> Result<(
+    Result<crate::backend::InstanceHandle, ScalewayBackendError>,
+    Vec<String>,
+    Vec<LifecycleEvent>,
+)> {
     let observed = backend.with_lifecycle_sink(sink.clone());
     let (result, requests) = with_stub(observed, replies, async |stubbed| {
-        stubbed.create(&request(), &super::test_ledger()).await
+        stubbed.create(&request(), &ledger).await
     })
     .await?;
     Ok((result, requests, sink.events()))
@@ -237,58 +240,77 @@ fn assert_one_created_event(events: &[LifecycleEvent]) {
 }
 
 /// Scenario: the provider creates a server but answers with a body that does
-/// not decode, and the best-effort delete is accepted or rejected.
+/// not decode.
 ///
-/// Invariant: the error carries the recovered identifier and the request zone,
-/// the DELETE targets that zone and server, and the sink reports exactly one
-/// uncertain allocation naming the same server. No teardown-verified event is
-/// emitted, because the delete never confirms disappearance.
+/// Invariant: the recovered identifier is recorded durably before the delete,
+/// the DELETE targets that zone and server, and the result depends on whether
+/// the rollback could be verified. An accepted delete is followed by an
+/// identity-checked read that confirms absence; a rejected delete leaves the
+/// outcome unknown rather than claiming the server gone.
 #[rstest]
 #[case::delete_accepted(204, false)]
 #[case::delete_rejected(500, true)]
 #[tokio::test]
-async fn a_parse_failure_keeps_the_allocation_identity(
+async fn a_parse_failure_records_before_rolling_back(
     backend_fixture: ScalewayBackend,
     #[case] delete_status: u16,
-    #[case] expect_teardown_failure: bool,
+    #[case] expect_unknown: bool,
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
-    let replies = vec![
+    let ledger = request_ledger();
+    let mut replies = vec![
         catalogue_reply(),
         image_page(),
         empty_image_page(),
         unreadable_create_response(),
         delete_reply(delete_status),
     ];
+    if !expect_unknown {
+        replies.extend(verified_absent());
+    }
 
-    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let (result, requests, events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
     let error = result.expect_err("a non-string state must fail the create");
-    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
-        panic!("expected an unreadable-response failure, got {error:?}");
-    };
-    assert_eq!(details.server_id, "srv-sbs-recorded");
-    assert_eq!(details.zone, REQUEST_ZONE);
-    assert_eq!(details.teardown_failure.is_some(), expect_teardown_failure);
+
     assert!(
-        matches!(&*details.source, ScalewayBackendError::Provider { .. }),
-        "the decoding failure must be the source: {:?}",
-        details.source
-    );
-    let text = error.to_string();
-    assert!(text.contains("srv-sbs-recorded"), "{text}");
-    assert_eq!(
-        text.contains("(teardown also failed:"),
-        expect_teardown_failure,
-        "{text}"
+        ledger
+            .find(ResourceKind::Server, "srv-sbs-recorded")
+            .is_some(),
+        "the recovered server must be recorded before rollback"
     );
 
-    assert_eq!(requests.len(), 5);
     let delete = requests.get(4).context("cleanup delete missing")?;
     assert!(delete.starts_with("DELETE "), "{delete}");
     assert_eq!(
         request_url(delete)?.path(),
         "/instance/v1/zones/fr-par-2/servers/srv-sbs-recorded"
     );
+
+    if expect_unknown {
+        assert!(
+            matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+            "{error:?}"
+        );
+        assert_eq!(requests.len(), 5, "no verification follows a failed delete");
+        assert!(ledger.has_unknown_outcome());
+    } else {
+        let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
+            panic!("expected an unreadable-response failure, got {error:?}");
+        };
+        assert_eq!(details.server_id, "srv-sbs-recorded");
+        assert_eq!(details.zone, REQUEST_ZONE);
+        assert!(
+            details.teardown_failure.is_none(),
+            "a verified rollback has no teardown failure: {:?}",
+            details.teardown_failure
+        );
+        assert_eq!(
+            requests.len(),
+            7,
+            "delete and identity-checked absence run after the create"
+        );
+    }
 
     let [
         LifecycleEvent::AllocationUncertain {
@@ -308,58 +330,29 @@ async fn a_parse_failure_keeps_the_allocation_identity(
     Ok(())
 }
 
-/// Scenario: the create response decodes but its identifier is blank.
-///
-/// Invariant: no handle is built, no DELETE is sent, the message says the
-/// server was not cleaned up, and the sink reports one uncertain allocation
-/// without an identifier.
-#[rstest]
-#[tokio::test]
-async fn a_blank_create_id_sends_no_delete(backend_fixture: ScalewayBackend) -> Result<()> {
-    let sink = Arc::new(RecordingSink::default());
-    let replies = vec![
-        catalogue_reply(),
-        image_page(),
-        empty_image_page(),
-        blank_id_create_response(),
-    ];
-
-    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
-    let error = result.expect_err("a blank identifier cannot produce a handle");
-    assert!(
-        matches!(error, ScalewayBackendError::Provider { .. }),
-        "{error:?}"
-    );
-    assert!(error.to_string().contains("not cleaned up"), "{error}");
-    assert_eq!(requests.len(), 4, "no DELETE may follow a blank id");
-
-    let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
-        panic!("expected one uncertain allocation, got {events:?}");
-    };
-    assert_eq!(*resource_id, None);
-    Ok(())
-}
-
 /// Scenario: the response body is truncated after a complete identifier.
 ///
-/// Invariant: the identifier is still recovered, so the DELETE targets it and
-/// the error carries it as a field. This is the case that re-parsing the whole
-/// document as JSON would lose.
+/// Invariant: the identifier is still recovered, recorded, and deleted, and
+/// the verified absence is reported. This is the case that re-parsing the
+/// whole document as JSON would lose.
 #[rstest]
 #[tokio::test]
 async fn a_truncated_response_still_cleans_up_the_named_server(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
-    let replies = vec![
+    let ledger = request_ledger();
+    let mut replies = vec![
         catalogue_reply(),
         image_page(),
         empty_image_page(),
         truncated_create_response(),
         delete_reply(204),
     ];
+    replies.extend(verified_absent());
 
-    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let (result, requests, events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
     let error = result.expect_err("a truncated body must fail the create");
     let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
         panic!("expected an unreadable-response failure, got {error:?}");
@@ -371,8 +364,12 @@ async fn a_truncated_response_still_cleans_up_the_named_server(
         "{:?}",
         details.teardown_failure
     );
+    assert!(
+        ledger.find(ResourceKind::Server, "srv-truncated").is_some(),
+        "the recovered server must be recorded before rollback"
+    );
 
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 7);
     let delete = requests.get(4).context("cleanup delete missing")?;
     assert_eq!(
         request_url(delete)?.path(),

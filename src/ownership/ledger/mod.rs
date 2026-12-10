@@ -202,6 +202,51 @@ impl ResourceLedger {
         })
     }
 
+    /// Records every entry of `entries` and persists them in one snapshot.
+    ///
+    /// Unlike calling [`ResourceLedger::record_durable`] once per entry, this
+    /// updates memory for the whole set before the single journal write. A
+    /// failure therefore leaves every entry in memory for this process to clean
+    /// up, while the journal may still show the earlier state.
+    ///
+    /// # Parameters
+    ///
+    /// - `entries`: the resources to upsert, each with its disposition.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal agree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Persist`] when the single journal write fails; all
+    /// entries are still present in memory.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// ledger
+    ///     .record_all_durable(vec![
+    ///         (ResourceRef::server("srv-1", "fr-par-1"), Disposition::Owned),
+    ///         (ResourceRef::public_ip("ip-1", "fr-par-1", true), Disposition::Owned),
+    ///     ])
+    ///     .expect("the journal accepts the allocation");
+    /// assert_eq!(ledger.entries().len(), 2);
+    /// ```
+    pub fn record_all_durable(
+        &self,
+        entries: Vec<(ResourceRef, Disposition)>,
+    ) -> Result<(), LedgerError> {
+        let mut state = self.lock();
+        for (resource, disposition) in entries {
+            state.upsert(resource, disposition);
+        }
+        let snapshot = state.snapshot();
+        self.persist(&snapshot).map_err(|err| LedgerError::Persist {
+            message: err.message,
+        })
+    }
+
     /// Changes the disposition recorded for an already-recorded resource.
     ///
     /// # Errors

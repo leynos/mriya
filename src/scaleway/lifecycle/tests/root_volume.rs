@@ -153,6 +153,94 @@ async fn sbs_root_is_read_from_the_block_api(backend_fixture: ScalewayBackend) -
     Ok(())
 }
 
+/// A server whose root entry reports no `volume_type`.
+fn untyped_server(size: Option<u64>) -> Result<CreatedServer> {
+    let volume = size.map_or_else(
+        || {
+            serde_json::json!({
+                "id": "vol-untyped",
+                "boot": true,
+            })
+        },
+        |bytes| {
+            serde_json::json!({
+                "id": "vol-untyped",
+                "boot": true,
+                "size": bytes,
+            })
+        },
+    );
+    server(serde_json::json!({
+        "id": "srv-1",
+        "state": "stopped",
+        "volumes": {"0": volume}
+    }))
+}
+
+/// A Block Storage read for the untyped fixture's volume.
+fn untyped_block_reply() -> Reply {
+    Reply::new(
+        200,
+        String::from(r#"{"id":"vol-untyped","type":"sbs_5k","size":20000000000}"#),
+    )
+}
+
+/// Scenario: the response omits the root's storage type.
+///
+/// Invariant: the Block Storage API decides the family rather than the code
+/// defaulting to the Instances API, and an identifier it knows is read as an
+/// SBS volume.
+#[rstest]
+#[tokio::test]
+async fn an_untyped_root_resolves_an_sbs_volume_from_the_block_api(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let server = untyped_server(None)?;
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![untyped_block_reply(), untyped_block_reply()],
+        async |backend| {
+            backend
+                .verify_root_volume(&server, "zone", &sbs_plan())
+                .await
+        },
+    )
+    .await?;
+
+    let allocation = result?;
+    assert_eq!(allocation.root.id, "vol-untyped");
+    assert_eq!(allocation.root.volume_type, BootVolumeType::Sbs);
+    assert_eq!(requests.len(), 2, "resolve then read the same block volume");
+    Ok(())
+}
+
+/// Scenario: the root's type is omitted and the Block Storage API does not
+/// know the identifier.
+///
+/// Invariant: a definite 404 places the volume under the Instances API, and
+/// the size the create response reported is used without a blind default.
+#[rstest]
+#[tokio::test]
+async fn an_untyped_root_resolves_an_instance_volume_from_a_block_404(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let server = untyped_server(Some(20_000_000_000))?;
+    let missing = Reply::new(404, String::from(r#"{"message":"no such volume"}"#));
+    let (result, requests) = with_stub(backend_fixture, vec![missing], async |backend| {
+        backend
+            .verify_root_volume(&server, "zone", &local_plan())
+            .await
+    })
+    .await?;
+
+    let allocation = result?;
+    assert_eq!(allocation.root.id, "vol-untyped");
+    assert_eq!(allocation.root.volume_type, BootVolumeType::Local);
+    assert_eq!(allocation.root.size_bytes, 20_000_000_000);
+    assert_eq!(requests.len(), 1, "only the family lookup runs");
+    Ok(())
+}
+
 /// Scenario: the provider reports a different size from the plan.
 ///
 /// Invariant: the mismatch fails naming both sizes, so a silently resized disk

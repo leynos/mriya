@@ -12,15 +12,43 @@ use super::{
 };
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
-    ownership::ResourceLedger,
+    ownership::{ResourceKind, ResourceLedger},
     scaleway::lifecycle::{
         CreatedInstance,
         CreatedServer,
         ResolvedBoot,
         ShutdownOutcome,
-        records::record_created_server,
+        records::RecordCreateError,
     },
 };
+
+/// Maps a failure to record the created allocation onto a backend error.
+///
+/// A journal failure keeps the pending marker, which `Backend::create` leaves
+/// in place for an unresolved outcome. A root volume that cannot be placed
+/// under an API is reported as an unknown allocation, because the server
+/// exists but cleanup cannot yet say which API owns the root.
+fn record_failure(
+    error: RecordCreateError,
+    request: &InstanceRequest,
+    ledger: &ResourceLedger,
+) -> ScalewayBackendError {
+    match error {
+        RecordCreateError::Persist(failure) => ScalewayBackendError::Journal {
+            message: failure.to_string(),
+        },
+        RecordCreateError::UnresolvedRootFamily { volume_id, reason } => {
+            ScalewayBackendError::AllocationOutcomeUnknown {
+                kind: ResourceKind::Server,
+                tag: ledger.tag().as_str().to_owned(),
+                zone: request.zone.clone(),
+                detail: format!(
+                    "root volume {volume_id} storage family could not be resolved: {reason}"
+                ),
+            }
+        }
+    }
+}
 
 impl ScalewayBackend {
     /// Creates and finishes an instance from an already resolved boot plan.
@@ -68,9 +96,9 @@ impl ScalewayBackend {
         // The server is billing from this point, so record it before any step
         // that can fail. The in-flight marker is dropped only once the create's
         // resources are durable.
-        record_created_server(&server, ledger).map_err(|error| ScalewayBackendError::Journal {
-            message: error.to_string(),
-        })?;
+        self.record_created_server(&server, ledger)
+            .await
+            .map_err(|error| record_failure(error, request, ledger))?;
         settle_create(ledger);
 
         let handle = InstanceHandle {
