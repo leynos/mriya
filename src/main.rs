@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 //! CLI entry point for Mriya.
 //!
 //! This binary provisions a short-lived Scaleway instance, synchronizes the
@@ -27,11 +29,11 @@ mod test_backdoors;
 use cli::{Cli, InitCommand, RunCommand};
 use mriya::{
     ConfigStore,
-    InitConfig,
     InitError,
     InitOrchestrator,
     InitRequestInputs,
     InstanceRequest,
+    ProvisioningReporter,
     RunError,
     RunOrchestrator,
     ScalewayBackend,
@@ -41,18 +43,21 @@ use mriya::{
     StreamingCommandRunner,
     SyncConfig,
     Syncer,
+    load_init_config_without_cli_args,
     request_from_loaded_config,
 };
 #[cfg(test)]
 use test_backdoors::{run_fake_outcome, select_fake_outcome};
 
 mod cli_args;
+mod cli_report;
 #[cfg(test)]
 mod main_request_tests;
 #[cfg(test)]
 mod main_tests;
 
 use cli_args::{parse_override, render_remote_command, validate_command_args};
+use cli_report::report_error;
 
 /// Failure modes of a CLI invocation, each rendered as one line on stderr.
 ///
@@ -182,7 +187,9 @@ async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         }
     }
 
+    let reporter: Arc<dyn ProvisioningReporter> = Arc::new(StderrReporter::new(io::stderr()));
     let (backend, request) = build_backend_and_request(&args)?;
+    let reported_backend = backend.with_reporter(reporter.clone());
 
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
@@ -193,8 +200,7 @@ async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     let source = Utf8PathBuf::from_path_buf(cwd)
         .map_err(|path| CliError::Config(path.display().to_string()))?;
 
-    let orchestrator = RunOrchestrator::new(backend, syncer)
-        .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
+    let orchestrator = RunOrchestrator::new(reported_backend, syncer).with_reporter(reporter);
     validate_command_args(&args.command)?;
     let remote_command = render_remote_command(&args.command);
     let output = orchestrator
@@ -217,12 +223,14 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
     let scaleway_config =
         ScalewayConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     let init_config =
-        InitConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
+        load_init_config_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
 
+    let reporter: Arc<dyn ProvisioningReporter> = Arc::new(StderrReporter::new(io::stderr()));
     let backend = ScalewayBackend::new(scaleway_config.clone())
-        .map_err(|err| CliError::Backend(err.to_string()))?;
+        .map_err(|err| CliError::Backend(err.to_string()))?
+        .with_reporter(reporter.clone());
     let syncer = Syncer::new(sync_config, StreamingCommandRunner)
         .map_err(|err| CliError::Sync(err.to_string()))?;
 
@@ -245,9 +253,13 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
 
-    let orchestrator = InitOrchestrator::new(backend, syncer, ConfigStore::new())
-        .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
+    let orchestrator =
+        InitOrchestrator::new(backend, syncer, ConfigStore::new()).with_reporter(reporter);
     let outcome = orchestrator.execute(&request).await?;
+
+    if let Some(warning) = outcome.warning.as_deref() {
+        writeln!(io::stderr(), "warning: {warning}").ok();
+    }
 
     writeln!(
         io::stdout(),
@@ -373,20 +385,6 @@ fn resolve_cloud_init_for_run_with(
         }
     })
 }
-
-/// Writes `err` to standard error.
-///
-/// For example, a configuration failure appears on stderr as one line and the
-/// process then exits 1, so a script can detect the failure from the status.
-fn report_error(err: &CliError) { write_error(io::stderr(), err); }
-
-/// Writes `err` as a single line to `target`, ignoring write failures so a
-/// closed stream cannot mask the original error.
-///
-/// For example, writing to an open buffer appends `"<message>\n"`, while a
-/// writer that fails consumes the error instead of panicking, so the caller
-/// still reports the original failure and exits 1.
-fn write_error(mut target: impl Write, err: &CliError) { writeln!(target, "{err}").ok(); }
 
 #[cfg(test)]
 type RunHook =

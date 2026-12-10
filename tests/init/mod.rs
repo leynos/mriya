@@ -1,8 +1,14 @@
 //! Init module behavioural test suite.
 
 mod bdd_steps;
+mod bdd_teardown_steps;
+mod config_store_double;
+mod doubles_support;
 mod env_format;
-mod memory_config_store;
+mod failure_kind;
+mod legacy_migration;
+mod non_utf8_env;
+mod provision_steps;
 mod reporting;
 mod scenarios;
 mod shared_readiness_budget;

@@ -25,9 +25,13 @@ fn home_environment(home: &'static str) -> MockEnv {
 #[test]
 fn the_format_command_uses_the_orchestrator_environment() {
     let context = build_init_context().expect("the init fixture should build");
-    // The fixture queues the readiness probe; the format command needs one
-    // success.
-    context.runner.push_success();
+    // The fixture queues the readiness probe; the format command needs the
+    // status line its script prints on success.
+    context.runner.push_output(
+        Some(0),
+        "MRIYA_CACHE_STATUS=formatted DEVICE=/dev/sdb\n",
+        "",
+    );
     let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
         .expect("the sync configuration should validate");
     let orchestrator = InitOrchestrator::new(

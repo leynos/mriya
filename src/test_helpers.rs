@@ -2,9 +2,10 @@
 //!
 //! This module builds [`mockable::MockEnv`] instances backed by a fixed
 //! variable table, so unit tests can exercise environment-driven behaviour
-//! without touching the process environment. Both accessors the production
-//! code uses are stubbed: `string` for ordinary lookups, and `raw` for the
-//! paths that must tell an unset variable from one that cannot be decoded.
+//! without touching the process environment. Every accessor the production
+//! code uses is stubbed: `string` for ordinary lookups, `raw` for the paths
+//! that must tell an unset variable from one that cannot be decoded, and `all`
+//! for the case-insensitive override detection that must see every spelling.
 
 use std::collections::HashMap;
 
@@ -23,6 +24,7 @@ pub fn mock_env(pairs: &[(&str, &str)]) -> MockEnv {
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect();
     let for_raw = table.clone();
+    let for_all = table.clone();
     let mut env = MockEnv::new();
     env.expect_string()
         .returning(move |key| table.get(key).cloned());
@@ -32,6 +34,7 @@ pub fn mock_env(pairs: &[(&str, &str)]) -> MockEnv {
             .cloned()
             .ok_or(std::env::VarError::NotPresent)
     });
+    env.expect_all().returning(move || for_all.clone());
     env
 }
 
@@ -41,7 +44,9 @@ pub fn mock_env(pairs: &[(&str, &str)]) -> MockEnv {
 /// [`std::env::VarError::NotUnicode`] for one variable, which a
 /// table-backed [`mock_env`] cannot express. `string` maps an `Ok` answer
 /// through and reports anything else as `None`, so code calling either
-/// accessor sees one consistent answer.
+/// accessor sees one consistent answer. `all` reports an empty environment:
+/// the closure cannot be enumerated, and a test that needs case-insensitive
+/// lookup uses [`mock_env`] instead.
 #[must_use]
 pub fn mock_env_with_raw(
     responds: impl Fn(&str) -> Result<String, std::env::VarError> + Send + Sync + 'static,
@@ -51,5 +56,6 @@ pub fn mock_env_with_raw(
     let mut env = MockEnv::new();
     env.expect_raw().returning(move |key| for_raw(key));
     env.expect_string().returning(move |key| shared(key).ok());
+    env.expect_all().returning(std::collections::HashMap::new);
     env
 }

@@ -165,6 +165,58 @@ fn storage_offer(product: &ProductServerType) -> InstanceStorageOffer {
 /// Adds the commercial type and provider wording to a domain refusal.
 fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBackendError {
     match refusal {
+        size @ (BootVolumeRefusal::BelowImageSize { .. }
+        | BootVolumeRefusal::SizeOutOfBounds { .. }
+        | BootVolumeRefusal::UnalignedSize { .. }) => map_size_refusal(instance_type, size),
+        other => map_other_refusal(instance_type, other),
+    }
+}
+
+/// Maps the boot-volume size refusals into their nested error.
+fn map_size_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBackendError {
+    match refusal {
+        BootVolumeRefusal::BelowImageSize {
+            volume_type,
+            size_bytes,
+            image_size_bytes,
+        } => ScalewayBackendError::BootVolumeSize(
+            crate::scaleway::BootVolumeSizeError::BootVolumeBelowImageSize {
+                instance_type: instance_type.to_owned(),
+                volume_type: provider_id(volume_type).to_owned(),
+                size_bytes,
+                image_size_bytes,
+            },
+        ),
+        BootVolumeRefusal::SizeOutOfBounds {
+            volume_type,
+            size_bytes,
+            min_size,
+            max_size,
+        } => ScalewayBackendError::BootVolumeSize(
+            crate::scaleway::BootVolumeSizeError::BootVolumeSizeOutOfBounds {
+                instance_type: instance_type.to_owned(),
+                volume_type: provider_id(volume_type).to_owned(),
+                size_bytes,
+                min_size,
+                max_size,
+            },
+        ),
+        BootVolumeRefusal::UnalignedSize {
+            size_bytes,
+            alignment,
+        } => ScalewayBackendError::BootVolumeSize(
+            crate::scaleway::BootVolumeSizeError::BootVolumeSizeUnaligned {
+                size_bytes,
+                alignment,
+            },
+        ),
+        other => map_other_refusal(instance_type, other),
+    }
+}
+
+/// Maps every non-size refusal into its provider error.
+fn map_other_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBackendError {
+    match refusal {
         BootVolumeRefusal::ArchitectureMismatch {
             requested_arch,
             offered_arch,
@@ -181,41 +233,12 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
             volume_type: provider_id(volume_type).to_owned(),
             reason: describe_unavailable(reason),
         },
-        BootVolumeRefusal::BelowImageSize {
-            volume_type,
-            size_bytes,
-            image_size_bytes,
-        } => ScalewayBackendError::BootVolumeBelowImageSize {
-            instance_type: instance_type.to_owned(),
-            volume_type: provider_id(volume_type).to_owned(),
-            size_bytes,
-            image_size_bytes,
-        },
-        BootVolumeRefusal::SizeOutOfBounds {
-            volume_type,
-            size_bytes,
-            min_size,
-            max_size,
-        } => ScalewayBackendError::BootVolumeSizeOutOfBounds {
-            instance_type: instance_type.to_owned(),
-            volume_type: provider_id(volume_type).to_owned(),
-            size_bytes,
-            min_size,
-            max_size,
-        },
         BootVolumeRefusal::EmptyRange {
             volume_type,
             min_size,
             max_size,
         } => ScalewayBackendError::BootVolumeInvalid {
             message: empty_range_message(instance_type, volume_type, min_size, max_size),
-        },
-        BootVolumeRefusal::UnalignedSize {
-            size_bytes,
-            alignment,
-        } => ScalewayBackendError::BootVolumeSizeUnaligned {
-            size_bytes,
-            alignment,
         },
         BootVolumeRefusal::ImageTooLarge {
             volume_type,
@@ -227,6 +250,9 @@ fn map_refusal(instance_type: &str, refusal: BootVolumeRefusal) -> ScalewayBacke
         BootVolumeRefusal::InvalidSetting(error) => ScalewayBackendError::BootVolumeInvalid {
             message: error.to_string(),
         },
+        size @ (BootVolumeRefusal::BelowImageSize { .. }
+        | BootVolumeRefusal::SizeOutOfBounds { .. }
+        | BootVolumeRefusal::UnalignedSize { .. }) => map_size_refusal(instance_type, size),
     }
 }
 

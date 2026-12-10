@@ -3,10 +3,14 @@
 //! This binary deletes any Scaleway resources tagged with
 //! `mriya-test-run-<MRIYA_TEST_RUN_ID>` and then verifies the set is empty.
 
-use std::io::Write as _;
+use std::{io::Write as _, sync::Arc};
 
 use clap::Parser;
-use mriya::janitor::{DEFAULT_SCW_BIN, Janitor, JanitorConfig, TEST_RUN_ID_ENV};
+use mriya::{
+    ProvisioningReporter,
+    StderrReporter,
+    janitor::{DEFAULT_SCW_BIN, Janitor, JanitorConfig, TEST_RUN_ID_ENV},
+};
 
 /// Command-line arguments for the janitor.
 #[derive(Debug, Parser)]
@@ -30,7 +34,8 @@ fn main() -> Result<(), String> {
     let cli = Cli::parse();
     let config = JanitorConfig::new(cli.project_id, cli.test_run_id, cli.scw_bin)
         .map_err(|err| err.to_string())?;
-    let janitor = Janitor::with_process_runner(config);
+    let reporter: Arc<dyn ProvisioningReporter> = Arc::new(StderrReporter::new(std::io::stderr()));
+    let janitor = Janitor::with_process_runner(config).with_reporter(reporter);
     let summary = janitor.sweep().map_err(|err| err.to_string())?;
     writeln!(
         std::io::stdout(),

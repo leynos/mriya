@@ -7,7 +7,14 @@
 
 use std::time::Duration;
 
-use mriya::{AccessReadinessFailure, ObservedRun, RemoteCommandOutput, RunError, sync::SyncError};
+use mriya::{
+    AccessReadinessFailure,
+    ObservedRun,
+    RemoteCommandOutput,
+    RunError,
+    TeardownStage,
+    sync::SyncError,
+};
 use rstest::rstest;
 use thiserror::Error;
 
@@ -37,13 +44,13 @@ fn readiness_cases() -> Vec<(RunError<StubError>, &'static str)> {
 
     vec![
         (
-            RunError::Provision(StubError::Stub),
+            RunError::Provision(Box::new(StubError::Stub)),
             "failed to create instance",
         ),
         (
             RunError::Wait {
                 message: String::from("not ready"),
-                source: StubError::Stub,
+                source: Box::new(StubError::Stub),
             },
             "did not become ready",
         ),
@@ -91,17 +98,20 @@ fn execution_cases() -> Vec<(RunError<StubError>, &'static str)> {
             "sync failed",
         ),
         (
-            RunError::Mount {
-                message: String::from("spawn"),
-                source: sync.clone(),
-            },
-            "cache volume mount failed",
-        ),
-        (
             RunError::CacheMount {
                 message: String::from("mount"),
+                source: None,
             },
-            "cache volume mount failed",
+            "failed to mount the configured cache volume",
+        ),
+        (
+            RunError::Unmount {
+                message: String::from("umount target is busy"),
+                source: None,
+                stage: None,
+                completed: None,
+            },
+            "may not have been unmounted cleanly",
         ),
         (
             RunError::Remote {
@@ -114,6 +124,7 @@ fn execution_cases() -> Vec<(RunError<StubError>, &'static str)> {
             RunError::Teardown {
                 completed: None,
                 source: StubError::Stub,
+                stage: None,
             },
             "failed to destroy instance",
         ),
@@ -145,6 +156,7 @@ fn teardown_failure_keeps_the_remote_status_visible() {
     let error = RunError::Teardown {
         completed: Some(Box::new(observed_run(Some(7)))),
         source: StubError::Stub,
+        stage: None,
     };
 
     assert_eq!(error.exit_code(), Some(7), "the status must be accessible");
@@ -161,9 +173,14 @@ fn teardown_failure_reports_a_missing_remote_status() {
     let error: RunError<StubError> = RunError::Teardown {
         completed: Some(Box::new(observed_run(None))),
         source: StubError::Stub,
+        stage: None,
     };
 
-    assert_eq!(error.exit_code(), None);
+    assert_eq!(
+        error.exit_code(),
+        None,
+        "a workload without a status reports none"
+    );
     assert!(
         error
             .to_string()
@@ -173,20 +190,11 @@ fn teardown_failure_reports_a_missing_remote_status() {
 }
 
 #[rstest]
-#[case::mount(
-    RunError::Mount {
-        message: String::from("failed to spawn ssh: denied"),
-        source: SyncError::Spawn {
-            program: String::from("ssh"),
-            message: String::from("denied"),
-        },
-    },
-    "cache volume mount failed: failed to spawn ssh: denied",
-)]
 #[case::teardown(
     RunError::Teardown {
         completed: Some(Box::new(observed_run(Some(7)))),
         source: StubError::Stub,
+        stage: None,
     },
     "failed to destroy instance: stub backend failure (remote command exited with status 7)",
 )]
@@ -206,12 +214,91 @@ fn teardown_failure_without_a_completed_run_adds_no_status_suffix() {
     let error: RunError<StubError> = RunError::Teardown {
         completed: None,
         source: StubError::Stub,
+        stage: None,
     };
 
-    assert!(error.completed_run().is_none());
+    assert!(
+        error.completed_run().is_none(),
+        "a split-lifecycle teardown carries no workload"
+    );
     assert_eq!(
         error.to_string(),
         "failed to destroy instance: stub backend failure",
         "a split-lifecycle teardown has no workload status to report"
+    );
+}
+
+/// A cleanup failure names the provider stage that also failed.
+#[rstest]
+#[case::teardown(RunError::Teardown {
+    completed: None,
+    source: StubError::Stub,
+    stage: Some(TeardownStage::Detaching),
+})]
+#[case::unmount(RunError::Unmount {
+    message: String::from("umount target is busy"),
+    source: Some(Box::new(StubError::Stub)),
+    stage: Some(TeardownStage::Detaching),
+    completed: None,
+})]
+fn cleanup_failure_names_the_failed_stage(#[case] error: RunError<StubError>) {
+    let rendered = error.to_string();
+    assert!(
+        rendered.contains(TeardownStage::Detaching.as_str()),
+        "the display must name the failed teardown stage: {rendered}"
+    );
+}
+
+/// An unmount failure after completed work keeps both cleanup outcomes.
+#[test]
+fn unmount_failure_keeps_the_provider_source_and_completed_run() {
+    let error: RunError<StubError> = RunError::Unmount {
+        message: String::from("umount target is busy"),
+        source: Some(Box::new(StubError::Stub)),
+        stage: None,
+        completed: Some(Box::new(observed_run(Some(7)))),
+    };
+
+    assert_eq!(error.exit_code(), Some(7), "the remote status must survive");
+    assert!(
+        error.completed_run().is_some(),
+        "the completed workload must be inspectable"
+    );
+    let source =
+        std::error::Error::source(&error).expect("the provider failure must remain a source");
+    assert!(
+        source.to_string().contains("stub backend failure"),
+        "the provider failure must be preserved: {source}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("may not have been unmounted cleanly"),
+        "the display must still name the unmount failure: {error}"
+    );
+}
+
+/// An unmount failure with no provider error and no completed workload.
+#[test]
+fn unmount_failure_without_cleanup_context_reports_no_status() {
+    let error: RunError<StubError> = RunError::Unmount {
+        message: String::from("umount target is busy"),
+        source: None,
+        stage: None,
+        completed: None,
+    };
+
+    assert_eq!(
+        error.exit_code(),
+        None,
+        "no completed workload means no remote status"
+    );
+    assert!(
+        error.completed_run().is_none(),
+        "no completed workload was recorded"
+    );
+    assert!(
+        std::error::Error::source(&error).is_none(),
+        "no provider failure was recorded"
     );
 }

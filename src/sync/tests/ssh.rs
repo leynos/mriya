@@ -57,7 +57,11 @@ fn rsync_remote_shell_includes_identity_flag(base_config: SyncConfig) {
     let source_dir = TempDir::new().expect("temp dir");
     let source = Utf8PathBuf::from_path_buf(source_dir.path().to_path_buf()).expect("utf8 path");
     let args = syncer
-        .build_rsync_args(&source, &destination, &mockable::DefaultEnv)
+        .build_rsync_args_with_state(
+            &source,
+            &destination,
+            &CacheProtection::Attached.state(&mockable::DefaultEnv),
+        )
         .expect("args should build");
     let decoded = decoded_remote_shell(&args);
 
@@ -138,6 +142,22 @@ fn common_ssh_options_toggles_strict_host_key_checking(
         expect_flag,
         "strict={strict} produced unexpected options: {args:?}"
     );
+}
+
+/// Bounds an unresponsive peer with connect and keepalive options.
+#[rstest]
+fn common_ssh_options_bound_an_unresponsive_peer(base_config: SyncConfig) {
+    let args = ssh_option_strings(base_config).expect("config should validate");
+    for expected in [
+        "ConnectTimeout=15",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=3",
+    ] {
+        assert!(
+            args.contains(&String::from(expected)),
+            "expected {expected} in {args:?}"
+        );
+    }
 }
 
 /// Preserves a configured known-hosts path in the generated SSH options.

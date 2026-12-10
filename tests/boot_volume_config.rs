@@ -94,7 +94,7 @@ fn boot_volume_settings_reach_the_request(
     #[case] case: BootSettingCase,
 ) {
     let cfg = ScalewayConfig {
-        default_volume_id: Some(String::from("vol-cache")),
+        default_volume_id: Some(String::from("11111111-2222-3333-4444-555555555555")),
         boot_volume_type: case.configured_type.map(str::to_owned),
         boot_volume_size_gb: case.configured_size,
         ..valid_config
@@ -108,7 +108,7 @@ fn boot_volume_settings_reach_the_request(
     assert_eq!(request.boot_volume.size_gb, case.expected_size);
     assert_eq!(
         request.volume_id.as_deref(),
-        Some("vol-cache"),
+        Some("11111111-2222-3333-4444-555555555555"),
         "the cache volume must be unaffected by the boot settings"
     );
 }

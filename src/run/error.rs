@@ -4,12 +4,10 @@
 //! one place and each variant can say what failed without the reader following
 //! a cause chain.
 
-use std::fmt::Display;
-
 use thiserror::Error;
 
 use super::ObservedRun;
-use crate::{readiness::AccessReadinessFailure, sync::SyncError, teardown::append_teardown_note};
+use crate::{readiness::AccessReadinessFailure, sync::SyncError};
 
 /// Errors surfaced while performing a remote run.
 #[derive(Debug, Error)]
@@ -19,7 +17,7 @@ where
 {
     /// Raised when provisioning a new instance fails.
     #[error("failed to create instance: {0}")]
-    Provision(#[source] BackendError),
+    Provision(#[source] Box<BackendError>),
     /// Raised when the backend does not report the instance reachable over TCP.
     #[error("instance did not become ready: {message}")]
     Wait {
@@ -27,7 +25,7 @@ where
         message: String,
         /// Provider-specific error.
         #[source]
-        source: BackendError,
+        source: Box<BackendError>,
     },
     /// Raised when SSH does not authenticate as the configured user.
     #[error("SSH readiness failed: {message}")]
@@ -68,29 +66,46 @@ where
         #[source]
         source: SyncError,
     },
-    /// Raised when the cache volume mount cannot be invoked.
+    /// Raised when a configured cache cannot be mounted or verified.
     ///
-    /// This is distinct from [`RunError::Sync`]: the mount is not part of the
-    /// workspace transfer, so reporting it as a sync failure misdirects the
-    /// operator. A mount that ran and failed is tolerated; this variant means
-    /// the call could not be made at all.
-    #[error("cache volume mount failed: {message}")]
-    Mount {
-        /// Human-readable description of the failure.
-        message: String,
-        /// Underlying synchronization error.
-        #[source]
-        source: SyncError,
-    },
-    /// Raised when the cache volume mount fails at the SSH transport level.
-    ///
-    /// A mount that ran and failed is tolerated; this variant means the call
-    /// did not complete, so the mount's result is unknown and the connection
-    /// cannot be trusted for the sync that follows.
-    #[error("cache volume mount failed: {message}")]
+    /// This is the single mount-failure variant. It covers both an SSH call
+    /// that never completed (a transport failure, whose `source` is `Some`) and
+    /// a call that completed with a refusal or a mount that could not be
+    /// verified (`source` is `None`). Either way the cache is not usable, so
+    /// the run stops before the sync that follows.
+    #[error("failed to mount the configured cache volume: {message}")]
     CacheMount {
         /// Human-readable description of the failure.
         message: String,
+        /// Underlying synchronization error, when the SSH call itself failed.
+        #[source]
+        source: Option<SyncError>,
+    },
+    /// Raised when the cache could not be verified as unmounted.
+    ///
+    /// The server may still have been destroyed by the power-off fallback, but
+    /// the guest's writes are not proven flushed, so the run does not report
+    /// success. When the provider teardown also failed, `stage` names the stage
+    /// that failed and `source` preserves the provider error for callers that
+    /// inspect the error rather than its text.
+    #[error(
+        "the cache may not have been unmounted cleanly{stage}: {message}",
+        stage = teardown_stage_note(stage.as_ref())
+    )]
+    Unmount {
+        /// Description of the unmount failure, including a provider failure
+        /// that followed it.
+        message: String,
+        /// Provider teardown failure that followed the unmount failure, if any.
+        #[source]
+        source: Option<Box<BackendError>>,
+        /// Stage at which the provider teardown also failed, when reported.
+        stage: Option<crate::volume::TeardownStage>,
+        /// The completed workload, when the failure followed successful work.
+        ///
+        /// `None` when no workload completed; a caller wraps its own completed
+        /// observation here so the remote exit status stays reportable.
+        completed: Option<Box<ObservedRun>>,
     },
     /// Raised when the remote command fails to start.
     #[error("remote command failed to start: {message}")]
@@ -105,9 +120,12 @@ where
     ///
     /// When the workload itself completed, the result is carried so the caller
     /// can report the remote exit status even though the process still exits
-    /// with a failure.
+    /// with a failure. The provider stage is carried too, so callers can tell a
+    /// failed stop (the cache may still be attached) from a failed destroy
+    /// (detachment has completed).
     #[error(
-        "failed to destroy instance: {source}{status}",
+        "failed to destroy instance{stage}: {source}{status}",
+        stage = teardown_stage_note(stage.as_ref()),
         status = teardown_status_note(completed.as_deref())
     )]
     Teardown {
@@ -117,6 +135,8 @@ where
         /// as the benchmark's split lifecycle does. Boxed because the workload
         /// output is large and this error travels by value through the CLI.
         completed: Option<Box<ObservedRun>>,
+        /// Stage at which the provider teardown failed, when reported.
+        stage: Option<crate::volume::TeardownStage>,
         /// Provider-specific teardown error.
         #[source]
         source: BackendError,
@@ -127,19 +147,23 @@ impl<BackendError> RunError<BackendError>
 where
     BackendError: std::error::Error + 'static,
 {
-    /// Returns the workload that completed before a teardown failure.
+    /// Returns the workload that completed before a cleanup failure.
     ///
-    /// For example, a run whose remote command exited 7 and whose teardown
-    /// then failed returns that completed run here.
+    /// For example, a run whose remote command exited 7 and whose teardown or
+    /// guest unmount then failed returns that completed run here.
     ///
     /// # Returns
     ///
     /// The completed workload, or `None` when the failure was not a teardown
-    /// failure or no workload value was available.
+    /// or unmount failure or no workload value was available.
     #[must_use]
     pub const fn completed_run(&self) -> Option<&ObservedRun> {
         match self {
             Self::Teardown {
+                completed: Some(run),
+                ..
+            }
+            | Self::Unmount {
                 completed: Some(run),
                 ..
             } => Some(run),
@@ -147,10 +171,10 @@ where
         }
     }
 
-    /// Returns the remote exit status preserved through a teardown failure.
+    /// Returns the remote exit status preserved through a cleanup failure.
     ///
     /// For example, exit status 7 is returned even though the CLI exits 1
-    /// because teardown failed.
+    /// because teardown or the guest unmount failed.
     ///
     /// # Returns
     ///
@@ -161,59 +185,16 @@ where
         self.completed_run()
             .and_then(|completed| completed.output.exit_code)
     }
+}
 
-    /// Appends the shared teardown note to this error's own diagnostic.
-    ///
-    /// The provisioned scope calls this after the handle has passed to
-    /// teardown, so the note lands on the primary message while the variant
-    /// and its source survive. Formatting the note from the base message,
-    /// rather than from this error's display, keeps a variant's prefix from
-    /// being repeated inside its own field.
-    ///
-    /// For example, a sync failure whose teardown also failed with
-    /// `"network down"` displays as `"workspace sync failed: <reason>
-    /// (teardown also failed: network down)"`.
-    pub(crate) fn with_teardown_note<D: Display>(self, teardown: Option<&D>) -> Self {
-        let message = append_teardown_note(self.base_message(), teardown);
-        self.with_message(message)
-    }
-
-    /// Returns the diagnostic this variant carries before its prefix.
-    fn base_message(&self) -> String {
-        match self {
-            Self::Wait { message, .. }
-            | Self::SshReadiness { message, .. }
-            | Self::BootstrapTimeout { message }
-            | Self::Provisioning { message, .. }
-            | Self::ProvisioningTimeout { message }
-            | Self::Sync { message, .. }
-            | Self::Mount { message, .. }
-            | Self::CacheMount { message }
-            | Self::Remote { message, .. } => message.clone(),
-            provision @ Self::Provision(_) => provision.to_string(),
-            teardown @ Self::Teardown { .. } => teardown.to_string(),
-        }
-    }
-
-    /// Rebuilds this error with `message` as its diagnostic.
-    ///
-    /// A provisioning failure and a teardown failure have no work message to
-    /// replace and are returned unchanged.
-    fn with_message(self, message: String) -> Self {
-        match self {
-            Self::Wait { source, .. } => Self::Wait { message, source },
-            Self::SshReadiness { source, .. } => Self::SshReadiness { message, source },
-            Self::BootstrapTimeout { .. } => Self::BootstrapTimeout { message },
-            Self::Provisioning { source, .. } => Self::Provisioning { message, source },
-            Self::ProvisioningTimeout { .. } => Self::ProvisioningTimeout { message },
-            Self::Sync { source, .. } => Self::Sync { message, source },
-            Self::Mount { source, .. } => Self::Mount { message, source },
-            Self::CacheMount { .. } => Self::CacheMount { message },
-            Self::Remote { source, .. } => Self::Remote { message, source },
-            provision @ Self::Provision(_) => provision,
-            teardown @ Self::Teardown { .. } => teardown,
-        }
-    }
+/// Describes the provider stage a teardown failed at, when one was reported.
+///
+/// The stage separates a failed stop, where the cache may still be attached,
+/// from a failed destroy, where detachment has already completed.
+fn teardown_stage_note(stage: Option<&crate::volume::TeardownStage>) -> String {
+    stage.map_or_else(String::new, |reported| {
+        format!(" while {}", reported.as_str())
+    })
 }
 
 /// Describes the status a completed workload reported.

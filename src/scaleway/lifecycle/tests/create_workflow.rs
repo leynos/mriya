@@ -13,8 +13,9 @@ use super::{
     create_fixtures::{
         USER_DATA,
         accepted,
+        attached,
+        cache_in_use,
         create_reply,
-        patched,
         powered_on,
         request_with_user_data,
         request_without_user_data,
@@ -38,7 +39,8 @@ async fn user_data_is_uploaded_before_attachment_and_power_on(
     let replies = vec![
         create_reply("stopped")?,
         accepted(),
-        patched(),
+        attached(),
+        cache_in_use(),
         powered_on(),
     ];
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
@@ -58,15 +60,21 @@ async fn user_data_is_uploaded_before_attachment_and_power_on(
         Some("vol-root")
     );
 
-    let [create, upload, attach, power] = requests.as_slice() else {
-        panic!("expected four provider calls, got {}", requests.len());
+    assert_user_data_workflow(&requests);
+    Ok(())
+}
+
+/// Asserts the provider-call order and payloads for the user-data workflow.
+fn assert_user_data_workflow(requests: &[String]) {
+    let [create, upload, attach, status, power] = requests else {
+        panic!("expected five provider calls, got {}", requests.len());
     };
     assert!(create.starts_with("POST "), "{create}");
     assert_eq!(
-        request_url(create)?.path(),
+        request_url(create).expect("valid create URL").path(),
         "/instance/v1/zones/zone/servers"
     );
-    let body = request_body(create)?;
+    let body = request_body(create).expect("create body is JSON");
     assert!(
         body.get("stopped").is_none(),
         "the create body must omit `stopped`: {body}"
@@ -78,23 +86,38 @@ async fn user_data_is_uploaded_before_attachment_and_power_on(
 
     assert!(upload.starts_with("PATCH "), "{upload}");
     assert_eq!(
-        request_url(upload)?.path(),
+        request_url(upload).expect("valid upload URL").path(),
         "/instance/v1/zones/zone/servers/srv-1/user_data/cloud-init"
     );
-    assert_eq!(CapturedRequest(upload).raw_body()?, USER_DATA);
-
-    assert!(attach.starts_with("PATCH "), "{attach}");
     assert_eq!(
-        request_url(attach)?.path(),
-        "/instance/v1/zones/zone/servers/srv-1"
+        CapturedRequest(upload).raw_body().expect("upload body"),
+        USER_DATA
+    );
+
+    assert!(attach.starts_with("POST "), "{attach}");
+    assert_eq!(
+        request_url(attach).expect("valid attach URL").path(),
+        "/instance/v1/zones/zone/servers/srv-1/attach-volume"
+    );
+    assert_eq!(
+        request_body(attach).expect("attach body is JSON"),
+        serde_json::json!({
+            "volume_id": "11111111-1111-1111-1111-111111111111",
+            "volume_type": "sbs_volume",
+        })
+    );
+
+    assert!(status.starts_with("GET "), "{status}");
+    assert_eq!(
+        request_url(status).expect("valid status URL").path(),
+        "/block/v1/zones/zone/volumes/11111111-1111-1111-1111-111111111111"
     );
 
     assert!(power.starts_with("POST "), "{power}");
     assert_eq!(
-        request_url(power)?.path(),
+        request_url(power).expect("valid power URL").path(),
         "/instance/v1/zones/zone/servers/srv-1/action"
     );
-    Ok(())
 }
 
 /// Scenario: a create with a cache volume but no user-data.
@@ -106,7 +129,12 @@ async fn user_data_is_uploaded_before_attachment_and_power_on(
 async fn a_create_without_user_data_skips_the_upload(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let replies = vec![create_reply("stopped")?, patched(), powered_on()];
+    let replies = vec![
+        create_reply("stopped")?,
+        attached(),
+        cache_in_use(),
+        powered_on(),
+    ];
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend
             .create_with_resolved_image(&request_without_user_data(), &resolved())
@@ -115,11 +143,12 @@ async fn a_create_without_user_data_skips_the_upload(
     .await?;
 
     result?;
-    let [create, attach, power] = requests.as_slice() else {
-        panic!("expected three provider calls, got {}", requests.len());
+    let [create, attach, status, power] = requests.as_slice() else {
+        panic!("expected four provider calls, got {}", requests.len());
     };
     assert!(create.starts_with("POST "), "{create}");
-    assert!(attach.starts_with("PATCH "), "{attach}");
+    assert!(attach.starts_with("POST "), "{attach}");
+    assert!(status.starts_with("GET "), "{status}");
     assert!(power.starts_with("POST "), "{power}");
     assert!(
         requests

@@ -22,9 +22,12 @@ Set the environment variables:
 - `SCW_BOOT_VOLUME_SIZE_GB` — capacity in decimal gigabytes (10^9 bytes).
 
 The matching root-level `boot_volume_type` and `boot_volume_size_gb` keys in
-`mriya.toml` set the same fields. The size unit is decimal gigabytes, not the
-binary gibibytes used by the cache volume's `volume_size_gb` setting; the two
-are not interchangeable.
+`mriya.toml` set the same fields. Both the boot-volume size and the cache
+volume's `volume_size_gb` are counts of decimal gigabytes (10^9 bytes), but
+they are separate settings: the boot disk belongs to one instance and is not
+reused by the next run, while `default_volume_id` names a retained cache
+volume. An SBS root volume can outlive server deletion and remain billed, so
+its cleanup is not guaranteed.
 
 A profile that names only one setting has the other defaulted, and the run
 output records which settings were defaulted. An impossible combination is
@@ -34,6 +37,39 @@ it creates a cache volume, so a bad boot configuration leaves no volume behind.
 The boot volume is not the retained cache volume: `default_volume_id` still
 names the cache, and a run reports the boot and cache allocations on separate
 lines.
+
+## Cache volumes move to Block Storage
+
+Scaleway retired the Instances API volume contract this project used for its
+cache. The cache is now created, looked up, waited on and deleted through the
+Block Storage v1 API, and attached to the instance with
+`volume_type: sbs_volume`.
+
+- A legacy `b_ssd` cache volume is refused. Migrate it before upgrading; see
+  [Migrating a legacy cache volume](cache-volume-migration.md).
+- The supported classes are `sbs_5k` (the default) and `sbs_15k`. Set
+  `MRIYA_INIT_VOLUME_TIER` or `[init].volume_tier`.
+- `volume_size_gb` and `MRIYA_INIT_VOLUME_SIZE_GB` count decimal gigabytes
+  (10^9 bytes), not binary gibibytes. The default is 20, the minimum is 5 GB
+  and the maximum is 15,000 GB; review any configured size.
+- `InitConfig` gains `volume_tier`. A struct literal that names only
+  `volume_size_gb` must add the tier or take its default:
+  `InitConfig { volume_size_gb: 20, ..InitConfig::default() }`. `validate` is
+  no longer a `const fn`, so a const caller must validate at runtime.
+  `InitConfig::load_without_cli_args` and `InitConfig::with_file_settings`
+  moved out of the domain type into `src/init_composition.rs`: call
+  `load_init_config_without_cli_args()` and
+  `init_config_with_file_settings(config, &store, env)` instead. That overlay
+  takes `&dyn ortho_config::ScanEnvSource`; production passes
+  `process_scan_env_source`, and the `[init]` override scan no longer panics on
+  an unrelated non-UTF-8 variable. `InitConfig` now holds only values and pure
+  validation.
+- `mriya init --force` replaces a configured volume only after the replacement
+  is ready. A legacy effective volume ID blocks replacement until its data is
+  migrated, even with `--force`. On a non-Unix platform, `--force` is refused
+  before anything is allocated because the checked configuration update needs
+  an advisory file lock; the error directs the operator to update
+  `default_volume_id` in the configuration file by hand instead.
 
 ## Install the pinned tools
 
@@ -62,6 +98,25 @@ names the variable rather than assuming the default:
 ```bash
 export PATH="${BUILD_TOOLS_PREFIX:-$HOME/.local}/bin:$PATH"
 ```
+
+## Init and volume errors are typed
+
+`InitError::Format` and `InitError::Teardown` are removed. A downstream `match`
+on either must map to the replacement variants:
+
+- `InitError::Format` becomes `FormatFailed`, `FormatDeviceNotFound`,
+  `FormatDeviceAmbiguous`, `FormatRootDisk`, `FormatRootUnknown` or
+  `FormatSignaturePresent`, depending on the refusal the cache-device script
+  reported.
+- `InitError::Teardown` becomes `FormatterTeardown` when the formatter could
+  not be stopped or detached, or `TeardownAfterDetach` when the formatter was
+  detached and only its destruction failed.
+
+`InitError::Volume`, `InitError::Provision` and `InitError::Detach` now box
+their backend payload, so a pattern that binds the error must dereference the
+box or match with `..`. `ScalewayBackendError` similarly gains a
+`VolumeRequest` variant that carries the typed `VolumeRequestError` instead of
+a formatted string, and `VolumeAlreadyAttached` gains a `recovery` field.
 
 ## Configuration files use root-level keys
 
@@ -158,12 +213,31 @@ locations; blank values remain rejected.
   was present but blank.
 - `ConfigStoreError` gains `UnsupportedFormat { path, format }`;
   `Selection { message }`, for a failed explicit selector or a broken automatic
-  candidate that no layer superseded; and `NonUtf8Path`, for a selected path
-  the store cannot edit as UTF-8. Add match arms to exhaustive matches.
+  candidate that no layer superseded; `NonUtf8Path`, for a selected path the
+  store cannot edit as UTF-8; and `ForcedReplacementUnsupported { path }`, for
+  a checked replacement where no advisory file lock is available. Add match
+  arms to exhaustive matches. `LegacyVolumeConfigured` is removed from
+  `ConfigStoreError`; use `InitError::LegacyVolumeConfigured { volume_id }`.
+  `ConfigWriter` now lives in the init domain and returns `VolumeConfigOutcome`
+  (`Published` or `Unconfirmed`) and `VolumeConfigError` rather than
+  `ConfigStoreError`; `NotDurable` maps to `Unconfirmed`, which
+  `InitError::ConfigUnconfirmed { path }` surfaces. Its `write_volume_id`
+  method takes `ExpectedPrevious` (`Unbound`, `Absent` or `Configured`) instead
+  of a nested `Option` to bind a write to the previously checked value.
+  Overwrite and migration guidance is rendered by `src/cli_report.rs` rather
+  than carried by the configuration error.
 - `InitError` gains `EnvironmentVolumeIdSource { variable, value }`,
   `BlankVolumeIdSource { variable }`,
-  `FileVolumeAlreadyConfigured { volume_id }`, and
-  `FileVolumeIdSourceWithoutId`; add match arms to exhaustive matches.
+  `FileVolumeAlreadyConfigured { volume_id }`, `FileVolumeIdSourceWithoutId`,
+  `ForcedWriteUnsupported` for `--force` on a platform without an advisory file
+  lock, whose message directs the operator to update `default_volume_id` in the
+  configuration file by hand, `ConfigUnconfirmed { path }`, and
+  `VolumeLookup { volume_id, source }` for a configured volume that cannot be
+  read before a replacement is considered; add match arms to exhaustive matches.
+  `InitError::Config` carries `VolumeConfigError` instead of
+  `ConfigStoreError`, and `InitError::FormatFailed` no longer carries a
+  `SyncError` source. `InitOrchestrator` takes any `GuestFormatter` instead of
+  a concrete `Syncer`; the sync adapter implements that port.
 - `InitCompositionError` is new, wraps `InitRequestError`, and adds
   `NonUtf8VolumeId { variable }`; the composition helpers return it.
 - New public re-exports: `VolumeIdSource`, `InitRequestInputs`,
@@ -195,13 +269,87 @@ locations; blank values remain rejected.
   `run_remote_with_env` and `run_remote_raw_with_env` beside the existing entry
   points, which keep using `DefaultEnv`.
 - `SyncError::DeadlineExceeded` gains a `stop_note` field. Add it to exhaustive
-  matches and constructors.
+  matches and constructors. `SyncError` also gains
+  `RemotePathNotAbsolute { remote_path }`, raised by `SyncConfig::validate` for
+  a `remote_path` that is not an absolute guest path;
+  `MountPathLineBreak { field }` for a `volume_mount_path` containing a newline
+  or carriage return, because the single-line status protocol cannot carry it;
+  `CacheSetup { message }` for a cache guard that refuses before the workload
+  starts, classified only from the per-invocation
+  `MRIYA_CACHE_GUARD=refused:<uuid>` token, so a workload that prints the
+  marker itself is not misreported; and
+  `WorkspaceInsideCache { remote_path, mount_path }` for a workspace at or
+  inside the cache mount. Add match arms for exhaustive matches. `validate` now
+  applies the absolute-path and single-line rules, so a loaded configuration is
+  refused before a `Syncer` is built.
 - `RunError` and `InitError` gain `BootstrapTimeout { message }` for a backend
   readiness wait that outlives the shared budget. `RunError::SshReadiness` and
   `InitError::SshReadiness` carry `source: AccessReadinessFailure`.
-  `RunError::CacheMount` keeps its `message` field only; the SSH status and
-  identity details stay inside the sync adapter and are rendered into that
-  message. Add match arms to exhaustive matches for the new variants.
+  `RunError::CacheMount` carries `message: String` and an optional sync
+  `source`, because a mount that cannot be verified may also have failed at the
+  transport level. Add match arms to exhaustive matches for the new variants.
+- `RunError::Teardown` is now a struct variant:
+  `Teardown { completed, source, stage }`. A pattern such as
+  `RunError::Teardown(error)` must become
+  `RunError::Teardown { completed, source, stage }`; see
+  [Structural teardown changes `RunError`](#structural-teardown-changes-runerror)
+  for the completed-workload contract. `completed` is an
+  `Option<Box<ObservedRun>>`, `source` is the `BackendError`, and `stage` is an
+  `Option<TeardownStage>` naming the teardown step that failed when the backend
+  reported one. `RunError::Provision` boxes its backend payload, and the
+  `source` field of `RunError::Wait` is boxed too. `RunError` also gains
+  `Unmount { message, source, stage, completed }` for a cache that could not be
+  verified as unmounted, where `source` is an optional boxed backend error,
+  `stage` is an `Option<TeardownStage>` naming the provider teardown step that
+  also failed, and `completed` is an optional boxed `ObservedRun`. The display
+  names that stage when it is present. Add a match arm for it.
+- `RunOrchestrator::execute_phases` now returns
+  `(CleanupToken, ObservedRun)`: the observations are available before cleanup
+  starts. Pass the token to `teardown_observed(cleanup)`. The token supplies
+  the cache volume ID and mount path that teardown uses. `CleanupToken` binds
+  the instance handle, its networking, the cache volume ID taken from the
+  request, and the mount path, so teardown cannot detach a different volume,
+  unmount a different path, or skip detachment for a cached run. Its `handle()`
+  and `volume_id()` accessors expose the values without giving up the token.
+- `Syncer::sync_with_env` now takes a `TransferPolicy` naming the environment
+  and a `CacheProtection`. `Unprotected` transfers the workspace as-is, so a
+  run without an attached volume still copies a project directory below the
+  configured mount path; `Attached` protects a verified mounted cache from
+  rsync's `--delete` and refuses a workspace at or inside the mount. `sync` and
+  `sync_and_run` take the no-cache path, so a run with an attached volume calls
+  `sync_with_env` with a policy naming `CacheProtection::Attached` itself. The
+  former `sync_with_cache`, `sync_with_cache_env`, `sync_and_run_with_cache` and
+  `sync_without_cache` entry points are removed.
+
+### Boot-volume size errors are nested
+
+`ScalewayBackendError` groups the three boot-volume size refusals under
+`BootVolumeSize(BootVolumeSizeError)`, so a downstream match on a former
+top-level variant no longer compiles. Map each arm to the nested variant of the
+same name:
+
+```rust
+ScalewayBackendError::BootVolumeBelowImageSize { .. }
+// becomes
+ScalewayBackendError::BootVolumeSize(
+    BootVolumeSizeError::BootVolumeBelowImageSize { .. },
+);
+
+ScalewayBackendError::BootVolumeSizeOutOfBounds { .. }
+// becomes
+ScalewayBackendError::BootVolumeSize(
+    BootVolumeSizeError::BootVolumeSizeOutOfBounds { .. },
+);
+
+ScalewayBackendError::BootVolumeSizeUnaligned { .. }
+// becomes
+ScalewayBackendError::BootVolumeSize(
+    BootVolumeSizeError::BootVolumeSizeUnaligned { .. },
+);
+```
+
+`BootVolumeSizeError` is re-exported from `mriya::scaleway`, so the nested
+variants are reachable without importing a private module.
 
 ### Structural teardown changes `RunError`
 
@@ -209,32 +357,36 @@ locations; blank values remain rejected.
 work outcome attempts cleanup. The public error contract changes:
 
 - `RunError::Teardown` is now a struct variant:
-  `Teardown { completed: Option<Box<ObservedRun>>, source: BackendError }`.
-  Update exhaustive matches and constructors. `completed` preserves the
-  workload when only teardown failed; it is `None` on the benchmark's split
-  lifecycle, where no workload value is available. The value is boxed because
-  the workload output is large and the error travels by value through the CLI.
-- `RunError::Mount { message, source }` is new, for a cache mount call that
-  could not be invoked. That failure previously appeared as `RunError::Sync`.
-  `RunError::CacheMount` remains for a call that completed over SSH but did not
-  settle the mount's state.
+  `Teardown { completed, source, stage }`. Update exhaustive matches and
+  constructors. `completed` preserves the workload when only teardown failed;
+  it is `None` on the benchmark's split lifecycle, where no workload value is
+  available. The value is boxed because the workload output is large and the
+  error travels by value through the CLI. `stage` records the failed teardown
+  step so a caller can distinguish a stop failure, which may leave the cache
+  attached, from a destroy failure, which follows confirmed detachment.
+- `RunError::CacheMount { message, source }` is the single mount-failure
+  variant. `source: Some(_)` reports an SSH call that could not be started or
+  did not complete; no source reports a completed guest refusal or an
+  unverified mount. Match `CacheMount` for both failure shapes.
 - `RunError::completed_run()` and `RunError::exit_code()` expose the completed
-  workload and its remote status through a teardown failure. The CLI still
-  exits 1 when teardown fails; the status is reported in the error text as
+  workload and its remote status through a teardown or unmount failure. The CLI
+  still exits 1 when cleanup fails; the status is reported in the error text as
   `(remote command exited with status <n>)` or
   `(remote command terminated without an exit status)`.
-- When work fails, `run` now detaches a configured cache volume on every
-  failure path, not only readiness and mount failures, and retains the instance
-  if the detach cannot be confirmed. A completed run still destroys the
-  instance without detaching.
-- `mriya init` retains the helper when work failed and a detach cannot be
-  confirmed, including when formatting failed; after formatting succeeds, a
-  failed detach still attempts to destroy the helper, and that attempt can fail
-  while the provider may delete the attached cache volume along with it. The
-  configuration is written only after teardown resolves successfully. `init`
-  sends no explicit volume-delete request, so a leaked volume remains possible,
-  but a volume can still be lost as a side effect of destroying an attached
-  helper.
+- `run` unmounts the cache, detaches a configured volume, and only then
+  destroys the server on every resolved outcome, including a completed
+  workload. The guest unmount is bounded at 300 seconds; an expiry is reported
+  as unverified and the detach still runs, while provider teardown has no
+  overall bound. A failed detach retains the instance rather than risking the
+  volume.
+- `mriya init` deletes only the volume it created, and only after the cache is
+  confirmed detached. A stop or detach failure leaves the cache possibly
+  attached, so confirm detachment before removing the formatter: deleting the
+  formatter first could delete the cache too. That failure retains the helper
+  and the volume and reports both IDs with a recovery command. A destroy
+  failure whose detached-volume deletion succeeded leaves only the server, so
+  removing the formatter recovers it. The configuration is written only after
+  teardown resolves successfully.
 
 ## What did not change
 
@@ -253,9 +405,11 @@ calls `std::env::current_dir`, which has no `Env` equivalent. `mriya init` also
 scans for any spelling of `SCW_DEFAULT_VOLUME_ID` through
 `ortho_config::process_scan_env_source`, the boundary the loader itself scans,
 because `mockable` cannot enumerate variables; tests inject an
-`ortho_config::MapEnv` for that check. Every named read stays on
-`mockable::Env`. Library users keep every existing entry point and gain
-injectable ones beside them:
+`ortho_config::MapEnv` for that check. The `[init]` overlay uses the same
+`ScanEnvSource` boundary for its `MRIYA_INIT_` overrides, and that scan is
+non-panicking, so an unrelated non-UTF-8 variable cannot abort init. Every
+named read stays on `mockable::Env`. Library users keep every existing entry
+point and gain injectable ones beside them:
 
 - `mriya::sync::expand_tilde(path)` is unchanged in name, signature and
   arity, and still returns the path unchanged when `HOME` is absent. Its one

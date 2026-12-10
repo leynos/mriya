@@ -118,6 +118,7 @@ fn backend_fixture() -> ScalewayBackend {
         poll_interval: Duration::from_millis(1),
         wait_timeout: Duration::from_secs(5),
         lifecycle_sink: None,
+        reporter: None,
     }
 }
 
@@ -298,6 +299,8 @@ mod image;
 
 mod wait;
 
+mod block_readiness;
+mod cache_preflight;
 mod http_stub;
 
 mod instances;
@@ -313,15 +316,14 @@ mod preflight;
 mod products;
 
 mod properties;
-
+mod provision;
+mod rollback;
 mod root_volume;
 
 mod server_id_properties;
 
 mod user_data;
-
-mod volume_sbs;
-
+mod volume_attach;
+mod volume_detach;
+mod volume_reconcile;
 mod volumes;
-
-mod volumes_detach;

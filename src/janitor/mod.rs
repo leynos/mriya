@@ -5,12 +5,20 @@
 //! unique tag (`mriya-test-run-<id>`) and deletes them, failing if anything
 //! remains afterwards.
 
+use std::sync::Arc;
+
 use thiserror::Error;
 
-use crate::sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError};
+use crate::{
+    provisioning::{ProvisioningReporter, VolumeSkipped},
+    sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError},
+};
 
+mod config;
 mod scw;
 pub mod types;
+mod volume_steps;
+pub use config::JanitorConfig;
 pub use types::{ScwServer, ScwVolume};
 
 /// Environment variable used by test harnesses to identify a test run.
@@ -39,74 +47,6 @@ impl ResourceType {
             Self::Volumes => "volumes",
         }
     }
-}
-
-/// Configuration for a janitor sweep.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct JanitorConfig {
-    /// Project id to scope resource discovery.
-    pub project_id: String,
-    /// Test run identifier used to build the tag.
-    pub test_run_id: String,
-    /// Path to the `scw` CLI binary.
-    pub scw_bin: String,
-    /// A retained volume the sweep must never delete, such as the cache volume
-    /// the campaign reuses across attempts.
-    pub excluded_volume_id: Option<String>,
-}
-
-impl JanitorConfig {
-    /// Trims a required field and rejects blank values.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JanitorError::InvalidConfig`] when any required field is blank.
-    fn require_non_blank(value: &str, field: &'static str) -> Result<String, JanitorError> {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Err(JanitorError::InvalidConfig {
-                field: field.to_owned(),
-            });
-        }
-        Ok(trimmed.to_owned())
-    }
-
-    /// Constructs a config, trimming whitespace.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JanitorError::InvalidConfig`] when any required field is blank.
-    pub fn new(
-        project_id: impl Into<String>,
-        test_run_id: impl Into<String>,
-        scw_bin: impl Into<String>,
-    ) -> Result<Self, JanitorError> {
-        let raw_project_id = project_id.into();
-        let raw_test_run_id = test_run_id.into();
-        let raw_scw_bin = scw_bin.into();
-
-        let trimmed_project_id = Self::require_non_blank(&raw_project_id, "project_id")?;
-        let trimmed_test_run_id = Self::require_non_blank(&raw_test_run_id, "test_run_id")?;
-        let trimmed_scw_bin = Self::require_non_blank(&raw_scw_bin, "scw_bin")?;
-        Ok(Self {
-            project_id: trimmed_project_id,
-            test_run_id: trimmed_test_run_id,
-            scw_bin: trimmed_scw_bin,
-            excluded_volume_id: None,
-        })
-    }
-
-    /// Protects `volume_id` from every sweep.
-    #[must_use]
-    pub fn with_excluded_volume(mut self, volume_id: impl Into<String>) -> Self {
-        let trimmed = volume_id.into().trim().to_owned();
-        self.excluded_volume_id = (!trimmed.is_empty()).then_some(trimmed);
-        self
-    }
-
-    /// Returns the full tag used for this test run.
-    #[must_use]
-    pub fn test_run_tag(&self) -> String { format!("{TEST_RUN_TAG_PREFIX}{}", self.test_run_id) }
 }
 
 /// Summary of janitor work.
@@ -138,6 +78,22 @@ pub enum JanitorError {
         status_text: String,
         /// Stderr captured from the command.
         stderr: String,
+    },
+    /// Raised when a tagged volume is still attached to another resource.
+    #[error("volume {volume_id} is still attached to {references:?}; detach it before sweeping")]
+    VolumeAttached {
+        /// Volume that was not deleted.
+        volume_id: String,
+        /// Resources the provider reports as attached.
+        references: Vec<String>,
+    },
+    /// Raised when the provider response omits a volume's attachment state.
+    #[error(
+        "volume {volume_id} has no attachment state in the provider response; refusing to sweep"
+    )]
+    AttachmentUnknown {
+        /// Volume whose state is unknown.
+        volume_id: String,
     },
     /// Raised when JSON output from the CLI cannot be parsed.
     #[error("failed to parse {resource} output: {message}")]
@@ -185,6 +141,8 @@ pub struct Janitor<R: CommandRunner> {
     config: JanitorConfig,
     /// Executes the `scw` commands; replaceable so tests can script outputs.
     runner: R,
+    /// Optional reporter for volumes skipped because they are retained.
+    reporter: Option<Arc<dyn ProvisioningReporter>>,
 }
 
 impl Janitor<ProcessCommandRunner> {
@@ -198,13 +156,27 @@ impl Janitor<ProcessCommandRunner> {
 impl<R: CommandRunner> Janitor<R> {
     /// Creates a new janitor using the provided configuration and runner.
     #[must_use]
-    pub const fn new(config: JanitorConfig, runner: R) -> Self { Self { config, runner } }
+    pub const fn new(config: JanitorConfig, runner: R) -> Self {
+        Self {
+            config,
+            runner,
+            reporter: None,
+        }
+    }
+
+    /// Attaches an operator reporter for volumes skipped as retained.
+    #[must_use]
+    pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
+        self.reporter = Some(reporter);
+        self
+    }
 
     /// Performs a sweep and returns how many resources were deleted.
     ///
-    /// The sweep is ordered: servers are deleted first (waiting for deletion),
-    /// then tagged volumes are deleted. The command fails if any tagged
-    /// resources remain at the end.
+    /// The sweep checks every tagged volume's attachment state before deleting
+    /// anything, so a cache on a tagged server is never destroyed with it. It
+    /// then deletes tagged servers (waiting for deletion), deletes the
+    /// now-detached volumes, and fails if any tagged resource remains.
     ///
     /// # Errors
     ///
@@ -213,16 +185,32 @@ impl<R: CommandRunner> Janitor<R> {
     pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
         let tag = self.config.test_run_tag();
 
-        let deleted_servers = self.delete_tagged(
+        let servers = self.list_tagged_servers(&tag)?;
+        let volumes = self.list_volumes()?;
+        let (tagged_volumes, skipped_ids) = self.partition_tagged_volumes(&volumes, &tag);
+        for volume_id in skipped_ids {
+            if let Some(reporter) = self.reporter.as_deref() {
+                reporter.volume_skipped(&VolumeSkipped {
+                    volume_id,
+                    reason: String::from("excluded_volume_id"),
+                });
+            }
+        }
+        volume_steps::ensure_volumes_detached(&tagged_volumes)?;
+        volume_steps::ensure_no_tagged_server_attachments(&servers, &volumes)?;
+
+        let deleted_servers = self.delete_each(
             &tag,
+            &servers,
             &TaggedOperations {
                 list: Self::list_tagged_servers,
                 delete: Self::delete_server,
                 identifier: |server| format!("{}@{}", server.id, server.zone),
             },
         )?;
-        let deleted_volumes = self.delete_tagged(
+        let deleted_volumes = self.delete_each(
             &tag,
+            &tagged_volumes,
             &TaggedOperations {
                 list: Self::list_tagged_volumes,
                 delete: Self::delete_volume,
@@ -245,22 +233,21 @@ impl<R: CommandRunner> Janitor<R> {
         )
     }
 
-    /// Lists items with `list` and deletes each with `delete`, returning how many
-    /// were found.
+    /// Deletes every item in `items`, returning how many were listed.
     ///
     /// The first failure aborts the sweep, leaving later items undeleted.
-    fn delete_tagged<T>(
+    fn delete_each<T>(
         &self,
         tag: &str,
+        items: &[T],
         operations: &TaggedOperations<T, R>,
     ) -> Result<usize, JanitorError> {
-        let items = (operations.list)(self, tag)?;
-        for item in &items {
+        for item in items {
             if let Err(err) = (operations.delete)(self, item) {
                 // List again so every item that deletion did not reach is named,
-                // not only the one whose delete call failed.
-                // Start from the whole listing: a failed re-list must not lose
-                // the items after the failed deletion.
+                // not only the one whose delete call failed. Start from the
+                // whole listing: a failed re-list must not lose the items after
+                // the failed deletion.
                 let mut resource_ids: Vec<String> =
                     items.iter().map(operations.identifier).collect();
                 resource_ids.extend(self.remaining_ids(tag, operations));
@@ -337,13 +324,36 @@ impl<R: CommandRunner> Janitor<R> {
             .collect())
     }
 
+    /// Splits tagged volumes into those to sweep and those protected as retained.
+    fn partition_tagged_volumes(
+        &self,
+        volumes: &[ScwVolume],
+        tag: &str,
+    ) -> (Vec<ScwVolume>, Vec<String>) {
+        let (skipped, kept): (Vec<_>, Vec<_>) = volumes
+            .iter()
+            .filter(|volume| Self::has_tag(&volume.tags, tag))
+            .partition(|volume| self.is_excluded(volume));
+        let skipped_ids = skipped
+            .into_iter()
+            .map(|volume| volume.id.clone())
+            .collect();
+        let kept_volumes = kept.into_iter().cloned().collect();
+        (kept_volumes, skipped_ids)
+    }
+
+    /// Reports whether the configured retained volume protects `volume`.
+    fn is_excluded(&self, volume: &ScwVolume) -> bool {
+        self.config.excluded_volume_id.as_deref() == Some(volume.id.as_str())
+    }
+
     /// Lists all volumes in the project, keeping those carrying `tag`.
     fn list_tagged_volumes(&self, tag: &str) -> Result<Vec<ScwVolume>, JanitorError> {
         Ok(self
             .list_volumes()?
             .into_iter()
             .filter(|vol| Self::has_tag(&vol.tags, tag))
-            .filter(|vol| self.config.excluded_volume_id.as_deref() != Some(vol.id.as_str()))
+            .filter(|vol| !self.is_excluded(vol))
             .collect())
     }
 }

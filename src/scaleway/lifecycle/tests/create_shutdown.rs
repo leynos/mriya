@@ -40,10 +40,9 @@ use crate::{
 async fn a_stopping_server_is_polled_until_stopped_before_deletion(
     mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    // This case exercises the polling loop, not the timeout branch. A 5 ms
-    // budget is too tight when the suite runs on a loaded host, so give the
-    // two scripted polls room while keeping the 1 ms interval.
-    backend_fixture.wait_timeout = Duration::from_millis(100);
+    // Two polls must both fit: the fixture's five-millisecond budget is for
+    // timeout cases, and a loaded host can miss it between loopback replies.
+    backend_fixture.wait_timeout = Duration::from_secs(5);
     let replies = vec![
         create_reply("running")?,
         action_accepted(),

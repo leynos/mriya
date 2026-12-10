@@ -6,12 +6,20 @@
 //! the two volume operations. Observation events are emitted around the calls
 //! that have provider consequences.
 
+#[cfg(test)]
+use super::lifecycle::{CreatedInstance, ResolvedBoot};
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
     boot_volume::BootVolumePlan,
-    scaleway::lifecycle::{CreatedInstance, CreatedServer, ResolvedBoot, ShutdownOutcome},
-    volume::{VolumeBackend, VolumeHandle, VolumeRequest},
+    volume::{
+        TeardownFailure,
+        VolumeBackend,
+        VolumeHandle,
+        VolumeRequest,
+        VolumeState,
+        VolumeStatus,
+    },
 };
 
 impl ScalewayBackend {
@@ -47,6 +55,7 @@ impl ScalewayBackend {
     ///     .unwrap_err();
     /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));
     /// ```
+    #[cfg(test)]
     pub(in crate::scaleway) async fn create_with_resolved_image(
         &self,
         request: &InstanceRequest,
@@ -100,193 +109,6 @@ impl ScalewayBackend {
             }
         }
     }
-
-    /// Checks that the created server is stopped, then uploads its user-data.
-    ///
-    /// The state check is strict because an upload after boot would not affect
-    /// the running instance's cloud-init. A server that is already running is
-    /// therefore rolled back rather than allowed to continue without the
-    /// payload the caller asked for.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // A stopped server accepts the upload.
-    /// backend
-    ///     .apply_user_data_before_boot(&stopped, &handle, "#cloud-config\n")
-    ///     .await?;
-    ///
-    /// // A running server is refused before any upload.
-    /// let err = backend
-    ///     .apply_user_data_before_boot(&running, &handle, "#cloud-config\n")
-    ///     .await
-    ///     .unwrap_err();
-    /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));
-    /// ```
-    async fn apply_user_data_before_boot(
-        &self,
-        server: &CreatedServer,
-        handle: &InstanceHandle,
-        user_data: &str,
-    ) -> Result<(), ScalewayBackendError> {
-        if server.state != "stopped" {
-            let failure = ScalewayBackendError::UserDataFailed {
-                instance_id: server.id.clone(),
-                message: format!(
-                    "cloud-init user-data requires a stopped instance, but the provider \
-                     reported state '{}'",
-                    server.state
-                ),
-            };
-            return Err(self
-                .roll_back_user_data_failure(handle, server, failure)
-                .await);
-        }
-
-        if let Err(failure) = self.set_cloud_init_user_data(handle, user_data).await {
-            return Err(self
-                .roll_back_user_data_failure(handle, server, failure)
-                .await);
-        }
-
-        Ok(())
-    }
-
-    /// Destroys a server whose user-data step failed, preserving both errors.
-    ///
-    /// No cache volume is attached at this point, so the server can be stopped
-    /// and deleted without risking persistent storage. The create response is
-    /// passed through because its state and permitted actions decide whether a
-    /// shutdown is needed before the delete. A failed rollback reports both
-    /// failures rather than hiding the original one.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // A successful rollback returns the original user-data failure.
-    /// let err = backend
-    ///     .roll_back_user_data_failure(&handle, &stopped, user_error)
-    ///     .await;
-    /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));
-    ///
-    /// // A failed rollback preserves both errors.
-    /// let err = backend
-    ///     .roll_back_user_data_failure(&handle, &running, user_error)
-    ///     .await;
-    /// assert!(matches!(err, ScalewayBackendError::UserDataRollbackFailed { .. }));
-    /// ```
-    async fn roll_back_user_data_failure(
-        &self,
-        handle: &InstanceHandle,
-        created: &CreatedServer,
-        failure: ScalewayBackendError,
-    ) -> ScalewayBackendError {
-        match self.stop_and_delete_for_rollback(handle, created).await {
-            Ok(()) => failure,
-            Err(cleanup) => ScalewayBackendError::UserDataRollbackFailed {
-                primary: Box::new(failure),
-                cleanup: Box::new(cleanup),
-            },
-        }
-    }
-
-    /// Stops a server that is still running, then deletes it and confirms it
-    /// is gone.
-    ///
-    /// The raw delete used by teardown is rejected while a server is running
-    /// (the probe in issue #154 saw `precondition_failed`), so the rollback
-    /// uses the create response's permitted actions to power the server off
-    /// and waits for the `stopped` state before deleting. A state that offers
-    /// no stop action is reported rather than deleting blindly.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // A stopped server is deleted directly.
-    /// backend.stop_and_delete_for_rollback(&handle, &stopped).await?;
-    ///
-    /// // A running server is powered off and confirmed stopped first.
-    /// backend.stop_and_delete_for_rollback(&handle, &running).await?;
-    ///
-    /// // No advertised stop action leaves the server in place.
-    /// let err = backend
-    ///     .stop_and_delete_for_rollback(&handle, &unstoppable)
-    ///     .await
-    ///     .unwrap_err();
-    /// assert!(matches!(err, ScalewayBackendError::PowerOffNotAllowed { .. }));
-    /// ```
-    async fn stop_and_delete_for_rollback(
-        &self,
-        handle: &InstanceHandle,
-        created: &CreatedServer,
-    ) -> Result<(), ScalewayBackendError> {
-        use crate::bench::lifecycle::LifecycleEvent;
-
-        if created.state != "stopped" {
-            let action = Self::stop_action(&created.allowed_actions).ok_or_else(|| {
-                ScalewayBackendError::PowerOffNotAllowed {
-                    instance_id: handle.id.clone(),
-                    state: created.state.clone(),
-                }
-            })?;
-            self.send_instance_action(handle, action).await?;
-            if self.wait_until_stopped(handle).await? == ShutdownOutcome::Gone {
-                // No delete was issued, so there is no teardown to report.
-                return Ok(());
-            }
-        }
-
-        self.notify_lifecycle(&LifecycleEvent::TeardownRequested {
-            provider: String::from(PROVIDER_NAME),
-            resource_id: handle.id.clone(),
-        });
-        if let Err(error) = self.delete_instance(handle).await {
-            self.notify_lifecycle(&LifecycleEvent::TeardownUnverified {
-                provider: String::from(PROVIDER_NAME),
-                resource_id: handle.id.clone(),
-                reason: error.to_string(),
-            });
-            return Err(error);
-        }
-        match self.wait_until_gone(handle).await {
-            Ok(()) => {
-                self.notify_lifecycle(&LifecycleEvent::TeardownVerified {
-                    provider: String::from(PROVIDER_NAME),
-                    resource_id: handle.id.clone(),
-                });
-                Ok(())
-            }
-            Err(error) => {
-                self.notify_lifecycle(&LifecycleEvent::TeardownUnverified {
-                    provider: String::from(PROVIDER_NAME),
-                    resource_id: handle.id.clone(),
-                    reason: error.to_string(),
-                });
-                Err(error)
-            }
-        }
-    }
-
-    /// Picks the provider action that stops a server, preferring immediate
-    /// power-off over the graceful stop.
-    ///
-    /// # Examples
-    ///
-    /// ```ignore
-    /// // The immediate power-off is preferred when both are advertised.
-    /// let actions = vec![String::from("stop"), String::from("poweroff")];
-    /// assert_eq!(ScalewayBackend::stop_action(&actions), Some("poweroff"));
-    ///
-    /// // A server with no advertised stop action yields none.
-    /// assert_eq!(ScalewayBackend::stop_action(&[]), None);
-    /// ```
-    fn stop_action(allowed_actions: &[String]) -> Option<&'static str> {
-        ["poweroff", "stop"].into_iter().find(|candidate| {
-            allowed_actions
-                .iter()
-                .any(|allowed| allowed.as_str() == *candidate)
-        })
-    }
 }
 
 impl Backend for ScalewayBackend {
@@ -309,7 +131,8 @@ impl Backend for ScalewayBackend {
             // so a provider change between the two calls can still alter the
             // plan or fail the create.
             let resolved = self.resolve_plan_and_image(request).await?;
-            self.create_with_resolved_image(request, &resolved).await
+            self.create_with_plan_and_image(request, &resolved.image_id, &resolved.plan)
+                .await
         })
     }
 
@@ -359,6 +182,8 @@ impl Backend for ScalewayBackend {
             }
         })
     }
+
+    fn cache_may_be_attached(error: &Self::Error) -> bool { error.cache_may_be_attached() }
 }
 
 impl VolumeBackend for ScalewayBackend {
@@ -369,12 +194,70 @@ impl VolumeBackend for ScalewayBackend {
         Box::pin(async move { Self::create_volume(self, request).await })
     }
 
+    fn get_volume<'a>(
+        &'a self,
+        zone: &'a str,
+        volume_id: &'a str,
+    ) -> BackendFuture<'a, VolumeState, Self::Error> {
+        Box::pin(async move { Self::get_volume(self, zone, volume_id).await })
+    }
+
+    fn wait_for_volume_status<'a>(
+        &'a self,
+        zone: &'a str,
+        volume_id: &'a str,
+        status: VolumeStatus,
+    ) -> BackendFuture<'a, VolumeState, Self::Error> {
+        Box::pin(async move { Self::wait_for_volume_status(self, zone, volume_id, status).await })
+    }
+
+    fn delete_volume<'a>(&'a self, handle: &'a VolumeHandle) -> BackendFuture<'a, (), Self::Error> {
+        Box::pin(async move { Self::delete_volume(self, handle).await })
+    }
+
+    fn attach_volume<'a>(
+        &'a self,
+        handle: &'a InstanceHandle,
+        volume_id: &'a str,
+    ) -> BackendFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            match Self::attach_volume_to_current_map(self, handle, volume_id).await {
+                Ok(()) => Ok(()),
+                // A refusal proves the request never took effect, and a
+                // response that already failed verification is uncertain by
+                // construction, so both keep their classification.
+                Err(
+                    error @ (ScalewayBackendError::VolumeAttachmentFailed { .. }
+                    | ScalewayBackendError::VolumeAttachmentUnverified { .. }),
+                ) => Err(error),
+                // Any other failure can follow an accepted attach request: the
+                // status wait may time out, or its read-back may fail. The port
+                // cannot see where the helper stopped, so the safe reading is
+                // that the cache may now be attached and the server must be
+                // retained until a detach is confirmed.
+                Err(other) => Err(ScalewayBackendError::VolumeAttachmentUnverified {
+                    volume_id: volume_id.to_owned(),
+                    instance_id: handle.id.clone(),
+                    message: format!("attach-volume did not finish: {other}"),
+                }),
+            }
+        })
+    }
+
     fn detach_volume<'a>(
         &'a self,
         handle: &'a InstanceHandle,
         volume_id: &'a str,
     ) -> BackendFuture<'a, (), Self::Error> {
         Box::pin(async move { Self::detach_volume(self, handle, volume_id).await })
+    }
+
+    fn teardown<'a>(
+        &'a self,
+        handle: &'a InstanceHandle,
+        volume_id: Option<&'a str>,
+    ) -> BackendFuture<'a, (), TeardownFailure<Self::Error>> {
+        Box::pin(async move { Self::teardown_instance(self, handle, volume_id).await })
     }
 }
 

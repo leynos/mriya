@@ -121,6 +121,72 @@ fn sync_config_validation_rejects_invalid_field(
     assert_validation_rejects_field(base_config, field_name, set_field);
 }
 
+/// The guest path field a relative-path refusal is expected to name.
+#[derive(Clone, Copy)]
+enum RelativePathField {
+    /// `remote_path`.
+    Remote,
+    /// `volume_mount_path`.
+    Mount,
+}
+
+/// Asserts that a relative path for `field` is refused with the variant naming it.
+fn assert_relative_path_refused(base_config: SyncConfig, field: RelativePathField, value: &str) {
+    let err = match field {
+        RelativePathField::Remote => {
+            let cfg = SyncConfig {
+                remote_path: String::from(value),
+                ..base_config
+            };
+            cfg.validate()
+                .expect_err("a relative remote_path must be refused")
+        }
+        RelativePathField::Mount => {
+            let cfg = SyncConfig {
+                volume_mount_path: String::from(value),
+                ..base_config
+            };
+            cfg.validate()
+                .expect_err("a relative volume_mount_path must be refused")
+        }
+    };
+    let rejected = match (field, err) {
+        (RelativePathField::Remote, SyncError::RemotePathNotAbsolute { remote_path }) => {
+            remote_path
+        }
+        (RelativePathField::Mount, SyncError::MountPathNotAbsolute { mount_path }) => mount_path,
+        (_, other) => panic!("expected a relative-path refusal, got {other:?}"),
+    };
+    assert_eq!(rejected, value, "the refused value must be named");
+}
+
+/// A guest workspace path must be absolute, so `work` cannot be resolved
+/// against the login directory and bypass the cache-mount comparison.
+#[rstest]
+#[case("work")]
+#[case("../work")]
+#[case("work/cache")]
+fn sync_config_validation_rejects_a_relative_remote_path(
+    base_config: SyncConfig,
+    #[case] remote_path: &str,
+) {
+    assert_relative_path_refused(base_config, RelativePathField::Remote, remote_path);
+}
+
+/// A relative cache mount path would never match an absolute workspace in
+/// the lexical cache-exclusion checks, so it must be refused.
+#[rstest]
+#[case("mriya")]
+#[case(".")]
+#[case("../cache")]
+#[case("cache/mriya")]
+fn sync_config_validation_rejects_a_relative_mount_path(
+    base_config: SyncConfig,
+    #[case] mount_path: &str,
+) {
+    assert_relative_path_refused(base_config, RelativePathField::Mount, mount_path);
+}
+
 #[rstest]
 fn sync_config_validation_rejects_empty_ssh_identity(base_config: SyncConfig) {
     assert_ssh_identity_validation_fails(base_config.clone(), Some(String::new()));
