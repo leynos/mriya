@@ -14,12 +14,13 @@ use super::{
         request_error,
     },
     models::{InstanceVolumeList, InstanceVolumeResponse, Presence, VolumeModel},
+    records::is_confirmed_owned,
     volume_attach::VolumePatchContext,
     volume_types::{INSTANCE_VOLUME_TYPES, InstanceVolumeType},
 };
 use crate::{
     backend::InstanceHandle,
-    ownership::ResourceRef,
+    ownership::{ResourceLedger, ResourceRef},
     scaleway::{
         ScalewayBackend,
         ScalewayBackendError,
@@ -183,7 +184,7 @@ impl ScalewayBackend {
         let zone = resource.zone();
         match self.get_instance_volume(resource).await {
             Ok(volume) if volume.id == resource.id() => {
-                ensure_volume_zone(&volume, zone)?;
+                ensure_volume_scope(&volume, zone, project_id)?;
                 Ok(Presence::Present(volume))
             }
             Ok(volume) => Err(ScalewayBackendError::Provider {
@@ -209,7 +210,7 @@ impl ScalewayBackend {
                 else {
                     return Ok(Presence::ConfirmedAbsent);
                 };
-                ensure_volume_zone(&volume, zone)?;
+                ensure_volume_scope(&volume, zone, project_id)?;
                 Ok(Presence::Present(volume))
             }
             Err(error) => Err(error),
@@ -225,73 +226,61 @@ impl ScalewayBackend {
             .await
     }
 
-    /// Detaches `volume_ids` from the instance and verifies they are gone.
+    /// Detaches every attached volume the ledger does not confirm as owned.
     ///
-    /// The replacement volume map keeps every other volume the server reports,
-    /// because the Instances API replaces the whole map rather than merging
-    /// into it. Verification re-reads the server and fails when any requested
-    /// identifier is still attached.
+    /// The detach set is classified from this method's own latest read rather
+    /// than from an earlier cleanup read: a cache attachment that commits in
+    /// between is still removed, because the PATCH replaces the whole volume
+    /// map. An unrecorded volume is preserved as well: the ledger cannot prove
+    /// the run created it, and deleting it with the server would destroy the
+    /// user's data.
+    ///
+    /// Verification re-reads the server and fails when any volume without
+    /// confirmed ownership is still attached, so a successful return means the
+    /// caller may delete the server without taking a preserved volume with it.
     ///
     /// # Errors
     ///
     /// Returns [`ScalewayBackendError::VolumeDetachFailed`] when the provider
-    /// rejects the update or the volume is still attached afterwards.
+    /// rejects the update or a fresh read still reports an unconfirmed volume,
+    /// and any read or identity failure before either map is used.
     pub(in crate::scaleway) async fn detach_volumes(
         &self,
         handle: &InstanceHandle,
-        volume_ids: &[String],
+        ledger: &ResourceLedger,
     ) -> Result<(), ScalewayBackendError> {
-        if volume_ids.is_empty() {
-            return Ok(());
-        }
-
+        // `scope` outlives the borrow: the ledger returns an owned copy, and the
+        // project must remain alive for both teardown reads.
+        let scope = ledger.scope();
+        let project = scope.project_id.as_str();
         let server_resource = ResourceRef::server(&handle.id, &handle.zone);
-        let server = self.get_server(&server_resource).await?;
-        let already_detached = !server
-            .volumes
-            .values()
-            .any(|volume| volume_ids.iter().any(|id| id == &volume.id));
-        // A retry after a PATCH that took effect but whose verification failed
-        // finds nothing left to remove. The server is already in the requested
-        // state, so no second write can improve it.
-        if already_detached {
-            return Ok(());
-        }
-        let mut volumes = HashMap::new();
-        for (index, volume) in &server.volumes {
-            if volume_ids.iter().any(|id| id == &volume.id) {
-                continue;
-            }
-            volumes.insert(
-                index.clone(),
-                VolumeAttachment::new(volume.id.clone(), index == "0", volume.storage_family()),
-            );
-        }
-
-        // Name a volume this PATCH actually removes: an earlier request may
-        // already have detached the first identifier, leaving a later one to
-        // fail.
-        let removed = server
-            .volumes
-            .values()
-            .find(|volume| volume_ids.iter().any(|id| id == &volume.id))
-            .map_or("", |volume| volume.id.as_str());
-        let first = removed;
-        let request = UpdateInstanceVolumesRequest { volumes };
-        self.patch_instance_volumes(handle, &request, VolumePatchContext::detach(first))
+        let (_server, attachments) = self
+            .get_server_for_teardown(&server_resource, project)
             .await?;
+        let detached = unconfirmed_volume_ids(&attachments, ledger, &handle.zone);
+        if !detached.is_empty() {
+            let request = UpdateInstanceVolumesRequest {
+                volumes: confirmed_attachment_map(&attachments, ledger, &handle.zone),
+            };
+            let first = detached.first().map_or("", String::as_str);
+            self.patch_instance_volumes(handle, &request, VolumePatchContext::detach(first))
+                .await?;
+        }
 
-        let refreshed = self.get_server(&server_resource).await?;
-        if let Some(remaining) = refreshed
-            .volumes
+        let (_refreshed, remaining_attachments) = self
+            .get_server_for_teardown(&server_resource, project)
+            .await?;
+        if let Some(remaining) = remaining_attachments
             .values()
-            .find(|volume| volume_ids.iter().any(|id| id == &volume.id))
+            .find(|volume| !is_confirmed_owned(ledger, volume, &handle.zone))
         {
             return Err(ScalewayBackendError::VolumeDetachFailed {
                 volume_id: remaining.id.clone(),
                 instance_id: handle.id.clone(),
                 status: 0,
-                message: String::from("volume is still attached after the update"),
+                message: String::from(
+                    "a volume without confirmed ownership is still attached after the update",
+                ),
             });
         }
 
@@ -299,22 +288,70 @@ impl ScalewayBackend {
     }
 }
 
-/// Rejects a volume whose reported zone contradicts the record.
+/// Returns the identifiers of the volumes the ledger does not confirm as
+/// owned.
+fn unconfirmed_volume_ids(
+    attachments: &HashMap<String, VolumeModel>,
+    ledger: &ResourceLedger,
+    zone: &str,
+) -> Vec<String> {
+    attachments
+        .values()
+        .filter(|volume| !is_confirmed_owned(ledger, volume, zone))
+        .map(|volume| volume.id.clone())
+        .collect()
+}
+
+/// Rebuilds the replacement map with only the volumes the run owns.
 ///
-/// An omitted zone is accepted, because the request URL already scopes the
-/// call; a contradicting one means the identifier names a different volume.
-fn ensure_volume_zone(
+/// The Instances API replaces the whole map, so every confirmed-owned entry
+/// must be resent in full, including the root at index `"0"` and the family
+/// its provider type implies.
+fn confirmed_attachment_map(
+    attachments: &HashMap<String, VolumeModel>,
+    ledger: &ResourceLedger,
+    zone: &str,
+) -> HashMap<String, VolumeAttachment> {
+    let mut volumes = HashMap::new();
+    for (index, volume) in attachments {
+        if !is_confirmed_owned(ledger, volume, zone) {
+            continue;
+        }
+        volumes.insert(
+            index.clone(),
+            VolumeAttachment::new(volume.id.clone(), index == "0", volume.storage_family()),
+        );
+    }
+    volumes
+}
+
+/// Rejects a volume whose reported zone or project contradicts the record.
+///
+/// An omitted field is accepted, because the request URL and query already
+/// scope the call; a contradicting one means the identifier names a different
+/// volume, which must never be deleted on this record's authority.
+fn ensure_volume_scope(
     volume: &VolumeModel,
     expected_zone: &str,
+    expected_project: &str,
 ) -> Result<(), ScalewayBackendError> {
-    if volume.zone.trim().is_empty() || volume.zone == expected_zone {
-        return Ok(());
+    if !volume.zone.trim().is_empty() && volume.zone != expected_zone {
+        return Err(ScalewayBackendError::Provider {
+            message: format!(
+                "volume {} is in zone {zone}, but {expected_zone} was requested",
+                volume.id,
+                zone = volume.zone
+            ),
+        });
     }
-    Err(ScalewayBackendError::Provider {
-        message: format!(
-            "volume {} is in zone {zone}, but {expected_zone} was requested",
-            volume.id,
-            zone = volume.zone
-        ),
-    })
+    if !volume.project.trim().is_empty() && volume.project != expected_project {
+        return Err(ScalewayBackendError::Provider {
+            message: format!(
+                "volume {} is in project {project}, but {expected_project} was requested",
+                volume.id,
+                project = volume.project
+            ),
+        });
+    }
+    Ok(())
 }

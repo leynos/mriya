@@ -225,10 +225,16 @@ impl ScalewayBackend {
 
     /// Records the configured cache as retained and attaches it to `handle`.
     ///
+    /// The cache's storage family is resolved from the provider before
+    /// anything is recorded: the root's family is only what the server
+    /// requires, not proof of the family that owns the cache. A guessed family
+    /// would make cleanup verify the wrong API, so an unprovable or
+    /// contradicting family fails before the PATCH.
+    ///
     /// The cache is the user's data, so it is recorded before the PATCH: a
     /// crash between attach and success must leave cleanup detaching and
-    /// preserving it rather than deleting it with the server. Both volumes
-    /// share the server's storage family, so the root's family is the cache's.
+    /// preserving it rather than deleting it with the server. The record uses
+    /// the proven family.
     async fn attach_cache_for_request(
         &self,
         request: &InstanceRequest,
@@ -250,16 +256,26 @@ impl ScalewayBackend {
                 })
             })?;
         Self::validate_cache_volume_id(cache_volume_id, &root.id, handle).map_err(fail)?;
-        let cache_family = match root.volume_type {
-            crate::boot_volume::BootVolumeType::Sbs => crate::ownership::StorageFamily::Block,
-            crate::boot_volume::BootVolumeType::Local => crate::ownership::StorageFamily::Instance,
-        };
-        Self::record_configured_cache(cache_volume_id, &request.zone, cache_family, ledger)
-            .map_err(|error| {
-                fail(ScalewayBackendError::Journal {
-                    message: error.to_string(),
-                })
-            })?;
+        let required_family = super::cache_family::root_family(&root);
+        let proven_family = self
+            .resolve_cache_family(cache_volume_id, &request.zone, &request.project_id)
+            .await
+            .map_err(fail)?;
+        super::cache_family::ensure_family_matches(cache_volume_id, required_family, proven_family)
+            .map_err(fail)?;
+        let recorded_family =
+            Self::record_configured_cache(cache_volume_id, &request.zone, proven_family, ledger)
+                .map_err(|error| {
+                    fail(ScalewayBackendError::Journal {
+                        message: error.to_string(),
+                    })
+                })?;
+        super::cache_family::ensure_recorded_family(
+            cache_volume_id,
+            recorded_family,
+            proven_family,
+        )
+        .map_err(fail)?;
         if let Err(attach_error) = self.attach_volume(handle, cache_volume_id, &root).await {
             return Err(Self::classify_attachment_failure(
                 handle,

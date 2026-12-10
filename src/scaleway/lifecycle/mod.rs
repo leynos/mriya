@@ -8,6 +8,7 @@ pub(in crate::scaleway) mod api;
 pub(in crate::scaleway) mod block_volumes;
 mod boot_capture;
 mod boot_plan;
+mod cache_family;
 mod create;
 mod create_models;
 mod create_request;

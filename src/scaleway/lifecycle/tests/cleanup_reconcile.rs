@@ -69,6 +69,9 @@ async fn an_unresolved_server_is_found_by_tag_and_cleaned(
         Reply::new(200, NO_SERVERS),
         Reply::new(200, server_response(tag.as_str())),
         Reply::new(200, server_response(tag.as_str())),
+        // The detach read and its post-patch verification.
+        Reply::new(200, server_response(tag.as_str())),
+        Reply::new(200, server_response(tag.as_str())),
         Reply::new(204, ""),
         Reply::new(404, "gone"),
         Reply::new(200, NO_SERVERS),

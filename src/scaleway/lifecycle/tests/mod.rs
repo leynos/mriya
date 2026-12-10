@@ -312,6 +312,10 @@ mod boot_plan;
 
 mod boot_plan_defaults;
 
+mod cache_family;
+
+mod cleanup_detach_verification;
+
 mod cleanup_edge_paths;
 
 mod cleanup_edge_volumes;

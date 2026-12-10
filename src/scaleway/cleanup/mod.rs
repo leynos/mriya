@@ -124,11 +124,16 @@ impl ScalewayBackend {
             return;
         }
 
-        // The detach set is derived from a fresh read taken after power-off:
-        // a volume attached between the first read and now would otherwise be
-        // missing from the set and still attached when the server is deleted.
-        let refreshed = match self.get_server(&server_ref).await {
-            Ok(refreshed) => refreshed,
+        // The detach set is derived from a fresh teardown read taken after
+        // power-off: a volume attached between the first read and now would
+        // otherwise be missing from the set and still attached when the server
+        // is deleted. The read fails when the provider does not report the
+        // attachment map, because an absent map is not evidence of detachment.
+        let (_refreshed, attachments) = match self
+            .get_server_for_teardown(&server_ref, &acc.project_id)
+            .await
+        {
+            Ok(pair) => pair,
             Err(ScalewayBackendError::NotFound { .. }) => {
                 // The server disappeared on its own; the caller's absence check
                 // records that, and there is nothing left to detach.
@@ -140,7 +145,7 @@ impl ScalewayBackend {
                 return;
             }
         };
-        let detach = DetachSet::for_server(&refreshed, ledger, &zone);
+        let detach = DetachSet::for_volumes(&attachments, ledger, &zone);
         let still_attached = match self.detach_preserved(&handle, &detach, acc).await {
             DetachOutcome::Detached => false,
             DetachOutcome::ServerGone => {
@@ -160,23 +165,34 @@ impl ScalewayBackend {
         self.delete_and_verify_server(&server_ref, acc).await;
     }
 
-    /// Detaches `detach` and reports any failure.
+    /// Detaches every unconfirmed volume and reports any failure.
     async fn detach_preserved(
         &self,
         handle: &InstanceHandle,
         detach: &DetachSet<'_>,
         acc: &mut CleanupAccumulator,
     ) -> DetachOutcome {
-        match self.detach_volumes(handle, &detach.volume_ids).await {
+        match self.detach_volumes(handle, detach.ledger).await {
             Ok(()) => DetachOutcome::Detached,
             // The server vanished between the refresh and the patch, so no
             // preserved volume remains attached to it; the caller verifies the
             // absence and records it as removed.
             Err(ScalewayBackendError::NotFound { .. }) => DetachOutcome::ServerGone,
             Err(error) => {
+                let mut reported = false;
                 for volume in detach.attached_volumes() {
                     acc.add(
                         volume_ref(volume, detach.zone),
+                        format!("detach failed: {error}"),
+                    );
+                    reported = true;
+                }
+                // A volume attached after the refresh is not in this set, so
+                // the server is named instead: the error still names the
+                // lingering volume, and the server must not be deleted.
+                if !reported {
+                    acc.add(
+                        ResourceRef::server(&handle.id, &handle.zone),
                         format!("detach failed: {error}"),
                     );
                 }

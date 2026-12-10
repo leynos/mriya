@@ -1,5 +1,7 @@
 //! Server reads, paginated listings, and identity-checked absence checks.
 
+use std::collections::HashMap;
+
 use super::{
     HTTP_CLIENT,
     api::{
@@ -11,7 +13,7 @@ use super::{
         collect_pages,
         request_error,
     },
-    models::{Presence, ServerList, ServerModel, ServerResponse},
+    models::{Presence, ServerList, ServerModel, ServerResponse, VolumeModel},
 };
 use crate::{
     ownership::ResourceRef,
@@ -35,6 +37,37 @@ impl ScalewayBackend {
             .await
             .map_err(|error| request_error(Operation("get server"), &error))?;
         Ok(parsed.server)
+    }
+
+    /// Reads one server for teardown, returning its explicit attachment map.
+    ///
+    /// Teardown acts on the server's volume map, so this read is stricter than
+    /// [`Self::get_server`]: the identity must match the recorded server and
+    /// the provider must report the attachment map. An omitted map would
+    /// otherwise decode as "nothing attached" and let the caller delete a
+    /// server that still holds a preserved volume.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read failure, an identity mismatch, or a provider error when
+    /// the response omitted the attachment map.
+    pub(in crate::scaleway) async fn get_server_for_teardown(
+        &self,
+        resource: &ResourceRef,
+        project: &str,
+    ) -> Result<(ServerModel, HashMap<String, VolumeModel>), ScalewayBackendError> {
+        let server = self.get_server(resource).await?;
+        verify_server_identity(
+            &server,
+            ExpectedServer {
+                operation: Operation("get server"),
+                id: resource.id(),
+                zone: resource.zone(),
+                project,
+            },
+        )?;
+        let attachments = server.attached_volumes()?.clone();
+        Ok((server, attachments))
     }
 
     /// Sends one authenticated request to a server endpoint.
