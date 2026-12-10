@@ -19,7 +19,7 @@ mod ledger;
 mod pending;
 mod sink;
 
-pub use ledger::ResourceLedger;
+pub use ledger::{ClearOutcome, ResourceLedger};
 pub use pending::PendingCreate;
 pub use sink::{LedgerError, LedgerPersistError, LedgerSink};
 pub use types::{

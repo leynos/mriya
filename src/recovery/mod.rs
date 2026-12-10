@@ -104,7 +104,9 @@ pub struct JournalRecord {
     ///
     /// Recovery refuses to clean a journal whose owner is still running: a live
     /// `mriya run` rewrites its journal after each allocation, and cleaning it
-    /// from underneath would delete the resources the run is using.
+    /// from underneath would delete the resources the run is using. On a host
+    /// without `/proc` the owner stays `None`; such a journal may still be
+    /// live, so recovery keeps it unless the operator passes `--force`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<ProcessIdentity>,
 }

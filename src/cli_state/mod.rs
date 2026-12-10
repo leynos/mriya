@@ -16,6 +16,7 @@ use mriya::{
     AllocationTag,
     Backend,
     Cancellation,
+    ClearOutcome,
     ConfigWriter,
     Disposition,
     JournalStore,
@@ -28,6 +29,15 @@ use mriya::{
 };
 
 use crate::CliError;
+
+mod recovery;
+
+use recovery::{
+    ReplayPermission,
+    ownerless_journal_diagnostic,
+    replay_permission,
+    report_recovered,
+};
 
 /// Opens a journal-backed ledger for a new allocation.
 ///
@@ -79,17 +89,28 @@ fn warn_with(store: &JournalStore, paths: &[camino::Utf8PathBuf], target: &mut i
 /// Replays every recovery journal and reports the outcome.
 ///
 /// A journal whose owning `mriya run` is still alive is skipped: that run is
-/// rewriting it and using the resources it names. The retained cache
-/// identifiers a recovery preserves must already be recorded in configuration
-/// before the journal is removed, so a journal that only carries the ID stays
-/// available to `mriya recover` after the configuration is fixed.
+/// rewriting it and using the resources it names. A journal whose owner could
+/// not be identified, as happens on a host without `/proc`, may belong to a
+/// live run; it is kept unless the operator passed `force`, the explicit
+/// assertion that no run owns it. The retained cache identifiers a recovery
+/// preserves must already be recorded in configuration before the journal is
+/// removed, so a journal that only carries the ID stays available to `mriya
+/// recover` after the configuration is fixed.
+///
+/// # Parameters
+///
+/// - `cancellation`: signal view used to stop between journals and during cleanup.
+/// - `force`: replay journals whose owning process could not be identified.
 ///
 /// # Errors
 ///
 /// Returns [`CliError`] when configuration, the journal directory, or the
 /// backend cannot be used. Residual resources are reported as a failed result
 /// rather than as a configuration error.
-pub(crate) async fn recover_command(cancellation: &Cancellation) -> Result<i32, CliError> {
+pub(crate) async fn recover_command(
+    cancellation: &Cancellation,
+    force: bool,
+) -> Result<i32, CliError> {
     let store = JournalStore::from_env(&mockable::DefaultEnv)
         .map_err(|error| CliError::Config(error.to_string()))?;
     let paths = store
@@ -111,6 +132,7 @@ pub(crate) async fn recover_command(cancellation: &Cancellation) -> Result<i32, 
         store: &store,
         backend: &backend,
         configured: configured.as_deref(),
+        force,
     };
 
     let mut failed = false;
@@ -179,14 +201,24 @@ impl Recovery<'_> {
             }
         };
         let step = match self.store.load(path) {
-            Ok(record) if record.owner.is_some_and(|owner| owner.is_alive()) => {
-                writeln!(stdout, "skipping {path}: its owning run is still alive").ok();
-                ReplayStep::Skipped
-            }
-            Ok(_) => match self.replay(path, cancellation, stdout).await {
-                ReplayOutcome::Settled => ReplayStep::Settled,
-                ReplayOutcome::Kept(reason) => ReplayStep::Kept(reason),
-                ReplayOutcome::Interrupted(signal) => ReplayStep::Interrupted(signal),
+            Ok(record) => match replay_permission(record.owner, self.force) {
+                ReplayPermission::Live => {
+                    writeln!(stdout, "skipping {path}: its owning run is still alive").ok();
+                    ReplayStep::Skipped
+                }
+                ReplayPermission::Unidentified => {
+                    let diagnostic = ownerless_journal_diagnostic(path);
+                    writeln!(stdout, "{diagnostic}").ok();
+                    ReplayStep::Kept(String::from(
+                        "the owning process could not be identified; rerun `mriya recover \
+                         --force` once no run is active",
+                    ))
+                }
+                ReplayPermission::Allowed => match self.replay(path, cancellation, stdout).await {
+                    ReplayOutcome::Settled => ReplayStep::Settled,
+                    ReplayOutcome::Kept(reason) => ReplayStep::Kept(reason),
+                    ReplayOutcome::Interrupted(signal) => ReplayStep::Interrupted(signal),
+                },
             },
             Err(error) => ReplayStep::Kept(format!("could not read {path}: {error}")),
         };
@@ -203,6 +235,9 @@ struct Recovery<'a> {
     backend: &'a ScalewayBackend,
     /// Cache volume identifier configured outside the journal, if any.
     configured: Option<&'a str>,
+    /// Whether to replay a journal whose owning process could not be
+    /// identified.
+    force: bool,
 }
 
 /// Marks a volume named in configuration as retained before recovery cleanup.
@@ -332,11 +367,19 @@ impl Recovery<'_> {
                 message = error.message
             ));
         }
-        if let Err(error) = ledger.clear_journal() {
-            return ReplayOutcome::Kept(format!(
-                "the journal could not be removed: {message}",
-                message = error.message
-            ));
+        match ledger.clear_journal() {
+            Ok(ClearOutcome::Cleared) => {}
+            Ok(ClearOutcome::KeptUnknownOutcome) => {
+                return ReplayOutcome::Kept(String::from(
+                    "an allocation outcome is unknown; the journal is kept",
+                ));
+            }
+            Err(error) => {
+                return ReplayOutcome::Kept(format!(
+                    "the journal could not be removed: {message}",
+                    message = error.message
+                ));
+            }
         }
         ReplayOutcome::Settled
     }
@@ -346,39 +389,6 @@ impl Recovery<'_> {
 fn configured_volume_id(config: &ScalewayConfig) -> Option<String> {
     let from_file = mriya::ConfigStore::new().current_volume_id().ok().flatten();
     from_file.or_else(|| config.default_volume_id.clone())
-}
-
-/// Prints the result of one verified recovery.
-fn report_recovered(
-    stdout: &mut impl Write,
-    tag: &AllocationTag,
-    report: &mriya::CleanupReport,
-    configured: Option<&str>,
-) {
-    writeln!(stdout, "recovered {tag}").ok();
-    for resource in &report.removed {
-        writeln!(stdout, "  removed {resource}").ok();
-    }
-    for resource in &report.preserved {
-        writeln!(
-            stdout,
-            "  retained {resource}; configure it with default_volume_id = \"{id}\" \
-             or SCW_DEFAULT_VOLUME_ID={id}",
-            id = resource.id()
-        )
-        .ok();
-        if configured != Some(resource.id()) {
-            writeln!(
-                stdout,
-                "  the journal is kept until {id} is recorded in configuration",
-                id = resource.id()
-            )
-            .ok();
-        }
-    }
-    for warning in &report.warnings {
-        writeln!(stdout, "  warning: {warning}").ok();
-    }
 }
 
 #[cfg(test)]

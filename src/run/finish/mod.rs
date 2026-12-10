@@ -22,7 +22,7 @@ use crate::{
     bench::{observe::Observation, record::PhaseKind},
     cancel::{Cancellation, Signal},
     cleanup::CleanupReport,
-    ownership::ResourceLedger,
+    ownership::{ClearOutcome, ResourceLedger},
     sync::CommandRunner,
 };
 
@@ -262,14 +262,28 @@ fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<
         ));
         return ledger.journal_path();
     }
-    if let Err(error) = ledger.clear_journal() {
-        warnings.push(format!(
-            "could not remove the recovery journal: {message}",
-            message = error.message
-        ));
-        return ledger.journal_path();
+    match ledger.clear_journal() {
+        Ok(ClearOutcome::Cleared) => None,
+        // The flag was checked above, but another thread may have set it; the
+        // journal is the safe state either way.
+        Ok(ClearOutcome::KeptUnknownOutcome) => {
+            let note = ledger
+                .journal_path()
+                .map_or_else(String::new, |path| format!(" at {path}"));
+            warnings.push(format!(
+                "an allocation outcome is unknown; kept the recovery journal{note}; \
+                 run `mriya recover` to reconcile it"
+            ));
+            ledger.journal_path()
+        }
+        Err(error) => {
+            warnings.push(format!(
+                "could not remove the recovery journal: {message}",
+                message = error.message
+            ));
+            ledger.journal_path()
+        }
     }
-    None
 }
 
 /// A completed run and the notes gathered before cleanup.

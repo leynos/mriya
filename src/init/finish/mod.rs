@@ -15,16 +15,49 @@ use super::{
     InitOrchestrator,
     InitOutcome,
     InitRequest,
-    outcome::{after_volume, clear_journal, interrupted_note, journal_note},
+    outcome::{
+        after_volume,
+        clear_journal,
+        interrupted_note,
+        journal_note,
+        retained_note,
+        retained_volume_note,
+    },
+    retain::CleanupStop,
 };
 use crate::{
     backend::Backend,
     cancel::{Cancellation, Signal},
+    cleanup::CleanupFailure,
     config_store::ConfigWriter,
-    ownership::ResourceLedger,
+    ownership::{ClearOutcome, ResourceKind, ResourceLedger},
     sync::CommandRunner,
     volume::{VolumeBackend, VolumeHandle},
 };
+
+/// Describes a recovery journal left behind after cleanup, or an empty string.
+fn journal_residue_note(ledger: &ResourceLedger) -> String {
+    match ledger.clear_journal() {
+        Ok(ClearOutcome::Cleared) => String::new(),
+        Ok(ClearOutcome::KeptUnknownOutcome) => format!(
+            "; an allocation outcome is unknown, so the recovery journal{note} is kept; \
+             run `mriya recover` to reconcile it",
+            note = journal_location(ledger)
+        ),
+        Err(error) => format!(
+            "; the recovery journal{note} could not be removed: {message}",
+            note = journal_location(ledger),
+            message = error.message
+        ),
+    }
+}
+
+/// Renders the journal's path as a message suffix, when it has one.
+fn journal_location(ledger: &ResourceLedger) -> String {
+    ledger
+        .journal_path()
+        .map_or_else(String::new, |path| format!(" at {path}"))
+}
 
 /// Inputs shared by the init steps and their cleanup.
 #[derive(Clone, Copy)]
@@ -60,7 +93,29 @@ where
         // leftover format flag is harmless because recovery only uses it to
         // preserve an owned volume.
         let _cleared = ledger.clear_format_pending();
-        let warnings = self.cleanup_retained(context, volume).await?;
+        let warnings = match self.cleanup_retained(context).await {
+            Ok(warnings) => warnings,
+            Err(CleanupStop::Failed(failure)) => {
+                let note = format!(
+                    "{retained}; cleanup could not verify it: {failure}",
+                    retained = retained_note(&volume.id)
+                );
+                return Err(after_volume(
+                    InitError::Cleanup(failure.clone()),
+                    volume,
+                    note,
+                    Some(failure),
+                ));
+            }
+            Err(CleanupStop::Interrupted) => {
+                return Err(after_volume(
+                    InitError::Cleanup(CleanupFailure::new()),
+                    volume,
+                    interrupted_note(ledger),
+                    None,
+                ));
+            }
+        };
         self.write_retained(context, volume, warnings)
     }
 
@@ -77,9 +132,24 @@ where
         } = *context;
         match self.cleanup(ledger, cancellation).await {
             CleanupOutcome::Completed(_) => {
-                // Nothing was recorded as owned, so the journal is settled.
-                ledger.clear_journal().ok();
-                InitError::Volume(primary)
+                // Nothing was recorded as owned, so the journal is settled
+                // unless the unknown-outcome flag or a removal failure keeps
+                // it. That residue must reach the operator: recovery needs the
+                // tag to reconcile the provider.
+                let residue = journal_residue_note(ledger);
+                if residue.is_empty() {
+                    return InitError::Volume(primary);
+                }
+                let kind = InitErrorKind::Volume;
+                InitError::AfterVolume {
+                    primary: InitError::<B::Error>::Volume(primary).to_string(),
+                    kind,
+                    cause: None,
+                    volume_id: String::from("unknown"),
+                    zone: ledger.scope().zone,
+                    note: format!("the allocation was cleaned up{residue}"),
+                    cleanup: None,
+                }
             }
             CleanupOutcome::Failed(failure) => {
                 let kind = InitErrorKind::Volume;
@@ -153,19 +223,27 @@ where
     let InitContext { ledger, .. } = *context;
     match outcome {
         CleanupOutcome::Completed(_) => {
-            // The volume is gone and the formatter instance with it, so
-            // the journal has nothing left to replay.
-            ledger.clear_journal().ok();
-            after_volume(
-                primary,
-                volume,
+            // The formatter instance and any owned volume are gone, so the
+            // journal has nothing left to replay unless the unknown-outcome
+            // flag or a removal failure keeps it.
+            let residue = journal_residue_note(ledger);
+            // A work failure after the format marker was set promotes the
+            // volume to retained before cleanup runs, so cleanup verifies it
+            // as preserved rather than deleting it. The note must say which
+            // happened.
+            let note = if ledger
+                .find(ResourceKind::InstanceVolume, &volume.id)
+                .is_some_and(|entry| !entry.is_deletable())
+            {
+                retained_note(&volume.id)
+            } else {
                 format!(
                     "the new volume {volume_id} in zone {zone} was deleted",
                     volume_id = volume.id,
                     zone = volume.zone
-                ),
-                None,
-            )
+                )
+            };
+            after_volume(primary, volume, format!("{note}{residue}"), None)
         }
         CleanupOutcome::Failed(failure) => {
             let note = format!(
@@ -218,8 +296,9 @@ where
     };
     InitError::Cancelled {
         message: format!(
-            "{signal_name} received; {state}{journal_note}",
+            "{signal_name} received; {state}{retained}{journal_note}",
             signal_name = signal.as_str(),
+            retained = retained_volume_note(ledger),
             journal_note = journal_note(journal.as_deref())
         ),
         signal,
@@ -229,138 +308,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    //! Unit tests for the failure and cancellation cleanup outcomes.
-
-    use super::*;
-    use crate::{
-        cleanup::{CleanupFailure, CleanupReport},
-        init::retain::tests::{
-            CleanupMode,
-            FakeBackend,
-            FakeError,
-            FakeWriter,
-            orchestrator,
-            request,
-            volume,
-        },
-    };
-
-    fn context<'a>(
-        request: &'a InitRequest,
-        ledger: &'a ResourceLedger,
-        cancellation: &'a Cancellation,
-    ) -> InitContext<'a> {
-        InitContext {
-            request,
-            ledger,
-            cancellation,
-        }
-    }
-
-    /// A cleanup outcome that could not verify its postconditions.
-    fn unverified_cleanup() -> CleanupFailure {
-        let mut failure = CleanupFailure::new();
-        failure.add_cause("cleanup denied");
-        failure
-    }
-
-    #[test]
-    fn a_failure_after_the_volume_notes_that_it_was_deleted() {
-        let request = request();
-        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
-            "fr-par-1", "project",
-        ));
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-
-        let error = finish_failure_after_volume(
-            &context,
-            &volume(),
-            InitError::Volume(FakeError),
-            CleanupOutcome::Completed(CleanupReport::default()),
-        );
-
-        let rendered = error.to_string();
-        assert!(rendered.contains("was deleted"), "{rendered}");
-        assert_eq!(error.kind(), InitErrorKind::Volume);
-    }
-
-    #[test]
-    fn a_failure_with_an_unverified_cleanup_keeps_the_residual_note() {
-        let request = request();
-        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
-            "fr-par-1", "project",
-        ));
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-
-        let error = finish_failure_after_volume(
-            &context,
-            &volume(),
-            InitError::Volume(FakeError),
-            CleanupOutcome::Failed(unverified_cleanup()),
-        );
-
-        let rendered = error.to_string();
-        assert!(rendered.contains("may remain"), "{rendered}");
-        assert!(rendered.contains("cleanup failed"), "{rendered}");
-        assert_eq!(error.kind(), InitErrorKind::Volume);
-    }
-
-    #[tokio::test]
-    async fn a_failure_before_the_volume_is_reported_unchanged() {
-        let backend = FakeBackend::new(CleanupMode::Completed);
-        let orchestrator = orchestrator(backend, FakeWriter::new(false));
-        let request = request();
-        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
-            "fr-par-1", "project",
-        ));
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-
-        let error = orchestrator
-            .finish_failure_without_volume(&context, FakeError)
-            .await;
-
-        assert!(matches!(error, InitError::Volume(FakeError)), "{error:?}");
-    }
-
-    #[tokio::test]
-    async fn a_failure_before_the_volume_with_a_failed_cleanup_names_the_allocation() {
-        let backend = FakeBackend::new(CleanupMode::Failed);
-        let orchestrator = orchestrator(backend, FakeWriter::new(false));
-        let request = request();
-        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
-            "fr-par-1", "project",
-        ));
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-
-        let error = orchestrator
-            .finish_failure_without_volume(&context, FakeError)
-            .await;
-
-        let rendered = error.to_string();
-        assert!(rendered.contains("may remain"), "{rendered}");
-    }
-
-    #[tokio::test]
-    async fn an_interrupted_initialization_reports_the_signal() {
-        let backend = FakeBackend::new(CleanupMode::Completed);
-        let orchestrator = orchestrator(backend, FakeWriter::new(false));
-        let request = request();
-        let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
-            "fr-par-1", "project",
-        ));
-        let (handle, cancellation) = crate::CancelHandle::channel();
-        handle.cancel(Signal::Interrupt);
-        let context = context(&request, &ledger, &cancellation);
-
-        let error = orchestrator.finish_cancelled(&context).await;
-
-        let rendered = error.to_string();
-        assert!(rendered.contains("SIGINT"), "{rendered}");
-        assert!(rendered.contains("cleaned up"), "{rendered}");
-    }
-}
+mod tests;

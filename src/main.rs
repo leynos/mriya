@@ -220,10 +220,10 @@ async fn exec_init(command: InitCommand, cancellation: &Cancellation) -> Result<
 /// For example, a state directory holding one verified journal prints what was
 /// removed and exits 0, while residual resources exit non-zero.
 async fn exec_recover(
-    _command: RecoverCommand,
+    command: RecoverCommand,
     cancellation: &Cancellation,
 ) -> Result<i32, CliError> {
-    cli_state::recover_command(cancellation).await
+    cli_state::recover_command(cancellation, command.force).await
 }
 
 /// Writes `err` to standard error.

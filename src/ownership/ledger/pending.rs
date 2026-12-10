@@ -2,6 +2,9 @@
 //!
 //! These transitions must be durable before the provider call or format they
 //! guard, so they live beside the ledger rather than in the recovery journal.
+//! A transition whose write fails is rolled back in memory: the guarded action
+//! never starts, so leaving the marker set would make a later recovery treat an
+//! allocation or format as started when it was not.
 
 use super::ResourceLedger;
 use crate::ownership::{LedgerPersistError, PendingCreate};
@@ -12,11 +15,20 @@ impl ResourceLedger {
     /// # Errors
     ///
     /// Returns [`LedgerPersistError`] when the journal cannot record the
-    /// in-flight request; the caller must not send it.
+    /// in-flight request; the caller must not send it. The previous in-memory
+    /// marker is restored, so it still describes the last durable transition.
     pub fn mark_pending_create(&self, pending: PendingCreate) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
+        let previous = state.pending_create;
         state.pending_create = Some(pending);
-        self.persist(&state.snapshot())
+        let snapshot = state.snapshot();
+        match self.persist(&snapshot) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                state.pending_create = previous;
+                Err(error)
+            }
+        }
     }
 
     /// Clears the in-flight create after its outcome was recorded.
@@ -24,11 +36,20 @@ impl ResourceLedger {
     /// # Errors
     ///
     /// Returns [`LedgerPersistError`] when the updated journal cannot be
-    /// written; the in-memory state is already clear.
+    /// written; the previous in-memory marker is restored, so it still
+    /// describes the last durable transition.
     pub fn clear_pending_create(&self) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
+        let previous = state.pending_create;
         state.pending_create = None;
-        self.persist(&state.snapshot())
+        let snapshot = state.snapshot();
+        match self.persist(&snapshot) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                state.pending_create = previous;
+                Err(error)
+            }
+        }
     }
 
     /// Returns the create request that may still be in flight.
@@ -40,11 +61,21 @@ impl ResourceLedger {
     /// # Errors
     ///
     /// Returns [`LedgerPersistError`] when the journal cannot record the
-    /// transition; the caller must not format the volume.
+    /// transition; the caller must not format the volume. The previous
+    /// in-memory marker is restored, so it still describes the last durable
+    /// transition.
     pub fn mark_format_pending(&self) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
+        let previous = state.format_pending;
         state.format_pending = true;
-        self.persist(&state.snapshot())
+        let snapshot = state.snapshot();
+        match self.persist(&snapshot) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                state.format_pending = previous;
+                Err(error)
+            }
+        }
     }
 
     /// Clears the formatting marker after a formatting failure.
@@ -52,11 +83,20 @@ impl ResourceLedger {
     /// # Errors
     ///
     /// Returns [`LedgerPersistError`] when the updated journal cannot be
-    /// written; the in-memory marker is already clear.
+    /// written; the previous in-memory marker is restored, so it still
+    /// describes the last durable transition.
     pub fn clear_format_pending(&self) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
+        let previous = state.format_pending;
         state.format_pending = false;
-        self.persist(&state.snapshot())
+        let snapshot = state.snapshot();
+        match self.persist(&snapshot) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                state.format_pending = previous;
+                Err(error)
+            }
+        }
     }
 
     /// Reports whether the init volume may have been formatted.

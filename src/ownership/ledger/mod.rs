@@ -22,6 +22,16 @@ mod record;
 
 use super::pending::PendingCreate;
 
+/// Result of asking the ledger to remove its durable journal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClearOutcome {
+    /// The journal was removed, or no journal was ever written.
+    Cleared,
+    /// The journal was kept because an allocation outcome is unknown, so the
+    /// tag is still the only durable correlation with the provider.
+    KeptUnknownOutcome,
+}
+
 /// Mutable ledger contents guarded by the ledger's mutex.
 #[derive(Debug)]
 struct LedgerState {
@@ -258,21 +268,30 @@ impl ResourceLedger {
     /// Removes the durable journal after verified cleanup.
     ///
     /// The removal is skipped while an allocation outcome is unknown, because
-    /// the tag is then the only durable correlation with the provider. A
-    /// successful return therefore does not prove the file is gone; use
-    /// [`ResourceLedger::has_unknown_outcome`] or
-    /// [`ResourceLedger::journal_path`] when that distinction matters.
+    /// the tag is then the only durable correlation with the provider.
+    ///
+    /// # Returns
+    ///
+    /// [`ClearOutcome::Cleared`] when the journal is gone, including when none
+    /// existed, and [`ClearOutcome::KeptUnknownOutcome`] when the unknown
+    /// outcome kept it. A caller that reports the journal must inspect this
+    /// outcome rather than treating `Ok` as proof of removal; the path is still
+    /// available through [`ResourceLedger::journal_path`] in the kept case.
     ///
     /// # Errors
     ///
     /// Returns [`LedgerPersistError`] when the journal exists but cannot be
     /// removed; the caller must then report the journal path so `mriya
     /// recover` can find it.
-    pub fn clear_journal(&self) -> Result<(), LedgerPersistError> {
+    pub fn clear_journal(&self) -> Result<ClearOutcome, LedgerPersistError> {
         if self.lock().outcome_unknown {
-            return Ok(());
+            return Ok(ClearOutcome::KeptUnknownOutcome);
         }
-        self.sink.as_ref().map_or(Ok(()), |sink| sink.clear())
+        self.sink
+            .as_ref()
+            .map_or(Ok(ClearOutcome::Cleared), |sink| {
+                sink.clear().map(|()| ClearOutcome::Cleared)
+            })
     }
 
     /// Marks that a provider allocation may exist without a recorded

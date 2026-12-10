@@ -1059,6 +1059,18 @@ still owns the resources. A retained volume is preserved and reported with the
 configuration setting that would make it reusable, so an interrupted `init`
 keeps the cache it formatted.
 
+A journal records no owning process on a host where `/proc` is unavailable, so
+recovery cannot tell an interrupted allocation from a live one. Such a journal
+is kept by default with a diagnostic naming it. Confirm that no `mriya run` or
+`mriya init` owns the allocation, then replay it explicitly:
+
+```bash
+mriya recover --force
+```
+
+`--force` only affects journals whose owner could not be identified; a journal
+whose recorded process is still alive is skipped regardless.
+
 #### Cancellation
 
 `SIGINT` (Ctrl+C) and `SIGTERM` cancel the run. Mriya stops the SSH children it

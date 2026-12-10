@@ -2,7 +2,7 @@
 
 use crate::{
     backend::{Backend, BackendFuture},
-    ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
+    ownership::{Disposition, LedgerError, ResourceLedger, ResourceRef},
 };
 
 /// Parameters required to create a persistent volume.
@@ -72,14 +72,22 @@ impl VolumeHandle {
 
     /// Records this volume as owned by the allocation.
     ///
-    /// A volume created for `init` belongs to the run until formatting
-    /// succeeds: if any earlier step fails, ownership-aware cleanup must delete
-    /// it rather than leave an unformatted orphan.
-    pub fn record_owned(&self, ledger: &ResourceLedger) {
-        ledger.record(
-            ResourceRef::new(ResourceKind::InstanceVolume, &self.id, &self.zone),
+    /// The reference names the Instances storage family, so cleanup calls the
+    /// API that actually owns the volume, and the write is durable: a volume
+    /// created for `init` belongs to the run until formatting succeeds, and a
+    /// later failure must not leave an unformatted orphan merely because the
+    /// journal write was lost.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Persist`] when the journal write fails. The
+    /// in-memory record is still updated so this process can clean the volume
+    /// up, but the caller must not treat the allocation as durably recorded.
+    pub fn record_owned(&self, ledger: &ResourceLedger) -> Result<(), LedgerError> {
+        ledger.record_durable(
+            ResourceRef::instance_volume(&self.id, &self.zone),
             Disposition::Owned,
-        );
+        )
     }
 }
 
@@ -102,18 +110,23 @@ mod tests {
     //! Unit tests for volume ownership recording.
 
     use super::*;
-    use crate::ownership::AllocationScope;
+    use crate::ownership::{AllocationScope, ResourceKind, StorageFamily};
 
     #[test]
-    fn record_owned_marks_the_volume_as_owned() {
+    fn record_owned_marks_the_volume_as_owned_with_its_storage_family() {
         let ledger = ResourceLedger::in_memory(AllocationScope::new("zone", "proj"));
-        VolumeHandle::new("vol-1", "zone").record_owned(&ledger);
+        VolumeHandle::new("vol-1", "zone")
+            .record_owned(&ledger)
+            .expect("the in-memory ledger records the volume");
 
+        let entry = ledger
+            .find(ResourceKind::InstanceVolume, "vol-1")
+            .expect("the volume must be recorded");
+        assert_eq!(entry.disposition, Disposition::Owned);
         assert_eq!(
-            ledger
-                .find(ResourceKind::InstanceVolume, "vol-1")
-                .map(|entry| entry.disposition),
-            Some(Disposition::Owned)
+            entry.resource.storage_family(),
+            Some(StorageFamily::Instance),
+            "cleanup must know which API owns the volume"
         );
     }
 }

@@ -1,9 +1,67 @@
 //! Unit tests for ledger creation and recovery reporting.
 
 use camino::Utf8PathBuf;
-use mriya::{AllocationScope, CleanupReport, ResourceRef};
+use mriya::{AllocationScope, CleanupReport, ResourceRef, recovery::ProcessIdentity};
 
-use super::*;
+use super::{
+    recovery::{
+        ReplayPermission,
+        ownerless_journal_diagnostic,
+        replay_permission,
+        report_recovered,
+    },
+    *,
+};
+
+/// A process id that cannot be running, because no start time is readable for
+/// it.
+const fn dead_owner() -> ProcessIdentity {
+    ProcessIdentity {
+        pid: u32::MAX,
+        start_time: 0,
+    }
+}
+
+#[test]
+fn an_ownerless_journal_is_refused_without_force() {
+    assert_eq!(
+        replay_permission(None, false),
+        ReplayPermission::Unidentified
+    );
+}
+
+#[test]
+fn an_ownerless_journal_is_replayed_with_force() {
+    assert_eq!(replay_permission(None, true), ReplayPermission::Allowed);
+}
+
+#[test]
+fn the_refusal_names_the_journal_and_the_force_flag() {
+    let path = camino::Utf8Path::new("/state/mriya/runs/a.json");
+
+    let diagnostic = ownerless_journal_diagnostic(path);
+
+    assert!(diagnostic.contains(path.as_str()), "{diagnostic}");
+    assert!(diagnostic.contains("mriya recover --force"), "{diagnostic}");
+}
+
+#[test]
+fn a_dead_owner_is_replayed_without_force() {
+    assert_eq!(
+        replay_permission(Some(dead_owner()), false),
+        ReplayPermission::Allowed
+    );
+}
+
+#[test]
+fn a_live_owner_is_skipped_even_with_force() {
+    let Some(owner) = ProcessIdentity::current() else {
+        // A host without /proc cannot identify any owner; the policy that
+        // applies there is covered by the ownerless cases.
+        return;
+    };
+    assert_eq!(replay_permission(Some(owner), true), ReplayPermission::Live);
+}
 
 fn store() -> (tempfile::TempDir, JournalStore) {
     let temp = tempfile::TempDir::new().expect("a temporary directory must be created");
