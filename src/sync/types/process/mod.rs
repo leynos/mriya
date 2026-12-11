@@ -104,13 +104,32 @@ pub(super) fn run_streaming(
     let (id, already_cancelled) = register_child(scope, child, isolated);
     let _registration = Registration { id };
     if already_cancelled {
-        // Cancellation won the race between spawn and registration.
-        terminate_registered_child(id);
+        // Cancellation won the race between spawn and registration. The wait
+        // below observes the reaped status, and the forwarder join reports a
+        // descendant it had to detach; the group-signal note adds nothing the
+        // caller could act on here.
+        let _stop_note = terminate_registered_child(id);
     }
 
     let status = wait_for_child(program, id, deadline);
-    let (stdout, stderr) = join_streams(program, deadline, stdout_handle, stderr_handle);
+    let (stdout, stderr) = join_streams(
+        program,
+        deadline,
+        scope,
+        StreamHandles {
+            stdout: stdout_handle,
+            stderr: stderr_handle,
+        },
+    );
     compose_run_result(status, stdout, stderr)
+}
+
+/// The two forwarder handles a streaming child produced.
+struct StreamHandles {
+    /// Captures and forwards the child's standard output.
+    stdout: Option<thread::JoinHandle<Result<String, SyncError>>>,
+    /// Captures and forwards the child's standard error.
+    stderr: Option<thread::JoinHandle<Result<String, SyncError>>>,
 }
 
 /// Joins both stream forwarders, keeping each stream's outcome separate.
@@ -121,26 +140,29 @@ pub(super) fn run_streaming(
 fn join_streams(
     program: &str,
     deadline: Option<Instant>,
-    stdout_handle: Option<thread::JoinHandle<Result<String, SyncError>>>,
-    stderr_handle: Option<thread::JoinHandle<Result<String, SyncError>>>,
+    scope: Option<u64>,
+    handles: StreamHandles,
 ) -> (Result<String, SyncError>, Result<String, SyncError>) {
-    let stdout = join_forwarder(
-        stdout_handle,
+    let StreamHandles { stdout, stderr } = handles;
+    let joined_stdout = join_forwarder(
+        stdout,
         &ForwarderWait {
             program,
             stream_name: "stdout",
             deadline,
+            scope,
         },
     );
-    let stderr = join_forwarder(
-        stderr_handle,
+    let joined_stderr = join_forwarder(
+        stderr,
         &ForwarderWait {
             program,
             stream_name: "stderr",
             deadline,
+            scope,
         },
     );
-    (stdout, stderr)
+    (joined_stdout, joined_stderr)
 }
 
 /// Returns an error when `deadline` has already passed.
@@ -279,10 +301,12 @@ fn wait_bounded(id: u64, deadline: Instant, program: &str) -> Result<ExitStatus,
         }
         let now = Instant::now();
         if now >= deadline {
-            terminate_registered_child(id);
+            // The stopped process group may have refused the signal or lost
+            // its kill helper; carry that note with the deadline error.
+            let stop_note = terminate_registered_child(id);
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
-                stop_note: String::new(),
+                stop_note,
             });
         }
         thread::sleep((deadline - now).min(DEADLINE_POLL_INTERVAL));

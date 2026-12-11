@@ -277,14 +277,29 @@ impl Backend for ScriptedBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failures
             .contains(FailureMode::Detach);
-        let destroyed_id = ledger
-            .entries()
+        let entries = ledger.entries();
+        // Cleanup is ownership-aware: the ledger is the only record of what
+        // was allocated. A double that invents an identifier would pass a run
+        // whose create recorded nothing, hiding a broken ledger path.
+        let Some(server) = entries
             .iter()
             .find(|entry| entry.resource.kind() == ResourceKind::Server)
-            .map_or_else(
-                || String::from("scripted-id"),
-                |entry| entry.resource.id().to_owned(),
-            );
+        else {
+            let mut failure = CleanupFailure::new();
+            failure.add_cause("cleanup found no server in the run's ledger");
+            return Box::pin(async { Err(failure) });
+        };
+        let destroyed_id = server.resource.id().to_owned();
+        let removed = entries
+            .iter()
+            .filter(|entry| entry.is_deletable())
+            .map(|entry| entry.resource.clone())
+            .collect();
+        let preserved = entries
+            .iter()
+            .filter(|entry| !entry.is_deletable())
+            .map(|entry| entry.resource.clone())
+            .collect();
         Box::pin(async move {
             if fail_on_detach {
                 self.state
@@ -300,7 +315,11 @@ impl Backend for ScriptedBackend {
                 return Err(failure);
             }
             match self.record_destroy(destroyed_id) {
-                Ok(()) => Ok(CleanupReport::default()),
+                Ok(()) => Ok(CleanupReport {
+                    removed,
+                    preserved,
+                    warnings: Vec::new(),
+                }),
                 Err(error) => {
                     let mut failure = CleanupFailure::new();
                     failure.add_cause(error.to_string());

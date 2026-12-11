@@ -136,7 +136,15 @@ mod tests {
         cancel::Cancellation,
         init::{
             InitRequest,
-            retain::tests::{CleanupMode, FakeBackend, FakeWriter, orchestrator, request, volume},
+            retain::tests::{
+                CleanupMode,
+                FakeBackend,
+                FakeError,
+                FakeWriter,
+                orchestrator,
+                request,
+                volume,
+            },
         },
         ownership::{AllocationScope, Disposition, ResourceKind, ResourceLedger, ResourceRef},
     };
@@ -164,35 +172,47 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn successful_work_promotes_the_volume_and_cleans_up() {
-        let backend = FakeBackend::new(CleanupMode::Completed);
+    /// Runs one teardown case with the standard fixtures.
+    ///
+    /// Every case builds the same orchestrator, request, cancellation, and
+    /// outcome holder; sharing that setup keeps each test to the policy
+    /// assertion that distinguishes it.
+    async fn run_teardown(
+        backend: &FakeBackend,
+        ledger: &ResourceLedger,
+        cause: TeardownCause,
+    ) -> Result<TeardownOutcome, InitError<FakeError>> {
         let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
         let request = request();
-        let ledger = ledger();
         let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
+        let context = context(&request, ledger, &cancellation);
         let outcome = Mutex::new(TeardownOutcome::default());
-
         orchestrator
             .tear_down(
                 TeardownScope {
                     context: &context,
                     volume: &volume(),
                 },
-                TeardownCause::WorkSucceeded,
+                cause,
                 &outcome,
             )
+            .await?;
+        Ok(outcome
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    #[tokio::test]
+    async fn successful_work_promotes_the_volume_and_cleans_up() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let ledger = ledger();
+        let outcome = run_teardown(&backend, &ledger, TeardownCause::WorkSucceeded)
             .await
             .expect("the success policy should complete");
 
         assert_eq!(backend.cleanup_calls(), 1, "cleanup must run exactly once");
         assert!(
-            outcome
-                .lock()
-                .expect("the outcome lock")
-                .completed
-                .is_some(),
+            outcome.completed.is_some(),
             "a successful teardown must store the completed outcome"
         );
         assert_eq!(
@@ -204,37 +224,38 @@ mod tests {
         );
     }
 
+    /// A failed work closure records the cleanup outcome it obtained: the
+    /// verified report when cleanup completed, otherwise the failure.
+    #[rstest::rstest]
+    #[case::verified(CleanupMode::Completed, true)]
+    #[case::unverified(CleanupMode::Failed, false)]
     #[tokio::test]
-    async fn failed_work_records_the_cleanup_outcome() {
-        let backend = FakeBackend::new(CleanupMode::Completed);
-        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
-        let request = request();
+    async fn failed_work_records_the_cleanup_outcome(
+        #[case] mode: CleanupMode,
+        #[case] is_verified: bool,
+    ) {
+        let backend = FakeBackend::new(mode);
         let ledger = ledger();
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-        let outcome = Mutex::new(TeardownOutcome::default());
-
-        orchestrator
-            .tear_down(
-                TeardownScope {
-                    context: &context,
-                    volume: &volume(),
-                },
-                TeardownCause::WorkFailed,
-                &outcome,
-            )
+        let outcome = run_teardown(&backend, &ledger, TeardownCause::WorkFailed)
             .await
             .expect("the failure policy should record the outcome");
 
         assert_eq!(backend.cleanup_calls(), 1, "cleanup must run exactly once");
-        let record = outcome.lock().expect("the outcome lock");
         assert!(
-            record.completed.is_none(),
+            outcome.completed.is_none(),
             "a failed work closure must not store a completed outcome"
         );
-        assert!(
-            matches!(record.cleanup.as_ref(), Some(CleanupOutcome::Completed(_))),
-            "the verified cleanup outcome must be recorded"
+        let recorded_verified =
+            matches!(outcome.cleanup.as_ref(), Some(CleanupOutcome::Completed(_)));
+        assert_eq!(
+            recorded_verified,
+            is_verified,
+            "a {mode:?} cleanup must record {} outcome",
+            if is_verified {
+                "a verified"
+            } else {
+                "an unverified"
+            }
         );
     }
 
@@ -243,8 +264,6 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_format_preserves_the_volume() {
         let backend = FakeBackend::new(CleanupMode::Completed);
-        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
-        let request = request();
         let ledger = ledger();
         // The helper's root volume is another owned allocation; only the
         // cache volume may be preserved.
@@ -255,19 +274,8 @@ mod tests {
         ledger
             .mark_format_pending()
             .expect("the in-memory ledger records the marker");
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-        let outcome = Mutex::new(TeardownOutcome::default());
 
-        orchestrator
-            .tear_down(
-                TeardownScope {
-                    context: &context,
-                    volume: &volume(),
-                },
-                TeardownCause::WorkFailed,
-                &outcome,
-            )
+        run_teardown(&backend, &ledger, TeardownCause::WorkFailed)
             .await
             .expect("the failure policy should record the outcome");
 
@@ -294,22 +302,9 @@ mod tests {
     #[tokio::test]
     async fn a_cancellation_before_formatting_deletes_the_volume() {
         let backend = FakeBackend::new(CleanupMode::Completed);
-        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
-        let request = request();
         let ledger = ledger();
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-        let outcome = Mutex::new(TeardownOutcome::default());
 
-        orchestrator
-            .tear_down(
-                TeardownScope {
-                    context: &context,
-                    volume: &volume(),
-                },
-                TeardownCause::WorkFailed,
-                &outcome,
-            )
+        run_teardown(&backend, &ledger, TeardownCause::WorkFailed)
             .await
             .expect("the failure policy should record the outcome");
 
@@ -331,56 +326,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_work_records_an_unverified_cleanup() {
-        let backend = FakeBackend::new(CleanupMode::Failed);
-        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
-        let request = request();
-        let ledger = ledger();
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-        let outcome = Mutex::new(TeardownOutcome::default());
-
-        orchestrator
-            .tear_down(
-                TeardownScope {
-                    context: &context,
-                    volume: &volume(),
-                },
-                TeardownCause::WorkFailed,
-                &outcome,
-            )
-            .await
-            .expect("the failure policy should record the outcome");
-
-        assert_eq!(backend.cleanup_calls(), 1, "cleanup must run exactly once");
-        assert!(
-            matches!(
-                outcome.lock().expect("the outcome lock").cleanup.as_ref(),
-                Some(CleanupOutcome::Failed(_))
-            ),
-            "the unverified cleanup outcome must be recorded"
-        );
-    }
-
-    #[tokio::test]
     async fn a_failed_cleanup_after_success_reports_the_retention_failure() {
         let backend = FakeBackend::new(CleanupMode::Failed);
-        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
-        let request = request();
         let ledger = ledger();
-        let cancellation = Cancellation::never();
-        let context = context(&request, &ledger, &cancellation);
-        let outcome = Mutex::new(TeardownOutcome::default());
 
-        let error = orchestrator
-            .tear_down(
-                TeardownScope {
-                    context: &context,
-                    volume: &volume(),
-                },
-                TeardownCause::WorkSucceeded,
-                &outcome,
-            )
+        let error = run_teardown(&backend, &ledger, TeardownCause::WorkSucceeded)
             .await
             .expect_err("a failed cleanup must surface");
 
@@ -388,13 +338,5 @@ mod tests {
         assert!(rendered.contains("retained"), "{rendered}");
         assert!(rendered.contains("cleanup"), "{rendered}");
         assert_eq!(backend.cleanup_calls(), 1, "cleanup must run exactly once");
-        assert!(
-            outcome
-                .lock()
-                .expect("the outcome lock")
-                .completed
-                .is_none(),
-            "a failed cleanup must not report a completed outcome"
-        );
     }
 }

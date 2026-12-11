@@ -11,7 +11,7 @@ use std::{
 };
 
 use super::{DEADLINE_POLL_INTERVAL, completed_in_time};
-use crate::sync::SyncError;
+use crate::sync::{SyncError, registry::scope_cancelled};
 
 /// Spawns a thread that copies `reader` to this process's stderr (or stdout)
 /// as it arrives while also capturing it.
@@ -78,10 +78,10 @@ fn write_chunk(chunk: &[u8], is_stderr: bool, program: &str) -> Result<(), SyncE
 /// [`SyncError::Spawn`].
 ///
 /// Returns an empty string when no forwarder was spawned for the stream. With
-/// a deadline, the wait is bounded: a descendant that inherited the output
-/// pipe can keep it open after the direct child has exited, and joining
-/// without a bound would let that descendant hold the attempt past its
-/// lifetime.
+/// a deadline, the wait is bounded. Without one, it is still bounded once the
+/// operation's scope is cancelled: a descendant that inherited an output pipe
+/// can keep it open after the direct child was killed, and an unbounded join
+/// would hold the caller inside the drain instead of letting it clean up.
 pub(crate) fn join_forwarder(
     handle: Option<thread::JoinHandle<Result<String, SyncError>>>,
     wait: &ForwarderWait<'_>,
@@ -90,7 +90,7 @@ pub(crate) fn join_forwarder(
         return Ok(String::new());
     };
     let Some(limit) = wait.deadline else {
-        return join_captured(join_handle, wait);
+        return join_unbounded_or_cancelled(join_handle, wait);
     };
     loop {
         if join_handle.is_finished() {
@@ -101,6 +101,34 @@ pub(crate) fn join_forwarder(
             return Err(forwarder_deadline_error(join_handle, wait)?);
         }
         thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
+    }
+}
+
+/// Joins a forwarder with no deadline, bounded by the operation's cancellation.
+///
+/// Polling rather than blocking lets the join notice that the scope was
+/// cancelled. Once it is, the forwarder gets the same short grace as a
+/// deadline-bound drain; if a descendant still holds the pipe, the forwarder
+/// is detached with the survivor note rather than joined forever.
+fn join_unbounded_or_cancelled(
+    handle: thread::JoinHandle<Result<String, SyncError>>,
+    wait: &ForwarderWait<'_>,
+) -> Result<String, SyncError> {
+    loop {
+        if handle.is_finished() {
+            return join_captured(handle, wait);
+        }
+        if scope_cancelled(wait.scope) {
+            let (captured, stop_note) = wait_for_forwarder(handle, wait)?;
+            if stop_note.is_empty() {
+                return Ok(captured);
+            }
+            return Err(SyncError::DeadlineExceeded {
+                program: wait.program.to_owned(),
+                stop_note,
+            });
+        }
+        thread::sleep(DEADLINE_POLL_INTERVAL);
     }
 }
 
@@ -151,6 +179,8 @@ pub(crate) struct ForwarderWait<'a> {
     pub(crate) stream_name: &'a str,
     /// Absolute deadline the join must not exceed.
     pub(crate) deadline: Option<Instant>,
+    /// Operation scope whose cancellation bounds an otherwise unbounded join.
+    pub(crate) scope: Option<u64>,
 }
 
 /// Waits a short, bounded time for a forwarder after its pipes were closed.

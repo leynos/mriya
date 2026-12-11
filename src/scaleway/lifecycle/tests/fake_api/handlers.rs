@@ -166,17 +166,29 @@ pub(super) fn delete_server(state: &mut FakeState, id: &str) -> Response {
     }
 }
 
-/// Releases every volume the deleted server held.
+/// Deletes every volume still attached to the deleted server.
 ///
-/// The provider detaches attachments when the server is deleted, so an SBS
-/// root becomes available rather than staying in use.
+/// The documented provider deletes attached volumes with their server, so a
+/// server delete is data loss for any volume cleanup has not detached first.
+/// Ignoring this would let a test pass a server delete that should have lost
+/// the retained cache.
 fn release_attachments(state: &mut FakeState, server: &FakeServer) {
+    let attached_to_server =
+        |held: &FakeVolume| held.attached_to.as_deref() == Some(server.id.as_str());
     for volume in server.volumes.values() {
-        if let Some(instance) = state.instance_volumes.get_mut(&volume.id) {
-            instance.attached_to = None;
+        if state
+            .instance_volumes
+            .get(&volume.id)
+            .is_some_and(attached_to_server)
+        {
+            state.instance_volumes.remove(&volume.id);
         }
-        if let Some(block) = state.block_volumes.get_mut(&volume.id) {
-            block.attached_to = None;
+        if state
+            .block_volumes
+            .get(&volume.id)
+            .is_some_and(attached_to_server)
+        {
+            state.block_volumes.remove(&volume.id);
         }
     }
 }

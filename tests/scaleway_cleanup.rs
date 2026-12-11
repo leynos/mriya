@@ -6,9 +6,12 @@
 //! `MRIYA_RUN_SCALEWAY_TESTS=1`, against a dedicated project, because it
 //! creates and deletes billable resources.
 //!
-//! These are plain `#[test]` functions, not `rstest-bdd` steps, so a missing
-//! opt-in or credential prints why the scenario did not run and returns. It
-//! never fails the suite on a host that has no cloud access.
+//! These are plain `#[test]` functions, not `rstest-bdd` steps. Without the
+//! opt-in a scenario prints why it did not run and returns, so a host with no
+//! cloud access never fails the suite. Once the opt-in is present, a missing
+//! credential, unreadable configuration, or unusable backend fails the suite:
+//! an opted-in host that cannot verify teardown must say so rather than
+//! silently pass.
 
 use std::sync::LazyLock;
 
@@ -56,12 +59,19 @@ macro_rules! skip_live {
     }};
 }
 
-/// Unwraps a setup result, skipping the scenario on `Err`.
+/// Unwraps a setup result, skipping only when the suite was not opted into.
+///
+/// With the opt-in present, a setup failure means the live scenario cannot be
+/// verified at all, so it must fail the suite rather than pass silently.
 macro_rules! require_live {
     ($expr:expr) => {
         match $expr {
             Ok(value) => value,
-            Err(reason) => skip_live!("{}", reason),
+            Err(reason) => {
+                // With the opt-in present, a setup failure is a test failure.
+                assert!(!enabled(), "live scenario setup failed: {reason}");
+                skip_live!("{}", reason);
+            }
         }
     };
 }
@@ -92,7 +102,9 @@ fn enabled() -> bool {
     )
 }
 
-/// Builds a live backend, or the reason the scenario must skip.
+/// Builds a live backend, or the reason it could not be built.
+///
+/// The disabled opt-in is the only reason a caller may turn into a skip.
 #[fixture]
 fn backend() -> Result<ScalewayBackend, String> {
     if !enabled() {

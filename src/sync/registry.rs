@@ -108,7 +108,9 @@ pub fn kill_active_children(scope: Option<u64>) {
         .iter_mut()
         .filter(|entry| entry.scope == scope)
     {
-        terminate(entry);
+        // The signal path has no caller to report a group-signal note to; a
+        // cancelled operation still returns through its runner's error path.
+        let _stop_note = terminate(entry);
     }
 }
 
@@ -118,25 +120,45 @@ pub fn kill_active_children(scope: Option<u64>) {
 /// only an ordinary group ID; a refused or absent group still stops the direct
 /// child. A child already reaped is left alone, because its group ID may have
 /// been reused by an unrelated process.
-fn terminate(entry: &mut RegisteredChild) {
+///
+/// Returns the group signal's cleanup note, which is empty when the child was
+/// already reaped or the group was signalled successfully. The caller folds a
+/// non-empty note into the error it reports, so a group that could not be
+/// stopped is not mistaken for a clean stop.
+fn terminate(entry: &mut RegisteredChild) -> String {
     if entry.reaped {
-        return;
+        return String::new();
     }
     #[cfg(unix)]
-    process_kill_tree(&mut entry.child, entry.pgid);
+    let stop_note = process_kill_tree(&mut entry.child, entry.pgid);
     #[cfg(not(unix))]
-    process_kill_tree(&mut entry.child, None);
+    let stop_note = process_kill_tree(&mut entry.child, None);
     // `kill_tree` reaps the child, so its status is cached for the runner's
     // next `try_wait`.
     entry.reaped = true;
+    stop_note
 }
 
 /// Terminates the registered child `id`, if it is still registered.
-pub(super) fn terminate_registered_child(id: u64) {
+///
+/// Returns the same cleanup note [`terminate`] produces, or an empty string
+/// when the registration is already gone or reaped.
+pub(super) fn terminate_registered_child(id: u64) -> String {
     let mut registry = lock_registry();
-    if let Some(entry) = registry.children.iter_mut().find(|entry| entry.id == id) {
-        terminate(entry);
-    }
+    registry
+        .children
+        .iter_mut()
+        .find(|entry| entry.id == id)
+        .map_or_else(String::new, terminate)
+}
+
+/// Reports whether cancellation was requested for `scope`.
+///
+/// Streaming runners consult this while draining a child's inherited output
+/// pipes: once the scope is cancelled, a descendant that still holds a pipe
+/// must not keep the caller inside the drain forever.
+pub(super) fn scope_cancelled(scope: Option<u64>) -> bool {
+    lock_registry().cancelled_scopes.contains(&scope)
 }
 
 /// Returns the process group a freshly spawned `child` leads.
@@ -198,30 +220,50 @@ pub(super) fn wait_for_registered_child(id: u64) -> io::Result<ExitStatus> {
     }
 }
 
+/// Reports whether a `try_wait` failure is transient and can be retried.
+///
+/// `waitpid` may be interrupted by a signal handler or report that no status is
+/// ready yet; neither means the child's state is unknown.
+fn is_transient_wait_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+    )
+}
+
 /// Polls the registered child once, escalating a termination that has stalled.
 ///
 /// The entry is kept after the child is reaped, so cancellation can still reach
 /// a descendant that holds the output pipes; [`deregister_child`] removes it
-/// once those pipes are drained. A wait failure removes the entry instead: the
-/// child's state is then unknown, and a later signal must not act on it.
+/// once those pipes are drained. A transient wait failure is retried. Any other
+/// failure means the child's state is unknown, so the child is stopped through
+/// the same guarded path used by cancellation and the error is returned: the
+/// entry is never dropped while an unreaped child could still be running.
 pub(super) fn poll_registered_child(id: u64) -> io::Result<Option<ExitStatus>> {
-    let mut registry = lock_registry();
-    let Some(registered) = registry.children.iter_mut().find(|entry| entry.id == id) else {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "streaming child disappeared from the registry",
-        ));
-    };
-    let observed = registered.child.try_wait();
-    match observed {
-        Ok(Some(status)) => {
-            registered.reaped = true;
-            Ok(Some(status))
-        }
-        Ok(None) => Ok(None),
-        Err(error) => {
-            registry.children.retain(|entry| entry.id != id);
-            Err(error)
+    loop {
+        let mut registry = lock_registry();
+        let Some(registered) = registry.children.iter_mut().find(|entry| entry.id == id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "streaming child disappeared from the registry",
+            ));
+        };
+        match registered.child.try_wait() {
+            Ok(Some(status)) => {
+                registered.reaped = true;
+                return Ok(Some(status));
+            }
+            Ok(None) => return Ok(None),
+            Err(error) if is_transient_wait_error(&error) => {
+                drop(registry);
+                thread::sleep(CHILD_WAIT_INTERVAL);
+            }
+            Err(error) => {
+                // The leader is still unreaped, so its group ID has not been
+                // reused; terminating through the crate is safe here.
+                let _stop_note = terminate(registered);
+                return Err(error);
+            }
         }
     }
 }
@@ -234,4 +276,58 @@ pub(super) struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) { deregister_child(self.id); }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for wait-error classification and termination notes.
+
+    use std::io;
+
+    use rstest::rstest;
+
+    use super::*;
+
+    /// Only an interrupted or not-yet-ready wait can be retried safely.
+    #[rstest]
+    #[case::interrupted(io::ErrorKind::Interrupted, true)]
+    #[case::would_block(io::ErrorKind::WouldBlock, true)]
+    #[case::other(io::ErrorKind::Other, false)]
+    fn only_transient_wait_errors_are_retried(#[case] kind: io::ErrorKind, #[case] expected: bool) {
+        assert_eq!(is_transient_wait_error(&io::Error::from(kind)), expected);
+    }
+
+    /// A refused group is reported back to the caller, and the reaped guard
+    /// makes a second termination a no-op rather than a second signal.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_group_note_is_returned_with_the_termination() {
+        use std::{os::unix::process::CommandExt as _, process::Command};
+
+        let child = Command::new("sleep")
+            .arg("120")
+            .process_group(0)
+            .spawn()
+            .expect("the sleep child should start");
+        let id = NEXT_CHILD_ID.fetch_add(1, Ordering::Relaxed);
+        lock_registry().children.push(RegisteredChild {
+            id,
+            scope: None,
+            child,
+            pgid: Some(0),
+            reaped: false,
+        });
+
+        let note = terminate_registered_child(id);
+        assert!(
+            note.contains("refused to signal process group 0"),
+            "{note:?}"
+        );
+        assert!(
+            terminate_registered_child(id).is_empty(),
+            "a reaped child must never be signalled again"
+        );
+
+        deregister_child(id);
+    }
 }

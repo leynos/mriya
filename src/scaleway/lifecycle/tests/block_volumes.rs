@@ -4,14 +4,17 @@
 //! these cases drive it through the loopback provider and assert the requests
 //! and decoded state rather than exercising it only through a live project.
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use rstest::rstest;
 
 use super::{
     backend_fixture,
-    fake_api::{FakeApi, FakeVolume},
+    fake_api::{FakeApi, FakeServer, FakeVolume},
 };
 use crate::{
+    backend::{Backend, InstanceHandle},
     ownership::ResourceRef,
     scaleway::{ScalewayBackend, ScalewayBackendError, lifecycle::ListQuery},
 };
@@ -45,6 +48,52 @@ impl Harness {
                 attached_to: attached_to.map(str::to_owned),
             },
         );
+    }
+
+    /// Inserts a stopped server with an `l_ssd` root and `cache` at index 1.
+    fn insert_server_with_cache(&self, server_id: &str, cache: &str) {
+        let root = FakeVolume {
+            id: String::from("vol-root"),
+            zone: String::from("zone"),
+            volume_type: String::from("l_ssd"),
+            attached_to: Some(server_id.to_owned()),
+        };
+        let cache_volume = FakeVolume {
+            id: cache.to_owned(),
+            zone: String::from("zone"),
+            volume_type: String::from("b_ssd"),
+            attached_to: Some(server_id.to_owned()),
+        };
+        let volumes = BTreeMap::from([
+            (String::from("0"), root.clone()),
+            (String::from("1"), cache_volume.clone()),
+        ]);
+        let mut state = self.api.lock();
+        state.instance_volumes.insert(root.id.clone(), root);
+        state
+            .instance_volumes
+            .insert(cache_volume.id.clone(), cache_volume);
+        state.servers.insert(
+            server_id.to_owned(),
+            FakeServer {
+                id: server_id.to_owned(),
+                zone: String::from("zone"),
+                project: String::from("proj"),
+                state: String::from("stopped"),
+                tags: Vec::new(),
+                volumes,
+                ips: Vec::new(),
+            },
+        );
+    }
+}
+
+/// The handle naming the fake server under test.
+fn server_handle() -> InstanceHandle {
+    InstanceHandle {
+        id: String::from("srv-1"),
+        zone: String::from("zone"),
+        boot_volume: None,
     }
 }
 
@@ -225,5 +274,60 @@ async fn a_contradicting_zone_is_rejected() -> Result<()> {
         matches!(error, ScalewayBackendError::Provider { .. }),
         "{error:?}"
     );
+    Ok(())
+}
+
+/// Scenario: a server is deleted while its cache is still attached.
+///
+/// Invariant: the provider deletes attached volumes with the server, so a
+/// skipped detach loses the cache. This is what makes the cleanup detach step
+/// load-bearing rather than decorative.
+#[rstest]
+#[tokio::test]
+async fn deleting_a_server_without_detaching_loses_the_cache() -> Result<()> {
+    let harness = Harness::new().await?;
+    harness.insert_server_with_cache("srv-1", "vol-cache");
+
+    harness
+        .backend
+        .destroy(server_handle())
+        .await
+        .expect("the fake provider accepts the delete");
+
+    assert!(
+        harness.api.lock().instance_volumes.is_empty(),
+        "the attached cache must be deleted with its server"
+    );
+    Ok(())
+}
+
+/// Scenario: the cache is detached before the server is deleted.
+///
+/// Invariant: a completed detach leaves the cache available, so the server
+/// delete preserves it. Together with the skipped-detach case this proves the
+/// fake models the provider rather than always preserving attachments.
+#[rstest]
+#[tokio::test]
+async fn detaching_before_the_delete_preserves_the_cache() -> Result<()> {
+    let harness = Harness::new().await?;
+    harness.insert_server_with_cache("srv-1", "vol-cache");
+
+    harness
+        .backend
+        .detach_volume(&server_handle(), "vol-cache")
+        .await
+        .expect("the fake provider accepts the detach");
+    harness
+        .backend
+        .destroy(server_handle())
+        .await
+        .expect("the fake provider accepts the delete");
+
+    let state = harness.api.lock();
+    let cache = state
+        .instance_volumes
+        .get("vol-cache")
+        .expect("a detached cache must survive the server delete");
+    assert_eq!(cache.attached_to, None, "the cache must remain detached");
     Ok(())
 }
