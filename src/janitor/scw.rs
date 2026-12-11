@@ -142,15 +142,7 @@ impl<R: CommandRunner> Janitor<R> {
     /// Sending the volume's own zone is what lets a sweep remove a volume that
     /// was attached to an instance before the instance was destroyed.
     pub(super) fn delete_volume(&self, volume: &ScwVolume) -> Result<CommandOutput, JanitorError> {
-        let zone_arg = format!("zone={}", volume.zone);
-        let args = [
-            "block",
-            "volume",
-            "delete",
-            volume.id.as_str(),
-            zone_arg.as_str(),
-        ];
-        self.run_scw(&args, ResourceType::Volumes)
+        self.delete_volume_in(["block", "volume"], volume)
     }
 
     /// Lists the Instances API volumes the janitor may delete.
@@ -167,10 +159,22 @@ impl<R: CommandRunner> Janitor<R> {
         &self,
         volume: &ScwVolume,
     ) -> Result<CommandOutput, JanitorError> {
+        self.delete_volume_in(["instance", "volume"], volume)
+    }
+
+    /// Deletes `volume` through `family` in the zone the volume reports.
+    ///
+    /// Both volume families share the same delete shape; only the API family
+    /// and the sub-resource differ.
+    fn delete_volume_in(
+        &self,
+        family: [&str; 2],
+        volume: &ScwVolume,
+    ) -> Result<CommandOutput, JanitorError> {
         let zone_arg = format!("zone={}", volume.zone);
         let args = [
-            "instance",
-            "volume",
+            family[0],
+            family[1],
             "delete",
             volume.id.as_str(),
             zone_arg.as_str(),
