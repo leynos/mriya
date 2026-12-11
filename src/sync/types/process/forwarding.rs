@@ -119,16 +119,29 @@ fn join_unbounded_or_cancelled(
             return join_captured(handle, wait);
         }
         if scope_cancelled(wait.scope) {
-            let (captured, stop_note) = wait_for_forwarder(handle, wait)?;
-            if stop_note.is_empty() {
-                return Ok(captured);
-            }
-            return Err(SyncError::DeadlineExceeded {
-                program: wait.program.to_owned(),
-                stop_note,
-            });
+            return detach_cancelled(handle, wait);
         }
         thread::sleep(DEADLINE_POLL_INTERVAL);
+    }
+}
+
+/// Detaches a forwarder once its scope is cancelled, keeping any survivor note.
+fn detach_cancelled(
+    handle: thread::JoinHandle<Result<String, SyncError>>,
+    wait: &ForwarderWait<'_>,
+) -> Result<String, SyncError> {
+    let (captured, stop_note) = wait_for_forwarder(handle, wait)?;
+    if stop_note.is_empty() {
+        return Ok(captured);
+    }
+    Err(deadline_error(wait, stop_note))
+}
+
+/// Builds the deadline error that carries a forwarder's survivor note.
+fn deadline_error(wait: &ForwarderWait<'_>, stop_note: String) -> SyncError {
+    SyncError::DeadlineExceeded {
+        program: wait.program.to_owned(),
+        stop_note,
     }
 }
 
@@ -165,10 +178,7 @@ fn forwarder_deadline_error(
     wait: &ForwarderWait<'_>,
 ) -> Result<SyncError, SyncError> {
     let (_captured, stop_note) = wait_for_forwarder(handle, wait)?;
-    Ok(SyncError::DeadlineExceeded {
-        program: wait.program.to_owned(),
-        stop_note,
-    })
+    Ok(deadline_error(wait, stop_note))
 }
 
 /// The context a bounded forwarder join needs.
