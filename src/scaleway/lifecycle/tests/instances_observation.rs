@@ -12,6 +12,7 @@ use super::{
     base_request,
     http_stub::{Reply, with_stub},
     instances::created_instance,
+    one_listing_reconcile_window,
 };
 use crate::{
     backend::InstanceRequest,
@@ -86,7 +87,7 @@ async fn an_unreadable_create_response_reports_an_uncertain_allocation(
 ) -> Result<()> {
     use crate::bench::lifecycle::{LifecycleEvent, RecordingSink};
 
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let sink = std::sync::Arc::new(RecordingSink::default());
     let backend = backend_fixture.with_lifecycle_sink(sink.clone());
     let plan = BootVolumePlan::new(

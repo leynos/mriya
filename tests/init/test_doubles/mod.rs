@@ -17,7 +17,7 @@ enum FailureMode {
     CreateVolume,
     Provision,
     Wait,
-    Detach,
+    Cleanup,
     Destroy,
 }
 
@@ -28,7 +28,7 @@ impl FailureMode {
             Self::CreateVolume => 0b00_0010,
             Self::Provision => 0b00_0100,
             Self::Wait => 0b00_1000,
-            Self::Detach => 0b01_0000,
+            Self::Cleanup => 0b01_0000,
             Self::Destroy => 0b10_0000,
         }
     }
@@ -118,7 +118,7 @@ impl ScriptedVolumeBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failures
-            .set(FailureMode::Detach);
+            .set(FailureMode::Cleanup);
     }
 
     /// Makes the cache detachment inside ownership-aware cleanup fail.
@@ -127,7 +127,7 @@ impl ScriptedVolumeBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failures
-            .set(FailureMode::Detach);
+            .set(FailureMode::Cleanup);
     }
 
     /// Makes the helper destroy inside ownership-aware cleanup fail.
@@ -258,8 +258,10 @@ pub enum ScriptedVolumeBackendError {
     Provision,
     #[error("wait failure")]
     Wait,
-    #[error("detach failure")]
-    Detach,
+    /// Ownership-aware cleanup failed at its detach stage. The message keeps
+    /// naming the detach because that is the stage the fake models.
+    #[error("detach failure during cleanup")]
+    Cleanup,
     #[error("destroy failure")]
     Destroy,
     #[error("ownership ledger failure: {0}")]

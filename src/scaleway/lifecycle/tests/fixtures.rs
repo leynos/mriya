@@ -160,6 +160,17 @@ pub(crate) fn backend_fixture() -> ScalewayBackend {
     }
 }
 
+/// Bounds reconciliation to exactly one listing.
+///
+/// The window leaves generous slack for the loopback listing to start, and the
+/// polling interval is longer than any window so the capped sleep runs until
+/// the window closes. The next iteration then returns unresolved without a
+/// second listing; a zero window would start no listing at all.
+pub(crate) fn one_listing_reconcile_window(backend: &mut ScalewayBackend) {
+    backend.wait_timeout = Duration::from_secs(5);
+    backend.poll_interval = Duration::from_secs(3_600);
+}
+
 /// A backend whose shutdown wait performs one poll and then exceeds its
 /// budget, so the timeout branch is deterministic without wall-clock slack.
 #[fixture]

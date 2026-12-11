@@ -192,21 +192,45 @@ where
     }
 }
 
+/// The failure that raced a signal and the notes gathered before teardown.
+///
+/// A cancellation has no field for a racing step failure when cleanup
+/// verified, so it is kept as a warning; when cleanup failed it becomes the
+/// cleanup failure's primary, so the failure stays visible beside the residue.
+pub(super) struct CancelledContext<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    /// A step failure observed while the signal was handled, if any.
+    pub(super) primary: Option<RunError<BackendError>>,
+    /// Notes gathered before cleanup, such as a failed cache release.
+    pub(super) warnings: Vec<String>,
+}
+
 /// Composes a cancelled run from the outcome its teardown recorded.
 pub(super) fn finish_cancelled<BackendError>(
     ledger: &ResourceLedger,
-    mut warnings: Vec<String>,
+    context: CancelledContext<BackendError>,
     cancellation: &Cancellation,
     outcome: CleanupOutcome,
 ) -> RunError<BackendError>
 where
     BackendError: std::error::Error + 'static,
 {
+    let CancelledContext {
+        primary,
+        mut warnings,
+    } = context;
     let signal = cancellation.signal().unwrap_or(Signal::Interrupt);
     match outcome {
         CleanupOutcome::Completed(report) => {
             collect_report_notes(&report, &mut warnings);
             let kept = clear_journal(ledger, &mut warnings);
+            if let Some(step_error) = primary {
+                warnings.push(format!(
+                    "a step failed while the signal was handled: {step_error}"
+                ));
+            }
             RunError::Cancelled(Box::new(RunCancellation {
                 signal,
                 cleanup: None,
@@ -217,7 +241,7 @@ where
         CleanupOutcome::Failed(error) => RunError::Cancelled(Box::new(RunCancellation {
             signal,
             cleanup: Some(Box::new(RunCleanupFailure {
-                primary: None,
+                primary: primary.map(Box::new),
                 output: None,
                 cleanup: Some(error),
                 cleanup_verified: false,
@@ -232,7 +256,7 @@ where
         CleanupOutcome::Interrupted => RunError::Cancelled(Box::new(RunCancellation {
             signal,
             cleanup: Some(Box::new(RunCleanupFailure {
-                primary: None,
+                primary: primary.map(Box::new),
                 output: None,
                 cleanup: None,
                 cleanup_verified: false,

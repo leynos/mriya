@@ -24,6 +24,7 @@ use super::{
         truncated_create_response,
     },
     http_stub::{Reply, request_url},
+    one_listing_reconcile_window,
 };
 use crate::{
     bench::lifecycle::{LifecycleEvent, RecordingSink},
@@ -156,7 +157,7 @@ async fn an_interrupted_body_still_cleans_up_the_named_server(
 async fn an_interrupted_body_without_an_id_stays_unknown(
     mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let sink = Arc::new(RecordingSink::default());
     let ledger = request_ledger();
     let replies = vec![
@@ -202,7 +203,7 @@ fn blank_id_create_response() -> Reply {
 async fn a_blank_create_id_is_reconciled_by_tag(
     mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         catalogue_reply(),
@@ -234,7 +235,7 @@ async fn a_blank_create_id_is_reconciled_by_tag(
 #[rstest]
 #[tokio::test]
 async fn a_duplicate_create_id_sends_no_delete(mut backend_fixture: ScalewayBackend) -> Result<()> {
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         catalogue_reply(),
@@ -270,7 +271,7 @@ async fn a_duplicate_create_id_sends_no_delete(mut backend_fixture: ScalewayBack
 async fn a_conflicting_create_id_sends_no_delete(
     mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         catalogue_reply(),
@@ -305,7 +306,7 @@ async fn a_conflicting_create_id_sends_no_delete(
 #[rstest]
 #[tokio::test]
 async fn a_padded_create_id_sends_no_delete(mut backend_fixture: ScalewayBackend) -> Result<()> {
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         catalogue_reply(),

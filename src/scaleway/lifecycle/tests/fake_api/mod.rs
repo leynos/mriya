@@ -191,6 +191,19 @@ impl Response {
 
 /// Reads one complete HTTP request.
 async fn read_request(stream: &mut TcpStream) -> Result<Option<Request>> {
+    let Some((headers, body)) = read_framed_message(stream).await? else {
+        return Ok(None);
+    };
+    Ok(Some(parse_request(&headers, &body)?))
+}
+
+/// Reads one request frame, returning its header block and declared body.
+///
+/// The frame ends when the declared `Content-Length` bytes have arrived. The
+/// boundary and length are found in bytes before decoding anything: a
+/// multibyte character can be split across reads, and decoding an incomplete
+/// buffer would fail a valid request.
+async fn read_framed_message(stream: &mut TcpStream) -> Result<Option<(String, String)>> {
     let mut buffer = Vec::new();
     loop {
         let mut chunk = [0_u8; 1024];
@@ -199,9 +212,6 @@ async fn read_request(stream: &mut TcpStream) -> Result<Option<Request>> {
             return Ok(None);
         }
         buffer.extend(chunk.iter().take(count));
-        // Find the header boundary and the declared body length in bytes
-        // before decoding anything: a multibyte character can be split across
-        // reads, and decoding an incomplete buffer would fail a valid request.
         let Some(boundary) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
             continue;
         };
@@ -226,32 +236,37 @@ async fn read_request(stream: &mut TcpStream) -> Result<Option<Request>> {
             continue;
         };
         let body = std::str::from_utf8(body_region)?;
-        let mut lines = headers.lines();
-        let request_line = lines.next().context("request line missing")?;
-        let mut parts = request_line.split_whitespace();
-        let method = parts.next().context("method missing")?.to_owned();
-        let target = parts.next().context("target missing")?;
-        let (path, query_text) = target.split_once('?').unwrap_or((target, ""));
-        let query = query_text
-            .split('&')
-            .filter(|pair| !pair.is_empty())
-            .filter_map(|pair| {
-                let (key, value) = pair.split_once('=')?;
-                Some((decode(key), decode(value)))
-            })
-            .collect();
-        let payload = if body.trim().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(body)?
-        };
-        return Ok(Some(Request {
-            method,
-            path: path.to_owned(),
-            query,
-            body: payload,
-        }));
+        return Ok(Some((headers.to_owned(), body.to_owned())));
     }
+}
+
+/// Parses the request line, query, and JSON body of one frame.
+fn parse_request(headers: &str, body: &str) -> Result<Request> {
+    let mut lines = headers.lines();
+    let request_line = lines.next().context("request line missing")?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().context("method missing")?.to_owned();
+    let target = parts.next().context("target missing")?;
+    let (path, query_text) = target.split_once('?').unwrap_or((target, ""));
+    let query = query_text
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            Some((decode(key), decode(value)))
+        })
+        .collect();
+    let payload = if body.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(body)?
+    };
+    Ok(Request {
+        method,
+        path: path.to_owned(),
+        query,
+        body: payload,
+    })
 }
 
 /// Decodes `%` escapes and `+` in a query component.

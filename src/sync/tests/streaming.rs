@@ -13,6 +13,7 @@ use shell_escape::unix::escape;
 use tempfile::TempDir;
 
 use super::super::*;
+use crate::cancel::{CancelHandle, Signal};
 
 /// Run `script` through `StreamingCommandRunner` as `sh -c script`.
 ///
@@ -308,6 +309,44 @@ fn deadline_runner_returns_when_a_descendant_holds_the_output_pipe() {
         "output collection must be bounded by the deadline, took {:?}",
         started.elapsed()
     );
+}
+
+/// A cancelled unbounded run returns even when a descendant holds the pipe.
+///
+/// `setsid` starts the descendant in its own session, so the group kill that
+/// stops the direct child cannot reach it: it keeps the inherited output pipe
+/// open, and the drain must detach with the survivor note rather than wait.
+#[test]
+fn a_cancelled_streaming_run_detaches_a_descendant_holding_the_pipe() {
+    let (cancel, cancellation) = CancelHandle::channel();
+    let runner = StreamingCommandRunner::new(cancellation.scope());
+    let started = Instant::now();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        cancel.cancel(Signal::Interrupt);
+    });
+
+    let result = runner.run(
+        "sh",
+        &[
+            OsString::from("-c"),
+            OsString::from("setsid sleep 30 & exit 0"),
+        ],
+    );
+    let elapsed = started.elapsed();
+    canceller.join().ok();
+
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancellation must bound the drain, took {elapsed:?}"
+    );
+    match result {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
+            stop_note.contains("descendant may remain alive"),
+            "the detached descendant must be reported: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
 }
 
 #[rstest]

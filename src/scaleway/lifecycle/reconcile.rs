@@ -5,6 +5,8 @@
 //! so reconciliation lists by tag, verifies the tag and scope locally, and
 //! treats two different matches as ambiguous rather than guessing.
 
+use std::time::Duration;
+
 use tokio::time::{Instant, sleep};
 
 use super::{
@@ -70,6 +72,11 @@ impl ScalewayBackend {
     ) -> Result<Option<ServerModel>, ScalewayBackendError> {
         let deadline = Instant::now() + self.wait_timeout;
         loop {
+            // Never start a listing once the window has closed. A listing that
+            // began before expiry may still return its match below.
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
             let matches = self
                 .list_servers(ListQuery {
                     zone: &scope.zone,
@@ -92,10 +99,10 @@ impl ScalewayBackend {
                 }
             }
 
-            if Instant::now() > deadline {
+            let Some(delay) = next_poll_delay(deadline, self.poll_interval) else {
                 return Ok(None);
-            }
-            sleep(self.poll_interval).await;
+            };
+            sleep(delay).await;
         }
     }
 
@@ -112,6 +119,11 @@ impl ScalewayBackend {
     ) -> Result<Option<VolumeModel>, ScalewayBackendError> {
         let deadline = Instant::now() + self.wait_timeout;
         loop {
+            // Never start a listing once the window has closed. A listing that
+            // began before expiry may still return its match below.
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
             let matches = self
                 .list_instance_volumes(ListQuery {
                     zone: &scope.zone,
@@ -134,10 +146,20 @@ impl ScalewayBackend {
                 }
             }
 
-            if Instant::now() > deadline {
+            let Some(delay) = next_poll_delay(deadline, self.poll_interval) else {
                 return Ok(None);
-            }
-            sleep(self.poll_interval).await;
+            };
+            sleep(delay).await;
         }
     }
+}
+
+/// Returns how long to wait before the next poll.
+///
+/// The sleep never extends past the reconciliation window: once it closes,
+/// `None` tells the caller to return an unresolved outcome instead of trying
+/// another listing.
+fn next_poll_delay(deadline: Instant, poll_interval: Duration) -> Option<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    (!remaining.is_zero()).then_some(remaining.min(poll_interval))
 }

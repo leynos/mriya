@@ -229,6 +229,97 @@ fn a_failed_delete_names_the_resource_it_could_not_remove() {
     }
 }
 
+/// A tagged server reporting an `l_ssd` root volume at index `"0"`.
+const SERVER_WITH_ROOT: &str = concat!(
+    r#"{"servers":[{"id":"srv-a","zone":"fr-par-1","#,
+    r#""tags":["mriya-test-run-run-1"],"volumes":{"#,
+    r#""0":{"id":"vol-root","zone":"fr-par-1","volume_type":"l_ssd"}}}],"#,
+    r#""total_count":1}"#,
+);
+
+/// The Instances API listing that still holds `vol-root`.
+const ROOT_PRESENT: &str =
+    r#"{"volumes":[{"id":"vol-root","zone":"fr-par-1","volume_type":"l_ssd"}]}"#;
+
+/// An empty Instances API volume listing.
+const NO_INSTANCE_VOLUMES: &str = r#"{"volumes":[]}"#;
+
+#[rstest]
+fn sweep_deletes_a_root_volume_the_server_left_behind() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+
+    runner.push_output(Some(0), SERVER_WITH_ROOT, "");
+    // delete server srv-a
+    runner.push_success();
+    // delete_recorded_roots: inventory both families, then delete the root.
+    runner.push_output(Some(0), ROOT_PRESENT, "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_success();
+    // remaining_roots: the root is confirmed gone in both families.
+    runner.push_output(Some(0), NO_INSTANCE_VOLUMES, "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // tagged volumes (pre)
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // list servers (post), list volumes (post)
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+
+    let janitor = Janitor::new(cfg, runner.clone());
+    let summary = janitor.sweep().expect("the sweep should succeed");
+
+    assert_eq!(
+        summary,
+        SweepSummary {
+            deleted_servers: 1,
+            deleted_volumes: 0,
+        }
+    );
+    assert!(
+        runner.invocations().iter().any(|call| {
+            call.args
+                .iter()
+                .any(|arg| arg.to_string_lossy() == "instance")
+                && call
+                    .args
+                    .iter()
+                    .any(|arg| arg.to_string_lossy() == "vol-root")
+        }),
+        "the recorded root must be deleted through the Instances API"
+    );
+}
+
+#[rstest]
+fn sweep_reports_the_first_boot_volume_delete_failure() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+
+    runner.push_output(Some(0), SERVER_WITH_ROOT, "");
+    // delete server srv-a
+    runner.push_success();
+    // delete_recorded_roots: the root is present, but its delete is rejected.
+    runner.push_output(Some(0), ROOT_PRESENT, "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(Some(1), "", "the provider rejected the delete");
+    // remaining_roots: the root is still present.
+    runner.push_output(Some(0), ROOT_PRESENT, "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // tagged volumes (pre)
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    // list servers (post), list volumes (post)
+    runner.push_output(Some(0), json_servers(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+
+    let error = Janitor::new(cfg, runner)
+        .sweep()
+        .expect_err("a failed root deletion is not a clean sweep");
+
+    assert!(
+        matches!(error, JanitorError::CommandFailure { .. }),
+        "the first failure must be reported: {error:?}"
+    );
+}
+
 #[rstest]
 fn a_sweep_never_deletes_the_configured_retained_volume() {
     let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN)

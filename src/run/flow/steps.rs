@@ -27,7 +27,7 @@ use crate::{
         RunInputs,
         RunOrchestrator,
         StepFailure,
-        finish::{RunFailureInputs, finish_cancelled, finish_failure},
+        finish::{CancelledContext, RunFailureInputs, finish_cancelled, finish_failure},
         support::check_cancelled,
     },
     sync::CommandRunner,
@@ -64,7 +64,15 @@ where
             None => {
                 ledger.mark_outcome_unknown();
                 let outcome = self.cleanup(ledger, cancellation).await;
-                return Err(finish_cancelled(ledger, Vec::new(), cancellation, outcome));
+                return Err(finish_cancelled(
+                    ledger,
+                    CancelledContext {
+                        primary: None,
+                        warnings: Vec::new(),
+                    },
+                    cancellation,
+                    outcome,
+                ));
             }
             Some(Err(error)) => {
                 let outcome = self.cleanup(ledger, cancellation).await;
@@ -84,8 +92,24 @@ where
         Ok(handle)
     }
 
-    /// Runs every phase with an in-memory ledger, keeping the handle.
-    pub(super) async fn execute_phases_owned(
+    /// Runs every phase with a scratch ledger, keeping the handle.
+    ///
+    /// The ledger is returned with the handle: the caller owns the teardown
+    /// and must be able to clean up exactly what this run recorded.
+    pub(super) async fn execute_phases_scratch(
+        &self,
+        request: &InstanceRequest,
+        source: &Utf8Path,
+        remote_command: &str,
+    ) -> Result<(InstanceHandle, ResourceLedger, ObservedRun), RunError<B::Error>> {
+        let scratch = super::ScratchRun::new(request);
+        let inputs = scratch.inputs(request, source, remote_command);
+        let (handle, observed) = self.execute_phases_owned(inputs).await?;
+        Ok((handle, scratch.ledger, observed))
+    }
+
+    /// Runs every phase with the caller's ledger, keeping the handle.
+    async fn execute_phases_owned(
         &self,
         inputs: RunInputs<'_>,
     ) -> Result<(InstanceHandle, ObservedRun), RunError<B::Error>> {
@@ -118,20 +142,13 @@ where
                 teardown: teardown_result,
             }) => {
                 let outcome = cleanup_outcome(teardown_result, take_report(&report));
-                Err(match error {
-                    StepFailure::Cancelled => {
-                        finish_cancelled(ledger, Vec::new(), cancellation, outcome)
-                    }
-                    StepFailure::Error(primary) => finish_failure(
-                        ledger,
-                        RunFailureInputs {
-                            primary,
-                            warnings: Vec::new(),
-                        },
-                        cancellation,
-                        outcome,
-                    ),
-                })
+                Err(compose_step_failure(StepFailureInputs {
+                    ledger,
+                    error,
+                    warnings: Vec::new(),
+                    cancellation,
+                    outcome,
+                }))
             }
             Err(ProvisionedFailure::TeardownFailed { completed, .. }) => match completed {},
         }
@@ -250,6 +267,70 @@ where
                 warnings,
             }),
         },
+    }
+}
+
+/// The inputs one step failure needs to compose its outcome.
+pub(super) struct StepFailureInputs<'a, BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    /// The run's ownership ledger.
+    pub(super) ledger: &'a ResourceLedger,
+    /// The failure the step sequence reported.
+    pub(super) error: StepFailure<BackendError>,
+    /// Notes gathered before teardown.
+    pub(super) warnings: Vec<String>,
+    /// The run's cancellation view.
+    pub(super) cancellation: &'a Cancellation,
+    /// How ownership-aware cleanup ended.
+    pub(super) outcome: CleanupOutcome,
+}
+
+/// Composes a step failure with the cleanup outcome, honouring cancellation.
+///
+/// A step error that raced a signal is an interruption, not a defect: the
+/// step's child was killed, so the run must report the signal status rather
+/// than a generic failure. The error is still preserved as the cancellation's
+/// primary when cleanup failed, and as a note when cleanup verified.
+pub(super) fn compose_step_failure<BackendError>(
+    inputs: StepFailureInputs<'_, BackendError>,
+) -> RunError<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    let StepFailureInputs {
+        ledger,
+        error,
+        warnings,
+        cancellation,
+        outcome,
+    } = inputs;
+    match error {
+        StepFailure::Cancelled => finish_cancelled(
+            ledger,
+            CancelledContext {
+                primary: None,
+                warnings,
+            },
+            cancellation,
+            outcome,
+        ),
+        StepFailure::Error(primary) if cancellation.is_cancelled() => finish_cancelled(
+            ledger,
+            CancelledContext {
+                primary: Some(primary),
+                warnings,
+            },
+            cancellation,
+            outcome,
+        ),
+        StepFailure::Error(primary) => finish_failure(
+            ledger,
+            RunFailureInputs { primary, warnings },
+            cancellation,
+            outcome,
+        ),
     }
 }
 

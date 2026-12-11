@@ -8,7 +8,12 @@ use anyhow::{Context, Result, bail};
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use super::{backend_fixture, create_flow_recovery::empty_server_page, http_stub::with_stub};
+use super::{
+    backend_fixture,
+    create_flow_recovery::empty_server_page,
+    http_stub::with_stub,
+    one_listing_reconcile_window,
+};
 use crate::{
     backend::InstanceRequest,
     boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault},
@@ -292,7 +297,7 @@ fn a_body_without_an_id_yields_none() {
 async fn a_blank_decoded_id_is_reconciled_by_tag(
     mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let ledger = super::test_ledger();
     let tag = ledger.tag();
     let scope = ledger.scope();
@@ -342,7 +347,7 @@ async fn an_unsafe_decoded_id_is_reconciled_by_tag(
     mut backend_fixture: ScalewayBackend,
     #[case] id: &str,
 ) -> Result<()> {
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let body = serde_json::json!({"server": {"id": id, "state": "stopped"}}).to_string();
     let ledger = super::test_ledger();
     let tag = ledger.tag();

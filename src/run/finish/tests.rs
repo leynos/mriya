@@ -121,7 +121,10 @@ fn a_cancelled_run_with_verified_cleanup_reports_the_signal() {
 
     let error: RunError<FakeError> = finish_cancelled(
         &ledger,
-        Vec::new(),
+        CancelledContext {
+            primary: None,
+            warnings: Vec::new(),
+        },
         &cancellation,
         CleanupOutcome::Completed(CleanupReport::default()),
     );
@@ -140,6 +143,66 @@ fn a_cancelled_run_with_verified_cleanup_reports_the_signal() {
     );
 }
 
+/// A step failure that raced the signal is kept as a note when cleanup
+/// verified: the cancellation has no primary field in that case.
+#[test]
+fn a_cancelled_run_keeps_a_racing_step_failure_as_a_note() {
+    let ledger = ledger();
+    let (handle, cancellation) = CancelHandle::channel();
+    handle.cancel(Signal::Interrupt);
+
+    let error: RunError<FakeError> = finish_cancelled(
+        &ledger,
+        CancelledContext {
+            primary: Some(RunError::Provision(FakeError)),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Completed(CleanupReport::default()),
+    );
+
+    let RunError::Cancelled(cancelled) = error else {
+        panic!("expected a cancellation, got {error:?}");
+    };
+    assert!(
+        cancelled
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("fake backend failure")),
+        "the racing failure must be reported: {:?}",
+        cancelled.warnings
+    );
+}
+
+/// When cleanup also failed, the racing step failure is preserved as the
+/// cleanup failure's primary rather than only as a note.
+#[test]
+fn a_cancelled_run_keeps_a_racing_step_failure_as_the_primary() {
+    let ledger = ledger();
+    let (handle, cancellation) = CancelHandle::channel();
+    handle.cancel(Signal::Terminate);
+
+    let error: RunError<FakeError> = finish_cancelled(
+        &ledger,
+        CancelledContext {
+            primary: Some(RunError::Provision(FakeError)),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Failed(cleanup_failure()),
+    );
+
+    let RunError::Cancelled(cancelled) = error else {
+        panic!("expected a cancellation, got {error:?}");
+    };
+    let cleanup = cancelled.cleanup.as_deref().expect("cleanup failed");
+    let primary = cleanup.primary.as_ref().expect("the racing failure");
+    assert!(
+        primary.to_string().contains("fake backend failure"),
+        "{primary}"
+    );
+}
+
 #[test]
 fn a_cancelled_run_with_failed_cleanup_reports_both() {
     let ledger = ledger();
@@ -148,7 +211,10 @@ fn a_cancelled_run_with_failed_cleanup_reports_both() {
 
     let error: RunError<FakeError> = finish_cancelled(
         &ledger,
-        vec![String::from("cache release failed")],
+        CancelledContext {
+            primary: None,
+            warnings: vec![String::from("cache release failed")],
+        },
         &cancellation,
         CleanupOutcome::Failed(cleanup_failure()),
     );

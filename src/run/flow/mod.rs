@@ -17,7 +17,7 @@ use camino::Utf8Path;
 
 mod steps;
 
-use steps::{RunPhase, compose_teardown_failure};
+use steps::{RunPhase, StepFailureInputs, compose_step_failure, compose_teardown_failure};
 
 use super::{
     CleanupOutcome,
@@ -27,7 +27,7 @@ use super::{
     RunOrchestrator,
     RunOutcome,
     StepFailure,
-    finish::{RunCompletion, RunFailureInputs, finish_cancelled, finish_failure, finish_success},
+    finish::{RunCompletion, finish_success},
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -85,6 +85,49 @@ fn take_report(report: &Mutex<Option<CleanupReport>>) -> Option<CleanupReport> {
     report.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
+/// The in-memory ledger and cancellation view for an entry point that holds
+/// no durable journal.
+///
+/// The benchmark harness and in-process tests call these entry points, so the
+/// ledger lives only for the run. The binary uses
+/// [`RunOrchestrator::execute_owned`], which takes the journal-backed ledger
+/// that `mriya recover` replays.
+struct ScratchRun {
+    /// The ledger recording every resource the run creates.
+    ledger: ResourceLedger,
+    /// A view that never reports cancellation.
+    cancellation: Cancellation,
+}
+
+impl ScratchRun {
+    /// Scopes a fresh in-memory ledger to the request's zone and project.
+    fn new(request: &InstanceRequest) -> Self {
+        Self {
+            ledger: ResourceLedger::in_memory(AllocationScope::new(
+                request.zone.clone(),
+                request.project_id.clone(),
+            )),
+            cancellation: Cancellation::never(),
+        }
+    }
+
+    /// Borrows the scratch state as the inputs of one run.
+    const fn inputs<'a>(
+        &'a self,
+        request: &'a InstanceRequest,
+        source: &'a Utf8Path,
+        remote_command: &'a str,
+    ) -> RunInputs<'a> {
+        RunInputs {
+            request,
+            ledger: &self.ledger,
+            source,
+            remote_command,
+            cancellation: &self.cancellation,
+        }
+    }
+}
+
 /// A work failure with the teardown evidence gathered for it.
 struct WorkFailure<BackendError>
 where
@@ -116,15 +159,13 @@ where
         warnings,
     } = failure;
     let outcome = cleanup_outcome(teardown, report);
-    match error {
-        StepFailure::Cancelled => finish_cancelled(ledger, warnings, cancellation, outcome),
-        StepFailure::Error(primary) => finish_failure(
-            ledger,
-            RunFailureInputs { primary, warnings },
-            cancellation,
-            outcome,
-        ),
-    }
+    compose_step_failure(StepFailureInputs {
+        ledger,
+        error,
+        warnings,
+        cancellation,
+        outcome,
+    })
 }
 
 /// Converts the scope's teardown result into the cleanup outcome to compose.
@@ -190,20 +231,9 @@ where
         source: &Utf8Path,
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
-        let ledger = crate::ownership::ResourceLedger::in_memory(AllocationScope::new(
-            request.zone.clone(),
-            request.project_id.clone(),
-        ));
-        let cancellation = Cancellation::never();
-        let (observed, _warnings) = self
-            .execute_owned_observed(RunInputs {
-                request,
-                ledger: &ledger,
-                source,
-                remote_command,
-                cancellation: &cancellation,
-            })
-            .await?;
+        let scratch = ScratchRun::new(request);
+        let inputs = scratch.inputs(request, source, remote_command);
+        let (observed, _warnings) = self.execute_owned_observed(inputs).await?;
         Ok(observed)
     }
 
@@ -227,21 +257,8 @@ where
         source: &Utf8Path,
         remote_command: &str,
     ) -> Result<(InstanceHandle, ResourceLedger, ObservedRun), RunError<B::Error>> {
-        let ledger = crate::ownership::ResourceLedger::in_memory(AllocationScope::new(
-            request.zone.clone(),
-            request.project_id.clone(),
-        ));
-        let cancellation = Cancellation::never();
-        let (handle, observed) = self
-            .execute_phases_owned(RunInputs {
-                request,
-                ledger: &ledger,
-                source,
-                remote_command,
-                cancellation: &cancellation,
-            })
-            .await?;
-        Ok((handle, ledger, observed))
+        self.execute_phases_scratch(request, source, remote_command)
+            .await
     }
 
     /// Tears down an allocation whose phases completed.

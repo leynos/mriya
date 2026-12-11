@@ -13,6 +13,7 @@ use super::{
     create_flow_recovery::{empty_server_page, verified_absent},
     http_stub::{Reply, only_request, request_body, with_stub},
     instances::{created_instance, local_plan},
+    one_listing_reconcile_window,
 };
 use crate::{
     backend::InstanceRequest,
@@ -210,7 +211,7 @@ async fn a_non_json_create_response_stays_unknown(
     mut backend_fixture: ScalewayBackend,
     base_request: InstanceRequest,
 ) -> Result<()> {
-    backend_fixture.wait_timeout = std::time::Duration::ZERO;
+    one_listing_reconcile_window(&mut backend_fixture);
     let unreadable = Reply::new(201, String::from("<html>proxy error</html>"));
 
     let (result, requests) = with_stub(

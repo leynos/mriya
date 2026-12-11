@@ -117,19 +117,12 @@ impl Backend for ScriptedVolumeBackend {
         })
     }
 
-    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "destroy",
-                failure_mode: FailureMode::Destroy,
-                error: ScriptedVolumeBackendError::Destroy,
-            },
-            move |state| {
-                state.destroy_calls += 1;
-                state.destroyed_ids.push(handle.id);
-            },
-            || (),
-        )
+    fn destroy(&self, _handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
+        // The init workflow tears the helper down through ownership-aware
+        // cleanup, which deletes from the ledger and records the counters
+        // `destroy_calls` and `destroyed_ids` itself. The handle-based path is
+        // not reached, so simulating a failure here would be dead code.
+        Box::pin(async { Ok(()) })
     }
 
     fn cleanup<'a>(
@@ -150,8 +143,8 @@ impl Backend for ScriptedVolumeBackend {
                 // deletes any owned server, so the order is observable even in
                 // the fake.
                 state.events.push("detach_volume");
-                if state.failures.contains(FailureMode::Detach) {
-                    return Err(ScriptedVolumeBackendError::Detach);
+                if state.failures.contains(FailureMode::Cleanup) {
+                    return Err(ScriptedVolumeBackendError::Cleanup);
                 }
                 state.events.push("destroy");
                 state.destroy_calls += 1;

@@ -86,7 +86,7 @@ fn scenario_ssh_readiness_failure(init_context_result: InitContextResult) {
     path = "tests/features/init.feature",
     name = "Surface SSH authentication failure when cleanup also fails"
 )]
-fn scenario_ssh_readiness_detach_failure(init_context_result: InitContextResult) {
+fn scenario_ssh_readiness_cleanup_failure(init_context_result: InitContextResult) {
     drop(init_context_result);
 }
 
