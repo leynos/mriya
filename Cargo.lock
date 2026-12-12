@@ -2664,9 +2664,9 @@ checksum = "323c417e1d9665a65b263ec744ba09030cfb277e9daa0b018a4ab62e57bc8189"
 
 [[package]]
 name = "rstest"
-version = "0.29.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1493d41b35c0ca33433425bd25fc76f9595f2d6031727bc54a86317d73974f05"
+checksum = "ddccc32d6bd1be19116efd2c550447d9bfc8f1751afa298ca10b97cf843dbcc7"
 dependencies = [
  "futures-timer",
  "futures-util",
@@ -3761,9 +3761,9 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
 name = "trybuild"
-version = "1.0.125"
+version = "1.0.126"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9838b494ee14d28f1eeea490e8f4f10248fa6dd371d4bc874b635de499408245"
+checksum = "d932f611d53bd71afb08d2776f4cc9cac7903aabe5263a3dded47198f6a84194"
 dependencies = [
  "glob",
  "serde",
@@ -3851,9 +3851,9 @@ dependencies = [
 
 [[package]]
 name = "typos-cli"
-version = "1.52.2"
+version = "1.53.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39d1a00bf1836005c8aa404e6e708548d58df7e9eb5dd05c858669f747739d32"
+checksum = "125695b8cb6ed9560a9292658a97c1270e733d56ef2dcc82ab5e6b7de3290f67"
 dependencies = [
  "ahash",
  "annotate-snippets",
@@ -4069,9 +4069,9 @@ dependencies = [
 
 [[package]]
 name = "varcon-core"
-version = "5.0.7"
+version = "5.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c4301365be5e73845c51d7f0e1d618cb4458deb27695843bed19299cd636f2a"
+checksum = "7156eabc3d5f22838c5e51c534919e22eccd0756c4d9639d3360b57a816d1002"
 dependencies = [
  "enumflags2",
 ]
