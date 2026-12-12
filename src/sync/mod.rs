@@ -12,6 +12,7 @@ use crate::backend::InstanceNetworking;
 mod config;
 mod mount_outcome;
 mod readiness;
+mod registry;
 mod remote_command;
 mod ssh;
 mod types;
@@ -33,6 +34,7 @@ pub use readiness::{
     SshReadinessPolicy,
     SshReadinessTimeout,
 };
+pub use registry::kill_active_children;
 pub(crate) use remote_command::mount_cache_command;
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
 pub use ssh::BoundedRemoteCommand;

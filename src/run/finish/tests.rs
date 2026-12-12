@@ -1,0 +1,383 @@
+//! Unit tests for composing outcomes around a recorded cleanup outcome.
+//!
+//! The provisioned scope runs cleanup exactly once, so these tests pass the
+//! outcome it recorded rather than driving a backend themselves. The cleanup
+//! invocation itself is covered by the orchestrator's behavioural scenarios.
+
+use std::sync::Arc;
+
+use super::*;
+use crate::{
+    cancel::CancelHandle,
+    cleanup::{CleanupFailure, CleanupReport},
+    ownership::ResourceRef,
+    sync::RemoteCommandOutput,
+};
+
+/// Provider failure used to name the generic parameter.
+#[derive(Debug, thiserror::Error)]
+#[error("fake backend failure")]
+struct FakeError;
+
+/// The residue the fake reports when cleanup fails.
+fn cleanup_failure() -> CleanupFailure {
+    let mut failure = CleanupFailure::new();
+    failure.add(ResourceRef::server("srv-1", "zone"), "denied");
+    failure
+}
+
+fn ledger() -> ResourceLedger {
+    ResourceLedger::in_memory(crate::ownership::AllocationScope::new("zone", "project"))
+}
+
+/// A completed run for composition tests.
+fn observed() -> ObservedRun {
+    ObservedRun {
+        output: RemoteCommandOutput {
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        },
+        pre_stdout: None,
+        post_stdout: None,
+    }
+}
+
+#[test]
+fn a_failure_with_verified_cleanup_keeps_the_primary_error() {
+    let ledger = ledger();
+    let cancellation = Cancellation::never();
+
+    let error: RunError<FakeError> = finish_failure(
+        &ledger,
+        RunFailureInputs {
+            primary: RunError::Provision(FakeError),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Completed(CleanupReport::default()),
+    );
+
+    assert!(matches!(error, RunError::Provision(FakeError)), "{error:?}");
+}
+
+#[test]
+fn a_failure_with_residue_reports_the_cleanup_failure() {
+    let ledger = ledger();
+    let cancellation = Cancellation::never();
+
+    let error: RunError<FakeError> = finish_failure(
+        &ledger,
+        RunFailureInputs {
+            primary: RunError::Provision(FakeError),
+            warnings: vec![String::from("cache release failed")],
+        },
+        &cancellation,
+        CleanupOutcome::Failed(cleanup_failure()),
+    );
+
+    let RunError::Cleanup { failure } = error else {
+        panic!("expected a cleanup failure, got {error:?}");
+    };
+    let rendered = failure.to_string();
+    assert!(rendered.contains("srv-1"), "{rendered}");
+    assert!(rendered.contains("cache release failed"), "{rendered}");
+    assert!(
+        rendered.contains("after: failed to create instance"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn a_failure_with_interrupted_cleanup_reports_the_interruption() {
+    let ledger = ledger();
+    let cancellation = Cancellation::never();
+
+    let error: RunError<FakeError> = finish_failure(
+        &ledger,
+        RunFailureInputs {
+            primary: RunError::Provision(FakeError),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Interrupted,
+    );
+
+    let RunError::Cleanup { failure } = error else {
+        panic!("expected a cleanup failure, got {error:?}");
+    };
+    assert!(
+        failure.interrupted,
+        "the outcome must be marked interrupted"
+    );
+    assert!(failure.to_string().contains("second signal"), "{failure}");
+}
+
+#[test]
+fn a_cancelled_run_with_verified_cleanup_reports_the_signal() {
+    let ledger = ledger();
+    let (handle, cancellation) = CancelHandle::channel();
+    handle.cancel(Signal::Interrupt);
+
+    let error: RunError<FakeError> = finish_cancelled(
+        &ledger,
+        CancelledContext {
+            primary: None,
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Completed(CleanupReport::default()),
+    );
+
+    let RunError::Cancelled(cancelled) = error else {
+        panic!("expected a cancellation, got {error:?}");
+    };
+    assert_eq!(
+        cancelled.signal.exit_code(),
+        130,
+        "SIGINT must map to the conventional status"
+    );
+    assert!(
+        cancelled.cleanup.is_none(),
+        "a verified cleanup must not carry a cleanup failure"
+    );
+}
+
+/// A step failure that raced the signal is kept as a note when cleanup
+/// verified: the cancellation has no primary field in that case.
+#[test]
+fn a_cancelled_run_keeps_a_racing_step_failure_as_a_note() {
+    let ledger = ledger();
+    let (handle, cancellation) = CancelHandle::channel();
+    handle.cancel(Signal::Interrupt);
+
+    let error: RunError<FakeError> = finish_cancelled(
+        &ledger,
+        CancelledContext {
+            primary: Some(RunError::Provision(FakeError)),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Completed(CleanupReport::default()),
+    );
+
+    let RunError::Cancelled(cancelled) = error else {
+        panic!("expected a cancellation, got {error:?}");
+    };
+    assert!(
+        cancelled
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("fake backend failure")),
+        "the racing failure must be reported: {:?}",
+        cancelled.warnings
+    );
+}
+
+/// When cleanup also failed, the racing step failure is preserved as the
+/// cleanup failure's primary rather than only as a note.
+#[test]
+fn a_cancelled_run_keeps_a_racing_step_failure_as_the_primary() {
+    let ledger = ledger();
+    let (handle, cancellation) = CancelHandle::channel();
+    handle.cancel(Signal::Terminate);
+
+    let error: RunError<FakeError> = finish_cancelled(
+        &ledger,
+        CancelledContext {
+            primary: Some(RunError::Provision(FakeError)),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Failed(cleanup_failure()),
+    );
+
+    let RunError::Cancelled(cancelled) = error else {
+        panic!("expected a cancellation, got {error:?}");
+    };
+    let cleanup = cancelled.cleanup.as_deref().expect("cleanup failed");
+    let primary = cleanup.primary.as_ref().expect("the racing failure");
+    assert!(
+        primary.to_string().contains("fake backend failure"),
+        "{primary}"
+    );
+}
+
+#[test]
+fn a_cancelled_run_with_failed_cleanup_reports_both() {
+    let ledger = ledger();
+    let (handle, cancellation) = CancelHandle::channel();
+    handle.cancel(Signal::Terminate);
+
+    let error: RunError<FakeError> = finish_cancelled(
+        &ledger,
+        CancelledContext {
+            primary: None,
+            warnings: vec![String::from("cache release failed")],
+        },
+        &cancellation,
+        CleanupOutcome::Failed(cleanup_failure()),
+    );
+
+    let RunError::Cancelled(cancelled) = error else {
+        panic!("expected a cancellation, got {error:?}");
+    };
+    assert_eq!(
+        cancelled.signal.exit_code(),
+        143,
+        "SIGTERM must map to the conventional status"
+    );
+    assert!(
+        cancelled.cleanup.is_some(),
+        "a failed cleanup must be reported with the cancellation"
+    );
+}
+
+#[test]
+fn a_successful_run_with_failed_cleanup_is_a_teardown_failure() {
+    let ledger = ledger();
+    let cancellation = Cancellation::never();
+
+    let error: RunError<FakeError> = finish_success(
+        &ledger,
+        RunCompletion {
+            observed: observed(),
+            warnings: vec![String::from("cache release failed")],
+        },
+        &cancellation,
+        CleanupOutcome::Failed(cleanup_failure()),
+    )
+    .expect_err("a failed cleanup must surface");
+
+    let RunError::Teardown {
+        completed,
+        warnings,
+        ..
+    } = &error
+    else {
+        panic!("expected a teardown failure, got {error:?}");
+    };
+    assert_eq!(
+        completed.as_deref().map(|run| run.output.exit_code),
+        Some(Some(0)),
+        "the completed workload must be preserved"
+    );
+    assert!(
+        warnings.iter().any(|note| note == "cache release failed"),
+        "the notes gathered before teardown must survive: {warnings:?}"
+    );
+    assert_eq!(
+        error.exit_code(),
+        Some(0),
+        "the completed workload status must stay visible"
+    );
+}
+
+#[test]
+fn an_interrupted_successful_cleanup_keeps_the_output() {
+    let ledger = ledger();
+    let cancellation = Cancellation::never();
+
+    let error: RunError<FakeError> = finish_success(
+        &ledger,
+        RunCompletion {
+            observed: observed(),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Interrupted,
+    )
+    .expect_err("an interrupted cleanup must surface");
+
+    let RunError::Cleanup { failure } = &error else {
+        panic!("expected a cleanup failure, got {error:?}");
+    };
+    assert!(failure.interrupted, "an interrupted cleanup must say so");
+    assert_eq!(
+        failure.output.as_ref().and_then(|output| output.exit_code),
+        Some(0),
+        "the completed output must be preserved"
+    );
+    assert_eq!(
+        error.exit_code(),
+        Some(0),
+        "the accessor must still report the completed status"
+    );
+}
+
+/// Sink whose journal writes succeed but whose removal fails.
+#[derive(Debug)]
+struct UnclearableSink;
+
+impl crate::ownership::LedgerSink for UnclearableSink {
+    fn persist(
+        &self,
+        _snapshot: &crate::ownership::LedgerSnapshot,
+    ) -> Result<(), crate::ownership::LedgerPersistError> {
+        Ok(())
+    }
+
+    fn location(&self) -> Option<camino::Utf8PathBuf> {
+        Some(camino::Utf8PathBuf::from("/tmp/journal.json"))
+    }
+
+    fn clear(&self) -> Result<(), crate::ownership::LedgerPersistError> {
+        Err(crate::ownership::LedgerPersistError::new("read-only"))
+    }
+}
+
+#[test]
+fn a_journal_that_cannot_be_removed_is_reported_as_a_warning() {
+    let ledger = ResourceLedger::with_sink(
+        crate::ownership::AllocationScope::new("zone", "project"),
+        Arc::new(UnclearableSink),
+    );
+    let cancellation = Cancellation::never();
+
+    let (_observed, warnings) = finish_success::<FakeError>(
+        &ledger,
+        RunCompletion {
+            observed: observed(),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Completed(CleanupReport::default()),
+    )
+    .expect("verified cleanup succeeds");
+
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("could not remove the recovery journal")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn an_unknown_outcome_keeps_the_journal_and_warns() {
+    let ledger = ledger();
+    ledger.mark_outcome_unknown();
+    let cancellation = Cancellation::never();
+
+    let error: RunError<FakeError> = finish_failure(
+        &ledger,
+        RunFailureInputs {
+            primary: RunError::Provision(FakeError),
+            warnings: Vec::new(),
+        },
+        &cancellation,
+        CleanupOutcome::Completed(CleanupReport::default()),
+    );
+
+    let RunError::Cleanup { failure } = error else {
+        panic!("expected a cleanup failure, got {error:?}");
+    };
+    assert!(
+        failure
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("kept the recovery journal")),
+        "{:?}",
+        failure.warnings
+    );
+}

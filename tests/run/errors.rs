@@ -113,7 +113,8 @@ fn execution_cases() -> Vec<(RunError<StubError>, &'static str)> {
         (
             RunError::Teardown {
                 completed: None,
-                source: StubError::Stub,
+                source: Box::new(StubError::Stub),
+                warnings: Vec::new(),
             },
             "failed to destroy instance",
         ),
@@ -142,9 +143,10 @@ fn observed_run(exit_code: Option<i32>) -> ObservedRun {
 
 #[test]
 fn teardown_failure_keeps_the_remote_status_visible() {
-    let error = RunError::Teardown {
+    let error: RunError<StubError> = RunError::Teardown {
         completed: Some(Box::new(observed_run(Some(7)))),
-        source: StubError::Stub,
+        source: Box::new(StubError::Stub),
+        warnings: Vec::new(),
     };
 
     assert_eq!(error.exit_code(), Some(7), "the status must be accessible");
@@ -160,7 +162,8 @@ fn teardown_failure_keeps_the_remote_status_visible() {
 fn teardown_failure_reports_a_missing_remote_status() {
     let error: RunError<StubError> = RunError::Teardown {
         completed: Some(Box::new(observed_run(None))),
-        source: StubError::Stub,
+        source: Box::new(StubError::Stub),
+        warnings: Vec::new(),
     };
 
     assert_eq!(error.exit_code(), None);
@@ -186,7 +189,8 @@ fn teardown_failure_reports_a_missing_remote_status() {
 #[case::teardown(
     RunError::Teardown {
         completed: Some(Box::new(observed_run(Some(7)))),
-        source: StubError::Stub,
+        source: Box::new(StubError::Stub),
+        warnings: Vec::new(),
     },
     "failed to destroy instance: stub backend failure (remote command exited with status 7)",
 )]
@@ -205,7 +209,8 @@ fn constructible_errors_render_their_contract(
 fn teardown_failure_without_a_completed_run_adds_no_status_suffix() {
     let error: RunError<StubError> = RunError::Teardown {
         completed: None,
-        source: StubError::Stub,
+        source: Box::new(StubError::Stub),
+        warnings: Vec::new(),
     };
 
     assert!(error.completed_run().is_none());

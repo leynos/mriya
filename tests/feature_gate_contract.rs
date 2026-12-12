@@ -63,42 +63,58 @@ fn the_manifest_declares_no_retired_feature() -> Result<(), String> {
 
 #[test]
 fn the_fake_run_module_is_guarded_by_cfg_test_alone() -> Result<(), String> {
-    let source = read("src/main.rs")?;
+    let main = read("src/main.rs")?;
+    let commands = read("src/cli_commands.rs")?;
 
     require_contains(
-        &source,
+        &main,
         &format!("#[cfg(test)]\nmod {FAKE_RUN_MODULE};"),
         "the module declaration guard",
     )?;
     require_contains(
-        &source,
-        &format!("#[cfg(test)]\nuse {FAKE_RUN_MODULE}::"),
+        &commands,
+        &format!("#[cfg(test)]\nuse crate::{FAKE_RUN_MODULE}::"),
         "the module import guard",
     )?;
+    require_test_only_guards("src/main.rs", &main)?;
+    require_test_only_guards("src/cli_commands.rs", &commands)?;
+    Ok(())
+}
+
+/// Requires every conditional-compilation guard in `source` to name `test`.
+fn require_test_only_guards(path: &str, source: &str) -> Result<(), String> {
     if source.contains(RETIRED_FEATURE) {
         return Err(format!(
-            "src/main.rs names `{RETIRED_FEATURE}`; the guard must be `#[cfg(test)]` alone"
+            "{path} names `{RETIRED_FEATURE}`; the guard must be `#[cfg(test)]` alone"
         ));
     }
-
     for (index, line) in source.lines().enumerate() {
-        let trimmed = line.trim_start();
-        let is_condition = trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr(");
-        if is_condition && !trimmed.contains("test") {
+        if is_non_test_guard(line) {
             return Err(format!(
-                "src/main.rs:{}: `{trimmed}` is not a test guard",
-                index + 1
+                "{path}:{}: `{}` is not a test guard",
+                index + 1,
+                line.trim_start()
             ));
         }
     }
     Ok(())
 }
 
+/// Reports whether `line` is a conditional-compilation attribute that does not
+/// mention `test`.
+fn is_non_test_guard(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    (trimmed.starts_with("#[cfg(") || trimmed.starts_with("#[cfg_attr("))
+        && !trimmed.contains("test")
+}
+
 /// Returns the source of `run_command` alone.
 ///
-/// Scoping the guard search to the function is what stops an unrelated test
-/// guard elsewhere in the file from satisfying the check. The slice runs from
-/// the item to the next closing brace in column zero, which `cargo fmt` fixes.
+/// The command implementations live in `src/cli_commands.rs` so `main.rs` stays
+/// focused on dispatch. Scoping the guard search to the function is what stops
+/// an unrelated test guard elsewhere in the file from satisfying the check. The
+/// slice runs from the item to the next closing brace in column zero, which
+/// `cargo fmt` fixes.
 fn run_command_body(source: &str) -> Result<&str, String> {
     let start = source
         .find("async fn run_command(")
@@ -115,7 +131,7 @@ fn run_command_body(source: &str) -> Result<&str, String> {
 
 #[test]
 fn the_fake_dispatch_sits_behind_a_test_guard() -> Result<(), String> {
-    let source = read("src/main.rs")?;
+    let source = read("src/cli_commands.rs")?;
     let body = run_command_body(&source)?;
 
     let sites = body.matches(DISPATCH_CALL).count();

@@ -1,0 +1,45 @@
+{
+  "usage": "Test code repeats the same provider scenarios with different fixtures. These weights keep that structural repetition from masking production findings; critical rules such as Bumpy Road Ahead keep their default weight everywhere. Inline test modules inside production files keep their default weights.",
+  "rule_sets": [
+    {
+      "matching_content_path": "**/tests/**",
+      "matching_content_path_doc": "Test modules stored in a tests/ directory beside the code they cover.",
+      "rules": [
+        { "name": "Code Duplication", "weight": 0.0 },
+        { "name": "Large Assertion Blocks", "weight": 0.0 },
+        { "name": "Large Method", "weight": 0.0 },
+        { "name": "String Heavy Function Arguments", "weight": 0.0 }
+      ]
+    },
+    {
+      "matching_content_path": "**/tests.rs",
+      "matching_content_path_doc": "Test modules stored as a sibling file named tests.rs.",
+      "rules": [
+        { "name": "Code Duplication", "weight": 0.0 },
+        { "name": "Large Assertion Blocks", "weight": 0.0 },
+        { "name": "Large Method", "weight": 0.0 },
+        { "name": "String Heavy Function Arguments", "weight": 0.0 }
+      ]
+    },
+    {
+      "matching_content_path": "**/*_tests.rs",
+      "matching_content_path_doc": "Test-only modules named with a _tests.rs suffix.",
+      "rules": [
+        { "name": "Code Duplication", "weight": 0.0 },
+        { "name": "Large Assertion Blocks", "weight": 0.0 },
+        { "name": "Large Method", "weight": 0.0 },
+        { "name": "String Heavy Function Arguments", "weight": 0.0 }
+      ]
+    },
+    {
+      "matching_content_path": "tests/**",
+      "matching_content_path_doc": "Workspace-level integration tests under the top-level tests/ directory.",
+      "rules": [
+        { "name": "Code Duplication", "weight": 0.0 },
+        { "name": "Large Assertion Blocks", "weight": 0.0 },
+        { "name": "Large Method", "weight": 0.0 },
+        { "name": "String Heavy Function Arguments", "weight": 0.0 }
+      ]
+    }
+  ]
+}

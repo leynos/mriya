@@ -13,6 +13,7 @@ use shell_escape::unix::escape;
 use tempfile::TempDir;
 
 use super::super::*;
+use crate::cancel::{CancelHandle, Signal};
 
 /// Run `script` through `StreamingCommandRunner` as `sh -c script`.
 ///
@@ -20,7 +21,7 @@ use super::super::*;
 /// than raising it: the calling test body unwraps, where a failure is the
 /// verdict and carries the test's own line.
 fn run_streaming_script(script: &str) -> Result<CommandOutput, SyncError> {
-    StreamingCommandRunner.run("sh", &[OsString::from("-c"), OsString::from(script)])
+    StreamingCommandRunner::default().run("sh", &[OsString::from("-c"), OsString::from(script)])
 }
 
 /// A child that exits in time but whose output arrives after the deadline is
@@ -176,7 +177,7 @@ fn streaming_runner_captures_output_on_failure() {
 
 #[rstest]
 fn streaming_runner_propagates_non_zero_exit_code() {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let output = runner
         .run("sh", &[OsString::from("-c"), OsString::from("exit 7")])
         .expect("command should execute successfully");
@@ -188,7 +189,7 @@ fn streaming_runner_propagates_non_zero_exit_code() {
 
 #[rstest]
 fn streaming_runner_handles_no_output() {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let output = runner
         .run("sh", &[OsString::from("-c"), OsString::from("")])
         .expect("command should execute successfully");
@@ -200,7 +201,7 @@ fn streaming_runner_handles_no_output() {
 
 #[rstest]
 fn streaming_runner_captures_large_interleaved_output() {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let output = runner
         .run(
             "sh",
@@ -243,9 +244,11 @@ impl BoundedCall {
         let args = [OsString::from("-c"), OsString::from("sleep 30")];
         let supplied = Instant::now();
         let result = match self {
-            Self::Streaming => {
-                StreamingCommandRunner.run_until("sh", &args, supplied + Duration::from_millis(150))
-            }
+            Self::Streaming => StreamingCommandRunner::default().run_until(
+                "sh",
+                &args,
+                supplied + Duration::from_millis(150),
+            ),
             Self::OwnDeadlineEarlier => DeadlineCommandRunner::new(
                 supplied + Duration::from_millis(150),
             )
@@ -308,6 +311,44 @@ fn deadline_runner_returns_when_a_descendant_holds_the_output_pipe() {
     );
 }
 
+/// A cancelled unbounded run returns even when a descendant holds the pipe.
+///
+/// `setsid` starts the descendant in its own session, so the group kill that
+/// stops the direct child cannot reach it: it keeps the inherited output pipe
+/// open, and the drain must detach with the survivor note rather than wait.
+#[test]
+fn a_cancelled_streaming_run_detaches_a_descendant_holding_the_pipe() {
+    let (cancel, cancellation) = CancelHandle::channel();
+    let runner = StreamingCommandRunner::new(cancellation.scope());
+    let started = Instant::now();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        cancel.cancel(Signal::Interrupt);
+    });
+
+    let result = runner.run(
+        "sh",
+        &[
+            OsString::from("-c"),
+            OsString::from("setsid sleep 30 & exit 0"),
+        ],
+    );
+    let elapsed = started.elapsed();
+    canceller.join().ok();
+
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancellation must bound the drain, took {elapsed:?}"
+    );
+    match result {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
+            stop_note.contains("descendant may remain alive"),
+            "the detached descendant must be reported: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
+}
+
 #[rstest]
 fn deadline_runner_completes_a_command_that_finishes_in_time() {
     let runner = DeadlineCommandRunner::new(Instant::now() + Duration::from_secs(30));
@@ -332,7 +373,7 @@ fn deadline_runner_starts_nothing_once_its_deadline_has_passed() {
 
 #[rstest]
 fn streaming_runner_failed_spawn_returns_spawn_error() {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let result = runner.run("definitely-not-a-real-binary-xyz", &[]);
 
     match result {

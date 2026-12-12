@@ -52,9 +52,8 @@ where
             return Ok(());
         }
 
-        // The observation ends before failure cleanup starts, so teardown is
-        // not attributed to the cache-restore phase.
-        match self.observe_cache_restore(|| self.mount_cache(networking)) {
+        let mounted = self.observe_cache_restore(|| self.mount_cache(networking));
+        match mounted {
             Ok(()) => Ok(()),
             Err(MountFailure::Command(source)) => {
                 let message = source.to_string();

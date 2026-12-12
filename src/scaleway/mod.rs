@@ -2,7 +2,13 @@
 
 mod backend_impl;
 mod boot_volume_mismatch;
+mod cleanup;
+mod cleanup_support;
+mod cleanup_volumes;
+mod create_flow;
 mod error;
+mod image_storage_details;
+mod inventory;
 mod lifecycle;
 mod types;
 mod unreadable_create;
@@ -27,6 +33,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub use error::{BootVolumeMismatchDetails, ImageStorageIncompatibleDetails, ScalewayBackendError};
+pub use inventory::ResourceInventory;
 pub use unreadable_create::UnreadableCreateResponseDetails;
 pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider_id};
 
@@ -230,68 +237,82 @@ impl ScalewayBackend {
         Ok(())
     }
 
-    /// Appends the test-run tag to `base_tags` when `test_run_id` is non-blank.
+    /// Builds the `mriya`/`kind` base plus the optional correlation tags.
     ///
     /// # Examples
     ///
     /// ```ignore
     /// // A blank identifier adds nothing; a real one is appended after a trim.
     /// assert_eq!(
-    ///     ScalewayBackend::build_tags(vec![String::from("mriya")], None),
-    ///     vec![String::from("mriya")]
+    ///     ScalewayBackend::build_tags("ephemeral", None, None),
+    ///     vec![String::from("mriya"), String::from("ephemeral")]
     /// );
     /// assert_eq!(
-    ///     ScalewayBackend::build_tags(vec![String::from("mriya")], Some(" abc ")),
-    ///     vec![String::from("mriya"), format!("{TEST_RUN_TAG_PREFIX}abc")]
+    ///     ScalewayBackend::build_tags("ephemeral", Some(" abc "), None),
+    ///     vec![
+    ///         String::from("mriya"),
+    ///         String::from("ephemeral"),
+    ///         format!("{TEST_RUN_TAG_PREFIX}abc"),
+    ///     ]
     /// );
     /// ```
-    fn build_tags(base_tags: Vec<String>, test_run_id: Option<&str>) -> Vec<String> {
-        let mut tags = base_tags;
-        let Some(id) = test_run_id else {
-            return tags;
-        };
-        let trimmed = id.trim();
-        if trimmed.is_empty() {
-            return tags;
-        }
-        tags.push(format!("{TEST_RUN_TAG_PREFIX}{trimmed}"));
+    fn build_tags(
+        kind: &str,
+        test_run_id: Option<&str>,
+        allocation_tag: Option<&str>,
+    ) -> Vec<String> {
+        let mut tags = vec![String::from("mriya"), kind.to_owned()];
+        Self::push_trimmed_tag(&mut tags, test_run_id, TEST_RUN_TAG_PREFIX);
+        // The allocation tag is the durable correlation an interrupted create
+        // is reconciled by, so it must travel on every resource the run makes.
+        Self::push_trimmed_tag(&mut tags, allocation_tag, "");
         tags
     }
 
+    /// Appends `value`, trimmed, to `tags` with `prefix`, when non-blank.
+    fn push_trimmed_tag(tags: &mut Vec<String>, value: Option<&str>, prefix: &str) {
+        if let Some(trimmed) = value
+            .map(str::trim)
+            .filter(|candidate| !candidate.is_empty())
+        {
+            tags.push(format!("{prefix}{trimmed}"));
+        }
+    }
+
     /// Tags applied to created instances: `mriya`, `ephemeral`, and the
-    /// optional test-run tag.
+    /// optional correlation tags.
     ///
     /// # Examples
     ///
     /// ```ignore
     /// assert_eq!(
-    ///     ScalewayBackend::instance_tags(None),
+    ///     ScalewayBackend::instance_tags(None, None),
     ///     vec![String::from("mriya"), String::from("ephemeral")]
     /// );
     /// ```
-    fn instance_tags(test_run_id: Option<&str>) -> Vec<String> {
-        Self::build_tags(
-            vec![String::from("mriya"), String::from("ephemeral")],
-            test_run_id,
-        )
+    pub(in crate::scaleway) fn instance_tags(
+        test_run_id: Option<&str>,
+        allocation_tag: Option<&str>,
+    ) -> Vec<String> {
+        Self::build_tags("ephemeral", test_run_id, allocation_tag)
     }
 
     /// Tags applied to created cache volumes: `mriya`, `cache`, and the
-    /// optional test-run tag.
+    /// optional correlation tags.
     ///
     /// # Examples
     ///
     /// ```ignore
     /// assert_eq!(
-    ///     ScalewayBackend::volume_tags(None),
+    ///     ScalewayBackend::volume_tags(None, None),
     ///     vec![String::from("mriya"), String::from("cache")]
     /// );
     /// ```
-    fn volume_tags(test_run_id: Option<&str>) -> Vec<String> {
-        Self::build_tags(
-            vec![String::from("mriya"), String::from("cache")],
-            test_run_id,
-        )
+    pub(in crate::scaleway) fn volume_tags(
+        test_run_id: Option<&str>,
+        allocation_tag: Option<&str>,
+    ) -> Vec<String> {
+        Self::build_tags("cache", test_run_id, allocation_tag)
     }
 
     /// Creates a stopped instance and reports the outcome to the sink.
@@ -303,12 +324,15 @@ impl ScalewayBackend {
     async fn create_instance_stopped_observed(
         &self,
         request: &InstanceRequest,
-        image_id: &str,
-        plan: &crate::boot_volume::BootVolumePlan,
+        resolved: &lifecycle::ResolvedBoot,
+        ledger: &crate::ownership::ResourceLedger,
     ) -> Result<lifecycle::CreatedServer, ScalewayBackendError> {
         use crate::bench::lifecycle::LifecycleEvent;
 
-        match self.create_instance_stopped(request, image_id, plan).await {
+        match self
+            .create_instance_stopped(request, resolved, ledger)
+            .await
+        {
             Ok(server) => {
                 self.notify_lifecycle(&LifecycleEvent::ResourceCreated {
                     provider: String::from(PROVIDER_NAME),

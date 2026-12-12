@@ -1,0 +1,226 @@
+//! Journal-owner identity and replay-claim tests.
+
+use std::{
+    sync::{Arc, Barrier},
+    thread,
+};
+
+use rstest::rstest;
+
+use super::{JournalDir, journal_dir, scope, write_file};
+use crate::ownership::{AllocationScope, AllocationTag, LedgerSink};
+
+#[rstest]
+fn a_persisted_journal_records_its_owner(journal_dir: JournalDir, scope: AllocationScope) {
+    let tag = AllocationTag::generate();
+    let journal = journal_dir.store.handle(&tag);
+    let ledger = crate::ownership::ResourceLedger::with_tag(
+        scope,
+        tag,
+        Some(Arc::new(journal.clone()) as Arc<dyn LedgerSink>),
+    );
+    ledger
+        .persist_initial()
+        .expect("the initial journal must persist");
+
+    let record = journal_dir
+        .store
+        .load(journal.path())
+        .expect("the journal must load");
+    match (crate::recovery::ProcessIdentity::current(), record.owner) {
+        // Hosts without `/proc` cannot identify an owner; the journal is then
+        // ownerless, which recovery refuses to replay without `--force`.
+        (None, None) => {}
+        (Some(current), Some(owner)) => {
+            assert_eq!(owner, current);
+            assert!(owner.is_alive(), "the current process is alive");
+        }
+        (expected, actual) => {
+            panic!("owner availability must match: expected {expected:?}, got {actual:?}");
+        }
+    }
+}
+
+#[rstest]
+fn an_ownerless_journal_keeps_no_owner(
+    journal_dir: JournalDir,
+    scope: AllocationScope,
+) -> Result<(), String> {
+    cap_std::fs_utf8::Dir::create_ambient_dir_all(
+        journal_dir.store.root(),
+        cap_std::ambient_authority(),
+    )
+    .expect("the journal directory must be created");
+    let path = journal_dir.store.root().join("mriya-alloc-ownerless.json");
+    write_file(
+        &path,
+        &format!(
+            r#"{{"version":1,"allocation":"mriya-alloc-ownerless","scope":{{"zone":"{zone}","project_id":"{project}"}},"entries":[],"outcome_unknown":false}}"#,
+            zone = scope.zone,
+            project = scope.project_id
+        ),
+    );
+    let record = journal_dir
+        .store
+        .load(&path)
+        .map_err(|error| error.to_string())?;
+    if record.owner.is_some() {
+        return Err(String::from("an ownerless journal must keep no owner"));
+    }
+    Ok(())
+}
+
+#[rstest]
+fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: AllocationScope) {
+    cap_std::fs_utf8::Dir::create_ambient_dir_all(
+        journal_dir.store.root(),
+        cap_std::ambient_authority(),
+    )
+    .expect("the journal directory must be created");
+    let tag = AllocationTag::generate();
+    let journal = journal_dir.store.handle(&tag);
+    let record = crate::recovery::JournalRecord {
+        version: crate::recovery::JOURNAL_VERSION,
+        allocation: tag,
+        scope,
+        entries: Vec::new(),
+        outcome_unknown: false,
+        pending_create: None,
+        format_pending: false,
+        // A process id the kernel has no start time for cannot be alive.
+        owner: Some(crate::recovery::ProcessIdentity {
+            pid: u32::MAX,
+            start_time: 0,
+        }),
+    };
+    let path = journal.path().to_path_buf();
+    write_file(
+        &path,
+        &serde_json::to_string(&record).expect("the record must serialize"),
+    );
+    let loaded = journal_dir
+        .store
+        .load(&path)
+        .expect("the journal must load");
+    let owner = loaded.owner.expect("the owner must round-trip");
+    assert!(!owner.is_alive(), "a stale owner must not count as alive");
+}
+
+#[rstest]
+fn an_abandoned_claim_is_reclaimed(
+    journal_dir: JournalDir,
+    scope: AllocationScope,
+) -> Result<(), String> {
+    let tag = AllocationTag::generate();
+    let journal = journal_dir.store.handle(&tag);
+    let ledger = crate::ownership::ResourceLedger::with_tag(
+        scope,
+        tag,
+        Some(Arc::new(journal.clone()) as Arc<dyn LedgerSink>),
+    );
+    ledger
+        .persist_initial()
+        .map_err(|error| error.message.clone())?;
+    let lock = journal
+        .path()
+        .parent()
+        .ok_or_else(|| String::from("the journal has a parent"))?
+        .join(format!(
+            ".{name}.lock",
+            name = journal
+                .path()
+                .file_name()
+                .ok_or_else(|| String::from("the journal has a name"))?
+        ));
+    write_file(&lock, r#"{"owner":{"pid":4294967295,"start_time":0}}"#);
+
+    let claim = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?;
+
+    if claim.is_none() {
+        return Err(String::from("a dead owner's claim must be reclaimable"));
+    }
+    Ok(())
+}
+
+/// Returns the lock-file path a claim on `journal` uses.
+fn lock_path(journal: &crate::recovery::RecoveryJournal) -> Result<camino::Utf8PathBuf, String> {
+    let parent = journal
+        .path()
+        .parent()
+        .ok_or_else(|| String::from("the journal has a parent"))?;
+    let name = journal
+        .path()
+        .file_name()
+        .ok_or_else(|| String::from("the journal has a name"))?;
+    Ok(parent.join(format!(".{name}.lock")))
+}
+
+/// Creates the journal directory and a journal handle for a new tag.
+fn journal_in(dir: &JournalDir) -> Result<crate::recovery::RecoveryJournal, String> {
+    use cap_std::{ambient_authority, fs_utf8::Dir};
+    Dir::create_ambient_dir_all(dir.store.root(), ambient_authority())
+        .map_err(|error| format!("the journal directory must be created: {error}"))?;
+    let tag = AllocationTag::generate();
+    Ok(dir.store.handle(&tag))
+}
+
+#[rstest]
+fn an_empty_claim_body_can_be_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+    let journal = journal_in(&journal_dir)?;
+    write_file(&lock_path(&journal)?, "");
+    let claim = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?;
+    if claim.is_none() {
+        return Err(String::from(
+            "an empty lock body must be reclaimable after its writer died",
+        ));
+    }
+    Ok(())
+}
+
+#[rstest]
+fn two_concurrent_reclaimers_never_both_hold_the_claim(
+    journal_dir: JournalDir,
+) -> Result<(), String> {
+    let mut winners = 0;
+    for _ in 0..16 {
+        let journal = journal_in(&journal_dir)?;
+        let lock = lock_path(&journal)?;
+        write_file(&lock, r#"{"owner":{"pid":4294967295,"start_time":0}}"#);
+        let barrier = Arc::new(Barrier::new(2));
+        let mut workers = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let store = journal_dir.store.clone();
+            let path = journal.path().to_path_buf();
+            let shared = Arc::clone(&barrier);
+            workers.push(thread::spawn(move || {
+                shared.wait();
+                store.claim(&path)
+            }));
+        }
+        let mut claims = Vec::with_capacity(2);
+        for worker in workers {
+            let claim = worker
+                .join()
+                .map_err(|_| String::from("a reclaimer panicked"))?
+                .map_err(|error| error.to_string())?;
+            claims.push(claim);
+        }
+        let held = claims.iter().flatten().count();
+        if held > 1 {
+            return Err(format!("{held} reclaimers held the same claim"));
+        }
+        winners += held;
+    }
+    if winners == 0 {
+        return Err(String::from(
+            "a stale claim must be reclaimed by at least one contender",
+        ));
+    }
+    Ok(())
+}

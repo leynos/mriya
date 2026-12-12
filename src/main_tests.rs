@@ -11,17 +11,22 @@ use super::*;
 
 async fn dispatch_with_hook<F, Fut>(hook: F) -> Result<i32, CliError>
 where
-    F: Fn(RunCommand) -> Fut + Send + Sync + 'static,
+    F: Fn(RunCommand, Cancellation) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<i32, CliError>> + Send + 'static,
 {
-    *RUN_COMMAND_HOOK.lock().await = Some(Box::new(move |cmd| Box::pin(hook(cmd))));
-    let result = exec_run(RunCommand {
-        instance_type: None,
-        image: None,
-        cloud_init: None,
-        cloud_init_file: None,
-        command: vec![String::from("echo")],
-    })
+    *RUN_COMMAND_HOOK.lock().await = Some(Box::new(move |cmd, cancellation| {
+        Box::pin(hook(cmd, cancellation))
+    }));
+    let result = exec_run(
+        RunCommand {
+            instance_type: None,
+            image: None,
+            cloud_init: None,
+            cloud_init_file: None,
+            command: vec![String::from("echo")],
+        },
+        &Cancellation::never(),
+    )
     .await;
     // Clear the hook after use to prevent interference with other tests
     *RUN_COMMAND_HOOK.lock().await = None;
@@ -194,7 +199,7 @@ fn fake_outcome_is_none_unless_enabled_and_selected(#[case] vars: &[(&str, &str)
 
 #[tokio::test]
 async fn dispatch_uses_hook_result() {
-    let result = dispatch_with_hook(|_| async { Ok(42) }).await;
+    let result = dispatch_with_hook(|_, _| async { Ok(42) }).await;
     assert!(matches!(result, Ok(42)));
 }
 
@@ -255,47 +260,5 @@ fn write_error_writes_cli_error() {
     assert!(
         rendered.contains("remote command terminated without an exit status"),
         "rendered: {rendered}"
-    );
-}
-
-/// Builds a teardown failure that completed a workload with `exit_code`.
-fn teardown_failure_with_status(exit_code: Option<i32>) -> RunError<ScalewayBackendError> {
-    RunError::Teardown {
-        completed: Some(Box::new(mriya::ObservedRun {
-            output: mriya::RemoteCommandOutput {
-                exit_code,
-                stdout: String::new(),
-                stderr: String::new(),
-            },
-            pre_stdout: None,
-            post_stdout: None,
-        })),
-        source: ScalewayBackendError::Validation(String::from("cannot delete")),
-    }
-}
-
-#[rstest]
-#[case::status_7(Some(7), "remote command exited with status 7")]
-#[case::status_0(Some(0), "remote command exited with status 0")]
-#[case::missing(None, "remote command terminated without an exit status")]
-fn teardown_failure_reports_the_preserved_remote_status(
-    #[case] exit_code: Option<i32>,
-    #[case] expected: &str,
-) {
-    let error = teardown_failure_with_status(exit_code);
-    assert_eq!(
-        error.exit_code(),
-        exit_code,
-        "the accessor must preserve the remote status through teardown"
-    );
-
-    let rendered = CliError::Run(error).to_string();
-    assert!(
-        rendered.contains("failed to destroy instance"),
-        "the teardown failure must still be named: {rendered}"
-    );
-    assert!(
-        rendered.contains(expected),
-        "the preserved status must be reported: {rendered}"
     );
 }

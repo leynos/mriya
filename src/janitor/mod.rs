@@ -7,9 +7,10 @@
 
 use thiserror::Error;
 
-use crate::sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError};
+use crate::sync::{CommandRunner, ProcessCommandRunner, SyncError};
 
 mod scw;
+mod sweep;
 pub mod types;
 pub use types::{ScwServer, ScwVolume};
 
@@ -168,16 +169,6 @@ pub enum JanitorError {
     Runner(#[from] SyncError),
 }
 
-/// The list, delete and identifier operations for one resource kind.
-struct TaggedOperations<T, R: CommandRunner> {
-    /// Lists resources carrying the tag.
-    list: fn(&Janitor<R>, &str) -> Result<Vec<T>, JanitorError>,
-    /// Deletes one resource.
-    delete: fn(&Janitor<R>, &T) -> Result<CommandOutput, JanitorError>,
-    /// Returns the identifier an operator can act on.
-    identifier: fn(&T) -> String,
-}
-
 /// Deletes test-run-tagged Scaleway resources by shelling out to `scw`.
 #[derive(Clone, Debug)]
 pub struct Janitor<R: CommandRunner> {
@@ -199,153 +190,6 @@ impl<R: CommandRunner> Janitor<R> {
     /// Creates a new janitor using the provided configuration and runner.
     #[must_use]
     pub const fn new(config: JanitorConfig, runner: R) -> Self { Self { config, runner } }
-
-    /// Performs a sweep and returns how many resources were deleted.
-    ///
-    /// The sweep is ordered: servers are deleted first (waiting for deletion),
-    /// then tagged volumes are deleted. The command fails if any tagged
-    /// resources remain at the end.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JanitorError`] when `scw` fails, output cannot be parsed, or
-    /// resources remain after deletion attempts.
-    pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
-        let tag = self.config.test_run_tag();
-
-        let deleted_servers = self.delete_tagged(
-            &tag,
-            &TaggedOperations {
-                list: Self::list_tagged_servers,
-                delete: Self::delete_server,
-                identifier: |server| format!("{}@{}", server.id, server.zone),
-            },
-        )?;
-        let deleted_volumes = self.delete_tagged(
-            &tag,
-            &TaggedOperations {
-                list: Self::list_tagged_volumes,
-                delete: Self::delete_volume,
-                identifier: |volume| format!("{}@{}", volume.id, volume.zone),
-            },
-        )?;
-        self.ensure_no_remaining(&tag)?;
-
-        Ok(SweepSummary {
-            deleted_servers,
-            deleted_volumes,
-        })
-    }
-
-    /// Returns every identifier a fresh listing still reports.
-    fn remaining_ids<T>(&self, tag: &str, operations: &TaggedOperations<T, R>) -> Vec<String> {
-        (operations.list)(self, tag).map_or_else(
-            |_| Vec::new(),
-            |items| items.iter().map(operations.identifier).collect(),
-        )
-    }
-
-    /// Lists items with `list` and deletes each with `delete`, returning how many
-    /// were found.
-    ///
-    /// The first failure aborts the sweep, leaving later items undeleted.
-    fn delete_tagged<T>(
-        &self,
-        tag: &str,
-        operations: &TaggedOperations<T, R>,
-    ) -> Result<usize, JanitorError> {
-        let items = (operations.list)(self, tag)?;
-        for item in &items {
-            if let Err(err) = (operations.delete)(self, item) {
-                // List again so every item that deletion did not reach is named,
-                // not only the one whose delete call failed.
-                // Start from the whole listing: a failed re-list must not lose
-                // the items after the failed deletion.
-                let mut resource_ids: Vec<String> =
-                    items.iter().map(operations.identifier).collect();
-                resource_ids.extend(self.remaining_ids(tag, operations));
-                resource_ids.sort();
-                resource_ids.dedup();
-                return Err(JanitorError::DeleteFailed {
-                    resource_ids,
-                    message: err.to_string(),
-                });
-            }
-        }
-        Ok(items.len())
-    }
-
-    /// Re-lists tagged servers and volumes and fails with `NotClean` if any
-    /// remain.
-    ///
-    /// The message names up to five of each as `id@zone`.
-    fn ensure_no_remaining(&self, tag: &str) -> Result<(), JanitorError> {
-        const MAX_ITEMS_TO_SHOW: usize = 5;
-
-        let remaining_servers = self.list_tagged_servers(tag)?;
-        let remaining_volumes = self.list_tagged_volumes(tag)?;
-
-        if remaining_servers.is_empty() && remaining_volumes.is_empty() {
-            return Ok(());
-        }
-
-        let remaining_server_ids = remaining_servers
-            .iter()
-            .take(MAX_ITEMS_TO_SHOW)
-            .map(|srv| format!("{}@{}", srv.id, srv.zone))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let remaining_volume_ids = remaining_volumes
-            .iter()
-            .take(MAX_ITEMS_TO_SHOW)
-            .map(|vol| format!("{}@{}", vol.id, vol.zone))
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        let resource_ids = remaining_servers
-            .iter()
-            .map(|server| format!("{}@{}", server.id, server.zone))
-            .chain(
-                remaining_volumes
-                    .iter()
-                    .map(|volume| format!("{}@{}", volume.id, volume.zone)),
-            )
-            .collect();
-        let message = format!(
-            "servers remaining: {} [{}], volumes remaining: {} [{}] (showing up to {} of each)",
-            remaining_servers.len(),
-            remaining_server_ids,
-            remaining_volumes.len(),
-            remaining_volume_ids,
-            MAX_ITEMS_TO_SHOW
-        );
-        Err(JanitorError::NotClean {
-            resource_ids,
-            message,
-        })
-    }
-
-    /// Reports whether `tags` contains `tag` exactly.
-    fn has_tag(tags: &[String], tag: &str) -> bool { tags.iter().any(|existing| existing == tag) }
-
-    /// Lists all servers in the project, keeping those carrying `tag`.
-    fn list_tagged_servers(&self, tag: &str) -> Result<Vec<ScwServer>, JanitorError> {
-        Ok(self
-            .list_servers()?
-            .into_iter()
-            .filter(|srv| Self::has_tag(&srv.tags, tag))
-            .collect())
-    }
-
-    /// Lists all volumes in the project, keeping those carrying `tag`.
-    fn list_tagged_volumes(&self, tag: &str) -> Result<Vec<ScwVolume>, JanitorError> {
-        Ok(self
-            .list_volumes()?
-            .into_iter()
-            .filter(|vol| Self::has_tag(&vol.tags, tag))
-            .filter(|vol| self.config.excluded_volume_id.as_deref() != Some(vol.id.as_str()))
-            .collect())
-    }
 }
 
 #[cfg(test)]

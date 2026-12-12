@@ -5,89 +5,19 @@
 //! read back from the Block Storage API. A disagreement with the plan must
 //! fail, so a provider substitution cannot silently change the disk.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rstest::rstest;
 
+pub(super) use super::root_volume_support::*;
 use super::{
     backend_fixture,
     http_stub::{Reply, request_url, with_stub},
     is_differing_mismatch,
 };
 use crate::{
-    boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault, RootVolume},
-    scaleway::{
-        BootVolumeMismatchDetails,
-        ScalewayBackend,
-        ScalewayBackendError,
-        lifecycle::create::CreatedServer,
-    },
+    boot_volume::{BootVolumeType, RootVolume},
+    scaleway::{BootVolumeMismatchDetails, ScalewayBackend, ScalewayBackendError},
 };
-
-/// A 20 GB local plan, matching `local_server`.
-fn local_plan() -> BootVolumePlan {
-    BootVolumePlan::new(
-        BootVolumeType::Local,
-        20_000_000_000,
-        CompatibilityDefault::default(),
-    )
-}
-
-/// A 20 GB Block Storage plan, matching `sbs_server` plus its block read.
-fn sbs_plan() -> BootVolumePlan {
-    BootVolumePlan::new(
-        BootVolumeType::Sbs,
-        20_000_000_000,
-        CompatibilityDefault::default(),
-    )
-}
-
-/// Builds a created-server response whose boot entry is described by `json`.
-fn server(body: serde_json::Value) -> Result<CreatedServer> {
-    serde_json::from_value(body).context("created-server fixture should decode")
-}
-
-/// A server whose root volume is a 20 GB local disk.
-pub(super) fn local_server() -> Result<CreatedServer> {
-    server(serde_json::json!({
-        "id": "srv-1",
-        "state": "stopped",
-        "volumes": {
-            "0": {
-                "id": "vol-root",
-                "size": 20_000_000_000u64,
-                "volume_type": "l_ssd",
-                "boot": true,
-            }
-        }
-    }))
-}
-
-/// A server whose root volume is a Block Storage disk.
-///
-/// The recorded fixture omits the root volume's `name` and reports
-/// `"size": null` on purpose: those are the provider shapes that broke SBS
-/// parsing, and a null size is why the Block Storage read exists. Keeping the
-/// response wrapper lets the same file serve the stubbed create tests that
-/// post it as a raw body; the synthetic `create-server-sbs.json` remains the
-/// minimal fixture those tests use.
-fn sbs_server() -> Result<CreatedServer> {
-    #[derive(serde::Deserialize)]
-    struct Wrapper {
-        server: CreatedServer,
-    }
-    let wrapped: Wrapper =
-        serde_json::from_str(include_str!("fixtures/create-server-sbs-recorded.json"))
-            .context("recorded SBS create fixture should decode")?;
-    Ok(wrapped.server)
-}
-
-/// A Block Storage read reporting the recorded fixture's 20 GB volume.
-fn block_volume_reply() -> Reply {
-    Reply::new(
-        200,
-        String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
-    )
-}
 
 /// Scenario: a local root that matches the plan.
 ///
@@ -150,6 +80,62 @@ async fn sbs_root_is_read_from_the_block_api(backend_fixture: ScalewayBackend) -
         request.contains("x-auth-token: dummy"),
         "the read must authenticate: {request}"
     );
+    Ok(())
+}
+
+/// Scenario: the response omits the root's storage type.
+///
+/// Invariant: the Block Storage API decides the family rather than the code
+/// defaulting to the Instances API, and an identifier it knows is read as an
+/// SBS volume.
+#[rstest]
+#[tokio::test]
+async fn an_untyped_root_resolves_an_sbs_volume_from_the_block_api(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let server = untyped_server(None)?;
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![untyped_block_reply(), untyped_block_reply()],
+        async |backend| {
+            backend
+                .verify_root_volume(&server, "zone", &sbs_plan())
+                .await
+        },
+    )
+    .await?;
+
+    let allocation = result?;
+    assert_eq!(allocation.root.id, "vol-untyped");
+    assert_eq!(allocation.root.volume_type, BootVolumeType::Sbs);
+    assert_eq!(requests.len(), 2, "resolve then read the same block volume");
+    Ok(())
+}
+
+/// Scenario: the root's type is omitted and the Block Storage API does not
+/// know the identifier.
+///
+/// Invariant: a definite 404 places the volume under the Instances API, and
+/// the size the create response reported is used without a blind default.
+#[rstest]
+#[tokio::test]
+async fn an_untyped_root_resolves_an_instance_volume_from_a_block_404(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let server = untyped_server(Some(20_000_000_000))?;
+    let missing = Reply::new(404, String::from(r#"{"message":"no such volume"}"#));
+    let (result, requests) = with_stub(backend_fixture, vec![missing], async |backend| {
+        backend
+            .verify_root_volume(&server, "zone", &local_plan())
+            .await
+    })
+    .await?;
+
+    let allocation = result?;
+    assert_eq!(allocation.root.id, "vol-untyped");
+    assert_eq!(allocation.root.volume_type, BootVolumeType::Local);
+    assert_eq!(allocation.root.size_bytes, 20_000_000_000);
+    assert_eq!(requests.len(), 1, "only the family lookup runs");
     Ok(())
 }
 

@@ -3,26 +3,38 @@
 //! The run workflow provisions an instance via a backend, waits for TCP
 //! reachability and then authenticated SSH readiness, synchronizes the local
 //! workspace, executes a remote command using the system `ssh` client, and
-//! tears the instance down. Remote exit codes are preserved so callers observe
-//! the same status locally.
+//! cleans up. Every exit — success, remote failure, readiness failure,
+//! provisioning failure, cancellation — passes through the same
+//! ownership-aware cleanup, which works from the run's resource ledger rather
+//! than from a single instance handle. Remote exit codes are preserved so
+//! callers observe the same status locally.
 
-use std::{convert::Infallible, fmt::Display, sync::Arc, time::Duration};
+use std::{fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
+use shell_escape::unix::escape;
 
+mod cancel_error;
+mod cloud_init_wait;
 mod error;
-mod lifecycle;
+mod finish;
+mod flow;
 mod mount;
 mod observation;
 mod phases;
+mod support;
 
-pub use error::RunError;
+pub use cancel_error::RunCancellation;
+pub use error::{RunCleanupFailure, RunError, RunOutcome};
+use support::remote_status_detail;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
-    provisioned,
+    cancel::Cancellation,
+    cleanup::{CleanupFailure, CleanupReport},
+    ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
     sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
@@ -33,22 +45,43 @@ use crate::{
 const CLOUD_INIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Total time to wait for cloud-init to finish (ten minutes).
 const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
+/// Longest the cache release may take before its SSH child is terminated.
+const CACHE_RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The inputs one run's phases need after readiness is established.
-///
-/// Grouped so the phase sequence takes one argument rather than five, and so a
-/// future phase cannot be added without deciding what it needs. The handle is
-/// deliberately absent: after readiness, the phases act on the connection, and
-/// teardown is the provisioned scope's job rather than a phase's.
-struct RunPhase<'a> {
-    /// How to reach the instance.
-    networking: &'a InstanceNetworking,
-    /// The request that created it.
-    request: &'a InstanceRequest,
-    /// The workspace to synchronize.
-    source: &'a Utf8Path,
-    /// The command to run.
-    remote_command: &'a str,
+/// Why the step sequence stopped short of a completed remote command.
+pub(super) enum StepFailure<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    /// A step failed; cleanup still runs.
+    Error(RunError<BackendError>),
+    /// A signal interrupted a step or arrived between steps.
+    Cancelled,
+}
+
+/// How ownership-aware cleanup ended.
+pub(super) enum CleanupOutcome {
+    /// Cleanup verified every postcondition.
+    Completed(CleanupReport),
+    /// Cleanup ran but could not verify its postconditions.
+    Failed(CleanupFailure),
+    /// A second signal stopped cleanup before it finished.
+    Interrupted,
+}
+
+/// Inputs shared by every step of one run.
+#[derive(Clone, Copy)]
+pub struct RunInputs<'a> {
+    /// The request that describes the instance to provision.
+    pub request: &'a InstanceRequest,
+    /// The run's ownership ledger.
+    pub ledger: &'a ResourceLedger,
+    /// Local workspace to synchronize.
+    pub source: &'a Utf8Path,
+    /// Command to execute on the remote host.
+    pub remote_command: &'a str,
+    /// Cancellation view shared with the signal listener.
+    pub cancellation: &'a Cancellation,
 }
 
 /// The result of a run that also ran the optional benchmark probes.
@@ -65,7 +98,7 @@ pub struct ObservedRun {
 
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
-    /// Backend that creates, waits for, and destroys the instance.
+    /// Backend that creates, waits for, and cleans up the instance.
     backend: B,
     /// Syncer used for workspace transfer and remote command execution.
     syncer: Syncer<R>,
@@ -201,7 +234,7 @@ where
     ///
     /// The handle is billing from this point, and the cache setting comes from
     /// the request rather than the boot record.
-    pub(super) fn report_created(&self, handle: &InstanceHandle, request: &InstanceRequest) {
+    fn report_created(&self, handle: &InstanceHandle, request: &InstanceRequest) {
         if let Some(reporter) = self.reporter.as_deref() {
             reporter.instance_created(handle, request.volume_id.as_deref());
         }
@@ -247,102 +280,17 @@ where
         self
     }
 
-    /// Runs the end-to-end workflow and returns the remote command output.
-    ///
-    /// The remote exit code is returned even when non-zero. Every resolved
-    /// outcome attempts teardown; cancellation, a panic or a signal can end
-    /// the scope before it runs, and a failed cache detach deliberately
-    /// retains the instance without a delete attempt. When teardown fails the
-    /// error is surfaced even if the remote command succeeded. In that case
-    /// [`RunError::completed_run`] and [`RunError::exit_code`] still expose
-    /// the completed workload and its status.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RunError`] when provisioning, readiness checks,
-    /// synchronization, remote execution, or teardown fail.
-    pub async fn execute(
-        &self,
-        request: &InstanceRequest,
-        source: &Utf8Path,
-        remote_command: &str,
-    ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        self.execute_observed(request, source, remote_command)
-            .await
-            .map(|observed| observed.output)
-    }
-
-    /// Runs the workflow and returns the workload output with the two optional
-    /// probe outputs.
-    ///
-    /// With neither hook configured this performs exactly the calls
-    /// [`RunOrchestrator::execute`] performs and makes no extra remote calls,
-    /// so an ordinary run is unchanged. A benchmark sets both hooks and reads
-    /// the guest facts they report.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RunError`] for the same reasons [`RunOrchestrator::execute`]
-    /// does. A hook that fails is reported as a remote failure, because a
-    /// benchmark that could not measure the guest has not measured the run.
-    /// A teardown failure after the workload completed is
-    /// [`RunError::Teardown`], carrying the completed run so its measurements
-    /// are not discarded.
-    pub async fn execute_observed(
-        &self,
-        request: &InstanceRequest,
-        source: &Utf8Path,
-        remote_command: &str,
-    ) -> Result<ObservedRun, RunError<B::Error>> {
-        let (handle, observed) = self.execute_phases(request, source, remote_command).await?;
-        let mut teardown = async |instance, _cause| self.destroy_observed(instance).await;
-        match provisioned::release(handle, &mut teardown).await {
-            Ok(()) => Ok(observed),
-            Err(failure) => Err(failure.into_error(
-                |_teardown, impossible: Infallible| match impossible {},
-                |(), teardown_error| RunError::Teardown {
-                    completed: Some(Box::new(observed)),
-                    source: teardown_error,
-                },
-            )),
-        }
-    }
-
-    /// Runs every phase between readiness and teardown.
-    ///
-    /// Split from [`RunOrchestrator::execute_observed`] so the sequence reads
-    /// as one list of phases. No step destroys the instance: a resolved error
-    /// leaves the work closure and the provisioned scope runs teardown once.
-    async fn prepare_and_run(
-        &self,
-        phase: &RunPhase<'_>,
-    ) -> Result<ObservedRun, RunError<B::Error>> {
-        self.mount_volume_if_needed(phase.networking, phase.request)?;
-        let dest = self.syncer.destination_for(phase.networking);
-        self.sync(phase.source, &dest)?;
-        if phase.request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(phase.networking).await?;
-        }
-        let pre_stdout = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
-        let output = self.run_remote(phase.networking, phase.remote_command)?;
-        let post_stdout = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
-        Ok(ObservedRun {
-            output,
-            pre_stdout,
-            post_stdout,
-        })
-    }
-
     /// Runs an optional hook command.
     ///
     /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip. Teardown is left to the provisioned
-    /// scope, so this helper only classifies the hook's own failure.
+    /// command and no extra round trip. A hook that exits non-zero has not done
+    /// its job: its output may be a partial probe or no probe at all, and a
+    /// benchmark must not record a measurement the hook did not make.
     fn run_hook(
         &self,
         networking: &InstanceNetworking,
         hook: Option<&str>,
-    ) -> Result<Option<String>, RunError<B::Error>> {
+    ) -> Result<Option<String>, StepFailure<B::Error>> {
         let Some(command) = hook else {
             return Ok(None);
         };
@@ -350,9 +298,6 @@ where
             .syncer
             .run_remote_raw_with_env(networking, command, self.env.as_ref())
         {
-            // A hook that exits non-zero has not done its job: its output may
-            // be a partial probe or no probe at all, and a benchmark must not
-            // record a measurement the hook did not make.
             Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
             Ok(output) => {
                 let status = output
@@ -364,19 +309,49 @@ where
                     status_text: status,
                     stderr: output.stderr,
                 };
-                let message = err.to_string();
-                Err(RunError::Remote {
-                    message,
+                Err(StepFailure::Error(RunError::Remote {
+                    message: err.to_string(),
                     source: err,
-                })
+                }))
             }
-            Err(err) => {
-                let message = err.to_string();
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
+            Err(err) => Err(StepFailure::Error(RunError::Remote {
+                message: err.to_string(),
+                source: err,
+            })),
+        }
+    }
+
+    /// Releases the cache volume before cleanup so the guest stops writing.
+    ///
+    /// Failures are reported as warnings: the volume is detached by cleanup
+    /// next, and a failed unmount must not stop that.
+    fn release_cache(
+        &self,
+        request: &InstanceRequest,
+        networking: Option<&InstanceNetworking>,
+    ) -> Vec<String> {
+        if request.volume_id.is_none() {
+            return Vec::new();
+        }
+        let Some(ready) = networking else {
+            return Vec::new();
+        };
+
+        let mount_path = &self.syncer.config().volume_mount_path;
+        let escaped = escape(mount_path.as_str().into());
+        let command = format!("sync; if mountpoint -q {escaped}; then sudo umount {escaped}; fi");
+        // A stalled unmount must not stop cleanup: the volume is detached
+        // next, and the warning already explains the failure.
+        let deadline = std::time::Instant::now() + CACHE_RELEASE_TIMEOUT;
+        match self.syncer.run_remote_raw_until(ready, &command, deadline) {
+            Ok(output) if output.exit_code == Some(0) => Vec::new(),
+            Ok(output) => vec![format!(
+                "could not release the cache volume at {mount_path}: {detail}",
+                detail = remote_status_detail(&output)
+            )],
+            Err(error) => vec![format!(
+                "could not release the cache volume at {mount_path}: {error}"
+            )],
         }
     }
 }

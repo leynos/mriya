@@ -1,8 +1,9 @@
-//! Assertion steps that inspect a run's teardown outcome.
+//! Steps that prepare and assert a run's teardown outcome.
 //!
-//! These live apart from the core workflow steps because they assert what the
-//! provisioned scope did after work resolved: exactly one destroy, the handle
-//! it consumed, and the remote status a teardown failure preserved.
+//! These live apart from the core workflow steps because they set up and
+//! assert what the provisioned scope did after work resolved: exactly one
+//! destroy, the handle it consumed, and the remote status a teardown failure
+//! preserved.
 
 use rstest_bdd_macros::{given, then};
 
@@ -18,6 +19,27 @@ fn cache_detachment_fails(
 ) -> Result<RunContextResult, StepError> {
     let run_context = run_context_result?;
     run_context.backend.fail_on_detach();
+    Ok(Ok(run_context))
+}
+
+#[given("the backend readiness wait fails")]
+fn backend_readiness_fails(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    run_context.backend.fail_on_wait();
+    Ok(Ok(run_context))
+}
+
+#[given("the remote command terminates without an exit status")]
+fn remote_command_terminates_without_status(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    // The rsync precedes the workload and still succeeds; the workload itself
+    // reports no status, as a command killed by a signal would.
+    run_context.runner.push_success();
+    run_context.runner.push_output(None, "", "");
     Ok(Ok(run_context))
 }
 

@@ -20,24 +20,24 @@ turned into a new unticked task or a reversed tick.
 - [x] Implement `ScalewayBackend` with create/wait/destroy covering token,
   project, image, and instance type inputs, and verify teardown leaves no
   residual resources via an integration check.
-  - Evidence: the lifecycle code and its integration check exist, so the box
-    stays ticked, but the "no residual resources" clause is **not** met.
-    The opt-in live scenario provisions a `DEV1-S` instance, waits for a
-    reachable public IPv4, and destroys it. Teardown is verified only by
-    polling until the server disappears from the provider's listing; volumes
-    and IP addresses are not inventoried. A live report on 7 November 2026
-    found the raw `DELETE` rejected while the server was running, so the
-    teardown scenario cannot currently pass unmodified; that probe used scratch
-    patches for #176 and #177. Partial provisioning now attempts to delete the
-    server before returning the error; it deliberately keeps one when the cache
-    may still be attached, and a response whose identifier cannot be recovered
-    can still leave one behind. See
-    [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
-    is itself blocked by the create-request rejection in
-    [issue #176](https://github.com/leynos/mriya/issues/176) and the earlier
-    revision's response parsing failure in
-    [issue #177](https://github.com/leynos/mriya/issues/177), whose reported
-    shape the current local model accepts but has not verified live.
+  - Evidence: the lifecycle code and its integration check exist, and teardown
+    is now ownership-aware: every allocation is recorded in a durable ledger,
+    cleanup powers the guest off, detaches preserved volumes, deletes owned
+    servers, volumes, and routed addresses through the API that owns each one,
+    and confirms each absence with an identity-checked listing. The
+    "no residual resources" clause is asserted against a loopback provider API
+    and recorded HTTP stubs; the opt-in live inventory scenarios compare
+    provider listings before and after a run, but no executed live result is
+    recorded. A live report on 7 November 2026 found the raw `DELETE` rejected
+    while the server was running, which is why cleanup stops the server first.
+    A create whose response is lost is reconciled by its allocation tag, and an
+    unverified cleanup leaves a journal for `mriya recover`. Live provisioning
+    itself has no recorded success on this revision; the create-request and
+    user-data contracts changed for
+    [issue #176](https://github.com/leynos/mriya/issues/176), and the SBS-rooted
+    response shape from
+    [issue #177](https://github.com/leynos/mriya/issues/177) is accepted by the
+    local model but was not captured live.
   - The boot-volume type and size are now resolved explicitly, sent as
     `volumes["0"]`, captured from the provider, and reported; the opt-in live
     check for them has not been run. See
@@ -134,15 +134,17 @@ turned into a new unticked task or a reversed tick.
 - [x] Implement `mriya init` to create a provider volume in the configured
   zone, format it (ext4), and detach it cleanly; acceptance: the new volume ID
   is written to `mriya.toml` and can be attached on the next `mriya run`.
-  - Evidence: nine scripted scenarios cover success, formatting, readiness,
-    detachment, and teardown failures, and `--force` against a fake backend and
-    scripted SSH runner. No live `mriya init` and no `init`-then-`run` test
-    exists. A failed `init` leaves its created volume unrecorded. Volume
-    creation still posts to the Instance API, which Scaleway's changelog says
-    has been unable to create block volumes since 30 April 2025, so the
+  - Evidence: the behavioural scenarios cover success, formatting, readiness,
+    cleanup, and configuration-write failures, and `--force` against a fake
+    backend and scripted SSH runner. A failed `init` now deletes its owned
+    volume when the failure precedes formatting, and promotes a formatted
+    volume to retained before cleanup so it survives with its identifier
+    reported; a journal left by an interrupted or unverified run is replayed by
+    `mriya recover`. No live `mriya init` and no `init`-then-`run` test exists.
+    Volume creation still posts to the Instance API, which Scaleway's changelog
+    says has been unable to create block volumes since 30 April 2025, so the
     creation step is expected to fail until the migration lands. See
-    [issue #153](https://github.com/leynos/mriya/issues/153) and
-    [issue #154](https://github.com/leynos/mriya/issues/154).
+    [issue #153](https://github.com/leynos/mriya/issues/153).
 
 ### 4.2. Mount conventions
 
@@ -178,10 +180,20 @@ turned into a new unticked task or a reversed tick.
 
 ### 6.2. Timeouts and cancellation
 
-- [ ] Add configurable timeouts for VM creation, SSH readiness, and remote
+- [x] Add configurable timeouts for VM creation, SSH readiness, and remote
   command execution, plus SIGINT/SIGTERM handling that aborts the remote job
   and destroys the VM; acceptance: manual Ctrl+C leaves no orphaned instances
   or volumes.
+  - Evidence: SIGINT and SIGTERM are handled. They stop the SSH children the
+    run started, run the same ownership-aware cleanup as a successful exit, and
+    exit 130 or 143; a second signal stops cleanup and leaves the journal for
+    `mriya recover`. The remote-job abort and cleanup ordering are scripted,
+    including a descendant that outlives its launcher. The timeout clause is
+    **not** met as written: the cloud-init budget, readiness interval, and
+    bootstrap budget are settings on the orchestrators and environment-driven
+    where they exist, but there is no general per-run override for creation,
+    readiness, and remote-command execution. No recorded manual Ctrl+C run
+    against live Scaleway exists.
 
 ### 6.3. Progress visibility
 

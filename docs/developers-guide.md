@@ -507,9 +507,11 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/scaleway/unreadable_create.rs` defines
   `UnreadableCreateResponseDetails`, the boxed payload of the
   `ScalewayBackendError::UnreadableCreateResponse` variant. It carries the
-  recovered `server_id`, `zone`, decoding `message`, optional
-  `teardown_failure`, and the decoding error as `source`, and is re-exported
-  from the crate root.
+  recovered `server_id`, `zone`, decoding `message`, a `teardown_failure` field
+  retained for rendering compatibility, and the decoding error as `source`, and
+  is re-exported from the crate root. The recovery path reports an unknown
+  allocation outcome when teardown cannot be verified rather than populating
+  that field.
 
 - `src/scaleway/boot_volume_mismatch.rs` holds `BootVolumeMismatchDetails` and
   its conversion from the domain's `BootVolumeMismatch`, moved out of
@@ -519,8 +521,14 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/scaleway/lifecycle/create_response.rs` keeps the two side-effecting
   hand-offs: `finish_create_response` for a body that was read, and
   `finish_interrupted_create_response` for a success response whose body read
-  failed part-way. Both emit one uncertain allocation before the best-effort
-  DELETE, and the error keeps the decoding failure as its source.
+  failed part-way. When an unreadable body yields a usable identifier, both
+  emit one uncertain allocation and record the recovered server, plus any root
+  volume and public address the response reports, durably through
+  `record_created_server` before rollback. The delete is followed by an
+  identity-checked `server_presence` read: a confirmed absence returns
+  `UnreadableCreateResponse` with the decoding failure as its source, while a
+  recording or verification that cannot settle the outcome marks the ledger
+  unknown and returns `AllocationOutcomeUnknown`.
 
 - `null_as_default` in `src/scaleway/lifecycle/mod.rs` is the shared serde
   helper that reads a missing or null field as its default. It is used only for
@@ -613,9 +621,9 @@ distinct boundary, and each publishes only what its parent needs:
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
-  gate with the remainder. Its `detach_failure_note` owns the single "cache
-  detach failed" wording that both workflows use; the detach-before-destroy
-  policy itself lives with each workflow's provisioned scope.
+  gate with the remainder. Cleanup is deliberately separate: each workflow's
+  provisioned scope runs ownership-aware cleanup from its ledger, so a failed
+  readiness step and its teardown are reported as different phases.
 
 - `src/readiness.rs` owns the domain readiness vocabulary: `AccessReadiness`
   (a budget), `AccessReadinessFailure` (attempts, elapsed time and a reason),
@@ -717,13 +725,13 @@ distinct boundary, and each publishes only what its parent needs:
   `run` and `init`. Work receives a borrow of the `InstanceHandle`; the
   teardown closure consumes it and is told whether the work failed or
   succeeded, because the two paths can differ. `run_or_destroy` hands the
-  handle back on success for the benchmark's split deadlines, `release`
-  destroys an already-completed attempt, and `with_provisioned` composes both
-  for `init`. Every resolved work outcome passes through teardown; a cancelled
-  future, a panic, a signal and provider-side deletion are outside that
-  guarantee. The rule for a new phase is that it belongs inside the work
-  closure, after readiness, and returns its error rather than tearing down
-  itself.
+  handle back on success for the benchmark's split deadlines, `release` tears
+  down an already-completed attempt, and `with_provisioned` composes both for
+  `init` and the owned run path. Every resolved work outcome passes through
+  teardown; a cancelled future, a panic, a signal and provider-side deletion
+  are outside that guarantee. The rule for a new phase is that it belongs
+  inside the work closure, after readiness, and returns its error rather than
+  tearing down itself.
 
 - `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
   one failure vocabulary without any file growing past the line limit.
@@ -731,26 +739,26 @@ distinct boundary, and each publishes only what its parent needs:
   `src/run/mount/classification.rs` translates the adapter's typed outcome: a
   tolerated failure is recorded on the phase with its status and stderr, while
   a transport failure is `RunError::CacheMount`. A mount call that could not be
-  invoked is `RunError::Mount`, not a sync failure. `src/run/lifecycle.rs` owns
-  the run teardown policy: a failed work closure detaches a configured cache
-  volume first and retains the instance when that detach cannot be confirmed; a
-  completed workload is destroyed without a detach. A teardown failure after
-  completed work carries the workload in `RunError::Teardown`, so the remote
-  status remains visible. The SSH status contract belongs to the sync adapter:
-  `src/sync/remote_command.rs` builds the payload and its 255-to-1 rewrite, and
-  `src/sync/mount_outcome.rs` classifies the completed call into
-  `CacheMountOutcome`. The run layer never matches a raw status.
+  invoked is `RunError::Mount`, not a sync failure. `src/run/flow.rs` composes
+  the run's provisioned lifetime: its teardown step runs ownership-aware
+  cleanup, which detaches preserved volumes before deleting owned resources. A
+  teardown failure after completed work carries the workload in
+  `RunError::Teardown`, so the remote status remains visible. The SSH status
+  contract belongs to the sync adapter: `src/sync/remote_command.rs` builds the
+  payload and its 255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies
+  the completed call into `CacheMountOutcome`. The run layer never matches a
+  raw status.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit, leaving
   `src/init/mod.rs` focused on ordering and configuration writes.
-  `src/init/teardown.rs` owns the helper's detach-and-destroy policy, which
-  retains the helper when any work step failed and a detach cannot be
-  confirmed, including a formatting failure; after formatting succeeds, a
-  failed detach still attempts to destroy the helper, and that attempt can fail.
-  `src/init/guards.rs` refuses an unhonourable volume-ID source before any
-  provider call, and `src/init/debug.rs` renders `InitOrchestrator` without
-  requiring the injected environment to implement `Debug`.
+  `src/init/teardown.rs` applies the helper's cause-dependent policy through
+  the shared provisioned scope: a successful format promotes the volume to
+  `Retained` before ownership-aware cleanup runs, so the cache is detached and
+  preserved; a failed work closure leaves the volume `Owned`, so cleanup
+  deletes it. `src/init/guards.rs` refuses an unhonourable volume-ID source
+  before any provider call, and `src/init/debug.rs` renders `InitOrchestrator`
+  without requiring the injected environment to implement `Debug`.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a

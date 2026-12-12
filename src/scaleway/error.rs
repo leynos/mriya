@@ -3,12 +3,14 @@
 use scaleway_rs::ScalewayError;
 use thiserror::Error;
 
-pub use super::boot_volume_mismatch::BootVolumeMismatchDetails;
+pub use super::{
+    boot_volume_mismatch::BootVolumeMismatchDetails,
+    image_storage_details::ImageStorageIncompatibleDetails,
+};
 use crate::{
     backend::BackendError,
-    boot_volume::BootVolumeType,
     config::ConfigError,
-    scaleway::{provider_id, unreadable_create::UnreadableCreateResponseDetails},
+    scaleway::unreadable_create::UnreadableCreateResponseDetails,
 };
 
 /// Errors raised by the Scaleway backend.
@@ -146,9 +148,9 @@ pub enum ScalewayBackendError {
     /// server it names may exist without a handle to destroy it later.
     ///
     /// The allocation identity is carried structurally because the message is
-    /// the only other record of a resource that may still be billing. A
-    /// best-effort delete runs first; the details record why it did not confirm
-    /// the server gone, and keep the decoding failure as the source.
+    /// the only other record of a resource that may still be billing. The
+    /// details record a rollback that did not confirm the server gone and keep
+    /// the decoding failure as the source.
     ///
     /// Boxed because the details are large and this error travels by value
     /// through every backend result.
@@ -180,6 +182,68 @@ pub enum ScalewayBackendError {
         action: String,
         /// Provider instance identifier.
         instance_id: String,
+    },
+    /// Raised when waiting for a volume state exceeds the timeout.
+    #[error("timeout waiting for {action} on volume {volume_id}")]
+    VolumeTimeout {
+        /// Action being waited on.
+        action: String,
+        /// Provider volume identifier.
+        volume_id: String,
+    },
+    /// Raised when the provider answered 404 for an operation.
+    ///
+    /// A 404 is evidence, not proof: absence is confirmed only by a
+    /// successful, identity-checked listing.
+    #[error("{operation} returned not found: {message}")]
+    NotFound {
+        /// Operation that returned 404.
+        operation: String,
+        /// Provider message for the response.
+        message: String,
+    },
+    /// Raised when the provider denied authentication or authorization.
+    ///
+    /// Cleanup treats this as a failure: it cannot prove the resource is
+    /// gone, and silently ignoring it would report a leak as clean.
+    #[error("{operation} was denied with HTTP {status}: {message}")]
+    AccessDenied {
+        /// Operation that was denied.
+        operation: String,
+        /// HTTP status, 401 or 403.
+        status: u16,
+        /// Provider message for the response.
+        message: String,
+    },
+    /// Raised when a create request may or may not have been applied.
+    #[error("{operation} outcome is ambiguous: {message}")]
+    AmbiguousOutcome {
+        /// Operation whose outcome is unknown.
+        operation: String,
+        /// Why the outcome could not be decided.
+        message: String,
+    },
+    /// Raised when reconciliation found no resource carrying the allocation
+    /// tag after an ambiguous create.
+    #[error(
+        "allocation outcome unknown for {kind} {tag} in zone {zone}: {detail}; \
+         run `mriya recover` to reconcile"
+    )]
+    AllocationOutcomeUnknown {
+        /// Kind of resource whose allocation is uncertain.
+        kind: crate::ownership::ResourceKind,
+        /// Allocation correlation tag.
+        tag: String,
+        /// Zone the allocation was requested in.
+        zone: String,
+        /// Why the outcome could not be decided.
+        detail: String,
+    },
+    /// Raised when the ownership journal cannot be written.
+    #[error("failed to persist the ownership journal: {message}")]
+    Journal {
+        /// Human-readable persistence failure.
+        message: String,
     },
     /// Raised when the instance never exposes a public IP.
     #[error("instance {instance_id} missing public IPv4 address")]
@@ -300,34 +364,6 @@ pub enum ScalewayBackendError {
 ///
 /// Kept separate from the error enum so the enum stays small enough to travel
 /// by value; see `ScalewayBackendError::ImageStorageIncompatible`.
-#[derive(Clone, Debug, Eq, PartialEq, Error)]
-#[error(
-    "image '{label}' (arch {arch}) in zone {zone} has root volume type \
-     '{observed}', which cannot back {requested}",
-    requested = requested.map_or_else(
-        || String::from("any boot volume"),
-        |kind| format!("a {} boot volume", provider_id(kind)),
-    )
-)]
-pub struct ImageStorageIncompatibleDetails {
-    /// Image label passed by the caller.
-    pub label: String,
-    /// Architecture requested by the caller.
-    pub arch: String,
-    /// Zone used for the lookup.
-    pub zone: String,
-    /// Distinct root-volume types the candidate images reported.
-    pub observed: String,
-    /// Storage type the profile asked for, if any.
-    pub requested: Option<BootVolumeType>,
-}
-
-impl From<ImageStorageIncompatibleDetails> for ScalewayBackendError {
-    fn from(value: ImageStorageIncompatibleDetails) -> Self {
-        Self::ImageStorageIncompatible(Box::new(value))
-    }
-}
-
 impl From<ScalewayError> for ScalewayBackendError {
     fn from(value: ScalewayError) -> Self {
         Self::Provider {

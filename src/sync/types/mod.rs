@@ -15,4 +15,5 @@ mod tests;
 pub use command::CommandRunner;
 pub use destination::{CommandOutput, RemoteCommandOutput, SyncDestination};
 pub use process::ProcessCommandRunner;
+pub(in crate::sync) use process::kill_tree as process_kill_tree;
 pub use runner::{DeadlineCommandRunner, StreamingCommandRunner};

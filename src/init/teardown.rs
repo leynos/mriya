@@ -1,140 +1,342 @@
 //! Teardown policy for the init helper instance.
 //!
 //! The helper exists only to format the new cache volume, so its lifetime ends
-//! as soon as the volume is detached. The policy still distinguishes a failed
-//! work closure from a completed one: after readiness failed, a detach that
-//! cannot be confirmed retains the helper, because deleting it could delete the
-//! attached volume; after formatting succeeded, init still attempts to destroy
-//! the helper even when the detach fails, and that attempt can fail, which is
-//! the behaviour `mriya init` already had.
+//! when the work closure resolves. Both `mriya init` and `mriya run` share the
+//! provisioned scope in [`crate::provisioned`]: it borrows the helper during
+//! the work and consumes it for teardown, so a resolved outcome cannot skip
+//! cleanup.
+//!
+//! The policy is ownership-aware rather than handle-based. A successful format
+//! promotes the volume to `Retained` before cleanup, so cleanup detaches but
+//! never deletes the user's cache. A failed work closure deletes an `Owned`
+//! volume, except when formatting may already have started: the format marker
+//! then promotes it to `Retained` too, matching what `mriya recover` does with
+//! the same marker. The cleanup outcome is recorded for the caller, which
+//! composes the primary failure with any residue.
 
-use std::fmt;
+use std::sync::Mutex;
 
-use thiserror::Error;
-
-use super::{InitError, InitOrchestrator};
+use super::{CleanupOutcome, InitError, InitOrchestrator, InitOutcome, finish::InitContext};
 use crate::{
-    backend::{Backend, InstanceHandle},
+    backend::Backend,
+    config_store::ConfigWriter,
+    ownership::{Disposition, ResourceKind, ResourceLedger},
     provisioned::TeardownCause,
     sync::CommandRunner,
-    teardown::append_teardown_note,
-    volume::VolumeBackend,
+    volume::{VolumeBackend, VolumeHandle},
 };
 
-/// Why one init helper's teardown did not confirm the instance is gone.
-#[derive(Debug, Error)]
-pub(super) enum InitTeardownError<BackendError> {
-    /// A detach failed after a work failure; the helper was retained.
-    #[error("{message}")]
-    Retained {
-        /// Human-readable retention note.
-        message: String,
-        /// Provider-specific detach error.
-        #[source]
-        source: BackendError,
-    },
-    /// A detach failed after formatting; init still attempted to destroy the
-    /// helper.
-    #[error("{message}")]
-    Detach {
-        /// Human-readable detach note, including any destroy failure.
-        message: String,
-        /// Provider-specific detach error.
-        #[source]
-        source: BackendError,
-    },
-    /// The helper could not be destroyed.
-    #[error(transparent)]
-    Destroy(BackendError),
+/// Promotes the created cache volume once formatting may have started.
+///
+/// Only the volume this run created is promoted: the helper instance's root
+/// volume is a separate owned allocation that cleanup must still delete. The
+/// in-memory disposition is what this process's cleanup acts on. A persistence
+/// failure still leaves the journal's `format_pending` marker set, which is the
+/// signal `mriya recover` uses to preserve the volume, so the promotion is
+/// deliberately best-effort here.
+fn preserve_possibly_formatted(ledger: &ResourceLedger, volume: &VolumeHandle) {
+    if !ledger.has_format_pending() {
+        return;
+    }
+    let is_owned = ledger
+        .find(ResourceKind::InstanceVolume, &volume.id)
+        .is_some_and(|entry| entry.disposition == Disposition::Owned);
+    if is_owned {
+        let _promoted = ledger.promote(
+            ResourceKind::InstanceVolume,
+            &volume.id,
+            Disposition::Retained,
+        );
+    }
 }
 
-impl<BackendError> InitTeardownError<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    /// Maps a teardown-only failure onto the init error vocabulary.
-    ///
-    /// A retained helper means a detach failed, which is the same condition
-    /// `InitError::Detach` describes; a failed destroy is
-    /// `InitError::Teardown`.
-    pub(super) fn into_init_error(self) -> InitError<BackendError> {
-        match self {
-            Self::Retained { message, source } | Self::Detach { message, source } => {
-                InitError::Detach { message, source }
-            }
-            Self::Destroy(source) => InitError::Teardown(source),
-        }
-    }
+/// What one init teardown produced.
+///
+/// A successful teardown stores the completed result; a failed work closure
+/// stores the cleanup outcome for the caller to compose with its primary
+/// failure.
+#[derive(Debug, Default)]
+pub(super) struct TeardownOutcome {
+    /// The verified or unverified cleanup result.
+    pub(super) cleanup: Option<CleanupOutcome>,
+    /// The completed init result after a successful teardown.
+    pub(super) completed: Option<InitOutcome>,
+}
+
+/// The helper and context whose teardown policy is being applied.
+#[derive(Clone, Copy)]
+pub(super) struct TeardownScope<'a, 'b> {
+    /// The init workflow's request, ledger, and cancellation view.
+    pub(super) context: &'a InitContext<'b>,
+    /// The cache volume this run created.
+    pub(super) volume: &'a VolumeHandle,
 }
 
 impl<B, R, W> InitOrchestrator<B, R, W>
 where
     B: Backend + VolumeBackend,
-    B::Error: fmt::Display + Send + Sync + std::error::Error + 'static,
+    B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
+    W: ConfigWriter,
 {
     /// Applies the teardown policy for the outcome the scope resolved.
+    ///
+    /// A successful format runs the success policy: promote the volume, clean
+    /// up the helper, and record the volume identifier. A failed work closure
+    /// runs the ownership-aware cleanup and records its outcome; the caller
+    /// composes that outcome with the primary failure, so a cleanup failure is
+    /// reported with its typed residue rather than replacing the failure that
+    /// triggered it.
+    ///
+    /// A failed cleanup after a failed work closure is recorded rather than
+    /// reported to the scope, because the primary error is still the reason
+    /// the run failed. The caller always consults the recorded outcome, so the
+    /// residue is not lost.
     pub(super) async fn tear_down(
         &self,
-        handle: InstanceHandle,
+        scope: TeardownScope<'_, '_>,
         cause: TeardownCause,
-        volume_id: &str,
-    ) -> Result<(), InitTeardownError<B::Error>> {
+        outcome: &Mutex<TeardownOutcome>,
+    ) -> Result<(), InitError<B::Error>> {
         match cause {
-            TeardownCause::WorkFailed => self.tear_down_failed_work(handle, volume_id).await,
-            TeardownCause::WorkSucceeded => self.tear_down_completed_work(handle, volume_id).await,
-        }
-    }
-
-    /// Detaches and destroys after the work closure failed.
-    ///
-    /// A failed detach retains the helper rather than risking the volume. The
-    /// note reaches the primary error through the scope's shared teardown note.
-    async fn tear_down_failed_work(
-        &self,
-        handle: InstanceHandle,
-        volume_id: &str,
-    ) -> Result<(), InitTeardownError<B::Error>> {
-        if let Err(detach) = self.backend.detach_volume(&handle, volume_id).await {
-            let note = crate::bootstrap::detach_failure_note(&detach);
-            return Err(InitTeardownError::Retained {
-                message: note.trim_start().to_owned(),
-                source: detach,
-            });
-        }
-        self.backend
-            .destroy(handle)
-            .await
-            .map_err(InitTeardownError::Destroy)
-    }
-
-    /// Detaches and destroys after formatting succeeded.
-    ///
-    /// Init attempts to destroy the helper even when the detach fails, so the
-    /// command does not normally leave a billable formatter behind on the path
-    /// where no volume could be in use. The attempt can fail, leaving the
-    /// helper billable, and the provider may delete the attached volume. A
-    /// destroy failure is folded into the detach message so the operator sees
-    /// both outcomes.
-    async fn tear_down_completed_work(
-        &self,
-        handle: InstanceHandle,
-        volume_id: &str,
-    ) -> Result<(), InitTeardownError<B::Error>> {
-        match self.backend.detach_volume(&handle, volume_id).await {
-            Ok(()) => self
-                .backend
-                .destroy(handle)
-                .await
-                .map_err(InitTeardownError::Destroy),
-            Err(detach) => {
-                let destroyed = self.backend.destroy(handle).await;
-                let message = append_teardown_note(detach.to_string(), destroyed.as_ref().err());
-                Err(InitTeardownError::Detach {
-                    message,
-                    source: detach,
-                })
+            TeardownCause::WorkSucceeded => {
+                let completed = self.finish_success(scope.context, scope.volume).await?;
+                outcome
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .completed = Some(completed);
+                Ok(())
+            }
+            TeardownCause::WorkFailed => {
+                // A signal that killed mkfs, or a format failure whose marker
+                // could not be cleared, may have left a filesystem behind.
+                // Recovery preserves a volume while the marker is set, so the
+                // cancellation path must make the same choice before cleanup
+                // reads the ledger.
+                preserve_possibly_formatted(scope.context.ledger, scope.volume);
+                let cleanup = self
+                    .cleanup(scope.context.ledger, scope.context.cancellation)
+                    .await;
+                outcome
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .cleanup = Some(cleanup);
+                Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the cause-dependent teardown policy.
+
+    use super::*;
+    use crate::{
+        cancel::Cancellation,
+        init::{
+            InitRequest,
+            retain::tests::{
+                CleanupMode,
+                FakeBackend,
+                FakeError,
+                FakeWriter,
+                orchestrator,
+                request,
+                volume,
+            },
+        },
+        ownership::{AllocationScope, Disposition, ResourceKind, ResourceLedger, ResourceRef},
+    };
+
+    /// A ledger holding the volume this run owns before formatting.
+    fn ledger() -> ResourceLedger {
+        let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
+        ledger.record(
+            ResourceRef::instance_volume("vol-1", "fr-par-1"),
+            Disposition::Owned,
+        );
+        ledger
+    }
+
+    /// Builds the context the teardown policy receives.
+    fn context<'a>(
+        request: &'a InitRequest,
+        ledger: &'a ResourceLedger,
+        cancellation: &'a Cancellation,
+    ) -> InitContext<'a> {
+        InitContext {
+            request,
+            ledger,
+            cancellation,
+        }
+    }
+
+    /// Runs one teardown case with the standard fixtures.
+    ///
+    /// Every case builds the same orchestrator, request, cancellation, and
+    /// outcome holder; sharing that setup keeps each test to the policy
+    /// assertion that distinguishes it.
+    async fn run_teardown(
+        backend: &FakeBackend,
+        ledger: &ResourceLedger,
+        cause: TeardownCause,
+    ) -> Result<TeardownOutcome, InitError<FakeError>> {
+        let orchestrator = orchestrator(backend.clone(), FakeWriter::new(false));
+        let request = request();
+        let cancellation = Cancellation::never();
+        let context = context(&request, ledger, &cancellation);
+        let outcome = Mutex::new(TeardownOutcome::default());
+        orchestrator
+            .tear_down(
+                TeardownScope {
+                    context: &context,
+                    volume: &volume(),
+                },
+                cause,
+                &outcome,
+            )
+            .await?;
+        Ok(outcome
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    #[tokio::test]
+    async fn successful_work_promotes_the_volume_and_cleans_up() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let ledger = ledger();
+        let outcome = run_teardown(&backend, &ledger, TeardownCause::WorkSucceeded)
+            .await
+            .expect("the success policy should complete");
+
+        assert_eq!(backend.cleanup_calls(), 1, "cleanup must run exactly once");
+        assert!(
+            outcome.completed.is_some(),
+            "a successful teardown must store the completed outcome"
+        );
+        assert_eq!(
+            ledger
+                .find(ResourceKind::InstanceVolume, "vol-1")
+                .map(|entry| entry.disposition),
+            Some(Disposition::Retained),
+            "a successful format must promote the volume to retained"
+        );
+    }
+
+    /// A failed work closure records the cleanup outcome it obtained: the
+    /// verified report when cleanup completed, otherwise the failure.
+    #[rstest::rstest]
+    #[case::verified(CleanupMode::Completed, true)]
+    #[case::unverified(CleanupMode::Failed, false)]
+    #[tokio::test]
+    async fn failed_work_records_the_cleanup_outcome(
+        #[case] mode: CleanupMode,
+        #[case] is_verified: bool,
+    ) {
+        let backend = FakeBackend::new(mode);
+        let ledger = ledger();
+        let outcome = run_teardown(&backend, &ledger, TeardownCause::WorkFailed)
+            .await
+            .expect("the failure policy should record the outcome");
+
+        assert_eq!(backend.cleanup_calls(), 1, "cleanup must run exactly once");
+        assert!(
+            outcome.completed.is_none(),
+            "a failed work closure must not store a completed outcome"
+        );
+        let recorded_verified =
+            matches!(outcome.cleanup.as_ref(), Some(CleanupOutcome::Completed(_)));
+        assert_eq!(
+            recorded_verified,
+            is_verified,
+            "a {mode:?} cleanup must record {} outcome",
+            if is_verified {
+                "a verified"
+            } else {
+                "an unverified"
+            }
+        );
+    }
+
+    /// A cancellation that killed mkfs leaves the format marker set, so the
+    /// volume may already hold a filesystem and cleanup must preserve it.
+    #[tokio::test]
+    async fn a_cancelled_format_preserves_the_volume() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let ledger = ledger();
+        // The helper's root volume is another owned allocation; only the
+        // cache volume may be preserved.
+        ledger.record(
+            ResourceRef::instance_volume("vol-root", "fr-par-1"),
+            Disposition::Owned,
+        );
+        ledger
+            .mark_format_pending()
+            .expect("the in-memory ledger records the marker");
+
+        run_teardown(&backend, &ledger, TeardownCause::WorkFailed)
+            .await
+            .expect("the failure policy should record the outcome");
+
+        assert_eq!(
+            backend.preserved_ids(),
+            vec![String::from("vol-1")],
+            "a possibly formatted volume must be preserved"
+        );
+        assert_eq!(
+            backend.removed_ids(),
+            vec![String::from("vol-root")],
+            "the helper's root volume must still be deleted"
+        );
+        assert_eq!(
+            ledger
+                .find(ResourceKind::InstanceVolume, "vol-1")
+                .map(|entry| entry.disposition),
+            Some(Disposition::Retained)
+        );
+    }
+
+    /// A cancellation before formatting began leaves the volume unformatted,
+    /// so it is safe to delete instead of leaking it.
+    #[tokio::test]
+    async fn a_cancellation_before_formatting_deletes_the_volume() {
+        let backend = FakeBackend::new(CleanupMode::Completed);
+        let ledger = ledger();
+
+        run_teardown(&backend, &ledger, TeardownCause::WorkFailed)
+            .await
+            .expect("the failure policy should record the outcome");
+
+        assert_eq!(
+            backend.removed_ids(),
+            vec![String::from("vol-1")],
+            "an unformatted volume must be deleted"
+        );
+        assert!(
+            backend.preserved_ids().is_empty(),
+            "nothing is retained before formatting starts"
+        );
+        assert_eq!(
+            ledger
+                .find(ResourceKind::InstanceVolume, "vol-1")
+                .map(|entry| entry.disposition),
+            Some(Disposition::Owned)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_cleanup_after_success_reports_the_retention_failure() {
+        let backend = FakeBackend::new(CleanupMode::Failed);
+        let ledger = ledger();
+
+        let error = run_teardown(&backend, &ledger, TeardownCause::WorkSucceeded)
+            .await
+            .expect_err("a failed cleanup must surface");
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("retained"), "{rendered}");
+        assert!(rendered.contains("cleanup"), "{rendered}");
+        assert_eq!(backend.cleanup_calls(), 1, "cleanup must run exactly once");
     }
 }

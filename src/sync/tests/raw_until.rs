@@ -42,7 +42,8 @@ fn run_remote_raw_until_stops_an_ssh_call_at_its_deadline(
         ssh_bin: sandbox.path().join("ssh").to_string_lossy().into_owned(),
         ..base_config
     };
-    let syncer = Syncer::new(config, StreamingCommandRunner).expect("config should validate");
+    let syncer =
+        Syncer::new(config, StreamingCommandRunner::default()).expect("config should validate");
     let started = Instant::now();
 
     let err = syncer

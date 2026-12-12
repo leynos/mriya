@@ -14,6 +14,7 @@ use super::super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     boot_volume::{BootVolumePlan, ImageStorage},
+    ownership::ResourceLedger,
     scaleway::lifecycle::{
         boot_plan::{ImageFacts, Resolution, resolve_boot_volume},
         create::CreatedServer,
@@ -48,6 +49,15 @@ pub(in crate::scaleway) struct CreatedInstance<'a> {
     pub(in crate::scaleway) plan: &'a BootVolumePlan,
     /// The handle identifying the server, with no boot record yet.
     pub(in crate::scaleway) handle: InstanceHandle,
+}
+
+/// Builds the failure for a cache step that leaves the server deletable.
+fn cache_failure(handle: &InstanceHandle, error: ScalewayBackendError) -> Box<CreateFailure> {
+    Box::new(CreateFailure {
+        error,
+        handle: handle.clone(),
+        keep_server: false,
+    })
 }
 
 /// Why a created instance could not be finished, keeping the handle so the
@@ -157,6 +167,7 @@ impl ScalewayBackend {
     pub(in crate::scaleway) async fn finish_created_server(
         &self,
         created: CreatedInstance<'_>,
+        ledger: &ResourceLedger,
     ) -> Result<InstanceHandle, Box<CreateFailure>> {
         let CreatedInstance {
             request,
@@ -179,30 +190,8 @@ impl ScalewayBackend {
             .map_err(|error| fail(error, &handle))?;
         handle.boot_volume = Some(allocation);
 
-        if let Some(cache_volume_id) = request.volume_id.as_deref() {
-            let root = handle
-                .boot_volume
-                .as_ref()
-                .map(|record| record.root.clone())
-                .ok_or_else(|| {
-                    fail(
-                        ScalewayBackendError::VolumeNotFound {
-                            volume_id: String::from("0"),
-                            zone: request.zone.clone(),
-                        },
-                        &handle,
-                    )
-                })?;
-            Self::validate_cache_volume_id(cache_volume_id, &root.id, &handle)
-                .map_err(|error| fail(error, &handle))?;
-            if let Err(attach_error) = self.attach_volume(&handle, cache_volume_id, &root).await {
-                return Err(Self::classify_attachment_failure(
-                    &handle,
-                    cache_volume_id,
-                    attach_error,
-                ));
-            }
-        }
+        self.attach_cache_for_request(request, &handle, ledger)
+            .await?;
 
         let zone = crate::scaleway::types::Zone::from(request.zone.as_str());
         if let Err(power_error) = self.power_on_if_needed(&zone, &server.snapshot_ref()).await {
@@ -232,6 +221,69 @@ impl ScalewayBackend {
         }
 
         Ok(handle)
+    }
+
+    /// Records the configured cache as retained and attaches it to `handle`.
+    ///
+    /// The cache's storage family is resolved from the provider before
+    /// anything is recorded: the root's family is only what the server
+    /// requires, not proof of the family that owns the cache. A guessed family
+    /// would make cleanup verify the wrong API, so an unprovable or
+    /// contradicting family fails before the PATCH.
+    ///
+    /// The cache is the user's data, so it is recorded before the PATCH: a
+    /// crash between attach and success must leave cleanup detaching and
+    /// preserving it rather than deleting it with the server. The record uses
+    /// the proven family.
+    async fn attach_cache_for_request(
+        &self,
+        request: &InstanceRequest,
+        handle: &InstanceHandle,
+        ledger: &ResourceLedger,
+    ) -> Result<(), Box<CreateFailure>> {
+        let Some(cache_volume_id) = request.volume_id.as_deref() else {
+            return Ok(());
+        };
+        let fail = |error: ScalewayBackendError| cache_failure(handle, error);
+        let root = handle
+            .boot_volume
+            .as_ref()
+            .map(|record| record.root.clone())
+            .ok_or_else(|| {
+                fail(ScalewayBackendError::VolumeNotFound {
+                    volume_id: String::from("0"),
+                    zone: request.zone.clone(),
+                })
+            })?;
+        Self::validate_cache_volume_id(cache_volume_id, &root.id, handle).map_err(fail)?;
+        let required_family = super::cache_family::root_family(&root);
+        let proven_family = self
+            .resolve_cache_family(cache_volume_id, &request.zone, &request.project_id)
+            .await
+            .map_err(fail)?;
+        super::cache_family::ensure_family_matches(cache_volume_id, required_family, proven_family)
+            .map_err(fail)?;
+        let recorded_family =
+            Self::record_configured_cache(cache_volume_id, &request.zone, proven_family, ledger)
+                .map_err(|error| {
+                    fail(ScalewayBackendError::Journal {
+                        message: error.to_string(),
+                    })
+                })?;
+        super::cache_family::ensure_recorded_family(
+            cache_volume_id,
+            recorded_family,
+            proven_family,
+        )
+        .map_err(fail)?;
+        if let Err(attach_error) = self.attach_volume(handle, cache_volume_id, &root).await {
+            return Err(Self::classify_attachment_failure(
+                handle,
+                cache_volume_id,
+                attach_error,
+            ));
+        }
+        Ok(())
     }
 
     /// Decides whether the server may be destroyed after an attachment

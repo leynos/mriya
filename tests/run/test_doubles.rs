@@ -14,10 +14,14 @@ use mriya::{
     BootVolumeAllocation,
     BootVolumePlan,
     BootVolumeType,
+    CleanupFailure,
+    CleanupReport,
     CompatibilityDefault,
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ResourceKind,
+    ResourceLedger,
     RootVolume,
     VolumeBackend,
     VolumeHandle,
@@ -33,8 +37,8 @@ pub struct ScriptedBackend {
     state: Arc<Mutex<State>>,
 }
 
-/// A scripted failure point the run double can arm.
-#[derive(Clone, Copy, Debug)]
+/// One scripted failure point the backend can arm.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FailureMode {
     /// Fail the instance destroy.
     Destroy,
@@ -74,7 +78,7 @@ struct State {
     wait_delay: Option<Duration>,
     preflight_calls: u32,
     destroy_calls: u32,
-    detach_calls: u32,
+    /// Identifiers of the instances teardown consumed.
     destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
     record_boot_volume: bool,
@@ -95,7 +99,6 @@ impl ScriptedBackend {
             .wait_delay = Some(delay);
     }
 
-    /// Makes the scripted backend fail its instance destroy.
     pub fn fail_on_destroy(&self) {
         self.state
             .lock()
@@ -129,7 +132,7 @@ impl ScriptedBackend {
             .set(FailureMode::Detach);
     }
 
-    /// Makes the scripted backend fail its TCP readiness wait.
+    /// Makes the backend's TCP readiness wait fail.
     pub fn fail_on_wait(&self) {
         self.state
             .lock()
@@ -142,8 +145,8 @@ impl ScriptedBackend {
     ///
     /// # Returns
     ///
-    /// A snapshot of every handle offered to `destroy`, including attempts
-    /// whose provider call failed.
+    /// A snapshot of every handle the teardown path consumed, including
+    /// attempts whose provider call failed.
     pub fn destroyed_ids(&self) -> Vec<String> {
         self.state
             .lock()
@@ -206,6 +209,7 @@ impl Backend for ScriptedBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
             let record = self
@@ -214,7 +218,7 @@ impl Backend for ScriptedBackend {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .record_boot_volume;
             let plan = scripted_plan();
-            Ok(InstanceHandle {
+            let handle = InstanceHandle {
                 id: String::from("scripted-id"),
                 zone: String::from("test-zone"),
                 boot_volume: record.then(|| BootVolumeAllocation {
@@ -225,7 +229,12 @@ impl Backend for ScriptedBackend {
                         size_bytes: plan.size_bytes,
                     },
                 }),
-            })
+            };
+            ledger.record(
+                mriya::ResourceRef::server(&handle.id, &handle.zone),
+                mriya::Disposition::Owned,
+            );
+            Ok(handle)
         })
     }
 
@@ -257,6 +266,68 @@ impl Backend for ScriptedBackend {
     fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         Box::pin(async move { self.record_destroy(handle.id) })
     }
+
+    fn cleanup<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        let fail_on_detach = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failures
+            .contains(FailureMode::Detach);
+        let entries = ledger.entries();
+        // Cleanup is ownership-aware: the ledger is the only record of what
+        // was allocated. A double that invents an identifier would pass a run
+        // whose create recorded nothing, hiding a broken ledger path.
+        let Some(server) = entries
+            .iter()
+            .find(|entry| entry.resource.kind() == ResourceKind::Server)
+        else {
+            let mut failure = CleanupFailure::new();
+            failure.add_cause("cleanup found no server in the run's ledger");
+            return Box::pin(async { Err(failure) });
+        };
+        let destroyed_id = server.resource.id().to_owned();
+        let removed = entries
+            .iter()
+            .filter(|entry| entry.is_deletable())
+            .map(|entry| entry.resource.clone())
+            .collect();
+        let preserved = entries
+            .iter()
+            .filter(|entry| !entry.is_deletable())
+            .map(|entry| entry.resource.clone())
+            .collect();
+        Box::pin(async move {
+            if fail_on_detach {
+                self.state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .events
+                    .push("detach_volume");
+                let mut failure = CleanupFailure::new();
+                failure.add_cause(
+                    "cache detach failed; the instance was retained because detachment could not \
+                     be confirmed",
+                );
+                return Err(failure);
+            }
+            match self.record_destroy(destroyed_id) {
+                Ok(()) => Ok(CleanupReport {
+                    removed,
+                    preserved,
+                    warnings: Vec::new(),
+                }),
+                Err(error) => {
+                    let mut failure = CleanupFailure::new();
+                    failure.add_cause(error.to_string());
+                    Err(failure)
+                }
+            }
+        })
+    }
 }
 
 /// The plan the run double reports and records.
@@ -284,35 +355,14 @@ impl ScriptedBackend {
         }
         Ok(())
     }
-
-    /// Records one cache detach and reports the scripted failure.
-    fn record_detach(&self) -> Result<(), ScriptedBackendError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.detach_calls += 1;
-        state.events.push("detach_volume");
-        if state.failures.contains(FailureMode::Detach) {
-            return Err(ScriptedBackendError::Destroy);
-        }
-        Ok(())
-    }
 }
 
 impl VolumeBackend for ScriptedBackend {
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,
+        _ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
         Box::pin(async { Err(ScriptedBackendError::VolumeUnsupported) })
-    }
-
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async move { self.record_detach() })
     }
 }

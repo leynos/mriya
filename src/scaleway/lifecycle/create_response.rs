@@ -1,16 +1,21 @@
-//! Decoding a create response and cleaning up an unreadable one.
+//! Decoding a create response and settling an unreadable one honestly.
 //!
 //! A 2xx response means the provider created a server even when its body
 //! cannot be read. This module turns the body into either a server or a typed
-//! failure, and performs the one side effect safety requires: deleting a
-//! server whose identifier survived an otherwise unreadable body. Decoding is
-//! pure, so every outcome can be tested without a provider.
+//! failure. When the body still names the server, that allocation is recorded
+//! durably before any rollback, the delete is verified with an identity-checked
+//! read, and a rollback that cannot be verified leaves the outcome unknown.
+//! When no identifier survived, the allocation is reconciled by its tag
+//! instead. Decoding itself is pure, so every outcome can be tested without a
+//! provider.
 
 use super::super::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 use crate::{
-    backend::{InstanceHandle, InstanceRequest},
+    backend::InstanceRequest,
+    ownership::{AllocationScope, AllocationTag, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::lifecycle::{
         create::{CreateServerResponse, CreatedServer},
+        models::Presence,
         server_id::{created_server_id, is_usable_server_id},
     },
 };
@@ -33,12 +38,14 @@ pub(in crate::scaleway) enum DecodedCreate {
 ///
 /// A 2xx response means the provider created a server even when the body
 /// cannot be read, so this reports that failure with whatever identifier the
-/// raw body still exposes. The caller performs the cleanup delete, which keeps
-/// this function pure and lets every outcome be tested without a provider.
+/// raw body still exposes. A caller records and cleans up the recovered
+/// server, which keeps this function pure and lets every outcome be tested
+/// without a provider.
 ///
 /// An identifier that is empty or only whitespace is reported as absent: a
 /// delete aimed at it would address no server, so the body is treated as
-/// naming nothing this client can clean up.
+/// naming nothing this client can address and the create is reconciled by tag
+/// instead.
 ///
 /// For example, a body carrying every expected field except one yields
 /// `Unreadable` with its id, while a body that is not JSON at all yields
@@ -53,110 +60,211 @@ pub(in crate::scaleway) fn decode_created_server(body: &[u8]) -> DecodedCreate {
     }
 }
 
+/// Context shared by the create-response recovery paths.
+///
+/// Grouping the request, tag, scope, and ledger keeps each hand-off short and
+/// makes the coordinates a recovered allocation is recorded under explicit.
+#[derive(Clone, Copy)]
+pub(in crate::scaleway) struct CreateRecovery<'a> {
+    /// The request that produced the response.
+    pub(in crate::scaleway) request: &'a InstanceRequest,
+    /// Allocation tag used to reconcile an ambiguous outcome.
+    pub(in crate::scaleway) tag: &'a AllocationTag,
+    /// Scope used to reconcile an ambiguous outcome.
+    pub(in crate::scaleway) scope: &'a AllocationScope,
+    /// Ledger that durably records a recovered allocation.
+    pub(in crate::scaleway) ledger: &'a ResourceLedger,
+}
+
+/// Rebuilds as much of an unreadable server as the body still exposes.
+///
+/// The full model failed to decode, but a body that is valid JSON may still
+/// carry a public address and a volume map whose entries the recording path
+/// understands. A truncated body yields only the identifier: there is nothing
+/// else this client can honestly claim the provider reported.
+fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
+    let fallback = CreatedServer {
+        id: id.to_owned(),
+        state: String::new(),
+        allowed_actions: Vec::new(),
+        public_ip: None,
+        volumes: None,
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return fallback;
+    };
+    let Some(server) = value.get("server").and_then(serde_json::Value::as_object) else {
+        return fallback;
+    };
+    CreatedServer {
+        id: id.to_owned(),
+        state: server
+            .get("state")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        allowed_actions: Vec::new(),
+        public_ip: server
+            .get("public_ip")
+            .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
+        volumes: server
+            .get("volumes")
+            .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
+    }
+}
+
 impl ScalewayBackend {
-    /// Deletes a server whose create response could not be decoded and
-    /// returns the error to report.
+    /// Records a recovered server and rolls its allocation back.
     ///
-    /// The delete is best-effort: the identifier came from a body this client
-    /// could not fully read, and a failed delete must not hide the decoding
-    /// failure. The returned error carries the identifier and zone as fields so
-    /// a caller can still find the resource, and keeps the decoding failure as
-    /// its source.
+    /// The identifier came from a body this client could not fully read, so it
+    /// is recorded durably before any delete: a rollback that fails then still
+    /// leaves recovery an identifier to act on. The delete is followed by an
+    /// identity-checked presence read, and only a confirmed absence settles
+    /// the outcome.
+    ///
+    /// # Returns
+    ///
+    /// [`ScalewayBackendError::UnreadableCreateResponse`] when the server was
+    /// recorded and its absence verified, or
+    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] when recording or
+    /// verification could not settle it.
     ///
     /// For example, a readable body with an unreadable sibling field yields an
     /// error naming the identifier and the decoding reason.
     pub(in crate::scaleway) async fn clean_up_unreadable_create(
         &self,
-        request: &InstanceRequest,
-        id: &str,
+        recovery: &CreateRecovery<'_>,
+        server: &CreatedServer,
         message: &str,
     ) -> ScalewayBackendError {
-        let handle = InstanceHandle {
-            id: id.to_owned(),
-            zone: request.zone.clone(),
-            boot_volume: None,
-        };
-        let teardown_failure = self
-            .delete_instance(&handle)
+        let zone = recovery.request.zone.clone();
+        let id = server.id.clone();
+        if let Err(error) = self.record_created_server(server, recovery.ledger).await {
+            return recovered_unknown(
+                recovery.ledger,
+                &zone,
+                format!("{message}; the recovered server {id} could not be recorded: {error}"),
+            );
+        }
+
+        let resource = ResourceRef::server(&id, &zone);
+        match self.delete_server(&resource).await {
+            Ok(()) | Err(ScalewayBackendError::NotFound { .. }) => {}
+            Err(error) => {
+                return recovered_unknown(
+                    recovery.ledger,
+                    &zone,
+                    format!("{message}; the rollback delete failed: {error}"),
+                );
+            }
+        }
+
+        match self
+            .server_presence(&resource, &recovery.ledger.scope().project_id)
             .await
-            .err()
-            .map(|error| error.to_string());
-        ScalewayBackendError::UnreadableCreateResponse(Box::new(UnreadableCreateResponseDetails {
-            server_id: id.to_owned(),
-            zone: request.zone.clone(),
-            message: message.to_owned(),
-            teardown_failure,
-            source: Box::new(ScalewayBackendError::Provider {
-                message: message.to_owned(),
-            }),
-        }))
+        {
+            Ok(Presence::ConfirmedAbsent) => ScalewayBackendError::UnreadableCreateResponse(
+                Box::new(UnreadableCreateResponseDetails {
+                    server_id: id,
+                    zone,
+                    message: message.to_owned(),
+                    teardown_failure: None,
+                    source: Box::new(ScalewayBackendError::Provider {
+                        message: message.to_owned(),
+                    }),
+                }),
+            ),
+            Ok(Presence::Present(_)) => recovered_unknown(
+                recovery.ledger,
+                &zone,
+                format!("{message}; server {id} is still present after the rollback delete"),
+            ),
+            Err(error) => recovered_unknown(
+                recovery.ledger,
+                &zone,
+                format!("{message}; the rollback delete could not be verified: {error}"),
+            ),
+        }
     }
 
     /// Recovers a server identifier from the bytes received before a read
-    /// failure, and cleans that server up.
+    /// failure, records it, and rolls it back.
     ///
     /// The bytes may be a truncated document rather than invalid JSON, which is
     /// why the identifier scan runs over them instead of a whole-document
     /// parse. Without a usable identifier there is nothing to address, so the
-    /// server is reported as not cleaned up.
+    /// create is reconciled by its allocation tag.
     pub(in crate::scaleway) async fn finish_interrupted_create_response(
         &self,
-        request: &InstanceRequest,
+        recovery: &CreateRecovery<'_>,
         body: &[u8],
         error: &str,
-    ) -> ScalewayBackendError {
+    ) -> Result<CreatedServer, ScalewayBackendError> {
         let Some(id) = created_server_id(body) else {
-            return ScalewayBackendError::Provider {
-                message: format!(
-                    "the provider reported a successful create but its response body could not \
-                     be read ({error}); no identifier was recovered from the {received} bytes \
-                     read, so any server it created was not cleaned up",
-                    received = body.len(),
-                ),
-            };
+            return self
+                .reconcile_created_server(
+                    recovery.tag,
+                    recovery.scope,
+                    &format!(
+                        "the provider reported a successful create but its response body could \
+                         not be read ({error}); no identifier was recovered from the {received} \
+                         bytes read",
+                        received = body.len(),
+                    ),
+                )
+                .await;
         };
 
         self.notify_lifecycle(
             &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
                 provider: String::from(crate::scaleway::backend_impl::PROVIDER_NAME),
-                location: request.zone.clone(),
+                location: recovery.request.zone.clone(),
                 reason: format!(
                     "instance {id} was created but its response was interrupted: {error}"
                 ),
                 resource_id: Some(id.clone()),
             },
         );
-        self.clean_up_unreadable_create(request, &id, error).await
+        let server = recovered_server(body, &id);
+        Err(self
+            .clean_up_unreadable_create(recovery, &server, error)
+            .await)
     }
 
-    /// Turns a successful create response body into a server, cleaning up an
+    /// Turns a successful create response body into a server, settling an
     /// unreadable one first.
+    ///
+    /// A body whose server identifier is unusable cannot name the server, so
+    /// it is reconciled by tag: the create may well have been applied.
     ///
     /// # Errors
     ///
-    /// Returns the provider error for a body whose identifier could not be
-    /// recovered, or [`ScalewayBackendError::UnreadableCreateResponse`] when an
-    /// unreadable body named a server that was then deleted best-effort.
+    /// Returns [`ScalewayBackendError::UnreadableCreateResponse`] when an
+    /// unreadable body named a server that was recorded and verified gone,
+    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] when the body or its
+    /// reconciliation could not settle the create, and a provider error when a
+    /// recovered identifier's rollback fails.
     ///
     /// For example, a well-formed body yields its server, while a body with an
     /// unreadable sibling field yields an error naming the recovered id.
     pub(in crate::scaleway) async fn finish_create_response(
         &self,
-        request: &InstanceRequest,
+        recovery: &CreateRecovery<'_>,
         body: &[u8],
     ) -> Result<CreatedServer, ScalewayBackendError> {
         match decode_created_server(body) {
-            // A decoded server with a blank identifier cannot be turned into a
-            // handle: every later request would address a server that does not
-            // exist, and the create would report success for a resource the
-            // caller can never destroy. Treat it as unrecoverable instead.
+            // A decoded server with a blank or unsafe identifier cannot be
+            // turned into a handle: every later request would address a server
+            // that does not exist. The tag is the only durable correlation, so
+            // reconcile instead of reporting a resource the caller can never
+            // destroy.
             DecodedCreate::Server(server) if !is_usable_server_id(&server.id) => {
-                Err(ScalewayBackendError::Provider {
-                    message: String::from(
-                        "created server response carried a blank or unusable id, so the server \
-                         was not cleaned up and cannot be addressed",
-                    ),
-                })
+                self.reconcile_created_server(
+                    recovery.tag,
+                    recovery.scope,
+                    "created server response carried a blank or unusable id",
+                )
+                .await
             }
             DecodedCreate::Server(server) => Ok(server),
             DecodedCreate::Unreadable {
@@ -164,33 +272,53 @@ impl ScalewayBackend {
                 message,
             } => {
                 // The provider created this server even though its body could
-                // not be read. The delete below is best-effort and does not
-                // confirm disappearance, so the allocation must stay visible
-                // to a benchmark's residual record.
+                // not be read. Recording it before the rollback keeps the
+                // allocation visible to cleanup and to a benchmark's residual
+                // record.
                 self.notify_lifecycle(
                     &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
                         provider: String::from(
                             crate::scaleway::backend_impl::PROVIDER_NAME,
                         ),
-                        location: request.zone.clone(),
+                        location: recovery.request.zone.clone(),
                         reason: format!(
                             "instance {id} was created but its response could not be read: {message}"
                         ),
                         resource_id: Some(id.clone()),
                     },
                 );
+                let server = recovered_server(body, &id);
                 Err(self
-                    .clean_up_unreadable_create(request, &id, &message)
+                    .clean_up_unreadable_create(recovery, &server, &message)
                     .await)
             }
             DecodedCreate::Unreadable { id: None, message } => {
-                Err(ScalewayBackendError::Provider {
-                    message: format!(
+                self.reconcile_created_server(
+                    recovery.tag,
+                    recovery.scope,
+                    &format!(
                         "created server response could not be read ({message}) and its id \
-                         could not be extracted, so the server was not cleaned up"
+                         could not be extracted"
                     ),
-                })
+                )
+                .await
             }
         }
+    }
+}
+
+/// Builds an unknown-outcome error for a recovery that could not be settled.
+///
+/// The caller reports the uncertain allocation event when it finds the
+/// identifier; this helper only names the tag recovery must reconcile.
+fn recovered_unknown(ledger: &ResourceLedger, zone: &str, detail: String) -> ScalewayBackendError {
+    // The recovered allocation may still exist, so the journal must stay
+    // unresolved even when the caller is not `Backend::create`.
+    ledger.mark_outcome_unknown();
+    ScalewayBackendError::AllocationOutcomeUnknown {
+        kind: ResourceKind::Server,
+        tag: ledger.tag().as_str().to_owned(),
+        zone: zone.to_owned(),
+        detail,
     }
 }
