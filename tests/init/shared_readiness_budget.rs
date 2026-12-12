@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use mriya::{InitError, InitOrchestrator, sync::Syncer};
 
-use super::test_helpers::build_init_context;
+use super::{doubles_support::LifecycleEvent, test_helpers::build_init_context};
 
 #[test]
 fn a_slow_tcp_wait_leaves_only_the_remaining_readiness_budget() {
@@ -82,8 +82,12 @@ fn a_tcp_wait_past_the_bootstrap_budget_fails_as_a_bootstrap_timeout() {
         "no probe may run after the bootstrap budget expires"
     );
     let events = context.backend.events();
-    let detach = events.iter().position(|event| *event == "detach_volume");
-    let destroy = events.iter().position(|event| *event == "destroy");
+    let detach = events
+        .iter()
+        .position(|event| *event == LifecycleEvent::DetachVolume);
+    let destroy = events
+        .iter()
+        .position(|event| *event == LifecycleEvent::Teardown);
     assert!(
         matches!((detach, destroy), (Some(detach_at), Some(destroy_at)) if detach_at < destroy_at),
         "the cache must be detached before teardown: {events:?}"

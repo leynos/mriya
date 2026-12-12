@@ -7,7 +7,7 @@
 
 use rstest::rstest;
 
-use super::*;
+use super::{cli_report::write_error, *};
 
 async fn dispatch_with_hook<F, Fut>(hook: F) -> Result<i32, CliError>
 where
@@ -270,6 +270,7 @@ fn teardown_failure_with_status(exit_code: Option<i32>) -> RunError<ScalewayBack
             pre_stdout: None,
             post_stdout: None,
         })),
+        stage: None,
         source: ScalewayBackendError::Validation(String::from("cannot delete")),
     }
 }

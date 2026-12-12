@@ -149,6 +149,12 @@ fn expected_transport_arguments(shim: &Shim, case: &TransportCase<'_>) -> Vec<St
         String::from("-o"),
         String::from("BatchMode=yes"),
         String::from("-o"),
+        String::from("ConnectTimeout=15"),
+        String::from("-o"),
+        String::from("ServerAliveInterval=15"),
+        String::from("-o"),
+        String::from("ServerAliveCountMax=3"),
+        String::from("-o"),
         String::from("StrictHostKeyChecking=no"),
         String::from("-o"),
         format!("UserKnownHostsFile={}", case.known_hosts),
@@ -247,8 +253,8 @@ fn assert_transport_arguments(shim: &Shim, case: &TransportCase<'_>, marker: &Ut
             .iter()
             .filter(|argument| argument.as_str() == "-o")
             .count(),
-        3,
-        "only the three configured -o options should reach the transport: {captured:?}"
+        6,
+        "each configured -o option should reach the transport exactly once: {captured:?}"
     );
     assert!(
         !captured

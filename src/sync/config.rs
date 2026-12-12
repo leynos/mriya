@@ -160,6 +160,19 @@ pub enum SyncError {
         /// Configuration field that failed validation.
         field: String,
     },
+    /// Raised when the cache mount path spans more than one line.
+    ///
+    /// The cache-device status protocol carries the path on a single line, so
+    /// a newline or carriage return would truncate every report that names it.
+    /// This is distinct from [`SyncError::InvalidConfig`] because the setting
+    /// is present; it is the value that is unusable.
+    #[error(
+        "invalid {field}: the cache mount path must be a single line and must not contain a newline or carriage return"
+    )]
+    MountPathLineBreak {
+        /// Configuration field that failed validation.
+        field: String,
+    },
     /// Raised when a `~/` path needs a `HOME` the environment cannot decode.
     ///
     /// The expansion helper reports the environment failure without a path,
@@ -188,6 +201,30 @@ pub enum SyncError {
         program: String,
         /// Operating system error string.
         message: String,
+    },
+    /// Raised when the remote cache guard refuses to start the workload.
+    ///
+    /// The guard runs before the workload and exits without executing it, so
+    /// its refusal is a setup failure rather than a workload exit status.
+    /// Keeping the two apart means a genuine workload exit 1 remains a
+    /// workload result.
+    #[error("cache setup failed before the workload could start: {message}")]
+    CacheSetup {
+        /// Diagnostic printed by the refusing guard.
+        message: String,
+    },
+    /// Raised when the workspace destination is at or inside the cache mount.
+    ///
+    /// Rsync runs with `--delete`, so writing the workspace into the mounted
+    /// cache would delete cache entries that are absent from the local source.
+    #[error(
+        "remote_path `{remote_path}` is at or inside the cache mount `{mount_path}`; choose a workspace outside the mounted cache volume"
+    )]
+    WorkspaceInsideCache {
+        /// Configured remote workspace path.
+        remote_path: String,
+        /// Configured cache mount path.
+        mount_path: String,
     },
     /// Raised when a command was killed because the attempt deadline passed.
     ///

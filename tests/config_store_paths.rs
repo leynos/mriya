@@ -53,7 +53,7 @@ fn store_refuses_a_non_utf8_selected_path() -> anyhow::Result<()> {
         .build();
     let store = ConfigStore::with_discovery(discovery);
 
-    let Err(err) = store.write_volume_id("volume-123", true) else {
+    let Err(err) = store.write_volume_id("volume-123", true, None) else {
         bail!("a non-UTF-8 selected path must be refused");
     };
     ensure!(
@@ -108,7 +108,7 @@ fn store_refuses_a_broken_automatic_config_file() -> anyhow::Result<()> {
     let store = ConfigStore::with_discovery(discovery);
     let before = read_config(&workspace)?;
 
-    let Err(err) = store.write_volume_id("volume-123", false) else {
+    let Err(err) = store.write_volume_id("volume-123", false, None) else {
         bail!("a broken automatic candidate must be refused");
     };
     ensure!(
@@ -154,7 +154,7 @@ fn store_writes_a_utf8_selected_path() -> anyhow::Result<()> {
         .build();
     let store = ConfigStore::with_discovery(discovery);
 
-    let written = store.write_volume_id("volume-123", true)?;
+    let written = store.write_volume_id("volume-123", true, None)?;
 
     ensure!(written == selected, "store should write the selected file");
     Ok(())

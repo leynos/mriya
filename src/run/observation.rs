@@ -12,11 +12,12 @@ use crate::{
     backend::Backend,
     bench::{observe::Observation, record::PhaseKind},
     sync::CommandRunner,
+    volume::VolumeBackend,
 };
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend,
+    B: Backend + VolumeBackend,
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {

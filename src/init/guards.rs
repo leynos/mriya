@@ -6,7 +6,7 @@
 use super::{InitError, InitRequest, VolumeIdSource};
 
 /// Refuses any environment-supplied volume ID, even with `--force`.
-pub(super) fn refuse_environment_source<BackendError>(
+pub(crate) fn refuse_environment_source<BackendError>(
     request: &InitRequest,
 ) -> Result<(), InitError<BackendError>>
 where
@@ -32,7 +32,7 @@ where
 /// source, so a caller can claim one without recording a value; that request is
 /// refused whatever `--force` says, because the inconsistency is not a policy
 /// choice the flag can settle.
-pub(super) fn refuse_file_source<BackendError>(
+pub(crate) fn refuse_file_source<BackendError>(
     request: &InitRequest,
 ) -> Result<(), InitError<BackendError>>
 where

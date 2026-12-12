@@ -1,201 +1,367 @@
-//! Executes the marked examples in the user guide.
+//! Loads the marked examples from the user guide and exercises them.
 //!
-//! The documentation style guide requires every tested fence to carry a stable
-//! `tested-example` identifier and to be exercised from the shipped text. This
-//! module is the loader for the user guide: it extracts each marked fence,
-//! rejects a duplicate or unterminated one, and exercises the examples instead
-//! of trusting copied fixtures.
+//! The documentation style guide requires every fenced example in a
+//! user-facing document to carry a `<!-- tested-example: <id> -->` marker and
+//! to be loaded from the published document rather than copied into a fixture.
+//! This suite is that loader: it rejects an unmarked, unterminated or
+//! duplicated example, then checks the TOML examples against the real
+//! configuration types and the shell examples with `bash -n`.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, process::Command};
 
-use anyhow::{Context as _, bail, ensure};
-use mriya::{InitConfig, ScalewayConfig, sync::SyncConfig};
-use ortho_config::MergeComposer;
+use camino::Utf8Path;
+use cap_std::{ambient_authority, fs_utf8::Dir};
+use mriya::ScalewayBackendError;
+#[cfg(unix)]
+use tempfile::TempDir;
 
-/// The user guide as shipped.
-const USER_GUIDE: &str = include_str!("../docs/users-guide.md");
+#[path = "doc_example_support/checks.rs"]
+mod checks;
 
-/// One fenced example preceded by a `tested-example` marker.
-struct Example {
-    /// Stable identifier from the marker comment.
-    identifier: String,
-    /// Language tag after the opening fence.
-    language: String,
-    /// Fence contents, one line per element.
-    body: String,
+use checks::{check_init_example, check_root_level_toml_examples, check_scaleway_example};
+
+/// The user-facing document whose examples are contracted by this suite.
+pub(crate) const USER_GUIDE: &str = "docs/users-guide.md";
+
+/// A fence delimiter: the marker character and its run length.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Delimiter {
+    /// Marker character, either a backtick or a tilde.
+    marker: char,
+    /// Number of markers in the run.
+    length: usize,
 }
 
-/// Returns the identifier when `line` is a tested-example marker.
-fn marker_identifier(line: &str) -> Option<&str> {
-    line.strip_prefix("<!-- tested-example: ")
-        .and_then(|rest| rest.strip_suffix(" -->"))
-}
-
-/// Reads the opening fence, skipping the blank line Markdown requires.
-fn opening_fence<'a, I>(lines: &mut I, identifier: &str) -> anyhow::Result<&'a str>
-where
-    I: Iterator<Item = &'a str>,
-{
-    loop {
-        let candidate = lines
-            .next()
-            .with_context(|| format!("marker {identifier} should be followed by a fence"))?;
-        if !candidate.trim().is_empty() {
-            return Ok(candidate);
-        }
+/// Returns the delimiter when `line` is a fence line.
+fn delimiter(line: &str) -> Option<Delimiter> {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
     }
+    let length = trimmed.chars().take_while(|value| *value == marker).count();
+    (length >= 3).then_some(Delimiter { marker, length })
 }
 
-/// Reads a fenced body until the closing fence.
-fn fenced_body<'a, I>(lines: &mut I, identifier: &str) -> anyhow::Result<String>
-where
-    I: Iterator<Item = &'a str>,
-{
-    let mut body = String::new();
-    for content in lines {
-        if content == "```" {
-            return Ok(body);
+/// Reports whether `line` closes a fence opened with `opening`.
+fn closes(line: &str, opening: Delimiter) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().all(|value| value == opening.marker)
+        && trimmed.chars().count() >= opening.length
+}
+
+/// One marked fenced example from a document.
+#[derive(Debug)]
+pub(crate) struct Fence {
+    /// Stable identifier from the preceding marker.
+    pub(crate) id: String,
+    /// Info string following the opening fence, such as `bash`.
+    pub(crate) language: String,
+    /// Text between the fences.
+    pub(crate) body: String,
+}
+
+/// Reads and parses the marked examples in `path`.
+fn load(path: &Utf8Path) -> Result<Vec<Fence>, String> {
+    let parent = path.parent().unwrap_or_else(|| Utf8Path::new("."));
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{path} has no file name"))?;
+    let dir = Dir::open_ambient_dir(parent, ambient_authority())
+        .map_err(|error| format!("opening {parent}: {error}"))?;
+    let text = dir
+        .read_to_string(name)
+        .map_err(|error| format!("reading {path}: {error}"))?;
+    parse(&text)
+}
+
+/// Parses marked fences out of `text`, rejecting every marker violation.
+fn parse(text: &str) -> Result<Vec<Fence>, String> {
+    let mut fences = Vec::new();
+    let mut ids = BTreeSet::new();
+    let mut pending: Option<String> = None;
+    let mut lines = text.lines().enumerate();
+    while let Some((index, line)) = lines.next() {
+        let line_number = index + 1;
+        if let Some(id) = marker_id(line, line_number, &mut ids)? {
+            if let Some(orphan) = pending.replace(id) {
+                return Err(format!("example {orphan} has a marker but no fence"));
+            }
+            continue;
         }
-        body.push_str(content);
-        body.push('\n');
-    }
-    bail!("unterminated fence for {identifier}")
-}
-
-/// Extracts every marked fence, rejecting duplicates and unterminated fences.
-fn marked_examples(markdown: &str) -> anyhow::Result<Vec<Example>> {
-    let mut examples = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut lines = markdown.lines();
-    while let Some(line) = lines.next() {
-        let Some(identifier) = marker_identifier(line) else {
+        let Some(opening) = delimiter(line) else {
+            if !line.trim().is_empty()
+                && let Some(orphan) = pending.take()
+            {
+                return Err(format!("example {orphan} has a marker but no fence"));
+            }
             continue;
         };
-        ensure!(
-            seen.insert(identifier.to_owned()),
-            "duplicate tested-example identifier {identifier}"
-        );
-        let fence = opening_fence(&mut lines, identifier)?;
-        let language = fence.strip_prefix("```").with_context(|| {
-            format!("marker {identifier} should be followed by a fence, got {fence:?}")
-        })?;
-        let body = fenced_body(&mut lines, identifier)?;
-        examples.push(Example {
-            identifier: identifier.to_owned(),
-            language: language.to_owned(),
-            body,
-        });
+        let trimmed = line.trim_start();
+        let info: String = trimmed.chars().skip(opening.length).collect();
+        let id = pending
+            .take()
+            .ok_or_else(|| format!("line {line_number}: a fence has no tested-example marker"))?;
+        fences.push(read_fence(
+            &mut lines,
+            Opening {
+                delimiter: opening,
+                line: line_number,
+                id,
+                language: info.trim(),
+            },
+        )?);
     }
-    Ok(examples)
-}
-
-/// Finds one marked example by identifier.
-fn example<'a>(examples: &'a [Example], identifier: &str) -> anyhow::Result<&'a Example> {
-    examples
-        .iter()
-        .find(|candidate| candidate.identifier == identifier)
-        .with_context(|| format!("missing tested-example {identifier}"))
-}
-
-/// The documented sync defaults, so a one-key fragment can be merged.
-///
-/// `SyncConfig` derives `Deserialize` without serde defaults; its defaults are
-/// applied by the ortho-config loader from the field attributes. This layer
-/// mirrors those attributes so the guide's fragment can be parsed as the real
-/// configuration type.
-fn sync_defaults() -> serde_json::Value {
-    serde_json::json!({
-        "rsync_bin": "rsync",
-        "ssh_bin": "ssh",
-        "ssh_user": "root",
-        "remote_path": mriya::sync::DEFAULT_REMOTE_PATH,
-        "ssh_batch_mode": true,
-        "ssh_strict_host_key_checking": false,
-        "ssh_known_hosts_file": "/dev/null",
-        "volume_mount_path": mriya::sync::DEFAULT_VOLUME_MOUNT_PATH,
-        "route_build_caches": true,
-        "create_cache_directories": true,
+    pending.map_or(Ok(fences), |id| {
+        Err(format!("example {id} has a marker but no fence"))
     })
 }
 
-/// A configuration whose only invalid field is the blank secret key.
-fn blank_secret_key_config() -> ScalewayConfig {
-    ScalewayConfig {
-        access_key: None,
-        secret_key: String::new(),
-        default_organization_id: None,
-        default_project_id: String::from("project"),
-        default_zone: String::from("fr-par-1"),
-        default_instance_type: String::from("DEV1-S"),
-        default_image: String::from("ubuntu"),
-        default_architecture: String::from("x86_64"),
-        boot_volume_type: None,
-        boot_volume_size_gb: None,
-        default_volume_id: None,
-        cloud_init_user_data: None,
-        cloud_init_user_data_file: None,
+/// Returns the identifier on a marker line, recording it as seen.
+fn marker_id(
+    line: &str,
+    line_number: usize,
+    ids: &mut BTreeSet<String>,
+) -> Result<Option<String>, String> {
+    let Some(rest) = line.trim().strip_prefix("<!-- tested-example:") else {
+        return Ok(None);
+    };
+    let Some(closed) = rest.trim().strip_suffix("-->") else {
+        return Err(format!(
+            "line {line_number}: the marker is missing its closing -->"
+        ));
+    };
+    let id = closed.trim().to_owned();
+    if id.is_empty() {
+        return Err(format!("line {line_number}: the marker has no identifier"));
+    }
+    if !ids.insert(id.clone()) {
+        return Err(format!("line {line_number}: duplicate identifier {id}"));
+    }
+    Ok(Some(id))
+}
+
+/// Where a fence opened, and the example it belongs to.
+struct Opening<'a> {
+    /// Delimiter that must close it.
+    delimiter: Delimiter,
+    /// Line number of the opening fence.
+    line: usize,
+    /// Identifier from the marker.
+    id: String,
+    /// Info string following the opening fence, such as `bash`.
+    language: &'a str,
+}
+
+/// Reads one fence body after its opening line.
+fn read_fence(
+    lines: &mut std::iter::Enumerate<std::str::Lines<'_>>,
+    opening: Opening<'_>,
+) -> Result<Fence, String> {
+    let mut body = String::new();
+    for (_, line) in lines.by_ref() {
+        if closes(line, opening.delimiter) {
+            return Ok(Fence {
+                id: opening.id,
+                language: opening.language.to_owned(),
+                body,
+            });
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    Err(format!(
+        "line {}: example {} is unterminated",
+        opening.line, opening.id
+    ))
+}
+
+/// Loads the user-guide examples, reporting the reason they cannot load.
+pub(crate) fn user_guide_examples() -> Result<Vec<Fence>, String> {
+    load(Utf8Path::new(USER_GUIDE))
+}
+
+#[test]
+fn every_user_guide_fence_is_marked_and_unique() {
+    let fences = user_guide_examples().expect("the user guide examples should load");
+    assert!(
+        fences.len() >= 13,
+        "the guide should still carry its examples, found {}",
+        fences.len()
+    );
+    for fence in &fences {
+        assert!(
+            !fence.body.trim().is_empty(),
+            "example {} should not be empty",
+            fence.id
+        );
+    }
+}
+
+/// Parses one TOML fence, naming the example on failure.
+fn parse_toml_fence(fence: &Fence) -> toml::Value {
+    match toml::from_str(&fence.body) {
+        Ok(value) => value,
+        Err(error) => panic!("example {} is not TOML: {error}", fence.id),
+    }
+}
+
+/// Checks the `[init]` table of one example and returns its match count.
+fn check_init_table(fence: &Fence, init: &toml::map::Map<String, toml::Value>) -> usize {
+    match check_init_example(fence, init) {
+        Ok(found) => usize::from(found),
+        Err(error) => panic!("example {}: {error}", fence.id),
+    }
+}
+
+/// Checks the `[scaleway]` table of one example and returns its match count.
+fn check_scaleway_table(fence: &Fence, scaleway: &toml::map::Map<String, toml::Value>) -> usize {
+    match check_scaleway_example(fence, scaleway) {
+        Ok(found) => usize::from(found),
+        Err(error) => panic!("example {}: {error}", fence.id),
     }
 }
 
 #[test]
-fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
-    let examples = marked_examples(USER_GUIDE)?;
-    ensure!(
-        !examples.is_empty(),
-        "the guide should carry marked examples"
+fn user_guide_toml_examples_match_the_configuration_types() {
+    let mut toml_examples = 0;
+    let examples = user_guide_examples().expect("the user guide examples should load");
+    for fence in examples.iter().filter(|fence| fence.language == "toml") {
+        toml_examples += 1;
+        let value = parse_toml_fence(fence);
+        if let Some(init) = value.get("init").and_then(toml::Value::as_table) {
+            check_init_table(fence, init);
+        }
+        if let Some(scaleway) = value.get("scaleway").and_then(toml::Value::as_table) {
+            check_scaleway_table(fence, scaleway);
+        }
+    }
+    assert!(
+        toml_examples >= 3,
+        "expected the guide's TOML examples, found {toml_examples}"
     );
 
-    let missing = example(&examples, "users-config-missing-field")?;
-    ensure!(
-        missing.language == "text",
-        "the missing-field example should be text, got {:?}",
-        missing.language
+    // Root-level examples carry no table, so each is checked against the
+    // production type that reads it, merged over that type's documented
+    // defaults as the loader does.
+    check_root_level_toml_examples(&examples).expect("the root-level examples should match");
+}
+
+#[test]
+fn user_guide_shell_examples_are_syntactically_valid() {
+    // The recovery example uses `<placeholder>` arguments, which are not
+    // valid shell; `the_recovery_example_matches_the_error_message` ties it to
+    // the command the implementation prints instead.
+    let examples = user_guide_examples().expect("the user guide examples should load");
+    for fence in examples
+        .iter()
+        .filter(|fence| matches!(fence.language.as_str(), "bash" | "sh"))
+    {
+        let status = match Command::new("bash")
+            .arg("-n")
+            .arg("-c")
+            .arg(&fence.body)
+            .status()
+        {
+            Ok(status) => status,
+            Err(error) => panic!("running bash -n for {}: {error}", fence.id),
+        };
+        assert!(status.success(), "example {} is not valid shell", fence.id);
+    }
+}
+
+#[test]
+fn the_recovery_example_matches_the_error_message() {
+    let fences = user_guide_examples().expect("the user guide examples should load");
+    let recovery = fences
+        .iter()
+        .find(|fence| fence.id == "users-guide-detach-recovery")
+        .expect("the recovery example should exist");
+    assert!(
+        recovery.body.contains("scw instance server detach-volume"),
+        "{}",
+        recovery.body
     );
-    let Err(err) = blank_secret_key_config().validate() else {
-        bail!("a blank secret key should fail validation");
+
+    let error = ScalewayBackendError::VolumeDetachRetainsServer {
+        volume_id: String::from("vol-1"),
+        instance_id: String::from("srv-1"),
+        zone: String::from("fr-par-1"),
+        message: String::from("detach rejected"),
     };
-    ensure!(
-        err.to_string().trim().ends_with(missing.body.trim()),
-        "the rendered error should end with the documented guidance: doc={:?} rendered={:?}",
-        missing.body.trim(),
-        err.to_string().trim()
+    let rendered = error.to_string();
+    // The documented command, with its placeholders filled in, must appear
+    // verbatim in the error; a swapped or missing argument would not match.
+    let joined = recovery.body.replace("\\\n", " ");
+    let normalized = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+    let documented = normalized
+        .replace("<instance>", "srv-1")
+        .replace("<volume>", "vol-1")
+        .replace("<zone>", "fr-par-1");
+    assert!(
+        rendered.contains(&documented),
+        "documented command {documented:?} not found in {rendered}"
     );
+}
 
-    let size = example(&examples, "users-init-volume-size")?;
-    ensure!(
-        size.language == "toml",
-        "the volume-size example should be TOML, got {:?}",
-        size.language
-    );
-    let config: InitConfig =
-        ortho_config::toml::from_str(&size.body).context("the example should parse as TOML")?;
-    ensure!(
-        config.volume_size_gb == 50,
-        "the example should request 50 GiB, got {}",
-        config.volume_size_gb
-    );
-    ensure!(
-        config.validate().is_ok(),
-        "the documented size should validate"
-    );
+/// Runs the published `mriya` commands through the real binary.
+///
+/// The environment has no Scaleway credentials and a missing configuration
+/// path, so each command stops at configuration validation. That still proves
+/// the documented options and subcommands are accepted by the parser, which a
+/// syntax check alone cannot.
+///
+/// This case links the binary into a capability directory and builds a POSIX
+/// `PATH`, so it is Unix-only. The remaining tests still load every fence and
+/// check its syntax on any platform.
+#[cfg(unix)]
+#[test]
+fn user_guide_mriya_examples_are_accepted_by_the_cli() {
+    let binary = env!("CARGO_BIN_EXE_mriya");
+    let temp = TempDir::new().expect("a temp dir should be available");
+    let root = Utf8Path::from_path(temp.path()).expect("the temp path should be UTF-8");
+    // A capability directory cannot link to a target outside its sandbox, so
+    // the test creates the link through the host API.
+    std::os::unix::fs::symlink(binary, temp.path().join("mriya"))
+        .expect("the mriya binary should link into the temp dir");
+    let path = format!("{root}:/usr/bin:/bin");
+    let config = temp.path().join("missing-mriya.toml");
 
-    let known_hosts = example(&examples, "ssh-known-hosts-quoted-path")?;
-    ensure!(
-        known_hosts.language == "toml",
-        "the known-hosts example should be TOML, got {:?}",
-        known_hosts.language
-    );
-    let layer: serde_json::Value = ortho_config::toml::from_str(&known_hosts.body)
-        .context("the known-hosts example should parse as TOML")?;
-    let mut composer = MergeComposer::new();
-    composer.push_defaults(sync_defaults());
-    composer.push_file(layer, None);
-    let sync = SyncConfig::merge_from_layers(composer.layers())
-        .context("the known-hosts fragment should merge over the sync defaults")?;
-    ensure!(
-        sync.ssh_known_hosts_file == "\"/home/me/known hosts/mriya_known_hosts\"",
-        "the example should keep the inner quotes OpenSSH needs, got {:?}",
-        sync.ssh_known_hosts_file
-    );
-    Ok(())
+    let examples = user_guide_examples().expect("the user guide examples should load");
+    for fence in examples
+        .iter()
+        .filter(|fence| fence.language == "bash" && fence.body.trim_start().starts_with("mriya "))
+    {
+        let output = match Command::new("bash")
+            .arg("-c")
+            .arg(&fence.body)
+            .env_clear()
+            .env("PATH", &path)
+            .env("HOME", temp.path())
+            .env("MRIYA_CONFIG_PATH", &config)
+            .output()
+        {
+            Ok(output) => output,
+            Err(error) => panic!("running example {}: {error}", fence.id),
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_ne!(
+            output.status.code(),
+            Some(2),
+            "example {} was rejected by the CLI: {stderr}",
+            fence.id
+        );
+        for marker in [
+            "unexpected argument",
+            "unrecognized subcommand",
+            "invalid value",
+        ] {
+            assert!(
+                !stderr.contains(marker),
+                "example {} was rejected by the CLI: {stderr}",
+                fence.id
+            );
+        }
+    }
 }

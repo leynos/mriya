@@ -66,7 +66,7 @@ fn validate_selected_path_reports_a_vanished_file(
     let fixture = config_fixture?;
     fixture
         .store
-        .write_volume_id("vol-123", true)
+        .write_volume_id("vol-123", true, None)
         .context("seed the selected file")?;
     let directory = fixture
         .path

@@ -5,7 +5,11 @@
 //! through the scripted backend so they assert the phases and the error the
 //! caller actually receives.
 
-use super::*;
+use std::sync::Arc;
+
+use mriya::bench::{observe::RecordingObserver, record::PhaseKind};
+
+use super::support::*;
 
 #[test]
 fn a_teardown_failure_keeps_the_workload_status_visible() {

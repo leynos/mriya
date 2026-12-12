@@ -1,7 +1,10 @@
 //! BDD step definitions for cache-volume mounting and for the ordering of the
-//! mount, cloud-init, sync, and remote command invocations.
+//! mount, cloud-init, sync, remote command and unmount invocations.
 
-use mriya::test_support::CommandInvocation;
+use mriya::{
+    cache_device::{CacheDeviceStatus, parse_report},
+    test_support::CommandInvocation,
+};
 use rstest_bdd_macros::{given, then};
 
 use super::{
@@ -9,9 +12,11 @@ use super::{
     test_helpers::{RunContext, RunContextResult},
 };
 
-/// Scripted exit status for an SSH mount command that fails outright, for
-/// example because the mount point cannot be created.
+/// Scripted exit status for an SSH mount command that fails outright.
 const MOUNT_FAILURE_EXIT_CODE: i32 = 32;
+
+/// A verified mount report, as the mount script prints it.
+const VERIFIED_REPORT: &str = "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb PATH=/mriya\n";
 
 // The mount SSH call runs before sync and the remote command, so its scripted
 // response must be queued ahead of theirs.
@@ -20,7 +25,7 @@ fn mount_command_succeeds(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
     let run_context = run_context_result?;
-    run_context.runner.push_success();
+    run_context.runner.push_output(Some(0), VERIFIED_REPORT, "");
     Ok(Ok(run_context))
 }
 
@@ -71,11 +76,13 @@ fn mount_command_cannot_start(
 
 /// Classification of a recorded runner invocation by its role in a run.
 #[derive(Debug, PartialEq, Eq)]
-enum InvocationRole {
+pub(super) enum InvocationRole {
     /// The authenticated SSH readiness probe.
     Probe,
     Mount,
+    CacheDirectories,
     Rsync,
+    Unmount,
     /// An SSH call running the scenario's requested command.
     RemoteCommand,
     /// Any other SSH call, such as a cloud-init readiness poll.
@@ -95,34 +102,90 @@ fn last_arg(invocation: &CommandInvocation) -> Option<String> {
 /// Matching the payload rather than "anything that is not the mount" is what
 /// makes the ordering assertions meaningful: a run that skipped the remote
 /// command would otherwise still produce an `OtherSsh` tail and pass.
-fn classify_invocation(
+/// Reports whether this invocation runs SSH, directly or through `timeout`.
+fn is_ssh_invocation(invocation: &CommandInvocation, ssh_bin: &str) -> bool {
+    invocation.program == ssh_bin
+        || (invocation.program == "timeout" && invocation.args.iter().any(|arg| arg == ssh_bin))
+}
+
+pub(super) fn classify_invocation(
     invocation: &CommandInvocation,
     ssh_bin: &str,
     command: &str,
 ) -> InvocationRole {
-    if invocation.program != ssh_bin {
+    if !is_ssh_invocation(invocation, ssh_bin) {
         return InvocationRole::Rsync;
     }
     let Some(payload) = last_arg(invocation) else {
         return InvocationRole::OtherSsh;
     };
-    if payload == "true" {
-        InvocationRole::Probe
-    } else if payload.contains("mount /dev/vdb") {
-        InvocationRole::Mount
-    } else if payload.contains(command) {
-        InvocationRole::RemoteCommand
-    } else {
-        InvocationRole::OtherSsh
+    // Generated scripts end with their own status line, never with the user's
+    // command, so an exact suffix match identifies the command whatever words
+    // it contains. The readiness probe and the bare cloud-init poll are
+    // classified first, because their payloads can also end with the requested
+    // command.
+    early_role((&payload, command))
+        .or_else(|| late_role(&payload))
+        .unwrap_or(InvocationRole::OtherSsh)
+}
+
+/// Classifies the payloads that must be recognized before the command suffix.
+fn early_role((payload, command): (&str, &str)) -> Option<InvocationRole> {
+    if is_probe_payload(payload) {
+        return Some(InvocationRole::Probe);
     }
+    // The cloud-init poll is the bare `boot-finished` test, while the workload
+    // running the same command is wrapped with the working-directory prefix.
+    if is_bare_cloud_init_poll(payload) {
+        return Some(InvocationRole::OtherSsh);
+    }
+    matches_requested_command((payload, command)).then_some(InvocationRole::RemoteCommand)
+}
+
+/// Classifies the mount, unmount and cache-directory payloads.
+fn late_role(payload: &str) -> Option<InvocationRole> {
+    if is_mount_payload(payload) {
+        return Some(InvocationRole::Mount);
+    }
+    if is_unmount_payload(payload) {
+        return Some(InvocationRole::Unmount);
+    }
+    is_cache_directory_payload(payload).then_some(InvocationRole::CacheDirectories)
+}
+
+/// Reports whether the payload is the authenticated readiness probe.
+fn is_probe_payload(payload: &str) -> bool { payload.trim() == "true" }
+
+/// Reports whether the payload is the bare cloud-init completion poll.
+fn is_bare_cloud_init_poll(payload: &str) -> bool {
+    payload.contains("boot-finished") && !payload.contains(" && ")
+}
+
+/// Reports whether the payload runs the scenario's requested command.
+fn matches_requested_command((payload, command): (&str, &str)) -> bool {
+    payload.trim_end().ends_with(command.trim_end())
+}
+
+/// Reports whether the payload is the verified-mount script.
+fn is_mount_payload(payload: &str) -> bool { payload.contains("mount -o defaults") }
+
+/// Reports whether the payload is the cache unmount script.
+fn is_unmount_payload(payload: &str) -> bool { payload.contains("MRIYA_CACHE_STATUS=unmounted") }
+
+/// Reports whether `payload` is the automatic cache-directory command.
+///
+/// The production command names cache subdirectories that no ordinary build
+/// command uses; a requested command such as `mkdir -p /mriya/cargo` is
+/// matched as the remote command first and never reaches this check.
+fn is_cache_directory_payload(payload: &str) -> bool {
+    payload.contains("sudo mkdir -p")
+        && (payload.contains("/rustup") || payload.contains("/pnpm/store"))
 }
 
 /// Classifies every recorded invocation for the scenario's requested command.
-///
-/// Fails when the scenario never went through the `when` step, because without
-/// a command there is no way to tell the remote call from a readiness poll and
-/// any ordering assertion would be vacuous.
-fn classify_invocations(run_context: &RunContext) -> Result<Vec<InvocationRole>, StepError> {
+pub(super) fn classify_invocations(
+    run_context: &RunContext,
+) -> Result<Vec<InvocationRole>, StepError> {
     let ssh_bin = run_context.sync_config.ssh_bin.as_str();
     let Some(command) = run_context.requested_command.as_deref() else {
         return Err(StepError::Assertion(String::from(
@@ -137,80 +200,117 @@ fn classify_invocations(run_context: &RunContext) -> Result<Vec<InvocationRole>,
         .collect())
 }
 
+/// Returns the position of `wanted` in `roles`.
+fn position(roles: &[InvocationRole], wanted: &InvocationRole) -> Option<usize> {
+    roles.iter().position(|role| role == wanted)
+}
+
+/// Reports whether every cache-directory call sits between mount and rsync.
+fn directories_are_ordered(roles: &[InvocationRole], mount: usize, rsync: usize) -> bool {
+    roles
+        .iter()
+        .enumerate()
+        .filter(|(_, role)| **role == InvocationRole::CacheDirectories)
+        .all(|(index, _)| mount < index && index < rsync)
+}
+
 #[then("the cache volume is mounted before files are synced")]
 fn mount_precedes_sync(run_context_result: &RunContextResult) -> Result<(), StepError> {
     let roles = classify_invocations(context(run_context_result)?)?;
-    if roles
-        == [
-            InvocationRole::Probe,
-            InvocationRole::Mount,
-            InvocationRole::Rsync,
-            InvocationRole::RemoteCommand,
-        ]
-    {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected the probe, mount, rsync and requested remote command in that order, \
-             got {roles:?}"
-        )))
-    }
-}
+    let mount = position(&roles, &InvocationRole::Mount)
+        .ok_or_else(|| StepError::Assertion(format!("missing mount invocation: {roles:?}")))?;
+    let rsync = position(&roles, &InvocationRole::Rsync)
+        .ok_or_else(|| StepError::Assertion(format!("missing rsync invocation: {roles:?}")))?;
+    let remote = position(&roles, &InvocationRole::RemoteCommand).ok_or_else(|| {
+        StepError::Assertion(format!("missing remote command invocation: {roles:?}"))
+    })?;
 
-#[then("files are still synced and the remote command still runs after the failed mount")]
-fn sync_and_run_follow_failed_mount(
-    run_context_result: &RunContextResult,
-) -> Result<(), StepError> {
-    let roles = classify_invocations(context(run_context_result)?)?;
-    // The probe authenticates first and the mount runs second, so the mount's
-    // scripted failure cannot be mistaken for the sync's. Without this, a run
-    // that skipped the mount entirely would satisfy the ordering assertion
-    // with the failure going to rsync.
-    if roles.first() != Some(&InvocationRole::Probe) || roles.get(1) != Some(&InvocationRole::Mount)
-    {
+    if !(mount < rsync && rsync < remote) {
         return Err(StepError::Assertion(format!(
-            "expected the probe and then the failed mount, got {roles:?}"
+            "expected mount, rsync, requested remote command in that order, got {roles:?}"
         )));
     }
-    mount_precedes_sync(run_context_result)
-}
-
-#[then("the SSH invocations run two authentication probes before mounting")]
-fn authentication_probes_precede_mount(
-    run_context_result: &RunContextResult,
-) -> Result<(), StepError> {
-    let roles = classify_invocations(context(run_context_result)?)?;
-    if roles
-        == [
-            InvocationRole::Probe,
-            InvocationRole::Probe,
-            InvocationRole::Probe,
-            InvocationRole::Mount,
-            InvocationRole::Rsync,
-            InvocationRole::RemoteCommand,
-        ]
-    {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected two failed probes, a successful probe, then mount, rsync and the \
-             requested remote command, got {roles:?}"
-        )))
-    }
-}
-
-#[then("no files are synced and no remote command runs")]
-fn no_sync_or_remote_work(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let roles = classify_invocations(context(run_context_result)?)?;
-    let ran_remote_work = roles
-        .iter()
-        .any(|role| matches!(role, InvocationRole::Rsync | InvocationRole::RemoteCommand));
-    if ran_remote_work {
+    if !directories_are_ordered(&roles, mount, rsync) {
         return Err(StepError::Assertion(format!(
-            "expected no sync or remote command, got {roles:?}"
+            "expected cache directories between mount and rsync, got {roles:?}"
         )));
     }
     Ok(())
+}
+
+#[then("the run stops before syncing when the cache cannot be verified")]
+fn run_stops_before_sync(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let roles = classify_invocations(context(run_context_result)?)?;
+    let mount = position(&roles, &InvocationRole::Mount)
+        .ok_or_else(|| StepError::Assertion(format!("missing mount invocation: {roles:?}")))?;
+    if roles
+        .iter()
+        .take(mount)
+        .any(|role| !matches!(role, InvocationRole::Probe))
+    {
+        return Err(StepError::Assertion(format!(
+            "expected the failed mount to run first, got {roles:?}"
+        )));
+    }
+    if roles.contains(&InvocationRole::Rsync) || roles.contains(&InvocationRole::RemoteCommand) {
+        return Err(StepError::Assertion(format!(
+            "a refused cache must stop before rsync and the remote command, got {roles:?}"
+        )));
+    }
+    Ok(())
+}
+
+#[then("the cache is unmounted before teardown")]
+fn unmount_after_remote_command(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let roles = classify_invocations(run_context)?;
+    let remote = position(&roles, &InvocationRole::RemoteCommand).ok_or_else(|| {
+        StepError::Assertion(format!("missing remote command invocation: {roles:?}"))
+    })?;
+    let unmount = position(&roles, &InvocationRole::Unmount)
+        .ok_or_else(|| StepError::Assertion(format!("missing unmount invocation: {roles:?}")))?;
+    let events = run_context
+        .event_log
+        .lock()
+        .map_err(|error| StepError::Assertion(format!("event log poisoned: {error}")))?;
+    let teardown = events
+        .iter()
+        .position(|event| event == "teardown")
+        .ok_or_else(|| StepError::Assertion(format!("missing teardown event: {events:?}")))?;
+    // The runner records one event per invocation and the backend records only
+    // `teardown`, so the unmount call's event is the entry at the unmount
+    // invocation's ordinal among the runner's events. This ties the ordering
+    // evidence to the same call whose result is checked below; a workload that
+    // merely mentions `umount` records the same event name at another call.
+    let unmount_event = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event.as_str() != "teardown")
+        .nth(unmount)
+        .map(|(index, _)| index)
+        .ok_or_else(|| StepError::Assertion(format!("missing unmount event: {events:?}")))?;
+    // A failed unmount reports its own status, so a recorded call alone is not
+    // evidence that the cache was flushed. Read the report with the production
+    // parser: a truncated or contradictory status must not count as success.
+    let invocations = run_context.runner.invocations();
+    let unmount_succeeded = invocations.get(unmount).is_some_and(|invocation| {
+        invocation.exit_code == Some(0)
+            && parse_report(&invocation.stdout)
+                .is_ok_and(|report| report.status() == &CacheDeviceStatus::Unmounted)
+    });
+    let ordered = unmount > remote && unmount_event < teardown;
+    if ordered && unmount_succeeded {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            concat!(
+                "expected remote command, unmount, teardown order with a ",
+                "verified unmount; roles {roles:?}, events {events:?}"
+            ),
+            roles = roles,
+            events = events,
+        )))
+    }
 }
 
 /// Reports whether this SSH invocation is a cloud-init readiness poll.
@@ -228,45 +328,46 @@ fn cloud_init_checked_before_remote_command(
         .runner
         .invocations()
         .into_iter()
-        .filter(|invocation| invocation.program == ssh_bin)
+        .filter(|invocation| is_ssh_invocation(invocation, ssh_bin))
         .collect::<Vec<_>>();
-
-    if ssh_invocations.len() < 2 {
-        return Err(StepError::Assertion(format!(
-            "expected at least 2 ssh invocations, got {}",
-            ssh_invocations.len()
-        )));
-    }
 
     let cloud_init_index = ssh_invocations.iter().position(is_cloud_init_check);
 
-    // The remote command is the final SSH call in the run. Classifying it by
-    // its payload, rather than by position alone, fails a run that ends on a
-    // readiness poll or a mount instead of the command the scenario requested.
-    let Some(last) = ssh_invocations.last() else {
-        return Err(StepError::Assertion(String::from(
-            "expected an ssh invocation",
-        )));
-    };
     let Some(command) = run_context.requested_command.as_deref() else {
         return Err(StepError::Assertion(String::from(
             "the scenario never requested a remote command",
         )));
     };
-    let last_role = classify_invocation(last, ssh_bin, command);
-    let last_index = ssh_invocations.len() - 1;
+    let remote_index = ssh_invocations
+        .iter()
+        .position(|invocation| {
+            classify_invocation(invocation, ssh_bin, command) == InvocationRole::RemoteCommand
+        })
+        .ok_or_else(|| StepError::Assertion(String::from("missing remote command invocation")))?;
 
     match cloud_init_index {
-        Some(check_index)
-            if check_index < last_index && last_role == InvocationRole::RemoteCommand =>
-        {
-            Ok(())
-        }
-        Some(_) => Err(StepError::Assertion(format!(
-            "expected the cloud-init check before the remote command, got {last_role:?} last"
+        Some(check_index) if check_index < remote_index => Ok(()),
+        Some(_) => Err(StepError::Assertion(String::from(
+            "expected the cloud-init check before the remote command",
         ))),
         None => Err(StepError::Assertion(String::from(
             "missing cloud-init readiness check invocation",
         ))),
+    }
+}
+
+#[then("the teardown detaches the configured cache")]
+fn teardown_detaches_cache(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let expected = run_context.request.volume_id.as_deref().ok_or_else(|| {
+        StepError::Assertion(String::from("the scenario never configured a cache volume"))
+    })?;
+    let actual = run_context.backend.teardown_volume_id();
+    if actual.as_deref() == Some(expected) {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected teardown to detach {expected}, got {actual:?}"
+        )))
     }
 }

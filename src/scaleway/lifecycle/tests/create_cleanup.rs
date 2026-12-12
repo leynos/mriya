@@ -167,9 +167,9 @@ async fn attachment_failures_decide_whether_the_server_is_kept(
         Ok::<_, crate::scaleway::ScalewayBackendError>(
             ScalewayBackend::classify_attachment_failure(
                 &handle,
-                "vol-cache",
+                "11111111-1111-1111-1111-111111111111",
                 ScalewayBackendError::VolumeAttachmentFailed {
-                    volume_id: String::from("vol-cache"),
+                    volume_id: String::from("11111111-1111-1111-1111-111111111111"),
                     instance_id: String::from("id"),
                     status,
                     message: String::from("conflict"),

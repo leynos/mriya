@@ -4,6 +4,7 @@ use rstest_bdd_macros::then;
 
 use super::{
     bdd_steps::StepError,
+    doubles_support::LifecycleEvent,
     test_helpers::{InitContext, InitContextResult, InitFailureKind, InitResult},
 };
 
@@ -48,7 +49,7 @@ fn volume_formatted(init_context_result: &InitContextResult) -> Result<(), StepE
     let init_context = init_context_result
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let expected_path = "/dev/disk/by-id/scsi-0SCW_BSSD_vol-123";
+    let expected_serial = "mriya_serial=volume-vol-123";
     // The authenticated readiness probe runs before the format command, so the
     // format call is identified by its payload rather than by its position.
     let format_command = init_context
@@ -58,11 +59,11 @@ fn volume_formatted(init_context_result: &InitContextResult) -> Result<(), StepE
         .map(|invocation| invocation.command_string())
         .find(|command| command.contains("mkfs.ext4"))
         .ok_or_else(|| StepError::Assertion(String::from("missing mkfs.ext4 invocation")))?;
-    if format_command.contains(expected_path) {
+    if format_command.contains(expected_serial) && format_command.contains("mkfs.ext4") {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "expected mkfs.ext4 command for {expected_path}, got: {format_command}"
+            "expected mkfs.ext4 for {expected_serial}, got: {format_command}"
         )))
     }
 }
@@ -85,7 +86,7 @@ fn volume_not_formatted(init_context_result: &InitContextResult) -> Result<(), S
     Ok(())
 }
 
-fn assert_counter_condition(
+pub(super) fn assert_counter_condition(
     init_context_result: &InitContextResult,
     get_counter: impl FnOnce(&InitContext) -> u32,
     predicate: impl FnOnce(u32) -> bool,
@@ -133,29 +134,27 @@ fn instance_destroyed(init_context_result: &InitContextResult) -> Result<(), Ste
     }
 }
 
-/// Asserts that the init failure message contains every expected fragment.
+/// Asserts that the primary failure names the failed cleanup beside it.
 ///
-/// `description` names the expected diagnostic in the failure report. For
-/// example, one fragment `"teardown also failed"` accepts a message carrying
-/// that note.
-fn assert_init_failure_contains(
+/// A provisioned teardown appends the shared `(teardown also failed: …)` note,
+/// while init's ownership-aware rollback reports `(rollback also failed: …)`.
+/// Both preserve the primary failure and name the secondary one, which is what
+/// the scenario requires.
+fn reports_secondary_failure(message: &str) -> bool {
+    message.contains("teardown also failed") || message.contains("rollback also failed")
+}
+
+#[then("the init error includes a teardown failure note")]
+fn init_error_includes_teardown_note(
     init_context_result: &InitContextResult,
-    expected: &[&str],
-    description: &str,
 ) -> Result<(), StepError> {
     let init_context = init_context_result
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
     match &init_context.outcome {
-        Some(InitResult::Failure(failure))
-            if expected
-                .iter()
-                .all(|fragment| failure.message.contains(fragment)) =>
-        {
-            Ok(())
-        }
+        Some(InitResult::Failure(failure)) if reports_secondary_failure(&failure.message) => Ok(()),
         Some(InitResult::Failure(failure)) => Err(StepError::Assertion(format!(
-            "expected {description}, got: {}",
+            "expected the primary failure to name its failed cleanup, got: {}",
             failure.message
         ))),
         Some(InitResult::Success) => Err(StepError::Assertion(String::from(
@@ -165,25 +164,17 @@ fn assert_init_failure_contains(
     }
 }
 
-#[then("the init error includes a teardown failure note")]
-fn init_error_includes_teardown_note(
-    init_context_result: &InitContextResult,
-) -> Result<(), StepError> {
-    assert_init_failure_contains(
-        init_context_result,
-        &["teardown also failed"],
-        "a teardown failure note",
-    )
-}
-
 /// Returns whether `detach_volume` appears before `destroy` in `events`.
 ///
 /// Checking occurrence alone would accept a teardown that destroys the helper
 /// before detaching the cache, which is exactly the order the scenario must
 /// reject.
-fn detach_precedes_destroy(events: &[&'static str]) -> bool {
-    let position = |name: &str| events.iter().position(|event| *event == name);
-    match (position("detach_volume"), position("destroy")) {
+fn detach_precedes_destroy(events: &[LifecycleEvent]) -> bool {
+    let position = |wanted: LifecycleEvent| events.iter().position(|event| *event == wanted);
+    match (
+        position(LifecycleEvent::DetachVolume),
+        position(LifecycleEvent::Teardown),
+    ) {
         (Some(detach), Some(destroy)) => detach < destroy,
         _ => false,
     }
@@ -207,20 +198,50 @@ fn cache_volume_detached(init_context_result: &InitContextResult) -> Result<(), 
 /// Proves the ordering assertion rejects a destroy-before-detach sequence.
 #[test]
 fn detach_precedes_destroy_rejects_the_reversed_order() {
-    assert!(detach_precedes_destroy(&["detach_volume", "destroy"]));
-    assert!(!detach_precedes_destroy(&["destroy", "detach_volume"]));
-    assert!(!detach_precedes_destroy(&["detach_volume"]));
+    assert!(detach_precedes_destroy(&[
+        LifecycleEvent::DetachVolume,
+        LifecycleEvent::Teardown
+    ]));
+    assert!(!detach_precedes_destroy(&[
+        LifecycleEvent::Teardown,
+        LifecycleEvent::DetachVolume
+    ]));
+    assert!(!detach_precedes_destroy(&[LifecycleEvent::DetachVolume]));
+}
+
+/// Reports whether `message` names the detach stage and its recovery command.
+fn describes_cache_detach_failure(message: &str) -> bool {
+    message.contains("detaching the cache")
+        && message.contains("detach failure")
+        && message.contains("detach-volume")
+}
+
+/// Reports whether `message` carries either accepted detach-failure wording.
+fn reports_cache_detach_failure(message: &str) -> bool {
+    describes_cache_detach_failure(message)
+        || (message.contains("cache detach failed") && message.contains("retained"))
 }
 
 #[then("the init error mentions the cache detach failure")]
 fn init_error_mentions_cache_detach_failure(
     init_context_result: &InitContextResult,
 ) -> Result<(), StepError> {
-    assert_init_failure_contains(
-        init_context_result,
-        &["cache detach failed", "retained"],
-        "a cache detach failure note",
-    )
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    match &init_context.outcome {
+        Some(InitResult::Failure(failure)) if reports_cache_detach_failure(&failure.message) => {
+            Ok(())
+        }
+        Some(InitResult::Failure(failure)) => Err(StepError::Assertion(format!(
+            "expected a cache detach failure note, got: {}",
+            failure.message
+        ))),
+        Some(InitResult::Success) => Err(StepError::Assertion(String::from(
+            "expected failure, got success",
+        ))),
+        None => Err(StepError::Assertion(String::from("missing outcome"))),
+    }
 }
 
 #[then("the instance is retained")]
@@ -229,12 +250,23 @@ fn instance_retained(init_context_result: &InitContextResult) -> Result<(), Step
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
     let events = init_context.backend.events();
-    if events.contains(&"destroy") {
-        Err(StepError::Assertion(format!(
-            "the helper must be retained while its cache is attached, got {events:?}"
-        )))
-    } else {
+    // A teardown attempt is recorded even when it stops at the detach stage.
+    // Retention means the destroy never completed, which is what protects a
+    // cache that may still be attached to the server. The call counter is
+    // checked too, because a direct destroy attempt records no completion
+    // event and would otherwise slip past this assertion.
+    let destroy_calls = init_context.backend.destroy_calls();
+    if destroy_calls == 0 && !events.contains(&LifecycleEvent::TeardownCompleted) {
         Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            concat!(
+                "the helper must be retained while its cache is attached, ",
+                "got {destroy_calls} destroy call(s) and {events:?}"
+            ),
+            destroy_calls = destroy_calls,
+            events = events,
+        )))
     }
 }
 
@@ -275,3 +307,27 @@ fn parse_failure_kind(kind: &str) -> Result<InitFailureKind, StepError> {
 }
 // weave: run 'weave explain tests/init/bdd_steps.rs' for per-hunk detail, 'weave check' to verify
 // your resolution
+
+/// The retained-volume diagnostic names the volume and its recovery command.
+#[then("the init error names the retained volume")]
+fn init_error_names_retained_volume(
+    init_context_result: &InitContextResult,
+) -> Result<(), StepError> {
+    let init_context = init_context_result
+        .as_ref()
+        .map_err(|err| StepError::Assertion(err.to_string()))?;
+    let Some(InitResult::Failure(ref failure)) = init_context.outcome else {
+        return Err(StepError::Assertion(String::from(
+            "expected a failure outcome",
+        )));
+    };
+    for expected in ["vol-123", "scw block volume delete"] {
+        if !failure.message.contains(expected) {
+            return Err(StepError::Assertion(format!(
+                "`{expected}` should appear in the retained-volume error: {}",
+                failure.message
+            )));
+        }
+    }
+    Ok(())
+}

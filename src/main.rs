@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 //! CLI entry point for Mriya.
 //!
 //! This binary provisions a short-lived Scaleway instance, synchronizes the
@@ -47,12 +49,14 @@ use mriya::{
 use test_backdoors::{run_fake_outcome, select_fake_outcome};
 
 mod cli_args;
+mod cli_report;
 #[cfg(test)]
 mod main_request_tests;
 #[cfg(test)]
 mod main_tests;
 
 use cli_args::{parse_override, render_remote_command, validate_command_args};
+use cli_report::report_error;
 
 /// Failure modes of a CLI invocation, each rendered as one line on stderr.
 ///
@@ -249,6 +253,10 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
     let outcome = orchestrator.execute(&request).await?;
 
+    if let Some(warning) = outcome.warning.as_deref() {
+        writeln!(io::stderr(), "warning: {warning}").ok();
+    }
+
     writeln!(
         io::stdout(),
         "created cache volume {} and updated {}",
@@ -373,20 +381,6 @@ fn resolve_cloud_init_for_run_with(
         }
     })
 }
-
-/// Writes `err` to standard error.
-///
-/// For example, a configuration failure appears on stderr as one line and the
-/// process then exits 1, so a script can detect the failure from the status.
-fn report_error(err: &CliError) { write_error(io::stderr(), err); }
-
-/// Writes `err` as a single line to `target`, ignoring write failures so a
-/// closed stream cannot mask the original error.
-///
-/// For example, writing to an open buffer appends `"<message>\n"`, while a
-/// writer that fails consumes the error instead of panicking, so the caller
-/// still reports the original failure and exits 1.
-fn write_error(mut target: impl Write, err: &CliError) { writeln!(target, "{err}").ok(); }
 
 #[cfg(test)]
 type RunHook =

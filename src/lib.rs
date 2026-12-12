@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 //! Core library for the Mriya remote execution tool.
 //!
 //! The crate exposes a backend abstraction for provisioning short‑lived
@@ -8,6 +10,7 @@ pub mod backend;
 pub mod bench;
 pub mod boot_volume;
 mod bootstrap;
+pub mod cache_device;
 pub mod cloud_init;
 pub mod config;
 pub mod config_store;
@@ -16,7 +19,6 @@ pub mod init;
 mod config_diagnostics;
 mod init_composition;
 pub mod janitor;
-mod provisioned;
 pub mod provisioning;
 pub mod readiness;
 pub mod run;
@@ -91,4 +93,13 @@ pub use sync::{
     SyncError,
     Syncer,
 };
-pub use volume::{VolumeBackend, VolumeHandle, VolumeRequest};
+pub use volume::{
+    TeardownFailure,
+    TeardownStage,
+    VolumeBackend,
+    VolumeHandle,
+    VolumeRequest,
+    VolumeState,
+    VolumeStatus,
+    VolumeTier,
+};

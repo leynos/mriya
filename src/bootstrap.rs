@@ -1,12 +1,12 @@
 //! The shared bootstrap readiness sequence for `run` and `init`.
 //!
-//! Both workflows start one budget, wait for the backend's TCP readiness, and
-//! authenticate as the configured user with whatever remains. The teardown
-//! policy belongs to each workflow's provisioned scope; this module keeps the
-//! budget, the retry hand-off and the detach-failure wording identical for
-//! both.
-
-use std::fmt::Display;
+//! Both workflows start one budget, wait for the backend's TCP readiness,
+//! authenticate as the configured user with whatever remains, and — on any
+//! failure — detach a configured cache volume before tearing the instance
+//! down. A failed detach retains the instance and reports that detachment
+//! could not be confirmed, because deleting an instance can delete an attached
+//! volume. Keeping this in one unit makes the budget, the retry hand-off and
+//! the teardown policy identical for both workflows.
 
 use mockable::Env;
 
@@ -102,18 +102,4 @@ where
             failure: BootstrapFailure::Authentication(source),
         }),
     }
-}
-
-/// Describes a failed cache detach that left the instance running.
-///
-/// One helper owns the wording. The provider error is preserved so an operator
-/// can check the actual state before retrying cleanup.
-pub(crate) fn detach_failure_note(err: &impl Display) -> String {
-    format!(
-        concat!(
-            " (cache detach failed: {err}; the instance was retained because ",
-            "detachment could not be confirmed)"
-        ),
-        err = err
-    )
 }
