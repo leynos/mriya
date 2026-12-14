@@ -180,38 +180,18 @@ where
                 .run_remote_with_env(networking, remote_command, self.env.as_ref())
         });
         let finished_at = self.clock.now_rfc3339();
-        match result {
-            Ok(output) => {
-                if let Some(active) = recorder {
-                    // A wrapper sentinel is not a status the workload
-                    // reported, so it is recorded as a reason instead.
-                    let (exit_code, error) = invocation_status(output.wrapper, output.exit_code);
-                    let invocation = active.single_invocation(InvocationTiming {
-                        started_at,
-                        finished_at,
-                        exit_code,
-                        error,
-                    });
-                    active.record_invocation(invocation);
-                }
-                Ok(output)
-            }
-            Err(err) => {
-                if let Some(active) = recorder {
-                    let invocation = active.single_invocation(InvocationTiming {
-                        started_at,
-                        finished_at,
-                        exit_code: None,
-                        error: Some(crate::run::error::sync_problem(&err)),
-                    });
-                    active.record_invocation(invocation);
-                }
-                Err(RunError::Remote {
-                    message: err.to_string(),
-                    source: err,
-                })
-            }
-        }
+        record_remote_invocation(
+            &InvocationTimes {
+                started_at: &started_at,
+                finished_at: &finished_at,
+            },
+            &result,
+            recorder,
+        );
+        result.map_err(|err| RunError::Remote {
+            message: err.to_string(),
+            source: err,
+        })
     }
 
     /// Polls for cloud-init's `boot-finished` marker until it appears or the
@@ -291,4 +271,40 @@ where
 
         Err(CloudInitFailure::Timeout)
     }
+}
+
+/// The RFC 3339 timestamps a recorded invocation carries.
+struct InvocationTimes<'a> {
+    /// When the remote call started.
+    started_at: &'a str,
+    /// When it finished.
+    finished_at: &'a str,
+}
+
+/// Records one remote invocation, success or failure, for the manifest.
+///
+/// A wrapper sentinel is not a status the workload reported, so it is recorded
+/// as a reason instead of an exit code.
+fn record_remote_invocation(
+    times: &InvocationTimes<'_>,
+    result: &Result<RemoteCommandOutput, SyncError>,
+    recorder: Option<&mut RunRecorder<'_>>,
+) {
+    let Some(active) = recorder else {
+        return;
+    };
+    let (exit_code, error) = match result {
+        Ok(output) => {
+            let (exit_code, error) = invocation_status(output.wrapper, output.exit_code);
+            (exit_code, error)
+        }
+        Err(err) => (None, Some(crate::run::error::sync_problem(err))),
+    };
+    let invocation = active.single_invocation(InvocationTiming {
+        started_at: times.started_at.to_owned(),
+        finished_at: times.finished_at.to_owned(),
+        exit_code,
+        error,
+    });
+    active.record_invocation(invocation);
 }

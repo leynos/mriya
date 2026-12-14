@@ -10,6 +10,7 @@ use std::{fmt::Display, sync::Arc, time::Duration};
 mod builder;
 mod compare;
 mod compare_finish;
+mod compare_invocation;
 mod compare_prepare;
 mod compare_support;
 mod compare_teardown;
