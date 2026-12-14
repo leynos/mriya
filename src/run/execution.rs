@@ -36,13 +36,8 @@ where
         source: &Utf8Path,
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        self.execute_inputs(&RunInputs {
-            request,
-            source,
-            remote_command,
-            staged: false,
-        })
-        .await
+        self.execute_inputs(&unstaged_inputs(request, source, remote_command))
+            .await
     }
 
     /// Runs the workflow from an explicit [`RunInputs`].
@@ -89,13 +84,8 @@ where
         source: &Utf8Path,
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
-        self.execute_observed_inputs(&RunInputs {
-            request,
-            source,
-            remote_command,
-            staged: false,
-        })
-        .await
+        self.execute_observed_inputs(&unstaged_inputs(request, source, remote_command))
+            .await
     }
 
     /// Runs the workflow from an explicit [`RunInputs`].
@@ -246,5 +236,23 @@ where
                 })
             }
         }
+    }
+}
+
+/// Groups an unwrapped run request into the inputs the phases need.
+///
+/// A caller that stages nothing passes the request directly; both convenience
+/// entry points build the same input value, so they cannot disagree about the
+/// `staged` flag.
+const fn unstaged_inputs<'a>(
+    request: &'a crate::backend::InstanceRequest,
+    source: &'a Utf8Path,
+    remote_command: &'a str,
+) -> RunInputs<'a> {
+    RunInputs {
+        request,
+        source,
+        remote_command,
+        staged: false,
     }
 }

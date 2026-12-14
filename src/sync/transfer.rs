@@ -34,6 +34,42 @@ impl RsyncFilter {
     }
 }
 
+/// Which tree policy one transfer applies.
+#[derive(Clone, Copy)]
+pub(super) enum RsyncTree<'a> {
+    /// A working tree, filtered by its `.gitignore` files.
+    Working(&'a Utf8Path, &'a SyncDestination),
+    /// A staged tree sent exactly as recorded.
+    Staged(&'a Utf8Path, &'a SyncDestination),
+}
+
+impl<'a> RsyncTree<'a> {
+    /// Names a working tree to send through its `.gitignore` filter.
+    #[must_use]
+    pub(super) const fn working(source: &'a Utf8Path, destination: &'a SyncDestination) -> Self {
+        Self::Working(source, destination)
+    }
+
+    /// Names a staged tree to send exactly, without re-applying the filter.
+    #[must_use]
+    pub(super) const fn staged(source: &'a Utf8Path, destination: &'a SyncDestination) -> Self {
+        Self::Staged(source, destination)
+    }
+
+    /// Builds the transfer this policy describes.
+    #[must_use]
+    pub(super) const fn transfer(self) -> RsyncTransfer<'a> {
+        match self {
+            Self::Working(source, destination) => {
+                RsyncTransfer::new(source, destination, RsyncFilter::GitIgnore)
+            }
+            Self::Staged(source, destination) => {
+                RsyncTransfer::new(source, destination, RsyncFilter::Exact)
+            }
+        }
+    }
+}
+
 /// One rsync transfer's source, destination and filter policy.
 #[derive(Clone, Copy)]
 pub(super) struct RsyncTransfer<'a> {

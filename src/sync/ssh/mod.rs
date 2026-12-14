@@ -43,6 +43,29 @@ pub(super) struct SshCall<'a> {
     pub(super) deadline: Option<Instant>,
 }
 
+impl<'a> SshCall<'a> {
+    /// Names a call that lets the child finish on its own.
+    pub(super) const fn unbounded(networking: &'a InstanceNetworking, command: &'a str) -> Self {
+        Self {
+            networking,
+            command,
+            deadline: None,
+        }
+    }
+
+    /// Names a call bounded by the supplied remote command's deadline.
+    pub(super) const fn bounded(
+        networking: &'a InstanceNetworking,
+        call: &'a BoundedRemoteCommand<'a>,
+    ) -> Self {
+        Self {
+            networking,
+            command: call.command,
+            deadline: Some(call.deadline),
+        }
+    }
+}
+
 impl<R: CommandRunner> Syncer<R> {
     /// Executes `remote_command` over SSH and returns the remote exit code.
     ///
@@ -109,14 +132,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_ssh(
-            &SshCall {
-                networking,
-                command: remote_command,
-                deadline: None,
-            },
-            env,
-        )
+        self.run_ssh(&SshCall::unbounded(networking, remote_command), env)
     }
 
     /// Executes a raw remote command and captures its output quietly.
@@ -147,14 +163,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_ssh_captured(
-            &SshCall {
-                networking,
-                command: remote_command,
-                deadline: None,
-            },
-            env,
-        )
+        self.run_ssh_captured(&SshCall::unbounded(networking, remote_command), env)
     }
 
     /// Executes `remote_command` over SSH, stopping it at `deadline`.
@@ -195,14 +204,7 @@ impl<R: CommandRunner> Syncer<R> {
         call: &BoundedRemoteCommand<'_>,
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_ssh(
-            &SshCall {
-                networking,
-                command: call.command,
-                deadline: Some(call.deadline),
-            },
-            env,
-        )
+        self.run_ssh(&SshCall::bounded(networking, call), env)
     }
 
     /// Mounts the cache volume and classifies the completed call.
@@ -217,14 +219,7 @@ impl<R: CommandRunner> Syncer<R> {
         env: &(impl Env + ?Sized),
     ) -> Result<CacheMountOutcome, SyncError> {
         let command = mount_cache_command(&self.config);
-        let output = self.run_ssh(
-            &SshCall {
-                networking,
-                command: &command,
-                deadline: None,
-            },
-            env,
-        )?;
+        let output = self.run_ssh(&SshCall::unbounded(networking, &command), env)?;
         let host = networking.public_ip.to_string();
         Ok(CacheMountOutcome::classify(
             &output,

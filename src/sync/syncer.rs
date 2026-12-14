@@ -10,7 +10,7 @@ use mockable::{DefaultEnv, Env};
 use super::{
     WrapperOutcome,
     config::SyncConfig,
-    transfer::{RsyncFilter, RsyncTransfer},
+    transfer::RsyncTree,
     types::{CommandRunner, ProcessCommandRunner, RemoteCommandOutput, SyncDestination},
 };
 use crate::{backend::InstanceNetworking, provenance::SourceEnvironment, sync::SyncError};
@@ -186,6 +186,10 @@ impl<R: CommandRunner> Syncer<R> {
 
     /// Runs git-aware rsync, reading `HOME` from `env` for the `--rsh` identity.
     ///
+    /// The branch stages a working tree and asks for `.gitignore` filtering; a
+    /// caller that has already staged sends the tree through
+    /// [`Syncer::sync_exact_with_env`].
+    ///
     /// # Errors
     ///
     /// Returns the same failures as [`Syncer::sync`].
@@ -195,32 +199,15 @@ impl<R: CommandRunner> Syncer<R> {
         destination: &SyncDestination,
         env: &(impl Env + ?Sized),
     ) -> Result<(), SyncError> {
-        self.sync_with(
-            &RsyncTransfer::new(source, destination, RsyncFilter::GitIgnore),
-            env,
-        )
+        self.sync_tree(RsyncTree::working(source, destination), env)
     }
 
-    /// Transfers `source` exactly as staged.
+    /// Transfers a staged tree exactly, reading `HOME` from `env`.
     ///
     /// The transfer keeps archive semantics and `--delete`, excludes `.git/`,
     /// and deliberately omits the `.gitignore` filter: the staged tree is
     /// already the filtered result, so applying the filter again could drop a
     /// file that a `git archive` arm legitimately contains.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::MissingSource`] when the source directory is
-    /// absent, or [`SyncError::CommandFailure`] if `rsync` fails.
-    pub fn sync_exact(
-        &self,
-        source: &Utf8Path,
-        destination: &SyncDestination,
-    ) -> Result<(), SyncError> {
-        self.sync_exact_with_env(source, destination, &DefaultEnv)
-    }
-
-    /// Transfers a staged tree exactly, reading `HOME` from `env`.
     ///
     /// # Errors
     ///
@@ -231,19 +218,12 @@ impl<R: CommandRunner> Syncer<R> {
         destination: &SyncDestination,
         env: &(impl Env + ?Sized),
     ) -> Result<(), SyncError> {
-        self.sync_with(
-            &RsyncTransfer::new(source, destination, RsyncFilter::Exact),
-            env,
-        )
+        self.sync_tree(RsyncTree::staged(source, destination), env)
     }
 
-    /// Runs one rsync transfer with the chosen filter policy.
-    fn sync_with(
-        &self,
-        transfer: &RsyncTransfer<'_>,
-        env: &(impl Env + ?Sized),
-    ) -> Result<(), SyncError> {
-        let args = self.build_rsync_args_with_filter(transfer, env)?;
+    /// Runs one rsync transfer for the chosen tree policy.
+    fn sync_tree(&self, tree: RsyncTree<'_>, env: &(impl Env + ?Sized)) -> Result<(), SyncError> {
+        let args = self.build_rsync_args_with_filter(&tree.transfer(), env)?;
         let output = self.runner.run(&self.config.rsync_bin, &args)?;
         if output.is_success() {
             return Ok(());

@@ -65,23 +65,6 @@ impl DeadlineCommandRunner {
 }
 
 impl DeadlineCommandRunner {
-    /// Runs one child under this runner's deadline and stream policy.
-    fn execute(
-        &self,
-        program: &str,
-        args: &[OsString],
-        policy: RunPolicy<'_>,
-    ) -> Result<CommandOutput, SyncError> {
-        self.execute_at(
-            program,
-            args,
-            RunBound {
-                policy,
-                deadline: self.deadline,
-            },
-        )
-    }
-
     /// Runs one child under `bound`'s deadline and stream policy.
     fn execute_at(
         &self,
@@ -99,6 +82,65 @@ impl DeadlineCommandRunner {
                 isolate_process_group: self.isolate_process_group,
             },
         )
+    }
+}
+
+/// One call's stream policy and optional caller-supplied bound.
+#[derive(Clone, Copy)]
+struct RunRequest<'a> {
+    /// Output forwarding and environment policy.
+    policy: RunPolicy<'a>,
+    /// Caller-supplied bound; `None` keeps only the runner's own deadline.
+    deadline: Option<Instant>,
+}
+
+impl<'a> RunRequest<'a> {
+    /// Forwards output with no caller-supplied bound.
+    const fn forwarding() -> Self {
+        Self {
+            policy: RunPolicy::forwarding(),
+            deadline: None,
+        }
+    }
+
+    /// Captures output with no caller-supplied bound.
+    const fn capturing() -> Self {
+        Self {
+            policy: RunPolicy::capturing(),
+            deadline: None,
+        }
+    }
+
+    /// Forwards output, removing `removed` from the child's environment.
+    const fn forwarding_without(removed: &'a [&'a str]) -> Self {
+        Self {
+            policy: RunPolicy::forwarding_without(removed),
+            deadline: None,
+        }
+    }
+
+    /// Captures output, removing `removed` from the child's environment.
+    const fn capturing_without(removed: &'a [&'a str]) -> Self {
+        Self {
+            policy: RunPolicy::capturing_without(removed),
+            deadline: None,
+        }
+    }
+
+    /// Forwards output, bounded by `deadline` as well as the runner's own.
+    const fn forwarding_until(deadline: Instant) -> Self {
+        Self {
+            policy: RunPolicy::forwarding(),
+            deadline: Some(deadline),
+        }
+    }
+
+    /// Captures output, bounded by `deadline` as well as the runner's own.
+    const fn capturing_until(deadline: Instant) -> Self {
+        Self {
+            policy: RunPolicy::capturing(),
+            deadline: Some(deadline),
+        }
     }
 }
 
@@ -154,13 +196,40 @@ impl<'a> RunPolicy<'a> {
     }
 }
 
+impl DeadlineCommandRunner {
+    /// Runs one child with `policy`, keeping the earlier of this runner's own
+    /// deadline and `deadline` when one is supplied.
+    ///
+    /// The four trait entry points differ only in their stream policy and
+    /// whether a caller-supplied bound applies; routing them all through this
+    /// one method keeps that rule in a single place.
+    fn run_policy(
+        &self,
+        program: &str,
+        args: &[OsString],
+        request: RunRequest<'_>,
+    ) -> Result<CommandOutput, SyncError> {
+        let deadline = request
+            .deadline
+            .map_or(self.deadline, |supplied| self.deadline.min(supplied));
+        self.execute_at(
+            program,
+            args,
+            RunBound {
+                policy: request.policy,
+                deadline,
+            },
+        )
+    }
+}
+
 impl CommandRunner for DeadlineCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        self.execute(program, args, RunPolicy::forwarding())
+        self.run_policy(program, args, RunRequest::forwarding())
     }
 
     fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        self.execute(program, args, RunPolicy::capturing())
+        self.run_policy(program, args, RunRequest::capturing())
     }
 
     fn run_with_env(
@@ -169,7 +238,7 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        self.execute(program, args, RunPolicy::forwarding_without(removed))
+        self.run_policy(program, args, RunRequest::forwarding_without(removed))
     }
 
     fn run_captured_with_env(
@@ -178,7 +247,7 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        self.execute(program, args, RunPolicy::capturing_without(removed))
+        self.run_policy(program, args, RunRequest::capturing_without(removed))
     }
 
     fn run_until(
@@ -187,14 +256,7 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        self.execute_at(
-            program,
-            args,
-            RunBound {
-                policy: RunPolicy::forwarding(),
-                deadline: self.deadline.min(deadline),
-            },
-        )
+        self.run_policy(program, args, RunRequest::forwarding_until(deadline))
     }
 
     fn run_captured_until(
@@ -203,14 +265,7 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        self.execute_at(
-            program,
-            args,
-            RunBound {
-                policy: RunPolicy::capturing(),
-                deadline: self.deadline.min(deadline),
-            },
-        )
+        self.run_policy(program, args, RunRequest::capturing_until(deadline))
     }
 }
 

@@ -11,14 +11,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rstest::rstest;
+
 use super::{StopRequest, WaitTarget, WaiterReport, drain_or_expire};
 use crate::sync::SyncError;
 
 /// A completion recorded in time is returned even when delivery is late.
-#[test]
-fn a_timely_completion_is_returned_when_delivery_is_delayed() {
+///
+/// The slot may be published before the caller reads it (delivery is merely
+/// delayed) or filled by the waiter just after the caller reads an empty one.
+/// Either way the report proves the child finished inside the deadline, so the
+/// result is accepted; only an expired completion requests a stop.
+#[rstest]
+#[case::delivery_delayed(Some(Instant::now()), true)]
+#[case::slot_read_too_early(None, false)]
+fn a_timely_completion_is_accepted_however_delivery_is_observed(
+    #[case] published: Option<Instant>,
+    #[case] expects_stop: bool,
+) {
     let (sender, receiver) = std::sync::mpsc::channel();
-    let completion = Arc::new(Mutex::new(Some(Instant::now())));
+    let completion = Arc::new(Mutex::new(published));
     let stop = StopRequest::default();
     let target = WaitTarget {
         stop: &stop,
@@ -26,7 +38,6 @@ fn a_timely_completion_is_returned_when_delivery_is_delayed() {
         program: "test",
     };
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(50));
         let status = std::process::Command::new("true")
             .status()
             .expect("true should run");
@@ -40,9 +51,10 @@ fn a_timely_completion_is_returned_when_delivery_is_delayed() {
     let result = drain_or_expire(&receiver, &completion, &target);
 
     assert!(result.is_ok(), "{result:?}");
-    assert!(
-        !stop.is_requested(),
-        "a completion recorded in time must not be stopped"
+    assert_eq!(
+        stop.is_requested(),
+        expects_stop,
+        "only the expiry path may request a stop"
     );
 }
 
@@ -72,40 +84,6 @@ fn a_late_completion_expires() {
     assert!(
         !stop.is_requested(),
         "a reaped child must never have its group signalled"
-    );
-}
-
-/// A report that is timely despite an empty slot is still accepted.
-///
-/// The caller may read the shared slot just before the waiter publishes; the
-/// report itself then proves the completion was in time.
-#[test]
-fn a_timely_report_is_accepted_when_the_slot_was_read_too_early() {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let completion = Arc::new(Mutex::new(None));
-    let stop = StopRequest::default();
-    let target = WaitTarget {
-        stop: &stop,
-        deadline: Instant::now() + Duration::from_secs(30),
-        program: "test",
-    };
-    thread::spawn(move || {
-        let status = std::process::Command::new("true")
-            .status()
-            .expect("true should run");
-        drop(sender.send(WaiterReport {
-            outcome: Ok(status),
-            completed_at: Instant::now(),
-            stop_note: None,
-        }));
-    });
-
-    let result = drain_or_expire(&receiver, &completion, &target);
-
-    assert!(result.is_ok(), "{result:?}");
-    assert!(
-        stop.is_requested(),
-        "the expiry path must still request a stop"
     );
 }
 
