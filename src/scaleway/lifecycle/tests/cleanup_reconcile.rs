@@ -5,12 +5,13 @@
 //! delete it, and must not settle the journal when the lookup is ambiguous or
 //! finds nothing.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::Result;
 use rstest::rstest;
 
 use super::{
+    FailingSink,
     backend_fixture,
     cleanup_flow::{
         NO_SERVERS,
@@ -23,14 +24,16 @@ use super::{
     http_stub::{Reply, StubApi},
 };
 use crate::{
-    ownership::{Disposition, PendingCreate, ResourceLedger, ResourceRef},
+    ownership::{AllocationScope, Disposition, PendingCreate, ResourceLedger, ResourceRef},
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
 /// A ledger with an unknown allocation outcome and no recorded identifier.
 fn unresolved_ledger() -> ResourceLedger {
     let ledger = ResourceLedger::in_memory(crate::ownership::AllocationScope::new("zone", "proj"));
-    ledger.mark_outcome_unknown();
+    ledger
+        .mark_outcome_unknown()
+        .expect("the in-memory ledger persists");
     ledger
 }
 
@@ -94,6 +97,61 @@ async fn an_unresolved_server_is_found_by_tag_and_cleaned(
         report
             .removed
             .contains(&ResourceRef::instance_volume("vol-root", "zone"))
+    );
+    Ok(())
+}
+
+/// Scenario: a server recovered by tag cannot be written to the journal.
+///
+/// Invariant: the batch record reports the failure, the server is named as
+/// residual, and no DELETE is sent: an unwritable journal cannot name the
+/// allocation a later recovery would have to find.
+#[rstest]
+#[tokio::test]
+async fn a_recovered_server_that_cannot_be_recorded_is_not_torn_down(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger =
+        ResourceLedger::with_sink(AllocationScope::new("zone", "proj"), Arc::new(FailingSink));
+    // The in-memory unknown flag still triggers reconciliation; the sink
+    // refuses every write, which is the condition under test.
+    assert!(
+        ledger.mark_outcome_unknown().is_err(),
+        "the failing sink must refuse the unknown-outcome write"
+    );
+    let tag = ledger.tag();
+    let replies = vec![
+        Reply::new(
+            200,
+            format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
+        ),
+        Reply::new(200, NO_SERVERS),
+        // The recovered root is in memory and its cleanup proceeds normally.
+        Reply::new(200, ROOT_VOLUME),
+        Reply::new(204, ""),
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_VOLUMES),
+        Reply::new(200, NO_VOLUMES),
+    ];
+
+    let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
+    let failure = result.expect_err("an unwritable recovery is residue");
+
+    assert!(
+        failure.residual.iter().any(|residual| {
+            residual.resource.id() == "srv-1" && residual.cause.contains("was not recorded")
+        }),
+        "{failure:?}"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("DELETE /instance/v1/zones/zone/servers/")),
+        "the recovered server must not be deleted: {requests:?}"
+    );
+    assert!(
+        ledger.has_unknown_outcome(),
+        "the failed record must keep the journal unresolved"
     );
     Ok(())
 }

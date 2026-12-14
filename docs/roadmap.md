@@ -42,6 +42,10 @@ turned into a new unticked task or a reversed tick.
     `volumes["0"]`, captured from the provider, and reported; the opt-in live
     check for them has not been run. See
     [issue #155](https://github.com/leynos/mriya/issues/155).
+  - Status: [issue #154](https://github.com/leynos/mriya/issues/154), which
+    tracks the ownership-aware teardown, cancellation, and `mriya recover`
+    work, is delivered in code; live provider verification is still
+    unrecorded.
 - [x] Ship git-aware file sync that uses rsync with `.gitignore` filters and
   avoids deleting ignored cache paths, proven by an end-to-end run where a
   pre-created `target/` on the remote is preserved and the local exit code

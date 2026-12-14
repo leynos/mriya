@@ -50,7 +50,9 @@ fn persist_then_load_round_trips_and_restricts_permissions(
     ledger
         .persist_initial()
         .expect("the initial journal must persist");
-    ledger.record(ResourceRef::server("srv-1", "fr-par-1"), Disposition::Owned);
+    ledger
+        .record(ResourceRef::server("srv-1", "fr-par-1"), Disposition::Owned)
+        .expect("the journal accepts the record");
 
     let record = journal_dir
         .store
@@ -101,10 +103,12 @@ fn a_second_persist_replaces_the_first(journal_dir: JournalDir, scope: Allocatio
     ledger
         .persist_initial()
         .expect("the initial journal must persist");
-    ledger.record(
-        ResourceRef::instance_volume("vol-1", "fr-par-1"),
-        Disposition::Retained,
-    );
+    ledger
+        .record(
+            ResourceRef::instance_volume("vol-1", "fr-par-1"),
+            Disposition::Retained,
+        )
+        .expect("the journal accepts the record");
 
     let record = journal_dir
         .store
@@ -272,16 +276,20 @@ fn a_recovered_ledger_preloads_and_re_persists_the_record(
         tag,
         Some(Arc::new(journal.clone()) as Arc<dyn LedgerSink>),
     );
-    written.record(
-        ResourceRef::block_volume("vol-block", "fr-par-1"),
-        Disposition::Owned,
-    );
+    written
+        .record(
+            ResourceRef::block_volume("vol-block", "fr-par-1"),
+            Disposition::Owned,
+        )
+        .expect("the journal accepts the record");
 
     let (record, sink) = journal_dir
         .store
         .open(journal.path())
         .expect("the journal must open");
-    let recovered = record.into_ledger(sink);
+    let recovered = record
+        .into_ledger(sink)
+        .expect("the journal accepts the restored snapshot");
     assert_eq!(
         recovered
             .find(ResourceKind::BlockVolume, "vol-block")

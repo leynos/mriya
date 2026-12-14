@@ -6,6 +6,7 @@ use tempfile::TempDir;
 
 use super::{JournalError, JournalStore, STATE_DIR_ENV};
 
+mod format_marker;
 mod journal;
 mod owners;
 use crate::{ownership::AllocationScope, test_helpers::mock_env};

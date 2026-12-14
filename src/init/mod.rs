@@ -185,6 +185,17 @@ where
 
     /// Executes the cache volume preparation workflow.
     ///
+    /// # Parameters
+    ///
+    /// - `request`: the cache volume and helper-instance parameters to apply.
+    /// - `ledger`: the ownership journal every allocation is recorded in.
+    /// - `cancellation`: the signal view raced against each awaited step.
+    ///
+    /// # Returns
+    ///
+    /// The created volume's identifier, the configuration path that records it,
+    /// and any non-fatal notes.
+    ///
     /// # Errors
     ///
     /// Returns [`InitError`] when volume creation, formatting, cleanup, or
@@ -203,12 +214,16 @@ where
         };
 
         // Reject an impossible boot-storage combination before creating the
-        // cache volume, so a preflight refusal costs no volume.
-        let plan = self
-            .backend
-            .preflight(&request.instance_request)
-            .await
-            .map_err(InitError::Provision)?;
+        // cache volume, so a preflight refusal costs no volume. A signal during
+        // the preflight allocates nothing, so it is reported without marking
+        // the allocation unknown; an ordinary preflight failure still wins
+        // when no signal has arrived.
+        let preflight = self.backend.preflight(&request.instance_request);
+        let plan = match until_cancelled(preflight, cancellation).await {
+            None => return Err(self.finish_cancelled(&context).await),
+            Some(Err(error)) => return Err(InitError::Provision(error)),
+            Some(Ok(plan)) => plan,
+        };
         if let Some(reporter) = self.reporter.as_deref() {
             reporter.plan_resolved(&plan);
         }
@@ -235,7 +250,7 @@ where
         let created = self.backend.create_volume(&request.volume, ledger);
         match until_cancelled(created, cancellation).await {
             None => {
-                ledger.mark_outcome_unknown();
+                ledger.mark_outcome_unknown_tolerant();
                 Err(self.finish_cancelled(context).await)
             }
             Some(Err(error)) => Err(self.finish_failure_without_volume(context, error).await),

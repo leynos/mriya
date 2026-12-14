@@ -32,11 +32,14 @@ const SIGNAL_PRIMITIVES: &[&str] = &[
     "nix::sys::signal",
 ];
 
-/// Files allowed to name a primitive, each with the reason it is safe.
+/// Files allowed to name a signal primitive, each with the reason it is safe.
 ///
-/// `src/sync/tests/streaming.rs` probes a live child with `kill -0 <pid>`.
-/// Signal 0 delivers nothing, and the PID is a spawned child's own ID.
-const ALLOWED: &[&str] = &["src/sync/tests/streaming.rs"];
+/// Empty: every signalling path in `src/` goes through `mriya_process_group`,
+/// and the streaming tests observe process liveness through `/proc` rather
+/// than spawning `/bin/kill`. Add an entry only with a written reason why that
+/// file cannot use the crate, and only for a file that exists, so
+/// `every_allowed_file_exists` can still police the list.
+const ALLOWED: &[&str] = &[];
 
 /// Returns the primitives `source` names.
 fn primitives_in(source: &str) -> Vec<&'static str> {

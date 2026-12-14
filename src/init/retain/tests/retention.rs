@@ -66,7 +66,7 @@ impl RetentionCase {
     /// Builds the cancellation view, signalling it for the signal case.
     fn cancellation(self) -> (Option<CancelHandle>, Cancellation) {
         if matches!(self, Self::Signalled) {
-            let (handle, cancellation) = CancelHandle::channel();
+            let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
             handle.cancel(Signal::Interrupt);
             (Some(handle), cancellation)
         } else {

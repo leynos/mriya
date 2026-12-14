@@ -74,14 +74,18 @@ impl Backend for ScriptedVolumeBackend {
         );
         Box::pin(async move {
             let handle = future.await?;
-            ledger.record(
-                mriya::ResourceRef::server(&handle.id, &handle.zone),
-                mriya::Disposition::Owned,
-            );
-            ledger.record(
-                mriya::ResourceRef::instance_volume("vol-root", &handle.zone),
-                mriya::Disposition::Owned,
-            );
+            ledger
+                .record(
+                    mriya::ResourceRef::server(&handle.id, &handle.zone),
+                    mriya::Disposition::Owned,
+                )
+                .map_err(|error| ScriptedVolumeBackendError::Ledger(error.to_string()))?;
+            ledger
+                .record(
+                    mriya::ResourceRef::instance_volume("vol-root", &handle.zone),
+                    mriya::Disposition::Owned,
+                )
+                .map_err(|error| ScriptedVolumeBackendError::Ledger(error.to_string()))?;
             Ok(handle)
         })
     }
@@ -161,21 +165,36 @@ impl Backend for ScriptedVolumeBackend {
                 }
                 // The disposition the orchestrator recorded decides what
                 // cleanup may remove: the promoted cache survives, everything
-                // else is owned and deleted.
-                state.removed = entries
+                // else is owned and deleted. The report returned to the trait
+                // consumer must carry the same outcome the recorded state
+                // shows, or the orchestrator's view and the test's view
+                // disagree about what cleanup verified.
+                let removed: Vec<mriya::ResourceRef> = entries
                     .iter()
                     .filter(|entry| entry.is_deletable())
-                    .map(|entry| entry.resource.id().to_owned())
+                    .map(|entry| entry.resource.clone())
                     .collect();
-                state.preserved = entries
+                let preserved: Vec<mriya::ResourceRef> = entries
                     .iter()
                     .filter(|entry| !entry.is_deletable())
-                    .map(|entry| entry.resource.id().to_owned())
+                    .map(|entry| entry.resource.clone())
                     .collect();
-                Ok(())
+                state.removed = removed
+                    .iter()
+                    .map(|resource| resource.id().to_owned())
+                    .collect();
+                state.preserved = preserved
+                    .iter()
+                    .map(|resource| resource.id().to_owned())
+                    .collect();
+                Ok(CleanupReport {
+                    removed,
+                    preserved,
+                    warnings: Vec::new(),
+                })
             });
         Box::pin(async move {
-            result.map(|()| CleanupReport::default()).map_err(|error| {
+            result.map_err(|error| {
                 let mut failure = CleanupFailure::new();
                 failure.add_cause(error.to_string());
                 failure

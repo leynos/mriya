@@ -147,10 +147,15 @@ pub enum ScalewayBackendError {
     /// Raised when a successful create response could not be decoded, so the
     /// server it names may exist without a handle to destroy it later.
     ///
+    /// A verified rollback is also reported as this variant: the details then
+    /// carry `teardown_failure: None`, because the recovered server was
+    /// recorded and confirmed gone. An allocation that could not be settled at
+    /// all is reported as [`Self::AllocationOutcomeUnknown`] instead, so the
+    /// tag stays recoverable.
+    ///
     /// The allocation identity is carried structurally because the message is
-    /// the only other record of a resource that may still be billing. The
-    /// details record a rollback that did not confirm the server gone and keep
-    /// the decoding failure as the source.
+    /// the only other record of a resource that may still be billing; the
+    /// details keep the decoding failure as the source.
     ///
     /// Boxed because the details are large and this error travels by value
     /// through every backend result.

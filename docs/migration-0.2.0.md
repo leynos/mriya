@@ -242,6 +242,39 @@ work outcome attempts cleanup. The public error contract changes:
   volume-delete request; ownership-aware cleanup only deletes a volume the
   ledger records as owned.
 
+## Recover interrupted allocations
+
+`mriya run` and `mriya init` now record an ownership ledger to a recovery
+journal before the provider can create anything, and rewrite it after every
+allocation. Each command removes its journal only after cleanup verified every
+postcondition, so a journal that remains marks an allocation that may not have
+been settled: the process was interrupted, the provider's answer to a create
+was lost, or cleanup could not verify the state. Replay every remaining journal
+with `mriya recover`. It claims each journal, cleans up the resources it names
+with the same ownership-aware cleanup a run uses, and removes the journal only
+when every postcondition is verified.
+
+A journal whose recorded owner is demonstrably alive is skipped, even with
+`--force`: that run still owns the resources and may be rewriting the journal.
+A journal that records no owner, which happens on a host without `/proc`, may
+belong to a live run. It is kept by default; confirm that no `mriya run` or
+`mriya init` owns the allocation, then replay it with `mriya recover --force`.
+
+Recovery never deletes a retained cache volume. It verifies the volume is
+present and detached, then keeps the journal until the volume identifier is
+recorded in configuration, either as the root-level `default_volume_id` or in
+`SCW_DEFAULT_VOLUME_ID`. Recording the identifier makes the volume reusable by
+the next run and lets the journal be cleared.
+
+Cancellation uses the same path: `SIGINT` (Ctrl+C) and `SIGTERM` run
+ownership-aware cleanup and exit with status 130 or 143. A second signal stops
+cleanup early and leaves the journal for `mriya recover`.
+
+The user guide's
+[recovery section](users-guide.md#cleanup-recovery-and-cancellation) has the
+full command reference, including replay diagnostics and the retained-volume
+setting.
+
 ## What did not change
 
 - macOS and Windows keep their platform linker; the preflight skips the linker

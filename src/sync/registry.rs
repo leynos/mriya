@@ -4,6 +4,15 @@
 //! started, including descendants a launcher left behind. Registration and the
 //! cancellation check share one lock, so a sweep cannot slip between them and
 //! leave a child running.
+//!
+//! The registry and its identifier source are process-global by design:
+//! cancellation and signal handling must reach children registered by any
+//! layer of the process, and a signal handler has no operation context to
+//! thread through to a per-operation registry. [`kill_active_children`] is the
+//! only entry point that terminates by scope, and it takes that scope
+//! explicitly, so a static sweep cannot widen beyond the operation it names.
+//! The statics stay private to this module; every access goes through the
+//! helpers here.
 
 use std::{
     io,
@@ -97,7 +106,8 @@ fn lock_registry() -> MutexGuard<'static, Registry> {
 /// - `scope`: the operation to terminate, as returned by
 ///   [`Cancellation::scope`](crate::cancel::Cancellation::scope). `None` names the unscoped runners
 ///   only, not every runner. The scope is also recorded, so a child registered after this call is
-///   terminated at registration.
+///   terminated at registration. There is deliberately no kill-all variant: every call names its
+///   scope, so one operation's cancellation cannot reach another's children.
 pub fn kill_active_children(scope: Option<u64>) {
     let mut registry = lock_registry();
     if !registry.cancelled_scopes.contains(&scope) {

@@ -44,11 +44,7 @@ use super::{
     create_request::{CreateBootVolume, CreateServerRequest},
     create_response::CreateRecovery,
 };
-use crate::{
-    backend::InstanceRequest,
-    ownership::{AllocationScope, AllocationTag, ResourceKind, ResourceLedger},
-    scaleway::types::Zone,
-};
+use crate::{backend::InstanceRequest, ownership::ResourceLedger, scaleway::types::Zone};
 
 /// One create reply: a received response, or a server found by reconciliation.
 pub(in crate::scaleway) enum CreateReply<Server> {
@@ -140,6 +136,9 @@ impl ScalewayBackend {
     /// # Examples
     ///
     /// ```ignore
+    /// // A scoped ledger bounds the scope every recorded resource belongs to.
+    /// let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "proj-1"));
+    ///
     /// // A well-formed request returns the instance as the provider reports it.
     /// let instance = backend
     ///     .create_instance_stopped(&request, &resolved, &ledger)
@@ -239,17 +238,22 @@ impl ScalewayBackend {
                 )
                 .to_string(),
             }),
-            Some(error) if !body.is_empty() => {
+            Some(error) if status.is_success() && !body.is_empty() => {
                 // Bytes already received may name the server even though the
                 // document is incomplete, so the identifier scan runs over
                 // them and a named server is recorded and rolled back rather
-                // than leaked.
+                // than leaked. Only a success status proves the provider
+                // applied the create; a non-success status is reconciled by
+                // tag like a complete 5xx.
                 self.finish_interrupted_create_response(recovery, &body, &error)
                     .await
                     .map(CreateReply::Reconciled)
             }
             Some(error) => {
-                // No body arrived at all, so the tag is the only correlation.
+                // A non-success status, or a success that carried no bytes,
+                // names no allocation this client can address. The tag is the
+                // only correlation, so reconcile rather than roll back an id
+                // taken from an error body.
                 self.reconcile_created_server(recovery.tag, recovery.scope, &error)
                     .await
                     .map(CreateReply::Reconciled)
@@ -309,72 +313,5 @@ impl ScalewayBackend {
         }
         self.reconcile_created_server(recovery.tag, recovery.scope, &text)
             .await
-    }
-
-    /// Finds the server a lost create may have produced, or reports that its
-    /// outcome is unknown.
-    ///
-    /// Reconciliation lists by the allocation tag, then re-reads the server
-    /// through the ordinary instance endpoint so the caller receives the same
-    /// shape a create response would have produced. A failed listing or
-    /// re-read does not prove the allocation absent, so both are reported as
-    /// an unknown outcome rather than an ordinary provider error; the pending
-    /// marker and the benchmark event then keep recovery looking for the tag.
-    pub(in crate::scaleway) async fn reconcile_created_server(
-        &self,
-        tag: &AllocationTag,
-        scope: &AllocationScope,
-        detail: &str,
-    ) -> Result<CreatedServer, ScalewayBackendError> {
-        let Some(server) = self.reconcile_server(tag, scope).await.map_err(|error| {
-            self.unknown_allocation(
-                tag,
-                scope,
-                format!("{detail}; reconciliation failed: {error}"),
-            )
-        })?
-        else {
-            return Err(self.unknown_allocation(tag, scope, detail.to_owned()));
-        };
-        let id = server.id.clone();
-        let handle = crate::backend::InstanceHandle {
-            id: server.id,
-            zone: scope.zone.clone(),
-            boot_volume: None,
-        };
-        self.get_instance(&handle).await.map_err(|error| {
-            self.unknown_allocation(
-                tag,
-                scope,
-                format!("{detail}; the reconciled server {id} could not be read: {error}"),
-            )
-        })
-    }
-
-    /// Builds an unknown-outcome error and reports it to the lifecycle sink.
-    ///
-    /// The event carries no identifier because reconciliation is precisely
-    /// the case where no trustworthy identifier is known; the tag in the error
-    /// is the durable correlation recovery uses.
-    fn unknown_allocation(
-        &self,
-        tag: &AllocationTag,
-        scope: &AllocationScope,
-        detail: String,
-    ) -> ScalewayBackendError {
-        self.notify_lifecycle(
-            &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
-                provider: String::from(crate::scaleway::backend_impl::PROVIDER_NAME),
-                location: scope.zone.clone(),
-                reason: detail.clone(),
-                resource_id: None,
-            },
-        );
-        ScalewayBackendError::AllocationOutcomeUnknown {
-            kind: ResourceKind::Server,
-            tag: tag.as_str().to_owned(),
-            zone: scope.zone.clone(),
-            detail,
-        }
     }
 }

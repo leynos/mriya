@@ -85,6 +85,8 @@ pub(in crate::scaleway) struct CreateRecovery<'a> {
 fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
     let fallback = CreatedServer {
         id: id.to_owned(),
+        zone: String::new(),
+        project: String::new(),
         state: String::new(),
         allowed_actions: Vec::new(),
         public_ip: None,
@@ -98,6 +100,8 @@ fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
     };
     CreatedServer {
         id: id.to_owned(),
+        zone: String::new(),
+        project: String::new(),
         state: server
             .get("state")
             .and_then(serde_json::Value::as_str)
@@ -240,10 +244,10 @@ impl ScalewayBackend {
     /// # Errors
     ///
     /// Returns [`ScalewayBackendError::UnreadableCreateResponse`] when an
-    /// unreadable body named a server that was recorded and verified gone,
-    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] when the body or its
-    /// reconciliation could not settle the create, and a provider error when a
-    /// recovered identifier's rollback fails.
+    /// unreadable body named a server that was recorded and verified gone, and
+    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] when the body could
+    /// not be settled, including when a recovered identifier's rollback was
+    /// refused or could not be verified.
     ///
     /// For example, a well-formed body yields its server, while a body with an
     /// unreadable sibling field yields an error naming the recovered id.
@@ -313,8 +317,10 @@ impl ScalewayBackend {
 /// identifier; this helper only names the tag recovery must reconcile.
 fn recovered_unknown(ledger: &ResourceLedger, zone: &str, detail: String) -> ScalewayBackendError {
     // The recovered allocation may still exist, so the journal must stay
-    // unresolved even when the caller is not `Backend::create`.
-    ledger.mark_outcome_unknown();
+    // unresolved even when the caller is not `Backend::create`. The in-flight
+    // marker remains set, so a failed write is a warning beside the returned
+    // error while recovery still reconciles the tag.
+    ledger.mark_outcome_unknown_tolerant();
     ScalewayBackendError::AllocationOutcomeUnknown {
         kind: ResourceKind::Server,
         tag: ledger.tag().as_str().to_owned(),

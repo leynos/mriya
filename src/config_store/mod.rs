@@ -1,4 +1,8 @@
 //! Persistent configuration file updates for Mriya.
+//!
+//! Volume writes take the advisory guard in [`VolumeConfigLock`], which
+//! owned-volume deletion in recovery holds while it checks the effective
+//! configured ID, so a configuration write cannot race a deletion.
 
 use std::io;
 
@@ -7,9 +11,11 @@ use cap_std::{ambient_authority, fs_utf8::Dir};
 use ortho_config::{ConfigDiscovery, toml};
 use thiserror::Error;
 
+mod lock;
 mod selection;
 mod volume;
 
+pub use lock::VolumeConfigLock;
 #[cfg(test)]
 pub(crate) use volume::{LEGACY_SCALEWAY_SECTION, VOLUME_KEY};
 use volume::{read_volume_id, write_volume_id_value};
@@ -240,6 +246,11 @@ impl ConfigWriter for ConfigStore {
         force: bool,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
         let target = self.resolve_target()?;
+        // Hold the same guard as owned-volume deletion: a recovery that
+        // re-checks the configured ID must not miss this write, and this
+        // write must not name a volume deletion is about to remove. The
+        // guard targets the same resolved path this write uses.
+        let _guard = VolumeConfigLock::acquire(&target.path)?;
         let contents = if target.exists {
             read_config(&target.path)?
         } else {

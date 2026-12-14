@@ -6,7 +6,10 @@
 //! seen as borrowed, so an attachment mriya did not create is detached and
 //! preserved rather than deleted.
 
+pub(in crate::scaleway) mod unrecorded;
+
 use thiserror::Error;
+pub(in crate::scaleway) use unrecorded::{classify_unrecorded, is_confirmed_owned};
 
 use super::{
     create::{CreatedServer, CreatedVolume, reported_volume_type},
@@ -156,7 +159,9 @@ impl ScalewayBackend {
             ));
         }
         ledger.record_all_durable(entries).map_err(|error| {
-            ledger.mark_outcome_unknown();
+            // The marker keeps recovery looking for the tag; a failed second
+            // write is a warning beside the primary failure.
+            ledger.mark_outcome_unknown_tolerant();
             RecordCreateError::Persist(error)
         })?;
         root_failure.map_or(Ok(()), |(volume_id, reason)| {
@@ -245,148 +250,46 @@ impl ScalewayBackend {
     }
 }
 
-/// Records everything a server was created with as owned.
+/// Builds the entries a server creation records.
 ///
-/// The server and its root volume are billable resources of this run, and so
-/// is every dynamic public IP. A static IP is recorded as `Borrowed`, because
-/// a pre-existing address attached after creation is the user's. An entry the
-/// ledger already knows keeps its disposition, so a reconciling pass cannot
-/// downgrade an owned address.
-pub(in crate::scaleway) fn record_server_creation(server: &ServerModel, ledger: &ResourceLedger) {
+/// The server and its root volume are billable resources of this run. A static
+/// IP is recorded as `Borrowed`; known entries keep their disposition.
+pub(in crate::scaleway) fn server_creation_entries(
+    server: &ServerModel,
+    ledger: &ResourceLedger,
+) -> Vec<(ResourceRef, Disposition)> {
     let zone = ledger.scope().zone;
-    ledger.record(ResourceRef::server(&server.id, &zone), Disposition::Owned);
+    let mut entries = vec![(ResourceRef::server(&server.id, &zone), Disposition::Owned)];
     if let Some(root) = server.root_volume() {
-        ledger.record(volume_ref(root, &zone), Disposition::Owned);
+        entries.push((volume_ref(root, &zone), Disposition::Owned));
     }
     for ip in server.ip_allocations() {
         if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
             continue;
         }
-        ledger.record(
+        entries.push((
             ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
             ip_disposition(ip.dynamic),
-        );
+        ));
     }
+    entries
 }
 
-/// Records resources an owned server reports that the ledger never saw.
+/// Records everything a server was created with as owned.
 ///
-/// This runs at cleanup, after the server has been refreshed. A resource
-/// already recorded keeps its disposition: an owned allocation is never
-/// downgraded, and a retained cache volume stays retained.
+/// The whole allocation is upserted and persisted in one snapshot, so a
+/// journal write failure still leaves every identifier in memory while
+/// reporting that none of the batch reached the journal.
 ///
-/// An unrecorded *dynamic* public IP on a run-owned server is recorded as
-/// `Owned`: mriya only ever creates servers with a routed dynamic address, so
-/// such an address was allocated for this run, and it can appear after the
-/// single post-power-on refresh. Recording it as borrowed would leak it.
-/// An unrecorded *static* IP is recorded as `Borrowed`: a pre-existing address
-/// attached after creation is the user's, and requesting a dynamic address at
-/// creation does not establish ownership of every address attached later.
-/// An unrecorded *volume* stays `Borrowed`: it may be a user's, attached after
-/// mriya read the server.
-pub(in crate::scaleway) fn classify_unrecorded(
+/// # Errors
+///
+/// Returns [`LedgerPersistError`] when the single journal write fails; every
+/// entry upserted stays in memory for this process.
+pub(in crate::scaleway) fn record_server_creation(
     server: &ServerModel,
     ledger: &ResourceLedger,
 ) -> Result<(), LedgerPersistError> {
-    record_unrecorded_volumes(server, ledger)?;
-    record_unrecorded_ips(server, ledger)
-}
-
-/// Records every volume the ledger has not seen.
-///
-/// Index `"0"` is the boot volume created with the server, so a journal that
-/// lost the root entry — for example a crash between recording the server and
-/// its root — still treats it as owned and deletes it. Any other unrecorded
-/// volume stays borrowed: it may have been attached by the user after Mriya
-/// read the server.
-fn record_unrecorded_volumes(
-    server: &ServerModel,
-    ledger: &ResourceLedger,
-) -> Result<(), LedgerPersistError> {
-    // A response without an attachment map reports no volumes to classify;
-    // the teardown read that follows refuses to treat that as detached.
-    let Some(volumes) = server.volumes.as_ref() else {
-        return Ok(());
-    };
-    let zone = ledger.scope().zone;
-    for (index, volume) in volumes {
-        record_unrecorded_volume(ledger, volume, &zone, index)?;
-    }
-    Ok(())
-}
-
-/// Records one unrecorded volume with the disposition its index implies.
-fn record_unrecorded_volume(
-    ledger: &ResourceLedger,
-    volume: &VolumeModel,
-    zone: &str,
-    index: &str,
-) -> Result<(), LedgerPersistError> {
-    let resource = volume_ref(volume, zone);
-    if ledger.find(resource.kind(), resource.id()).is_some() {
-        return Ok(());
-    }
-    let disposition = if index == "0" {
-        Disposition::Owned
-    } else {
-        Disposition::Borrowed
-    };
     ledger
-        .record_durable(resource, disposition)
+        .record_all_durable(server_creation_entries(server, ledger))
         .map_err(|error| LedgerPersistError::new(error.to_string()))
-}
-
-/// Records every public IP the ledger has not seen, by allocation ownership.
-fn record_unrecorded_ips(
-    server: &ServerModel,
-    ledger: &ResourceLedger,
-) -> Result<(), LedgerPersistError> {
-    let zone = ledger.scope().zone;
-    for ip in server.ip_allocations() {
-        if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
-            continue;
-        }
-        // A dynamic address was allocated with the run's server; a static one
-        // may have been attached later from the user's pool.
-        let disposition = if ip.dynamic {
-            Disposition::Owned
-        } else {
-            Disposition::Borrowed
-        };
-        ledger
-            .record_durable(
-                ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
-                disposition,
-            )
-            .map_err(|error| LedgerPersistError::new(error.to_string()))?;
-    }
-    Ok(())
-}
-
-/// Returns the disposition recorded for an attached volume.
-pub(in crate::scaleway) fn disposition_of(
-    ledger: &ResourceLedger,
-    volume: &VolumeModel,
-    zone: &str,
-) -> Option<Disposition> {
-    let resource = volume_ref(volume, zone);
-    ledger
-        .find(resource.kind(), resource.id())
-        .map(|entry| entry.disposition)
-}
-
-/// Reports whether the ledger confirms the run owns `volume`.
-///
-/// Only an `Owned` entry is confirmation. A retained, borrowed, or unrecorded
-/// volume has no such proof, so teardown detaches and preserves it rather than
-/// deleting data the run may not have created.
-pub(in crate::scaleway) fn is_confirmed_owned(
-    ledger: &ResourceLedger,
-    volume: &VolumeModel,
-    zone: &str,
-) -> bool {
-    matches!(
-        disposition_of(ledger, volume, zone),
-        Some(Disposition::Owned)
-    )
 }

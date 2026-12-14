@@ -115,6 +115,8 @@ proptest! {
             .collect();
         let server = CreatedServer {
             id: String::from("srv-1"),
+            zone: String::new(),
+            project: String::new(),
             state: String::from("stopped"),
             allowed_actions: Vec::new(),
             public_ip: None,

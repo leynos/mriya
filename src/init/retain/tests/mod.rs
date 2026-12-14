@@ -1,9 +1,12 @@
 //! Unit tests for the retention, cleanup, and cancellation outcomes.
 
-use std::sync::{
-    Arc,
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::{
+        Arc,
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use camino::Utf8PathBuf;
@@ -34,6 +37,8 @@ pub(crate) enum CleanupMode {
     Completed,
     /// Cleanup cannot verify its postconditions.
     Failed,
+    /// Cleanup stays in flight until the caller signals it to stop.
+    Pending,
 }
 
 /// Backend that records cleanup calls and reports a scripted outcome.
@@ -41,6 +46,10 @@ pub(crate) enum CleanupMode {
 pub(crate) struct FakeBackend {
     /// Scripted cleanup outcome.
     mode: CleanupMode,
+    /// Whether `wait_for_ready` reports a reachable helper.
+    helper_ready: bool,
+    /// Whether `preflight` never resolves, so a test can cancel it.
+    pending_preflight: bool,
     /// Number of cleanup calls.
     cleanups: Arc<AtomicUsize>,
     /// Identifiers the ledger marked deletable when cleanup ran.
@@ -53,10 +62,24 @@ impl FakeBackend {
     pub(crate) fn new(mode: CleanupMode) -> Self {
         Self {
             mode,
+            helper_ready: false,
+            pending_preflight: false,
             cleanups: Arc::new(AtomicUsize::new(0)),
             removed: Arc::new(Mutex::new(Vec::new())),
             preserved: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Reports a reachable helper so the work closure reaches formatting.
+    pub(crate) fn with_ready_helper(mut self) -> Self {
+        self.helper_ready = true;
+        self
+    }
+
+    /// Keeps preflight in flight so a test can cancel during it.
+    pub(crate) fn with_pending_preflight(mut self) -> Self {
+        self.pending_preflight = true;
+        self
     }
 
     pub(crate) fn cleanup_calls(&self) -> usize { self.cleanups.load(Ordering::Relaxed) }
@@ -92,6 +115,12 @@ impl Backend for FakeBackend {
         &'a self,
         _request: &'a crate::backend::InstanceRequest,
     ) -> BackendFuture<'a, crate::boot_volume::BootVolumePlan, Self::Error> {
+        if self.pending_preflight {
+            return Box::pin(async {
+                std::future::pending::<()>().await;
+                Err(FakeError)
+            });
+        }
         Box::pin(async { Err(FakeError) })
     }
 
@@ -111,6 +140,14 @@ impl Backend for FakeBackend {
         &'a self,
         _handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
+        if self.helper_ready {
+            return Box::pin(async {
+                Ok(InstanceNetworking {
+                    public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    ssh_port: 22,
+                })
+            });
+        }
         Box::pin(async { Err(FakeError) })
     }
 
@@ -144,6 +181,13 @@ impl Backend for FakeBackend {
             match mode {
                 CleanupMode::Completed => Ok(crate::cleanup::CleanupReport::default()),
                 CleanupMode::Failed => Err(cleanup_failure()),
+                // A pending cleanup only ends when the caller's second signal
+                // aborts the select in `InitOrchestrator::cleanup`; the value
+                // after the never-resolving await is never observed.
+                CleanupMode::Pending => {
+                    std::future::pending::<()>().await;
+                    Err(cleanup_failure())
+                }
             }
         })
     }
@@ -233,7 +277,7 @@ pub(crate) fn volume() -> VolumeHandle {
     VolumeHandle::new(String::from("vol-1"), String::from("fr-par-1"))
 }
 
-fn sync_config() -> SyncConfig {
+pub(crate) fn sync_config() -> SyncConfig {
     SyncConfig {
         rsync_bin: String::from("rsync"),
         ssh_bin: String::from("ssh"),
@@ -258,13 +302,38 @@ pub(crate) fn orchestrator(
     InitOrchestrator::new(backend, syncer, writer)
 }
 
-fn ledger_with_owned_volume(sink: Option<Arc<dyn LedgerSink>>) -> ResourceLedger {
+/// Builds a journal-backed ledger under a temporary directory.
+///
+/// The returned guard keeps the temporary directory alive; the tests that
+/// assert whether the journal was removed hold it for that reason.
+pub(crate) fn ledger_with_journal() -> (tempfile::TempDir, ResourceLedger) {
+    let temp = tempfile::TempDir::new().expect("a temporary directory must be created");
+    let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
+        .expect("the temporary path must be UTF-8")
+        .join("mriya")
+        .join("runs");
+    let store = crate::recovery::JournalStore::at_root(root);
+    let tag = AllocationTag::generate();
+    let journal = store.handle(&tag);
+    let sink: Arc<dyn LedgerSink> = Arc::new(journal);
+    let ledger = ResourceLedger::with_tag(
+        crate::ownership::AllocationScope::new("fr-par-1", "project"),
+        tag,
+        Some(sink),
+    );
+    (temp, ledger)
+}
+
+pub(crate) fn ledger_with_owned_volume(sink: Option<Arc<dyn LedgerSink>>) -> ResourceLedger {
     let ledger = ResourceLedger::with_tag(
         crate::ownership::AllocationScope::new("fr-par-1", "project"),
         AllocationTag::generate(),
         sink,
     );
-    ledger.record(
+    // Some cases install a failing sink to exercise persistence errors; the
+    // in-memory entry they expect must still be seeded, so this setup records
+    // tolerantly and leaves the failure to the code under test.
+    ledger.record_tolerant(
         ResourceRef::instance_volume("vol-1", "fr-par-1"),
         Disposition::Owned,
     );

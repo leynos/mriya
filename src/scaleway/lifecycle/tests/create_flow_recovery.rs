@@ -5,7 +5,7 @@
 //! its server is recorded and rolled back; one that names nothing is
 //! reconciled by allocation tag, and a failed lookup stays unknown.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use anyhow::{Context, Result};
 use rstest::rstest;
@@ -18,17 +18,25 @@ use super::{
         delete_reply,
         empty_image_page,
         image_page,
+        request,
         request_ledger,
         run_create,
         run_create_with_ledger,
         truncated_create_response,
     },
-    http_stub::{Reply, request_url},
+    create_flow_probe::{
+        ObservedCreate,
+        run_create_with_ledger_observed,
+        server_recorded_at_delete,
+    },
+    http_stub::{Reply, request_url, with_stub},
+    instances::local_plan,
     one_listing_reconcile_window,
+    resolved_boot,
 };
 use crate::{
     bench::lifecycle::{LifecycleEvent, RecordingSink},
-    ownership::{PendingCreate, ResourceKind},
+    ownership::PendingCreate,
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -93,8 +101,7 @@ pub(super) fn server_error_naming_type() -> Reply {
     Reply::new(
         500,
         String::from(
-            r#"{"message":"type unavailable","type":"invalid_arguments",\
-               "resource":"commercial_type"}"#,
+            r#"{"message":"type unavailable","type":"invalid_arguments","resource":"commercial_type"}"#,
         ),
     )
 }
@@ -112,6 +119,7 @@ async fn an_interrupted_body_still_cleans_up_the_named_server(
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let ledger = request_ledger();
+    let (observer, recorded_at_delete) = server_recorded_at_delete(&ledger, "srv-truncated");
     let mut replies = vec![
         catalogue_reply(),
         image_page(),
@@ -121,16 +129,24 @@ async fn an_interrupted_body_still_cleans_up_the_named_server(
     ];
     replies.extend(verified_absent());
 
-    let (result, requests, events) =
-        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
+    let (result, requests, events) = run_create_with_ledger_observed(
+        backend_fixture,
+        replies,
+        ObservedCreate {
+            ledger: ledger.clone(),
+            sink,
+            observer,
+        },
+    )
+    .await?;
     let error = result.expect_err("an interrupted body must fail the create");
     let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
         panic!("expected an unreadable-response failure, got {error:?}");
     };
     assert_eq!(details.server_id, "srv-truncated");
     assert!(
-        ledger.find(ResourceKind::Server, "srv-truncated").is_some(),
-        "the recovered server must be recorded before rollback"
+        recorded_at_delete.load(Ordering::SeqCst),
+        "the recovered server must be recorded when the DELETE arrives"
     );
 
     assert_eq!(requests.len(), 7);
@@ -144,6 +160,51 @@ async fn an_interrupted_body_still_cleans_up_the_named_server(
         panic!("expected one uncertain allocation, got {events:?}");
     };
     assert_eq!(resource_id.as_deref(), Some("srv-truncated"));
+    Ok(())
+}
+
+/// Scenario: a 502 body read fails after a server identifier arrived.
+///
+/// Invariant: only a success status proves the provider applied the create, so
+/// the bytes are not treated as a rollback target. The create is reconciled by
+/// its allocation tag like a complete 5xx, and no DELETE is sent.
+#[rstest]
+#[tokio::test]
+async fn an_interrupted_error_body_is_reconciled_by_tag(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = request_ledger();
+    let tag = ledger.tag().as_str().to_owned();
+    let replies = vec![
+        Reply::new(
+            502,
+            r#"{"server":{"id":"srv-interrupted","state":"stopped"}}"#,
+        )
+        .interrupted(16),
+        tagged_server_page(&tag, "srv-reconciled"),
+        empty_server_page(),
+        server_read("srv-reconciled"),
+    ];
+
+    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
+        backend
+            .create_instance_stopped(
+                &request(),
+                &resolved_boot("img-test", &local_plan()),
+                &ledger,
+            )
+            .await
+    })
+    .await?;
+
+    let server = result.expect("an interrupted 502 must reconcile by tag");
+    assert_eq!(server.id, "srv-reconciled");
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("DELETE ")),
+        "no rollback may target an id from an error body: {requests:?}"
+    );
     Ok(())
 }
 

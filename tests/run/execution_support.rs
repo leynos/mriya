@@ -90,7 +90,7 @@ pub(super) fn execute_run(
         cancel_after_allocation,
         backend,
     } = inputs;
-    let (cancel, cancellation) = CancelHandle::channel();
+    let (cancel, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
     let recorder = backend.clone();
     runtime.block_on(async move {
         let execute = orchestrator.execute(mriya::run::RunInputs {

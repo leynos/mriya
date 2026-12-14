@@ -68,7 +68,7 @@ fn a_signal_killed_sync_is_reported_as_cancelled(run_context_result: RunContextR
     // The readiness probe is already queued; this response is the rsync and
     // models a process killed before it could report a status.
     context.runner.push_missing_exit_code();
-    let (cancel, cancellation) = CancelHandle::channel();
+    let (cancel, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
     let runner = SignalKilledSyncRunner {
         inner: context.runner.clone(),
         cancel,
@@ -124,6 +124,34 @@ fn ledger(context: &RunContext) -> ResourceLedger {
     ))
 }
 
+/// Builds a journal-backed ledger under a sandbox that the caller keeps alive.
+///
+/// The initial snapshot is written before the run, so a test can prove the
+/// journal existed and then observe whether verified cleanup removed it.
+fn journal_ledger(
+    context: &RunContext,
+) -> (tempfile::TempDir, ResourceLedger, camino::Utf8PathBuf) {
+    let sandbox = tempfile::TempDir::new().expect("the journal sandbox should be created");
+    let root = camino::Utf8PathBuf::from_path_buf(sandbox.path().to_path_buf())
+        .expect("the sandbox path should be UTF-8");
+    let store = mriya::JournalStore::at_root(root);
+    let tag = mriya::AllocationTag::generate();
+    let journal = store.handle(&tag);
+    let path = journal.path().to_path_buf();
+    let ledger = ResourceLedger::with_tag(
+        AllocationScope::new(
+            context.request.zone.clone(),
+            context.request.project_id.clone(),
+        ),
+        tag,
+        Some(Arc::new(journal)),
+    );
+    ledger
+        .persist_initial()
+        .expect("the initial journal write should succeed");
+    (sandbox, ledger, path)
+}
+
 #[rstest]
 fn execute_owned_returns_the_remote_output_and_cleans_up(run_context_result: RunContextResult) {
     let context = run_context_result.expect("the fixture should build");
@@ -131,7 +159,7 @@ fn execute_owned_returns_the_remote_output_and_cleans_up(run_context_result: Run
     context.runner.push_exit_code(0);
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
     let ledger = ledger(&context);
-    let (_cancel, cancellation) = CancelHandle::channel();
+    let (_cancel, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
     let runtime = Runtime::new().expect("the async runtime should start");
 
     let outcome = runtime
@@ -229,6 +257,10 @@ fn execute_phases_cleans_up_a_failed_step(run_context_result: RunContextResult) 
     assert_eq!(context.backend.events(), vec!["destroy"]);
 }
 
+/// An unknown outcome keeps the durable journal that names the allocation.
+///
+/// The warning alone would pass for an in-memory ledger, so this case uses a
+/// real journal under a sandbox and asserts the file is still on disk.
 #[rstest]
 fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown(
     run_context_result: RunContextResult,
@@ -237,9 +269,11 @@ fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown(
     context.runner.push_success();
     context.runner.push_exit_code(0);
     let orchestrator = orchestrator(&context).expect("the orchestrator should build");
-    let ledger = ledger(&context);
-    ledger.mark_outcome_unknown();
-    let (_cancel, cancellation) = CancelHandle::channel();
+    let (_sandbox, ledger, journal) = journal_ledger(&context);
+    ledger
+        .mark_outcome_unknown()
+        .expect("the journal records the unknown outcome");
+    let (_cancel, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
     let runtime = Runtime::new().expect("the async runtime should start");
 
     let outcome = runtime
@@ -259,6 +293,44 @@ fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown(
             .any(|warning| warning.contains("kept the recovery journal")),
         "{:?}",
         outcome.warnings
+    );
+    assert!(
+        journal.exists(),
+        "the recovery journal must survive an unknown outcome: {journal}"
+    );
+}
+
+/// A settled run removes the journal its verified cleanup no longer needs.
+///
+/// This is the control for the retention case: both runs start with a journal,
+/// and only the unknown outcome keeps it.
+#[rstest]
+fn execute_owned_removes_the_journal_after_a_settled_run(run_context_result: RunContextResult) {
+    let context = run_context_result.expect("the fixture should build");
+    context.runner.push_success();
+    context.runner.push_exit_code(0);
+    let orchestrator = orchestrator(&context).expect("the orchestrator should build");
+    let (_sandbox, ledger, journal) = journal_ledger(&context);
+    assert!(
+        journal.exists(),
+        "the initial snapshot must exist before the run: {journal}"
+    );
+    let (_cancel, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
+    let runtime = Runtime::new().expect("the async runtime should start");
+
+    runtime
+        .block_on(orchestrator.execute_owned(RunInputs {
+            request: &context.request,
+            ledger: &ledger,
+            source: &context.source,
+            remote_command: "echo ok",
+            cancellation: &cancellation,
+        }))
+        .expect("the run succeeds");
+
+    assert!(
+        !journal.exists(),
+        "verified cleanup must remove the recovery journal: {journal}"
     );
 }
 

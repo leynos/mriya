@@ -75,6 +75,59 @@ async fn a_server_error_naming_the_type_is_reconciled_by_tag(
     Ok(())
 }
 
+/// Scenario: the follow-up read after a tag match names a different server or
+/// another scope.
+///
+/// Invariant: the allocation stays unknown and pending, because recording the
+/// re-read server as owned would claim an allocation the listing did not match.
+#[rstest]
+#[case::different_id(r#"{"server":{"id":"srv-other","state":"stopped"}}"#)]
+#[case::other_zone(r#"{"server":{"id":"srv-listed","zone":"elsewhere","state":"stopped"}}"#)]
+#[case::other_project(r#"{"server":{"id":"srv-listed","project":"other","state":"stopped"}}"#)]
+#[tokio::test]
+async fn a_reconciled_reread_must_match_the_listing_and_scope(
+    backend_fixture: ScalewayBackend,
+    #[case] reread: &str,
+) -> Result<()> {
+    let sink = Arc::new(RecordingSink::default());
+    let ledger = request_ledger();
+    let tag = ledger.tag().as_str().to_owned();
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        Reply::new(502, String::from(r#"{"message":"bad gateway"}"#)),
+        tagged_server_page(&tag, "srv-listed"),
+        empty_server_page(),
+        Reply::new(200, String::from(reread)),
+    ];
+
+    let (result, requests, _events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
+    let error = result.expect_err("a mismatched re-read must stay unknown");
+
+    assert!(
+        matches!(
+            error,
+            ScalewayBackendError::AllocationOutcomeUnknown { ref detail, .. }
+                if detail.contains("did not match")
+        ),
+        "{error:?}"
+    );
+    assert_eq!(ledger.pending_create(), Some(PendingCreate::Server));
+    assert!(
+        ledger.has_unknown_outcome(),
+        "a mismatched re-read must keep the allocation unknown"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("DELETE ")),
+        "no rollback may follow an unresolved reconciliation: {requests:?}"
+    );
+    Ok(())
+}
+
 /// Scenario: an accepted POST whose body names no server, and a tag lookup
 /// that is denied.
 ///

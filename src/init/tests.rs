@@ -8,13 +8,19 @@ use rstest::rstest;
 use super::{
     InitConfig,
     InitConfigError,
+    InitError,
+    InitErrorKind,
     InitRequest,
     InitRequestInputs,
     VolumeIdSource,
     format::{FormatFailure, format_failure_message, format_spawn_failure},
 };
 use crate::{
+    CancelHandle,
     ScalewayConfig,
+    cancel::Signal,
+    init::retain::tests::{CleanupMode, FakeBackend, FakeWriter, orchestrator, request},
+    ownership::{AllocationScope, ResourceLedger},
     sync::{RemoteCommandOutput, SyncError},
     teardown::append_teardown_note,
 };
@@ -216,5 +222,56 @@ fn append_teardown_note_appends_teardown_failure() {
     assert_eq!(
         note,
         format!("provision failed (teardown also failed: {teardown})")
+    );
+}
+
+/// A signal during preflight allocates nothing, so it is reported as a
+/// cancellation and must not mark the allocation outcome unknown.
+#[tokio::test]
+async fn a_cancellation_during_preflight_is_observed() {
+    let backend = FakeBackend::new(CleanupMode::Completed).with_pending_preflight();
+    let orchestrator = orchestrator(backend, FakeWriter::new(false));
+    let request = request();
+    let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
+    let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
+    let execute = orchestrator.execute(&request, &ledger, &cancellation);
+
+    // The signal races the still-pending preflight; no create has started, so
+    // nothing may be marked unknown.
+    handle.cancel(Signal::Interrupt);
+    let error = execute
+        .await
+        .expect_err("a cancelled preflight must not report success");
+
+    assert!(
+        matches!(error, InitError::Cancelled { .. }),
+        "the cancellation must be reported: {error:?}"
+    );
+    assert!(error.to_string().contains("SIGINT"), "{error}");
+    assert!(
+        !ledger.has_unknown_outcome(),
+        "a cancelled preflight made no allocation, so nothing may be unknown"
+    );
+}
+
+/// An ordinary preflight failure still wins when no signal has arrived, and it
+/// never reaches volume creation.
+#[tokio::test]
+async fn a_preflight_failure_is_reported_before_volume_creation() {
+    let backend = FakeBackend::new(CleanupMode::Completed);
+    let orchestrator = orchestrator(backend, FakeWriter::new(false));
+    let request = request();
+    let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
+    let cancellation = crate::Cancellation::never();
+
+    let error = orchestrator
+        .execute(&request, &ledger, &cancellation)
+        .await
+        .expect_err("the fake backend rejects preflight");
+
+    assert_eq!(error.kind(), InitErrorKind::Provision);
+    assert!(
+        ledger.entries().is_empty(),
+        "a refused preflight must create nothing"
     );
 }

@@ -23,7 +23,9 @@ fn clearing_the_journal_reports_whether_the_file_was_removed(scope: AllocationSc
         "the sink was cleared"
     );
 
-    ledger.mark_outcome_unknown();
+    ledger
+        .mark_outcome_unknown()
+        .expect("the in-memory ledger persists");
     assert_eq!(
         ledger.clear_journal(),
         Ok(ClearOutcome::KeptUnknownOutcome),
@@ -79,11 +81,16 @@ fn a_failed_format_mark_restores_the_previous_marker(scope: AllocationScope) {
     let ledger = ResourceLedger::with_sink(scope, sink.clone());
     *sink.fail.lock().expect("fail flag") = true;
     ledger
-        .mark_format_pending()
+        .mark_format_pending("vol-1")
         .expect_err("the failing sink rejects the marker");
     assert!(
         !ledger.has_format_pending(),
         "a failed mark must not leave the format marker set"
+    );
+    assert_eq!(
+        ledger.format_pending_volume(),
+        None,
+        "a failed mark must not leave the volume identifier set"
     );
 }
 
@@ -92,7 +99,7 @@ fn a_failed_format_clear_restores_the_previous_marker(scope: AllocationScope) {
     let sink = Arc::new(RecordingSink::default());
     let ledger = ResourceLedger::with_sink(scope, sink.clone());
     ledger
-        .mark_format_pending()
+        .mark_format_pending("vol-1")
         .expect("the working sink accepts the marker");
     assert!(ledger.has_format_pending());
     *sink.fail.lock().expect("fail flag") = true;
@@ -102,5 +109,53 @@ fn a_failed_format_clear_restores_the_previous_marker(scope: AllocationScope) {
     assert!(
         ledger.has_format_pending(),
         "a failed clear must leave the format marker set"
+    );
+    assert_eq!(
+        ledger.format_pending_volume(),
+        Some(String::from("vol-1")),
+        "a failed clear must leave the recorded volume in place"
+    );
+}
+
+/// A successful mark stores the volume identifier in the persisted snapshot,
+/// and a successful clear removes it from both memory and the snapshot.
+#[rstest]
+fn the_format_marker_round_trips_the_volume_through_the_snapshot(scope: AllocationScope) {
+    let sink = Arc::new(RecordingSink::default());
+    let ledger = ResourceLedger::with_sink(scope, sink.clone());
+
+    ledger
+        .mark_format_pending("vol-cache")
+        .expect("the working sink accepts the marker");
+
+    assert!(ledger.has_format_pending());
+    assert_eq!(
+        ledger.format_pending_volume(),
+        Some(String::from("vol-cache"))
+    );
+    assert_eq!(
+        sink.snapshots
+            .lock()
+            .expect("snapshots")
+            .last()
+            .and_then(|snapshot| snapshot.format_pending_volume.clone()),
+        Some(String::from("vol-cache")),
+        "the identifier must be persisted with the marker"
+    );
+
+    ledger
+        .clear_format_pending()
+        .expect("the working sink accepts the clear");
+
+    assert!(!ledger.has_format_pending());
+    assert_eq!(ledger.format_pending_volume(), None);
+    assert_eq!(
+        sink.snapshots
+            .lock()
+            .expect("snapshots")
+            .last()
+            .and_then(|snapshot| snapshot.format_pending_volume.clone()),
+        None,
+        "clearing the marker must clear the persisted identifier"
     );
 }

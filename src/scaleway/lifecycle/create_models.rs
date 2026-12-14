@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use super::{InstanceSnapshot, create_request::CreateBootVolume};
-use crate::{boot_volume::BootVolumeType, scaleway::types::Action};
+use crate::{boot_volume::BootVolumeType, ownership::AllocationScope, scaleway::types::Action};
 
 /// Wrapper for the server object returned by a successful create call.
 ///
@@ -37,6 +37,16 @@ pub(in crate::scaleway) struct CreateServerResponse {
 pub(in crate::scaleway) struct CreatedServer {
     /// Provider identifier of the new instance.
     pub(in crate::scaleway) id: String,
+    /// Zone the provider placed the server in, when it reports one.
+    ///
+    /// Kept so a reconciled re-read can be checked against the scope the
+    /// listing was filtered by; an omitted value is accepted because the
+    /// request URL already names the zone.
+    #[serde(default)]
+    pub(in crate::scaleway) zone: String,
+    /// Project that owns the server, when the provider reports one.
+    #[serde(default)]
+    pub(in crate::scaleway) project: String,
     /// Provider-reported state, normally `stopped`.
     pub(in crate::scaleway) state: String,
     /// Actions the provider currently permits.
@@ -92,6 +102,56 @@ pub(in crate::scaleway) struct CreatedVolume {
 }
 
 impl CreatedServer {
+    /// Reports whether the server lives in `zone`, accepting an omitted zone.
+    #[must_use]
+    pub(in crate::scaleway) fn is_in_zone(&self, zone: &str) -> bool {
+        self.zone.trim().is_empty() || self.zone == zone
+    }
+
+    /// Reports whether the server belongs to `project`, accepting an omitted
+    /// project.
+    #[must_use]
+    pub(in crate::scaleway) fn is_in_project(&self, project: &str) -> bool {
+        self.project.trim().is_empty() || self.project == project
+    }
+
+    /// Rejects a re-read server the reconciled allocation did not name.
+    ///
+    /// A follow-up GET after a tag match can return a different server, or one
+    /// from another scope. Returning it as the allocation would record an
+    /// unrelated server as owned, so a mismatch keeps the tag pending instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns a description naming the identity or scope mismatch.
+    pub(in crate::scaleway) fn ensure_reconciled_identity(
+        &self,
+        listed_id: &str,
+        scope: &AllocationScope,
+    ) -> Result<(), String> {
+        if self.id != listed_id {
+            return Err(format!(
+                "the reconciled server {listed_id} was re-read as {actual}",
+                actual = self.id
+            ));
+        }
+        if !self.is_in_zone(&scope.zone) || !self.is_in_project(&scope.project_id) {
+            return Err(format!(
+                concat!(
+                    "the re-read server {actual} is in zone {zone} project {project}, ",
+                    "but the ledger is scoped to zone {expected_zone} project ",
+                    "{expected_project}",
+                ),
+                actual = self.id,
+                zone = self.zone,
+                project = self.project,
+                expected_zone = scope.zone,
+                expected_project = scope.project_id,
+            ));
+        }
+        Ok(())
+    }
+
     /// Finds and decodes the volume the instance boots from.
     ///
     /// Selects the entry whose raw `boot` flag is `true`, and falls back to

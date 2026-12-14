@@ -7,8 +7,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ownership::pending::PendingCreate;
-
 /// Prefix applied to the tag that correlates every resource of one run.
 pub const ALLOCATION_TAG_PREFIX: &str = "mriya-alloc-";
 
@@ -350,49 +348,4 @@ impl fmt::Display for ResourceRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} {}@{}", self.kind, self.id, self.zone)
     }
-}
-
-/// One resource recorded in a ledger, with the disposition claimed for it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct LedgerEntry {
-    /// The resource itself.
-    pub resource: ResourceRef,
-    /// How mriya came to hold it.
-    pub disposition: Disposition,
-}
-
-impl LedgerEntry {
-    /// Creates an entry from a resource and its disposition.
-    #[must_use]
-    pub const fn new(resource: ResourceRef, disposition: Disposition) -> Self {
-        Self {
-            resource,
-            disposition,
-        }
-    }
-
-    /// Reports whether cleanup may delete this entry's resource.
-    #[must_use]
-    pub const fn is_deletable(&self) -> bool { self.disposition.is_deletable() }
-}
-
-/// Point-in-time copy of a ledger, as persisted to a recovery journal.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct LedgerSnapshot {
-    /// Correlation tag shared by the recorded resources.
-    pub allocation: AllocationTag,
-    /// Zone and project that bound the records.
-    pub scope: AllocationScope,
-    /// Resources recorded so far.
-    pub entries: Vec<LedgerEntry>,
-    /// Whether an allocation may exist without a recorded identifier.
-    #[serde(default)]
-    pub outcome_unknown: bool,
-    /// The create request currently in flight, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_create: Option<PendingCreate>,
-    /// Whether formatting the init volume may have started. Recovery preserves
-    /// the volume while this is set, because it may already hold user data.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub format_pending: bool,
 }

@@ -14,8 +14,9 @@ use super::ScalewayBackendError;
 /// The identifier and zone are carried structurally because the message is the
 /// only other record of a resource that may still be billing. The recovered
 /// server is recorded durably before the rollback; `teardown_failure` records a
-/// delete or verification that did not settle the outcome, and `source` keeps
-/// the decoding failure so a caller can still classify it.
+/// delete or verification that did not settle the outcome, and is `None` for a
+/// verified rollback. `source` keeps the decoding failure so a caller can still
+/// classify it.
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 #[error(
     "created server {server_id} in zone {zone} response could not be read: {message}{}",

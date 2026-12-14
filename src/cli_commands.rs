@@ -75,11 +75,11 @@ pub(crate) async fn run_command(
     let source = Utf8PathBuf::from_path_buf(cwd)
         .map_err(|path| CliError::Config(path.display().to_string()))?;
 
-    cli_state::warn_about_pending_journals();
-    let ledger = cli_state::open_ledger(AllocationScope::new(
-        request.zone.clone(),
-        request.project_id.clone(),
-    ))?;
+    cli_state::warn_about_pending_journals(&mockable::DefaultEnv, &mut io::stderr());
+    let ledger = cli_state::open_ledger(
+        AllocationScope::new(request.zone.clone(), request.project_id.clone()),
+        &mockable::DefaultEnv,
+    )?;
 
     let orchestrator = RunOrchestrator::new(backend, syncer);
     validate_command_args(&args.command)?;
@@ -153,11 +153,14 @@ pub(crate) async fn init_command(
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
 
-    cli_state::warn_about_pending_journals();
-    let ledger = cli_state::open_ledger(AllocationScope::new(
-        request.volume.zone.clone(),
-        request.volume.project_id.clone(),
-    ))?;
+    cli_state::warn_about_pending_journals(&mockable::DefaultEnv, &mut io::stderr());
+    let ledger = cli_state::open_ledger(
+        AllocationScope::new(
+            request.volume.zone.clone(),
+            request.volume.project_id.clone(),
+        ),
+        &mockable::DefaultEnv,
+    )?;
 
     let orchestrator = InitOrchestrator::new(backend, syncer, ConfigStore::new());
     let outcome = orchestrator

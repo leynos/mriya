@@ -5,7 +5,7 @@
 //! request readers live here beside the recorder so each suite asserts the
 //! captured text the same way.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use tokio::{
@@ -15,6 +15,13 @@ use tokio::{
 };
 
 use crate::scaleway::{ScalewayBackend, ScalewayBackendError};
+
+/// Receives each captured request at the moment the stub receives it.
+///
+/// A test can inspect the ledger from here to prove a resource was recorded
+/// before the request that acts on it, rather than only after the whole
+/// lifecycle returned.
+pub(super) type RequestObserver = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub(super) struct StubApi {
     pub(super) base_url: String,
@@ -63,13 +70,26 @@ impl StubApi {
     /// For example, two empty-list replies serve exactly two requests, whose
     /// complete request text is returned by `finish` for assertions.
     pub(super) async fn start(replies: Vec<Reply>) -> Result<Self> {
+        Self::start_observed(replies, None).await
+    }
+
+    /// Starts a loopback API that reports each request to `observer` first.
+    ///
+    /// The observer runs after the request is read and before its reply is
+    /// written, so it sees the state the caller had when it sent the request.
+    pub(super) async fn start_observed(
+        replies: Vec<Reply>,
+        observer: Option<RequestObserver>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let task = tokio::spawn(async move {
             let mut requests = Vec::new();
             for reply in replies {
                 let (mut stream, _) = listener.accept().await?;
-                requests.push(read_request(&mut stream).await?);
+                let request = read_request(&mut stream).await?;
+                report_request(observer.as_ref(), &request);
+                requests.push(request);
                 let response = format!(
                     "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     reply.status,
@@ -109,14 +129,43 @@ impl StubApi {
 /// provider would have received. For example, a single 200 reply around an
 /// attachment yields one captured PATCH request and `Ok(())`.
 pub(super) async fn with_stub<T, F>(
-    mut backend: ScalewayBackend,
+    backend: ScalewayBackend,
     replies: Vec<Reply>,
     call: F,
 ) -> Result<(Result<T, ScalewayBackendError>, Vec<String>)>
 where
     F: AsyncFnOnce(&ScalewayBackend) -> Result<T, ScalewayBackendError>,
 {
-    let stub = StubApi::start(replies).await?;
+    run_with_stub(backend, replies, None, call).await
+}
+
+/// Runs `call` against a loopback API that reports each request to `observer`.
+///
+/// This is [`with_stub`] with a hook at the request boundary, so a test can
+/// inspect the ownership ledger when the provider receives a particular call.
+pub(super) async fn with_stub_observed<T, F>(
+    backend: ScalewayBackend,
+    replies: Vec<Reply>,
+    observer: RequestObserver,
+    call: F,
+) -> Result<(Result<T, ScalewayBackendError>, Vec<String>)>
+where
+    F: AsyncFnOnce(&ScalewayBackend) -> Result<T, ScalewayBackendError>,
+{
+    run_with_stub(backend, replies, Some(observer), call).await
+}
+
+/// Starts the stub, points `backend` at it, and runs `call`.
+async fn run_with_stub<T, F>(
+    mut backend: ScalewayBackend,
+    replies: Vec<Reply>,
+    observer: Option<RequestObserver>,
+    call: F,
+) -> Result<(Result<T, ScalewayBackendError>, Vec<String>)>
+where
+    F: AsyncFnOnce(&ScalewayBackend) -> Result<T, ScalewayBackendError>,
+{
+    let stub = StubApi::start_observed(replies, observer).await?;
     backend.instance_api_base.clone_from(&stub.base_url);
     backend.block_api_base.clone_from(&stub.block_base_url);
     let result = call(&backend).await;
@@ -213,6 +262,13 @@ impl<'a> CapturedRequest<'a> {
                 .eq_ignore_ascii_case(header.name())
                 .then_some(value.trim())
         })
+    }
+}
+
+/// Reports `request` to `observer` when one is installed.
+fn report_request(observer: Option<&RequestObserver>, request: &str) {
+    if let Some(notify) = observer {
+        notify(request);
     }
 }
 

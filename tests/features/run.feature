@@ -89,7 +89,6 @@ Feature: Remote execution via mriya run
 
   Scenario: Surface cloud-init provisioning timeout and still clean up
     Given a ready backend and sync pipeline
-    And a backend that fails during teardown
     And cloud-init user data is configured
     And the rsync step succeeds
     And cloud-init provisioning times out
@@ -154,7 +153,6 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then the run error is an SSH readiness failure
     And the run error includes a cleanup failure note
-    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Surface a cache mount transport failure and clean up
@@ -203,7 +201,6 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then teardown failure is reported
     And the preserved remote exit code is "7"
-    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Report a missing remote status when teardown fails
@@ -213,7 +210,6 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then teardown failure is reported
     And the teardown error reports a missing remote exit status
-    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Retain the instance when a sync failure is followed by a failed detach

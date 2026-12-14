@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use camino::Utf8PathBuf;
 use rstest::fixture;
 
 use super::super::{
@@ -67,6 +68,23 @@ pub(crate) fn test_ledger() -> crate::ownership::ResourceLedger {
     crate::ownership::ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
         "zone", "proj",
     ))
+}
+
+/// Journal sink whose writes always fail.
+#[derive(Debug)]
+pub(crate) struct FailingSink;
+
+impl crate::ownership::LedgerSink for FailingSink {
+    fn persist(
+        &self,
+        _snapshot: &crate::ownership::LedgerSnapshot,
+    ) -> Result<(), crate::ownership::LedgerPersistError> {
+        Err(crate::ownership::LedgerPersistError::new("disk full"))
+    }
+
+    fn location(&self) -> Option<Utf8PathBuf> {
+        Some(Utf8PathBuf::from("/state/mriya/runs/journal.json"))
+    }
 }
 
 pub(crate) fn snapshot(

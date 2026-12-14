@@ -1,8 +1,10 @@
 //! Durable recording transitions for the ownership ledger.
 //!
-//! These methods report a persistence failure to a caller whose next step is
-//! unsafe unless the allocation is durably recorded, unlike the tolerant
-//! [`ResourceLedger::record`], which collects the same condition as a warning.
+//! These methods return a persistence failure to a caller whose next step is
+//! unsafe unless the allocation is durably recorded. They complement
+//! [`ResourceLedger::record`], which reports the same failure as
+//! [`LedgerPersistError`](crate::ownership::LedgerPersistError), and the
+//! tolerant mutators that collect it as a warning.
 
 use super::ResourceLedger;
 use crate::ownership::{Disposition, LedgerError, ResourceKind, ResourceRef};
@@ -10,9 +12,9 @@ use crate::ownership::{Disposition, LedgerError, ResourceKind, ResourceRef};
 impl ResourceLedger {
     /// Records `resource` and reports whether the change reached the journal.
     ///
-    /// Unlike [`ResourceLedger::record`], a persistence failure is returned
-    /// rather than collected, for a caller whose next step is unsafe unless
-    /// the allocation is durably recorded.
+    /// This is the [`LedgerError`]-typed form of [`ResourceLedger::record`],
+    /// for a caller whose next step is unsafe unless the allocation is durably
+    /// recorded.
     ///
     /// # Parameters
     ///
@@ -32,12 +34,10 @@ impl ResourceLedger {
         resource: ResourceRef,
         disposition: Disposition,
     ) -> Result<(), LedgerError> {
-        let mut state = self.lock();
-        state.upsert(resource, disposition);
-        let snapshot = state.snapshot();
-        self.persist(&snapshot).map_err(|err| LedgerError::Persist {
-            message: err.message,
-        })
+        self.record(resource, disposition)
+            .map_err(|err| LedgerError::Persist {
+                message: err.message,
+            })
     }
 
     /// Records every entry of `entries` and persists them in one snapshot.

@@ -9,7 +9,7 @@ use super::{
     test_ledger,
 };
 use crate::{
-    ownership::{Disposition, PendingCreate, ResourceKind},
+    ownership::{AllocationScope, Disposition, PendingCreate, ResourceKind, ResourceLedger},
     scaleway::{ScalewayBackend, ScalewayBackendError},
     volume::VolumeRequest,
 };
@@ -69,6 +69,43 @@ async fn a_failed_or_unreadable_create_is_reconciled_by_tag(
         Some(Disposition::Owned)
     );
     assert_eq!(requests.len(), 4);
+    Ok(())
+}
+
+/// Scenario: the volume request addresses a different scope from the ledger.
+///
+/// Invariant: the create is refused before any journal write or provider
+/// request, because the POST and tag reconciliation would otherwise address
+/// different coordinates.
+#[rstest]
+#[tokio::test]
+async fn a_volume_scope_mismatch_is_refused_before_any_request(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = ResourceLedger::in_memory(AllocationScope::new("elsewhere", "other"));
+
+    let (result, requests) = with_stub(backend_fixture, Vec::new(), async |backend| {
+        backend.create_volume(&volume_request(), &ledger).await
+    })
+    .await?;
+
+    let error = result.expect_err("a mismatched scope must be refused");
+    assert!(
+        matches!(
+            error,
+            ScalewayBackendError::Validation(ref message)
+                if message.contains("elsewhere") && message.contains("zone")
+        ),
+        "{error:?}"
+    );
+    assert!(
+        requests.is_empty(),
+        "no provider request may precede the scope check: {requests:?}"
+    );
+    assert!(
+        ledger.entries().is_empty(),
+        "no journal entry may be written"
+    );
     Ok(())
 }
 

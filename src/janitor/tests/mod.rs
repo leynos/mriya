@@ -5,6 +5,8 @@ use rstest::rstest;
 use super::*;
 use crate::test_support::{ScriptedRunner, json_servers, json_volumes};
 
+mod sweep_roots;
+
 #[rstest]
 fn janitor_config_builds_test_run_tag() {
     let cfg = JanitorConfig::new("proj", "abc", DEFAULT_SCW_BIN).expect("config should build");

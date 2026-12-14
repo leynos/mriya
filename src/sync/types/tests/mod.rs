@@ -14,6 +14,8 @@
 //! captured text is the lossy UTF-8 decoding of the whole stream. The named
 //! cases pin the boundaries a generator is least likely to reach on demand.
 
+mod cancellation;
+
 use std::{
     collections::VecDeque,
     io::{self, Read},
@@ -31,10 +33,7 @@ use super::process::{
     join_forwarder,
     wait_for_forwarder,
 };
-use crate::{
-    cancel::{CancelHandle, Signal},
-    sync::SyncError,
-};
+use crate::sync::SyncError;
 
 /// A stdout error with an empty note keeps the stderr survivor warning.
 #[test]
@@ -144,43 +143,6 @@ fn a_forwarder_that_never_finishes_is_detached_with_a_warning() {
     );
     // Releasing the sender lets the parked thread finish instead of leaking it
     // for the rest of the test binary's life.
-    drop(sender);
-}
-
-/// A cancelled scope bounds an otherwise unbounded join.
-///
-/// The parked thread holds its pipe until the test releases it after the
-/// assertion, so the survivor warning is proven without a real descendant.
-#[test]
-fn a_cancelled_scope_detaches_an_unbounded_forwarder() {
-    let (sender, receiver) = std::sync::mpsc::channel::<()>();
-    let handle = std::thread::spawn(move || {
-        let _received = receiver.recv();
-        Ok::<String, SyncError>(String::from("late"))
-    });
-    let (cancel, cancellation) = CancelHandle::channel();
-    cancel.cancel(Signal::Interrupt);
-    let wait = ForwarderWait {
-        program: "scripted",
-        stream_name: "stdout",
-        deadline: None,
-        scope: cancellation.scope(),
-    };
-
-    let started = Instant::now();
-    let error = join_forwarder(Some(handle), &wait).expect_err("a detached drain is an error");
-
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "cancellation must bound the drain"
-    );
-    match error {
-        SyncError::DeadlineExceeded { stop_note, .. } => assert!(
-            stop_note.contains("descendant may remain alive"),
-            "the survivor warning must be reported: {stop_note:?}"
-        ),
-        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
-    }
     drop(sender);
 }
 

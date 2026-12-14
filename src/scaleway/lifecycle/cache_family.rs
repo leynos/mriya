@@ -7,6 +7,7 @@
 //! API and either report an untouched cache as missing or act on an unrelated
 //! volume from the other namespace.
 
+use super::models::Presence;
 use crate::{
     boot_volume::{BootVolumeType, RootVolume},
     ownership::{ResourceRef, StorageFamily},
@@ -25,8 +26,9 @@ impl ScalewayBackend {
     ///
     /// Returns the provider failure that prevented a read,
     /// [`ScalewayBackendError::VolumeNotFound`] when neither API reports the
-    /// identifier, and [`ScalewayBackendError::Provider`] when both do and the
-    /// family therefore cannot be proven.
+    /// identifier, and [`ScalewayBackendError::Provider`] when both do, the
+    /// Instances API row is not an SBS volume, and the family therefore cannot
+    /// be proven.
     ///
     /// For example, an Instances API volume yields
     /// [`StorageFamily::Instance`] while a Block Storage identifier yields
@@ -37,23 +39,38 @@ impl ScalewayBackend {
         zone: &str,
         project_id: &str,
     ) -> Result<StorageFamily, ScalewayBackendError> {
-        let instance = self
+        let instance_presence = self
             .instance_volume_presence(&ResourceRef::instance_volume(volume_id, zone), project_id)
             .await?;
-        let block = self
+        let block_presence = self
             .block_volume_presence(&ResourceRef::block_volume(volume_id, zone), project_id)
             .await?;
-        match (instance.is_absent(), block.is_absent()) {
-            (false, true) => Ok(StorageFamily::Instance),
-            (true, false) => Ok(StorageFamily::Block),
-            (true, true) => Err(ScalewayBackendError::VolumeNotFound {
-                volume_id: volume_id.to_owned(),
-                zone: zone.to_owned(),
-            }),
-            (false, false) => Err(ScalewayBackendError::Provider {
+        match (instance_presence, block_presence) {
+            (Presence::Present(_), Presence::ConfirmedAbsent) => Ok(StorageFamily::Instance),
+            (Presence::ConfirmedAbsent, Presence::Present(_)) => Ok(StorageFamily::Block),
+            (Presence::ConfirmedAbsent, Presence::ConfirmedAbsent) => {
+                Err(ScalewayBackendError::VolumeNotFound {
+                    volume_id: volume_id.to_owned(),
+                    zone: zone.to_owned(),
+                })
+            }
+            // The Instances API lists SBS volumes too, so a row reporting an
+            // `sbs_volume` type agrees with the Block Storage read rather than
+            // contradicting it. Any other type reported by both APIs leaves
+            // the owning family unproven.
+            (Presence::Present(instance_volume), Presence::Present(_))
+                if instance_volume.storage_family() == StorageFamily::Block =>
+            {
+                Ok(StorageFamily::Block)
+            }
+            (Presence::Present(_), Presence::Present(_)) => Err(ScalewayBackendError::Provider {
                 message: format!(
-                    "volume {volume_id} is reported by both the Instances and Block Storage \
-                     APIs in zone {zone}; its storage family cannot be proven"
+                    concat!(
+                        "volume {volume_id} is reported by both the Instances and Block ",
+                        "Storage APIs in zone {zone}; its storage family cannot be proven",
+                    ),
+                    volume_id = volume_id,
+                    zone = zone,
                 ),
             }),
         }

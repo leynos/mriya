@@ -16,7 +16,7 @@ use super::{
 use crate::{
     backend::InstanceRequest,
     boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault},
-    ownership::ResourceKind,
+    ownership::{ResourceKind, StorageFamily},
     scaleway::{
         ScalewayBackend,
         ScalewayBackendError,
@@ -186,6 +186,43 @@ async fn an_ambiguous_cache_family_is_rejected_before_the_patch(
         "no attachment may be attempted: {requests:?}"
     );
     assert_no_cache_record(&ledger);
+    Ok(())
+}
+
+/// Scenario: the Instances API also lists an SBS cache the Block API reports.
+///
+/// Invariant: the Instances row's `sbs_volume` type agrees with the Block
+/// Storage read, so the family resolves to Block instead of being refused as
+/// ambiguous.
+#[rstest]
+#[tokio::test]
+async fn an_sbs_cache_reported_by_both_apis_resolves_to_block(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let replies = vec![
+        Reply::new(
+            200,
+            String::from(
+                r#"{"volume":{"id":"vol-cache","volume_type":"sbs_volume","zone":"zone"}}"#,
+            ),
+        ),
+        Reply::new(
+            200,
+            String::from(
+                r#"{"id":"vol-cache","status":"available","zone":"zone","project_id":"proj"}"#,
+            ),
+        ),
+    ];
+
+    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
+        backend
+            .resolve_cache_family("vol-cache", "zone", "proj")
+            .await
+    })
+    .await?;
+
+    assert_eq!(result?, StorageFamily::Block);
+    assert_eq!(requests.len(), 2);
     Ok(())
 }
 

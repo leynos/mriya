@@ -15,8 +15,10 @@ use std::{
 
 use camino::Utf8Path;
 
+mod scratch;
 mod steps;
 
+use scratch::ScratchRun;
 use steps::{RunPhase, StepFailureInputs, compose_step_failure, compose_teardown_failure};
 
 use super::{
@@ -33,7 +35,7 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     cancel::{Cancellation, until_cancelled},
     cleanup::{CleanupFailure, CleanupReport},
-    ownership::{AllocationScope, ResourceLedger},
+    ownership::ResourceLedger,
     provisioned::{self, ProvisionedFailure, TeardownCause},
     sync::{CommandRunner, RemoteCommandOutput},
     volume::VolumeBackend,
@@ -83,49 +85,6 @@ fn lock_state(state: &Mutex<RunScopeState>) -> std::sync::MutexGuard<'_, RunScop
 /// Takes the verified cleanup report out of its holder.
 fn take_report(report: &Mutex<Option<CleanupReport>>) -> Option<CleanupReport> {
     report.lock().unwrap_or_else(PoisonError::into_inner).take()
-}
-
-/// The in-memory ledger and cancellation view for an entry point that holds
-/// no durable journal.
-///
-/// The benchmark harness and in-process tests call these entry points, so the
-/// ledger lives only for the run. The binary uses
-/// [`RunOrchestrator::execute_owned`], which takes the journal-backed ledger
-/// that `mriya recover` replays.
-struct ScratchRun {
-    /// The ledger recording every resource the run creates.
-    ledger: ResourceLedger,
-    /// A view that never reports cancellation.
-    cancellation: Cancellation,
-}
-
-impl ScratchRun {
-    /// Scopes a fresh in-memory ledger to the request's zone and project.
-    fn new(request: &InstanceRequest) -> Self {
-        Self {
-            ledger: ResourceLedger::in_memory(AllocationScope::new(
-                request.zone.clone(),
-                request.project_id.clone(),
-            )),
-            cancellation: Cancellation::never(),
-        }
-    }
-
-    /// Borrows the scratch state as the inputs of one run.
-    const fn inputs<'a>(
-        &'a self,
-        request: &'a InstanceRequest,
-        source: &'a Utf8Path,
-        remote_command: &'a str,
-    ) -> RunInputs<'a> {
-        RunInputs {
-            request,
-            ledger: &self.ledger,
-            source,
-            remote_command,
-            cancellation: &self.cancellation,
-        }
-    }
 }
 
 /// A work failure with the teardown evidence gathered for it.
@@ -197,6 +156,16 @@ where
     /// ledger for the run. The binary uses [`RunOrchestrator::execute_owned`],
     /// which takes the journal-backed ledger that `mriya recover` replays.
     ///
+    /// # Parameters
+    ///
+    /// - `request`: the instance to provision and its attached resources.
+    /// - `source`: the local workspace to synchronize.
+    /// - `remote_command`: the command to execute on the remote host.
+    ///
+    /// # Returns
+    ///
+    /// The workload's captured output, including a non-zero remote exit status.
+    ///
     /// # Errors
     ///
     /// Returns [`RunError`] when provisioning, readiness checks,
@@ -219,6 +188,17 @@ where
     /// [`RunOrchestrator::execute`] performs and makes no extra remote calls,
     /// so an ordinary run is unchanged. A benchmark sets both hooks and reads
     /// the guest facts they report.
+    ///
+    /// # Parameters
+    ///
+    /// - `request`: the instance to provision and its attached resources.
+    /// - `source`: the local workspace to synchronize.
+    /// - `remote_command`: the workload to execute on the remote host.
+    ///
+    /// # Returns
+    ///
+    /// The workload output plus the standard output of either probe hook,
+    /// absent when that hook is not configured.
     ///
     /// # Errors
     ///
@@ -243,14 +223,27 @@ where
     /// The instance is not destroyed, so a caller with two separate deadlines
     /// can bound the work and the teardown independently. Any failure before
     /// the return cleans up through the ledger, exactly as
-    /// [`RunOrchestrator::execute`] does; a caller that receives the handle and
-    /// ledger owns the teardown and calls
-    /// [`RunOrchestrator::teardown_observed`].
+    /// [`RunOrchestrator::execute`] does. Ownership of teardown passes to the
+    /// caller on success: nothing this method returns is cleaned up on the
+    /// caller's behalf, and the caller must pass the returned handle and ledger
+    /// to [`RunOrchestrator::teardown_observed`].
+    ///
+    /// # Parameters
+    ///
+    /// - `request`: the instance to provision and its attached resources.
+    /// - `source`: the local workspace to synchronize.
+    /// - `remote_command`: the workload to execute on the remote host.
+    ///
+    /// # Returns
+    ///
+    /// The live instance handle, the ledger that recorded its resources, and
+    /// the observed workload. Both the handle and the ledger belong to the
+    /// caller for teardown.
     ///
     /// # Errors
     ///
     /// Returns [`RunError`] for the same reasons [`RunOrchestrator::execute`]
-    /// does.
+    /// does. A failure cleans up through the ledger before returning.
     pub async fn execute_phases(
         &self,
         request: &InstanceRequest,
@@ -266,6 +259,17 @@ where
     /// The teardown runs through the shared provisioned scope, so the
     /// ownership-aware cleanup runs exactly once. The handle is consumed by the
     /// scope; the cleanup itself works from the ledger.
+    ///
+    /// # Parameters
+    ///
+    /// - `handle`: the live instance returned by [`RunOrchestrator::execute_phases`].
+    /// - `ledger`: the ledger returned with that same handle. It must be the one that recorded this
+    ///   allocation, because cleanup removes exactly the resources recorded there; a different or
+    ///   empty ledger cannot prove what may be deleted.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once cleanup has verified every postcondition.
     ///
     /// # Errors
     ///

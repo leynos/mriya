@@ -721,17 +721,69 @@ distinct boundary, and each publishes only what its parent needs:
   the child's own group. Never test a refused ID through the real `/bin/kill`:
   if the guard regressed, that test would itself run `kill -KILL -1`.
 
-- `src/provisioned/` owns the one post-handle teardown point shared by
-  `run` and `init`. Work receives a borrow of the `InstanceHandle`; the
-  teardown closure consumes it and is told whether the work failed or
-  succeeded, because the two paths can differ. `run_or_destroy` hands the
-  handle back on success for the benchmark's split deadlines, `release` tears
-  down an already-completed attempt, and `with_provisioned` composes both for
-  `init` and the owned run path. Every resolved work outcome passes through
-  teardown; a cancelled future, a panic, a signal and provider-side deletion
-  are outside that guarantee. The rule for a new phase is that it belongs
-  inside the work closure, after readiness, and returns its error rather than
-  tearing down itself.
+- `src/ownership/` is a public module, re-exported from the crate root, and
+  owns the allocation ledger both workflows fill before provisioning.
+  `ResourceLedger` records each provider resource with a `Disposition` of
+  `Owned`, `Retained`, or `Borrowed`, and cleanup works from those records
+  instead of an instance handle. Persistence failure is type-visible:
+  `persist_initial` writes the initial snapshot before the provider can create
+  anything and stops the caller on failure; `record`, `replace_entries`,
+  `restore_snapshot` and `mark_outcome_unknown` return
+  `Result<(), LedgerPersistError>`; `record_durable` and `record_all_durable`
+  wrap the same failure as `LedgerError::Persist` when a caller's next step is
+  unsafe unless the record reached disk; and `promote` reports it as an error.
+  A caller that deliberately continues despite a failed write — recovery or
+  cleanup that keeps the journal for a later attempt, or an error path already
+  reporting a primary failure — uses the matching `*_tolerant` variant, which
+  keeps the in-memory entry and collects the failure as a warning. `LedgerSink`
+  is the durable port, and `RecoveryJournal` in `src/recovery/store.rs` is the
+  file-backed adapter.
+
+- `src/recovery/` is a public module, re-exported from the crate root, and owns
+  the journal format and the concurrency around it. `JournalStore` resolves the
+  state directory and lists, reads, and removes journals; `JournalClaim` is an
+  exclusive lock file taken before the owner check, so two `mriya recover`
+  processes cannot replay one journal; and `ProcessIdentity` records the
+  owner's process id and kernel start time, so a reused id does not make an
+  abandoned journal look live.
+
+- `src/cli_state/recovery.rs` is the binary-internal replay engine behind
+  `mriya recover`: it claims one journal, decides permission from the recorded
+  owner (a live owner is always skipped, and `--force` admits only an
+  unidentified one), opens the journal into a ledger with any configured or
+  format-pending volume preserved, runs the backend's ownership-aware cleanup,
+  and settles the journal only once every retained volume is recorded in
+  configuration.
+
+- `src/provisioned/` is crate-private and owns the one post-handle teardown
+  point shared by `run` and `init`; both workflows run ownership-aware cleanup
+  through it. Work receives a borrow of the `InstanceHandle`; the teardown
+  closure consumes it and is told whether the work failed or succeeded, because
+  the two paths can differ. `run_or_destroy` hands the handle back on success
+  for the benchmark's split deadlines, `release` tears down an
+  already-completed attempt, and `with_provisioned` composes both for `init`
+  and the owned run path. Every resolved work outcome passes through teardown;
+  a cancelled future, a panic, a signal and provider-side deletion are outside
+  that guarantee. The rule for a new phase is that it belongs inside the work
+  closure, after readiness, and returns its error rather than tearing down
+  itself.
+
+- `src/janitor/sweep.rs` owns the tag-scoped sweep and its boot-volume removal.
+  Servers are listed once and deleted first; each tagged server's untagged root
+  is recorded and removed next, through the API family that owns it, so an SBS
+  root goes through Block Storage and a local root through the Instances API;
+  tagged volumes are deleted last. A failed server delete still attempts every
+  recorded root, because the untagged volume has no other path back into a
+  later sweep. The module adds no crate-root surface beyond `Janitor::sweep`;
+  its helpers stay `pub(super)`.
+
+- `src/sync/registry.rs` holds the process-wide registry of streaming children;
+  `kill_active_children` is re-exported through `sync`, while registration and
+  polling stay `pub(super)`. It is process-wide because signal delivery goes
+  through the cancellation listener, which must reach every child registered
+  for the cancelled operation, whichever layer started it; registration and the
+  cancellation check share one lock, so a sweep cannot run between them and
+  leave a child running.
 
 - `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
   one failure vocabulary without any file growing past the line limit.

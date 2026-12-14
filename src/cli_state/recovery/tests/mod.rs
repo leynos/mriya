@@ -1,0 +1,205 @@
+//! Shared fixtures for the replay-engine tests.
+//!
+//! Each test drives [`Recovery::replay_path`] against a real journal in a
+//! temporary state directory. Cleanup and the effective configuration are
+//! scripted through the engine's ports, so the decisions under test are the
+//! production ones and no provider is contacted.
+
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, PoisonError},
+};
+
+use camino::{Utf8Path, Utf8PathBuf};
+use cap_std::{ambient_authority, fs_utf8::Dir};
+use mriya::{
+    AllocationScope,
+    AllocationTag,
+    Cancellation,
+    CleanupFailure,
+    CleanupReport,
+    Disposition,
+    JournalRecord,
+    JournalStore,
+    ResourceLedger,
+    ResourceRef,
+    backend::BackendFuture,
+    ownership::LedgerEntry,
+    recovery::ProcessIdentity,
+};
+use tempfile::TempDir;
+
+use super::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayStep};
+
+mod engine;
+mod report;
+
+/// One scripted cleanup call.
+enum FakeOutcome {
+    /// Verified cleanup with this report.
+    Report(CleanupReport),
+    /// Cleanup that could not verify its postconditions.
+    Failure(CleanupFailure),
+    /// Cleanup that never finishes, so a repeated cancellation can win.
+    Pending,
+    /// Verified cleanup that leaves the journal unwritable afterwards.
+    BreakJournalAndReport,
+}
+
+/// Cleanup port that returns the outcomes a test scripts, in order.
+struct FakeCleanup {
+    /// Outcomes handed out oldest first.
+    outcomes: Mutex<VecDeque<FakeOutcome>>,
+}
+
+impl FakeCleanup {
+    /// Builds a port that returns `outcomes` in order.
+    fn new(outcomes: impl IntoIterator<Item = FakeOutcome>) -> Self {
+        Self {
+            outcomes: Mutex::new(outcomes.into_iter().collect()),
+        }
+    }
+
+    /// Builds a port that verifies cleanup and then makes the journal
+    /// unwritable, simulating a journal that cannot record its resolution.
+    fn breaking_journal() -> Self { Self::new([FakeOutcome::BreakJournalAndReport]) }
+}
+
+impl JournalCleanup for FakeCleanup {
+    fn cleanup<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        let outcome = self
+            .outcomes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .expect("the test must script one cleanup outcome");
+        match outcome {
+            FakeOutcome::Report(report) => Box::pin(async move { Ok(report) }),
+            FakeOutcome::Failure(failure) => Box::pin(async move { Err(failure) }),
+            FakeOutcome::Pending => Box::pin(std::future::pending()),
+            FakeOutcome::BreakJournalAndReport => {
+                if let Some(path) = ledger.journal_path() {
+                    break_journal_at(&path);
+                }
+                Box::pin(async move { Ok(CleanupReport::default()) })
+            }
+        }
+    }
+}
+
+/// Replaces the journal file with a directory, so a later atomic write fails.
+fn break_journal_at(path: &Utf8Path) {
+    let parent = path.parent().expect("the journal path has a parent");
+    let name = path.file_name().expect("the journal path has a name");
+    let dir = Dir::open_ambient_dir(parent, ambient_authority())
+        .expect("the journal directory must open");
+    dir.remove_file(name)
+        .expect("the journal file must be removable");
+    dir.create_dir(name)
+        .expect("the blocking directory must be created");
+}
+
+/// Configuration port with one scripted effective value.
+struct FakeVolumeId {
+    /// Result returned for every fresh read.
+    result: Result<Option<String>, String>,
+}
+
+impl FakeVolumeId {
+    /// Reports `volume_id` as the configured cache.
+    fn some(volume_id: &str) -> Self {
+        Self {
+            result: Ok(Some(volume_id.to_owned())),
+        }
+    }
+
+    /// Reports that no cache volume is configured.
+    fn none() -> Self { Self { result: Ok(None) } }
+}
+
+impl EffectiveVolumeId for FakeVolumeId {
+    fn effective_volume_id(&self) -> Result<Option<String>, String> { self.result.clone() }
+}
+
+/// Returns the journal store beneath a temporary state directory.
+fn journal_store(temp: &TempDir) -> JournalStore {
+    let base = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
+        .expect("the temporary path must be UTF-8");
+    JournalStore::at_root(base.join("mriya").join("runs"))
+}
+
+/// Writes one journal with no owner and returns its path.
+fn write_journal(
+    store: &JournalStore,
+    entries: Vec<LedgerEntry>,
+    outcome_unknown: bool,
+) -> Utf8PathBuf {
+    write_journal_owned(store, entries, outcome_unknown, None)
+}
+
+/// Writes one journal with `owner` recorded, returning its path.
+fn write_journal_owned(
+    store: &JournalStore,
+    entries: Vec<LedgerEntry>,
+    outcome_unknown: bool,
+    owner: Option<ProcessIdentity>,
+) -> Utf8PathBuf {
+    let tag = AllocationTag::generate();
+    let record = JournalRecord {
+        version: 1,
+        allocation: tag.clone(),
+        scope: AllocationScope::new("fr-par-1", "project"),
+        entries,
+        outcome_unknown,
+        pending_create: None,
+        format_pending: false,
+        format_pending_volume: None,
+        owner,
+    };
+    let path = store.journal_path(&tag);
+    let parent = path.parent().expect("the journal path has a parent");
+    Dir::create_ambient_dir_all(parent, ambient_authority())
+        .expect("the journal directory must be created");
+    let dir = Dir::open_ambient_dir(parent, ambient_authority())
+        .expect("the journal directory must open");
+    let contents = serde_json::to_string(&record).expect("the journal record must serialize");
+    dir.write(
+        path.file_name().expect("the journal path has a name"),
+        contents,
+    )
+    .expect("the journal must be written");
+    path
+}
+
+/// Runs one replay with the given ports and returns its step and output.
+async fn replay(
+    store: &JournalStore,
+    backend: &FakeCleanup,
+    config: &FakeVolumeId,
+    path: &Utf8Path,
+) -> (ReplayStep, String) {
+    let recovery: Recovery<'_, FakeCleanup, FakeVolumeId> = Recovery {
+        store,
+        backend,
+        config,
+        configured: None,
+        force: true,
+    };
+    let mut output = Vec::new();
+    let step = recovery
+        .replay_path(path, &Cancellation::never(), &mut output)
+        .await;
+    let rendered = String::from_utf8(output).expect("the replay output must be UTF-8");
+    (step, rendered)
+}
+
+/// Returns a ledger entry for one instance volume.
+fn volume_entry(volume_id: &str, disposition: Disposition) -> LedgerEntry {
+    LedgerEntry::new(
+        ResourceRef::instance_volume(volume_id, "fr-par-1"),
+        disposition,
+    )
+}

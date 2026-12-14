@@ -286,14 +286,22 @@ fn run_exit_code(run_context_result: &RunContextResult, code: i32) -> Result<(),
     }
 }
 
+/// Requires a destroy that actually succeeded, not merely an attempted one.
+///
+/// The scripted backend increments its attempt counter before returning a
+/// scripted failure, so asserting `destroy_calls() > 0` would pass for a
+/// teardown that failed. Scenarios that script a failing destroy assert that
+/// failure separately instead of using this step.
 #[then("the instance is cleaned up")]
 fn instance_cleaned_up(run_context_result: &RunContextResult) -> Result<(), StepError> {
     let run_context = context(run_context_result)?;
-    if run_context.backend.destroy_calls() > 0 {
+    if run_context.backend.successful_destroy_calls() > 0 {
         Ok(())
     } else {
-        Err(StepError::Assertion(String::from(
-            "backend.cleanup should be invoked",
+        Err(StepError::Assertion(format!(
+            "backend.cleanup must destroy the instance successfully; attempts: {}, events: {:?}",
+            run_context.backend.destroy_calls(),
+            run_context.backend.events()
         )))
     }
 }
@@ -340,27 +348,6 @@ fn provisioning_timeout(run_context_result: &RunContextResult) -> Result<(), Ste
 fn cleanup_failure_note_present(run_context_result: &RunContextResult) -> Result<(), StepError> {
     let run_context = context(run_context_result)?;
     assert_failure_contains(run_context, "cleanup failed")
-}
-
-/// Returns the remote payload of the last SSH invocation that is not the
-/// cache release.
-///
-/// The workload is the last call whose payload is not the best-effort unmount
-/// that precedes cleanup, so this is the command whose wrapping or cache
-/// routing a scenario asserts.
-pub fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepError> {
-    let ssh_bin = run_context.sync_config.ssh_bin.as_str();
-    run_context
-        .runner
-        .invocations()
-        .into_iter()
-        .rev()
-        .filter(|inv| inv.program == ssh_bin)
-        .find_map(|invocation| {
-            let command = invocation.args.last()?.to_string_lossy().into_owned();
-            (!command.contains("umount")).then_some(command)
-        })
-        .ok_or_else(|| StepError::Assertion(String::from("missing ssh invocation")))
 }
 
 #[then("the run error mentions sync failure")]

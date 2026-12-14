@@ -204,6 +204,22 @@ pub enum SyncError {
         /// child was killed but descendants in its group may have survived.
         stop_note: String,
     },
+    /// Raised when cancellation stopped a command that declared no deadline.
+    ///
+    /// This is distinct from [`SyncError::DeadlineExceeded`]: no lifetime was
+    /// declared, so the stop was requested rather than caused by an expired
+    /// budget. `stop_note` carries a surviving-descendant warning when an
+    /// output drain had to be detached.
+    #[error("{program} was stopped because the operation was cancelled{stop_note}")]
+    Cancelled {
+        /// Command that was stopped.
+        program: String,
+        /// Why output collection had to be detached, when it did.
+        ///
+        /// Empty when the drain finished within its grace period. A non-empty
+        /// note means a descendant may still hold an output pipe.
+        stop_note: String,
+    },
     /// Raised when `rsync` completes with a non-zero exit code.
     #[error("{program} exited with status {status_text}: {stderr}")]
     CommandFailure {

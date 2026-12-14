@@ -4,7 +4,7 @@
 //! outcome it recorded rather than driving a backend themselves. The cleanup
 //! invocation itself is covered by the orchestrator's behavioural scenarios.
 
-use std::sync::Arc;
+mod journal;
 
 use super::*;
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
 /// Provider failure used to name the generic parameter.
 #[derive(Debug, thiserror::Error)]
 #[error("fake backend failure")]
-struct FakeError;
+pub(super) struct FakeError;
 
 /// The residue the fake reports when cleanup fails.
 fn cleanup_failure() -> CleanupFailure {
@@ -26,12 +26,12 @@ fn cleanup_failure() -> CleanupFailure {
     failure
 }
 
-fn ledger() -> ResourceLedger {
+pub(super) fn ledger() -> ResourceLedger {
     ResourceLedger::in_memory(crate::ownership::AllocationScope::new("zone", "project"))
 }
 
 /// A completed run for composition tests.
-fn observed() -> ObservedRun {
+pub(super) fn observed() -> ObservedRun {
     ObservedRun {
         output: RemoteCommandOutput {
             exit_code: Some(0),
@@ -116,7 +116,7 @@ fn a_failure_with_interrupted_cleanup_reports_the_interruption() {
 #[test]
 fn a_cancelled_run_with_verified_cleanup_reports_the_signal() {
     let ledger = ledger();
-    let (handle, cancellation) = CancelHandle::channel();
+    let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
     handle.cancel(Signal::Interrupt);
 
     let error: RunError<FakeError> = finish_cancelled(
@@ -148,7 +148,7 @@ fn a_cancelled_run_with_verified_cleanup_reports_the_signal() {
 #[test]
 fn a_cancelled_run_keeps_a_racing_step_failure_as_a_note() {
     let ledger = ledger();
-    let (handle, cancellation) = CancelHandle::channel();
+    let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
     handle.cancel(Signal::Interrupt);
 
     let error: RunError<FakeError> = finish_cancelled(
@@ -179,7 +179,7 @@ fn a_cancelled_run_keeps_a_racing_step_failure_as_a_note() {
 #[test]
 fn a_cancelled_run_keeps_a_racing_step_failure_as_the_primary() {
     let ledger = ledger();
-    let (handle, cancellation) = CancelHandle::channel();
+    let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
     handle.cancel(Signal::Terminate);
 
     let error: RunError<FakeError> = finish_cancelled(
@@ -206,7 +206,7 @@ fn a_cancelled_run_keeps_a_racing_step_failure_as_the_primary() {
 #[test]
 fn a_cancelled_run_with_failed_cleanup_reports_both() {
     let ledger = ledger();
-    let (handle, cancellation) = CancelHandle::channel();
+    let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
     handle.cancel(Signal::Terminate);
 
     let error: RunError<FakeError> = finish_cancelled(
@@ -305,58 +305,40 @@ fn an_interrupted_successful_cleanup_keeps_the_output() {
     );
 }
 
-/// Sink whose journal writes succeed but whose removal fails.
-#[derive(Debug)]
-struct UnclearableSink;
-
-impl crate::ownership::LedgerSink for UnclearableSink {
-    fn persist(
-        &self,
-        _snapshot: &crate::ownership::LedgerSnapshot,
-    ) -> Result<(), crate::ownership::LedgerPersistError> {
-        Ok(())
-    }
-
-    fn location(&self) -> Option<camino::Utf8PathBuf> {
-        Some(camino::Utf8PathBuf::from("/tmp/journal.json"))
-    }
-
-    fn clear(&self) -> Result<(), crate::ownership::LedgerPersistError> {
-        Err(crate::ownership::LedgerPersistError::new("read-only"))
-    }
-}
-
+/// A verified cleanup that carries notes still exposes the primary failure.
+///
+/// The wrapper exists because the run failed, so a source-chain walker must
+/// reach the step failure even though cleanup had no typed error of its own.
 #[test]
-fn a_journal_that_cannot_be_removed_is_reported_as_a_warning() {
-    let ledger = ResourceLedger::with_sink(
-        crate::ownership::AllocationScope::new("zone", "project"),
-        Arc::new(UnclearableSink),
-    );
+fn a_verified_cleanup_note_exposes_the_primary_failure_as_the_source() {
+    let ledger = ledger();
     let cancellation = Cancellation::never();
 
-    let (_observed, warnings) = finish_success::<FakeError>(
+    let error: RunError<FakeError> = finish_failure(
         &ledger,
-        RunCompletion {
-            observed: observed(),
-            warnings: Vec::new(),
+        RunFailureInputs {
+            primary: RunError::Provision(FakeError),
+            warnings: vec![String::from("cache release failed")],
         },
         &cancellation,
         CleanupOutcome::Completed(CleanupReport::default()),
-    )
-    .expect("verified cleanup succeeds");
+    );
 
+    let RunError::Cleanup { failure } = &error else {
+        panic!("expected a cleanup failure, got {error:?}");
+    };
+    let source = std::error::Error::source(failure.as_ref())
+        .expect("the primary failure must remain reachable");
     assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("could not remove the recovery journal")),
-        "{warnings:?}"
+        source.to_string().contains("fake backend failure"),
+        "{source}"
     );
 }
 
+/// A typed cleanup error stays the first source when both errors exist.
 #[test]
-fn an_unknown_outcome_keeps_the_journal_and_warns() {
+fn a_typed_cleanup_error_is_the_source_before_the_primary() {
     let ledger = ledger();
-    ledger.mark_outcome_unknown();
     let cancellation = Cancellation::never();
 
     let error: RunError<FakeError> = finish_failure(
@@ -366,18 +348,13 @@ fn an_unknown_outcome_keeps_the_journal_and_warns() {
             warnings: Vec::new(),
         },
         &cancellation,
-        CleanupOutcome::Completed(CleanupReport::default()),
+        CleanupOutcome::Failed(cleanup_failure()),
     );
 
-    let RunError::Cleanup { failure } = error else {
+    let RunError::Cleanup { failure } = &error else {
         panic!("expected a cleanup failure, got {error:?}");
     };
-    assert!(
-        failure
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("kept the recovery journal")),
-        "{:?}",
-        failure.warnings
-    );
+    let source = std::error::Error::source(failure.as_ref())
+        .expect("the typed cleanup failure must remain reachable");
+    assert!(source.to_string().contains("srv-1"), "{source}");
 }

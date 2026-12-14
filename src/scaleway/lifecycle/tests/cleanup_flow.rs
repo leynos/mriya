@@ -64,7 +64,9 @@ pub(super) const NO_CONTENT: &str = "";
 pub(super) fn ledger_with(entries: &[(ResourceRef, Disposition)]) -> ResourceLedger {
     let ledger = ResourceLedger::in_memory(AllocationScope::new("zone", "proj"));
     for (resource, disposition) in entries {
-        ledger.record(resource.clone(), *disposition);
+        ledger
+            .record(resource.clone(), *disposition)
+            .expect("the in-memory ledger persists");
     }
     ledger
 }

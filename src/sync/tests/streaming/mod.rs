@@ -1,9 +1,10 @@
 //! Tests for `StreamingCommandRunner` output forwarding and capture.
+//!
+//! Cancellation-specific bounds live in the [`cancellation`] submodule.
 
 use std::{
     ffi::OsString,
     fmt::Write as _,
-    process::Command,
     time::{Duration, Instant},
 };
 
@@ -12,8 +13,9 @@ use rstest::rstest;
 use shell_escape::unix::escape;
 use tempfile::TempDir;
 
+mod cancellation;
+
 use super::super::*;
-use crate::cancel::{CancelHandle, Signal};
 
 /// Run `script` through `StreamingCommandRunner` as `sh -c script`.
 ///
@@ -133,13 +135,20 @@ fn deadline_runner_kills_the_descendant_it_detaches_from() {
 
 /// Reports whether `pid` can still be signalled.
 ///
-/// A probe that cannot start is an error, not proof that the process exited.
+/// The probe asks the kernel for the process status through
+/// `/proc/<pid>/stat` rather than spawning `/bin/kill`, so this test never
+/// runs a signal utility and the process-group boundary contract keeps the
+/// crate as the only signalling surface. The read goes through a capability
+/// handle on `/proc`, so it stays inside the filesystem policy the lint
+/// enforces. A missing entry means the process is gone; a probe that cannot
+/// open `/proc` or read any other error is not proof that it exited.
 fn process_is_alive(pid: u32) -> std::io::Result<bool> {
-    Command::new("/bin/kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .status()
-        .map(|status| status.success())
+    let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())?;
+    match proc_dir.read_to_string(format!("{pid}/stat")) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// A stderr survivor is reported even when stdout's join fails first.
@@ -309,44 +318,6 @@ fn deadline_runner_returns_when_a_descendant_holds_the_output_pipe() {
         "output collection must be bounded by the deadline, took {:?}",
         started.elapsed()
     );
-}
-
-/// A cancelled unbounded run returns even when a descendant holds the pipe.
-///
-/// `setsid` starts the descendant in its own session, so the group kill that
-/// stops the direct child cannot reach it: it keeps the inherited output pipe
-/// open, and the drain must detach with the survivor note rather than wait.
-#[test]
-fn a_cancelled_streaming_run_detaches_a_descendant_holding_the_pipe() {
-    let (cancel, cancellation) = CancelHandle::channel();
-    let runner = StreamingCommandRunner::new(cancellation.scope());
-    let started = Instant::now();
-    let canceller = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        cancel.cancel(Signal::Interrupt);
-    });
-
-    let result = runner.run(
-        "sh",
-        &[
-            OsString::from("-c"),
-            OsString::from("setsid sleep 30 & exit 0"),
-        ],
-    );
-    let elapsed = started.elapsed();
-    canceller.join().ok();
-
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "cancellation must bound the drain, took {elapsed:?}"
-    );
-    match result {
-        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
-            stop_note.contains("descendant may remain alive"),
-            "the detached descendant must be reported: {stop_note:?}"
-        ),
-        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
-    }
 }
 
 #[rstest]
