@@ -76,31 +76,7 @@ where
         spec: &PairedRequest<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        // Every validation failure finishes the record before returning, so a
-        // rejected comparison still leaves the failure manifest the accepted
-        // plan promises rather than an `incomplete` document.
-        for validation in [
-            validate_arms(spec.arms, spec.pairs),
-            validate_arm_destinations(self.syncer.config(), spec.request, spec.arms),
-            validate_deadlines(
-                self.syncer.command_deadline(),
-                self.gate
-                    .deadline()
-                    .or_else(|| request_deadline(spec.request).ok().flatten()),
-            ),
-        ] {
-            if let Err(err) = validation {
-                recorder.finish(
-                    crate::provenance::OutcomeRecord::new(
-                        err.status(),
-                        None,
-                        Some(err.manifest_message()),
-                    ),
-                    self.clock,
-                );
-                return Err(err);
-            }
-        }
+        self.validate_paired(spec, recorder)?;
         if let Some(stop) = self.stop_now(spec.request) {
             return Ok(record_stop_without_instance(
                 recorder,
@@ -147,6 +123,40 @@ where
             return Err(err);
         }
         self.run_paired_schedule(spec, &resources, recorder).await
+    }
+
+    /// Checks the arm set, destinations and deadlines a comparison was given.
+    ///
+    /// Every rejection finishes the record before returning, so a rejected
+    /// comparison leaves the failure manifest the accepted plan promises rather
+    /// than an `incomplete` document.
+    fn validate_paired(
+        &self,
+        spec: &PairedRequest<'_>,
+        recorder: &mut RunRecorder<'_>,
+    ) -> Result<(), RunError<B::Error>> {
+        let validation = validate_arms(spec.arms, spec.pairs)
+            .and_then(|()| validate_arm_destinations(self.syncer.config(), spec.request, spec.arms))
+            .and_then(|()| {
+                validate_deadlines(
+                    self.syncer.command_deadline(),
+                    self.gate
+                        .deadline()
+                        .or_else(|| request_deadline(spec.request).ok().flatten()),
+                )
+            });
+        if let Err(err) = validation {
+            recorder.finish(
+                crate::provenance::OutcomeRecord::new(
+                    err.status(),
+                    None,
+                    Some(err.manifest_message()),
+                ),
+                self.clock,
+            );
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Creates the instance and waits for readiness.
