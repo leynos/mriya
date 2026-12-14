@@ -6,6 +6,23 @@
 use super::{RunError, RunOrchestrator, RunRecorder, lifecycle::RunTeardownError, teardown_note};
 use crate::{backend::InstanceHandle, provisioned::TeardownCause};
 
+/// The instance and optional cache volume a failed comparison step disposes of.
+#[derive(Clone, Copy)]
+pub(super) struct ComparisonTarget<'a> {
+    /// The instance to tear down.
+    pub(super) handle: &'a InstanceHandle,
+    /// The cache volume attached to it, when the request configured one.
+    pub(super) volume_id: Option<&'a str>,
+}
+
+impl<'a> ComparisonTarget<'a> {
+    /// Names the instance and its attached cache volume, if any.
+    #[must_use]
+    pub(super) const fn new(handle: &'a InstanceHandle, volume_id: Option<&'a str>) -> Self {
+        Self { handle, volume_id }
+    }
+}
+
 impl<B, R> RunOrchestrator<B, R>
 where
     B: crate::backend::Backend + crate::volume::VolumeBackend,
@@ -20,13 +37,16 @@ where
     /// confirmed.
     pub(super) async fn destroy_with_note<E: std::fmt::Display>(
         &self,
-        handle: &InstanceHandle,
-        volume_id: Option<&str>,
+        target: ComparisonTarget<'_>,
         err: &E,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> String {
         let result = self
-            .tear_down(handle.clone(), TeardownCause::WorkFailed, volume_id)
+            .tear_down(
+                target.handle.clone(),
+                TeardownCause::WorkFailed,
+                target.volume_id,
+            )
             .await;
         let note = match &result {
             Ok(()) => None,
@@ -55,13 +75,16 @@ where
     /// teardown error.
     pub(super) async fn fail_after_teardown(
         &self,
-        handle: &InstanceHandle,
-        volume_id: Option<&str>,
+        target: ComparisonTarget<'_>,
         error: RunError<B::Error>,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> RunError<B::Error> {
         let result = self
-            .tear_down(handle.clone(), TeardownCause::WorkFailed, volume_id)
+            .tear_down(
+                target.handle.clone(),
+                TeardownCause::WorkFailed,
+                target.volume_id,
+            )
             .await;
         let note = match &result {
             Ok(()) => None,

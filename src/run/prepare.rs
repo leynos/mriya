@@ -5,7 +5,15 @@
 //! the instance down: the provisioned scope does that once for every resolved
 //! outcome.
 
-use super::{ObservedRun, RunError, RunOrchestrator, RunPhase, RunRecorder, RunStop};
+use super::{
+    ObservedRun,
+    RunError,
+    RunOrchestrator,
+    RunPhase,
+    RunRecorder,
+    RunStop,
+    phases::SyncTarget,
+};
 use crate::{
     backend::Backend,
     sync::{CommandRunner, SyncError},
@@ -27,8 +35,10 @@ where
         phase: &RunPhase<'_>,
         mut recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<ObservedRun, RunError<B::Error>> {
-        self.run_setup_phases(phase, recorder.as_deref_mut())
-            .await?;
+        // Reborrow so the transfer can consume a recorder that the workload
+        // phases use again afterwards.
+        let setup_recorder = recorder.as_mut().map(|active| &mut **active);
+        self.run_setup_phases(phase, setup_recorder).await?;
         self.run_workload_phases(phase, recorder).await
     }
 
@@ -36,17 +46,19 @@ where
     async fn run_setup_phases(
         &self,
         phase: &RunPhase<'_>,
-        mut recorder: Option<&mut RunRecorder<'_>>,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
         check_gate(&self.gate, "before preparing the instance")?;
         self.mount_volume_if_needed(phase.networking, phase.request)?;
         check_gate(&self.gate, "before synchronization")?;
-        let dest = self.syncer.destination_for(phase.networking);
+        let destination = self.syncer.destination_for(phase.networking);
         self.sync(
             phase.source,
-            &dest,
-            phase.sync_exact,
-            recorder.as_deref_mut(),
+            SyncTarget {
+                destination: &destination,
+                exact: phase.sync_exact,
+            },
+            recorder,
         )?;
         check_gate(&self.gate, "before the cloud-init wait")?;
         if phase.request.cloud_init_user_data.is_some() {
@@ -59,26 +71,19 @@ where
     async fn run_workload_phases(
         &self,
         phase: &RunPhase<'_>,
-        mut recorder: Option<&mut RunRecorder<'_>>,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<ObservedRun, RunError<B::Error>> {
         check_gate(&self.gate, "before the workload")?;
-        let pre_stdout = self
-            .run_hook(phase, self.pre_workload_command.as_deref())
-            .await?;
+        let pre_stdout = self.run_hook(phase, self.pre_workload_command.as_deref())?;
         check_gate(&self.gate, "before the workload")?;
-        let output = self.run_remote(
-            phase.networking,
-            phase.remote_command,
-            recorder.as_deref_mut(),
-        )?;
+        let output = self.run_remote(phase.networking, phase.remote_command, recorder)?;
         check_gate(&self.gate, "after the workload")?;
         // A wrapper that never started the workload leaves nothing to measure,
         // so the post-workload hook is skipped rather than reporting a probe
         // against no run.
         let workload_finished = output.wrapper == crate::sync::WrapperOutcome::WorkloadFinished;
         let post_stdout = if workload_finished {
-            self.run_hook(phase, self.post_workload_command.as_deref())
-                .await?
+            self.run_hook(phase, self.post_workload_command.as_deref())?
         } else {
             None
         };
@@ -95,7 +100,7 @@ where
     /// command and no extra round trip. The wrapper's own outcome is checked
     /// before the exit status, because its sentinel is not a status the hook
     /// reported.
-    async fn run_hook(
+    fn run_hook(
         &self,
         phase: &RunPhase<'_>,
         hook: Option<&str>,
@@ -118,10 +123,8 @@ fn check_gate<E: std::error::Error + 'static>(
     gate: &super::RunGate,
     stage: &str,
 ) -> Result<(), RunError<E>> {
-    match gate.stop() {
-        Some(stop) => Err(stop.into_error(stop.message(stage))),
-        None => Ok(()),
-    }
+    gate.stop()
+        .map_or_else(|| Ok(()), |stop| Err(stop.into_error(stop.message(stage))))
 }
 
 /// Classifies a hook run that produced output.

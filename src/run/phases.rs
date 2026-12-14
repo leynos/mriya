@@ -20,6 +20,15 @@ use crate::{
     volume::VolumeBackend,
 };
 
+/// One workspace transfer's destination and exactness.
+#[derive(Clone, Copy)]
+pub(super) struct SyncTarget<'a> {
+    /// Where the transfer lands.
+    pub(super) destination: &'a SyncDestination,
+    /// Whether the staged tree must be sent exactly.
+    pub(super) exact: bool,
+}
+
 /// Why cloud-init polling did not finish.
 enum CloudInitFailure {
     /// A poll command could not run.
@@ -126,12 +135,12 @@ where
     pub(super) fn sync(
         &self,
         source: &Utf8Path,
-        dest: &SyncDestination,
-        sync_exact: bool,
+        target: SyncTarget<'_>,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
+        let dest = target.destination;
         let result = self.observe_sync(PhaseKind::Sync, || {
-            if sync_exact {
+            if target.exact {
                 self.syncer
                     .sync_exact_with_env(source, dest, self.env.as_ref())
             } else {
@@ -163,7 +172,7 @@ where
         &self,
         networking: &InstanceNetworking,
         remote_command: &str,
-        mut recorder: Option<&mut RunRecorder<'_>>,
+        recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
         let started_at = self.clock.now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
@@ -173,7 +182,7 @@ where
         let finished_at = self.clock.now_rfc3339();
         match result {
             Ok(output) => {
-                if let Some(active) = recorder.as_deref_mut() {
+                if let Some(active) = recorder {
                     // A wrapper sentinel is not a status the workload
                     // reported, so it is recorded as a reason instead.
                     let (exit_code, error) = invocation_status(output.wrapper, output.exit_code);
@@ -188,7 +197,7 @@ where
                 Ok(output)
             }
             Err(err) => {
-                if let Some(active) = recorder.as_deref_mut() {
+                if let Some(active) = recorder {
                     let invocation = active.single_invocation(InvocationTiming {
                         started_at,
                         finished_at,

@@ -125,16 +125,19 @@ where
         .await;
 
         match result {
-            Ok((handle, observed)) => Ok((handle, observed)),
-            Err(provisioned::ProvisionedFailure::WorkFailed { error, teardown }) => {
-                if let Some(active) = recorder.as_deref_mut() {
+            Ok((live, observed)) => Ok((live, observed)),
+            Err(provisioned::ProvisionedFailure::WorkFailed {
+                error,
+                teardown: teardown_error,
+            }) => {
+                if let Some(active) = recorder {
                     active.record_teardown(
-                        teardown.is_none(),
-                        teardown.as_ref().map(ToString::to_string),
+                        teardown_error.is_none(),
+                        teardown_error.as_ref().map(ToString::to_string),
                         self.clock,
                     );
                 }
-                Err(error.with_teardown_note(teardown.as_ref()))
+                Err(error.with_teardown_note(teardown_error.as_ref()))
             }
             Err(provisioned::ProvisionedFailure::TeardownFailed {
                 completed: impossible,
