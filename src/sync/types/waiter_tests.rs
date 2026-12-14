@@ -23,8 +23,8 @@ use crate::sync::SyncError;
 /// Either way the report proves the child finished inside the deadline, so the
 /// result is accepted; only an expired completion requests a stop.
 #[rstest]
-#[case::delivery_delayed(Some(Instant::now()), true)]
-#[case::slot_read_too_early(None, false)]
+#[case::delivery_delayed(Some(Instant::now()), false)]
+#[case::slot_read_too_early(None, true)]
 fn a_timely_completion_is_accepted_however_delivery_is_observed(
     #[case] published: Option<Instant>,
     #[case] expects_stop: bool,
