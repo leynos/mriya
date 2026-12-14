@@ -13,8 +13,9 @@ use super::{
     InitError,
     InitOrchestrator,
     InitOutcome,
+    failure::after_volume,
     finish::InitContext,
-    outcome::{after_volume, retained_note},
+    outcome::retained_note,
 };
 use crate::{
     backend::Backend,

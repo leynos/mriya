@@ -6,12 +6,7 @@
 
 use camino::Utf8PathBuf;
 
-use super::{InitError, InitErrorKind};
-use crate::{
-    cleanup::CleanupFailure,
-    ownership::{ClearOutcome, Disposition, ResourceLedger},
-    volume::VolumeHandle,
-};
+use crate::ownership::{ClearOutcome, Disposition, ResourceLedger};
 
 /// Configuration key that holds the cache volume identifier.
 const VOLUME_KEY: &str = "default_volume_id";
@@ -134,64 +129,6 @@ fn journal_location(ledger: &ResourceLedger) -> String {
     ledger
         .journal_path()
         .map_or_else(String::new, |path| format!(" at {path}"))
-}
-
-/// Wraps `primary` in the volume context `note`.
-///
-/// The typed primary error is kept as the wrapper's source, so a caller that
-/// walks the error chain can still inspect the backend or configuration cause
-/// rather than only the rendered message.
-pub(super) fn after_volume<BackendError>(
-    primary: InitError<BackendError>,
-    volume: &VolumeHandle,
-    note: String,
-    cleanup: Option<CleanupFailure>,
-) -> InitError<BackendError>
-where
-    BackendError: std::error::Error + Send + Sync + 'static,
-{
-    let kind = primary.kind();
-    let cause = Some(Box::new(primary) as Box<dyn std::error::Error + Send + Sync>);
-    InitError::AfterVolume {
-        primary: cause
-            .as_deref()
-            .map_or_else(String::new, ToString::to_string),
-        kind,
-        cause,
-        volume_id: volume.id.clone(),
-        zone: volume.zone.clone(),
-        note,
-        cleanup: cleanup.map(Box::new),
-    }
-}
-
-/// Wraps a failure that happened before any volume identifier was recorded.
-///
-/// The typed [`InitError::Volume`] is kept as the wrapper's source, exactly as
-/// [`after_volume`] keeps it for a known volume, so a caller walking the error
-/// chain still finds the provider cause rather than only the rendered message.
-pub(super) fn after_unknown_volume<BackendError>(
-    primary: BackendError,
-    ledger: &ResourceLedger,
-    note: String,
-    cleanup: Option<CleanupFailure>,
-) -> InitError<BackendError>
-where
-    BackendError: std::error::Error + Send + Sync + 'static,
-{
-    let volume_failure = InitError::Volume(primary);
-    let cause = Some(Box::new(volume_failure) as Box<dyn std::error::Error + Send + Sync>);
-    InitError::AfterVolume {
-        primary: cause
-            .as_deref()
-            .map_or_else(String::new, ToString::to_string),
-        kind: InitErrorKind::Volume,
-        cause,
-        volume_id: String::from("unknown"),
-        zone: ledger.scope().zone,
-        note,
-        cleanup: cleanup.map(Box::new),
-    }
 }
 
 /// Describes how to configure a retained volume, including the recovery step.

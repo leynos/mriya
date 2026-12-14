@@ -14,9 +14,8 @@ use super::{
     InitOrchestrator,
     InitOutcome,
     InitRequest,
+    failure::{after_unknown_volume, after_volume},
     outcome::{
-        after_unknown_volume,
-        after_volume,
         clear_journal,
         interrupted_note,
         journal_note,

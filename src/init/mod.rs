@@ -38,6 +38,8 @@ mod guards;
 
 mod error;
 
+mod failure;
+
 mod finish;
 
 mod format;
