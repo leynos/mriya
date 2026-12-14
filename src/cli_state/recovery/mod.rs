@@ -1,10 +1,12 @@
-//! Owner-permission policy, journal replay, and result reporting for
-//! `mriya recover`.
+//! Journal replay engine for `mriya recover`.
 //!
-//! The journal loop lives in the parent module; this module holds the pure
-//! decision about whether a recorded owner permits replay, the machinery that
-//! claims, cleans up, and settles one journal, and the rendering of a verified
-//! recovery.
+//! The engine claims one journal, checks that its recorded owner permits
+//! replay, runs ownership-aware cleanup through an injectable port, and settles
+//! the journal only when cleanup verified its postconditions and every retained
+//! volume is still recorded in the effective configuration. Cleanup and the
+//! configuration read are ports so tests can script both without a provider or
+//! a real configuration file; production wires in `ScalewayBackend` and
+//! `LiveVolumeId`.
 
 use std::io::Write;
 
@@ -13,84 +15,96 @@ use mriya::{
     AllocationTag,
     Backend,
     Cancellation,
+    CleanupFailure,
     CleanupReport,
-    ClearOutcome,
-    ConfigWriter,
-    Disposition,
     JournalStore,
     ResourceLedger,
     ScalewayBackend,
+    ScalewayConfig,
     Signal,
-    recovery::ProcessIdentity,
+    backend::BackendFuture,
 };
 
 use super::{preserve_formatted_volume, retain_configured_volume};
 
-/// How a journal's recorded owner permits replay.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ReplayPermission {
-    /// The recorded owner is not running, or no override was needed.
-    Allowed,
-    /// The recorded owner is still running; the journal is in use.
-    Live,
-    /// No owner could be recorded, so the journal may belong to a live run.
-    Unidentified,
-}
+mod permission;
+mod report;
+mod settlement;
 
-/// Decides whether a journal's owner permits replay.
+#[cfg(test)]
+mod tests;
+
+pub(super) use permission::{ReplayPermission, ownerless_journal_diagnostic, replay_permission};
+use report::{report_recovered, report_settlement};
+
+/// Cleanup operation replayed for one journal.
 ///
-/// A journal without an owner cannot distinguish a live run from an abandoned
-/// one on hosts where `/proc` is unavailable, so it is replayed only when the
-/// operator asserted with `force` that no run owns it. A journal whose owner is
-/// demonstrably alive is skipped even then.
-pub(super) fn replay_permission(owner: Option<ProcessIdentity>, force: bool) -> ReplayPermission {
-    match owner {
-        Some(identity) if identity.is_alive() => ReplayPermission::Live,
-        Some(_) => ReplayPermission::Allowed,
-        None if force => ReplayPermission::Allowed,
-        None => ReplayPermission::Unidentified,
+/// Recovery depends on this port rather than on [`ScalewayBackend`] directly,
+/// so a test can script a verified cleanup, a failure, or one that never
+/// finishes. Production uses the backend's ownership-aware cleanup.
+pub(super) trait JournalCleanup {
+    /// Removes every owned resource and verifies the resulting state.
+    fn cleanup<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure>;
+}
+
+impl JournalCleanup for ScalewayBackend {
+    fn cleanup<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
+        Box::pin(async move { Backend::cleanup(self, ledger).await })
     }
 }
 
-/// Builds the diagnostic for an ownerless journal kept without `--force`.
-pub(super) fn ownerless_journal_diagnostic(path: &Utf8Path) -> String {
-    format!(
-        "keeping {path}: its owning process could not be identified, so it may belong to a \
-         live run; confirm no run owns it and rerun `mriya recover --force`"
-    )
+/// Fresh read of the cache volume the run would select.
+///
+/// Settlement must not use the value captured at command start: the operator
+/// may record the retained volume while cleanup runs. A fresh read sees that
+/// write; an error means the value cannot be verified, which keeps the journal.
+pub(super) trait EffectiveVolumeId {
+    /// Returns the effective configured volume identifier, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable message when configuration cannot be read or
+    /// parsed.
+    fn effective_volume_id(&self) -> Result<Option<String>, String>;
 }
 
-/// Prints the result of one verified recovery.
-pub(super) fn report_recovered(
-    stdout: &mut impl Write,
-    tag: &AllocationTag,
-    report: &CleanupReport,
-    configured: Option<&str>,
-) {
-    writeln!(stdout, "recovered {tag}").ok();
-    for resource in &report.removed {
-        writeln!(stdout, "  removed {resource}").ok();
+/// Production reader: merged environment and file configuration.
+pub(super) struct LiveVolumeId;
+
+impl EffectiveVolumeId for LiveVolumeId {
+    fn effective_volume_id(&self) -> Result<Option<String>, String> {
+        ScalewayConfig::load_without_cli_args()
+            .map(|config| config.default_volume_id)
+            .map_err(|error| error.to_string())
     }
-    for resource in &report.preserved {
-        writeln!(
-            stdout,
-            "  retained {resource}; configure it with default_volume_id = \"{id}\" \
-             or SCW_DEFAULT_VOLUME_ID={id}",
-            id = resource.id()
-        )
-        .ok();
-        if configured != Some(resource.id()) {
-            writeln!(
-                stdout,
-                "  the journal is kept until {id} is recorded in configuration",
-                id = resource.id()
-            )
-            .ok();
-        }
-    }
-    for warning in &report.warnings {
-        writeln!(stdout, "  warning: {warning}").ok();
-    }
+}
+
+/// State shared by every journal replay in one command.
+pub(super) struct Recovery<
+    'a,
+    B: JournalCleanup = ScalewayBackend,
+    C: EffectiveVolumeId = LiveVolumeId,
+> {
+    /// Journals to open and remove.
+    pub(super) store: &'a JournalStore,
+    /// Port that performs the ownership-aware cleanup.
+    pub(super) backend: &'a B,
+    /// Port that reads the effective configured cache volume.
+    pub(super) config: &'a C,
+    /// Cache volume identifier captured at command start.
+    ///
+    /// Used only to preserve a volume before cleanup; settlement never trusts
+    /// it, because the operator may have removed the setting since.
+    pub(super) configured: Option<&'a str>,
+    /// Whether to replay a journal whose owning process could not be
+    /// identified.
+    pub(super) force: bool,
 }
 
 /// Outcome of one journal's claim, owner check, and replay.
@@ -105,7 +119,7 @@ pub(super) enum ReplayStep {
     Interrupted(Signal),
 }
 
-impl Recovery<'_> {
+impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
     /// Claims, checks, and replays one journal.
     pub(super) async fn replay_path(
         &self,
@@ -162,19 +176,6 @@ struct ReplayTarget<'a> {
     ledger: &'a ResourceLedger,
 }
 
-/// The state shared by every journal replay in one command.
-pub(super) struct Recovery<'a> {
-    /// Journals to open and remove.
-    pub(super) store: &'a JournalStore,
-    /// Backend that performs the ownership-aware cleanup.
-    pub(super) backend: &'a ScalewayBackend,
-    /// Cache volume identifier configured outside the journal, if any.
-    pub(super) configured: Option<&'a str>,
-    /// Whether to replay a journal whose owning process could not be
-    /// identified.
-    pub(super) force: bool,
-}
-
 /// Result of replaying one journal.
 enum ReplayOutcome {
     /// Cleanup verified every postcondition and the journal is removed.
@@ -186,7 +187,7 @@ enum ReplayOutcome {
     Interrupted(Signal),
 }
 
-impl Recovery<'_> {
+impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
     /// Replays one journal, keeping it when cleanup cannot be verified.
     ///
     /// A second signal stops the replay: cleanup is dropped mid-flight and the
@@ -210,14 +211,21 @@ impl Recovery<'_> {
             Ok(report) => report,
             Err(outcome) => return outcome,
         };
-        report_recovered(stdout, &tag, &report, self.configured);
-        self.settle(&ledger)
+        // Settlement is the only authority on whether the journal survives,
+        // so its result is rendered after the resource report rather than
+        // predicted from command-start configuration.
+        let settlement = self.settle(&ledger);
+        report_recovered(stdout, &tag, &report, &ledger);
+        report_settlement(stdout, &settlement);
+        settlement.into_replay_outcome()
     }
 
     /// Opens one journal and applies the in-memory preservation policy.
     ///
     /// A configured cache volume must never be deleted, even when a failed
-    /// retention write left the journal describing it as owned.
+    /// retention write left the journal describing it as owned. The
+    /// command-start value is only a fallback here: preserving too much is
+    /// safe, and settlement still decides from a fresh read.
     fn open_replay_ledger(
         &self,
         path: &Utf8Path,
@@ -228,19 +236,23 @@ impl Recovery<'_> {
             )));
         };
         let tag = record.allocation.clone();
-        let ledger = record.into_ledger(sink);
-        retain_configured_volume(&ledger, self.current_configured().as_deref());
+        let ledger = match record.into_ledger(sink) {
+            Ok(ledger) => ledger,
+            Err(error) => {
+                return Err(ReplayOutcome::Kept(format!(
+                    "the journal could not be re-persisted: {error}"
+                )));
+            }
+        };
+        retain_configured_volume(&ledger, self.preservation_configured().as_deref());
         preserve_formatted_volume(&ledger);
         Ok((tag, ledger))
     }
 
-    /// Returns the cache volume identifier configured right now, if any.
-    ///
-    /// Configuration may have been updated while the replay ran, so the value
-    /// is re-read rather than trusted from command start.
-    fn current_configured(&self) -> Option<String> {
-        mriya::ConfigStore::new()
-            .current_volume_id()
+    /// Returns the value used only to preserve volumes before cleanup.
+    fn preservation_configured(&self) -> Option<String> {
+        self.config
+            .effective_volume_id()
             .ok()
             .flatten()
             .or_else(|| self.configured.map(str::to_owned))
@@ -270,39 +282,5 @@ impl Recovery<'_> {
             writeln!(stdout, "recovery of {tag} failed: {failure}").ok();
             ReplayOutcome::Kept(String::from("cleanup could not verify every resource"))
         })
-    }
-
-    /// Removes the journal once cleanup verified and every retained volume is
-    /// recorded in configuration.
-    fn settle(&self, ledger: &ResourceLedger) -> ReplayOutcome {
-        // Only a *retained* volume must be configured before the journal can
-        // go: a borrowed volume is someone else's, and its identifier will
-        // never appear in this machine's configuration.
-        let configured = self.current_configured();
-        if ledger
-            .entries_with(Disposition::Retained)
-            .iter()
-            .any(|entry| configured.as_deref() != Some(entry.resource.id()))
-        {
-            return ReplayOutcome::Kept(String::from(
-                "a retained volume is not recorded in configuration yet",
-            ));
-        }
-        if let Err(error) = ledger.resolve_outcome() {
-            return ReplayOutcome::Kept(format!(
-                "the resolved outcome could not be written: {message}",
-                message = error.message
-            ));
-        }
-        match ledger.clear_journal() {
-            Ok(ClearOutcome::Cleared) => ReplayOutcome::Settled,
-            Ok(ClearOutcome::KeptUnknownOutcome) => ReplayOutcome::Kept(String::from(
-                "an allocation outcome is unknown; the journal is kept",
-            )),
-            Err(error) => ReplayOutcome::Kept(format!(
-                "the journal could not be removed: {message}",
-                message = error.message
-            )),
-        }
     }
 }

@@ -231,10 +231,11 @@ pub(in crate::scaleway) struct VolumeModel {
     pub(in crate::scaleway) zone: String,
     /// Project that owns the volume, when the response reports it.
     ///
-    /// Some responses omit it; the request URL and query already scope the
-    /// call, so an omitted value is accepted. A contradicting value names a
-    /// different volume and must be rejected before the identifier is acted on.
-    #[serde(default)]
+    /// Some responses omit it or send `null`; the request URL and query
+    /// already scope the call, so an absent value is accepted. A contradicting
+    /// value names a different volume and must be rejected before the
+    /// identifier is acted on.
+    #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) project: String,
     /// Tags attached to the volume.
     #[serde(default)]

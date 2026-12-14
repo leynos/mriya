@@ -1,38 +1,44 @@
-//! Unit tests for ledger creation and recovery reporting.
+//! Unit tests for ledger creation and configured-volume protection.
+//!
+//! The effective configuration the run selects is covered separately in
+//! [`super::config_tests`], because it needs a hermetic layering fixture that
+//! would otherwise dominate this module.
 
-use camino::Utf8PathBuf;
-use mriya::{AllocationScope, CleanupReport, ResourceRef, recovery::ProcessIdentity};
+use camino::{Utf8Path, Utf8PathBuf};
+use mriya::{
+    AllocationScope,
+    AllocationTag,
+    Disposition,
+    JournalStore,
+    LedgerEntry,
+    LedgerSink,
+    ResourceKind,
+    ResourceRef,
+    ownership::LedgerSnapshot,
+    recovery::STATE_DIR_ENV,
+};
+use rstest::{fixture, rstest};
+use tempfile::TempDir;
 
 use super::{
-    recovery::{
-        ReplayPermission,
-        ownerless_journal_diagnostic,
-        replay_permission,
-        report_recovered,
-    },
-    *,
+    open_ledger,
+    open_ledger_with,
+    preserve_formatted_volume,
+    recovery::{ReplayPermission, ownerless_journal_diagnostic, replay_permission},
+    retain_configured_volume,
+    warn_about_pending_journals,
+    warn_with,
 };
 
-/// A process id that cannot be running, because no start time is readable for
-/// it.
-const fn dead_owner() -> ProcessIdentity {
-    ProcessIdentity {
-        pid: u32::MAX,
-        start_time: 0,
-    }
-}
-
-#[test]
-fn an_ownerless_journal_is_refused_without_force() {
-    assert_eq!(
-        replay_permission(None, false),
-        ReplayPermission::Unidentified
-    );
-}
-
-#[test]
-fn an_ownerless_journal_is_replayed_with_force() {
-    assert_eq!(replay_permission(None, true), ReplayPermission::Allowed);
+/// Owns a temporary journal directory and the store rooted inside it.
+#[fixture]
+fn store() -> (TempDir, JournalStore) {
+    let temp = TempDir::new().expect("a temporary directory must be created");
+    let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
+        .expect("the temporary path must be UTF-8")
+        .join("mriya")
+        .join("runs");
+    (temp, JournalStore::at_root(root))
 }
 
 #[test]
@@ -46,36 +52,110 @@ fn the_refusal_names_the_journal_and_the_force_flag() {
 }
 
 #[test]
-fn a_dead_owner_is_replayed_without_force() {
-    assert_eq!(
-        replay_permission(Some(dead_owner()), false),
-        ReplayPermission::Allowed
-    );
-}
-
-#[test]
 fn a_live_owner_is_skipped_even_with_force() {
-    let Some(owner) = ProcessIdentity::current() else {
-        // A host without /proc cannot identify any owner; the policy that
-        // applies there is covered by the ownerless cases.
+    let Some(owner) = mriya::recovery::ProcessIdentity::current() else {
+        // A host without /proc cannot identify any owner; the ownerless cases
+        // in the permission module cover the policy that applies there.
         return;
     };
     assert_eq!(replay_permission(Some(owner), true), ReplayPermission::Live);
 }
 
-fn store() -> (tempfile::TempDir, JournalStore) {
-    let temp = tempfile::TempDir::new().expect("a temporary directory must be created");
-    let root = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
-        .expect("the temporary path must be UTF-8")
-        .join("mriya")
-        .join("runs");
-    (temp, JournalStore::at_root(root))
+/// Creates a temporary state base, the journal root beneath it, and the
+/// environment that selects that base.
+fn state_environment() -> (TempDir, Utf8PathBuf, mockable::MockEnv) {
+    let temp = TempDir::new().expect("a temporary directory must be created");
+    let base = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
+        .expect("the temporary path must be UTF-8");
+    let for_raw = base.to_string();
+    let for_string = for_raw.clone();
+    let mut env = mockable::MockEnv::new();
+    env.expect_raw().returning(move |key| {
+        if key == STATE_DIR_ENV {
+            Ok(for_raw.clone())
+        } else {
+            Err(std::env::VarError::NotPresent)
+        }
+    });
+    env.expect_string().returning(move |key| {
+        if key == STATE_DIR_ENV {
+            Some(for_string.clone())
+        } else {
+            None
+        }
+    });
+    (temp, base, env)
+}
+
+/// Writes one empty journal beneath `base` through the production sink, so the
+/// warning path sees a real journal file.
+fn write_journal(base: &Utf8Path) -> mriya::RecoveryJournal {
+    let tag = AllocationTag::generate();
+    let journal = JournalStore::at_root(base.join("mriya").join("runs")).handle(&tag);
+    let snapshot = LedgerSnapshot {
+        allocation: tag,
+        scope: AllocationScope::new("fr-par-1", "project"),
+        entries: Vec::new(),
+        outcome_unknown: false,
+        pending_create: None,
+        format_pending: false,
+        format_pending_volume: None,
+    };
+    journal
+        .persist(&snapshot)
+        .expect("the journal fixture must persist");
+    journal
 }
 
 #[test]
-fn open_ledger_uses_a_journal_sink() {
-    let (_temp, store) = store();
-    let ledger = open_ledger_with(&store, AllocationScope::new("fr-par-1", "project"));
+fn the_warning_path_creates_no_journal() {
+    let (_temp, base, env) = state_environment();
+    let mut output = Vec::new();
+
+    warn_about_pending_journals(&env, &mut output);
+
+    assert!(output.is_empty(), "no journal means no warning");
+    assert!(
+        !base.join("mriya").join("runs").exists(),
+        "the warning must not create a journal directory"
+    );
+}
+
+#[test]
+fn the_warning_reports_a_journal_in_the_injected_state_directory() {
+    let (_temp, base, env) = state_environment();
+    let journal = write_journal(&base);
+    let runs = base.join("mriya").join("runs");
+    let mut output = Vec::new();
+
+    warn_about_pending_journals(&env, &mut output);
+
+    let rendered = String::from_utf8(output).expect("the warning must be UTF-8");
+    assert!(rendered.contains("1 recovery journal(s)"), "{rendered}");
+    assert!(rendered.contains("mriya recover"), "{rendered}");
+    assert!(rendered.contains(runs.as_str()), "{rendered}");
+    assert!(
+        journal.path().exists(),
+        "the warning must not remove the journal"
+    );
+}
+
+#[test]
+fn open_ledger_uses_the_injected_state_directory() {
+    let (_temp, base, env) = state_environment();
+    let runs = base.join("mriya").join("runs");
+
+    let ledger = open_ledger(AllocationScope::new("fr-par-1", "project"), &env)
+        .expect("the injected state directory must resolve");
+
+    let path = ledger.journal_path().expect("a journal path must exist");
+    assert_eq!(path.parent(), Some(runs.as_path()), "{path}");
+}
+
+#[rstest]
+fn open_ledger_uses_a_journal_sink(store: (TempDir, JournalStore)) {
+    let (_temp, journal_store) = store;
+    let ledger = open_ledger_with(&journal_store, AllocationScope::new("fr-par-1", "project"));
 
     let path = ledger.journal_path().expect("a journal path must exist");
     assert!(
@@ -110,97 +190,205 @@ fn the_warning_names_the_journal_count_and_directory() {
     assert!(rendered.contains(store.root().as_str()), "{rendered}");
 }
 
-#[test]
-fn recovery_report_names_removed_and_preserved_resources() {
-    let mut report = CleanupReport::default();
-    report
-        .removed
-        .push(ResourceRef::server("srv-1", "fr-par-1"));
-    report
-        .preserved
-        .push(ResourceRef::instance_volume("vol-1", "fr-par-1"));
-    report.warnings.push(String::from("slow detach"));
-    let tag = AllocationTag::parse("mriya-alloc-abc").expect("the tag must parse");
-    let mut output = Vec::new();
-
-    report_recovered(&mut output, &tag, &report, Some("vol-1"));
-
-    let rendered = String::from_utf8(output).expect("the report must be UTF-8");
-    assert!(rendered.contains("recovered mriya-alloc-abc"), "{rendered}");
-    assert!(rendered.contains("removed"), "{rendered}");
-    assert!(rendered.contains("retained"), "{rendered}");
-    assert!(
-        rendered.contains("SCW_DEFAULT_VOLUME_ID=vol-1"),
-        "{rendered}"
-    );
-    assert!(rendered.contains("warning: slow detach"), "{rendered}");
-    assert!(
-        !rendered.contains("journal is kept"),
-        "a configured volume keeps the journal removable: {rendered}"
-    );
+/// Builds an in-memory ledger in the standard test scope.
+fn ledger() -> mriya::ResourceLedger {
+    mriya::ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"))
 }
 
 #[test]
-fn an_unconfigured_retained_volume_keeps_the_journal() {
-    let mut report = CleanupReport::default();
-    report
-        .preserved
-        .push(ResourceRef::instance_volume("vol-1", "fr-par-1"));
-    let tag = AllocationTag::parse("mriya-alloc-abc").expect("the tag must parse");
-    let mut output = Vec::new();
-
-    report_recovered(&mut output, &tag, &report, None);
-
-    let rendered = String::from_utf8(output).expect("the report must be UTF-8");
-    assert!(rendered.contains("journal is kept"), "{rendered}");
-}
-
-#[test]
-fn recovery_preserves_a_volume_whose_formatting_started() {
-    let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
-    ledger.record(
-        ResourceRef::instance_volume("vol-1", "fr-par-1"),
-        Disposition::Owned,
-    );
+fn recovery_preserves_the_marked_cache_even_when_the_root_is_recorded_first() {
+    let ledger = ledger();
+    // Nothing about the entry order identifies the cache: the helper's local
+    // root was recorded first here, so only the marker's identifier can select
+    // the right volume.
     ledger
-        .mark_format_pending()
+        .record(
+            ResourceRef::instance_volume("vol-root", "fr-par-1"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger records the root");
+    ledger
+        .record(
+            ResourceRef::instance_volume("vol-cache", "fr-par-1"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger records the cache");
+    ledger
+        .mark_format_pending("vol-cache")
         .expect("the in-memory journal accepts the marker");
 
     preserve_formatted_volume(&ledger);
 
     assert_eq!(
         ledger
-            .find(ResourceKind::InstanceVolume, "vol-1")
+            .find(ResourceKind::InstanceVolume, "vol-cache")
             .map(|entry| entry.disposition),
-        Some(Disposition::Retained)
+        Some(Disposition::Retained),
+        "the marked cache must be preserved regardless of entry order"
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-root")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned),
+        "the helper's local root must stay owned so cleanup deletes it"
     );
 }
 
 #[test]
-fn recovery_retains_only_the_configured_owned_volume() {
-    let configured = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
-    configured.record(
-        ResourceRef::instance_volume("vol-1", "fr-par-1"),
+fn a_legacy_format_marker_falls_back_to_the_first_recorded_volume() {
+    let ledger = ledger();
+    let cache = LedgerEntry::new(
+        ResourceRef::instance_volume("vol-cache", "fr-par-1"),
         Disposition::Owned,
     );
-    retain_configured_volume(&configured, Some("vol-1"));
+    let root = LedgerEntry::new(
+        ResourceRef::instance_volume("vol-root", "fr-par-1"),
+        Disposition::Owned,
+    );
+    // A journal written before the marker carried an identifier recorded the
+    // cache first, then the helper root; that order is its compatibility
+    // contract.
+    ledger
+        .restore_snapshot(LedgerSnapshot {
+            allocation: ledger.tag(),
+            scope: ledger.scope(),
+            entries: vec![cache, root],
+            outcome_unknown: false,
+            pending_create: None,
+            format_pending: true,
+            format_pending_volume: None,
+        })
+        .expect("the in-memory ledger accepts the legacy snapshot");
+
+    preserve_formatted_volume(&ledger);
+
     assert_eq!(
-        configured
-            .find(ResourceKind::InstanceVolume, "vol-1")
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-cache")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Retained),
+        "a legacy marker preserves the first recorded volume"
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-root")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned),
+        "the fallback must still leave the helper root owned"
+    );
+}
+
+#[test]
+fn a_marked_volume_that_is_not_recorded_preserves_nothing() {
+    let ledger = ledger();
+    ledger
+        .record(
+            ResourceRef::instance_volume("vol-root", "fr-par-1"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger records the root");
+    ledger
+        .mark_format_pending("vol-missing")
+        .expect("the in-memory journal accepts the marker");
+
+    preserve_formatted_volume(&ledger);
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-root")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned),
+        "a named marker must never fall back to the helper root"
+    );
+}
+
+#[test]
+fn a_configured_formatted_cache_does_not_preserve_the_root() {
+    let ledger = ledger();
+    ledger
+        .record(
+            ResourceRef::instance_volume("vol-cache", "fr-par-1"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger records the cache");
+    ledger
+        .record(
+            ResourceRef::instance_volume("vol-root", "fr-par-1"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger records the root");
+    ledger
+        .mark_format_pending("vol-cache")
+        .expect("the in-memory journal accepts the marker");
+
+    // The configured-ID policy promotes the cache first; the format policy
+    // must still recognize it as the cache and leave the root alone.
+    retain_configured_volume(&ledger, Some("vol-cache"));
+    preserve_formatted_volume(&ledger);
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-cache")
             .map(|entry| entry.disposition),
         Some(Disposition::Retained)
     );
-
-    let other = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
-    other.record(
-        ResourceRef::instance_volume("vol-1", "fr-par-1"),
-        Disposition::Owned,
-    );
-    retain_configured_volume(&other, Some("vol-2"));
     assert_eq!(
-        other
-            .find(ResourceKind::InstanceVolume, "vol-1")
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-root")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned),
+        "the configured cache must not cause the root to be preserved"
+    );
+}
+
+#[test]
+fn a_format_marker_without_an_instance_volume_changes_nothing() {
+    let ledger = ledger();
+    ledger
+        .record(ResourceRef::server("srv-1", "fr-par-1"), Disposition::Owned)
+        .expect("the in-memory ledger records the server");
+    ledger
+        .mark_format_pending("vol-cache")
+        .expect("the in-memory journal accepts the marker");
+
+    preserve_formatted_volume(&ledger);
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::Server, "srv-1")
             .map(|entry| entry.disposition),
         Some(Disposition::Owned)
+    );
+    assert_eq!(
+        ledger.entries_with(Disposition::Retained),
+        Vec::new(),
+        "a format marker without an instance volume must retain nothing"
+    );
+}
+
+#[rstest]
+#[case::matching(Some("vol-1"), Disposition::Retained)]
+#[case::other(Some("vol-2"), Disposition::Owned)]
+#[case::unset(None, Disposition::Owned)]
+fn recovery_retains_only_the_configured_owned_volume(
+    #[case] configured: Option<&str>,
+    #[case] expected: Disposition,
+) {
+    let ledger = ledger();
+    ledger
+        .record(
+            ResourceRef::instance_volume("vol-1", "fr-par-1"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger persists");
+
+    retain_configured_volume(&ledger, configured);
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-1")
+            .map(|entry| entry.disposition),
+        Some(expected)
     );
 }

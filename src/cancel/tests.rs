@@ -1,0 +1,129 @@
+//! Unit tests for cancellation state transitions.
+
+use super::*;
+
+/// Terminator that records how often it ran.
+static TERMINATIONS: AtomicU64 = AtomicU64::new(0);
+/// Scope the recording terminator was last called with.
+static LAST_TERMINATED_SCOPE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Records one termination for `scope`.
+fn record_termination(scope: Option<u64>) {
+    TERMINATIONS.fetch_add(1, Ordering::SeqCst);
+    LAST_TERMINATED_SCOPE.store(scope.unwrap_or(u64::MAX), Ordering::SeqCst);
+}
+
+/// Terminator for tests that only need a channel.
+const fn no_termination(_scope: Option<u64>) {}
+
+#[tokio::test]
+async fn cancelling_runs_the_injected_terminator_after_the_state_update() {
+    let (handle, cancellation) = CancelHandle::channel(record_termination);
+    let scope = cancellation.scope().expect("a channel has a scope");
+    let before = TERMINATIONS.load(Ordering::SeqCst);
+
+    handle.cancel(Signal::Interrupt);
+
+    assert!(
+        cancellation.is_cancelled(),
+        "the terminator must run after the channel update"
+    );
+    assert_eq!(
+        TERMINATIONS.load(Ordering::SeqCst),
+        before + 1,
+        "the terminator must run once per signal"
+    );
+    assert_eq!(
+        LAST_TERMINATED_SCOPE.load(Ordering::SeqCst),
+        scope,
+        "the terminator must receive the channel's own scope"
+    );
+}
+
+#[tokio::test]
+async fn a_fresh_channel_is_not_cancelled() {
+    let (handle, cancellation) = CancelHandle::channel(no_termination);
+    assert!(!cancellation.is_cancelled());
+    drop(handle);
+    assert!(!cancellation.is_cancelled());
+}
+
+#[tokio::test]
+async fn cancelling_publishes_the_signal_and_counts_repeats() {
+    let (handle, cancellation) = CancelHandle::channel(no_termination);
+    handle.cancel(Signal::Interrupt);
+    assert!(cancellation.is_cancelled());
+    assert_eq!(cancellation.signal(), Some(Signal::Interrupt));
+    assert_eq!(cancellation.cancelled().await, Signal::Interrupt);
+
+    handle.cancel(Signal::Terminate);
+    assert_eq!(cancellation.signal(), Some(Signal::Terminate));
+    assert!(cancellation.state().is_repeated());
+}
+
+#[test]
+fn repeated_ignores_signals_received_before_it_starts() {
+    // `Future` is in the 2024 prelude; only the task types need importing.
+    use std::task::{Context, Poll, Waker};
+
+    let (handle, cancellation) = CancelHandle::channel(no_termination);
+    handle.cancel(Signal::Interrupt);
+    let mut repeated = std::pin::pin!(cancellation.repeated());
+    let mut context = Context::from_waker(Waker::noop());
+
+    assert!(
+        repeated.as_mut().poll(&mut context).is_pending(),
+        "a signal received before the wait started must not resolve it"
+    );
+
+    handle.cancel(Signal::Terminate);
+    assert!(
+        matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
+        "a signal received after the wait started must resolve it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_signals_before_cleanup_do_not_abort_the_cleanup_that_starts() {
+    let (handle, cancellation) = CancelHandle::channel(no_termination);
+    handle.cancel(Signal::Interrupt);
+    handle.cancel(Signal::Terminate);
+
+    // Virtual time advances as soon as the runtime is otherwise idle, so
+    // an immediately-resolved `repeated` would beat this timeout.
+    let result = tokio::time::timeout(
+        std::time::Duration::from_millis(10),
+        cancellation.repeated(),
+    )
+    .await;
+
+    assert!(
+        result.is_err(),
+        "signals received before cleanup started must not stop it"
+    );
+}
+
+#[tokio::test]
+async fn an_unattached_cancellation_never_resolves() {
+    let cancellation = Cancellation::never();
+    assert!(!cancellation.is_cancelled());
+    assert_eq!(cancellation.signal(), None);
+}
+
+#[tokio::test]
+async fn until_cancelled_returns_the_output_when_nothing_interrupts() {
+    let (_handle, cancellation) = CancelHandle::channel(no_termination);
+    let output = until_cancelled(async { 7 }, &cancellation).await;
+    assert_eq!(output, Some(7));
+}
+
+#[tokio::test]
+async fn until_cancelled_drops_the_future_when_a_signal_arrives() {
+    let (handle, cancellation) = CancelHandle::channel(no_termination);
+    let awaited = until_cancelled(std::future::pending::<()>(), &cancellation);
+    tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        handle.cancel(Signal::Interrupt);
+    });
+    assert_eq!(awaited.await, None);
+}

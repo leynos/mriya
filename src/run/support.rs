@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn check_cancelled_reports_a_signalled_cancellation() {
-        let (handle, cancellation) = CancelHandle::channel();
+        let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
         handle.cancel(Signal::Interrupt);
 
         let result: Result<(), StepFailure<std::io::Error>> = check_cancelled(&cancellation);

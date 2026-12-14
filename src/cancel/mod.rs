@@ -14,10 +14,16 @@ use std::{
 
 use tokio::sync::watch;
 
-use crate::sync::kill_active_children;
-
 /// Identifier source for operation scopes, unique within the process.
 static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
+
+/// Terminates the streaming children belonging to one operation scope.
+///
+/// The cancellation view is deliberately independent of the process registry:
+/// an orchestrator supplies the implementation it wants, production wires in
+/// [`crate::sync::kill_active_children`], and a test can supply a recorder.
+/// `None` names the unscoped runners only, never every runner.
+pub type Terminator = fn(Option<u64>);
 
 /// Signal that requested cancellation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -162,16 +168,35 @@ pub struct CancelHandle {
     sender: watch::Sender<CancelState>,
     /// Operation scope children register under.
     scope: u64,
+    /// Port that stops the scope's streaming children after a signal.
+    terminate: Terminator,
 }
 
 impl CancelHandle {
-    /// Creates a channel and its initial read side.
+    /// Creates a channel, its initial read side, and the termination port the
+    /// write side calls when a signal arrives.
+    ///
+    /// # Parameters
+    ///
+    /// - `terminate`: called with this channel's scope after every signal is published, so a
+    ///   blocking child is stopped even while the signal listener holds no operation context.
+    ///   Production passes [`crate::sync::kill_active_children`]; tests may pass a recorder.
+    ///
+    /// # Returns
+    ///
+    /// The write side and one read side of the same channel. The scope is
+    /// allocated here and shared by every later
+    /// [`CancelHandle::cancellation`].
     #[must_use]
-    pub fn channel() -> (Self, Cancellation) {
+    pub fn channel(terminate: Terminator) -> (Self, Cancellation) {
         let (sender, receiver) = watch::channel(CancelState::default());
         let scope = NEXT_SCOPE.fetch_add(1, Ordering::Relaxed);
         (
-            Self { sender, scope },
+            Self {
+                sender,
+                scope,
+                terminate,
+            },
             Cancellation {
                 receiver: Some(receiver),
                 scope: Some(scope),
@@ -190,15 +215,20 @@ impl CancelHandle {
 
     /// Records a signal, notifying every reader.
     ///
-    /// The active streaming child is killed here rather than by each
-    /// orchestrator, so a signal terminates the remote command even while the
-    /// blocking SSH call owns the worker thread.
+    /// The injected [`Terminator`] runs after the channel update, so the
+    /// active streaming child is stopped even while the blocking SSH call owns
+    /// the worker thread, and a reader that wakes first still sees the new
+    /// signal state.
+    ///
+    /// # Parameters
+    ///
+    /// - `signal`: the signal to publish to every read side.
     pub fn cancel(&self, signal: Signal) {
         self.sender.send_modify(|state| {
             state.signal = Some(signal);
             state.count = state.count.saturating_add(1);
         });
-        kill_active_children(Some(self.scope));
+        (self.terminate)(Some(self.scope));
     }
 
     /// Installs SIGINT and SIGTERM handlers that cancel this channel.
@@ -255,6 +285,17 @@ impl CancelHandle {
 ///
 /// The future is dropped when cancellation wins, which is what lets a signal
 /// interrupt an awaited provider call between its request and its response.
+///
+/// # Parameters
+///
+/// - `future`: the work to await. It is cancelled, and therefore dropped, when a signal arrives
+///   first.
+/// - `cancellation`: the read side of the channel that carries the signal.
+///
+/// # Returns
+///
+/// `Some(output)` when `future` completes first, or `None` when cancellation
+/// arrives first or has already arrived.
 pub async fn until_cancelled<F, T>(future: F, cancellation: &Cancellation) -> Option<T>
 where
     F: Future<Output = T>,
@@ -269,96 +310,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    //! Unit tests for cancellation state transitions.
-
-    use super::*;
-
-    #[tokio::test]
-    async fn a_fresh_channel_is_not_cancelled() {
-        let (handle, cancellation) = CancelHandle::channel();
-        assert!(!cancellation.is_cancelled());
-        drop(handle);
-        assert!(!cancellation.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn cancelling_publishes_the_signal_and_counts_repeats() {
-        let (handle, cancellation) = CancelHandle::channel();
-        handle.cancel(Signal::Interrupt);
-        assert!(cancellation.is_cancelled());
-        assert_eq!(cancellation.signal(), Some(Signal::Interrupt));
-        assert_eq!(cancellation.cancelled().await, Signal::Interrupt);
-
-        handle.cancel(Signal::Terminate);
-        assert_eq!(cancellation.signal(), Some(Signal::Terminate));
-        assert!(cancellation.state().is_repeated());
-    }
-
-    #[test]
-    fn repeated_ignores_signals_received_before_it_starts() {
-        // `Future` is in the 2024 prelude; only the task types need importing.
-        use std::task::{Context, Poll, Waker};
-
-        let (handle, cancellation) = CancelHandle::channel();
-        handle.cancel(Signal::Interrupt);
-        let mut repeated = std::pin::pin!(cancellation.repeated());
-        let mut context = Context::from_waker(Waker::noop());
-
-        assert!(
-            repeated.as_mut().poll(&mut context).is_pending(),
-            "a signal received before the wait started must not resolve it"
-        );
-
-        handle.cancel(Signal::Terminate);
-        assert!(
-            matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
-            "a signal received after the wait started must resolve it"
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn two_signals_before_cleanup_do_not_abort_the_cleanup_that_starts() {
-        let (handle, cancellation) = CancelHandle::channel();
-        handle.cancel(Signal::Interrupt);
-        handle.cancel(Signal::Terminate);
-
-        // Virtual time advances as soon as the runtime is otherwise idle, so
-        // an immediately-resolved `repeated` would beat this timeout.
-        let result = tokio::time::timeout(
-            std::time::Duration::from_millis(10),
-            cancellation.repeated(),
-        )
-        .await;
-
-        assert!(
-            result.is_err(),
-            "signals received before cleanup started must not stop it"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unattached_cancellation_never_resolves() {
-        let cancellation = Cancellation::never();
-        assert!(!cancellation.is_cancelled());
-        assert_eq!(cancellation.signal(), None);
-    }
-
-    #[tokio::test]
-    async fn until_cancelled_returns_the_output_when_nothing_interrupts() {
-        let (_handle, cancellation) = CancelHandle::channel();
-        let output = until_cancelled(async { 7 }, &cancellation).await;
-        assert_eq!(output, Some(7));
-    }
-
-    #[tokio::test]
-    async fn until_cancelled_drops_the_future_when_a_signal_arrives() {
-        let (handle, cancellation) = CancelHandle::channel();
-        let awaited = until_cancelled(std::future::pending::<()>(), &cancellation);
-        tokio::spawn(async move {
-            tokio::task::yield_now().await;
-            handle.cancel(Signal::Interrupt);
-        });
-        assert_eq!(awaited.await, None);
-    }
-}
+mod tests;

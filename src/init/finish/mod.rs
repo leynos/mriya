@@ -6,20 +6,21 @@
 //! identifier. Each outcome keeps the primary failure and reports what happened
 //! to the volume.
 
-use std::fmt::Display;
+use std::fmt::{Display, Write as _};
 
 use super::{
     CleanupOutcome,
     InitError,
-    InitErrorKind,
     InitOrchestrator,
     InitOutcome,
     InitRequest,
     outcome::{
+        after_unknown_volume,
         after_volume,
         clear_journal,
         interrupted_note,
         journal_note,
+        journal_residue_note,
         retained_note,
         retained_volume_note,
     },
@@ -30,34 +31,10 @@ use crate::{
     cancel::{Cancellation, Signal},
     cleanup::CleanupFailure,
     config_store::ConfigWriter,
-    ownership::{ClearOutcome, ResourceKind, ResourceLedger},
+    ownership::{ResourceKind, ResourceLedger},
     sync::CommandRunner,
     volume::{VolumeBackend, VolumeHandle},
 };
-
-/// Describes a recovery journal left behind after cleanup, or an empty string.
-fn journal_residue_note(ledger: &ResourceLedger) -> String {
-    match ledger.clear_journal() {
-        Ok(ClearOutcome::Cleared) => String::new(),
-        Ok(ClearOutcome::KeptUnknownOutcome) => format!(
-            "; an allocation outcome is unknown, so the recovery journal{note} is kept; \
-             run `mriya recover` to reconcile it",
-            note = journal_location(ledger)
-        ),
-        Err(error) => format!(
-            "; the recovery journal{note} could not be removed: {message}",
-            note = journal_location(ledger),
-            message = error.message
-        ),
-    }
-}
-
-/// Renders the journal's path as a message suffix, when it has one.
-fn journal_location(ledger: &ResourceLedger) -> String {
-    ledger
-        .journal_path()
-        .map_or_else(String::new, |path| format!(" at {path}"))
-}
 
 /// Inputs shared by the init steps and their cleanup.
 #[derive(Clone, Copy)]
@@ -111,7 +88,7 @@ where
                 return Err(after_volume(
                     InitError::Cleanup(CleanupFailure::new()),
                     volume,
-                    interrupted_note(ledger),
+                    interrupted_note(ledger, Some(&volume.id)),
                     None,
                 ));
             }
@@ -126,54 +103,36 @@ where
         primary: B::Error,
     ) -> InitError<B::Error> {
         let InitContext {
+            request,
             ledger,
             cancellation,
-            ..
         } = *context;
+        let configured = request.configured_volume_id();
         match self.cleanup(ledger, cancellation).await {
             CleanupOutcome::Completed(_) => {
                 // Nothing was recorded as owned, so the journal is settled
-                // unless the unknown-outcome flag or a removal failure keeps
-                // it. That residue must reach the operator: recovery needs the
-                // tag to reconcile the provider.
-                let residue = journal_residue_note(ledger);
+                // unless the unknown-outcome flag, a retained volume, or a
+                // removal failure keeps it. That residue must reach the
+                // operator: recovery needs the tag to reconcile the provider.
+                let residue = journal_residue_note(ledger, configured);
                 if residue.is_empty() {
                     return InitError::Volume(primary);
                 }
-                let kind = InitErrorKind::Volume;
-                InitError::AfterVolume {
-                    primary: InitError::<B::Error>::Volume(primary).to_string(),
-                    kind,
-                    cause: None,
-                    volume_id: String::from("unknown"),
-                    zone: ledger.scope().zone,
-                    note: format!("the allocation was cleaned up{residue}"),
-                    cleanup: None,
-                }
+                after_unknown_volume(
+                    primary,
+                    ledger,
+                    format!("the allocation was cleaned up{residue}"),
+                    None,
+                )
             }
-            CleanupOutcome::Failed(failure) => {
-                let kind = InitErrorKind::Volume;
-                InitError::AfterVolume {
-                    primary: InitError::<B::Error>::Volume(primary).to_string(),
-                    kind,
-                    cause: None,
-                    volume_id: String::from("unknown"),
-                    zone: ledger.scope().zone,
-                    note: format!("cleanup failed and the allocation may remain: {failure}"),
-                    cleanup: Some(Box::new(failure)),
-                }
-            }
+            CleanupOutcome::Failed(failure) => after_unknown_volume(
+                primary,
+                ledger,
+                format!("cleanup failed and the allocation may remain: {failure}"),
+                Some(failure),
+            ),
             CleanupOutcome::Interrupted => {
-                let kind = InitErrorKind::Volume;
-                InitError::AfterVolume {
-                    primary: InitError::<B::Error>::Volume(primary).to_string(),
-                    kind,
-                    cause: None,
-                    volume_id: String::from("unknown"),
-                    zone: ledger.scope().zone,
-                    note: interrupted_note(ledger),
-                    cleanup: None,
-                }
+                after_unknown_volume(primary, ledger, interrupted_note(ledger, None), None)
             }
         }
     }
@@ -220,21 +179,21 @@ pub(super) fn finish_failure_after_volume<BackendError>(
 where
     BackendError: std::error::Error + Send + Sync + 'static,
 {
-    let InitContext { ledger, .. } = *context;
+    let InitContext {
+        request, ledger, ..
+    } = *context;
     match outcome {
         CleanupOutcome::Completed(_) => {
-            // The formatter instance and any owned volume are gone, so the
-            // journal has nothing left to replay unless the unknown-outcome
-            // flag or a removal failure keeps it.
-            let residue = journal_residue_note(ledger);
+            // The formatter instance is gone, but a volume retained after the
+            // format marker was set needs its journal until configuration
+            // names it; anything else cleanup verified deleted leaves no
+            // residue.
+            let residue = journal_residue_note(ledger, request.configured_volume_id());
             // A work failure after the format marker was set promotes the
             // volume to retained before cleanup runs, so cleanup verifies it
             // as preserved rather than deleting it. The note must say which
             // happened.
-            let note = if ledger
-                .find(ResourceKind::InstanceVolume, &volume.id)
-                .is_some_and(|entry| !entry.is_deletable())
-            {
+            let note = if retained_volume_id(ledger, volume).is_some() {
                 retained_note(&volume.id)
             } else {
                 format!(
@@ -254,10 +213,21 @@ where
             );
             after_volume(primary, volume, note, Some(failure))
         }
-        CleanupOutcome::Interrupted => {
-            after_volume(primary, volume, interrupted_note(ledger), None)
-        }
+        CleanupOutcome::Interrupted => after_volume(
+            primary,
+            volume,
+            interrupted_note(ledger, retained_volume_id(ledger, volume)),
+            None,
+        ),
     }
+}
+
+/// Returns the volume's identifier when the ledger records it as retained.
+fn retained_volume_id<'a>(ledger: &ResourceLedger, volume: &'a VolumeHandle) -> Option<&'a str> {
+    ledger
+        .find(ResourceKind::InstanceVolume, &volume.id)
+        .is_some_and(|entry| !entry.is_deletable())
+        .then_some(volume.id.as_str())
 }
 
 /// Composes a cancellation with the cleanup outcome the scope recorded.
@@ -269,9 +239,9 @@ where
     BackendError: std::error::Error + 'static,
 {
     let InitContext {
+        request,
         ledger,
         cancellation,
-        ..
     } = *context;
     let signal = cancellation.signal().unwrap_or(Signal::Interrupt);
     let mut journal = ledger.journal_path();
@@ -281,9 +251,16 @@ where
         CleanupOutcome::Completed(report) => {
             warnings.extend(report.warnings);
             // Owned resources are gone, so a journal with nothing left to
-            // recover must not keep warning the operator.
-            journal = clear_journal(ledger, &mut warnings);
-            String::from("provisioned resources were cleaned up")
+            // recover must not keep warning the operator. A retained volume
+            // configuration does not name still needs its journal.
+            journal = clear_journal(ledger, request.configured_volume_id(), &mut warnings);
+            if journal.is_some() {
+                String::from(
+                    "cleanup verified the provisioned resources, but the recovery journal was kept",
+                )
+            } else {
+                String::from("provisioned resources were cleaned up")
+            }
         }
         CleanupOutcome::Failed(failure) => {
             let message = format!("ownership-aware cleanup did not complete: {failure}");
@@ -296,15 +273,25 @@ where
     };
     InitError::Cancelled {
         message: format!(
-            "{signal_name} received; {state}{retained}{journal_note}",
+            "{signal_name} received; {state}{retained}{journal_note}{warnings}",
             signal_name = signal.as_str(),
             retained = retained_volume_note(ledger),
-            journal_note = journal_note(journal.as_deref())
+            journal_note = journal_note(journal.as_deref()),
+            warnings = warnings_note(&warnings)
         ),
         signal,
         cleanup: cleanup_failure,
         journal,
     }
+}
+
+/// Renders collected cleanup warnings as diagnostic suffixes.
+fn warnings_note(warnings: &[String]) -> String {
+    warnings.iter().fold(String::new(), |mut notes, warning| {
+        // Writing into a `String` cannot fail.
+        let _written = write!(notes, "; note: {warning}");
+        notes
+    })
 }
 
 #[cfg(test)]

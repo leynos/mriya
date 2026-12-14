@@ -266,7 +266,14 @@ fn validated_replacement(
         let Some(volume_id) = entry.get("id").and_then(Value::as_str) else {
             return Err(Response::error(400, "volume id missing"));
         };
-        let Some(volume) = state.instance_volumes.get(volume_id) else {
+        // A server with an SBS root keeps that root in the Block Storage map,
+        // and an SBS server's cache is a Block Storage volume too, so both
+        // namespaces must be searched.
+        let Some(volume) = state
+            .instance_volumes
+            .get(volume_id)
+            .or_else(|| state.block_volumes.get(volume_id))
+        else {
             return Err(Response::error(404, "no such volume"));
         };
         replacement.insert(index.clone(), volume.clone());
@@ -284,25 +291,55 @@ fn apply_replacement(
         .values()
         .map(|volume| volume.id.clone())
         .collect::<Vec<_>>();
-    if let Some(server) = state.servers.get_mut(id) {
-        // Clear the attachment only for volumes the replacement drops; a
-        // volume still present keeps its server reference.
-        for previous in server.volumes.values() {
-            if kept.contains(&previous.id) {
-                continue;
-            }
-            if let Some(volume) = state.instance_volumes.get_mut(&previous.id) {
-                volume.attached_to = None;
-            }
-        }
+    // Clear the attachment only for volumes the replacement drops; a volume
+    // still present keeps its server reference. The identifiers are collected
+    // first so the server borrow ends before either volume map is mutated.
+    let dropped = state.servers.get(id).map_or_else(Vec::new, |server| {
+        server
+            .volumes
+            .values()
+            .filter(|volume| !kept.contains(&volume.id))
+            .map(|volume| volume.id.clone())
+            .collect()
+    });
+    for volume_id in dropped {
+        detach_volume(state, &volume_id);
     }
     for volume in replacement.values_mut() {
         volume.attached_to = Some(id.to_owned());
-        state
-            .instance_volumes
-            .insert(volume.id.clone(), volume.clone());
+        attach_volume(state, volume);
     }
     if let Some(server) = state.servers.get_mut(id) {
         server.volumes = replacement;
+    }
+}
+
+/// Clears the attachment recorded for `volume_id` in either API namespace.
+///
+/// An SBS root and an SBS server's cache live in the Block Storage map, while a
+/// local root and its cache live in the Instances map.
+fn detach_volume(state: &mut FakeState, volume_id: &str) {
+    if let Some(volume) = state.instance_volumes.get_mut(volume_id) {
+        volume.attached_to = None;
+    }
+    if let Some(volume) = state.block_volumes.get_mut(volume_id) {
+        volume.attached_to = None;
+    }
+}
+
+/// Stores `volume` in the API map that already owns its identifier.
+///
+/// The identifier's namespace decides where it belongs; inserting an SBS
+/// volume into the Instances map would let a later lookup resolve it through
+/// the wrong API.
+fn attach_volume(state: &mut FakeState, volume: &FakeVolume) {
+    if state.block_volumes.contains_key(&volume.id) {
+        state
+            .block_volumes
+            .insert(volume.id.clone(), volume.clone());
+    } else {
+        state
+            .instance_volumes
+            .insert(volume.id.clone(), volume.clone());
     }
 }

@@ -131,18 +131,25 @@ where
                     "the ledger could not record the retention: {message}"
                 )));
             }
-            Err(LedgerError::NotRecorded { .. }) => ledger.record(
-                ResourceRef::instance_volume(&volume.id, &volume.zone),
-                Disposition::Retained,
-            ),
+            Err(LedgerError::NotRecorded { .. }) => ledger
+                .record(
+                    ResourceRef::instance_volume(&volume.id, &volume.zone),
+                    Disposition::Retained,
+                )
+                .map_err(|error| {
+                    InitError::Ledger(format!(
+                        "the ledger could not record the retention: {message}",
+                        message = error.message
+                    ))
+                })?,
         }
         if ledger
             .find(ResourceKind::InstanceVolume, &volume.id)
             .is_some_and(|entry| entry.disposition == Disposition::Owned)
         {
-            // A failed record() leaves the previous `Owned` entry in place; the
-            // journal must not be trusted to preserve a volume it still marks
-            // for deletion.
+            // A durable `record` must have replaced the entry before it
+            // reported success; keep the guard so a regression cannot leave a
+            // formatted volume marked for deletion.
             return Err(InitError::Ledger(String::from(
                 "the ledger still records the volume as owned",
             )));

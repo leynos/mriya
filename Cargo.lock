@@ -1868,6 +1868,7 @@ dependencies = [
  "rstest",
  "rstest-bdd",
  "rstest-bdd-macros",
+ "rustix",
  "scaleway-rs",
  "serde",
  "serde_json",

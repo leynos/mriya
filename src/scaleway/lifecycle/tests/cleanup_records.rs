@@ -20,7 +20,12 @@ use crate::{
         cleanup_support::{DetachSet, owned_ids},
         lifecycle::{
             models::{ServerModel, VolumeModel},
-            records::{classify_unrecorded, disposition_of, record_server_creation, volume_ref},
+            records::{
+                classify_unrecorded,
+                record_server_creation,
+                unrecorded::disposition_of,
+                volume_ref,
+            },
         },
     },
 };
@@ -71,10 +76,12 @@ fn an_unrecorded_root_is_owned_and_other_volumes_are_borrowed() {
 #[test]
 fn a_recorded_disposition_is_not_downgraded() {
     let ledger = ledger();
-    ledger.record(
-        ResourceRef::instance_volume("root", "zone"),
-        Disposition::Retained,
-    );
+    ledger
+        .record(
+            ResourceRef::instance_volume("root", "zone"),
+            Disposition::Retained,
+        )
+        .expect("the in-memory ledger persists");
 
     classify_unrecorded(&server_with_two_volumes(), &ledger).expect("the journal accepts records");
 
@@ -126,7 +133,7 @@ fn a_server_creation_records_its_server_root_and_addresses() {
         r#""public_ips":[{"id":"ip-1","address":"10.0.0.1","dynamic":true}]}"#,
     ));
 
-    record_server_creation(&server, &ledger);
+    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
 
     assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
     assert_eq!(
@@ -147,7 +154,7 @@ fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed() {
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    record_server_creation(&server, &ledger);
+    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
 
     assert_eq!(
         ledger
@@ -166,16 +173,18 @@ fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed() {
 #[test]
 fn a_server_creation_does_not_downgrade_a_recorded_address() {
     let ledger = ledger();
-    ledger.record(
-        ResourceRef::public_ip("ip-static", "zone", false),
-        Disposition::Owned,
-    );
+    ledger
+        .record(
+            ResourceRef::public_ip("ip-static", "zone", false),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger persists");
     let server = server(concat!(
         r#"{"id":"srv-1","zone":"zone","project":"proj","public_ips":["#,
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    record_server_creation(&server, &ledger);
+    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
 
     assert_eq!(
         ledger
@@ -184,6 +193,23 @@ fn a_server_creation_does_not_downgrade_a_recorded_address() {
         Some(Disposition::Owned),
         "an owned address must not become borrowed"
     );
+}
+
+/// A server attachment whose `project` is `null` decodes as absent.
+///
+/// The provider uses `null` for an unreported field, and a scope check still
+/// rejects an explicit contradiction; only the absent form is accepted here.
+#[test]
+fn a_null_project_on_a_server_attachment_is_read_as_absent() {
+    let server = server(concat!(
+        r#"{"id":"srv-1","zone":"zone","project":"proj","volumes":{"#,
+        r#""0":{"id":"root","volume_type":"l_ssd","zone":"zone","project":null}}}"#,
+    ));
+
+    let root = server
+        .root_volume()
+        .expect("the attachment with a null project should still decode");
+    assert!(root.project.is_empty(), "{:?}", root.project);
 }
 
 #[rstest]
@@ -208,10 +234,12 @@ fn a_volume_reference_follows_the_storage_family(
 #[test]
 fn the_recorded_disposition_is_returned_and_unknown_volumes_yield_none() {
     let ledger = ledger();
-    ledger.record(
-        ResourceRef::instance_volume("root", "zone"),
-        Disposition::Retained,
-    );
+    ledger
+        .record(
+            ResourceRef::instance_volume("root", "zone"),
+            Disposition::Retained,
+        )
+        .expect("the in-memory ledger persists");
 
     assert_eq!(
         disposition_of(&ledger, &volume(r#"{"id":"root"}"#), "zone"),
@@ -226,14 +254,18 @@ fn the_recorded_disposition_is_returned_and_unknown_volumes_yield_none() {
 #[test]
 fn a_detach_set_names_every_volume_the_run_must_preserve() {
     let ledger = ledger();
-    ledger.record(
-        ResourceRef::instance_volume("root", "zone"),
-        Disposition::Owned,
-    );
-    ledger.record(
-        ResourceRef::instance_volume("cache", "zone"),
-        Disposition::Retained,
-    );
+    ledger
+        .record(
+            ResourceRef::instance_volume("root", "zone"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger persists");
+    ledger
+        .record(
+            ResourceRef::instance_volume("cache", "zone"),
+            Disposition::Retained,
+        )
+        .expect("the in-memory ledger persists");
     let server = server(concat!(
         r#"{"id":"srv-1","zone":"zone","volumes":{"#,
         r#""0":{"id":"root","volume_type":"l_ssd","zone":"zone"},"#,
@@ -260,12 +292,18 @@ fn a_detach_set_names_every_volume_the_run_must_preserve() {
 #[test]
 fn owned_ids_selects_one_kind_and_disposition() {
     let ledger = ledger();
-    ledger.record(ResourceRef::server("srv-1", "zone"), Disposition::Owned);
-    ledger.record(ResourceRef::server("srv-2", "zone"), Disposition::Borrowed);
-    ledger.record(
-        ResourceRef::instance_volume("vol-1", "zone"),
-        Disposition::Owned,
-    );
+    ledger
+        .record(ResourceRef::server("srv-1", "zone"), Disposition::Owned)
+        .expect("the in-memory ledger persists");
+    ledger
+        .record(ResourceRef::server("srv-2", "zone"), Disposition::Borrowed)
+        .expect("the in-memory ledger persists");
+    ledger
+        .record(
+            ResourceRef::instance_volume("vol-1", "zone"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger persists");
 
     let servers = owned_ids(&ledger, ResourceKind::Server);
 

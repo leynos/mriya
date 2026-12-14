@@ -190,6 +190,9 @@ pub(super) fn volume_json(volume: &FakeVolume, attached: bool) -> Value {
     json!({
         "id": volume.id,
         "zone": volume.zone,
+        // The provider reports an absent project as `null`, so the decoder
+        // must read it as omitted rather than failing an attached volume.
+        "project": null,
         "volume_type": volume.volume_type,
         "state": if attached { "attached" } else { "available" },
         "server": server,

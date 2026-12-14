@@ -152,10 +152,12 @@ mod tests {
     /// A ledger holding the volume this run owns before formatting.
     fn ledger() -> ResourceLedger {
         let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"));
-        ledger.record(
-            ResourceRef::instance_volume("vol-1", "fr-par-1"),
-            Disposition::Owned,
-        );
+        ledger
+            .record(
+                ResourceRef::instance_volume("vol-1", "fr-par-1"),
+                Disposition::Owned,
+            )
+            .expect("the in-memory ledger persists");
         ledger
     }
 
@@ -267,12 +269,14 @@ mod tests {
         let ledger = ledger();
         // The helper's root volume is another owned allocation; only the
         // cache volume may be preserved.
-        ledger.record(
-            ResourceRef::instance_volume("vol-root", "fr-par-1"),
-            Disposition::Owned,
-        );
         ledger
-            .mark_format_pending()
+            .record(
+                ResourceRef::instance_volume("vol-root", "fr-par-1"),
+                Disposition::Owned,
+            )
+            .expect("the in-memory ledger persists");
+        ledger
+            .mark_format_pending("vol-1")
             .expect("the in-memory ledger records the marker");
 
         run_teardown(&backend, &ledger, TeardownCause::WorkFailed)

@@ -53,9 +53,9 @@ fn record_failure(
 impl ScalewayBackend {
     /// Creates and finishes an instance from an already resolved boot plan.
     ///
-    /// This is the part of [`Backend::create`] that follows catalogue and
-    /// image resolution, kept separate so a loopback test can drive the
-    /// lifecycle order without the SDK's image lookup.
+    /// This is the part of [`crate::backend::Backend::create`] that follows
+    /// catalogue and image resolution, kept separate so a loopback test can
+    /// drive the lifecycle order without the SDK's image lookup.
     ///
     /// The steps run in an order that keeps cleanup safe. The provider creates
     /// the server powered off. When user-data is configured it is uploaded
@@ -72,13 +72,18 @@ impl ScalewayBackend {
     /// # Examples
     ///
     /// ```ignore
+    /// // A scoped ledger bounds the scope every recorded resource belongs to.
+    /// let ledger = ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "proj-1"));
+    ///
     /// // A stopped server is uploaded, attached, powered on, and returned.
-    /// let handle = backend.create_with_resolved_image(&request, &resolved).await?;
+    /// let handle = backend
+    ///     .create_with_resolved_image(&request, &resolved, &ledger)
+    ///     .await?;
     /// assert_eq!(handle.id, "srv-1");
     ///
     /// // A running server cannot take user-data before boot, so it is rolled back.
     /// let err = backend
-    ///     .create_with_resolved_image(&request, &resolved)
+    ///     .create_with_resolved_image(&request, &resolved, &ledger)
     ///     .await
     ///     .unwrap_err();
     /// assert!(matches!(err, ScalewayBackendError::UserDataFailed { .. }));

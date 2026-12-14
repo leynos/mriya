@@ -16,6 +16,7 @@ use crate::ownership::{
     AllocationScope,
     AllocationTag,
     LedgerEntry,
+    LedgerPersistError,
     LedgerSink,
     LedgerSnapshot,
     ResourceLedger,
@@ -100,6 +101,13 @@ pub struct JournalRecord {
     /// Whether formatting the init volume may have started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub format_pending: bool,
+    /// Identifier of the cache volume whose formatting may have started.
+    ///
+    /// Absent in journals written before the field existed; those carry only
+    /// [`JournalRecord::format_pending`] and recovery falls back to the first
+    /// recorded instance volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_pending_volume: Option<String>,
     /// Process that owns this journal, when it could be identified.
     ///
     /// Recovery refuses to clean a journal whose owner is still running: a live
@@ -123,6 +131,7 @@ impl JournalRecord {
             outcome_unknown: snapshot.outcome_unknown,
             pending_create: snapshot.pending_create,
             format_pending: snapshot.format_pending,
+            format_pending_volume: snapshot.format_pending_volume.clone(),
             owner: None,
         }
     }
@@ -136,10 +145,20 @@ impl JournalRecord {
     ///
     /// # Returns
     ///
-    /// A ledger carrying this record's tag, scope, entries, and unknown-outcome
-    /// flag, so replaying cleanup acts on exactly what the journal recorded.
-    #[must_use]
-    pub fn into_ledger(self, journal: Arc<dyn LedgerSink>) -> ResourceLedger {
+    /// A ledger carrying this record's tag, scope, entries, unknown-outcome
+    /// flag, and in-flight markers, so replaying cleanup acts on exactly what
+    /// the journal recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerPersistError`] when the restored snapshot cannot be
+    /// written back through `journal`. Recovery must then keep the journal and
+    /// report that it could not be replayed rather than clean up from memory
+    /// alone.
+    pub fn into_ledger(
+        self,
+        journal: Arc<dyn LedgerSink>,
+    ) -> Result<ResourceLedger, LedgerPersistError> {
         let Self {
             allocation,
             scope,
@@ -147,6 +166,7 @@ impl JournalRecord {
             outcome_unknown,
             pending_create,
             format_pending,
+            format_pending_volume,
             ..
         } = self;
         let restored = crate::ownership::LedgerSnapshot {
@@ -156,10 +176,11 @@ impl JournalRecord {
             outcome_unknown,
             pending_create,
             format_pending,
+            format_pending_volume,
         };
         let ledger = ResourceLedger::with_tag(scope, allocation, Some(journal));
-        ledger.restore_snapshot(restored);
-        ledger
+        ledger.restore_snapshot(restored)?;
+        Ok(ledger)
     }
 }
 
@@ -171,7 +192,7 @@ mod identity;
 mod store;
 
 pub use claim::JournalClaim;
-pub use identity::ProcessIdentity;
+pub use identity::{Liveness, ProcessIdentity};
 pub use store::{JournalStore, RecoveryJournal};
 
 #[cfg(test)]

@@ -4,10 +4,13 @@
 //! a preserved volume. A rejected delete, a server that survives deletion, and
 //! a refused or contradictory read are all residue, and cleanup says so.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use rstest::rstest;
 
 use super::{
+    FailingSink,
     backend_fixture,
     cleanup_flow::{
         CACHE_VOLUME,
@@ -21,7 +24,10 @@ use super::{
     },
     http_stub::Reply,
 };
-use crate::scaleway::ScalewayBackend;
+use crate::{
+    ownership::{AllocationScope, Disposition, ResourceLedger, ResourceRef},
+    scaleway::ScalewayBackend,
+};
 
 /// The replies after a server step that cleanup could not settle: the owned
 /// root volume is still deleted and the cache is still verified preserved.
@@ -131,6 +137,39 @@ async fn a_server_still_present_after_delete_is_reported(
             .iter()
             .any(|residual| residual.cause.contains("still present after deletion")),
         "{failure:?}"
+    );
+    Ok(())
+}
+
+/// Scenario: an attachment's classification cannot be written to the journal.
+///
+/// Invariant: cleanup names the server itself as residual, not only a detached
+/// cause, and sends no DELETE, because deleting it could destroy the volume it
+/// could not durably record.
+#[rstest]
+#[tokio::test]
+async fn an_unrecordable_attachment_names_the_server_as_residual(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger =
+        ResourceLedger::with_sink(AllocationScope::new("zone", "proj"), Arc::new(FailingSink));
+    ledger.record_tolerant(ResourceRef::server("srv-1", "zone"), Disposition::Owned);
+    let replies = vec![Reply::new(200, SERVER_WITH_CACHE)];
+
+    let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
+    let failure = result.expect_err("an unwritable classification is residue");
+
+    assert!(
+        failure.residual.iter().any(|residual| {
+            residual.resource.id() == "srv-1" && residual.cause.contains("could not be recorded")
+        }),
+        "{failure:?}"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("DELETE /instance/v1/zones/zone/servers/")),
+        "the server must not be deleted: {requests:?}"
     );
     Ok(())
 }

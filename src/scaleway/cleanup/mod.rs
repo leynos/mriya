@@ -28,6 +28,16 @@ use crate::{
     },
 };
 
+/// How one pass of a present server's teardown ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TeardownAttempt {
+    /// The pass ran to completion or reported its own failure.
+    Finished,
+    /// A teardown read or detach answered not found; a 404 is evidence, not
+    /// proof, so absence must be confirmed before acting on it.
+    Vanished,
+}
+
 impl ScalewayBackend {
     /// Removes every owned resource and verifies the resulting state.
     ///
@@ -71,6 +81,12 @@ impl ScalewayBackend {
         ledger: &ResourceLedger,
         acc: &mut CleanupAccumulator,
     ) {
+        // A recovered server that could not be written to the journal must
+        // keep its resources: deleting them would destroy an allocation whose
+        // identifiers a later recovery could no longer find.
+        if acc.is_blocked(server_ref) {
+            return;
+        }
         // Every operation below is scoped to the ledger's zone, so a record
         // from another zone would be read and deleted through the wrong one.
         if server_ref.zone() != ledger.scope().zone {
@@ -90,9 +106,14 @@ impl ScalewayBackend {
                 if let Err(error) = classify_unrecorded(&server, ledger) {
                     // Deleting the server before its unrecorded root and IPs
                     // are durable would lose the only way to rediscover them.
-                    acc.add_cause(format!(
-                        "unrecorded resources could not be recorded before deletion: {error}"
-                    ));
+                    // The server is named as the residual because its own
+                    // delete is what must not proceed.
+                    acc.add(
+                        server_ref.clone(),
+                        format!(
+                            "unrecorded resources could not be recorded before deletion: {error}"
+                        ),
+                    );
                     return;
                 }
                 self.clean_present_server(&server, ledger, acc).await;
@@ -102,12 +123,60 @@ impl ScalewayBackend {
     }
 
     /// Powers off, detaches preserved volumes, and deletes a present server.
+    ///
+    /// A teardown read or detach that answers not found does not prove the
+    /// server is gone, so absence is confirmed through an identity-checked
+    /// presence read before anything else. When that read still finds the
+    /// server, one restart runs the teardown from the verified attachment map
+    /// the read reports; a second not-found answer is reported as residue
+    /// rather than retried forever.
     async fn clean_present_server(
         &self,
         server: &ServerModel,
         ledger: &ResourceLedger,
         acc: &mut CleanupAccumulator,
     ) {
+        let zone = ledger.scope().zone;
+        let mut current = server.clone();
+        let mut has_restarted = false;
+        loop {
+            if self.teardown_present_server(&current, ledger, acc).await
+                == TeardownAttempt::Finished
+            {
+                return;
+            }
+            let server_ref = ResourceRef::server(&current.id, &zone);
+            match self.server_presence(&server_ref, &acc.project_id).await {
+                Ok(Presence::ConfirmedAbsent) => {
+                    acc.removed(server_ref);
+                    return;
+                }
+                Ok(Presence::Present(refreshed)) if !has_restarted => {
+                    has_restarted = true;
+                    current = refreshed;
+                }
+                Ok(Presence::Present(_)) => {
+                    acc.add(
+                        server_ref,
+                        "server remained present after a not-found teardown read",
+                    );
+                    return;
+                }
+                Err(error) => {
+                    acc.add(server_ref, error.to_string());
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Runs one teardown pass for a server the provider reported present.
+    async fn teardown_present_server(
+        &self,
+        server: &ServerModel,
+        ledger: &ResourceLedger,
+        acc: &mut CleanupAccumulator,
+    ) -> TeardownAttempt {
         let zone = ledger.scope().zone;
         let server_ref = ResourceRef::server(&server.id, &zone);
         let handle = InstanceHandle {
@@ -121,7 +190,7 @@ impl ScalewayBackend {
             .await
         {
             acc.add(server_ref, format!("power off failed: {error}"));
-            return;
+            return TeardownAttempt::Finished;
         }
 
         // The detach set is derived from a fresh teardown read taken after
@@ -134,35 +203,28 @@ impl ScalewayBackend {
             .await
         {
             Ok(pair) => pair,
-            Err(ScalewayBackendError::NotFound { .. }) => {
-                // The server disappeared on its own; the caller's absence check
-                // records that, and there is nothing left to detach.
-                self.delete_and_verify_server(&server_ref, acc).await;
-                return;
-            }
+            Err(ScalewayBackendError::NotFound { .. }) => return TeardownAttempt::Vanished,
             Err(error) => {
                 acc.add(server_ref, format!("refresh before delete failed: {error}"));
-                return;
+                return TeardownAttempt::Finished;
             }
         };
         let detach = DetachSet::for_volumes(&attachments, ledger, &zone);
-        let still_attached = match self.detach_preserved(&handle, &detach, acc).await {
-            DetachOutcome::Detached => false,
-            DetachOutcome::ServerGone => {
+        match self.detach_preserved(&handle, &detach, acc).await {
+            // The detachment was verified, so the delete may proceed.
+            DetachOutcome::Detached => {
                 self.delete_and_verify_server(&server_ref, acc).await;
-                return;
+                TeardownAttempt::Finished
             }
-            DetachOutcome::Failed => true,
-        };
-        if still_attached {
-            acc.add(
-                server_ref,
-                "not deleted while a preserved volume may remain attached",
-            );
-            return;
+            DetachOutcome::ServerGone => TeardownAttempt::Vanished,
+            DetachOutcome::Failed => {
+                acc.add(
+                    server_ref,
+                    "not deleted while a preserved volume may remain attached",
+                );
+                TeardownAttempt::Finished
+            }
         }
-
-        self.delete_and_verify_server(&server_ref, acc).await;
     }
 
     /// Detaches every unconfirmed volume and reports any failure.

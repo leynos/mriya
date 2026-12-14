@@ -62,6 +62,15 @@ pub struct VolumeHandle {
 
 impl VolumeHandle {
     /// Creates a handle from its identifier and zone.
+    ///
+    /// # Parameters
+    ///
+    /// - `id`: the provider-specific volume identifier.
+    /// - `zone`: the availability zone that owns the volume.
+    ///
+    /// # Returns
+    ///
+    /// A handle naming the volume for later ownership recording and cleanup.
     #[must_use]
     pub fn new(id: impl Into<String>, zone: impl Into<String>) -> Self {
         Self {
@@ -77,6 +86,16 @@ impl VolumeHandle {
     /// created for `init` belongs to the run until formatting succeeds, and a
     /// later failure must not leave an unformatted orphan merely because the
     /// journal write was lost.
+    ///
+    /// # Parameters
+    ///
+    /// - `ledger`: the allocation's resource ledger. It must be the ledger that cleanup will later
+    ///   act on.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once the owned volume has been recorded, including in the
+    /// durable journal when the ledger has one.
     ///
     /// # Errors
     ///
@@ -98,6 +117,24 @@ pub trait VolumeBackend: Backend {
     /// The volume is recorded in `ledger` as `Owned` before this call returns,
     /// including when a later step of the caller fails. Detaching a retained
     /// volume is part of [`Backend::cleanup`], not a separate operation.
+    ///
+    /// # Parameters
+    ///
+    /// - `request`: the name, size, zone, and project of the volume to create.
+    /// - `ledger`: the allocation's resource ledger, which receives the owned volume before the
+    ///   handle is returned.
+    ///
+    /// # Returns
+    ///
+    /// A future resolving to the created volume's handle once the provider has
+    /// confirmed it and the ledger has recorded it.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Self::Error` when the provider cannot allocate the volume, or
+    /// when the allocation succeeded but the ledger cannot record it. An
+    /// implementation must attempt the record on the allocation path so a
+    /// caller never receives an unrecorded billable volume.
     fn create_volume<'a>(
         &'a self,
         request: &'a VolumeRequest,

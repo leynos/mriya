@@ -78,6 +78,8 @@ struct State {
     wait_delay: Option<Duration>,
     preflight_calls: u32,
     destroy_calls: u32,
+    /// Destroys that returned success, as opposed to merely being attempted.
+    successful_destroy_calls: u32,
     /// Identifiers of the instances teardown consumed.
     destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
@@ -170,6 +172,17 @@ impl ScriptedBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .destroy_calls
     }
+
+    /// Returns how many destroys returned success.
+    ///
+    /// The attempt counter increments before a scripted failure, so only this
+    /// value distinguishes a completed teardown from one that failed.
+    pub fn successful_destroy_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .successful_destroy_calls
+    }
 }
 
 /// Error variants surfaced by [`ScriptedBackend`], modelling scripted failure
@@ -185,6 +198,9 @@ pub enum ScriptedBackendError {
     /// Raised if a run test ever asks the backend to create a volume.
     #[error("scripted backend does not create volumes")]
     VolumeUnsupported,
+    /// Raised when the scripted backend cannot record its allocation.
+    #[error("ownership ledger failure: {0}")]
+    Ledger(String),
 }
 
 impl Backend for ScriptedBackend {
@@ -230,10 +246,12 @@ impl Backend for ScriptedBackend {
                     },
                 }),
             };
-            ledger.record(
-                mriya::ResourceRef::server(&handle.id, &handle.zone),
-                mriya::Disposition::Owned,
-            );
+            ledger
+                .record(
+                    mriya::ResourceRef::server(&handle.id, &handle.zone),
+                    mriya::Disposition::Owned,
+                )
+                .map_err(|error| ScriptedBackendError::Ledger(error.to_string()))?;
             Ok(handle)
         })
     }
@@ -353,6 +371,7 @@ impl ScriptedBackend {
         if state.failures.contains(FailureMode::Destroy) {
             return Err(ScriptedBackendError::Destroy);
         }
+        state.successful_destroy_calls += 1;
         Ok(())
     }
 }

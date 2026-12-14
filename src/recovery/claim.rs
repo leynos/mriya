@@ -19,6 +19,7 @@ use uuid::Uuid;
 use super::{
     JournalError,
     JournalStore,
+    Liveness,
     ProcessIdentity,
     store::{file_name, open_parent_if_present},
 };
@@ -66,7 +67,7 @@ impl JournalStore {
         }
     }
 
-    /// Takes over a claim whose recorded owner has exited.
+    /// Takes over a claim whose recorded owner provably exited.
     ///
     /// The takeover moves the stale lock to a unique tombstone name before
     /// creating a replacement. A rename of one source succeeds once, so when
@@ -78,16 +79,25 @@ impl JournalStore {
     /// The new claim is then verified against the token this process wrote, so
     /// a claimant that loses the file after creating it does not believe it
     /// holds the journal.
+    ///
+    /// A holder whose owner was not recorded, or whose liveness cannot be
+    /// read, might still be running. Two forced recoveries on such a claim
+    /// would then replay one journal, so a claimant that cannot prove the
+    /// holder exited leaves the claim alone. An empty or malformed body is
+    /// different: it can only be a create that has not written its owner yet,
+    /// and the token check stops that writer from trusting a stolen claim.
     fn reclaim_abandoned(
         dir: &Dir,
         lock_name: &str,
         lock_path: &Utf8Path,
     ) -> Result<Option<JournalClaim>, JournalError> {
-        if read_claim(dir, lock_name)
-            .and_then(|claim| claim.owner)
-            .is_some_and(|owner| owner.is_alive())
-        {
-            return Ok(None);
+        if let Some(claim) = read_claim(dir, lock_name) {
+            match claim.owner {
+                Some(owner) if owner.liveness() == Liveness::Exited => {}
+                // Live, unidentified, or recorded without an owner: none of
+                // these prove that the holder exited.
+                Some(_) | None => return Ok(None),
+            }
         }
         let tombstone = format!(".{lock_name}.stale-{}", Uuid::new_v4().simple());
         match dir.rename(lock_name, dir, &tombstone) {
@@ -96,8 +106,16 @@ impl JournalStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(JournalError::io(lock_path, &error)),
         }
-        let displaced_owner = read_claim(dir, &tombstone).and_then(|claim| claim.owner);
-        let displaced_is_live = displaced_owner.is_some_and(|owner| owner.is_alive());
+        let displaced_is_live = match read_claim(dir, &tombstone) {
+            Some(claim) => claim
+                .owner
+                .is_none_or(|owner| owner.liveness() != Liveness::Exited),
+            // An unreadable tombstone cannot prove the displaced holder
+            // exited; the first read above already proved it for a parseable
+            // body, and an empty body belongs to a create the token check
+            // still excludes.
+            None => false,
+        };
         let claimed = if displaced_is_live {
             // The owner changed between the read above and the rename, so a
             // live claimant was displaced. Do not create a competing lock.

@@ -62,7 +62,10 @@ where
         .await;
         let handle = match created {
             None => {
-                ledger.mark_outcome_unknown();
+                // The create may have reached the provider. The in-flight marker
+                // remains recorded, so a failed unknown-outcome write keeps the
+                // journal for recovery and is reported as a warning.
+                ledger.mark_outcome_unknown_tolerant();
                 let outcome = self.cleanup(ledger, cancellation).await;
                 return Err(finish_cancelled(
                     ledger,

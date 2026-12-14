@@ -6,13 +6,18 @@
 //! assert the allocation identity, the cleanup delete and the events a
 //! benchmark consumes.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use anyhow::{Context, Result};
 use rstest::rstest;
 
 use super::{
     backend_fixture,
+    create_flow_probe::{
+        ObservedCreate,
+        run_create_with_ledger_observed,
+        server_recorded_at_delete,
+    },
     create_flow_recovery::{unreadable_create_response, verified_absent},
     http_stub::{Reply, request_url, with_stub},
 };
@@ -342,6 +347,7 @@ async fn a_truncated_response_still_cleans_up_the_named_server(
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let ledger = request_ledger();
+    let (observer, recorded_at_delete) = server_recorded_at_delete(&ledger, "srv-truncated");
     let mut replies = vec![
         catalogue_reply(),
         image_page(),
@@ -351,8 +357,16 @@ async fn a_truncated_response_still_cleans_up_the_named_server(
     ];
     replies.extend(verified_absent());
 
-    let (result, requests, events) =
-        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
+    let (result, requests, events) = run_create_with_ledger_observed(
+        backend_fixture,
+        replies,
+        ObservedCreate {
+            ledger: ledger.clone(),
+            sink,
+            observer,
+        },
+    )
+    .await?;
     let error = result.expect_err("a truncated body must fail the create");
     let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
         panic!("expected an unreadable-response failure, got {error:?}");
@@ -365,8 +379,8 @@ async fn a_truncated_response_still_cleans_up_the_named_server(
         details.teardown_failure
     );
     assert!(
-        ledger.find(ResourceKind::Server, "srv-truncated").is_some(),
-        "the recovered server must be recorded before rollback"
+        recorded_at_delete.load(Ordering::SeqCst),
+        "the recovered server must be recorded when the DELETE arrives"
     );
 
     assert_eq!(requests.len(), 7);

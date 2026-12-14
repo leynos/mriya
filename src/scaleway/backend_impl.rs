@@ -51,7 +51,11 @@ impl Backend for ScalewayBackend {
             ledger
                 .mark_pending_create(PendingCreate::Server)
                 .map_err(|error| journal_error(&error))?;
-            ledger.record(
+            // The image is borrowed, so a journal entry for it never drives a
+            // deletion; a failed write is collected as a warning. The in-flight
+            // marker written above is what keeps recovery looking for a server
+            // whose create might reach the provider.
+            ledger.record_tolerant(
                 ResourceRef::image(&resolved.image_id, &request.zone),
                 Disposition::Borrowed,
             );
@@ -169,11 +173,51 @@ fn journal_error(error: &crate::ownership::LedgerPersistError) -> ScalewayBacken
     }
 }
 
-/// Refuses a create whose request scope differs from the ledger's.
+/// Refuses a request whose zone or project differs from the ledger's scope.
 ///
-/// The POST is addressed by the request's zone and project, while recovery
-/// lists by the ledger's scope. A mismatch would create a server the durable
-/// tag cannot find, so it is refused before any provider request.
+/// The provider request is addressed by the request's zone and project, while
+/// recovery lists by the ledger's scope. A mismatch would create a resource the
+/// durable tag cannot find, so it is refused before any journal write or
+/// provider request.
+///
+/// # Errors
+///
+/// Returns [`ScalewayBackendError::Validation`] naming the first field that
+/// differs.
+pub(in crate::scaleway) fn ensure_scope_matches(
+    zone: &str,
+    project_id: &str,
+    ledger: &ResourceLedger,
+    resource: &str,
+) -> Result<(), ScalewayBackendError> {
+    let scope = ledger.scope();
+    if zone != scope.zone {
+        return Err(ScalewayBackendError::Validation(format!(
+            concat!(
+                "request zone {request_zone} does not match the ownership ledger scope ",
+                "{ledger_zone}; refusing to create a {resource} reconciliation cannot find",
+            ),
+            request_zone = zone,
+            ledger_zone = scope.zone,
+            resource = resource,
+        )));
+    }
+    if project_id != scope.project_id {
+        return Err(ScalewayBackendError::Validation(format!(
+            concat!(
+                "request project {request_project} does not match the ownership ledger ",
+                "scope {ledger_project}; refusing to create a {resource} reconciliation ",
+                "cannot find",
+            ),
+            request_project = project_id,
+            ledger_project = scope.project_id,
+            resource = resource,
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a server create whose request scope differs from the ledger's.
 ///
 /// # Errors
 ///
@@ -183,24 +227,7 @@ fn ensure_request_scope(
     request: &InstanceRequest,
     ledger: &ResourceLedger,
 ) -> Result<(), ScalewayBackendError> {
-    let scope = ledger.scope();
-    if request.zone != scope.zone {
-        return Err(ScalewayBackendError::Validation(format!(
-            "request zone {request_zone} does not match the ownership ledger scope {ledger_zone}; \
-             refusing to create a server reconciliation cannot find",
-            request_zone = request.zone,
-            ledger_zone = scope.zone,
-        )));
-    }
-    if request.project_id != scope.project_id {
-        return Err(ScalewayBackendError::Validation(format!(
-            "request project {request_project} does not match the ownership ledger scope \
-             {ledger_project}; refusing to create a server reconciliation cannot find",
-            request_project = request.project_id,
-            ledger_project = scope.project_id,
-        )));
-    }
-    Ok(())
+    ensure_scope_matches(&request.zone, &request.project_id, ledger, "server")
 }
 
 /// Reports whether `error` proves the provider created nothing.
@@ -221,20 +248,28 @@ pub(super) const fn settles_create(error: &ScalewayBackendError) -> bool {
 /// Settles or keeps the in-flight marker after a failed create.
 ///
 /// A definite refusal settles the marker; every other failure keeps it and
-/// marks the outcome unknown, so recovery reconciles the allocation tag.
+/// marks the outcome unknown, so recovery reconciles the allocation tag. The
+/// unknown-outcome write is tolerant: a journal that cannot take it also could
+/// not take the clear, and the durable in-flight marker still tells recovery
+/// to reconcile the tag, while the failed write is reported as a warning.
 fn settle_failed_create(ledger: &ResourceLedger, error: &ScalewayBackendError) {
     if settles_create(error) {
         settle_create(ledger);
     } else {
-        ledger.mark_outcome_unknown();
+        ledger.mark_outcome_unknown_tolerant();
     }
 }
 
 /// Clears the in-flight create marker, keeping the journal unresolved on
 /// failure.
+///
+/// The marker is cleared only once the create's resources are durable. A clear
+/// that cannot be written is followed by a tolerant unknown-outcome mark: the
+/// previous marker is still recorded, and the failed write is reported as a
+/// warning.
 pub(super) fn settle_create(ledger: &ResourceLedger) {
     if ledger.clear_pending_create().is_err() {
-        ledger.mark_outcome_unknown();
+        ledger.mark_outcome_unknown_tolerant();
     }
 }
 

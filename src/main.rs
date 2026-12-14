@@ -136,7 +136,7 @@ fn main() {
 /// prints its message and yields 1.
 async fn async_main() -> i32 {
     let cli = Cli::parse();
-    let (handle, cancellation) = CancelHandle::channel();
+    let (handle, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
     if let Err(error) = handle.install_signal_handlers() {
         writeln!(
             io::stderr(),

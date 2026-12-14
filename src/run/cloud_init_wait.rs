@@ -3,10 +3,7 @@
 //! The wait is bounded by a deadline: no probe starts after it, and each probe
 //! is wrapped in a remote `timeout` so one answer cannot outlive the window.
 
-use std::{
-    fmt::Display,
-    time::{Duration, Instant},
-};
+use std::{fmt::Display, time::Instant};
 
 use tokio::time::sleep;
 
@@ -59,8 +56,7 @@ where
 
         while Instant::now() <= deadline {
             check_cancelled(cancellation)?;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if self.probe_cloud_init(networking, &command, remaining)? {
+            if self.probe_cloud_init(networking, &command, deadline)? {
                 return Ok(());
             }
 
@@ -101,22 +97,24 @@ where
         })
     }
 
-    /// Runs one cloud-init probe bounded by the wait's remaining budget.
+    /// Runs one cloud-init probe bounded by the wait's original deadline.
     ///
     /// The probe is a blocking SSH call, so a bound on the following sleep
     /// alone would let a probe that started inside the window answer long after
-    /// it closed. The call itself is bounded, and a probe cut off at the bound
-    /// has no exit code, so it is reported as the provisioning timeout rather
-    /// than as a provisioning failure.
+    /// it closed. Passing the absolute deadline rather than a freshly derived
+    /// remaining duration means work spent before this call cannot extend the
+    /// wait past when it was declared to end. A probe cut off at the bound has
+    /// no exit code, so it is reported as the provisioning timeout rather than
+    /// as a provisioning failure.
     fn probe_cloud_init(
         &self,
         networking: &InstanceNetworking,
         command: &str,
-        remaining: Duration,
+        deadline: Instant,
     ) -> Result<bool, StepFailure<B::Error>> {
         match self
             .syncer
-            .run_remote_raw_until(networking, command, Instant::now() + remaining)
+            .run_remote_raw_until(networking, command, deadline)
         {
             Ok(output) => Ok(matches!(output.exit_code, Some(0))),
             Err(SyncError::DeadlineExceeded { .. }) => Err(self.cloud_init_timeout_error()),

@@ -1,7 +1,9 @@
 //! Process-backed command execution and its polling helpers.
 //!
-//! The stream-forwarding machinery lives in [`forwarding`], so this module
-//! stays focused on spawning, bounding and stopping the child process.
+//! The stream-forwarding machinery lives in [`forwarding`] and the rules for
+//! composing a finished child's status with its captured streams live in
+//! [`result`], so this module stays focused on spawning, bounding and stopping
+//! the child process.
 
 use std::{
     ffi::OsString,
@@ -25,6 +27,11 @@ use crate::sync::{
 };
 
 mod forwarding;
+mod result;
+
+#[cfg(test)]
+pub(super) use result::collect_output;
+pub(super) use result::{RunResultParts, compose_run_result};
 #[cfg(all(test, unix))]
 mod signal_tests;
 
@@ -103,13 +110,15 @@ pub(super) fn run_streaming(
 
     let (id, already_cancelled) = register_child(scope, child, isolated);
     let _registration = Registration { id };
-    if already_cancelled {
-        // Cancellation won the race between spawn and registration. The wait
-        // below observes the reaped status, and the forwarder join reports a
-        // descendant it had to detach; the group-signal note adds nothing the
-        // caller could act on here.
-        let _stop_note = terminate_registered_child(id);
-    }
+    // Cancellation may have won the race between spawn and registration. The
+    // direct child is stopped either way; the group-stop note is carried into
+    // the result because a refused group can leave a descendant running even
+    // though the leader was reaped.
+    let cancelled_stop_note = if already_cancelled {
+        terminate_registered_child(id)
+    } else {
+        String::new()
+    };
 
     let status = wait_for_child(program, id, deadline);
     let (stdout, stderr) = join_streams(
@@ -121,7 +130,15 @@ pub(super) fn run_streaming(
             stderr: stderr_handle,
         },
     );
-    compose_run_result(status, stdout, stderr)
+    compose_run_result(
+        program,
+        RunResultParts {
+            status,
+            stdout,
+            stderr,
+        },
+        cancelled_stop_note,
+    )
 }
 
 /// The two forwarder handles a streaming child produced.
@@ -209,75 +226,6 @@ fn wait_for_child(
         || wait_for_registered_child(id).map_err(|err| spawn_error(program, &err)),
         |limit| wait_bounded(id, limit, program),
     )
-}
-
-/// Composes the run's result from the child status and both joined streams.
-///
-/// A failed wait keeps its primary error and merges each forwarder's cleanup
-/// note; a successful wait collects the captured output.
-fn compose_run_result(
-    status: Result<ExitStatus, SyncError>,
-    stdout: Result<String, SyncError>,
-    stderr: Result<String, SyncError>,
-) -> Result<CommandOutput, SyncError> {
-    match status {
-        Err(err) => Err(with_forwarder_cleanup(
-            err,
-            [forwarder_note(&stdout), forwarder_note(&stderr)],
-        )),
-        Ok(exit_status) => collect_output(exit_status.code(), stdout, stderr),
-    }
-}
-
-/// Returns the captured output, or the first forwarder error with the other
-/// forwarder's cleanup warning merged in.
-///
-/// Both joins have already completed when this runs, so an error from one
-/// stream must not discard the other stream's warning.
-pub(super) fn collect_output(
-    code: Option<i32>,
-    stdout: Result<String, SyncError>,
-    stderr: Result<String, SyncError>,
-) -> Result<CommandOutput, SyncError> {
-    match (stdout, stderr) {
-        (Ok(captured_out), Ok(captured_err)) => Ok(CommandOutput {
-            code,
-            stdout: captured_out,
-            stderr: captured_err,
-        }),
-        (Err(err), other) => Err(with_forwarder_cleanup(err, [None, forwarder_note(&other)])),
-        (Ok(_), Err(err)) => Err(with_forwarder_cleanup(err, [None, None])),
-    }
-}
-
-/// Appends the forwarders' cleanup warnings to a deadline error.
-///
-/// The child's own error stays the primary failure; a non-empty note from
-/// either forwarder is merged into it, without signalling any process group.
-fn with_forwarder_cleanup(mut err: SyncError, notes: [Option<&str>; 2]) -> SyncError {
-    if let SyncError::DeadlineExceeded { stop_note, .. } = &mut err {
-        for note in notes.into_iter().flatten() {
-            if should_merge_note(note, stop_note) {
-                stop_note.push_str(note);
-            }
-        }
-    }
-    err
-}
-
-/// Returns whether `note` adds information the diagnostic does not have yet.
-fn should_merge_note(note: &str, stop_note: &str) -> bool {
-    !note.is_empty() && !stop_note.contains(note)
-}
-
-/// Returns the cleanup note a detached forwarder reported, if any.
-fn forwarder_note(result: &Result<String, SyncError>) -> Option<&str> {
-    match result {
-        Err(SyncError::DeadlineExceeded { stop_note, .. }) if !stop_note.is_empty() => {
-            Some(stop_note)
-        }
-        _ => None,
-    }
 }
 
 /// Waits for `child`, killing it once `deadline` passes.

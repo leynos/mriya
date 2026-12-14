@@ -275,39 +275,54 @@ where
 ///
 /// Returns the journal path when it remains on disk: either the outcome is
 /// unknown (so recovery must reconcile the tag first) or the removal failed.
+/// An in-memory ledger has no journal to keep, so its unknown-outcome note
+/// names the allocation tag instead of promising a replay that cannot happen.
 fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<Utf8PathBuf> {
+    let journal = ledger.journal_path();
     if ledger.has_unknown_outcome() {
-        let note = ledger
-            .journal_path()
-            .map_or_else(String::new, |path| format!(" at {path}"));
-        warnings.push(format!(
-            "an allocation outcome is unknown; kept the recovery journal{note}; \
-             run `mriya recover` to reconcile it"
-        ));
-        return ledger.journal_path();
+        warnings.push(unknown_outcome_note(ledger, journal.as_ref()));
+        return journal;
     }
     match ledger.clear_journal() {
         Ok(ClearOutcome::Cleared) => None,
         // The flag was checked above, but another thread may have set it; the
         // journal is the safe state either way.
         Ok(ClearOutcome::KeptUnknownOutcome) => {
-            let note = ledger
-                .journal_path()
-                .map_or_else(String::new, |path| format!(" at {path}"));
-            warnings.push(format!(
-                "an allocation outcome is unknown; kept the recovery journal{note}; \
-                 run `mriya recover` to reconcile it"
-            ));
-            ledger.journal_path()
+            warnings.push(unknown_outcome_note(ledger, journal.as_ref()));
+            journal
         }
         Err(error) => {
             warnings.push(format!(
                 "could not remove the recovery journal: {message}",
                 message = error.message
             ));
-            ledger.journal_path()
+            journal
         }
     }
+}
+
+/// Describes an unknown allocation outcome, naming the tag and whether a
+/// journal survives for recovery.
+///
+/// Only a journal-backed allocation may be replayed. Telling the operator to
+/// run `mriya recover` for an in-memory ledger would send them to a command
+/// that cannot find the allocation; the tag is what they can still correlate
+/// with the provider's own metadata.
+fn unknown_outcome_note(ledger: &ResourceLedger, journal: Option<&Utf8PathBuf>) -> String {
+    let tag = ledger.tag();
+    journal.map_or_else(
+        || {
+            format!(
+                "an allocation outcome is unknown; no recovery journal exists for allocation {tag}"
+            )
+        },
+        |path| {
+            format!(
+                "an allocation outcome is unknown; kept the recovery journal at {path}; \
+                 run `mriya recover` to reconcile it"
+            )
+        },
+    )
 }
 
 /// A completed run and the notes gathered before cleanup.

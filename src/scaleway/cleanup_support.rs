@@ -44,6 +44,9 @@ pub(super) struct CleanupAccumulator {
     pub(super) failure: CleanupFailure,
     /// Project the ledger is scoped to.
     pub(super) project_id: String,
+    /// Resources whose recovered allocation could not be recorded durably, so
+    /// their teardown must not proceed.
+    pub(super) blocked: Vec<ResourceRef>,
 }
 
 impl CleanupAccumulator {
@@ -53,7 +56,23 @@ impl CleanupAccumulator {
             report: CleanupReport::default(),
             failure: CleanupFailure::new(),
             project_id,
+            blocked: Vec::new(),
         }
+    }
+
+    /// Prevents teardown of `resource` in this cleanup run.
+    ///
+    /// A resource recovered by tag but not written to the journal must not be
+    /// deleted: the delete would destroy an allocation whose identifier a
+    /// later recovery could no longer find.
+    pub(super) fn block(&mut self, resource: ResourceRef) { self.blocked.push(resource); }
+
+    /// Reports whether `resource` teardown is blocked.
+    #[must_use]
+    pub(super) fn is_blocked(&self, resource: &ResourceRef) -> bool {
+        self.blocked
+            .iter()
+            .any(|blocked| blocked.matches(resource.kind(), resource.id()))
     }
 
     /// Records a verified removal.

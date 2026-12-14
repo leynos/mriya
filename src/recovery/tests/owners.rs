@@ -87,6 +87,7 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
         outcome_unknown: false,
         pending_create: None,
         format_pending: false,
+        format_pending_volume: None,
         // A process id the kernel has no start time for cannot be alive.
         owner: Some(crate::recovery::ProcessIdentity {
             pid: u32::MAX,
@@ -179,6 +180,53 @@ fn an_empty_claim_body_can_be_reclaimed(journal_dir: JournalDir) -> Result<(), S
         return Err(String::from(
             "an empty lock body must be reclaimable after its writer died",
         ));
+    }
+    Ok(())
+}
+
+#[rstest]
+fn an_ownerless_claim_excludes_a_second_claimant(journal_dir: JournalDir) -> Result<(), String> {
+    let journal = journal_in(&journal_dir)?;
+    // A parseable body without an owner is a claimant on a host where the
+    // process could not be identified. It may still be running, so a second
+    // claimant must not take the journal it is replaying.
+    write_file(&lock_path(&journal)?, r#"{"token":"first-claimant"}"#);
+
+    let claim = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?;
+
+    if claim.is_some() {
+        return Err(String::from(
+            "an ownerless claim must exclude a second claimant",
+        ));
+    }
+    Ok(())
+}
+
+#[rstest]
+fn a_live_owners_claim_is_not_taken_over(journal_dir: JournalDir) -> Result<(), String> {
+    let Some(owner) = crate::recovery::ProcessIdentity::current() else {
+        // A host without /proc records no owner; the ownerless case above is
+        // the policy that applies there.
+        return Ok(());
+    };
+    let journal = journal_in(&journal_dir)?;
+    let body = format!(
+        r#"{{"owner":{{"pid":{pid},"start_time":{start}}},"token":"live"}}"#,
+        pid = owner.pid,
+        start = owner.start_time
+    );
+    write_file(&lock_path(&journal)?, &body);
+
+    let claim = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?;
+
+    if claim.is_some() {
+        return Err(String::from("a live owner's claim must not be taken over"));
     }
     Ok(())
 }

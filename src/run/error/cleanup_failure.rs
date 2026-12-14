@@ -106,9 +106,21 @@ impl<BackendError> std::error::Error for RunCleanupFailure<BackendError>
 where
     BackendError: std::error::Error + 'static,
 {
+    /// Returns the typed cleanup error first, or the primary failure when
+    /// cleanup reported no typed error.
+    ///
+    /// A cleanup that verified every postcondition but still carries notes
+    /// has no cleanup error to hand back, yet its primary failure is the
+    /// reason the run stopped and must stay reachable through the source
+    /// chain rather than only through `Display`.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.cleanup
             .as_ref()
             .map(|error| error as &(dyn std::error::Error + 'static))
+            .or_else(|| {
+                self.primary
+                    .as_deref()
+                    .map(|error| error as &(dyn std::error::Error + 'static))
+            })
     }
 }

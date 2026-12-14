@@ -27,7 +27,9 @@ async fn an_unrecorded_root_volume_is_cleaned_up() {
         .next()
         .expect("the server must be recorded");
     let ledger = super::ledger();
-    ledger.record(server.resource, Disposition::Owned);
+    ledger
+        .record(server.resource, Disposition::Owned)
+        .expect("the in-memory ledger persists");
 
     harness.backend.cleanup(&ledger).await.expect("cleanup");
 
@@ -88,7 +90,9 @@ async fn an_sbs_root_volume_is_cleaned_up() {
 async fn an_unresolved_create_keeps_the_journal() {
     let harness = Harness::new().await.expect("the fake provider must start");
     let ledger = super::ledger();
-    ledger.mark_outcome_unknown();
+    ledger
+        .mark_outcome_unknown()
+        .expect("the in-memory ledger persists");
 
     let failure = harness
         .backend

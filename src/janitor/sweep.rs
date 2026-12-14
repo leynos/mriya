@@ -38,7 +38,13 @@ impl<R: CommandRunner> Janitor<R> {
     pub fn sweep(&self) -> Result<SweepSummary, JanitorError> {
         let tag = self.config.test_run_tag();
         let servers = self.list_tagged_servers(&tag)?;
-        let boot_volumes = Self::boot_volume_refs(&servers);
+        // A tagged server's root volume can be the retained cache this sweep
+        // must never delete, so the exclusion applies before the roots are
+        // deleted or verified, not only to the tagged volume listing.
+        let boot_volumes = Self::boot_volume_refs(&servers)
+            .into_iter()
+            .filter(|(id, ..)| !self.is_excluded_volume(id))
+            .collect::<Vec<_>>();
         let mut first_error = None;
 
         let deleted_servers = match self.delete_listed(&tag, &servers, &Self::server_operations()) {
@@ -211,8 +217,13 @@ impl<R: CommandRunner> Janitor<R> {
             .list_volumes()?
             .into_iter()
             .filter(|vol| Self::has_tag(&vol.tags, tag))
-            .filter(|vol| self.config.excluded_volume_id.as_deref() != Some(vol.id.as_str()))
+            .filter(|vol| !self.is_excluded_volume(&vol.id))
             .collect())
+    }
+
+    /// Reports whether `id` names the retained volume every sweep must protect.
+    fn is_excluded_volume(&self, id: &str) -> bool {
+        self.config.excluded_volume_id.as_deref() == Some(id)
     }
 
     /// Returns `(id, zone, is_block_storage)` for each server's root volume.

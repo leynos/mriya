@@ -8,17 +8,28 @@
 //! Persistence is guaranteed only for the initial write: a failed
 //! [`ResourceLedger::persist_initial`] stops the caller before any provider
 //! request. Later mutations attempt a write under the ledger lock and keep the
-//! in-memory record either way, reporting a failure through
-//! [`ResourceLedger::warnings`] or, for
-//! [`ResourceLedger::promote`], as an error. A crash after a failed write can
-//! therefore lose a record that this process still knows about, which is why
-//! `mriya init` refuses to continue when the retention of a formatted volume
-//! cannot be persisted.
+//! in-memory record either way, so cleanup in this process still sees what it
+//! allocated. The failure is type-visible: `record`, `replace_entries`,
+//! `restore_snapshot`, and `mark_outcome_unknown` return
+//! [`LedgerPersistError`], while `promote` reports [`LedgerError::Persist`].
+//!
+//! A caller for which the write is critical must handle that error rather than
+//! continue. Where continued execution is deliberate — recovery or cleanup
+//! that keeps the journal for a later attempt, or an error path already
+//! reporting a primary failure — the matching `_tolerant` mutator
+//! (`record_tolerant`, `replace_entries_tolerant`,
+//! `restore_snapshot_tolerant`, and `mark_outcome_unknown_tolerant`) collects
+//! the failure in [`ResourceLedger::warnings`] instead, making the choice
+//! explicit at the call site. A crash after a failed write can still lose a
+//! record that this process knows about, which is why `mriya init` refuses to
+//! continue when the retention of a formatted volume cannot be persisted.
 
+mod journal;
 mod ledger;
 mod pending;
 mod sink;
 
+pub use journal::{LedgerEntry, LedgerSnapshot};
 pub use ledger::{ClearOutcome, ResourceLedger};
 pub use pending::PendingCreate;
 pub use sink::{LedgerError, LedgerPersistError, LedgerSink};
@@ -27,8 +38,6 @@ pub use types::{
     AllocationScope,
     AllocationTag,
     Disposition,
-    LedgerEntry,
-    LedgerSnapshot,
     ResourceKind,
     ResourceRef,
     StorageFamily,

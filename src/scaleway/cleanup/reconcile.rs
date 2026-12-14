@@ -4,7 +4,7 @@
 //! record it durably, and keep an unresolved outcome from being settled.
 
 use crate::{
-    ownership::{PendingCreate, ResourceKind, ResourceLedger, ResourceRef},
+    ownership::{LedgerPersistError, PendingCreate, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::{
         ScalewayBackend,
         ScalewayBackendError,
@@ -18,16 +18,28 @@ use crate::{
 
 /// Clears an in-flight marker, keeping the journal unresolved if the clear
 /// cannot be written.
+///
+/// The unknown-outcome mark is tolerant: the clear that just failed means the
+/// journal is already unwritable, and the recorded marker still tells recovery
+/// to reconcile the tag.
 fn settle_pending_create(ledger: &ResourceLedger, pending: bool) {
     if pending && ledger.clear_pending_create().is_err() {
-        ledger.mark_outcome_unknown();
+        ledger.mark_outcome_unknown_tolerant();
     }
 }
 
 /// Records a server and its root/IPs discovered by reconciliation.
-fn record_reconciled_server(server: &ServerModel, ledger: &ResourceLedger, pending: bool) {
-    record_server_creation(server, ledger);
+///
+/// The pending marker is settled only once every recovered resource is
+/// durable; an error leaves the marker in place so a later recovery retries.
+fn record_reconciled_server(
+    server: &ServerModel,
+    ledger: &ResourceLedger,
+    pending: bool,
+) -> Result<(), LedgerPersistError> {
+    record_server_creation(server, ledger)?;
     settle_pending_create(ledger, pending);
+    Ok(())
 }
 
 /// Returns the server's pending state when it still needs reconciliation.
@@ -75,7 +87,10 @@ fn record_reconciled_volume(
         ResourceRef::instance_volume(&volume.id, &zone),
         crate::ownership::Disposition::Owned,
     ) {
-        ledger.mark_outcome_unknown();
+        // The volume exists but is only in memory. Keep the journal unresolved
+        // so a later recovery can still reconcile the tag; the failed mark is
+        // itself a warning because the record failure is already reported.
+        ledger.mark_outcome_unknown_tolerant();
         acc.add_cause(format!(
             "the recovered volume {volume_id} was not recorded: {error}",
             volume_id = volume.id
@@ -99,7 +114,25 @@ impl ScalewayBackend {
             return;
         };
         match self.find_or_reconcile_server(ledger, pending).await {
-            Ok(Some(server)) => record_reconciled_server(&server, ledger, pending),
+            Ok(Some(server)) => {
+                if let Err(error) = record_reconciled_server(&server, ledger, pending) {
+                    // The recovered server and its attachments are in memory
+                    // only. Keep the journal unresolved, report the server as
+                    // residual, and block its teardown: deleting it would
+                    // destroy an allocation whose identifiers the journal
+                    // cannot name.
+                    ledger.mark_outcome_unknown_tolerant();
+                    let server_ref = ResourceRef::server(&server.id, &ledger.scope().zone);
+                    acc.add(
+                        server_ref.clone(),
+                        format!(
+                            "the recovered server {server_id} was not recorded: {error}",
+                            server_id = server.id
+                        ),
+                    );
+                    acc.block(server_ref);
+                }
+            }
             Ok(None) if pending => acc.add_cause(format!(
                 "server create outcome unresolved: no server matched tag {tag}",
                 tag = ledger.tag()

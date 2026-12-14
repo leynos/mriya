@@ -5,7 +5,7 @@ use std::fmt;
 use camino::Utf8PathBuf;
 use thiserror::Error;
 
-use super::types::{LedgerSnapshot, ResourceKind};
+use super::{journal::LedgerSnapshot, types::ResourceKind};
 
 /// Failure returned by a [`LedgerSink`] when it cannot durably record a
 /// snapshot.

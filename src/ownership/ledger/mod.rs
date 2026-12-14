@@ -1,24 +1,27 @@
 //! The ownership ledger: a shared, persistable record of provider resources.
+//!
+//! Mutators come in two forms. The durable form (`record`, `replace_entries`,
+//! `restore_snapshot`, and `mark_outcome_unknown`) returns
+//! [`LedgerPersistError`] when the sink cannot write, leaving the caller to
+//! decide whether continuing is safe. The deliberately tolerant form adds a
+//! `_tolerant` suffix and collects the same failure in
+//! [`ResourceLedger::warnings`], for a caller that has already chosen to carry
+//! on. Every mutator updates memory before it writes, so cleanup in this
+//! process still sees the recorded resources after either kind of failure.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use camino::Utf8PathBuf;
 
 use super::{
+    journal::{LedgerEntry, LedgerSnapshot},
     sink::{LedgerPersistError, LedgerSink},
-    types::{
-        AllocationScope,
-        AllocationTag,
-        Disposition,
-        LedgerEntry,
-        LedgerSnapshot,
-        ResourceKind,
-        ResourceRef,
-    },
+    types::{AllocationScope, AllocationTag, Disposition, ResourceKind, ResourceRef},
 };
 
 mod pending;
 mod record;
+mod tolerant;
 
 use super::pending::PendingCreate;
 
@@ -49,6 +52,8 @@ struct LedgerState {
     pending_create: Option<PendingCreate>,
     /// Whether formatting the init volume may have started.
     format_pending: bool,
+    /// Identifier of the cache volume whose formatting may have started.
+    format_pending_volume: Option<String>,
 }
 
 impl LedgerState {
@@ -75,6 +80,7 @@ impl LedgerState {
             outcome_unknown: self.outcome_unknown,
             pending_create: self.pending_create,
             format_pending: self.format_pending,
+            format_pending_volume: self.format_pending_volume.clone(),
         }
     }
 }
@@ -130,6 +136,7 @@ impl ResourceLedger {
                 outcome_unknown: false,
                 pending_create: None,
                 format_pending: false,
+                format_pending_volume: None,
             })),
             sink,
         }
@@ -164,60 +171,83 @@ impl ResourceLedger {
     }
 
     /// Records `resource` with `disposition`, replacing an earlier entry for
-    /// the same resource.
+    /// the same resource, and reports whether the change reached the journal.
     ///
     /// A persistence failure does not lose the in-memory record: cleanup can
-    /// still act on it during this process, and the failure is kept in
-    /// [`ResourceLedger::warnings`] so the eventual report can mention it.
-    pub fn record(&self, resource: ResourceRef, disposition: Disposition) {
+    /// still act on it during this process. A caller for which durability
+    /// matters must handle the error; a deliberate best-effort caller uses
+    /// [`ResourceLedger::record_tolerant`].
+    ///
+    /// # Parameters
+    ///
+    /// - `resource`: the allocation to record.
+    /// - `disposition`: what cleanup may do with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerPersistError`] when the snapshot cannot be written. The
+    /// in-memory record is still updated, so this process can clean it up.
+    pub fn record(
+        &self,
+        resource: ResourceRef,
+        disposition: Disposition,
+    ) -> Result<(), LedgerPersistError> {
         // The snapshot is taken and written while the lock is held, so two
         // clones cannot publish an older snapshot after a newer one. The lock
         // covers one small file write; correctness beats that contention.
         let mut state = self.lock();
         state.upsert(resource, disposition);
         let snapshot = state.snapshot();
-        if let Err(err) = self.persist(&snapshot) {
-            state.warnings.push(err.message);
-        }
+        self.persist(&snapshot)
     }
 
     /// Replaces the recorded entries with `entries`.
     ///
     /// Recovery uses this after rediscovering resources from provider
     /// metadata, so a journal that never learned an identifier is corrected
-    /// before cleanup runs.
-    pub fn replace_entries(&self, entries: Vec<LedgerEntry>) {
+    /// before cleanup runs. A deliberate best-effort caller uses
+    /// [`ResourceLedger::replace_entries_tolerant`] instead.
+    ///
+    /// # Parameters
+    ///
+    /// - `entries`: the complete recorded set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerPersistError`] when the snapshot cannot be written. The
+    /// in-memory entries are still replaced.
+    pub fn replace_entries(&self, entries: Vec<LedgerEntry>) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
         state.entries = entries;
         let snapshot = state.snapshot();
-        if let Err(err) = self.persist(&snapshot) {
-            state.warnings.push(err.message);
-        }
+        self.persist(&snapshot)
     }
 
     /// Restores a recovered snapshot in one state update.
     ///
     /// Entries and the unknown-outcome flag are written together, so a journal
     /// can never be left with the entries restored but the flag lost: that
-    /// combination would skip the reconciliation an unknown outcome needs.
+    /// combination would skip the reconciliation an unknown outcome needs. A
+    /// deliberate best-effort caller uses
+    /// [`ResourceLedger::restore_snapshot_tolerant`] instead.
     ///
     /// # Parameters
     ///
     /// - `restored`: the snapshot read from the journal.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// Nothing; a persistence failure is kept in [`ResourceLedger::warnings`].
-    pub fn restore_snapshot(&self, restored: LedgerSnapshot) {
+    /// Returns [`LedgerPersistError`] when the restored snapshot cannot be
+    /// written. The in-memory state is still restored.
+    pub fn restore_snapshot(&self, restored: LedgerSnapshot) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
         state.entries = restored.entries;
         state.outcome_unknown = restored.outcome_unknown;
         state.pending_create = restored.pending_create;
         state.format_pending = restored.format_pending;
+        state.format_pending_volume = restored.format_pending_volume;
         let snapshot = state.snapshot();
-        if let Err(err) = self.persist(&snapshot) {
-            state.warnings.push(err.message);
-        }
+        self.persist(&snapshot)
     }
 
     /// Returns a copy of every recorded entry.
@@ -258,10 +288,13 @@ impl ResourceLedger {
 
     /// Returns the non-fatal persistence failures collected so far.
     ///
-    /// These are warnings rather than errors: [`ResourceLedger::record`] has
-    /// already updated memory, so cleanup in this process still sees the
-    /// resource. [`ResourceLedger::promote`] reports the same condition as an
-    /// error instead, because a caller that must not continue relies on it.
+    /// Only the deliberately tolerant mutators (`record_tolerant`,
+    /// `replace_entries_tolerant`, `restore_snapshot_tolerant`, and
+    /// `mark_outcome_unknown_tolerant`) collect warnings; the durable mutators
+    /// return [`LedgerPersistError`] instead. Either way the in-memory record
+    /// is already updated, so cleanup in this process still sees the resource.
+    /// [`ResourceLedger::promote`] reports the same condition as an error
+    /// instead, because a caller that must not continue relies on it.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> { self.lock().warnings.clone() }
 
@@ -299,14 +332,18 @@ impl ResourceLedger {
     ///
     /// The flag survives a restart because it is part of the journal record:
     /// `mriya recover` must know that the journal cannot be cleared until the
-    /// tag has been reconciled.
-    pub fn mark_outcome_unknown(&self) {
+    /// tag has been reconciled. A deliberate best-effort caller uses
+    /// [`ResourceLedger::mark_outcome_unknown_tolerant`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerPersistError`] when the updated record cannot be
+    /// written. The in-memory flag is still set.
+    pub fn mark_outcome_unknown(&self) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
         state.outcome_unknown = true;
         let snapshot = state.snapshot();
-        if let Err(err) = self.persist(&snapshot) {
-            state.warnings.push(err.message);
-        }
+        self.persist(&snapshot)
     }
 
     /// Clears the unknown-outcome flag after a verified reconciliation.

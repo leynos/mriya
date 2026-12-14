@@ -37,7 +37,7 @@ use crate::{
     ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    sync::{BoundedRemoteCommand, CommandRunner, RemoteCommandOutput, SyncError, Syncer},
     volume::VolumeBackend,
 };
 
@@ -324,7 +324,10 @@ where
     /// Releases the cache volume before cleanup so the guest stops writing.
     ///
     /// Failures are reported as warnings: the volume is detached by cleanup
-    /// next, and a failed unmount must not stop that.
+    /// next, and a failed unmount must not stop that. The release call uses
+    /// this orchestrator's injected environment, so a `~/` SSH identity is
+    /// expanded exactly as it is for the mount and the workload; reading the
+    /// process `HOME` here would let the two disagree.
     fn release_cache(
         &self,
         request: &InstanceRequest,
@@ -343,7 +346,14 @@ where
         // A stalled unmount must not stop cleanup: the volume is detached
         // next, and the warning already explains the failure.
         let deadline = std::time::Instant::now() + CACHE_RELEASE_TIMEOUT;
-        match self.syncer.run_remote_raw_until(ready, &command, deadline) {
+        let call = BoundedRemoteCommand {
+            command: &command,
+            deadline,
+        };
+        match self
+            .syncer
+            .run_remote_raw_until_with_env(ready, &call, self.env.as_ref())
+        {
             Ok(output) if output.exit_code == Some(0) => Vec::new(),
             Ok(output) => vec![format!(
                 "could not release the cache volume at {mount_path}: {detail}",

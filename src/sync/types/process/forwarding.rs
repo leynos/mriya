@@ -108,8 +108,9 @@ pub(crate) fn join_forwarder(
 ///
 /// Polling rather than blocking lets the join notice that the scope was
 /// cancelled. Once it is, the forwarder gets the same short grace as a
-/// deadline-bound drain; if a descendant still holds the pipe, the forwarder
-/// is detached with the survivor note rather than joined forever.
+/// deadline-bound drain; if it finishes inside that grace, its captured output
+/// is returned. A descendant that still holds the pipe is detached with the
+/// survivor note rather than joined forever.
 fn join_unbounded_or_cancelled(
     handle: thread::JoinHandle<Result<String, SyncError>>,
     wait: &ForwarderWait<'_>,
@@ -126,6 +127,11 @@ fn join_unbounded_or_cancelled(
 }
 
 /// Detaches a forwarder once its scope is cancelled, keeping any survivor note.
+///
+/// Cancellation is not a deadline: no lifetime was declared, so the error is
+/// [`SyncError::Cancelled`] rather than [`SyncError::DeadlineExceeded`]. A
+/// forwarder that finishes inside the cleanup grace still yields its captured
+/// output, and only a detached one reports the possible survivor.
 fn detach_cancelled(
     handle: thread::JoinHandle<Result<String, SyncError>>,
     wait: &ForwarderWait<'_>,
@@ -134,7 +140,10 @@ fn detach_cancelled(
     if stop_note.is_empty() {
         return Ok(captured);
     }
-    Err(deadline_error(wait, stop_note))
+    Err(SyncError::Cancelled {
+        program: wait.program.to_owned(),
+        stop_note,
+    })
 }
 
 /// Builds the deadline error that carries a forwarder's survivor note.
@@ -196,9 +205,10 @@ pub(crate) struct ForwarderWait<'a> {
 /// Waits a short, bounded time for a forwarder after its pipes were closed.
 ///
 /// A forwarder whose pipe is still held open is detached rather than joined:
-/// the call has already reached its deadline and must return. Returns the
-/// captured output and a cleanup note, which is non-empty when the forwarder
-/// had to be detached and a descendant may still hold the pipe.
+/// the call has already reached its deadline or been cancelled and must
+/// return. Returns the captured output and a cleanup note, which is non-empty
+/// when the forwarder had to be detached and a descendant may still hold the
+/// pipe.
 pub(crate) fn wait_for_forwarder(
     handle: thread::JoinHandle<Result<String, SyncError>>,
     wait: &ForwarderWait<'_>,

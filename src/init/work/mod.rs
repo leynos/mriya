@@ -23,7 +23,7 @@ use crate::{
     cancel::until_cancelled,
     config_store::ConfigWriter,
     provisioned::{self, ProvisionedFailure, TeardownCause},
-    sync::CommandRunner,
+    sync::{CommandRunner, SyncError},
     volume::{VolumeBackend, VolumeHandle},
 };
 
@@ -59,8 +59,10 @@ where
         let created = self.backend.create(&instance_request, ledger);
         let handle = match until_cancelled(created, cancellation).await {
             None => {
-                // The helper-instance POST may have reached the provider.
-                ledger.mark_outcome_unknown();
+                // The helper-instance POST may have reached the provider. The
+                // in-flight marker stays set, so a failed unknown-outcome write
+                // is reported as a warning rather than losing the journal.
+                ledger.mark_outcome_unknown_tolerant();
                 return Err(self.finish_cancelled(context).await);
             }
             Some(Err(error)) => {
@@ -135,8 +137,9 @@ where
 
         // Persist the formatting transition before mkfs starts: a crash after
         // this point must make recovery preserve the volume, because it may
-        // already hold the user's data.
-        if let Err(error) = ledger.mark_format_pending() {
+        // already hold the user's data. The marker names the cache volume, so
+        // recovery promotes this one rather than inferring it from entry order.
+        if let Err(error) = ledger.mark_format_pending(&volume.id) {
             return Err(StepFailure::Error(InitError::Ledger(format!(
                 "the format transition could not be recorded: {message}",
                 message = error.message
@@ -151,13 +154,39 @@ where
             // `Retained`: mkfs may have written a filesystem before it died.
             Err(_) if cancellation.is_cancelled() => Err(StepFailure::Cancelled),
             Err(error) => {
-                // A failed format leaves the volume unformatted; clearing the
-                // marker lets failure cleanup delete it. If the clear cannot
-                // be written the journal keeps the marker and recovery
-                // preserves the volume instead, which is the safe direction.
-                let _cleared = ledger.clear_format_pending();
+                // Only a failure that proves the SSH child never started lets
+                // cleanup delete the volume. A non-zero exit or a transport
+                // failure can follow a started `mkfs`, so the marker stays and
+                // the failure teardown preserves the possibly formatted
+                // volume. If the clear cannot be written the journal keeps the
+                // marker, which is the safe direction.
+                if proves_mkfs_not_started(&error) {
+                    let _cleared = ledger.clear_format_pending();
+                }
                 Err(StepFailure::Error(error))
             }
         }
     }
 }
+
+/// Reports whether `error` proves the remote formatter never started.
+///
+/// Only failures raised before the SSH command is spawned are proof: the
+/// command could not be built or started, so no remote `mkfs` ran. Every other
+/// failure may have happened after the remote shell started, leaving a
+/// filesystem on the volume.
+const fn proves_mkfs_not_started<BackendError>(error: &InitError<BackendError>) -> bool
+where
+    BackendError: std::error::Error + 'static,
+{
+    matches!(
+        error,
+        InitError::Format {
+            source: Some(SyncError::Spawn { .. } | SyncError::HomeUnavailable { .. }),
+            ..
+        }
+    )
+}
+
+#[cfg(test)]
+mod tests;

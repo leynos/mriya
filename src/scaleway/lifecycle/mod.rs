@@ -23,6 +23,7 @@ pub(in crate::scaleway) mod models;
 mod power;
 mod products;
 mod reconcile;
+mod reconcile_create;
 pub(in crate::scaleway) mod records;
 mod root_capture;
 mod server_id;
