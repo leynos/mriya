@@ -211,7 +211,7 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// # Errors
     ///
-    /// Returns the same failures as [`Syncer::sync_exact`].
+    /// Returns the same failures as [`Syncer::sync`].
     pub fn sync_exact_with_env(
         &self,
         source: &Utf8Path,
