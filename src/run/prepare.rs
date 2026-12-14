@@ -37,9 +37,9 @@ where
     ) -> Result<ObservedRun, RunError<B::Error>> {
         // Reborrow so the transfer can consume a recorder that the workload
         // phases use again afterwards.
-        let setup_recorder = recorder.as_mut().map(|active| &mut **active);
-        self.run_setup_phases(phase, setup_recorder).await?;
-        self.run_workload_phases(phase, recorder).await
+        self.run_setup_phases(phase, recorder.as_deref_mut())
+            .await?;
+        self.run_workload_phases(phase, recorder)
     }
 
     /// Runs the cache, sync and cloud-init phases.
@@ -68,7 +68,7 @@ where
     }
 
     /// Runs the optional hooks and the workload.
-    async fn run_workload_phases(
+    fn run_workload_phases(
         &self,
         phase: &RunPhase<'_>,
         recorder: Option<&mut RunRecorder<'_>>,
