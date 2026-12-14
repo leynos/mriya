@@ -14,6 +14,7 @@ use mriya_process_group::SignallableGroup;
 use super::{
     CommandOutput,
     CommandRunner,
+    deadline_policy::{RunBound, RunRequest},
     streaming::{
         collect_output,
         forward_stream,
@@ -82,117 +83,6 @@ impl DeadlineCommandRunner {
                 isolate_process_group: self.isolate_process_group,
             },
         )
-    }
-}
-
-/// One call's stream policy and optional caller-supplied bound.
-#[derive(Clone, Copy)]
-struct RunRequest<'a> {
-    /// Output forwarding and environment policy.
-    policy: RunPolicy<'a>,
-    /// Caller-supplied bound; `None` keeps only the runner's own deadline.
-    deadline: Option<Instant>,
-}
-
-impl<'a> RunRequest<'a> {
-    /// Forwards output with no caller-supplied bound.
-    const fn forwarding() -> Self {
-        Self {
-            policy: RunPolicy::forwarding(),
-            deadline: None,
-        }
-    }
-
-    /// Captures output with no caller-supplied bound.
-    const fn capturing() -> Self {
-        Self {
-            policy: RunPolicy::capturing(),
-            deadline: None,
-        }
-    }
-
-    /// Forwards output, removing `removed` from the child's environment.
-    const fn forwarding_without(removed: &'a [&'a str]) -> Self {
-        Self {
-            policy: RunPolicy::forwarding_without(removed),
-            deadline: None,
-        }
-    }
-
-    /// Captures output, removing `removed` from the child's environment.
-    const fn capturing_without(removed: &'a [&'a str]) -> Self {
-        Self {
-            policy: RunPolicy::capturing_without(removed),
-            deadline: None,
-        }
-    }
-
-    /// Forwards output, bounded by `deadline` as well as the runner's own.
-    const fn forwarding_until(deadline: Instant) -> Self {
-        Self {
-            policy: RunPolicy::forwarding(),
-            deadline: Some(deadline),
-        }
-    }
-
-    /// Captures output, bounded by `deadline` as well as the runner's own.
-    const fn capturing_until(deadline: Instant) -> Self {
-        Self {
-            policy: RunPolicy::capturing(),
-            deadline: Some(deadline),
-        }
-    }
-}
-
-/// The stream policy and absolute deadline of one bounded run.
-#[derive(Clone, Copy)]
-struct RunBound<'a> {
-    /// Output forwarding and environment policy.
-    policy: RunPolicy<'a>,
-    /// Absolute time by which the child must finish.
-    deadline: Instant,
-}
-
-/// The stream policy of one call, without the runner's own deadline.
-#[derive(Clone, Copy)]
-struct RunPolicy<'a> {
-    /// Whether to forward captured bytes to this process's streams.
-    forward: bool,
-    /// Environment variables removed from the child.
-    removed_env: &'a [&'a str],
-}
-
-impl<'a> RunPolicy<'a> {
-    /// Forwards output and removes nothing from the child's environment.
-    const fn forwarding() -> Self {
-        Self {
-            forward: true,
-            removed_env: &[],
-        }
-    }
-
-    /// Captures output and removes nothing from the child's environment.
-    const fn capturing() -> Self {
-        Self {
-            forward: false,
-            removed_env: &[],
-        }
-    }
-
-    /// Forwards output after removing `removed` from the child's environment.
-    const fn forwarding_without(removed: &'a [&'a str]) -> Self {
-        Self {
-            forward: true,
-            removed_env: removed,
-        }
-    }
-
-    /// Captures output after removing `removed` from the child's environment.
-    const fn capturing_without(removed: &'a [&'a str]) -> Self {
-        Self {
-            forward: false,
-            removed_env: removed,
-        }
     }
 }
 
@@ -268,7 +158,6 @@ impl CommandRunner for DeadlineCommandRunner {
         self.run_policy(program, args, RunRequest::capturing_until(deadline))
     }
 }
-
 /// Runs a child, forwarding its streams, and waits for it.
 ///
 /// With a deadline, the child is killed once the deadline passes, so the wait

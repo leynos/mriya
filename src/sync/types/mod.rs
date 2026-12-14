@@ -7,6 +7,7 @@ use camino::Utf8PathBuf;
 use crate::sync::SyncError;
 
 mod deadline;
+mod deadline_policy;
 mod streaming;
 mod waiter;
 
