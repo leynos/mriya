@@ -149,7 +149,7 @@ mod tests {
         };
         {
             let mut recorder = RunRecorder::new(&mut manifest, vec![String::from("echo")]);
-            recorder.record_created(&handle, provider_name);
+            recorder.record_created(&handle, provider_name, &crate::provenance::SYSTEM_CLOCK);
         }
 
         let instance = manifest.instance.as_ref().expect("the instance record");

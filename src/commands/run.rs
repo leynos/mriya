@@ -81,9 +81,25 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
 
     let (backend, request) = build_backend_and_request(&args.overrides)?;
     let syncer = build_syncer(&request)?;
-    let source = current_directory()?;
-    validate_command_args(&args.command)?;
-    let remote_command = render_remote_command(&args.command);
+    // The manifest exists before the command and source are validated, so a
+    // rejected command or an unknown working directory still leaves a failure
+    // record rather than no record at all.
+    let mut manifest = args
+        .manifest
+        .as_deref()
+        .map(|_| manifest_for(&request, &backend, &syncer, args.command.clone()));
+    let validated = validate_command_args(&args.command).and_then(|()| current_directory());
+    let (source, remote_command) = match (validated, args.manifest.as_deref()) {
+        (Ok(source), _) => (source, render_remote_command(&args.command)),
+        (Err(err), Some(path)) => {
+            if let Some(active) = manifest.as_mut() {
+                record_cli_failure(active, &err);
+                return Err(write_and_report(path, active, err));
+            }
+            return Err(err);
+        }
+        (Err(err), None) => return Err(err),
+    };
     // Signal listening and process exit are process-wide side effects, so the
     // gate itself stays a pure value built from the declared deadline.
     let cancellation = Cancellation::new();
@@ -98,9 +114,55 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         source: &source,
         remote_command: &remote_command,
     };
-    match args.manifest.as_deref() {
-        Some(manifest_path) => run_recorded(setup, &args, manifest_path).await,
-        None => run_unrecorded(setup).await,
+    match (args.manifest.as_deref(), manifest) {
+        (Some(manifest_path), Some(recorded)) => {
+            run_recorded(setup, &args, manifest_path, recorded).await
+        }
+        _ => run_unrecorded(setup).await,
+    }
+}
+
+/// Builds a manifest whose request facts are already recorded.
+///
+/// The caller keeps it so a failure before provisioning still has somewhere to
+/// record its outcome.
+fn manifest_for(
+    request: &mriya::InstanceRequest,
+    backend: &mriya::ScalewayBackend,
+    syncer: &mriya::sync::Syncer<mriya::sync::DeadlineCommandRunner>,
+    command: Vec<String>,
+) -> RunManifest {
+    let run_id = request
+        .run_id
+        .clone()
+        .unwrap_or_else(mriya::provenance::run_id);
+    let mut manifest = RunManifest::new(
+        run_id,
+        ManifestMode::Run,
+        RequestRecord::from_request(request, |kind| backend.volume_type_name(kind)),
+    );
+    RunRecorder::new(&mut manifest, command).record_request(request, syncer.config(), |kind| {
+        backend.volume_type_name(kind)
+    });
+    manifest
+}
+
+/// Records a failure that happened before an instance was requested.
+fn record_cli_failure(manifest: &mut RunManifest, err: &CliError) {
+    manifest.set_outcome(
+        mriya::provenance::RunStatus::Failed,
+        None,
+        Some(err.to_string()),
+    );
+}
+
+/// Writes the manifest and returns whichever failure must be reported.
+fn write_and_report(path: &str, manifest: &RunManifest, err: CliError) -> CliError {
+    match write_manifest(path, manifest) {
+        Ok(()) => err,
+        Err(manifest_err) => CliError::Manifest(format!(
+            "{err}; additionally, the manifest could not be written: {manifest_err}"
+        )),
     }
 }
 
@@ -148,6 +210,7 @@ async fn run_recorded(
     setup: RunSetup<'_>,
     args: &RunCommand,
     manifest_path: &str,
+    mut manifest: RunManifest,
 ) -> Result<i32, CliError> {
     let RunSetup {
         backend,
@@ -157,22 +220,6 @@ async fn run_recorded(
         source,
         remote_command,
     } = setup;
-    let run_id = request
-        .run_id
-        .clone()
-        .unwrap_or_else(mriya::provenance::run_id);
-    let mut manifest = RunManifest::new(
-        run_id,
-        ManifestMode::Run,
-        RequestRecord::from_request(request, |kind| backend.volume_type_name(kind)),
-    );
-    // Resolved request facts, including the cloud-init digest, are known
-    // before staging and must survive a staging failure.
-    RunRecorder::new(&mut manifest, args.command.clone()).record_request(
-        request,
-        syncer.config(),
-        |kind| backend.volume_type_name(kind),
-    );
     let staged = match stage_working_tree(source, &syncer) {
         Ok(staged) => staged,
         Err(err) => return Err(staging_failure(manifest_path, &mut manifest, &err)),

@@ -48,34 +48,61 @@ pub(crate) async fn exec_compare(command: CompareCommand) -> Result<i32, CliErro
     compare_command(command).await
 }
 
+/// Validates the command and arm set the comparison was asked to run.
+///
+/// Kept apart from [`compare_command`] so every pre-provisioning rejection is
+/// funnelled through one failure record.
+fn validated_arms(args: &CompareCommand) -> Result<(u32, Vec<CompareArmSpec>), CliError> {
+    validate_command_args(&args.command)?;
+    let pairs = validate_compare_pairs(args.pairs)?;
+    let arms = parse_compare_arms(&args.refs, &args.sources)?;
+    Ok((pairs, arms))
+}
+
+/// Records a pre-provisioning failure and returns the error to report.
+///
+/// The manifest is written before the error is returned, so a rejected
+/// comparison leaves the failure record the plan promises.
+fn finish_failed_manifest(path: &str, manifest: &mut RunManifest, err: CliError) -> CliError {
+    manifest.set_outcome(
+        mriya::provenance::RunStatus::Failed,
+        None,
+        Some(err.to_string()),
+    );
+    match write_manifest(path, manifest) {
+        Ok(()) => err,
+        Err(manifest_err) => CliError::Manifest(format!(
+            "{err}; additionally, the manifest could not be written: {manifest_err}"
+        )),
+    }
+}
+
 /// Stages both arms, runs the alternating schedule on one instance, and writes
 /// the comparison manifest.
 pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliError> {
     let (backend, request) = build_backend_and_request(&args.overrides)?;
     let syncer = build_syncer(&request)?;
-    validate_command_args(&args.command)?;
-    let pairs = validate_compare_pairs(args.pairs)?;
-    let arm_specs = parse_compare_arms(&args.refs, &args.sources)?;
-    let repository = Utf8PathBuf::from(&args.repo);
-    let remote_command = render_remote_command(&args.command);
-
-    let run_id = request
-        .run_id
-        .clone()
-        .unwrap_or_else(mriya::provenance::run_id);
+    // The manifest exists before the command, arm set and source are
+    // validated, so every one of those failures still leaves a record.
     let mut manifest = RunManifest::new(
-        run_id,
+        request
+            .run_id
+            .clone()
+            .unwrap_or_else(mriya::provenance::run_id),
         ManifestMode::Compare,
         RequestRecord::from_request(&request, |kind| backend.volume_type_name(kind)),
     );
-    // The manifest exists before staging so an invalid ref or missing source
-    // still leaves a record of the failure it caused. Resolved request facts
-    // are recorded first, so they survive a staging failure too.
     RunRecorder::new(&mut manifest, args.command.clone()).record_request(
         &request,
         syncer.config(),
         |kind| backend.volume_type_name(kind),
     );
+    let (pairs, arm_specs) = match validated_arms(&args) {
+        Ok(validated) => validated,
+        Err(err) => return Err(finish_failed_manifest(&args.manifest, &mut manifest, err)),
+    };
+    let repository = Utf8PathBuf::from(&args.repo);
+    let remote_command = render_remote_command(&args.command);
     let staged = match stage_compare_arms(&arm_specs, &syncer, &repository, &mut manifest) {
         Ok(staged) => staged,
         Err(err) => {

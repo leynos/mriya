@@ -96,7 +96,13 @@ impl ManifestWriter {
                     path: self.path.clone(),
                     message: err.to_string(),
                 }
-            })
+            })?;
+        // The rename is atomic, but the new directory entry is only durable
+        // once the directory itself is synced. A platform that cannot sync a
+        // directory still returns success here; the write is complete on
+        // every platform and crash durability is best effort where unsupported.
+        sync_directory(&directory);
+        Ok(())
     }
 }
 
@@ -159,3 +165,19 @@ pub fn now_rfc3339() -> String {
 /// ```
 #[must_use]
 pub fn run_id() -> String { Uuid::new_v4().simple().to_string() }
+
+/// Flushes the directory entry after a rename, ignoring platforms without it.
+#[cfg(unix)]
+fn sync_directory(directory: &cap_std::fs_utf8::Dir) {
+    // A directory is opened as a file handle to reach `fsync` on the entry.
+    // The failure is deliberately ignored: the write itself has already
+    // succeeded, and a platform that refuses to sync a directory is no worse
+    // off than before the call.
+    if let Ok(handle) = directory.open(".") {
+        drop(handle.sync_all());
+    }
+}
+
+/// Non-Unix platforms have no directory fsync.
+#[cfg(not(unix))]
+fn sync_directory(_directory: &cap_std::fs_utf8::Dir) {}

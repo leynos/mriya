@@ -259,6 +259,11 @@ pub struct RunManifest {
     pub mode: ManifestMode,
     /// RFC 3339 timestamp when the record was created.
     pub created_at: String,
+    /// Version of the `mriya` binary that produced this record.
+    ///
+    /// A reader uses it to tell which client wrote the manifest. It is the
+    /// crate's own version, not a provider or tool version.
+    pub mriya_version: String,
     /// RFC 3339 timestamp when the instance reported ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_at: Option<String>,
@@ -268,6 +273,9 @@ pub struct RunManifest {
     /// RFC 3339 timestamp when the run finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
+    /// RFC 3339 timestamp when the provider reported the instance created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_created_at: Option<String>,
     /// The instance request that was submitted.
     pub request: RequestRecord,
     /// One entry per staged arm, in declaration order.
@@ -337,6 +345,8 @@ impl RunManifest {
             run_id: run_id.into(),
             mode,
             created_at,
+            mriya_version: String::from(env!("CARGO_PKG_VERSION")),
+            instance_created_at: None,
             ready_at: None,
             synced_at: None,
             finished_at: None,
@@ -355,6 +365,9 @@ impl RunManifest {
             teardown: None,
         }
     }
+
+    /// Records the instant the provider reported the instance created.
+    pub fn set_instance_created_at(&mut self, at: String) { self.instance_created_at = Some(at); }
 
     /// Records the instant the instance reported ready.
     pub fn set_ready_at(&mut self, at: String) { self.ready_at = Some(at); }

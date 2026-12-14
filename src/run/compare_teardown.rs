@@ -94,7 +94,8 @@ where
             }
         };
         if let Some(active) = recorder {
-            active.record_teardown(note.is_none(), note.map(ToString::to_string), self.clock);
+            let manifest_note = note.map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+            active.record_teardown(manifest_note.is_none(), manifest_note, self.clock);
         }
         error.with_teardown_note(note)
     }

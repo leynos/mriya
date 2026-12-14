@@ -76,14 +76,31 @@ where
         spec: &PairedRequest<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        validate_arms(spec.arms, spec.pairs)?;
-        validate_arm_destinations(self.syncer.config(), spec.request, spec.arms)?;
-        validate_deadlines(
-            self.syncer.command_deadline(),
-            self.gate
-                .deadline()
-                .or_else(|| request_deadline(spec.request).ok().flatten()),
-        )?;
+        // Every validation failure finishes the record before returning, so a
+        // rejected comparison still leaves the failure manifest the accepted
+        // plan promises rather than an `incomplete` document.
+        for validation in [
+            validate_arms(spec.arms, spec.pairs),
+            validate_arm_destinations(self.syncer.config(), spec.request, spec.arms),
+            validate_deadlines(
+                self.syncer.command_deadline(),
+                self.gate
+                    .deadline()
+                    .or_else(|| request_deadline(spec.request).ok().flatten()),
+            ),
+        ] {
+            if let Err(err) = validation {
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        err.status(),
+                        None,
+                        Some(err.manifest_message()),
+                    ),
+                    self.clock,
+                );
+                return Err(err);
+            }
+        }
         if let Some(stop) = self.stop_now(spec.request) {
             return Ok(record_stop_without_instance(
                 recorder,
@@ -143,7 +160,11 @@ where
             .await
             .map_err(RunError::Provision)?;
         self.report_created(&handle, request);
-        recorder.record_created(&handle, |kind| self.backend.volume_type_name(kind));
+        recorder.record_created(
+            &handle,
+            |kind| self.backend.volume_type_name(kind),
+            self.clock,
+        );
 
         // A signal between the create response and readiness must stop the
         // comparison before it waits on a guest that may never be ready.

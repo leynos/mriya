@@ -108,7 +108,11 @@ where
             .map_err(RunError::Provision)?;
         self.report_created(&handle, inputs.request);
         if let Some(active) = recorder.as_deref_mut() {
-            active.record_created(&handle, |kind| self.backend.volume_type_name(kind));
+            active.record_created(
+                &handle,
+                |kind| self.backend.volume_type_name(kind),
+                self.clock,
+            );
         }
 
         let volume_id = inputs.request.volume_id.clone();
@@ -131,11 +135,10 @@ where
                 teardown: teardown_error,
             }) => {
                 if let Some(active) = recorder {
-                    active.record_teardown(
-                        teardown_error.is_none(),
-                        teardown_error.as_ref().map(ToString::to_string),
-                        self.clock,
-                    );
+                    let note = teardown_error
+                        .as_ref()
+                        .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+                    active.record_teardown(note.is_none(), note, self.clock);
                 }
                 Err(error.with_teardown_note(teardown_error.as_ref()))
             }

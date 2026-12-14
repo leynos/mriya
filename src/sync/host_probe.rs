@@ -21,7 +21,9 @@ use crate::{backend::InstanceNetworking, provenance::HostRecord};
 /// empty value rather than failing the probe.
 pub const HOST_PROBE_COMMAND: &str = concat!(
     "printf 'cpu_model=%s\\n' \"$(awk -F: '/^(model name|Hardware)/ {sub(/^[ \\t]+/, \"\", $2); ",
-    "print $2; exit}' /proc/cpuinfo 2>/dev/null)\"\n",
+    "print $2; exit}' /proc/cpuinfo 2>/dev/null || ",
+    "lscpu 2>/dev/null | awk -F: '/^(Model name|Hardware|Vendor ID)/ ",
+    "{sub(/^[ \\t]+/, \"\", $2); print $2; exit}')\"\n",
     "printf 'cpu_count=%s\\n' \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"\n",
     "printf 'kernel=%s\\n' \"$(uname -r 2>/dev/null)\"\n",
     "printf 'architecture=%s\\n' \"$(uname -m 2>/dev/null)\"\n",
@@ -236,6 +238,10 @@ mod tests {
 
         assert_eq!(facts.cpu_model.as_deref(), Some("unknown"));
         assert!(HOST_PROBE_COMMAND.contains("model name|Hardware"));
+        assert!(
+            HOST_PROBE_COMMAND.contains("lscpu"),
+            "an arm64 guest without a /proc/cpuinfo model line needs the lscpu fallback"
+        );
     }
 
     #[test]

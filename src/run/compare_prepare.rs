@@ -37,7 +37,9 @@ where
     ) -> Result<(), RunError<B::Error>> {
         self.check_paired_gate(resources, recorder, "before mounting the cache")
             .await?;
-        self.mount_volume_if_needed(resources.networking, request)?;
+        if let Err(err) = self.mount_volume_if_needed(resources.networking, request) {
+            return Err(self.fail_paired(resources, err, recorder).await);
+        }
         self.check_paired_gate(resources, recorder, "before preparing arm targets")
             .await?;
         self.prepare_targets_or_destroy(resources, recorder).await?;
@@ -46,8 +48,32 @@ where
         self.sync_paired_arms(resources, recorder).await?;
         self.check_paired_gate(resources, recorder, "before the cloud-init wait")
             .await?;
-        self.wait_for_paired_cloud_init(request, resources.networking)
+        if let Err(err) = self
+            .wait_for_paired_cloud_init(request, resources.networking)
             .await
+        {
+            return Err(self.fail_paired(resources, err, recorder).await);
+        }
+        Ok(())
+    }
+
+    /// Tears the instance down after a failed preparation step.
+    ///
+    /// Every resolved preparation failure passes through here, so an instance
+    /// created for a comparison cannot be left billing when a mount or the
+    /// cloud-init wait fails.
+    async fn fail_paired(
+        &self,
+        resources: &PairedResources<'_>,
+        error: RunError<B::Error>,
+        recorder: &mut RunRecorder<'_>,
+    ) -> RunError<B::Error> {
+        self.fail_after_teardown(
+            ComparisonTarget::new(resources.handle, resources.request.volume_id.as_deref()),
+            error,
+            Some(recorder),
+        )
+        .await
     }
 
     /// Creates the per-arm target directories, destroying on failure.

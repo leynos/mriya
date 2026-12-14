@@ -130,7 +130,9 @@ impl<'a> RunRecorder<'a> {
         &mut self,
         handle: &InstanceHandle,
         volume_type_name: impl Fn(BootVolumeType) -> String,
+        clock: &dyn Clock,
     ) {
+        self.manifest.set_instance_created_at(clock.now_rfc3339());
         let root = handle.boot_volume.as_ref();
         let provisioned = handle.provisioned.as_ref();
         self.manifest.instance = Some(InstanceRecord {
