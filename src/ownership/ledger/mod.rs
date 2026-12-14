@@ -37,7 +37,7 @@ pub enum ClearOutcome {
 
 /// Mutable ledger contents guarded by the ledger's mutex.
 #[derive(Debug)]
-struct LedgerState {
+pub(super) struct LedgerState {
     /// Correlation tag shared by every recorded resource.
     tag: AllocationTag,
     /// Zone and project that bound the records.

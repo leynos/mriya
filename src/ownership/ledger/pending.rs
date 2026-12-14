@@ -12,7 +12,9 @@
 //! recorded carry the marker alone; recovery keeps a compatibility fallback
 //! for those.
 
-use super::ResourceLedger;
+use std::sync::MutexGuard;
+
+use super::{LedgerState, ResourceLedger};
 use crate::ownership::{LedgerPersistError, PendingCreate};
 
 impl ResourceLedger {
@@ -27,14 +29,7 @@ impl ResourceLedger {
         let mut state = self.lock();
         let previous = state.pending_create;
         state.pending_create = Some(pending);
-        let snapshot = state.snapshot();
-        match self.persist(&snapshot) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                state.pending_create = previous;
-                Err(error)
-            }
-        }
+        self.persist_or_restore(&mut state, |guarded| guarded.pending_create = previous)
     }
 
     /// Clears the in-flight create after its outcome was recorded.
@@ -48,14 +43,7 @@ impl ResourceLedger {
         let mut state = self.lock();
         let previous = state.pending_create;
         state.pending_create = None;
-        let snapshot = state.snapshot();
-        match self.persist(&snapshot) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                state.pending_create = previous;
-                Err(error)
-            }
-        }
+        self.persist_or_restore(&mut state, |guarded| guarded.pending_create = previous)
     }
 
     /// Returns the create request that may still be in flight.
@@ -84,14 +72,9 @@ impl ResourceLedger {
         let previous = (state.format_pending, state.format_pending_volume.clone());
         state.format_pending = true;
         state.format_pending_volume = Some(volume_id.to_owned());
-        let snapshot = state.snapshot();
-        match self.persist(&snapshot) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                (state.format_pending, state.format_pending_volume) = previous;
-                Err(error)
-            }
-        }
+        self.persist_or_restore(&mut state, |guarded| {
+            (guarded.format_pending, guarded.format_pending_volume) = previous;
+        })
     }
 
     /// Clears the formatting marker and its volume identifier.
@@ -106,14 +89,9 @@ impl ResourceLedger {
         let previous = (state.format_pending, state.format_pending_volume.clone());
         state.format_pending = false;
         state.format_pending_volume = None;
-        let snapshot = state.snapshot();
-        match self.persist(&snapshot) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                (state.format_pending, state.format_pending_volume) = previous;
-                Err(error)
-            }
-        }
+        self.persist_or_restore(&mut state, |guarded| {
+            (guarded.format_pending, guarded.format_pending_volume) = previous;
+        })
     }
 
     /// Reports whether the init volume may have been formatted.
@@ -136,5 +114,26 @@ impl ResourceLedger {
     #[must_use]
     pub fn format_pending_volume(&self) -> Option<String> {
         self.lock().format_pending_volume.clone()
+    }
+
+    /// Persists the guarded state, restoring it with `restore` on failure.
+    ///
+    /// Every marker transition shares one shape: apply the change, write the
+    /// snapshot, and roll the change back so the in-memory marker keeps
+    /// describing the last durable transition. Keeping the shape in one place
+    /// means each transition cannot forget its rollback.
+    pub(super) fn persist_or_restore(
+        &self,
+        state: &mut MutexGuard<'_, LedgerState>,
+        restore: impl FnOnce(&mut LedgerState),
+    ) -> Result<(), LedgerPersistError> {
+        let snapshot = state.snapshot();
+        match self.persist(&snapshot) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                restore(state);
+                Err(error)
+            }
+        }
     }
 }

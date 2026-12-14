@@ -91,13 +91,8 @@ impl JournalStore {
         lock_name: &str,
         lock_path: &Utf8Path,
     ) -> Result<Option<JournalClaim>, JournalError> {
-        if let Some(claim) = read_claim(dir, lock_name) {
-            match claim.owner {
-                Some(owner) if owner.liveness() == Liveness::Exited => {}
-                // Live, unidentified, or recorded without an owner: none of
-                // these prove that the holder exited.
-                Some(_) | None => return Ok(None),
-            }
+        if !holder_provably_exited(dir, lock_name) {
+            return Ok(None);
         }
         let tombstone = format!(".{lock_name}.stale-{}", Uuid::new_v4().simple());
         match dir.rename(lock_name, dir, &tombstone) {
@@ -106,31 +101,55 @@ impl JournalStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(JournalError::io(lock_path, &error)),
         }
-        let displaced_is_live = match read_claim(dir, &tombstone) {
-            Some(claim) => claim
-                .owner
-                .is_none_or(|owner| owner.liveness() != Liveness::Exited),
-            // An unreadable tombstone cannot prove the displaced holder
-            // exited; the first read above already proved it for a parseable
-            // body, and an empty body belongs to a create the token check
-            // still excludes.
-            None => false,
-        };
-        let claimed = if displaced_is_live {
-            // The owner changed between the read above and the rename, so a
+        let claimed = if displaced_holder_may_be_live(dir, &tombstone) {
+            // The owner changed between the check above and the rename, so a
             // live claimant was displaced. Do not create a competing lock.
             Ok(None)
         } else {
-            match create_claim(dir, lock_name, lock_path) {
-                Ok(token) => Ok(confirmed_claim(dir, lock_name, lock_path, &token)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-                Err(error) => Err(JournalError::io(lock_path, &error)),
-            }
+            create_claim_or_none(dir, lock_name, lock_path)
         };
         // The displaced inode is unreferenced by the lock name now; failing to
         // remove it leaves only a harmless dot-file.
         drop(dir.remove_file(&tombstone));
         claimed
+    }
+}
+
+/// Reports whether the claim on `lock_name` provably belongs to a dead process.
+///
+/// A claim that is absent, unreadable without an owner, or whose owner is live
+/// or unidentified does not prove the holder exited, so it is never taken over.
+fn holder_provably_exited(dir: &Dir, lock_name: &str) -> bool {
+    read_claim(dir, lock_name).is_none_or(|claim| {
+        claim
+            .owner
+            .is_some_and(|owner| owner.liveness() == Liveness::Exited)
+    })
+}
+
+/// Reports whether the displaced claim read back from `tombstone` may be live.
+///
+/// An unreadable tombstone cannot prove the displaced holder exited; the first
+/// check already proved it for a parseable body, and an empty body belongs to
+/// a create the token check still excludes.
+fn displaced_holder_may_be_live(dir: &Dir, tombstone: &str) -> bool {
+    read_claim(dir, tombstone).is_some_and(|claim| {
+        claim
+            .owner
+            .is_none_or(|owner| owner.liveness() != Liveness::Exited)
+    })
+}
+
+/// Creates this process's claim, or reports that another claimant won.
+fn create_claim_or_none(
+    dir: &Dir,
+    lock_name: &str,
+    lock_path: &Utf8Path,
+) -> Result<Option<JournalClaim>, JournalError> {
+    match create_claim(dir, lock_name, lock_path) {
+        Ok(token) => Ok(confirmed_claim(dir, lock_name, lock_path, &token)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(JournalError::io(lock_path, &error)),
     }
 }
 
