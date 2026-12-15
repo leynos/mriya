@@ -243,14 +243,14 @@ fn a_workload_quoting_the_failure_marker_mid_line_succeeds() {
     assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
 }
 
-/// A deadline marker after unterminated stderr is still recognised.
+/// A deadline marker after unterminated stderr is still recognized.
 ///
 /// The workload leaves stderr without a trailing newline, then overruns its
 /// budget. The wrapper's printf must start the marker on a fresh line;
 /// otherwise the marker would be glued to the workload's text and the
 /// classification would miss the deadline stop.
 #[test]
-fn a_marker_after_an_unterminated_stderr_line_is_recognised() {
+fn a_marker_after_an_unterminated_stderr_line_is_recognized() {
     let deadline = Instant::now()
         .checked_add(Duration::from_millis(300))
         .expect("the deadline should be representable");
