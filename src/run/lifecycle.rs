@@ -205,10 +205,9 @@ where
                 // expiry even though its own diagnostic is a bootstrap error.
                 // Checking the gate here keeps the manifest from recording
                 // `failed` for a run the operator bounded by a lifetime.
-                return Err(match self.gate.stop() {
-                    Some(stop) => stop.into_error(stop.message("during readiness")),
-                    None => readiness,
-                });
+                return Err(self.gate.stop().map_or(readiness, |stop| {
+                    stop.into_error(stop.message("during readiness"))
+                }));
             }
         };
         // Readiness is a fact the moment the wait succeeds, so it is recorded

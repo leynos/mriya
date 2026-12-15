@@ -23,6 +23,21 @@ use super::{
 };
 use crate::{backend::InstanceNetworking, provenance::SourceEnvironment, sync::SyncError};
 
+/// A staged transfer and the absolute deadline that bounds it.
+///
+/// Grouped so [`Syncer::sync_staged_until`] states the tree to send, where it
+/// lands, and the one bound in a single value rather than four loose
+/// arguments.
+#[derive(Clone, Copy, Debug)]
+pub struct StagedTransfer<'a> {
+    /// Staged tree to send.
+    pub source: &'a Utf8Path,
+    /// Where the transfer lands.
+    pub destination: &'a SyncDestination,
+    /// Absolute time by which rsync must finish.
+    pub deadline: Instant,
+}
+
 /// Orchestrates rsync plus remote execution.
 #[derive(Clone, Debug)]
 pub struct Syncer<R: CommandRunner> {
@@ -229,7 +244,7 @@ impl<R: CommandRunner> Syncer<R> {
         self.sync_tree(RsyncTree::staged(source, destination), env)
     }
 
-    /// Transfers a staged tree exactly, bounded by `deadline`.
+    /// Transfers a staged tree exactly, bounded by the deadline it carries.
     ///
     /// A caller that has two transfers to make before one absolute bound, such
     /// as a paired comparison between arms, supplies the bound here so the
@@ -242,14 +257,16 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// Returns [`SyncError::DeadlineExceeded`] when the deadline stops rsync,
     /// or [`SyncError::CommandFailure`] when rsync fails on its own.
-    pub fn sync_exact_with_env_until(
+    pub fn sync_staged_until(
         &self,
-        source: &Utf8Path,
-        destination: &SyncDestination,
+        transfer: StagedTransfer<'_>,
         env: &(impl Env + ?Sized),
-        deadline: Instant,
     ) -> Result<(), SyncError> {
-        self.sync_tree_until(RsyncTree::staged(source, destination), env, deadline)
+        self.sync_tree_until(
+            RsyncTree::staged(transfer.source, transfer.destination),
+            env,
+            transfer.deadline,
+        )
     }
 
     /// Runs one rsync transfer for the chosen tree policy, bounded.

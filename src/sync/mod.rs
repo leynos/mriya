@@ -49,7 +49,7 @@ pub(crate) use remote_command::{
 };
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};
 pub use ssh::BoundedRemoteCommand;
-pub use syncer::Syncer;
+pub use syncer::{StagedTransfer, Syncer};
 pub use types::{
     CommandOutput,
     CommandRunner,

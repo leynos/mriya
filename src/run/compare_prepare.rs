@@ -199,18 +199,26 @@ where
             // transfer that starts just before the limit cannot run on into
             // teardown after the declared lifetime has ended. A comparison
             // without a deadline transfers unbounded, as it always did.
-            let transfer = |limit: Option<std::time::Instant>| match limit {
-                Some(limit) => self.syncer.sync_exact_with_env_until(
-                    arm.source.root(),
-                    &destination,
-                    self.env.as_ref(),
-                    limit,
-                ),
-                None => self.syncer.sync_exact_with_env(
-                    arm.source.root(),
-                    &destination,
-                    self.env.as_ref(),
-                ),
+            let transfer = |bound: Option<std::time::Instant>| {
+                bound.map_or_else(
+                    || {
+                        self.syncer.sync_exact_with_env(
+                            arm.source.root(),
+                            &destination,
+                            self.env.as_ref(),
+                        )
+                    },
+                    |limit| {
+                        self.syncer.sync_staged_until(
+                            crate::sync::StagedTransfer {
+                                source: arm.source.root(),
+                                destination: &destination,
+                                deadline: limit,
+                            },
+                            self.env.as_ref(),
+                        )
+                    },
+                )
             };
             let synced = self.observe_sync(PhaseKind::Sync, || {
                 transfer(self.comparison_deadline(resources.request))

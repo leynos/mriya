@@ -243,11 +243,13 @@ fn a_bounded_transfer_supplies_its_deadline(base_config: SyncConfig) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
 
     syncer
-        .sync_exact_with_env_until(
-            Utf8Path::new("/"),
-            &destination,
+        .sync_staged_until(
+            StagedTransfer {
+                source: Utf8Path::new("/"),
+                destination: &destination,
+                deadline,
+            },
             &mockable::DefaultEnv,
-            deadline,
         )
         .expect("a zero-status transfer succeeds");
 
@@ -269,11 +271,13 @@ fn a_bounded_transfer_stopped_at_its_deadline_reports_expiry(base_config: SyncCo
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
 
     let err = syncer
-        .sync_exact_with_env_until(
-            Utf8Path::new("/"),
-            &destination,
+        .sync_staged_until(
+            StagedTransfer {
+                source: Utf8Path::new("/"),
+                destination: &destination,
+                deadline,
+            },
             &mockable::DefaultEnv,
-            deadline,
         )
         .expect_err("a deadline stop is an error");
 
