@@ -199,29 +199,9 @@ where
             // transfer that starts just before the limit cannot run on into
             // teardown after the declared lifetime has ended. A comparison
             // without a deadline transfers unbounded, as it always did.
-            let transfer = |bound: Option<std::time::Instant>| {
-                bound.map_or_else(
-                    || {
-                        self.syncer.sync_exact_with_env(
-                            arm.source.root(),
-                            &destination,
-                            self.env.as_ref(),
-                        )
-                    },
-                    |limit| {
-                        self.syncer.sync_staged_until(
-                            crate::sync::StagedTransfer {
-                                source: arm.source.root(),
-                                destination: &destination,
-                                deadline: limit,
-                            },
-                            self.env.as_ref(),
-                        )
-                    },
-                )
-            };
+            let bound = self.comparison_deadline(resources.request);
             let synced = self.observe_sync(PhaseKind::Sync, || {
-                transfer(self.comparison_deadline(resources.request))
+                self.transfer_arm(arm, &destination, bound)
             });
             if let Err(err) = synced {
                 let message = self
@@ -244,6 +224,34 @@ where
             }
         }
         Ok(())
+    }
+
+    /// Transfers one arm, bounded by `bound` when the comparison set one.
+    ///
+    /// A comparison without a declared lifetime transfers unbounded, as it
+    /// always did; one with a lifetime passes the bound to the runner so a
+    /// transfer cannot outlive it.
+    fn transfer_arm(
+        &self,
+        arm: &PairedArm,
+        destination: &crate::sync::SyncDestination,
+        bound: Option<std::time::Instant>,
+    ) -> Result<(), crate::sync::SyncError> {
+        let Some(deadline) = bound else {
+            return self.syncer.sync_exact_with_env(
+                arm.source.root(),
+                destination,
+                self.env.as_ref(),
+            );
+        };
+        self.syncer.sync_staged_until(
+            crate::sync::StagedTransfer {
+                source: arm.source.root(),
+                destination,
+                deadline,
+            },
+            self.env.as_ref(),
+        )
     }
 
     /// Creates the per-arm Cargo target directories when cache routing is on.
