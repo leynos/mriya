@@ -129,12 +129,9 @@ where
         }
         match self.execute_inner(inputs, Some(&mut *recorder)).await {
             Ok(observed) => {
-                // The bounded wrapper reports its own outcome separately from
-                // the workload's status, so neither a deadline stop nor a
-                // wrapper failure is recorded as the workload's failure.
-                if let Some(error) = self.record_wrapper_outcome(recorder, &observed.output) {
-                    return Err(error);
-                }
+                // `execute_inner` has already classified the wrapper: a
+                // deadline stop or wrapper failure returns there as failed
+                // work, so only a genuine workload result reaches this arm.
                 let exit_code = observed.output.exit_code;
                 let status = if exit_code == Some(0) {
                     RunStatus::Completed
@@ -162,46 +159,6 @@ where
         }
     }
 
-    /// Records the wrapper's own outcome, returning the error it implies.
-    ///
-    /// A workload result leaves no error; a deadline stop or wrapper failure
-    /// is recorded against the run and returned so the caller does not report
-    /// the wrapper's sentinel as the workload's exit status.
-    fn record_wrapper_outcome(
-        &self,
-        recorder: &mut RunRecorder<'_>,
-        output: &RemoteCommandOutput,
-    ) -> Option<RunError<B::Error>> {
-        match output.wrapper {
-            crate::sync::WrapperOutcome::WorkloadFinished => None,
-            crate::sync::WrapperOutcome::DeadlineExceeded => {
-                let stop = self.gate.stop().unwrap_or(RunStop::Expired);
-                let message = stop.message("during the workload");
-                recorder.finish(
-                    crate::provenance::OutcomeRecord::new(
-                        stop.status(),
-                        Some(1),
-                        Some(message.clone()),
-                    ),
-                    self.clock,
-                );
-                Some(stop.into_error(message))
-            }
-            crate::sync::WrapperOutcome::WrapperFailed => {
-                let message = String::from(crate::run::error::WRAPPER_FAILED_REASON);
-                recorder.finish(
-                    crate::provenance::OutcomeRecord::new(
-                        RunStatus::Failed,
-                        None,
-                        Some(message.clone()),
-                    ),
-                    self.clock,
-                );
-                Some(RunError::WrapperFailed { message })
-            }
-        }
-    }
-
     /// Runs the phases and tears down, optionally recording both halves.
     async fn execute_inner(
         &self,
@@ -211,6 +168,29 @@ where
         let (handle, observed) = self
             .execute_phases_inner(inputs, recorder.as_deref_mut())
             .await?;
+        // A wrapper failure or a deadline stop is failed work, not a completed
+        // workload whose sentinel is a status: it takes the failed-work
+        // cleanup, which detaches a configured cache, rather than the plain
+        // destroy. A genuine workload exit keeps the completed-work teardown.
+        if observed.output.wrapper != crate::sync::WrapperOutcome::WorkloadFinished {
+            let volume_id = inputs.request.volume_id.as_deref();
+            let error = match observed.output.wrapper {
+                crate::sync::WrapperOutcome::DeadlineExceeded => RunError::Expired {
+                    message: String::from("the declared lifetime expired during the workload"),
+                },
+                _ => RunError::WrapperFailed {
+                    message: String::from(crate::run::error::WRAPPER_FAILED_REASON),
+                },
+            };
+            let teardown_error = self.cleanup_after_failure(handle, volume_id).await.err();
+            if let Some(active) = recorder {
+                let note = teardown_error
+                    .as_ref()
+                    .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+                active.record_teardown(note.is_none(), note, self.clock);
+            }
+            return Err(error.with_teardown_note(teardown_error.as_ref()));
+        }
         match self.teardown_observed(handle).await {
             Ok(()) => {
                 if let Some(active) = recorder.as_deref_mut() {

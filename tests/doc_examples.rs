@@ -198,5 +198,21 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
         "the example should keep the inner quotes OpenSSH needs, got {:?}",
         sync.ssh_known_hosts_file
     );
+
+    let lifetime = example(&examples, "users-lifetime-max-minutes")?;
+    ensure!(
+        lifetime.language == "toml",
+        "the lifetime example should be TOML, got {:?}",
+        lifetime.language
+    );
+    let layer: serde_json::Value = ortho_config::toml::from_str(&lifetime.body)
+        .context("the lifetime example should parse as TOML")?;
+    ensure!(
+        layer
+            .get("max_lifetime_minutes")
+            .and_then(serde_json::Value::as_u64)
+            == Some(60),
+        "the example should set the root-level max_lifetime_minutes to 60: {layer:?}"
+    );
     Ok(())
 }

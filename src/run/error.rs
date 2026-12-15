@@ -160,6 +160,13 @@ pub(crate) const WRAPPER_FAILED_REASON: &str =
 /// teardown.
 pub(crate) const TEARDOWN_FAILED_NOTE: &str = "the instance may still exist";
 
+/// The suffix [`RunError::with_teardown_note`] appends to a diagnostic.
+///
+/// The appended text repeats a backend error, so it is stripped before a
+/// message is recorded: the manifest's own teardown note already says the
+/// instance may remain.
+const TEARDOWN_NOTE_SUFFIX: &str = " (teardown also failed: ";
+
 /// Describes a synchronization failure without command output.
 ///
 /// The manifest must not carry stderr, which can include credentials a hook or
@@ -270,13 +277,24 @@ where
         match self {
             Self::Provision(_) => String::from("instance provisioning failed"),
             Self::Wait { .. } => String::from("instance did not become ready"),
-            Self::SshReadiness { message, .. }
-            | Self::BootstrapTimeout { message }
-            | Self::CacheMount { message }
+            // The readiness and mount diagnostics are adapter text: an SSH
+            // failure quotes the identity it attempted, and a transport
+            // failure quotes stderr. Neither belongs in the saved record, so
+            // the manifest names the failed step and the CLI keeps the detail.
+            Self::SshReadiness { .. } => String::from("SSH readiness failed"),
+            Self::CacheMount { .. } => {
+                String::from("cache volume mount failed: the SSH call did not complete")
+            }
+            Self::BootstrapTimeout { message }
             | Self::WrapperFailed { message }
-            | Self::InvalidCompare { message }
-            | Self::Interrupted { message }
-            | Self::Expired { message } => message.clone(),
+            | Self::InvalidCompare { message } => message.clone(),
+            // A stop's own text is controlled, but `with_teardown_note` may
+            // have appended a backend diagnostic to it. The manifest note
+            // already records that teardown failed, so the provider text is
+            // dropped here rather than copied into the saved outcome.
+            Self::Interrupted { message } | Self::Expired { message } => {
+                without_teardown_note(message)
+            }
             Self::Provisioning { source, .. } => {
                 format!("cloud-init provisioning failed: {}", sync_problem(source))
             }
@@ -354,6 +372,17 @@ where
             teardown @ Self::Teardown { .. } => teardown,
         }
     }
+}
+
+/// Removes an appended teardown note from a controlled stop message.
+///
+/// `with_teardown_note` formats `"<message> (teardown also failed: <source>)"`.
+/// Everything from that suffix on is a backend diagnostic, so the manifest
+/// keeps only the part before it.
+fn without_teardown_note(message: &str) -> String {
+    message
+        .split_once(TEARDOWN_NOTE_SUFFIX)
+        .map_or_else(|| message.to_owned(), |(own, _)| own.to_owned())
 }
 
 /// Describes a teardown failure without provider text.

@@ -31,6 +31,14 @@ use crate::sync::SyncError;
 /// open: the waiter keeps trying to reap it after the caller has returned.
 const STOP_CONFIRMATION_GRACE: Duration = Duration::from_millis(100);
 
+/// The cleanup note reported when no stop confirmation arrived in time.
+///
+/// The waiter may not have observed the request yet, so the diagnostic must
+/// not present the stop as done; it says the stop was requested and that the
+/// waiter is still working on it.
+const UNCONFIRMED_STOP_NOTE: &str =
+    " (the stop was requested but not confirmed; the command waiter keeps trying)";
+
 /// The caller's request for the waiter to stop the child.
 #[derive(Debug, Default)]
 struct StopRequest {
@@ -268,9 +276,11 @@ fn await_recorded(
 ///
 /// The wait for confirmation is bounded: a child stuck in uninterruptible I/O
 /// cannot be reaped, and the caller must still return at its deadline. The
-/// waiter keeps trying after the caller has gone. A report that still records
-/// a completion before the deadline is accepted: the waiter may have reaped
-/// the child just as the caller read the shared state.
+/// waiter keeps trying after the caller has gone, so a request the waiter has
+/// not answered inside the grace is reported as unconfirmed rather than done.
+/// A report that still records a completion before the deadline is accepted:
+/// the waiter may have reaped the child just as the caller read the shared
+/// state.
 fn request_stop_and_expire(
     receiver: &Receiver<WaiterReport>,
     target: &WaitTarget<'_>,
@@ -282,7 +292,10 @@ fn request_stop_and_expire(
             target.program,
             report.stop_note.unwrap_or_default(),
         )),
-        Err(_) => Err(deadline_error(target.program, String::new())),
+        Err(_) => Err(deadline_error(
+            target.program,
+            String::from(UNCONFIRMED_STOP_NOTE),
+        )),
     }
 }
 

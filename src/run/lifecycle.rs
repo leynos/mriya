@@ -129,6 +129,11 @@ where
         .await;
 
         match result {
+            // A wrapper failure or a deadline stop is classified by the
+            // caller that records it (`execute_recorded`), which then takes
+            // the failed-work cleanup for that outcome. This split-phase path
+            // hands the observed run and the live handle to a caller that owns
+            // both the classification and the deadline-bounded teardown.
             Ok((live, observed)) => Ok((live, observed)),
             Err(provisioned::ProvisionedFailure::WorkFailed {
                 error,
@@ -193,7 +198,19 @@ where
         if let Some(stop) = self.gate.stop() {
             return Err(stop.into_error(stop.message("after provisioning")));
         }
-        let networking = self.wait_for_readiness(handle).await?;
+        let networking = match self.wait_for_readiness(handle).await {
+            Ok(networking) => networking,
+            Err(readiness) => {
+                // A readiness wait that outlived the declared lifetime is an
+                // expiry even though its own diagnostic is a bootstrap error.
+                // Checking the gate here keeps the manifest from recording
+                // `failed` for a run the operator bounded by a lifetime.
+                return Err(match self.gate.stop() {
+                    Some(stop) => stop.into_error(stop.message("during readiness")),
+                    None => readiness,
+                });
+            }
+        };
         // Readiness is a fact the moment the wait succeeds, so it is recorded
         // before a stop check or the probe can delay it.
         if let Some(active) = recorder.as_deref_mut() {
@@ -241,8 +258,10 @@ where
     /// Detaches the cache volume, destroys the instance, and reports teardown.
     ///
     /// The teardown is its own observation, separate from the phase that
-    /// failed. A failed detach or destroy reports the phase as failed.
-    async fn cleanup_after_failure(
+    /// failed. A failed detach or destroy reports the phase as failed. The
+    /// recording execution path calls this for a wrapper stop or failure,
+    /// which is failed work even though the phases themselves resolved.
+    pub(super) async fn cleanup_after_failure(
         &self,
         handle: InstanceHandle,
         volume_id: Option<&str>,

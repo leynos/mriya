@@ -4,6 +4,8 @@
 //! lifetime bound. Configuration, destination and runner types live in their
 //! own modules so this file reads as one adapter.
 
+use std::time::Instant;
+
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
 
@@ -11,7 +13,13 @@ use super::{
     WrapperOutcome,
     config::SyncConfig,
     transfer::RsyncTree,
-    types::{CommandRunner, ProcessCommandRunner, RemoteCommandOutput, SyncDestination},
+    types::{
+        CommandOutput,
+        CommandRunner,
+        ProcessCommandRunner,
+        RemoteCommandOutput,
+        SyncDestination,
+    },
 };
 use crate::{backend::InstanceNetworking, provenance::SourceEnvironment, sync::SyncError};
 
@@ -221,23 +229,48 @@ impl<R: CommandRunner> Syncer<R> {
         self.sync_tree(RsyncTree::staged(source, destination), env)
     }
 
+    /// Transfers a staged tree exactly, bounded by `deadline`.
+    ///
+    /// A caller that has two transfers to make before one absolute bound, such
+    /// as a paired comparison between arms, supplies the bound here so the
+    /// transfer itself cannot outlive it. The runner's `run_captured_until`
+    /// applies the deadline; a runner that cannot bound its children still
+    /// accepts the call and treats the bound as best effort, exactly as the
+    /// trait documents.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::DeadlineExceeded`] when the deadline stops rsync,
+    /// or [`SyncError::CommandFailure`] when rsync fails on its own.
+    pub fn sync_exact_with_env_until(
+        &self,
+        source: &Utf8Path,
+        destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
+        deadline: Instant,
+    ) -> Result<(), SyncError> {
+        self.sync_tree_until(RsyncTree::staged(source, destination), env, deadline)
+    }
+
+    /// Runs one rsync transfer for the chosen tree policy, bounded.
+    fn sync_tree_until(
+        &self,
+        tree: RsyncTree<'_>,
+        env: &(impl Env + ?Sized),
+        deadline: Instant,
+    ) -> Result<(), SyncError> {
+        let args = self.build_rsync_args_with_filter(&tree.transfer(), env)?;
+        let output = self
+            .runner
+            .run_captured_until(&self.config.rsync_bin, &args, deadline)?;
+        classify_transfer(&self.config.rsync_bin, &output)
+    }
+
     /// Runs one rsync transfer for the chosen tree policy.
     fn sync_tree(&self, tree: RsyncTree<'_>, env: &(impl Env + ?Sized)) -> Result<(), SyncError> {
         let args = self.build_rsync_args_with_filter(&tree.transfer(), env)?;
         let output = self.runner.run(&self.config.rsync_bin, &args)?;
-        if output.is_success() {
-            return Ok(());
-        }
-
-        let status_text = output
-            .code
-            .map_or_else(|| String::from("unknown"), |code| code.to_string());
-        Err(SyncError::CommandFailure {
-            program: self.config.rsync_bin.clone(),
-            status: output.code,
-            status_text,
-            stderr: output.stderr,
-        })
+        classify_transfer(&self.config.rsync_bin, &output)
     }
 
     /// Performs a sync followed by execution of `remote_command` via SSH.
@@ -287,4 +320,20 @@ impl<R: CommandRunner> Syncer<R> {
             path,
         }
     }
+}
+
+/// Turns a completed rsync call into a sync result.
+fn classify_transfer(rsync_bin: &str, output: &CommandOutput) -> Result<(), SyncError> {
+    if output.is_success() {
+        return Ok(());
+    }
+    let status_text = output
+        .code
+        .map_or_else(|| String::from("unknown"), |code| code.to_string());
+    Err(SyncError::CommandFailure {
+        program: rsync_bin.to_owned(),
+        status: output.code,
+        status_text,
+        stderr: output.stderr.clone(),
+    })
 }

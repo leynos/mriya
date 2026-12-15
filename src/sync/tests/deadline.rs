@@ -47,7 +47,7 @@ fn every_deadline_policy_runs_a_quick_command(#[case] captured: bool, #[case] re
 #[case::with_env(false, true)]
 #[case::captured_with_env(true, true)]
 fn every_streaming_policy_captures_a_quick_command(#[case] captured: bool, #[case] removed: bool) {
-    let runner = StreamingCommandRunner;
+    let runner = StreamingCommandRunner::default();
     let args = echo_args();
     let output = match (captured, removed) {
         (false, false) => runner.run("sh", &args),
@@ -78,7 +78,7 @@ fn a_missing_program_is_a_spawn_error() {
 
 #[test]
 fn a_streaming_missing_program_is_a_spawn_error() {
-    let err = StreamingCommandRunner
+    let err = StreamingCommandRunner::default()
         .run("definitely-not-a-program", &[])
         .expect_err("a missing program must fail");
 

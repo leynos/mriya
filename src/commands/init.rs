@@ -49,8 +49,15 @@ pub(crate) async fn init_command(args: InitCommand) -> Result<i32, CliError> {
 
     let backend = ScalewayBackend::new(scaleway_config.clone())
         .map_err(|err| CliError::Backend(err.to_string()))?;
-    let syncer = Syncer::new(sync_config, StreamingCommandRunner)
-        .map_err(|err| CliError::Sync(err.to_string()))?;
+    // Interactive SSH may read the terminal for a passphrase, so a bounded
+    // probe must stay in the foreground process group when batch mode is off.
+    // Batch mode keeps full descendant cleanup under the deadline.
+    let runner = if sync_config.ssh_batch_mode {
+        StreamingCommandRunner::default()
+    } else {
+        StreamingCommandRunner::without_process_group_isolation()
+    };
+    let syncer = Syncer::new(sync_config, runner).map_err(|err| CliError::Sync(err.to_string()))?;
 
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
     let cwd_path = Utf8PathBuf::from_path_buf(cwd)

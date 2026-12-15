@@ -16,6 +16,27 @@ use crate::{
     test_support::ScriptedRunner,
 };
 
+/// The staged root is a child of a private parent that keeps its mode.
+///
+/// Rsync archive mode applies the source root's permissions to its destination
+/// directory, so a `0755` project staged directly into a `0700` directory would
+/// expose the copied files under `/tmp` on a multi-user machine.
+#[cfg(unix)]
+#[test]
+fn a_staged_tree_keeps_its_private_parent() {
+    let source = temp_dir();
+    write(source.path(), "keep.txt", "keep");
+    super::set_root_mode(source.path(), 0o755);
+
+    let staged = stage_working_tree(&utf8(&source), &syncer()).expect("the tree should stage");
+
+    let parent = staged.root().parent().expect("the staged root's parent");
+    assert_eq!(super::mode_of(parent), 0o700, "the parent stays private");
+    assert_eq!(staged.root().file_name(), Some("source"));
+    assert_eq!(super::mode_of(staged.root()), 0o755);
+    assert_eq!(read(staged.root().as_std_path(), "keep.txt"), "keep");
+}
+
 #[test]
 fn working_tree_staging_applies_the_run_s_filters() {
     let source = temp_dir();

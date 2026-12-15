@@ -56,6 +56,10 @@ fn cloud_init_finished(
             Err(CloudInitFailure::WrapperFailed)
         }
         Ok(output) => Ok(output.exit_code == Some(0)),
+        // The local runner stopped the probe at the shared deadline before any
+        // wrapper result arrived. That is an expiry, not a provisioning
+        // failure; other runner errors stay provisioning failures.
+        Err(SyncError::DeadlineExceeded { .. }) => Err(CloudInitFailure::Stopped(RunStop::Expired)),
         Err(err) => Err(CloudInitFailure::Command(err)),
     }
 }

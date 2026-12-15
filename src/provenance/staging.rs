@@ -82,7 +82,7 @@ pub fn stage_working_tree<R: CommandRunner>(
 
     let before = probe_git_identity(syncer.runner(), source);
     let directory = staging_directory()?;
-    let root = utf8_path(directory.path())?;
+    let root = create_staged_root(&directory)?;
     syncer.sync(source, &SyncDestination::Local { path: root.clone() })?;
     let after = probe_git_identity(syncer.runner(), source);
     if before.identity != after.identity {
@@ -144,12 +144,44 @@ pub(super) fn assemble(
     }
 }
 
+/// Name of the staged root inside the private staging directory.
+const STAGED_DIRECTORY_NAME: &str = "source";
+
 /// Creates a private staging directory under the system temporary directory.
+///
+/// `tempfile` creates a temporary directory with the umask-derived default,
+/// which is world-readable under the usual umask. The staging directory is
+/// therefore asked for explicitly: it is the privacy boundary for everything
+/// staged below it, so another account must not be able to traverse it.
 pub(super) fn staging_directory() -> Result<TempDir, ProvenanceError> {
-    Builder::new()
-        .prefix("mriya-stage-")
-        .tempdir()
+    let mut builder = Builder::new();
+    builder.prefix("mriya-stage-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir().map_err(|err| ProvenanceError::Staging {
+        message: err.to_string(),
+    })
+}
+
+/// Creates the staged root as a child of the private staging directory.
+///
+/// Nothing is written into the private parent itself. Rsync archive mode
+/// applies the source root's permissions to the directory it copies into, and
+/// an extraction writes into this child as well, so the parent keeps its
+/// `0700` mode as the privacy boundary on a shared machine.
+pub(super) fn create_staged_root(directory: &TempDir) -> Result<Utf8PathBuf, ProvenanceError> {
+    let parent = utf8_path(directory.path())?;
+    let staging = cap_std::fs_utf8::Dir::open_ambient_dir(&parent, cap_std::ambient_authority())
         .map_err(|err| ProvenanceError::Staging {
-            message: err.to_string(),
-        })
+            message: format!("could not open {parent}: {err}"),
+        })?;
+    staging
+        .create_dir(STAGED_DIRECTORY_NAME)
+        .map_err(|err| ProvenanceError::Staging {
+            message: format!("could not create the staged root: {err}"),
+        })?;
+    Ok(parent.join(STAGED_DIRECTORY_NAME))
 }

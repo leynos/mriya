@@ -4,6 +4,7 @@
 //! of these paths, and each path records the status it actually established.
 
 use super::{
+    ObservedRun,
     PairedOutcome,
     RunError,
     RunOrchestrator,
@@ -93,8 +94,21 @@ where
                     ),
                     self.clock,
                 );
+                // The workload's own exit status survives the teardown
+                // failure, so the CLI can report it beside the infrastructure
+                // error and a caller reading `exit_code()` sees the status the
+                // manifest recorded.
                 Err(RunError::Teardown {
-                    completed: None,
+                    completed: Some(Box::new(ObservedRun {
+                        output: crate::sync::RemoteCommandOutput {
+                            exit_code: Some(exit_code),
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            wrapper: crate::sync::WrapperOutcome::WorkloadFinished,
+                        },
+                        pre_stdout: None,
+                        post_stdout: None,
+                    })),
                     source,
                 })
             }

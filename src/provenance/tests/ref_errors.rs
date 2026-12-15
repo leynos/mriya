@@ -1,7 +1,11 @@
 //! Scripted failure paths for ref staging.
 
 use super::{temp_dir, utf8};
-use crate::{provenance::stage_ref, test_support::ScriptedRunner};
+use crate::{
+    provenance::{ProvenanceError, stage_ref},
+    sync::SyncError,
+    test_support::ScriptedRunner,
+};
 
 /// One failing step and the error text that identifies it.
 struct FailureCase {
@@ -46,6 +50,57 @@ impl FailureCase {
 
 /// A commit answer the runner can return before extraction begins.
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567\n";
+
+/// A staging step stopped at the attempt's declared lifetime must stay typed.
+///
+/// The recorded outcome is an expiry rather than a failure, which only holds
+/// while `ProvenanceError::Sync(DeadlineExceeded)` survives ref staging. An
+/// archive error would classify the same stop as `failed`.
+#[test]
+fn a_deadline_stopped_archive_step_keeps_its_typed_expiry() {
+    let repo = temp_dir();
+    let repo_path = utf8(&repo);
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(0), format!("{repo_path}\n"), String::new());
+    runner.push_output(Some(0), COMMIT, String::new());
+    runner.push_success();
+    runner.push_error(SyncError::DeadlineExceeded {
+        program: String::from("git"),
+        stop_note: String::new(),
+    });
+
+    let result = stage_ref(&repo_path, "HEAD", &runner);
+
+    assert!(
+        matches!(
+            result,
+            Err(ProvenanceError::Sync(SyncError::DeadlineExceeded { .. }))
+        ),
+        "a stopped archive step must stay an expiry, got: {result:?}"
+    );
+}
+
+/// An ordinary archive failure is still classified as a failure.
+#[test]
+fn an_ordinary_archive_failure_is_not_an_expiry() {
+    let repo = temp_dir();
+    let repo_path = utf8(&repo);
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(0), format!("{repo_path}\n"), String::new());
+    runner.push_output(Some(0), COMMIT, String::new());
+    runner.push_success();
+    runner.push_error(SyncError::Spawn {
+        program: String::from("git"),
+        message: String::from("no such file"),
+    });
+
+    let result = stage_ref(&repo_path, "HEAD", &runner);
+
+    assert!(
+        matches!(result, Err(ProvenanceError::Archive { .. })),
+        "an ordinary start failure must remain an archive error, got: {result:?}"
+    );
+}
 
 #[test]
 fn a_ref_staging_scripted_failure_at_each_step_is_reported() {

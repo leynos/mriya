@@ -67,21 +67,31 @@ impl WrapperChannel {
         // Only the wrapper's own nonce is trusted; the status alone is not
         // enough because a workload can choose any status it likes. An
         // unbounded channel has no markers, and an empty needle must never
-        // match every result.
-        if !self.failure_marker.is_empty() && stderr.contains(&self.failure_marker) {
+        // match every result. A marker must occupy a whole line, because a
+        // workload can echo its ancestor's arguments (which contain the
+        // nonce) without ever reaching the wrapper's own exit path.
+        if contains_marker_line(stderr, &self.failure_marker) {
             return crate::sync::WrapperOutcome::WrapperFailed;
         }
         if code != Some(WRAPPER_TIMEOUT_EXIT_STATUS) {
             return crate::sync::WrapperOutcome::WorkloadFinished;
         }
-        if self.deadline_marker.is_empty() {
-            return crate::sync::WrapperOutcome::WorkloadFinished;
-        }
-        if stderr.contains(&self.deadline_marker) {
+        if contains_marker_line(stderr, &self.deadline_marker) {
             return crate::sync::WrapperOutcome::DeadlineExceeded;
         }
         crate::sync::WrapperOutcome::WorkloadFinished
     }
+}
+
+/// Returns whether `stderr` carries `marker` as a complete line.
+///
+/// The wrapper prints each marker as its own line, so a whole-line match
+/// distinguishes the wrapper's channel from workload output that merely quotes
+/// the marker, for example by printing an ancestor's command arguments. An
+/// empty marker never matches, so an unbounded channel reports no marker at
+/// all.
+fn contains_marker_line(stderr: &str, marker: &str) -> bool {
+    !marker.is_empty() && stderr.lines().any(|line| line == marker)
 }
 
 /// The exit status reported when the wrapper itself could not run the workload.
@@ -182,7 +192,7 @@ fn bounded_command_inner(command: &str, deadline: Instant, markers: &MarkerPair<
         .unwrap_or(Duration::ZERO);
     if remaining.is_zero() {
         return format!(
-            "printf '%s\n' '{deadline_marker}' >&2; exit {WRAPPER_TIMEOUT_EXIT_STATUS}"
+            "printf '\n%s\n' '{deadline_marker}' >&2; exit {WRAPPER_TIMEOUT_EXIT_STATUS}"
         );
     }
     let (timer, timeout) = timeout_invocation(remaining);
@@ -195,7 +205,7 @@ fn bounded_command_inner(command: &str, deadline: Instant, markers: &MarkerPair<
     // text masquerade as a deadline stop.
     format!(
         concat!(
-            "__mriya_dir=$(mktemp -d) || {{ printf '%s\\n' '{failure}' >&2; exit {failure_status}; }}; ",
+            "__mriya_dir=$(mktemp -d) || {{ printf '\\n%s\\n' '{failure}' >&2; exit {failure_status}; }}; ",
             "__mriya_marker=\"$__mriya_dir/status\"; __mriya_pg=\"$__mriya_dir/pgid\"; ",
             "__mriya_timer=\"$__mriya_dir/timer\"; ",
             "( __mriya_sleep=; ",
@@ -221,9 +231,9 @@ fn bounded_command_inner(command: &str, deadline: Instant, markers: &MarkerPair<
             "rm -rf \"$__mriya_dir\"; ",
             "if [ \"$__mriya_wrapper\" = 124 ] || ",
             "{{ [ \"$__mriya_wrapper\" = 137 ] && [ \"$__mriya_fired\" -eq 1 ]; }}; then ",
-            "printf '%s\\n' '{marker}' >&2; exit {timeout_status}; fi; ",
+            "printf '\\n%s\\n' '{marker}' >&2; exit {timeout_status}; fi; ",
             "case \"$__mriya_wrapper\" in ",
-            "125|126|127) printf '%s\\n' '{failure}' >&2; exit {failure_status};; ",
+            "125|126|127) printf '\\n%s\\n' '{failure}' >&2; exit {failure_status};; ",
             "*) exit \"$__mriya_wrapper\";; esac"
         ),
         failure = failure_marker,

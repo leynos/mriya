@@ -286,6 +286,8 @@ comparison. Set the root-level key in `mriya.toml`, or through
 `SCW_MAX_LIFETIME_MINUTES`, or override it for one invocation with
 `--max-lifetime-minutes`:
 
+<!-- tested-example: users-lifetime-max-minutes -->
+
 ```toml
 max_lifetime_minutes = 60
 ```

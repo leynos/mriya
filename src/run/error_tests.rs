@@ -193,3 +193,18 @@ fn every_sync_error_has_a_manifest_safe_description() {
         assert!(!description.contains("secret"), "{description}");
     }
 }
+
+/// A stop whose teardown also failed must not copy the backend text.
+#[test]
+fn a_stop_keeps_provider_teardown_text_out_of_the_manifest() {
+    let error = RunError::<BackendError>::Expired {
+        message: String::from("during sync"),
+    }
+    .with_teardown_note(Some(&"provider api-key secret-123"));
+
+    let recorded = error.manifest_message();
+    assert!(!recorded.contains("secret-123"), "{recorded}");
+    assert!(recorded.contains("during sync"), "{recorded}");
+    // The operator's own diagnostic keeps the detail.
+    assert!(error.to_string().contains("secret-123"), "{error}");
+}

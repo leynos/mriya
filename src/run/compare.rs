@@ -32,7 +32,6 @@ use super::{
         validate_deadlines,
     },
     compare_teardown::ComparisonTarget,
-    probe_host,
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -140,9 +139,7 @@ where
             .and_then(|()| {
                 validate_deadlines(
                     self.syncer.command_deadline(),
-                    self.gate
-                        .deadline()
-                        .or_else(|| request_deadline(spec.request).ok().flatten()),
+                    self.comparison_deadline(spec.request),
                 )
             });
         if let Err(err) = validation {
@@ -212,7 +209,11 @@ where
                 .await;
             return Err(stop.into_error(message));
         }
-        recorder.record_host(&probe_host(&self.syncer, &networking));
+        recorder.record_host(&crate::sync::probe_host_with_env(
+            &self.syncer,
+            &networking,
+            self.env.as_ref(),
+        ));
         Ok((handle, networking))
     }
 
@@ -236,10 +237,7 @@ where
                     )
                     .await);
             }
-            let deadline = self
-                .gate
-                .deadline()
-                .or_else(|| request_deadline(spec.request).ok().flatten());
+            let deadline = self.comparison_deadline(spec.request);
             let invocation = PairedInvocation {
                 resources: *resources,
                 remote_command: spec.remote_command,
@@ -336,6 +334,19 @@ where
             InvocationExecution { result, wrapper },
         )
         .await
+    }
+
+    /// Returns the absolute deadline the comparison is bound by, if any.
+    ///
+    /// The gate owns cancellation and the configured deadline; the request's
+    /// expiry is the fallback for a caller that built the orchestrator without
+    /// a gate. Both the schedule and each arm transfer use this one value, so
+    /// a transfer can never be admitted under a later bound than the one the
+    /// schedule stops at.
+    pub(super) fn comparison_deadline(&self, request: &InstanceRequest) -> Option<Instant> {
+        self.gate
+            .deadline()
+            .or_else(|| request_deadline(request).ok().flatten())
     }
 
     /// Returns why the comparison should stop now, if it should.

@@ -146,7 +146,7 @@ fn join_bounded(
         }
         let now = Instant::now();
         if now >= limit {
-            return detach_forwarder(handle, wait);
+            return detach_forwarder(handle, wait, limit);
         }
         thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
     }
@@ -155,14 +155,19 @@ fn join_bounded(
 /// Detaches a forwarder that outlived its deadline and reports the overrun.
 ///
 /// The child has already been reaped by the bounded wait, so the group is
-/// never signalled here. A forwarder that finishes inside the cleanup grace
-/// leaves no survivor note; one that is still running is detached, and the
-/// note reports that a descendant may hold the pipe.
+/// never signalled here. A forwarder that finished before `limit` is still
+/// accepted, matching the bounded join: the pipe was not held open past the
+/// bound even though this thread only observed the completion during the
+/// cleanup grace. A forwarder that finishes inside that grace after the
+/// deadline leaves no survivor note; one that is still running is detached,
+/// and the note reports that a descendant may hold the pipe.
 fn detach_forwarder(
     handle: thread::JoinHandle<Result<Forwarded, SyncError>>,
     wait: &ForwarderWait<'_>,
+    limit: Instant,
 ) -> Result<String, SyncError> {
     let stop_note = match wait_for_forwarder(handle, wait)? {
+        Some(forwarded) if forwarded.finished_at < limit => return Ok(forwarded.text),
         Some(_) => String::new(),
         None => String::from(" (output forwarder did not finish; a descendant may remain alive)"),
     };
@@ -290,10 +295,39 @@ pub(super) const DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 pub(super) const FORWARDER_CLEANUP_GRACE: Duration = Duration::from_secs(1);
 
 /// Command runner that streams subprocess stdout/stderr while capturing them.
-#[derive(Clone, Debug, Default)]
-pub struct StreamingCommandRunner;
+///
+/// A bounded child is isolated into its own process group by default, so the
+/// deadline can stop every descendant. Isolation takes the child out of the
+/// terminal's foreground group, though, so an interactive SSH session that
+/// reads `/dev/tty` is stopped with `SIGTTIN`. A caller that allows
+/// interactive authentication disables isolation and keeps only the
+/// direct-child bound.
+#[derive(Clone, Debug)]
+pub struct StreamingCommandRunner {
+    /// Whether a bounded child is placed in its own process group.
+    isolate_process_group: bool,
+}
+
+impl Default for StreamingCommandRunner {
+    fn default() -> Self {
+        Self {
+            isolate_process_group: true,
+        }
+    }
+}
 
 impl StreamingCommandRunner {
+    /// Returns a runner that keeps bounded children in the foreground group.
+    ///
+    /// Use this for a caller that may need to authenticate interactively, such
+    /// as an `mriya init` probe while `ssh_batch_mode` is off.
+    #[must_use]
+    pub const fn without_process_group_isolation() -> Self {
+        Self {
+            isolate_process_group: false,
+        }
+    }
+
     /// Runs one child under the supplied stream options.
     fn execute(
         program: &str,
@@ -305,6 +339,7 @@ impl StreamingCommandRunner {
 
     /// Builds the options for one call, isolating the group only when bounded.
     const fn options<'a>(
+        &self,
         deadline: Option<Instant>,
         forward: bool,
         removed: &'a [&'a str],
@@ -313,14 +348,14 @@ impl StreamingCommandRunner {
             deadline,
             forward,
             removed_env: removed,
-            isolate_process_group: deadline.is_some(),
+            isolate_process_group: deadline.is_some() && self.isolate_process_group,
         }
     }
 }
 
 impl CommandRunner for StreamingCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, Self::options(None, true, &[]))
+        Self::execute(program, args, self.options(None, true, &[]))
     }
 
     /// Runs the command without forwarding either stream.
@@ -329,7 +364,7 @@ impl CommandRunner for StreamingCommandRunner {
     /// override keeps the same streaming capture machinery while staying
     /// quiet.
     fn run_captured(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, Self::options(None, false, &[]))
+        Self::execute(program, args, self.options(None, false, &[]))
     }
 
     fn run_with_env(
@@ -338,7 +373,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, Self::options(None, true, removed))
+        Self::execute(program, args, self.options(None, true, removed))
     }
 
     fn run_captured_with_env(
@@ -347,7 +382,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         removed: &[&str],
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, Self::options(None, false, removed))
+        Self::execute(program, args, self.options(None, false, removed))
     }
 
     fn run_until(
@@ -356,7 +391,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, Self::options(Some(deadline), true, &[]))
+        Self::execute(program, args, self.options(Some(deadline), true, &[]))
     }
 
     fn run_captured_until(
@@ -365,6 +400,6 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        Self::execute(program, args, Self::options(Some(deadline), false, &[]))
+        Self::execute(program, args, self.options(Some(deadline), false, &[]))
     }
 }

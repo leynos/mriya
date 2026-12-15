@@ -195,9 +195,25 @@ where
             let destination = self
                 .syncer
                 .arm_destination_for(resources.networking, &arm.name);
+            // Each transfer is bounded by the comparison's own deadline, so a
+            // transfer that starts just before the limit cannot run on into
+            // teardown after the declared lifetime has ended. A comparison
+            // without a deadline transfers unbounded, as it always did.
+            let transfer = |limit: Option<std::time::Instant>| match limit {
+                Some(limit) => self.syncer.sync_exact_with_env_until(
+                    arm.source.root(),
+                    &destination,
+                    self.env.as_ref(),
+                    limit,
+                ),
+                None => self.syncer.sync_exact_with_env(
+                    arm.source.root(),
+                    &destination,
+                    self.env.as_ref(),
+                ),
+            };
             let synced = self.observe_sync(PhaseKind::Sync, || {
-                self.syncer
-                    .sync_exact_with_env(arm.source.root(), &destination, self.env.as_ref())
+                transfer(self.comparison_deadline(resources.request))
             });
             if let Err(err) = synced {
                 let message = self
@@ -259,7 +275,7 @@ where
             user = user
         );
         self.syncer
-            .run_remote_raw(resources.networking, &command)
+            .run_remote_raw_with_env(resources.networking, &command, self.env.as_ref())
             .map(|_| ())
     }
     /// Builds the wrapper channel for one arm invocation.

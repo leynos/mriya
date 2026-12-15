@@ -98,6 +98,11 @@ fn describe_probe_error(err: &crate::sync::SyncError) -> String {
         crate::sync::SyncError::HomeUnavailable { .. } => String::from(
             "cannot expand the SSH identity file: HOME is unavailable or not valid UTF-8",
         ),
+        // A spawn failure names the configured `ssh_bin` path, which is not
+        // part of the run's identity. Keep the OS message and drop the path.
+        crate::sync::SyncError::Spawn { message, .. } => {
+            format!("the SSH client could not be started: {message}")
+        }
         other => other.to_string(),
     }
 }

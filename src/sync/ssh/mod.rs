@@ -220,6 +220,15 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<CacheMountOutcome, SyncError> {
         let command = mount_cache_command(&self.config);
         let output = self.run_ssh(&SshCall::unbounded(networking, &command), env)?;
+        // A guest wrapper that stopped the mount at the deadline is an expiry,
+        // not a mount the volume rejected. `classify` only sees the status, so
+        // the wrapper outcome is checked first, as the `mkdir` path does.
+        if output.wrapper == crate::sync::WrapperOutcome::DeadlineExceeded {
+            return Err(SyncError::DeadlineExceeded {
+                program: String::from("mount"),
+                stop_note: String::new(),
+            });
+        }
         let host = networking.public_ip.to_string();
         Ok(CacheMountOutcome::classify(
             &output,

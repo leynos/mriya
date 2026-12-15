@@ -2,14 +2,23 @@
 //!
 //! The wrapper must report a deadline stop distinctly from any status the
 //! workload chose, so these tests execute the generated shell rather than
-//! matching its text.
+//! matching its text. A marker only classifies the result as a complete line,
+//! because a workload can quote the nonce mid-line by printing the process
+//! table, and the wrapper starts each marker on a fresh line so a workload's
+//! unterminated standard error cannot swallow it.
 
 use std::{
     process::Command,
     time::{Duration, Instant},
 };
 
-use crate::sync::{WRAPPER_TIMEOUT_EXIT_STATUS, WrapperChannel, WrapperOutcome, wrapper_channel};
+use crate::sync::{
+    WRAPPER_TIMEOUT_EXIT_STATUS,
+    WrapperChannel,
+    WrapperOutcome,
+    remote_command::WRAPPER_FAILURE_EXIT_STATUS,
+    wrapper_channel,
+};
 
 /// Runs one wrapper channel and returns its status, stderr and classification.
 fn run_channel(channel: &WrapperChannel) -> (Option<i32>, String, WrapperOutcome) {
@@ -65,6 +74,22 @@ fn a_workload_exit_of_the_sentinel_status_is_not_a_deadline_stop() {
     );
 
     assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
+    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
+}
+
+/// A workload that exits with the wrapper's failure status is its own result.
+///
+/// The status alone cannot identify the wrapper's exit path, so an ordinary
+/// workload keeps it; only the marker line reports a wrapper failure.
+#[test]
+fn a_workload_exit_of_the_failure_status_is_not_a_wrapper_failure() {
+    let (status, stderr, outcome) = run_wrapped(
+        &format!("exit {WRAPPER_FAILURE_EXIT_STATUS}"),
+        Duration::from_secs(30),
+    );
+
+    assert_eq!(status, Some(WRAPPER_FAILURE_EXIT_STATUS));
+    assert!(!stderr.contains("mriya: "), "{stderr}");
     assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
 }
 
@@ -187,5 +212,56 @@ fn an_expired_deadline_starts_nothing() {
 
     assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
     assert!(stderr.contains(&channel.deadline_marker), "{stderr}");
+    assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
+}
+
+/// A successful workload that quotes the failure marker mid-line is not a
+/// wrapper failure.
+///
+/// The wrapper carries its failure nonce in its own command line, so a
+/// workload that dumps the process table to stderr prints the nonce mid-line.
+/// Only a whole marker line identifies the wrapper's exit path; matching the
+/// substring would report a failure for a workload that succeeded.
+#[test]
+fn a_workload_quoting_the_failure_marker_mid_line_succeeds() {
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(30))
+        .expect("the deadline should be representable");
+    let channel = wrapper_channel("ps -eww -o args= >&2; exit 0", deadline);
+
+    let (status, stderr, outcome) = run_channel(&channel);
+
+    assert_eq!(status, Some(0));
+    assert!(
+        stderr.contains(&channel.failure_marker),
+        "the workload must quote the nonce mid-line: {stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|line| line == channel.failure_marker),
+        "no line may equal the marker: {stderr}"
+    );
+    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
+}
+
+/// A deadline marker after unterminated stderr is still recognised.
+///
+/// The workload leaves stderr without a trailing newline, then overruns its
+/// budget. The wrapper's printf must start the marker on a fresh line;
+/// otherwise the marker would be glued to the workload's text and the
+/// classification would miss the deadline stop.
+#[test]
+fn a_marker_after_an_unterminated_stderr_line_is_recognised() {
+    let deadline = Instant::now()
+        .checked_add(Duration::from_millis(300))
+        .expect("the deadline should be representable");
+    let channel = wrapper_channel("printf partial >&2; sleep 10", deadline);
+
+    let (status, stderr, outcome) = run_channel(&channel);
+
+    assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
+    assert!(
+        stderr.lines().any(|line| line == channel.deadline_marker),
+        "the deadline marker must occupy its own line: {stderr:?}"
+    );
     assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
 }

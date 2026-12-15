@@ -13,17 +13,111 @@
 //! including empty chunks and chunks larger than the forwarder's buffer, the
 //! captured text is the lossy UTF-8 decoding of the whole stream. The named
 //! cases pin the boundaries a generator is least likely to reach on demand.
+//!
+//! Detaching a forwarder is tested with a handle whose recorded completion is
+//! chosen directly, so both sides of the deadline comparison are exercised
+//! without waiting for a real pipe to close.
 
 use std::{
     collections::VecDeque,
     io::{self, Read},
+    thread,
+    time::{Duration, Instant},
 };
 
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::{collect_output, forward_stream};
+use super::{Forwarded, ForwarderWait, collect_output, detach_forwarder, forward_stream};
 use crate::sync::SyncError;
+
+/// A forwarder that finished before the deadline keeps its captured text.
+///
+/// The forwarder records its completion before the deadline, but this thread
+/// only observes it during the cleanup grace. The pipe was never held open
+/// past the bound, so discarding the capture would report a failure the
+/// deadline did not cause.
+#[test]
+fn detaching_keeps_a_completion_recorded_before_the_deadline() {
+    let recorded = Instant::now();
+    let limit = recorded + Duration::from_millis(10);
+    let handle = thread::spawn(move || {
+        // Return only after `limit`, so the completion is observed in the
+        // grace window while the recorded instant stays before the deadline.
+        thread::sleep(Duration::from_millis(50));
+        Ok(Forwarded {
+            text: String::from("captured"),
+            finished_at: recorded,
+        })
+    });
+    let wait = ForwarderWait {
+        program: "ssh",
+        stream_name: "stderr",
+        deadline: Some(limit),
+    };
+
+    let captured = detach_forwarder(handle, &wait, limit).expect("the completion is in time");
+
+    assert_eq!(captured, "captured");
+}
+
+/// A completion recorded after the deadline is still refused.
+///
+/// The forwarder finished inside the cleanup grace, so no descendant is
+/// reported as a possible survivor, but the overrun remains a deadline error.
+#[test]
+fn detaching_refuses_a_completion_recorded_after_the_deadline() {
+    let limit = Instant::now() + Duration::from_secs(10);
+    let finished_at = limit + Duration::from_secs(1);
+    let handle = thread::spawn(move || {
+        Ok(Forwarded {
+            text: String::from("late"),
+            finished_at,
+        })
+    });
+    let wait = ForwarderWait {
+        program: "ssh",
+        stream_name: "stderr",
+        deadline: Some(limit),
+    };
+
+    match detach_forwarder(handle, &wait, limit) {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
+            stop_note.is_empty(),
+            "a completion inside the grace period needs no survivor note: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
+}
+
+/// A forwarder that stays open is detached and reports the possible survivor.
+///
+/// The handle outlives the cleanup grace, so the call must return without
+/// joining it and warn that a descendant may still hold the pipe.
+#[test]
+fn detaching_reports_a_forwarder_that_stays_open() {
+    let limit = Instant::now();
+    let handle = thread::spawn(|| {
+        thread::sleep(Duration::from_secs(5));
+        Ok(Forwarded {
+            text: String::from("late"),
+            finished_at: Instant::now(),
+        })
+    });
+    let wait = ForwarderWait {
+        program: "ssh",
+        stream_name: "stderr",
+        deadline: Some(limit),
+    };
+
+    match detach_forwarder(handle, &wait, limit) {
+        Err(SyncError::DeadlineExceeded { stop_note, .. }) => assert!(
+            stop_note.contains("descendant may remain alive"),
+            "a forwarder still open must report the possible survivor: {stop_note:?}"
+        ),
+        other => panic!("expected SyncError::DeadlineExceeded, got {other:?}"),
+    }
+}
 
 /// A stdout error with an empty note keeps the stderr survivor warning.
 #[test]

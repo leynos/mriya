@@ -18,10 +18,10 @@ use super::{
     digest_tree,
     git::{REPOSITORY_ENV, resolve_commit},
     path::decode_bytes,
-    staging::{StagedTree, assemble, staging_directory},
+    staging::{StagedTree, assemble, create_staged_root, staging_directory},
     utf8_path,
 };
-use crate::sync::CommandRunner;
+use crate::sync::{CommandRunner, SyncError};
 
 /// Materializes a committed ref into a private staged tree.
 ///
@@ -54,7 +54,7 @@ pub fn stage_ref<R: CommandRunner>(
     let committed_paths = reject_gitlinks(runner, &repository_root, &commit)?;
 
     let directory = staging_directory()?;
-    let root = utf8_path(directory.path())?;
+    let root = create_staged_root(&directory)?;
     extract_archive(runner, &repository_root, &commit, &root)?;
 
     let digest = digest_tree(&root)?;
@@ -376,10 +376,15 @@ fn run_archive_tool<R: CommandRunner>(
 ) -> Result<(), ProvenanceError> {
     let output = runner
         .run_captured_with_env(step.program, step.args, step.removed_env)
-        .map_err(|err| ProvenanceError::Archive {
-            repository: step.repository.to_path_buf(),
-            commit: step.commit.to_owned(),
-            message: format!("{} could not start: {err}", step.operation),
+        .map_err(|err| match err {
+            // A step stopped at the declared lifetime is an expiry, so the
+            // typed error must survive for the recorded outcome.
+            SyncError::DeadlineExceeded { .. } => ProvenanceError::Sync(err),
+            other => ProvenanceError::Archive {
+                repository: step.repository.to_path_buf(),
+                commit: step.commit.to_owned(),
+                message: format!("{} could not start: {other}", step.operation),
+            },
         })?;
     if output.is_success() {
         return Ok(());
