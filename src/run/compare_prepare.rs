@@ -37,24 +37,53 @@ where
     ) -> Result<(), RunError<B::Error>> {
         self.check_paired_gate(resources, recorder, "before mounting the cache")
             .await?;
-        if let Err(err) = self.mount_volume_if_needed(resources.networking, request) {
-            return Err(self.fail_paired(resources, err, recorder).await);
-        }
+        self.or_fail_paired(
+            resources,
+            recorder,
+            self.mount_volume_if_needed(resources.networking, request),
+        )
+        .await?;
         self.check_paired_gate(resources, recorder, "before preparing arm targets")
             .await?;
         self.prepare_targets_or_destroy(resources, recorder).await?;
+        self.transfer_and_wait(request, resources, recorder).await
+    }
+
+    /// Transfers both arms and waits for cloud-init.
+    ///
+    /// Split from [`RunOrchestrator::prepare_paired`] so the gate-checked
+    /// phases read as two short sequences rather than one long one.
+    async fn transfer_and_wait(
+        &self,
+        request: &InstanceRequest,
+        resources: &PairedResources<'_>,
+        recorder: &mut RunRecorder<'_>,
+    ) -> Result<(), RunError<B::Error>> {
         self.check_paired_gate(resources, recorder, "before transferring the arms")
             .await?;
         self.sync_paired_arms(resources, recorder).await?;
         self.check_paired_gate(resources, recorder, "before the cloud-init wait")
             .await?;
-        if let Err(err) = self
-            .wait_for_paired_cloud_init(request, resources.networking)
-            .await
-        {
-            return Err(self.fail_paired(resources, err, recorder).await);
+        self.or_fail_paired(
+            resources,
+            recorder,
+            self.wait_for_paired_cloud_init(request, resources.networking)
+                .await,
+        )
+        .await
+    }
+
+    /// Tears down before returning `result`'s failure, or passes success on.
+    async fn or_fail_paired(
+        &self,
+        resources: &PairedResources<'_>,
+        recorder: &mut RunRecorder<'_>,
+        result: Result<(), RunError<B::Error>>,
+    ) -> Result<(), RunError<B::Error>> {
+        match result {
+            Ok(()) => Ok(()),
+            Err(err) => Err(self.fail_paired(resources, err, recorder).await),
         }
-        Ok(())
     }
 
     /// Tears the instance down after a failed preparation step.
