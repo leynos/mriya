@@ -7,13 +7,15 @@ use std::{
 
 use rstest::rstest;
 
-use super::{JournalDir, journal_dir, scope, write_file};
+use super::{JournalDir, age_lock, journal_dir, scope, write_file};
 use crate::ownership::{AllocationScope, AllocationTag, LedgerSink};
 
 #[rstest]
 fn a_persisted_journal_records_its_owner(journal_dir: JournalDir, scope: AllocationScope) {
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let ledger = crate::ownership::ResourceLedger::with_tag(
         scope,
         tag,
@@ -78,7 +80,9 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
     )
     .expect("the journal directory must be created");
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let record = crate::recovery::JournalRecord {
         version: crate::recovery::JOURNAL_VERSION,
         allocation: tag,
@@ -113,7 +117,9 @@ fn an_abandoned_claim_is_reclaimed(
     scope: AllocationScope,
 ) -> Result<(), String> {
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let ledger = crate::ownership::ResourceLedger::with_tag(
         scope,
         tag,
@@ -137,7 +143,7 @@ fn an_abandoned_claim_is_reclaimed(
 
     let claim = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?;
 
     if claim.is_none() {
@@ -165,49 +171,7 @@ fn journal_in(dir: &JournalDir) -> Result<crate::recovery::RecoveryJournal, Stri
     Dir::create_ambient_dir_all(dir.store.root(), ambient_authority())
         .map_err(|error| format!("the journal directory must be created: {error}"))?;
     let tag = AllocationTag::generate();
-    Ok(dir.store.handle(&tag))
-}
-
-/// Sets the lock file's modification time to `age` before now.
-///
-/// The reclaimer judges a malformed body by its mtime, so a test must be able
-/// to age the file without waiting for the grace period to pass. Setting times
-/// needs a platform call the processing crate does not otherwise expose, and
-/// this suite only runs on Unix hosts.
-#[cfg(unix)]
-fn age_lock(lock: &camino::Utf8Path, age: std::time::Duration) -> Result<(), String> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    use cap_std::{ambient_authority, fs_utf8::Dir};
-
-    let parent = lock
-        .parent()
-        .ok_or_else(|| String::from("the lock has a parent"))?;
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|now| now.checked_sub(age))
-        .ok_or_else(|| String::from("the aged time must be representable"))?
-        .as_secs();
-    let stamp =
-        i64::try_from(seconds).map_err(|_| String::from("the aged time must fit a timestamp"))?;
-    let times = rustix::fs::Timestamps {
-        last_access: rustix::fs::Timespec {
-            tv_sec: stamp,
-            tv_nsec: 0,
-        },
-        last_modification: rustix::fs::Timespec {
-            tv_sec: stamp,
-            tv_nsec: 0,
-        },
-    };
-    let dir = Dir::open_ambient_dir(parent, ambient_authority())
-        .map_err(|error| format!("the lock directory must open: {error}"))?;
-    let name = lock
-        .file_name()
-        .ok_or_else(|| String::from("the lock has a name"))?;
-    rustix::fs::utimensat(&dir, name, &times, rustix::fs::AtFlags::empty())
-        .map_err(|error| format!("the lock mtime must be set: {error}"))
+    Ok(dir.store.handle(&tag, &crate::recovery::AmbientIdentity))
 }
 
 /// An empty body is a claimant that has not written its owner yet, not proof
@@ -222,7 +186,7 @@ fn a_fresh_empty_claim_body_is_not_reclaimed(journal_dir: JournalDir) -> Result<
     write_file(&lock_path(&journal)?, "");
     let claim = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?;
     if claim.is_some() {
         return Err(String::from(
@@ -247,7 +211,7 @@ fn an_old_malformed_claim_is_reclaimed(journal_dir: JournalDir) -> Result<(), St
 
     let claim = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?;
     if claim.is_none() {
         return Err(String::from(
@@ -265,7 +229,7 @@ fn a_fresh_malformed_claim_is_not_reclaimed(journal_dir: JournalDir) -> Result<(
 
     let claim = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?;
     if claim.is_some() {
         return Err(String::from(
@@ -285,13 +249,13 @@ fn a_live_claim_is_never_displaced(journal_dir: JournalDir) -> Result<(), String
     let journal = journal_in(&journal_dir)?;
     let held = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| String::from("the first claim must be taken"))?;
 
     let second = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?;
 
     if second.is_some() {
@@ -318,7 +282,7 @@ fn an_ownerless_claim_excludes_a_second_claimant(journal_dir: JournalDir) -> Res
 
     let claim = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?;
 
     if claim.is_some() {
@@ -346,7 +310,7 @@ fn a_live_owners_claim_is_not_taken_over(journal_dir: JournalDir) -> Result<(), 
 
     let claim = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?;
 
     if claim.is_some() {
@@ -372,7 +336,7 @@ fn two_concurrent_reclaimers_never_both_hold_the_claim(
             let shared = Arc::clone(&barrier);
             workers.push(thread::spawn(move || {
                 shared.wait();
-                store.claim(&path)
+                store.claim(&path, &crate::recovery::AmbientIdentity)
             }));
         }
         let mut claims = Vec::with_capacity(2);

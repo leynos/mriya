@@ -2,7 +2,6 @@
 
 use std::time::Duration;
 
-use camino::Utf8PathBuf;
 use rstest::fixture;
 
 use super::super::{
@@ -82,8 +81,8 @@ impl crate::ownership::LedgerSink for FailingSink {
         Err(crate::ownership::LedgerPersistError::new("disk full"))
     }
 
-    fn location(&self) -> Option<Utf8PathBuf> {
-        Some(Utf8PathBuf::from("/state/mriya/runs/journal.json"))
+    fn location(&self) -> Option<crate::ownership::JournalRef> {
+        crate::ownership::JournalRef::parse("/state/mriya/runs/journal.json")
     }
 }
 

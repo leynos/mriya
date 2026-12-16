@@ -11,6 +11,7 @@
 //! confirmed absence is success, and an authentication or authorization
 //! failure is a failure, never a silent pass.
 
+mod protection;
 mod reconcile;
 
 use crate::{
@@ -21,6 +22,7 @@ use crate::{
         ScalewayBackend,
         ScalewayBackendError,
         cleanup_support::{CleanupAccumulator, DetachOutcome, DetachSet, VolumeState, owned_ids},
+        cleanup_volumes::AmbientProtection,
         lifecycle::{
             models::{Presence, ServerModel},
             records::volume_ref,
@@ -51,27 +53,7 @@ impl ScalewayBackend {
         &self,
         ledger: &ResourceLedger,
     ) -> Result<CleanupReport, CleanupFailure> {
-        let mut acc = CleanupAccumulator::new(ledger.scope().project_id);
-
-        self.reconcile_missing_server(ledger, &mut acc).await;
-        self.reconcile_missing_volume(ledger, &mut acc).await;
-
-        for server in owned_ids(ledger, ResourceKind::Server) {
-            self.clean_owned_server(&server, ledger, &mut acc).await;
-        }
-
-        self.clean_owned_volumes(ledger, &mut acc).await;
-        self.clean_owned_ips(ledger, &mut acc).await;
-        self.verify_preserved(ledger, &mut acc).await;
-
-        acc.report.warnings.extend(ledger.warnings());
-        let CleanupAccumulator {
-            report, failure, ..
-        } = acc;
-        if failure.is_empty() {
-            return Ok(report);
-        }
-        Err(failure)
+        self.cleanup_ledger_with(ledger, &AmbientProtection).await
     }
 
     /// Cleans one owned server, if the provider still has it.

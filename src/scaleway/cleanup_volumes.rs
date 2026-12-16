@@ -13,7 +13,7 @@
 //! while recovery ran is promoted to retained instead of deleted.
 
 use crate::{
-    config_store::{ConfigStore, ConfigStoreError, ConfigWriter},
+    config_store::{ConfigStore, ConfigStoreError, ConfigWriter, VolumeConfigLock},
     init_composition::VOLUME_ID_ENV_VAR,
     ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::{
@@ -23,28 +23,85 @@ use crate::{
     },
 };
 
+/// Guard and cache lookup that protect an owned volume from deletion.
+///
+/// Both facts are read through this port so a test can hold the guard or
+/// report the configured cache without touching the process environment or a
+/// real configuration file. Production uses [`AmbientProtection`].
+pub(super) trait VolumeProtection {
+    /// Takes the guard that serializes configuration writes with deletion.
+    ///
+    /// # Errors
+    ///
+    /// Returns the configuration-store failure that prevented the guard from
+    /// being taken.
+    fn lock(&self) -> Result<VolumeConfigLock, ConfigStoreError>;
+
+    /// Returns the cache volume the run would select right now.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable message when the configured value cannot be
+    /// read, because falling back could delete the volume it names.
+    fn effective_volume_id(&self) -> Result<Option<String>, String>;
+}
+
+/// Production protection: the process environment and the discovered file.
+pub(super) struct AmbientProtection;
+
+/// One owned volume, the ledger that records it, and the protection that
+/// guards it.
+///
+/// The three travel together through the deletion helpers, so a helper's
+/// signature stays short and a caller cannot pass a resource with the wrong
+/// ledger.
+struct VolumeTarget<'a, P: VolumeProtection> {
+    /// Volume being deleted.
+    resource: &'a ResourceRef,
+    /// Ledger that receives a promotion when the volume is configured.
+    ledger: &'a ResourceLedger,
+    /// Guard and cache lookup protecting the volume.
+    protection: &'a P,
+}
+
+impl VolumeProtection for AmbientProtection {
+    fn lock(&self) -> Result<VolumeConfigLock, ConfigStoreError> {
+        ConfigStore::new().lock_volume_config()
+    }
+
+    fn effective_volume_id(&self) -> Result<Option<String>, String> { selected_volume_id() }
+}
+
 impl ScalewayBackend {
     /// Deletes every owned volume, waiting for block volumes to leave use.
     pub(super) async fn clean_owned_volumes(
         &self,
         ledger: &ResourceLedger,
         acc: &mut CleanupAccumulator,
+        protection: &impl VolumeProtection,
     ) {
         let volumes = owned_ids(ledger, ResourceKind::InstanceVolume)
             .into_iter()
             .chain(owned_ids(ledger, ResourceKind::BlockVolume));
         for resource in volumes {
-            self.delete_owned_volume(&resource, ledger, acc).await;
+            let target = VolumeTarget {
+                resource: &resource,
+                ledger,
+                protection,
+            };
+            self.delete_owned_volume(target, acc).await;
         }
     }
 
     /// Deletes one owned volume and verifies its absence.
     async fn delete_owned_volume(
         &self,
-        resource: &ResourceRef,
-        ledger: &ResourceLedger,
+        target: VolumeTarget<'_, impl VolumeProtection>,
         acc: &mut CleanupAccumulator,
     ) {
+        let resource = target.resource;
+        // `ledger` and `protection` stay in `target`, which is handed to the
+        // delete step unchanged rather than re-listed here.
         match self.volume_state(resource, &acc.project_id).await {
             Ok(VolumeState::Absent) => acc.removed(resource.clone()),
             // A block volume released with its server can take a moment to
@@ -56,7 +113,7 @@ impl ScalewayBackend {
                     acc.add(resource.clone(), error.to_string());
                     return;
                 }
-                self.delete_and_verify_volume(resource, ledger, acc).await;
+                self.delete_and_verify_volume(target, acc).await;
             }
             Ok(VolumeState::AttachedTo(server)) => {
                 acc.add(
@@ -71,7 +128,7 @@ impl ScalewayBackend {
                     acc.add(resource.clone(), error.to_string());
                     return;
                 }
-                self.delete_and_verify_volume(resource, ledger, acc).await;
+                self.delete_and_verify_volume(target, acc).await;
             }
             Err(error) => acc.add(resource.clone(), error.to_string()),
         }
@@ -85,11 +142,15 @@ impl ScalewayBackend {
     /// check or waits until the request was sent.
     async fn delete_and_verify_volume(
         &self,
-        resource: &ResourceRef,
-        ledger: &ResourceLedger,
+        target: VolumeTarget<'_, impl VolumeProtection>,
         acc: &mut CleanupAccumulator,
     ) {
-        let guard = match ConfigStore::new().lock_volume_config() {
+        let VolumeTarget {
+            resource,
+            ledger,
+            protection,
+        } = target;
+        let guard = match protection.lock() {
             Ok(guard) => guard,
             Err(error) => {
                 acc.add(
@@ -99,7 +160,7 @@ impl ScalewayBackend {
                 return;
             }
         };
-        match effective_volume_id() {
+        match protection.effective_volume_id() {
             Ok(Some(configured)) if configured.trim() == resource.id().trim() => {
                 // The operator configured this volume while cleanup ran, so
                 // cleanup must detach and preserve it instead of deleting it.
@@ -147,7 +208,7 @@ impl ScalewayBackend {
 /// could delete the very volume the override names. A file that cannot be read
 /// is an error for the same reason: deleting a volume that might be configured
 /// is worse than keeping it for a later recovery.
-fn effective_volume_id() -> Result<Option<String>, String> {
+fn selected_volume_id() -> Result<Option<String>, String> {
     if let Some(from_environment) = volume_id_from_environment(&mockable::DefaultEnv)? {
         return Ok(Some(from_environment));
     }

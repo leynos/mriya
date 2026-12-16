@@ -1,11 +1,13 @@
 //! Signal-driven cancellation results for the run workflow.
+//!
+//! The result carries typed data rather than instructions. A cancellation
+//! keeps a [`RecoveryHint`] when a journal survives, and the adapter that
+//! prints the result renders the hint into the wording an operator reads.
 
 use std::fmt;
 
-use camino::Utf8PathBuf;
-
-use super::error::RunCleanupFailure;
-use crate::cancel::Signal;
+use super::error::{RunCleanupFailure, render_kept_journal};
+use crate::{cancel::Signal, ownership::RecoveryHint};
 
 /// Result of a signal-driven cancellation.
 #[derive(Debug)]
@@ -17,8 +19,8 @@ where
     pub signal: Signal,
     /// Cleanup outcome, absent when cleanup completed.
     pub cleanup: Option<Box<RunCleanupFailure<BackendError>>>,
-    /// Journal that `mriya recover` can replay, when one remains.
-    pub journal: Option<Utf8PathBuf>,
+    /// Typed reason recovery is needed, when a journal remains to replay.
+    pub recovery: Option<RecoveryHint>,
     /// Non-fatal notes gathered before and during cleanup.
     pub warnings: Vec<String>,
 }
@@ -37,11 +39,11 @@ where
         if let Some(cleanup) = self.cleanup.as_deref() {
             write!(formatter, ": {cleanup}")?;
         }
-        if let Some(journal) = self.journal.as_ref() {
-            write!(
-                formatter,
-                "; run `mriya recover` to finish cleanup recorded in {journal}"
-            )?;
+        // The hint holds data, not a sentence: this renderer is the one place
+        // the operator-facing wording is produced, so the library `Display`
+        // and the CLI print the same text.
+        if let Some(RecoveryHint::JournalKept { reference }) = &self.recovery {
+            write!(formatter, "; {}", render_kept_journal(reference))?;
         }
         for warning in &self.warnings {
             write!(formatter, "; note: {warning}")?;
@@ -66,14 +68,14 @@ mod tests {
     //! Rendering and error-source behaviour of a cancellation result.
 
     use super::*;
-    use crate::run::error::RunCleanupFailure;
+    use crate::{ownership::JournalRef, run::error::RunCleanupFailure};
 
     /// A cancellation whose cleanup verified every postcondition.
     fn clean() -> RunCancellation<std::io::Error> {
         RunCancellation {
             signal: Signal::Interrupt,
             cleanup: None,
-            journal: None,
+            recovery: None,
             warnings: Vec::new(),
         }
     }
@@ -85,7 +87,7 @@ mod tests {
             output: None,
             cleanup: None,
             cleanup_verified: false,
-            journal: None,
+            recovery: None,
             interrupted: true,
             signal: Some(Signal::Interrupt),
             warnings: Vec::new(),
@@ -107,7 +109,9 @@ mod tests {
     fn a_failed_cancellation_renders_cleanup_journal_and_warnings() {
         let mut cancelled = clean();
         cancelled.cleanup = Some(Box::new(failed_cleanup()));
-        cancelled.journal = Some(Utf8PathBuf::from("/tmp/journal.json"));
+        cancelled.recovery = Some(RecoveryHint::journal_kept(
+            JournalRef::parse("/tmp/journal.json").expect("the test reference is non-blank"),
+        ));
         cancelled
             .warnings
             .push(String::from("cache release failed"));

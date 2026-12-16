@@ -132,7 +132,7 @@ fn a_cancelled_run_settles_the_journal_only_when_safe(
     );
 
     let InitError::Cancelled {
-        message, journal, ..
+        message, recovery, ..
     } = &error
     else {
         panic!("a completed cleanup must report a cancellation: {error:?}");
@@ -143,12 +143,25 @@ fn a_cancelled_run_settles_the_journal_only_when_safe(
             "`{fragment}` must appear in: {message}"
         );
     }
-    let path = ledger.journal_path().expect("the ledger is journal-backed");
+    let path = journal_path(&ledger);
     if keeps_journal {
-        assert_eq!(journal.as_ref(), Some(&path), "{message}");
+        assert!(recovery.is_some(), "{message}");
         assert!(path.exists(), "the journal must remain on disk: {message}");
     } else {
-        assert!(journal.is_none(), "{message}");
+        assert!(recovery.is_none(), "{message}");
         assert!(!path.exists(), "the journal must be removed: {message}");
     }
+}
+
+/// Resolves the ledger's journal reference to its on-disk path.
+///
+/// The domain exposes only an opaque reference; the fixture's sink is the
+/// file-backed journal, so the reference is the path text it was built from.
+fn journal_path(ledger: &crate::ownership::ResourceLedger) -> camino::Utf8PathBuf {
+    camino::Utf8PathBuf::from(
+        ledger
+            .journal_path()
+            .expect("the ledger is journal-backed")
+            .as_str(),
+    )
 }

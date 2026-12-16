@@ -17,7 +17,14 @@ use crate::{
     cleanup::CleanupFailure,
     config_store::ConfigStoreError,
     init::{InitOrchestrator, InitRequest, VolumeIdSource},
-    ownership::{AllocationTag, LedgerEntry, LedgerPersistError, LedgerSink, LedgerSnapshot},
+    ownership::{
+        AllocationTag,
+        JournalRef,
+        LedgerEntry,
+        LedgerPersistError,
+        LedgerSink,
+        LedgerSnapshot,
+    },
     sync::{SyncConfig, Syncer},
     test_support::ScriptedRunner,
     volume::VolumeRequest,
@@ -263,9 +270,7 @@ impl LedgerSink for FailingSink {
         Err(LedgerPersistError::new("disk full"))
     }
 
-    fn location(&self) -> Option<Utf8PathBuf> {
-        Some(Utf8PathBuf::from("/state/mriya/runs/journal.json"))
-    }
+    fn location(&self) -> Option<JournalRef> { JournalRef::parse("/state/mriya/runs/journal.json") }
 }
 
 pub(crate) fn request() -> InitRequest {
@@ -326,7 +331,7 @@ pub(crate) fn ledger_with_journal() -> (tempfile::TempDir, ResourceLedger) {
         .join("runs");
     let store = crate::recovery::JournalStore::at_root(root);
     let tag = AllocationTag::generate();
-    let journal = store.handle(&tag);
+    let journal = store.handle(&tag, &crate::recovery::AmbientIdentity);
     let sink: Arc<dyn LedgerSink> = Arc::new(journal);
     let ledger = ResourceLedger::with_tag(
         crate::ownership::AllocationScope::new("fr-par-1", "project"),

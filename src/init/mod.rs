@@ -51,6 +51,8 @@ pub use error::{InitConfigError, InitError, InitErrorKind, InitRequestError};
 
 mod outcome;
 
+pub use outcome::{InitRecovery, render_init_recovery};
+
 mod request;
 pub use request::{InitRequest, InitRequestInputs, VolumeIdSource};
 

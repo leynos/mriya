@@ -204,7 +204,7 @@ fn a_failure_after_a_retained_volume_keeps_the_journal() {
     let rendered = error.to_string();
     assert!(rendered.contains("retained"), "{rendered}");
     assert!(rendered.contains("not configured"), "{rendered}");
-    let path = ledger.journal_path().expect("the ledger is journal-backed");
+    let path = journal_path(&ledger);
     assert!(
         path.exists(),
         "the journal must remain for the retained volume"
@@ -230,7 +230,7 @@ fn a_failure_after_a_verified_deletion_removes_the_journal() {
 
     let rendered = error.to_string();
     assert!(rendered.contains("was deleted"), "{rendered}");
-    let path = ledger.journal_path().expect("the ledger is journal-backed");
+    let path = journal_path(&ledger);
     assert!(
         !path.exists(),
         "a verified deletion leaves no journal to replay"
@@ -286,4 +286,17 @@ fn completed_cleanup_warnings_survive_the_failure(#[case] has_volume: bool) {
         rendered.contains("note: the journal could not be rewritten"),
         "the cleanup warning must reach the diagnostic: {rendered}"
     );
+}
+
+/// Resolves the ledger's journal reference to its on-disk path.
+///
+/// The domain exposes only an opaque reference; the fixture's sink is the
+/// file-backed journal, so the reference is the path text it was built from.
+fn journal_path(ledger: &ResourceLedger) -> camino::Utf8PathBuf {
+    camino::Utf8PathBuf::from(
+        ledger
+            .journal_path()
+            .expect("the ledger is journal-backed")
+            .as_str(),
+    )
 }

@@ -21,6 +21,9 @@ use crate::{
         ResourceLedger,
         ResourceRef,
         StorageFamily,
+        VolumeRole,
+        classify_unrecorded_ip,
+        classify_unrecorded_volume,
     },
     scaleway::{
         ScalewayBackend,
@@ -141,7 +144,11 @@ impl ScalewayBackend {
         if recorded_volume(ledger, &volume.id).is_some() {
             return Ok(());
         }
-        let is_root = index == "0";
+        // The adapter supplies the provider facts — which slot the volume
+        // occupies and whether it is the allocation's root — and the domain
+        // policy decides the disposition.
+        let role = volume_role(index);
+        let is_root = role == VolumeRole::AllocationRoot;
         let resource = if is_root {
             let family = self.volume_family(zone, volume).await?;
             ResourceRef::new(root_kind(family), volume.id.as_str(), zone)
@@ -149,11 +156,7 @@ impl ScalewayBackend {
         } else {
             volume_ref(volume, zone)
         };
-        let disposition = if is_root {
-            Disposition::Owned
-        } else {
-            Disposition::Borrowed
-        };
+        let disposition = classify_unrecorded_volume(role, is_root);
         ledger
             .record_durable(resource, disposition)
             .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))
@@ -188,13 +191,9 @@ fn record_unrecorded_ips(
         if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
             continue;
         }
-        // A dynamic address was allocated with the run's server; a static one
-        // may have been attached later from the user's pool.
-        let disposition = if ip.dynamic {
-            Disposition::Owned
-        } else {
-            Disposition::Borrowed
-        };
+        // The adapter supplies the provider facts; the domain policy decides
+        // whether a dynamic address attached to this run's server is owned.
+        let disposition = classify_unrecorded_ip(ip.dynamic, true);
         ledger
             .record_durable(
                 ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
@@ -203,6 +202,19 @@ fn record_unrecorded_ips(
             .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))?;
     }
     Ok(())
+}
+
+/// Translates a provider attachment index into a volume role.
+///
+/// The Instances API reports the boot volume at index `"0"`; every other
+/// index is an additional attachment. This mapping is the adapter's whole
+/// contribution to the ownership decision.
+fn volume_role(index: &str) -> VolumeRole {
+    if index == "0" {
+        VolumeRole::AllocationRoot
+    } else {
+        VolumeRole::Additional
+    }
 }
 
 /// Returns the disposition recorded for an attached volume.

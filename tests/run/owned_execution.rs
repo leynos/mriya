@@ -137,7 +137,7 @@ fn journal_ledger(
         .expect("the sandbox path should be UTF-8");
     let store = mriya::JournalStore::at_root(root);
     let tag = mriya::AllocationTag::generate();
-    let journal = store.handle(&tag);
+    let journal = store.handle(&tag, &mriya::recovery::AmbientIdentity);
     let path = journal.path().to_path_buf();
     let ledger = ResourceLedger::with_tag(
         AllocationScope::new(

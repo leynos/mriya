@@ -25,7 +25,9 @@ fn the_format_marker_volume_round_trips_through_the_journal(
     scope: AllocationScope,
 ) {
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let ledger = ResourceLedger::with_tag(
         scope,
         tag,
@@ -53,7 +55,7 @@ fn the_format_marker_volume_round_trips_through_the_journal(
 
     let (record, sink) = journal_dir
         .store
-        .open(journal.path())
+        .open(journal.path(), &crate::recovery::AmbientIdentity)
         .expect("the journal must open");
     let recovered = record
         .restore_ledger(sink)

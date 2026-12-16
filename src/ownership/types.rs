@@ -137,9 +137,13 @@ impl AllocationScope {
 ///
 /// The tag is written to the provider before the first create request, so an
 /// interrupted allocation can be rediscovered from the provider's own
-/// metadata. A tag is always one filename component: it names the journal
-/// file, so a value containing a path separator would write the journal
-/// somewhere the recovery listing never scans.
+/// metadata. A tag carries no file-system meaning: an adapter that names a
+/// file after one owns the rule that makes the name safe, so this type accepts
+/// any prefix-bearing suffix and the journal adapter rejects a value it cannot
+/// use as a single filename component.
+///
+/// The tag is also a string in the journal's on-disk schema, so it keeps the
+/// `serde` conversion that renders it as exactly that string.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct AllocationTag(String);
@@ -156,14 +160,14 @@ impl AllocationTag {
 
     /// Parses a tag that carries the expected prefix and a non-empty suffix.
     ///
-    /// The value must be a single filename component: path separators and
-    /// `..` are rejected.
+    /// Only the prefix and a non-empty suffix are checked here. Whether the
+    /// suffix can name a file is the journal adapter's rule, so a tag that
+    /// survives this check is not necessarily usable as a filename.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         let trimmed = value.trim();
         let suffix = trimmed.strip_prefix(ALLOCATION_TAG_PREFIX)?;
-        let has_path_syntax = suffix.contains(['/', '\\']) || suffix == "..";
-        if suffix.is_empty() || has_path_syntax {
+        if suffix.is_empty() {
             return None;
         }
         Some(Self(trimmed.to_owned()))

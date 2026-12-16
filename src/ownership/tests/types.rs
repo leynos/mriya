@@ -62,7 +62,7 @@ fn dispositions_name_themselves_and_only_owned_is_deletable() {
 }
 
 #[test]
-fn allocation_tags_accept_one_filename_component_only() {
+fn allocation_tags_require_the_prefix_and_a_non_empty_suffix() {
     let tag = AllocationTag::parse("  mriya-alloc-abc123  ").expect("a valid tag parses");
     assert_eq!(tag.as_str(), "mriya-alloc-abc123");
     assert_eq!(tag.suffix(), "abc123");
@@ -76,13 +76,7 @@ fn allocation_tags_accept_one_filename_component_only() {
         tag
     );
 
-    for rejected in [
-        "other-abc",
-        ALLOCATION_TAG_PREFIX,
-        "mriya-alloc-a/b",
-        "mriya-alloc-a\\b",
-        "mriya-alloc-..",
-    ] {
+    for rejected in ["other-abc", ALLOCATION_TAG_PREFIX] {
         assert!(
             AllocationTag::parse(rejected).is_none(),
             "{rejected} must be rejected"
@@ -91,6 +85,21 @@ fn allocation_tags_accept_one_filename_component_only() {
     let error = AllocationTag::try_from(String::from("nope"))
         .expect_err("an unprefixed tag cannot convert");
     assert!(error.contains("invalid allocation tag"), "{error}");
+}
+
+/// A tag carrying path syntax is a domain value: the type accepts it, and the
+/// journal adapter is what refuses to use it as a filename. This case moves
+/// the rejection test to the adapter while keeping the intent visible.
+#[test]
+fn a_tag_with_path_syntax_is_a_value_the_adapter_must_sanitize() {
+    for value in ["mriya-alloc-a/b", "mriya-alloc-a\\b", "mriya-alloc-.."] {
+        let tag = AllocationTag::parse(value)
+            .unwrap_or_else(|| panic!("`{value}` is still a parseable tag"));
+        assert!(
+            !crate::recovery::JournalStore::is_safe_journal_name(&tag),
+            "`{value}` must not be a safe journal filename"
+        );
+    }
 }
 
 #[test]

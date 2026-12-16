@@ -5,7 +5,6 @@
 //! never a partial file.
 
 use std::{
-    fmt,
     io::{self, Write},
     sync::Arc,
 };
@@ -21,16 +20,17 @@ use cap_std::{
 use super::{
     APP_DIR,
     HOME_ENV,
+    IdentitySource,
     JOURNAL_EXTENSION,
     JOURNAL_VERSION,
     JournalError,
     JournalRecord,
-    ProcessIdentity,
     RUNS_DIR,
     STATE_DIR_ENV,
     XDG_STATE_HOME_ENV,
+    journal_file::RecoveryJournal,
 };
-use crate::ownership::{AllocationTag, LedgerPersistError, LedgerSink, LedgerSnapshot};
+use crate::ownership::{AllocationTag, LedgerSink};
 
 /// Directory that holds recovery journals.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,18 +69,52 @@ impl JournalStore {
     #[must_use]
     pub fn root(&self) -> &Utf8Path { self.root.as_path() }
 
+    /// Reports whether `tag` names a journal file verbatim.
+    ///
+    /// A journal file must stay inside the state directory. The ownership tag
+    /// type is provider-neutral and accepts any non-empty suffix, so the rule
+    /// that makes a suffix safe as one filename component lives here in the
+    /// adapter: the suffix must not contain a path separator and must not name
+    /// the parent directory.
+    ///
+    /// # Returns
+    ///
+    /// `true` when `tag` can be used as a filename unchanged.
+    #[must_use]
+    pub fn is_safe_journal_name(tag: &AllocationTag) -> bool {
+        let suffix = tag.suffix();
+        !suffix.is_empty() && suffix != ".." && !suffix.contains(['/', '\\'])
+    }
+
     /// Returns the journal path for `tag`.
+    ///
+    /// A tag that is not safe as a filename is percent-encoded rather than
+    /// written verbatim, so a journal can never be placed outside `root`.
+    /// Recovery reads the allocation tag from the journal's contents, so the
+    /// encoded name costs nothing on replay. Tags produced by
+    /// [`AllocationTag::generate`] are always safe and keep their exact name.
+    /// An empty suffix is encoded too, which keeps the name non-empty.
     #[must_use]
     pub fn journal_path(&self, tag: &AllocationTag) -> Utf8PathBuf {
-        self.root.join(format!("{tag}.{JOURNAL_EXTENSION}"))
+        let stem = if Self::is_safe_journal_name(tag) {
+            tag.to_string()
+        } else {
+            // Encode the whole tag so the prefix stays readable and every
+            // unsafe byte in it becomes `%XX`.
+            percent_encode(tag.as_str())
+        };
+        self.root.join(format!("{stem}.{JOURNAL_EXTENSION}"))
     }
 
     /// Builds the journal handle for `tag` without writing anything yet.
+    ///
+    /// The owner is read through `identity`, so the caller decides whether the
+    /// record describes the current process or a fixed test identity.
     #[must_use]
-    pub fn handle(&self, tag: &AllocationTag) -> RecoveryJournal {
+    pub fn handle(&self, tag: &AllocationTag, identity: &dyn IdentitySource) -> RecoveryJournal {
         RecoveryJournal {
             path: self.journal_path(tag),
-            owner: ProcessIdentity::current(),
+            owner: identity.current(),
         }
     }
 
@@ -158,6 +192,7 @@ impl JournalStore {
     /// # Parameters
     ///
     /// - `path`: journal file to read.
+    /// - `identity`: source of the owner recorded by later writes through the returned sink.
     ///
     /// # Returns
     ///
@@ -170,11 +205,12 @@ impl JournalStore {
     pub fn open(
         &self,
         path: &Utf8Path,
+        identity: &dyn IdentitySource,
     ) -> Result<(JournalRecord, Arc<dyn LedgerSink>), JournalError> {
         let record = self.load(path)?;
         let journal: Arc<dyn LedgerSink> = Arc::new(RecoveryJournal {
             path: path.to_path_buf(),
-            owner: ProcessIdentity::current(),
+            owner: identity.current(),
         });
         Ok((record, journal))
     }
@@ -204,6 +240,27 @@ impl JournalStore {
     }
 }
 
+/// Percent-encodes every byte outside the unreserved filename set.
+///
+/// Only RFC 3986 unreserved characters (`A-Z`, `a-z`, `0-9`, `-`, `.`, `_`,
+/// and `~`) pass through unchanged. A path separator, a backslash, a
+/// whitespace character, and any other byte therefore become `%XX`, so the
+/// result is always one safe filename component. Because `/` is always
+/// encoded, an encoded name can never encode to the literal text `..`.
+fn percent_encode(value: &str) -> String {
+    use std::fmt::Write as _;
+
+    value.bytes().fold(String::new(), |mut encoded, byte| {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            // Writing into a `String` cannot fail.
+            let _written = write!(encoded, "%{byte:02X}");
+        }
+        encoded
+    })
+}
+
 /// Opens the directory that contains `path`.
 fn open_parent(path: &Utf8Path) -> Result<Dir, JournalError> {
     let parent = path
@@ -230,109 +287,6 @@ pub(super) fn open_parent_if_present(path: &Utf8Path) -> Result<Option<Dir>, Jou
     }
 }
 
-/// One journal file that can persist ledger snapshots.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RecoveryJournal {
-    /// Absolute path of the journal file.
-    path: Utf8PathBuf,
-    /// Process that owns the journal.
-    owner: Option<ProcessIdentity>,
-}
-
-impl RecoveryJournal {
-    /// Returns the journal file path.
-    #[must_use]
-    pub fn path(&self) -> &Utf8Path { self.path.as_path() }
-
-    /// Removes the journal file, treating absence as success.
-    ///
-    /// # Returns
-    ///
-    /// `Ok(())` when the file is gone, including when it never existed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`JournalError::Io`] when the file exists but cannot be
-    /// removed.
-    pub fn remove(&self) -> Result<(), JournalError> {
-        let Some(dir) = open_parent_if_present(&self.path)? else {
-            return Ok(());
-        };
-        match dir.remove_file(file_name(&self.path)?) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(JournalError::io(&self.path, &err)),
-        }
-    }
-
-    /// Builds a journal handle at `path`, for error-path tests.
-    #[cfg(test)]
-    pub(super) const fn with_path_for_test(path: Utf8PathBuf) -> Self { Self { path, owner: None } }
-
-    /// Writes `contents` atomically, for error-path tests.
-    #[cfg(test)]
-    pub(super) fn write_contents_for_test(&self, contents: &str) -> Result<(), JournalError> {
-        write_atomic(&self.path, contents)
-    }
-
-    /// Serializes `record` and replaces the journal with it atomically.
-    fn write(&self, record: &JournalRecord) -> Result<(), JournalError> {
-        let rendered = serde_json::to_string_pretty(record).map_err(|err| JournalError::Parse {
-            path: self.path.clone(),
-            message: err.to_string(),
-        })?;
-        write_atomic(&self.path, &rendered)
-    }
-}
-
-impl LedgerSink for RecoveryJournal {
-    fn persist(&self, snapshot: &LedgerSnapshot) -> Result<(), LedgerPersistError> {
-        // The owner is what lets a later `mriya recover` tell a live run from
-        // an abandoned journal; omitting it would make every journal look
-        // abandoned.
-        let mut record = JournalRecord::from_snapshot(snapshot);
-        record.owner = self.owner;
-        self.write(&record)
-            .map_err(|err| LedgerPersistError::new(err.to_string()))
-    }
-
-    fn location(&self) -> Option<Utf8PathBuf> { Some(self.path.clone()) }
-
-    fn clear(&self) -> Result<(), LedgerPersistError> {
-        self.remove()
-            .map_err(|error| LedgerPersistError::new(error.to_string()))
-    }
-}
-
-impl fmt::Display for RecoveryJournal {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.path.as_str())
-    }
-}
-
-/// Returns the first variable among `names` that holds a non-blank value.
-///
-/// Only the blank check trims; the returned value keeps its original bytes, so
-/// a state directory whose name ends in a space still selects that directory.
-/// A value that is not valid UTF-8 is an error rather than a reason to search
-/// a different directory.
-fn first_non_blank(
-    env: &impl mockable::Env,
-    names: &[&'static str],
-) -> Result<Option<String>, JournalError> {
-    for name in names {
-        match env.raw(name) {
-            Ok(value) if value.trim().is_empty() => {}
-            Ok(value) => return Ok(Some(value)),
-            Err(std::env::VarError::NotPresent) => {}
-            Err(std::env::VarError::NotUnicode(_)) => {
-                return Err(JournalError::UndecodableStateDir { name });
-            }
-        }
-    }
-    Ok(None)
-}
-
 /// Returns the file name of `path`.
 pub(super) fn file_name(path: &Utf8Path) -> Result<&str, JournalError> {
     path.file_name().ok_or_else(|| JournalError::Io {
@@ -346,7 +300,7 @@ pub(super) fn file_name(path: &Utf8Path) -> Result<&str, JournalError> {
 ///
 /// The temporary file is created with mode `0600` so the journal, which names
 /// billable resources, is never readable by other users, even briefly.
-fn write_atomic(path: &Utf8Path, contents: &str) -> Result<(), JournalError> {
+pub(super) fn write_atomic(path: &Utf8Path, contents: &str) -> Result<(), JournalError> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_str().is_empty())
@@ -384,4 +338,27 @@ fn write_atomic(path: &Utf8Path, contents: &str) -> Result<(), JournalError> {
     dir.open(".")
         .and_then(|handle| handle.sync_all())
         .map_err(|err| JournalError::io(parent, &err))
+}
+
+/// Returns the first variable among `names` that holds a non-blank value.
+///
+/// Only the blank check trims; the returned value keeps its original bytes, so
+/// a state directory whose name ends in a space still selects that directory.
+/// A value that is not valid UTF-8 is an error rather than a reason to search
+/// a different directory.
+fn first_non_blank(
+    env: &impl mockable::Env,
+    names: &[&'static str],
+) -> Result<Option<String>, JournalError> {
+    for name in names {
+        match env.raw(name) {
+            Ok(value) if value.trim().is_empty() => {}
+            Ok(value) => return Ok(Some(value)),
+            Err(std::env::VarError::NotPresent) => {}
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(JournalError::UndecodableStateDir { name });
+            }
+        }
+    }
+    Ok(None)
 }

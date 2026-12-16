@@ -12,7 +12,8 @@ use mriya::{
 };
 use rstest::rstest;
 
-use super::super::{preserve_formatted_volume, retain_configured_volume};
+use super::{preserve_formatted_volume, retain_configured_volume};
+
 /// Builds an in-memory ledger in the standard test scope.
 fn ledger() -> mriya::ResourceLedger {
     mriya::ResourceLedger::in_memory(AllocationScope::new("fr-par-1", "project"))

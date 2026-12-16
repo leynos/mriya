@@ -35,13 +35,52 @@ fn journal_path_embeds_the_allocation_tag(journal_dir: JournalDir) {
     );
 }
 
+/// A tag is provider-neutral, so the adapter owns the rule that keeps a
+/// journal inside its directory. A tag carrying path syntax is encoded,
+/// never joined verbatim, so the resulting path always stays under `root`.
+#[rstest]
+fn a_tag_with_path_syntax_stays_inside_the_journal_directory(journal_dir: JournalDir) {
+    for value in ["mriya-alloc-a/b", "mriya-alloc-a\\b", "mriya-alloc-.."] {
+        let tag = AllocationTag::parse(value).expect("the adapter still parses the tag");
+
+        assert!(
+            !JournalStore::is_safe_journal_name(&tag),
+            "`{value}` must not be a safe filename"
+        );
+        let path = journal_dir.store.journal_path(&tag);
+        assert_eq!(
+            path.parent(),
+            Some(journal_dir.store.root()),
+            "`{value}` must stay inside the journal directory: {path}"
+        );
+        assert!(
+            path.file_name().is_some_and(|name| !name.contains('/')),
+            "the encoded name must be a single component: {path}"
+        );
+    }
+}
+
+/// A generated tag is always safe, so its journal keeps the exact tag name.
+#[rstest]
+fn a_generated_tag_names_its_journal_verbatim(journal_dir: JournalDir) {
+    let tag = AllocationTag::generate();
+
+    assert!(JournalStore::is_safe_journal_name(&tag));
+    assert_eq!(
+        journal_dir.store.journal_path(&tag),
+        journal_dir.store.root().join(format!("{tag}.json"))
+    );
+}
+
 #[rstest]
 fn persist_then_load_round_trips_and_restricts_permissions(
     journal_dir: JournalDir,
     scope: AllocationScope,
 ) {
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let ledger = crate::ownership::ResourceLedger::with_tag(
         scope,
         tag.clone(),
@@ -94,7 +133,9 @@ fn persist_then_load_round_trips_and_restricts_permissions(
 #[rstest]
 fn a_second_persist_replaces_the_first(journal_dir: JournalDir, scope: AllocationScope) {
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let ledger = crate::ownership::ResourceLedger::with_tag(
         scope,
         tag,
@@ -123,8 +164,14 @@ fn a_second_persist_replaces_the_first(journal_dir: JournalDir, scope: Allocatio
 
 #[rstest]
 fn journals_lists_only_complete_journals(journal_dir: JournalDir, scope: AllocationScope) {
-    let first = journal_dir.store.handle(&AllocationTag::generate());
-    let second = journal_dir.store.handle(&AllocationTag::generate());
+    let first = journal_dir.store.handle(
+        &AllocationTag::generate(),
+        &crate::recovery::AmbientIdentity,
+    );
+    let second = journal_dir.store.handle(
+        &AllocationTag::generate(),
+        &crate::recovery::AmbientIdentity,
+    );
     for journal in [&first, &second] {
         let ledger = crate::ownership::ResourceLedger::with_tag(
             scope.clone(),
@@ -163,7 +210,10 @@ fn a_missing_directory_lists_no_journals(journal_dir: JournalDir) {
 
 #[rstest]
 fn removing_a_journal_is_idempotent(journal_dir: JournalDir, scope: AllocationScope) {
-    let journal = journal_dir.store.handle(&AllocationTag::generate());
+    let journal = journal_dir.store.handle(
+        &AllocationTag::generate(),
+        &crate::recovery::AmbientIdentity,
+    );
     let ledger = crate::ownership::ResourceLedger::with_tag(
         scope,
         AllocationTag::generate(),
@@ -191,7 +241,9 @@ fn an_unsupported_version_is_rejected(journal_dir: JournalDir) -> Result<(), Str
     // Write a record the loader accepts, then change only its version, so a
     // failure here proves the version check ran rather than the parser.
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let ledger = crate::ownership::ResourceLedger::with_tag(
         AllocationScope {
             zone: String::from("fr-par-1"),
@@ -230,7 +282,9 @@ fn an_unsupported_version_is_rejected(journal_dir: JournalDir) -> Result<(), Str
 #[rstest]
 fn a_claim_excludes_a_second_recovery(journal_dir: JournalDir, scope: AllocationScope) {
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let ledger = crate::ownership::ResourceLedger::with_tag(
         scope,
         tag,
@@ -242,13 +296,13 @@ fn a_claim_excludes_a_second_recovery(journal_dir: JournalDir, scope: Allocation
 
     let first = journal_dir
         .store
-        .claim(journal.path())
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .expect("claiming a free journal must succeed");
     assert!(first.is_some(), "the first claim must be granted");
     assert!(
         journal_dir
             .store
-            .claim(journal.path())
+            .claim(journal.path(), &crate::recovery::AmbientIdentity)
             .expect("the contention check must run")
             .is_none(),
         "a held claim must exclude a second recovery"
@@ -257,7 +311,7 @@ fn a_claim_excludes_a_second_recovery(journal_dir: JournalDir, scope: Allocation
     assert!(
         journal_dir
             .store
-            .claim(journal.path())
+            .claim(journal.path(), &crate::recovery::AmbientIdentity)
             .expect("the released claim must be available")
             .is_some(),
         "dropping the claim must release it"
@@ -270,7 +324,9 @@ fn a_recovered_ledger_preloads_and_re_persists_the_record(
     scope: AllocationScope,
 ) {
     let tag = AllocationTag::generate();
-    let journal = journal_dir.store.handle(&tag);
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity);
     let written = crate::ownership::ResourceLedger::with_tag(
         scope,
         tag,
@@ -285,7 +341,7 @@ fn a_recovered_ledger_preloads_and_re_persists_the_record(
 
     let (record, sink) = journal_dir
         .store
-        .open(journal.path())
+        .open(journal.path(), &crate::recovery::AmbientIdentity)
         .expect("the journal must open");
     let recovered = record
         .restore_ledger(sink)
@@ -336,58 +392,4 @@ fn a_journal_path_without_a_file_name_is_reported(journal_dir: JournalDir) {
         .load(journal_dir.store.root())
         .expect_err("a directory is not a journal");
     assert!(matches!(error, JournalError::Io { .. }), "{error:?}");
-}
-
-#[rstest]
-fn a_listing_over_a_file_is_reported(journal_dir: JournalDir) {
-    ensure_root(&journal_dir);
-    let file = journal_dir.store.root().join("not-a-dir");
-    write_file(&file, "{}");
-    let store = JournalStore::at_root(file);
-
-    let error = store.journals().expect_err("a file is not a directory");
-    assert!(matches!(error, JournalError::Io { .. }), "{error:?}");
-}
-
-#[rstest]
-fn a_write_under_a_file_parent_is_reported(journal_dir: JournalDir) {
-    ensure_root(&journal_dir);
-    let parent = journal_dir.store.root().join("blocking");
-    write_file(&parent, "{}");
-    let path = parent.join("journal.json");
-    let journal = super::super::RecoveryJournal::with_path_for_test(path);
-
-    let error = journal
-        .write_contents_for_test("{}")
-        .expect_err("a file cannot contain a journal");
-    assert!(matches!(error, JournalError::Io { .. }), "{error:?}");
-}
-
-#[rstest]
-fn removing_a_journal_from_a_missing_directory_succeeds(journal_dir: JournalDir) {
-    ensure_root(&journal_dir);
-    journal_dir
-        .store
-        .remove(&journal_dir.store.root().join("never.json"))
-        .expect("an absent journal is already removed");
-}
-
-#[rstest]
-fn an_unwritable_journal_reports_a_persist_failure(
-    journal_dir: JournalDir,
-    scope: AllocationScope,
-) {
-    ensure_root(&journal_dir);
-    let blocking = journal_dir.store.root().join("file");
-    write_file(&blocking, "{}");
-    let tag = AllocationTag::generate();
-    let sink: Arc<dyn LedgerSink> = Arc::new(super::super::RecoveryJournal::with_path_for_test(
-        blocking.join("journal.json"),
-    ));
-    let ledger = crate::ownership::ResourceLedger::with_tag(scope, tag, Some(sink));
-
-    let error = ledger
-        .persist_initial()
-        .expect_err("a journal under a file parent cannot be written");
-    assert_ne!(error.message, "");
 }

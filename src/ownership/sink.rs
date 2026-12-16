@@ -2,10 +2,9 @@
 
 use std::fmt;
 
-use camino::Utf8PathBuf;
 use thiserror::Error;
 
-use super::{journal::LedgerSnapshot, types::ResourceKind};
+use super::{journal::LedgerSnapshot, recovery::JournalRef, types::ResourceKind};
 
 /// Failure returned by a [`LedgerSink`] when it cannot durably record a
 /// snapshot.
@@ -39,8 +38,11 @@ pub trait LedgerSink: fmt::Debug + Send + Sync {
     /// Returns [`LedgerPersistError`] when the snapshot cannot be written.
     fn persist(&self, snapshot: &LedgerSnapshot) -> Result<(), LedgerPersistError>;
 
-    /// Returns the journal path backing this sink, when it has one.
-    fn location(&self) -> Option<Utf8PathBuf> { None }
+    /// Returns the journal reference backing this sink, when it has one.
+    ///
+    /// The reference is opaque domain text: the adapter decides what it means
+    /// and how to render it, so this port carries no path type.
+    fn location(&self) -> Option<JournalRef> { None }
 
     /// Removes the durable record, called only after verified cleanup.
     ///
