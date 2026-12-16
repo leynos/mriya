@@ -13,13 +13,15 @@ use super::{
     InitError,
     InitOrchestrator,
     InitOutcome,
+    InitRecovery,
     InitRequest,
     failure::{after_unknown_volume, after_volume},
     outcome::{
         clear_journal,
         interrupted_note,
-        journal_note,
         journal_residue_note,
+        recovery_hint,
+        render_init_recovery,
         retained_note,
         retained_volume_note,
     },
@@ -275,7 +277,7 @@ where
         cancellation,
     } = *context;
     let signal = cancellation.signal().unwrap_or(Signal::Interrupt);
-    let mut journal = ledger.journal_path();
+    let mut recovery = recovery_hint(ledger);
     let mut cleanup_failure = None;
     let mut warnings = Vec::new();
     let state = match outcome {
@@ -284,8 +286,8 @@ where
             // Owned resources are gone, so a journal with nothing left to
             // recover must not keep warning the operator. A retained volume
             // configuration does not name still needs its journal.
-            journal = clear_journal(ledger, request.configured_volume_id(), &mut warnings);
-            if journal.is_some() {
+            recovery = clear_journal(ledger, request.configured_volume_id(), &mut warnings);
+            if recovery.is_some() {
                 String::from(
                     "cleanup verified the provisioned resources, but the recovery journal was kept",
                 )
@@ -299,20 +301,23 @@ where
             message
         }
         CleanupOutcome::Interrupted => {
-            String::from("cleanup was interrupted; run `mriya recover` to finish it")
+            recovery = recovery_hint(ledger);
+            let state = InitRecovery::CleanupInterruptedAfterSweep {
+                journal: ledger.journal_path(),
+            };
+            render_init_recovery(&state)
         }
     };
     InitError::Cancelled {
         message: format!(
-            "{signal_name} received; {state}{retained}{journal_note}{warnings}",
+            "{signal_name} received; {state}{retained}{warnings}",
             signal_name = signal.as_str(),
             retained = retained_volume_note(ledger),
-            journal_note = journal_note(journal.as_deref()),
             warnings = warnings_note(&warnings)
         ),
         signal,
         cleanup: cleanup_failure,
-        journal,
+        recovery,
     }
 }
 

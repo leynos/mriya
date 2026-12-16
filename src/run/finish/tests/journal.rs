@@ -22,8 +22,8 @@ impl crate::ownership::LedgerSink for UnclearableSink {
         Ok(())
     }
 
-    fn location(&self) -> Option<camino::Utf8PathBuf> {
-        Some(camino::Utf8PathBuf::from("/tmp/journal.json"))
+    fn location(&self) -> Option<crate::ownership::JournalRef> {
+        crate::ownership::JournalRef::parse("/tmp/journal.json")
     }
 
     fn clear(&self) -> Result<(), crate::ownership::LedgerPersistError> {
@@ -111,7 +111,7 @@ fn a_journal_backed_unknown_outcome_keeps_the_journal_and_says_where() {
         .expect("the sandbox path should be UTF-8");
     let store = crate::recovery::JournalStore::at_root(root);
     let tag = crate::ownership::AllocationTag::generate();
-    let journal = store.handle(&tag);
+    let journal = store.handle(&tag, &crate::recovery::AmbientIdentity);
     let ledger = ResourceLedger::with_tag(
         crate::ownership::AllocationScope::new("zone", "project"),
         tag,

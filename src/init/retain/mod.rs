@@ -13,9 +13,10 @@ use super::{
     InitError,
     InitOrchestrator,
     InitOutcome,
+    InitRecovery,
     failure::after_volume,
     finish::InitContext,
-    outcome::retained_note,
+    outcome::{render_init_recovery, retained_note},
 };
 use crate::{
     backend::Backend,
@@ -69,24 +70,22 @@ fn incomplete_cleanup_note(
     } else {
         match context.ledger.clear_journal() {
             Ok(ClearOutcome::Cleared) => {
-                String::from("the journal was removed so `mriya recover` cannot delete it")
+                render_init_recovery(&InitRecovery::JournalRemovedForRetention)
             }
-            Ok(ClearOutcome::KeptUnknownOutcome) | Err(_) => format!(
-                "the journal {journal} may still record the volume as owned; \
-                 remove it before running `mriya recover`",
-                journal = context
-                    .ledger
-                    .journal_path()
-                    .map_or_else(|| String::from("(unknown path)"), |path| path.to_string())
-            ),
+            Ok(ClearOutcome::KeptUnknownOutcome) | Err(_) => {
+                render_init_recovery(&InitRecovery::JournalStillRecordsOwned {
+                    journal: context.ledger.journal_path(),
+                })
+            }
         }
     };
     let (cleanup_note, cleanup_failure) = match stop {
         CleanupStop::Failed(failure) => (format!("cleanup also failed: {failure}"), Some(failure)),
         CleanupStop::Interrupted => (
-            String::from(
-                "cleanup was interrupted by a second signal; run `mriya recover` to finish it",
-            ),
+            render_init_recovery(&InitRecovery::CleanupInterrupted {
+                retained_volume: None,
+                journal: None,
+            }),
             None,
         ),
     };
@@ -173,18 +172,21 @@ where
         error: InitError<B::Error>,
     ) -> InitError<B::Error> {
         let mut note = format!(
-            "{retained}; the journal was removed so `mriya recover` cannot delete it",
-            retained = retained_note(&volume.id)
+            "{retained}; {state}",
+            retained = retained_note(&volume.id),
+            state = render_init_recovery(&InitRecovery::JournalRemovedForRetention)
         );
         match self.cleanup_retained(context).await {
             Ok(warnings) => {
-                if let Some(journal) = context.ledger.journal_path()
+                if context.ledger.journal_path().is_some()
                     && context.ledger.clear_journal() != Ok(ClearOutcome::Cleared)
                 {
                     note = format!(
-                        "{retained}; the journal {journal} still records the volume as owned, \
-                         so remove it before running `mriya recover`",
-                        retained = retained_note(&volume.id)
+                        "{retained}; {state}",
+                        retained = retained_note(&volume.id),
+                        state = render_init_recovery(&InitRecovery::JournalStillRecordsOwned {
+                            journal: context.ledger.journal_path(),
+                        })
                     );
                 }
                 for warning in warnings {
@@ -251,7 +253,8 @@ where
             ),
             signal,
             cleanup: None,
-            journal,
+            recovery: journal
+                .map(|reference| InitRecovery::KeptAfterRetention { journal: reference }),
         }
     }
 

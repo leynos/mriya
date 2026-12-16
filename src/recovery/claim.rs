@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
+    IdentitySource,
     JournalError,
     JournalStore,
     Liveness,
@@ -78,7 +79,11 @@ impl JournalStore {
     /// Returns [`JournalError::Io`] when the claim file cannot be created for
     /// a reason other than an existing claim, or when the serialization lock
     /// cannot be taken.
-    pub fn claim(&self, path: &Utf8Path) -> Result<Option<JournalClaim>, JournalError> {
+    pub fn claim(
+        &self,
+        path: &Utf8Path,
+        identity: &dyn IdentitySource,
+    ) -> Result<Option<JournalClaim>, JournalError> {
         let parent = path
             .parent()
             .filter(|parent| !parent.as_str().is_empty())
@@ -93,10 +98,10 @@ impl JournalStore {
         // Held for the whole create-or-take-over step, so no other claimant can
         // interleave between reading a claim's body and acting on it.
         let _serialization = ClaimSerialization::acquire(&dir, parent)?;
-        match create_claim(&dir, &lock_name, &lock_path) {
+        match create_claim(&dir, &lock_name, &lock_path, identity) {
             Ok(token) => Ok(confirmed_claim(&dir, &lock_name, &lock_path, &token)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                Self::reclaim_abandoned(&dir, &lock_name, &lock_path)
+                Self::reclaim_abandoned(&dir, &lock_name, &lock_path, identity)
             }
             Err(error) => Err(JournalError::io(&lock_path, &error)),
         }
@@ -119,6 +124,7 @@ impl JournalStore {
         dir: &Dir,
         lock_name: &str,
         lock_path: &Utf8Path,
+        identity: &dyn IdentitySource,
     ) -> Result<Option<JournalClaim>, JournalError> {
         if !claim_is_reclaimable(dir, lock_name) {
             return Ok(None);
@@ -131,7 +137,7 @@ impl JournalStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(JournalError::io(lock_path, &error)),
         }
-        create_claim_or_none(dir, lock_name, lock_path)
+        create_claim_or_none(dir, lock_name, lock_path, identity)
     }
 }
 
@@ -237,8 +243,9 @@ fn create_claim_or_none(
     dir: &Dir,
     lock_name: &str,
     lock_path: &Utf8Path,
+    identity: &dyn IdentitySource,
 ) -> Result<Option<JournalClaim>, JournalError> {
-    match create_claim(dir, lock_name, lock_path) {
+    match create_claim(dir, lock_name, lock_path, identity) {
         Ok(token) => Ok(confirmed_claim(dir, lock_name, lock_path, &token)),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
         Err(error) => Err(JournalError::io(lock_path, &error)),
@@ -250,7 +257,12 @@ fn create_claim_or_none(
 /// Returns the unique token written to the file, which the caller verifies
 /// after creation. The token distinguishes two claimants even on a host where
 /// `ProcessIdentity::current` is `None`.
-fn create_claim(dir: &Dir, name: &str, path: &Utf8Path) -> io::Result<String> {
+fn create_claim(
+    dir: &Dir,
+    name: &str,
+    path: &Utf8Path,
+    identity: &dyn IdentitySource,
+) -> io::Result<String> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -258,7 +270,7 @@ fn create_claim(dir: &Dir, name: &str, path: &Utf8Path) -> io::Result<String> {
     let mut file = dir.open_with(name, &options)?;
     let token = Uuid::new_v4().to_string();
     let owner = ClaimOwner {
-        owner: ProcessIdentity::current(),
+        owner: identity.current(),
         token: Some(token.clone()),
     };
     let rendered = serde_json::to_string(&owner)

@@ -1,6 +1,5 @@
 //! Error types for the init workflow.
 
-use camino::Utf8PathBuf;
 use thiserror::Error;
 
 use crate::{
@@ -207,8 +206,8 @@ where
         /// Typed cleanup failure, when cleanup could not verify its
         /// postconditions.
         cleanup: Option<Box<CleanupFailure>>,
-        /// Journal that `mriya recover` can replay.
-        journal: Option<Utf8PathBuf>,
+        /// Typed reason recovery is needed, when a journal remains.
+        recovery: Option<crate::init::InitRecovery>,
     },
 }
 

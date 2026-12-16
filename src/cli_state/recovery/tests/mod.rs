@@ -82,7 +82,7 @@ impl JournalCleanup for FakeCleanup {
             FakeOutcome::Pending => Box::pin(std::future::pending()),
             FakeOutcome::BreakJournalAndReport => {
                 if let Some(path) = ledger.journal_path() {
-                    break_journal_at(&path);
+                    break_journal_at(Utf8Path::new(path.as_str()));
                 }
                 Box::pin(async move { Ok(CleanupReport::default()) })
             }
@@ -152,7 +152,10 @@ fn write_journal_owned(
         version: 1,
         allocation: tag.clone(),
         scope: AllocationScope::new("fr-par-1", "project"),
-        entries,
+        entries: entries
+            .into_iter()
+            .map(|entry| mriya::recovery::JournalEntry::from(&entry))
+            .collect(),
         outcome_unknown,
         pending_create: None,
         format_pending: false,
@@ -187,6 +190,7 @@ async fn replay(
         config,
         configured: None,
         force: true,
+        identity: &mriya::recovery::AmbientIdentity,
     };
     let mut output = Vec::new();
     let step = recovery

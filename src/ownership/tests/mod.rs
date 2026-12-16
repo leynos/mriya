@@ -2,7 +2,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use camino::Utf8PathBuf;
 use rstest::{fixture, rstest};
 
 use super::{
@@ -10,6 +9,7 @@ use super::{
     AllocationScope,
     AllocationTag,
     Disposition,
+    JournalRef,
     LedgerEntry,
     LedgerError,
     LedgerPersistError,
@@ -22,6 +22,7 @@ use super::{
 };
 
 mod durable;
+mod policy;
 mod properties;
 mod record;
 mod transitions;
@@ -46,7 +47,7 @@ impl LedgerSink for RecordingSink {
         Ok(())
     }
 
-    fn location(&self) -> Option<Utf8PathBuf> { Some(Utf8PathBuf::from("/tmp/journal.json")) }
+    fn location(&self) -> Option<JournalRef> { JournalRef::parse("/tmp/journal.json") }
 
     fn clear(&self) -> Result<(), LedgerPersistError> {
         *self.clears.lock().expect("clears") += 1;
@@ -291,6 +292,6 @@ fn journal_operations_report_the_sink_path(scope: AllocationScope) {
     let ledger = ResourceLedger::with_sink(scope, sink);
     assert_eq!(
         ledger.journal_path(),
-        Some(Utf8PathBuf::from("/tmp/journal.json"))
+        JournalRef::parse("/tmp/journal.json")
     );
 }

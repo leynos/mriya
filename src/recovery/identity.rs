@@ -22,6 +22,25 @@ pub enum Liveness {
     Unidentified,
 }
 
+/// Source of the identity recorded in a journal or claim.
+///
+/// The store and the claim path ask this port for the process that owns a
+/// record rather than reading `/proc` themselves, so a test can record a fixed
+/// identity and a host without `/proc` records none. [`AmbientIdentity`] is
+/// the production implementation.
+pub trait IdentitySource: Send + Sync {
+    /// Returns the current process, or `None` where `/proc` is unavailable.
+    fn current(&self) -> Option<ProcessIdentity>;
+}
+
+/// Production identity source: the current process's `/proc` entry.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AmbientIdentity;
+
+impl IdentitySource for AmbientIdentity {
+    fn current(&self) -> Option<ProcessIdentity> { ProcessIdentity::current() }
+}
+
 /// Identity of the process that owns a journal.
 ///
 /// A process id alone is not enough: ids are reused, so the kernel's start time

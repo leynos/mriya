@@ -57,7 +57,22 @@ mod tests {
     use mriya::recovery::{Liveness, ProcessIdentity};
     use rstest::rstest;
 
-    use super::{ReplayPermission, permission_for, replay_permission};
+    use super::{
+        ReplayPermission,
+        ownerless_journal_diagnostic,
+        permission_for,
+        replay_permission,
+    };
+
+    #[test]
+    fn the_refusal_names_the_journal_and_the_force_flag() {
+        let path = camino::Utf8Path::new("/state/mriya/runs/a.json");
+
+        let diagnostic = ownerless_journal_diagnostic(path);
+
+        assert!(diagnostic.contains(path.as_str()), "{diagnostic}");
+        assert!(diagnostic.contains("mriya recover --force"), "{diagnostic}");
+    }
 
     #[rstest]
     #[case::alive(Liveness::Alive, false, ReplayPermission::Live)]

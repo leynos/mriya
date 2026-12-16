@@ -27,11 +27,15 @@
 mod journal;
 mod ledger;
 mod pending;
+mod policy;
+mod recovery;
 mod sink;
 
 pub use journal::{LedgerEntry, LedgerSnapshot};
 pub use ledger::{ClearOutcome, ResourceLedger};
 pub use pending::PendingCreate;
+pub use policy::{VolumeRole, classify_unrecorded_ip, classify_unrecorded_volume};
+pub use recovery::{JournalRef, RecoveryHint};
 pub use sink::{LedgerError, LedgerPersistError, LedgerSink};
 pub use types::{
     ALLOCATION_TAG_PREFIX,

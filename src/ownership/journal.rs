@@ -1,10 +1,11 @@
-//! Ledger entries and the point-in-time snapshot persisted to a journal.
+//! Ledger entries and the point-in-time snapshot shared with recovery.
 //!
 //! A snapshot records the resources one allocation owns, the dispositions
 //! claimed for them, and the in-flight markers that say which provider actions
-//! may already have started. It is the shape recovery reads back and rewrites.
-
-use serde::{Deserialize, Serialize};
+//! may already have started. These are in-memory domain records: the on-disk
+//! journal schema is owned by the recovery adapter, which translates to and
+//! from this shape, so a change to the persistence format cannot leak into the
+//! ownership model.
 
 use super::{
     pending::PendingCreate,
@@ -12,7 +13,7 @@ use super::{
 };
 
 /// One resource recorded in a ledger, with the disposition claimed for it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LedgerEntry {
     /// The resource itself.
     pub resource: ResourceRef,
@@ -36,7 +37,7 @@ impl LedgerEntry {
 }
 
 /// Point-in-time copy of a ledger, as persisted to a recovery journal.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LedgerSnapshot {
     /// Correlation tag shared by the recorded resources.
     pub allocation: AllocationTag,
@@ -45,10 +46,8 @@ pub struct LedgerSnapshot {
     /// Resources recorded so far.
     pub entries: Vec<LedgerEntry>,
     /// Whether an allocation may exist without a recorded identifier.
-    #[serde(default)]
     pub outcome_unknown: bool,
     /// The create request currently in flight, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_create: Option<PendingCreate>,
     /// Whether formatting the init volume may have started. Recovery preserves
     /// the volume while this is set, because it may already hold user data.
@@ -56,7 +55,6 @@ pub struct LedgerSnapshot {
     /// A journal written before [`LedgerSnapshot::format_pending_volume`]
     /// existed carries only this flag; recovery then falls back to the first
     /// recorded instance volume, the ordering those journals relied on.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub format_pending: bool,
     /// Identifier of the cache volume whose formatting may have started.
     ///
@@ -64,6 +62,5 @@ pub struct LedgerSnapshot {
     /// in which entries were recorded cannot select the wrong one. The field
     /// stays absent in journals written before it existed; those carry
     /// [`LedgerSnapshot::format_pending`] alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_pending_volume: Option<String>,
 }

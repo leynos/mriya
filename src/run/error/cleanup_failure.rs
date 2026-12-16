@@ -3,13 +3,19 @@
 //!
 //! The type keeps the primary error, the completed remote output, and the typed
 //! cleanup failure together so the CLI can render one message naming all three.
+//! Recovery instructions stay typed: the type records *that* a journal remains
+//! or *that* a second signal interrupted cleanup, and the rendering helpers
+//! below are the one place the operator-facing wording is produced.
 
 use std::fmt;
 
-use camino::Utf8PathBuf;
-
 use super::RunError;
-use crate::{cancel::Signal, cleanup::CleanupFailure, sync::RemoteCommandOutput};
+use crate::{
+    cancel::Signal,
+    cleanup::CleanupFailure,
+    ownership::{JournalRef, RecoveryHint},
+    sync::RemoteCommandOutput,
+};
 
 /// Everything known when cleanup could not verify its postconditions.
 #[derive(Debug)]
@@ -29,8 +35,10 @@ where
     /// journal that could not be removed — has verified cleanup, and the
     /// message must not call it incomplete.
     pub cleanup_verified: bool,
-    /// Journal that `mriya recover` can replay.
-    pub journal: Option<Utf8PathBuf>,
+    /// Typed reason recovery is needed, when a journal remains to replay.
+    ///
+    /// The variant carries data rather than wording; the CLI renders it.
+    pub recovery: Option<RecoveryHint>,
     /// Whether a second signal stopped cleanup early.
     pub interrupted: bool,
     /// A signal that arrived while cleanup was running.
@@ -46,9 +54,7 @@ where
     /// Describes the cleanup part of the failure.
     fn cleanup_message(&self) -> String {
         if self.interrupted {
-            return String::from(
-                "cleanup was interrupted by a second signal; run `mriya recover` to finish it",
-            );
+            return render_interrupted_cleanup();
         }
         if let Some(error) = self.cleanup.as_ref() {
             return format!("cleanup failed: {error}");
@@ -88,8 +94,8 @@ where
         if let Some(output) = self.output_message() {
             parts.push(output);
         }
-        if let Some(journal) = self.journal.as_ref() {
-            parts.push(format!("journal: {journal}"));
+        if let Some(RecoveryHint::JournalKept { reference }) = self.recovery.as_ref() {
+            parts.push(format!("journal: {reference}"));
         }
         if let Some(signal) = self.signal {
             parts.push(format!("{} arrived during cleanup", signal.as_str()));
@@ -100,6 +106,79 @@ where
         }
         Ok(())
     }
+}
+
+/// Renders the instruction for a kept recovery journal.
+///
+/// The wording is unchanged from the message the type used to embed, so an
+/// operator's expectations keep working while the type itself carries only the
+/// journal reference.
+///
+/// # Parameters
+///
+/// - `reference`: the journal the operator must replay.
+///
+/// # Returns
+///
+/// One clause naming the replay command and the journal.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::{ownership::JournalRef, run::render_kept_journal};
+///
+/// let reference = JournalRef::parse("runs/a.json").expect("non-blank");
+/// assert!(
+///     render_kept_journal(&reference)
+///         .contains("run `mriya recover` to finish cleanup recorded in runs/a.json"),
+/// );
+/// ```
+#[must_use]
+pub fn render_kept_journal(reference: &JournalRef) -> String {
+    format!("run `mriya recover` to finish cleanup recorded in {reference}")
+}
+
+/// Renders the clause for a cleanup a second signal interrupted.
+///
+/// # Returns
+///
+/// The clause naming the replay command that finishes the interrupted cleanup.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::run::render_interrupted_cleanup;
+///
+/// assert!(
+///     render_interrupted_cleanup().contains(
+///         "cleanup was interrupted by a second signal; run `mriya recover` to finish it"
+///     ),
+/// );
+/// ```
+#[must_use]
+pub fn render_interrupted_cleanup() -> String {
+    String::from("cleanup was interrupted by a second signal; run `mriya recover` to finish it")
+}
+
+/// Renders the clause for a journal whose allocation outcome is unknown.
+///
+/// The surrounding note already names the journal, so this clause carries the
+/// instruction alone.
+///
+/// # Returns
+///
+/// The clause naming the replay command that reconciles the journal.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::run::render_unknown_outcome_recovery;
+///
+/// assert!(render_unknown_outcome_recovery().contains("mriya recover"));
+/// ```
+#[must_use]
+pub fn render_unknown_outcome_recovery() -> String {
+    String::from("run `mriya recover` to reconcile it")
 }
 
 impl<BackendError> std::error::Error for RunCleanupFailure<BackendError>

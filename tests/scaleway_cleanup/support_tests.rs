@@ -23,7 +23,7 @@ fn permission_cleanup_failure() -> RunError<ScalewayBackendError> {
             output: None,
             cleanup: Some(CleanupFailure::new()),
             cleanup_verified: false,
-            journal: None,
+            recovery: None,
             interrupted: false,
             signal: None,
             warnings: Vec::new(),

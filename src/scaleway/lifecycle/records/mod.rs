@@ -25,6 +25,7 @@ use crate::{
         ResourceLedger,
         ResourceRef,
         StorageFamily,
+        classify_unrecorded_ip,
     },
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
@@ -173,7 +174,7 @@ impl ScalewayBackend {
             let is_dynamic = ip.dynamic.unwrap_or(true);
             entries.push((
                 ResourceRef::public_ip(id, &zone, is_dynamic),
-                ip_disposition(is_dynamic),
+                classify_unrecorded_ip(is_dynamic, true),
             ));
         }
         ledger.record_all_durable(entries).map_err(|error| {
@@ -193,15 +194,6 @@ const fn root_kind(family: StorageFamily) -> ResourceKind {
     match family {
         StorageFamily::Block => ResourceKind::BlockVolume,
         StorageFamily::Instance => ResourceKind::InstanceVolume,
-    }
-}
-
-/// Returns the disposition of a created address from its allocation mode.
-const fn ip_disposition(is_dynamic: bool) -> Disposition {
-    if is_dynamic {
-        Disposition::Owned
-    } else {
-        Disposition::Borrowed
     }
 }
 
@@ -338,7 +330,7 @@ impl ScalewayBackend {
             }
             entries.push((
                 ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
-                ip_disposition(ip.dynamic),
+                classify_unrecorded_ip(ip.dynamic, true),
             ));
         }
         Ok(entries)

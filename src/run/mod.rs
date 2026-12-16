@@ -26,7 +26,14 @@ mod phases;
 mod support;
 
 pub use cancel_error::RunCancellation;
-pub use error::{RunCleanupFailure, RunError, RunOutcome};
+pub use error::{
+    RunCleanupFailure,
+    RunError,
+    RunOutcome,
+    render_interrupted_cleanup,
+    render_kept_journal,
+    render_unknown_outcome_recovery,
+};
 use support::remote_status_detail;
 
 use crate::{

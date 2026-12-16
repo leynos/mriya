@@ -52,19 +52,26 @@ struct Scan {
 /// means new adapter coupling in a domain module. The owning work is the
 /// third-review "Domain Architecture" item.
 const ALLOWED: &[&str] = &[
-    "init/error.rs",
-    "init/finish/mod.rs",
-    "init/helpers.rs",
-    "init/mod.rs",
-    "init/outcome.rs",
-    "init/request.rs",
-    "init/retain/mod.rs",
-    "ownership/ledger/mod.rs",
-    "ownership/sink.rs",
-    "run/cancel_error.rs",
+    // The init outcome module is the one place the init library renders
+    // operator remediation: it maps typed `InitRecovery` values onto the
+    // `mriya recover` guidance and the `default_volume_id` / environment
+    // names. Every other domain module carries typed reasons only.
+    "init/outcome/mod.rs",
+    // The cleanup-failure renderers turn typed recovery hints into the
+    // operator text the run error's Display shows. They are the adapter
+    // side of the split; the structs themselves hold `RecoveryHint`.
     "run/error/cleanup_failure.rs",
-    "run/error/mod.rs",
-    "run/finish/mod.rs",
+    // `mriya init` reports the configuration file it wrote, and the request
+    // carries the camino type AGENTS.md requires for paths, so the init
+    // module necessarily names a path type. The value flows to the operator
+    // and never decides provider behaviour.
+    "init/mod.rs",
+    // The helper that picks a cache volume reads the configured default so it
+    // can refuse a blank one; the identifier itself is a plain string and the
+    // module's environment access is already injected. This is the request
+    // surface, not rendering, and moving it is a separate change.
+    "init/helpers.rs",
+    "init/request.rs",
 ];
 
 /// Reports every production line under `src/<module>` naming a forbidden
@@ -124,7 +131,7 @@ impl Scan {
 fn scan_source(path: &camino::Utf8Path, source: &str) -> Vec<String> {
     let relative = path
         .strip_prefix(camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR")))
-        .and_then(|path| path.strip_prefix("src"))
+        .and_then(|stripped| stripped.strip_prefix("src"))
         .unwrap_or(path);
     let is_allowed = ALLOWED
         .iter()

@@ -16,7 +16,12 @@ use crate::{
 };
 
 mod cleanup_failure;
-pub use cleanup_failure::RunCleanupFailure;
+pub use cleanup_failure::{
+    RunCleanupFailure,
+    render_interrupted_cleanup,
+    render_kept_journal,
+    render_unknown_outcome_recovery,
+};
 
 /// Errors surfaced while performing a remote run.
 #[derive(Debug, Error)]
@@ -244,7 +249,6 @@ fn teardown_warnings_note(warnings: &[String]) -> String {
 mod tests {
     //! Unit tests for composing the structured failure messages.
 
-    use camino::Utf8PathBuf;
     use rstest::rstest;
 
     use super::*;
@@ -271,7 +275,10 @@ mod tests {
             output: Some(output(Some(7))),
             cleanup: Some(cleanup),
             cleanup_verified: false,
-            journal: Some(Utf8PathBuf::from("/var/state/mriya/runs/a.json")),
+            recovery: Some(crate::ownership::RecoveryHint::journal_kept(
+                crate::ownership::JournalRef::parse("/var/state/mriya/runs/a.json")
+                    .expect("the test reference is non-blank"),
+            )),
             interrupted: false,
             signal: None,
             warnings: Vec::new(),
@@ -302,7 +309,10 @@ mod tests {
             output: None,
             cleanup: None,
             cleanup_verified: false,
-            journal: Some(Utf8PathBuf::from("/tmp/journal.json")),
+            recovery: Some(crate::ownership::RecoveryHint::journal_kept(
+                crate::ownership::JournalRef::parse("/tmp/journal.json")
+                    .expect("the test reference is non-blank"),
+            )),
             interrupted: true,
             signal: None,
             warnings: Vec::new(),
@@ -320,7 +330,7 @@ mod tests {
             output: None,
             cleanup: None,
             cleanup_verified: true,
-            journal: None,
+            recovery: None,
             interrupted: false,
             signal: None,
             warnings: vec![String::from("preserved volume vol-1")],

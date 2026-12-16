@@ -11,10 +11,9 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use camino::Utf8PathBuf;
-
 use super::{
     journal::{LedgerEntry, LedgerSnapshot},
+    recovery::JournalRef,
     sink::{LedgerPersistError, LedgerSink},
     types::{AllocationScope, AllocationTag, Disposition, ResourceKind, ResourceRef},
 };
@@ -150,9 +149,14 @@ impl ResourceLedger {
     #[must_use]
     pub fn scope(&self) -> AllocationScope { self.lock().scope.clone() }
 
-    /// Returns the journal path backing this ledger, when it has one.
+    /// Returns the opaque journal reference backing this ledger, when it has
+    /// one.
+    ///
+    /// The reference is domain text rather than a path. The journal adapter
+    /// owns the mapping from a reference to a file, so a caller that reports
+    /// the journal never depends on a file-system type.
     #[must_use]
-    pub fn journal_path(&self) -> Option<Utf8PathBuf> {
+    pub fn journal_path(&self) -> Option<JournalRef> {
         self.sink.as_ref().and_then(|sink| sink.location())
     }
 

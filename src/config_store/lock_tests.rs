@@ -164,3 +164,71 @@ fn an_io_failure_names_the_lock_path() {
     };
     assert_eq!(path, lock);
 }
+
+/// `write_volume_id` takes the same lock a cleanup guard holds, so a
+/// configuration write waits while cleanup is between its check and its
+/// change.
+///
+/// The writer is spawned on the same store the cleanup guard is held against.
+/// A writer that took a *different* lock file, or none at all, would finish
+/// while the guard is held; the assertion measures the block, so removing the
+/// guard from `write_volume_id` fails this test.
+#[rstest]
+fn a_volume_write_waits_for_the_cleanup_guard(
+    config_dir: (TempDir, camino::Utf8PathBuf),
+) -> std::result::Result<(), String> {
+    use std::sync::mpsc;
+
+    use crate::config_store::{ConfigWriter as _, test_support::store_selecting};
+
+    let (temp, _config) = config_dir;
+    let root = camino::Utf8Path::from_path(temp.path())
+        .ok_or_else(|| String::from("the temporary path must be UTF-8"))?;
+    // The selected file must exist: discovery refuses a selector that names a
+    // file it cannot find, which is how production fails on a stale override.
+    cap_std::fs_utf8::Dir::open_ambient_dir(root, cap_std::ambient_authority())
+        .map_err(|error| format!("the fixture directory must open: {error}"))?
+        .write("mriya.toml", "# fixture configuration\n")
+        .map_err(|error| format!("the fixture configuration must be written: {error}"))?;
+    let store = store_selecting(root, "mriya.toml");
+    let guard = store
+        .lock_volume_config()
+        .map_err(|error| error.to_string())?;
+
+    let (finished, finished_rx) = mpsc::channel();
+    let writer = {
+        let writer_store = store.clone();
+        thread::spawn(move || {
+            let result = writer_store.write_volume_id("vol-cache", true);
+            let _receiver = finished.send(result.is_ok());
+        })
+    };
+
+    // A writer that shares the lock cannot finish inside this window; one
+    // that does not share it finishes almost immediately.
+    thread::sleep(Duration::from_millis(300));
+    if finished_rx.try_recv().is_ok() {
+        return Err(String::from(
+            "write_volume_id must wait while the cleanup guard is held",
+        ));
+    }
+    drop(guard);
+    let wrote = finished_rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| format!("the writer must finish once the guard drops: {error}"))?;
+    writer
+        .join()
+        .map_err(|_| String::from("the writer thread must not panic"))?;
+    if !wrote {
+        return Err(String::from("the released write must succeed"));
+    }
+    // The written ID is what the release path produced, proving the writer ran
+    // to completion against the locked file rather than failing early.
+    let current = store
+        .current_volume_id()
+        .map_err(|error| error.to_string())?;
+    if current.as_deref() != Some("vol-cache") {
+        return Err(format!("the write must record the volume: {current:?}"));
+    }
+    Ok(())
+}

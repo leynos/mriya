@@ -17,7 +17,7 @@ use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     cancel::{Cancellation, until_cancelled},
     cleanup::CleanupReport,
-    ownership::ResourceLedger,
+    ownership::{RecoveryHint, ResourceLedger},
     provisioned::{self, ProvisionedFailure},
     run::{
         CleanupOutcome,
@@ -264,7 +264,7 @@ where
                 output: completed.map(|observed| observed.output),
                 cleanup: None,
                 cleanup_verified: false,
-                journal: ledger.journal_path(),
+                recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
                 interrupted: true,
                 signal: None,
                 warnings,

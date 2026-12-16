@@ -1,12 +1,21 @@
-//! Journal replay engine for `mriya recover`.
+//! Journal replay for `mriya recover`.
 //!
-//! The engine claims one journal, checks that its recorded owner permits
-//! replay, runs ownership-aware cleanup through an injectable port, and settles
-//! the journal only when cleanup verified its postconditions and every retained
-//! volume is still recorded in the effective configuration. Cleanup and the
-//! configuration read are ports so tests can script both without a provider or
-//! a real configuration file; production wires in `ScalewayBackend` and
-//! `LiveVolumeId`.
+//! This module has three parts, each with one reason to change:
+//!
+//! - [`command`] is the workflow: resolve the store, build the backend, replay each journal, and
+//!   decide the exit status. Its environment, configuration, writer and process identity are
+//!   parameters, so the whole workflow can be driven by a test; production constructs them in the
+//!   binary entry point.
+//! - [`retention`] is the policy that decides which volumes a replay must preserve, and the
+//!   effective-value helpers it shares.
+//! - the replay engine here claims one journal, checks that its recorded owner permits replay, runs
+//!   ownership-aware cleanup through an injectable port, and settles the journal only when cleanup
+//!   verified its postconditions and every retained volume is still recorded in the effective
+//!   configuration.
+//!
+//! Cleanup and the configuration read are ports so tests can script both
+//! without a provider or a real configuration file; production wires in
+//! `ScalewayBackend` and `LiveVolumeId`.
 
 use std::io::Write;
 
@@ -21,21 +30,23 @@ use mriya::{
     ResourceLedger,
     ScalewayBackend,
     ScalewayConfig,
-    Signal,
     backend::BackendFuture,
+    recovery::IdentitySource,
 };
 
-use super::{preserve_formatted_volume, retain_configured_volume};
-
+mod command;
 mod permission;
 mod report;
+mod retention;
 mod settlement;
 
 #[cfg(test)]
 mod tests;
 
-pub(super) use permission::{ReplayPermission, ownerless_journal_diagnostic, replay_permission};
+pub(crate) use command::{RecoverInputs, recover_command};
+use permission::{ReplayPermission, ownerless_journal_diagnostic, replay_permission};
 use report::{report_recovered, report_settlement};
+use retention::{configured_volume_id, preserve_formatted_volume, retain_configured_volume};
 use settlement::Settlement;
 
 /// Cleanup operation replayed for one journal.
@@ -75,12 +86,31 @@ pub(super) trait EffectiveVolumeId {
     fn effective_volume_id(&self) -> Result<Option<String>, String>;
 }
 
-/// Production reader: merged environment and file configuration.
-pub(super) struct LiveVolumeId;
+/// Loader a fresh configuration read invokes.
+///
+/// A function pointer rather than a closure so the command's signature stays
+/// concrete; the binary supplies `ScalewayConfig::load_without_cli_args`.
+pub(super) type ConfigLoader = fn() -> Result<ScalewayConfig, mriya::config::ConfigError>;
+
+/// Production reader: a fresh load of the merged configuration.
+///
+/// Settlement must see a write the operator made while cleanup ran, so each
+/// call invokes the loader rather than returning a value captured at command
+/// start. The loader is supplied by the binary entry point, so no seam here
+/// constructs an ambient configuration source and a test injects its own.
+pub(super) struct LiveVolumeId {
+    /// Loader invoked for each fresh read.
+    load: ConfigLoader,
+}
+
+impl LiveVolumeId {
+    /// Builds the reader over a configuration loader.
+    pub(super) fn with_loader(load: ConfigLoader) -> Self { Self { load } }
+}
 
 impl EffectiveVolumeId for LiveVolumeId {
     fn effective_volume_id(&self) -> Result<Option<String>, String> {
-        ScalewayConfig::load_without_cli_args()
+        (self.load)()
             .map(|config| config.default_volume_id)
             .map_err(|error| error.to_string())
     }
@@ -106,6 +136,11 @@ pub(super) struct Recovery<
     /// Whether to replay a journal whose owning process could not be
     /// identified.
     pub(super) force: bool,
+    /// Source of the identity recorded by a claim and a re-persisted journal.
+    ///
+    /// Production supplies the ambient process; a test supplies a fixed one,
+    /// so no seam reads `/proc` directly.
+    pub(super) identity: &'a dyn IdentitySource,
 }
 
 /// Outcome of one journal's claim, owner check, and replay.
@@ -117,7 +152,7 @@ pub(super) enum ReplayStep {
     /// The journal remains, with the reason it must stay.
     Kept(String),
     /// A signal stopped the replay.
-    Interrupted(Signal),
+    Interrupted(mriya::Signal),
 }
 
 impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
@@ -131,7 +166,7 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         // The claim is acquired before the owner check: it excludes a second
         // recover process for the whole check-and-replay window, which a plain
         // re-read cannot do.
-        let claim = match self.store.claim(path) {
+        let claim = match self.store.claim(path, self.identity) {
             Ok(Some(claim)) => claim,
             Ok(None) => {
                 writeln!(stdout, "skipping {path}: another recovery holds its claim").ok();
@@ -185,7 +220,7 @@ enum ReplayOutcome {
     Kept(String),
     /// A signal stopped the replay; the journal remains and the process exits
     /// with the signal's status.
-    Interrupted(Signal),
+    Interrupted(mriya::Signal),
 }
 
 impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
@@ -244,7 +279,7 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         &self,
         path: &Utf8Path,
     ) -> Result<(AllocationTag, ResourceLedger, Vec<String>), ReplayOutcome> {
-        let Ok((record, sink)) = self.store.open(path) else {
+        let Ok((record, sink)) = self.store.open(path, self.identity) else {
             return Err(ReplayOutcome::Kept(String::from(
                 "the journal could not be opened",
             )));
@@ -288,7 +323,7 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
             result = self.backend.cleanup(ledger) => result,
             () = cancellation.repeated() => {
                 return Err(ReplayOutcome::Interrupted(
-                    cancellation.signal().unwrap_or(Signal::Interrupt),
+                    cancellation.signal().unwrap_or(mriya::Signal::Interrupt),
                 ));
             }
         };

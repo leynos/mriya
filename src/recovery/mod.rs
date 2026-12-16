@@ -9,18 +9,9 @@
 use std::{io, sync::Arc};
 
 use camino::{Utf8Path, Utf8PathBuf};
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::ownership::{
-    AllocationScope,
-    AllocationTag,
-    LedgerEntry,
-    LedgerPersistError,
-    LedgerSink,
-    LedgerSnapshot,
-    ResourceLedger,
-};
+use crate::ownership::{LedgerPersistError, LedgerSink, ResourceLedger};
 
 /// Environment variable that overrides the base state directory.
 pub const STATE_DIR_ENV: &str = "MRIYA_STATE_DIR";
@@ -78,64 +69,7 @@ impl JournalError {
     }
 }
 
-/// Contents of one journal file.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct JournalRecord {
-    /// Schema version of this record.
-    pub version: u32,
-    /// Correlation tag shared by the recorded resources.
-    pub allocation: AllocationTag,
-    /// Zone and project that bound the records.
-    pub scope: AllocationScope,
-    /// Resources recorded when the snapshot was taken.
-    pub entries: Vec<LedgerEntry>,
-    /// Whether an allocation may exist without a recorded identifier.
-    ///
-    /// A journal with this set must not be removed until `mriya recover` has
-    /// reconciled the tag, because the allocation may still appear.
-    #[serde(default)]
-    pub outcome_unknown: bool,
-    /// The create request currently in flight, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_create: Option<crate::ownership::PendingCreate>,
-    /// Whether formatting the init volume may have started.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub format_pending: bool,
-    /// Identifier of the cache volume whose formatting may have started.
-    ///
-    /// Absent in journals written before the field existed; those carry only
-    /// [`JournalRecord::format_pending`] and recovery falls back to the first
-    /// recorded instance volume.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub format_pending_volume: Option<String>,
-    /// Process that owns this journal, when it could be identified.
-    ///
-    /// Recovery refuses to clean a journal whose owner is still running: a live
-    /// `mriya run` rewrites its journal after each allocation, and cleaning it
-    /// from underneath would delete the resources the run is using. On a host
-    /// without `/proc` the owner stays `None`; such a journal may still be
-    /// live, so recovery keeps it unless the operator passes `--force`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<ProcessIdentity>,
-}
-
 impl JournalRecord {
-    /// Builds a record from a ledger snapshot.
-    #[must_use]
-    fn from_snapshot(snapshot: &LedgerSnapshot) -> Self {
-        Self {
-            version: JOURNAL_VERSION,
-            allocation: snapshot.allocation.clone(),
-            scope: snapshot.scope.clone(),
-            entries: snapshot.entries.clone(),
-            outcome_unknown: snapshot.outcome_unknown,
-            pending_create: snapshot.pending_create,
-            format_pending: snapshot.format_pending,
-            format_pending_volume: snapshot.format_pending_volume.clone(),
-            owner: None,
-        }
-    }
-
     /// Builds a ledger that persists through `journal`, preloaded with this
     /// record's entries.
     ///
@@ -163,26 +97,10 @@ impl JournalRecord {
         self,
         journal: Arc<dyn LedgerSink>,
     ) -> Result<ResourceLedger, LedgerPersistError> {
-        let Self {
-            allocation,
-            scope,
-            entries,
-            outcome_unknown,
-            pending_create,
-            format_pending,
-            format_pending_volume,
-            ..
-        } = self;
-        let restored = crate::ownership::LedgerSnapshot {
-            allocation: allocation.clone(),
-            scope: scope.clone(),
-            entries,
-            outcome_unknown,
-            pending_create,
-            format_pending,
-            format_pending_volume,
-        };
-        let ledger = ResourceLedger::with_tag(scope, allocation, Some(journal));
+        let tag = self.allocation.clone();
+        let scope = self.scope.clone();
+        let restored = self.into_snapshot();
+        let ledger = ResourceLedger::with_tag(scope, tag, Some(journal));
         ledger.restore_snapshot(restored)?;
         Ok(ledger)
     }
@@ -192,14 +110,19 @@ impl JournalRecord {
 mod claim;
 /// Process that owns a journal.
 mod identity;
+/// The on-disk journal schema and its domain translation.
+mod journal_dto;
 /// Reading, writing, and removing journal files.
+mod journal_file;
 mod store;
 
 pub use claim::JournalClaim;
 #[cfg(test)]
 pub(crate) use claim::MALFORMED_CLAIM_GRACE;
-pub use identity::{Liveness, ProcessIdentity};
-pub use store::{JournalStore, RecoveryJournal};
+pub use identity::{AmbientIdentity, IdentitySource, Liveness, ProcessIdentity};
+pub use journal_dto::{JournalEntry, JournalRecord};
+pub use journal_file::RecoveryJournal;
+pub use store::JournalStore;
 
 #[cfg(test)]
 mod tests;

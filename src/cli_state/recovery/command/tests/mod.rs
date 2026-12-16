@@ -19,11 +19,8 @@ use mriya::{
 };
 use tempfile::TempDir;
 
-use crate::cli_state::{
-    recover_exit_code,
-    recovery::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayStep},
-    replay_journals,
-};
+use super::{recover_exit_code, replay_journals};
+use crate::cli_state::recovery::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayStep};
 
 /// One scripted cleanup result.
 enum Outcome {
@@ -71,7 +68,7 @@ impl EffectiveVolumeId for NoVolume {
 }
 
 /// Writes one empty journal and returns its path.
-fn write_empty_journal(store: &JournalStore) -> Result<camino::Utf8PathBuf, String> {
+pub(super) fn write_empty_journal(store: &JournalStore) -> Result<camino::Utf8PathBuf, String> {
     let tag = AllocationTag::generate();
     let record = JournalRecord {
         version: 1,
@@ -127,6 +124,7 @@ async fn a_forced_ownerless_journal_settles_and_exits_zero() -> Result<(), Strin
         config: &config,
         configured: None,
         force: true,
+        identity: &mriya::recovery::AmbientIdentity,
     };
     let mut output = Vec::new();
 
@@ -160,6 +158,7 @@ async fn a_kept_ownerless_journal_exits_one() -> Result<(), String> {
         config: &config,
         configured: None,
         force: false,
+        identity: &mriya::recovery::AmbientIdentity,
     };
     let mut output = Vec::new();
 
@@ -198,6 +197,7 @@ async fn a_signal_before_replay_exits_with_the_signal_status() -> Result<(), Str
         config: &config,
         configured: None,
         force: true,
+        identity: &mriya::recovery::AmbientIdentity,
     };
     let (handle, cancellation) = mriya::CancelHandle::channel(no_termination);
     handle.cancel(Signal::Terminate);
@@ -248,3 +248,5 @@ fn the_exit_policy_maps_outcomes_to_statuses() {
         "an interruption must report its signal status"
     );
 }
+
+mod command_seam;

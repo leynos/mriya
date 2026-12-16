@@ -624,12 +624,24 @@ distinct boundary, and each publishes only what its parent needs:
   capability-based filesystem policy the Whitaker suite enforces (see
   [Dependencies and the advisory lock](#dependencies-and-the-advisory-lock)).
 
-- `src/backend/mod.rs` and `src/backend/request.rs` split the backend port from
-  its request and handle vocabulary. `mod.rs` owns the `Backend` trait, the
-  cleanup report and failure types, and the inventory types; `request.rs` owns
-  `InstanceRequest`, `InstanceHandle`, and the values a create is handed. The
-  split keeps each file reviewable on its own without changing the public
-  surface, which re-exports both through `backend`.
+- `src/backend/mod.rs` owns the public `Backend` port and splits it from its
+  request vocabulary. `mod.rs` holds the `Backend` trait, `InstanceHandle`,
+  `InstanceNetworking`, `BackendError` and `BackendFuture`;
+  `src/backend/request.rs` holds only `InstanceRequest` and its builder,
+  `InstanceRequestBuilder`. `create(request, &ledger)` records every resource
+  the provider confirms in `ledger` before it returns, including on the error
+  path, so a later `cleanup(&ledger)` can act on a partially provisioned run.
+  `cleanup(&ledger)` removes every owned resource and verifies each absence,
+  confirms every retained and borrowed volume is present and detached, and
+  returns a `CleanupReport` or a `CleanupFailure`; repeated cleanup counts an
+  already-absent resource as success, and a provider denial is always a failure.
+  `preflight` and `wait_for_ready` are the other required methods, and
+  `destroy` is the narrow teardown for a caller that holds only a handle and
+  attached no persistent storage; a workflow that recorded its allocations must
+  use `cleanup` instead, because deleting a server through the provider also
+  deletes the volumes attached to it. The split keeps each file reviewable
+  without changing the public surface, which re-exports both through `backend`
+  and the crate root.
 
 - `src/scaleway/cleanup/mod.rs` and `src/scaleway/cleanup/reconcile.rs` own
   ownership-aware teardown and interrupted-create reconciliation.
@@ -757,6 +769,52 @@ distinct boundary, and each publishes only what its parent needs:
   the child's own group. Never test a refused ID through the real `/bin/kill`:
   if the guard regressed, that test would itself run `kill -KILL -1`.
 
+- `src/cancel/mod.rs` is a public module, re-exported from the crate root as
+  `CancelHandle`, `Cancellation`, `Signal` and `until_cancelled`. One `watch`
+  channel carries a `CancelState` (`signal` and a saturating `count`).
+  `Cancellation` is the cloneable read side: `cancelled()` resolves on the
+  first signal, `repeated()` resolves only on a signal that arrives after its
+  future is first polled, and `is_cancelled`, `signal` and `scope` answer
+  without waiting. `never()` yields a cancellation that never fires, for
+  library tests and a caller with no signal handling. `CancelHandle` is the
+  write side: `channel` allocates a process-unique operation scope and returns
+  the handle with one read side, `cancellation` subscribes another, `cancel`
+  publishes a `Signal`, and `install_signal_handlers` wires `SIGINT` and
+  `SIGTERM` on Unix and returns `Unsupported` elsewhere.
+  `until_cancelled(future, cancellation)` races a future against the channel
+  and drops it when cancellation wins, so a signal can interrupt an awaited
+  provider call between request and response; it checks cancellation first, so
+  an already-ready future does not run its side effect after a signal. The
+  channel does not own the process registry: `CancelHandle` takes an injected
+  `Terminator` (`fn(Option<u64>)`), production passing
+  `crate::sync::kill_active_children` so the scope's blocking children are
+  stopped after every published signal, and a test passing a recorder. `None`
+  names the unscoped runners only, never every runner. Because cleanup begins
+  after the first signal, `repeated()` captures its baseline when first polled:
+  two signals received before cleanup started are still one cancellation, and
+  only a later signal aborts the cleanup that starts afterwards.
+
+- `src/cleanup.rs` is a public module, re-exported from the crate root, and
+  owns the provider-neutral outcome types every backend and workflow shares.
+  `CleanupReport` is the success outcome (`removed`, `preserved`, `warnings`)
+  and is what `Backend::cleanup` returns; `CleanupFailure` is its error
+  counterpart, carrying `ResidualResource` entries plus causes that name no
+  single resource, and implements `std::error::Error` so an orchestrator can
+  keep it as a typed source. `ResidualResource` pairs a `ResourceRef` with the
+  cause that prevented verification, and renders as `kind id@zone (cause)`.
+  Ownership is layered: the types live here because they are shared, the
+  Scaleway backend under `src/scaleway/cleanup/` decides which resources are
+  owned, retained or residual, and `src/run/error/cleanup_failure.rs` and
+  `src/init/` compose the failure with a primary error and the journal path for
+  the CLI. `CleanupReport::preserved_ids` deliberately does not consult
+  configuration, so a caller that removes the journal must first confirm each
+  retained volume's ID is recorded. The deterministic suite exercises these
+  outcomes against a loopback provider; the opt-in live inventory scenarios
+  that check the same postconditions against the real API are the
+  `scaleway_cleanup` binary, gated on `MRIYA_RUN_SCALEWAY_TESTS` and serialized
+  by the `live-scaleway-cleanup` nextest group, all described under
+  [Test runner policy](#test-runner-policy).
+
 - `src/ownership/` is a public module, re-exported from the crate root, and
   owns the allocation ledger both workflows fill before provisioning.
   `ResourceLedger` records each provider resource with a `Disposition` of
@@ -783,13 +841,37 @@ distinct boundary, and each publishes only what its parent needs:
   owner's process id and kernel start time, so a reused id does not make an
   abandoned journal look live.
 
-- `src/cli_state/recovery/mod.rs` is the binary-internal replay engine behind
-  `mriya recover`: it claims one journal, decides permission from the recorded
-  owner (a live owner is always skipped, and `--force` admits only an
-  unidentified one), opens the journal into a ledger with any configured or
-  format-pending volume preserved, runs the backend's ownership-aware cleanup,
-  and settles the journal only once every retained volume is recorded in
-  configuration.
+- `src/cli_state/` is split by reason to change. `src/cli_state/ledger/` owns
+  the storage-facing setup both workflows use: it opens the journal-backed
+  ledger `run` and `init` fill before provisioning, and warns when earlier runs
+  left journals behind; `warn_about_pending_journals_with` is the read-only
+  seam that inspects a store it is given. `src/cli_state/recovery/` owns the
+  `mriya recover` workflow and is itself split. Its `command` module reads a
+  store through an injected environment, a configuration loader and a writer,
+  replays every journal, and decides the exit status through the pure
+  `recover_exit_code`. Its `retention` module holds the policy for which
+  volumes a replay preserves (the configured cache, and the format-pending
+  volume) together with the effective-value helpers that policy shares. The
+  replay engine claims one journal, decides permission from the recorded owner
+  (a live owner is always skipped, and `--force` admits only an unidentified
+  one), runs the backend's ownership-aware cleanup, and settles the journal
+  only once every retained volume is recorded in configuration. Cleanup,
+  configuration and process identity are ports, so a test drives the whole
+  command without a provider, a real configuration file or `/proc`; the binary
+  entry point in `src/main.rs` is the only place that constructs
+  `mockable::DefaultEnv`, `ScalewayConfig::load_without_cli_args` and
+  `io::stdout()`. The configuration reader is a fresh load behind a function
+  pointer, so settlement sees a cache the operator recorded while cleanup ran
+  rather than a value captured at command start.
+
+- `src/scaleway/cleanup_volumes.rs` deletes owned volumes and protects the
+  cache. Its `VolumeProtection` port supplies the configuration guard and the
+  current cache identifier, and `AmbientProtection` is the production
+  implementation over `ConfigStore::new()` and `mockable::DefaultEnv`. The port
+  is what lets the protection tests drive the guarded-deletion branches: a
+  configured, owned, detached volume is promoted to `Retained` with no
+  `DELETE`, and a guard or cache lookup that fails records a residual with no
+  `DELETE`, all measured on the loopback provider's captured requests.
 
 - `src/provisioned/` is crate-private and owns the one post-handle teardown
   point shared by `run` and `init`; both workflows run ownership-aware cleanup
@@ -821,8 +903,11 @@ distinct boundary, and each publishes only what its parent needs:
   cancellation check share one lock, so a sweep cannot run between them and
   leave a child running.
 
-- `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
-  one failure vocabulary without any file growing past the line limit.
+- `src/run/error/mod.rs` holds `RunError` so the orchestrator and its phases
+  share one failure vocabulary without any file growing past the line limit.
+  `src/run/error/cleanup_failure.rs` holds `RunCleanupFailure`, which keeps the
+  primary error, the completed remote output, the typed `CleanupFailure`, the
+  journal path and any signal together so the CLI can print them as one message.
   `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
   `src/run/mount/classification.rs` translates the adapter's typed outcome: a
   tolerated failure is recorded on the phase with its status and stderr, while
@@ -844,7 +929,9 @@ distinct boundary, and each publishes only what its parent needs:
   the shared provisioned scope: a successful format promotes the volume to
   `Retained` before ownership-aware cleanup runs, so the cache is detached and
   preserved; a failed work closure leaves the volume `Owned`, so cleanup
-  deletes it. `src/init/guards.rs` refuses an unhonourable volume-ID source
+  deletes it, unless the format-pending marker is set, in which case the volume
+  is promoted to `Retained` too, matching what `mriya recover` does with the
+  same marker. `src/init/guards.rs` refuses an unhonourable volume-ID source
   before any provider call, and `src/init/debug.rs` renders `InitOrchestrator`
   without requiring the injected environment to implement `Debug`.
 
@@ -1185,19 +1272,21 @@ by extracting named helpers, never by raising the threshold.
 
 ### Dependencies and the advisory lock
 
-`rustix` (feature `fs`) is a direct dependency for one reason: the
-volume-configuration lock in `src/config_store/lock.rs`. An advisory lock must
-be taken on a `cap_std` capability handle; `std::fs::File::lock` would escape
-that handle to a raw descriptor and bypass the capability-based filesystem
-policy the Whitaker suite enforces. `rustix::fs::flock` takes the lock through
-the handle instead, so the lock stays inside the same policy as every other
-read and write.
+`rustix` (feature `fs`) is a direct dependency for the cross-process advisory
+locks: the volume-configuration lock in `src/config_store/lock.rs` and the
+claim serialization in `src/recovery/claim.rs`. An advisory lock must be taken
+on a `cap_std` capability handle; `std::fs::File::lock` would escape that
+handle to a raw descriptor and bypass the capability-based filesystem policy
+the Whitaker suite enforces. `rustix::fs::flock` takes the lock through the
+handle instead, so the lock stays inside the same policy as every other read
+and write.
 
-`rustix::fs::flock` is Unix-only, so the lock is Unix-only too. A Windows
-release build needs an equivalent exclusive lock on the `cap_std` handle, or a
-documented no-op with an in-process mutex fallback where cross-process locking
-is genuinely unsupported; the guard API stays the same either way. The decision
-and its rationale are mirrored in
+`rustix::fs::flock` is Unix-only, so each lock is taken through a
+`#[cfg(unix)]` function. Windows clones the capability handle, converts the
+clone to a `std` handle, and takes the standard library's exclusive lock, which
+is `LockFileEx` there; there is no no-op fallback, because an unguarded write
+could race a deletion on that target too. The guard API stays the same either
+way. The decision and its rationale are mirrored in
 [`docs/mriya-technical-design.md`](mriya-technical-design.md).
 
 ### Release identity
@@ -1348,7 +1437,8 @@ supplying the documented defaults so the cases read no process environment.
 `cargo binstall cargo-nextest`):
 
 - A test is warned after 60 s and terminated after five warning periods
-  (300 s); the whole run is bounded at 30 minutes.
+  (300 s); the whole run is bounded at 45 minutes, above the largest per-test
+  allowance.
 - The `cli_run`, `cli_smoke`, `cloud_init_behaviour`,
   `instance_overrides_behaviour`, `feature_gate_contract` and `ui` binaries
   start a child Cargo, which contends for the package-cache lock and for build
@@ -1362,10 +1452,12 @@ supplying the documented defaults so the cases read no process environment.
   run skips every scenario without provisioning anything. The binary's tests
   compare project-wide inventory before and after each run, so two at once
   would see each other's resources; the `live-scaleway-cleanup` test group runs
-  it one test at a time. Under `cargo test`, which cannot apply a group, a
-  process-wide mutex in `tests/scaleway_cleanup/support.rs` serializes the
-  scenarios instead. `make scaleway-test` sets the gate and wraps the run in
-  the janitor sweep.
+  it one test at a time, and each scenario gets thirty warning periods (1,800
+  s) because a healthy cloud-init alone can occupy six minutes and the marker
+  and failing-run scenarios each run several provisioning cycles. Under
+  `cargo test`, which cannot apply a group, a process-wide mutex in
+  `tests/scaleway_cleanup/support.rs` serializes the scenarios instead.
+  `make scaleway-test` sets the gate and wraps the run in the janitor sweep.
 - Documentation tests are outside nextest's limits: `make test` runs them
   separately with `cargo test --doc`, and the coverage action does the same.
 

@@ -8,8 +8,52 @@ use super::{JournalError, JournalStore, STATE_DIR_ENV};
 
 mod format_marker;
 mod journal;
+mod journal_failures;
 mod owners;
+mod schema;
 use crate::{ownership::AllocationScope, test_helpers::mock_env};
+
+/// Sets the lock file's modification time to `age` before now.
+///
+/// The reclaimer judges a malformed body by its mtime, so a test must be able
+/// to age the file without waiting for the grace period to pass. Setting times
+/// needs a platform call the processing crate does not otherwise expose, and
+/// this suite only runs on Unix hosts.
+#[cfg(unix)]
+pub(super) fn age_lock(lock: &camino::Utf8Path, age: std::time::Duration) -> Result<(), String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use cap_std::{ambient_authority, fs_utf8::Dir};
+
+    let parent = lock
+        .parent()
+        .ok_or_else(|| String::from("the lock has a parent"))?;
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|now| now.checked_sub(age))
+        .ok_or_else(|| String::from("the aged time must be representable"))?
+        .as_secs();
+    let stamp =
+        i64::try_from(seconds).map_err(|_| String::from("the aged time must fit a timestamp"))?;
+    let times = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: stamp,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: stamp,
+            tv_nsec: 0,
+        },
+    };
+    let dir = Dir::open_ambient_dir(parent, ambient_authority())
+        .map_err(|error| format!("the lock directory must open: {error}"))?;
+    let name = lock
+        .file_name()
+        .ok_or_else(|| String::from("the lock has a name"))?;
+    rustix::fs::utimensat(&dir, name, &times, rustix::fs::AtFlags::empty())
+        .map_err(|error| format!("the lock mtime must be set: {error}"))
+}
 
 /// Writes `contents` to `path` through a capability on its parent directory.
 pub(super) fn write_file(path: &camino::Utf8Path, contents: &str) {

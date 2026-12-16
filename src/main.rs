@@ -38,9 +38,16 @@ pub(crate) use cli_commands::{
     build_backend_and_request_with,
 };
 use cli_commands::{init_command, run_command};
-use mriya::{CancelHandle, Cancellation, InitError, RunError, ScalewayBackendError};
 #[cfg(test)]
-use mriya::{InstanceRequest, ScalewayConfig};
+use mriya::InstanceRequest;
+use mriya::{
+    CancelHandle,
+    Cancellation,
+    InitError,
+    RunError,
+    ScalewayBackendError,
+    ScalewayConfig,
+};
 
 mod cli_args;
 
@@ -229,13 +236,25 @@ async fn exec_init(command: InitCommand, cancellation: &Cancellation) -> Result<
 
 /// Runs the `recover` subcommand.
 ///
+/// The process environment, the configuration loader, and standard output are
+/// supplied here, the only production entry point, and passed to the command,
+/// which takes them as parameters so its seams remain testable.
+///
 /// For example, a state directory holding one verified journal prints what was
 /// removed and exits 0, while residual resources exit non-zero.
 async fn exec_recover(
     command: RecoverCommand,
     cancellation: &Cancellation,
 ) -> Result<i32, CliError> {
-    cli_state::recover_command(cancellation, command.force).await
+    let mut stdout = io::stdout();
+    cli_state::recover_command(cli_state::RecoverInputs {
+        env: &mockable::DefaultEnv,
+        load_config: ScalewayConfig::load_without_cli_args,
+        cancellation,
+        force: command.force,
+        stdout: &mut stdout,
+    })
+    .await
 }
 
 /// Writes `err` to standard error.

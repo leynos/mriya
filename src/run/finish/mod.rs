@@ -9,20 +9,18 @@
 
 use std::fmt::Display;
 
-use camino::Utf8PathBuf;
-
 use super::{
     CleanupOutcome,
     ObservedRun,
     RunOrchestrator,
-    error::{RunCancellation, RunCleanupFailure, RunError},
+    error::{RunCancellation, RunCleanupFailure, RunError, render_unknown_outcome_recovery},
 };
 use crate::{
     backend::Backend,
     bench::{observe::Observation, record::PhaseKind},
     cancel::{Cancellation, Signal},
     cleanup::CleanupReport,
-    ownership::{ClearOutcome, ResourceLedger},
+    ownership::{ClearOutcome, JournalRef, RecoveryHint, ResourceLedger},
     sync::CommandRunner,
 };
 
@@ -92,7 +90,7 @@ where
                 return Err(RunError::Cancelled(Box::new(RunCancellation {
                     signal,
                     cleanup: None,
-                    journal: kept,
+                    recovery: kept,
                     warnings,
                 })));
             }
@@ -109,7 +107,7 @@ where
                 output: Some(observed.output),
                 cleanup: None,
                 cleanup_verified: false,
-                journal: ledger.journal_path(),
+                recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
                 interrupted: true,
                 signal: cancellation.signal(),
                 warnings,
@@ -158,7 +156,7 @@ where
                     output: None,
                     cleanup: None,
                     cleanup_verified: true,
-                    journal: kept,
+                    recovery: kept,
                     interrupted: false,
                     signal,
                     warnings,
@@ -171,7 +169,7 @@ where
                 output: None,
                 cleanup: Some(error),
                 cleanup_verified: false,
-                journal: ledger.journal_path(),
+                recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
                 interrupted: false,
                 signal: cancellation.signal(),
                 warnings,
@@ -183,7 +181,7 @@ where
                 output: None,
                 cleanup: None,
                 cleanup_verified: false,
-                journal: ledger.journal_path(),
+                recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
                 interrupted: true,
                 signal: cancellation.signal(),
                 warnings,
@@ -234,7 +232,7 @@ where
             RunError::Cancelled(Box::new(RunCancellation {
                 signal,
                 cleanup: None,
-                journal: kept,
+                recovery: kept,
                 warnings,
             }))
         }
@@ -245,12 +243,12 @@ where
                 output: None,
                 cleanup: Some(error),
                 cleanup_verified: false,
-                journal: ledger.journal_path(),
+                recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
                 interrupted: false,
                 signal: Some(signal),
                 warnings,
             })),
-            journal: ledger.journal_path(),
+            recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
             warnings: Vec::new(),
         })),
         CleanupOutcome::Interrupted => RunError::Cancelled(Box::new(RunCancellation {
@@ -260,12 +258,12 @@ where
                 output: None,
                 cleanup: None,
                 cleanup_verified: false,
-                journal: ledger.journal_path(),
+                recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
                 interrupted: true,
                 signal: Some(signal),
                 warnings,
             })),
-            journal: ledger.journal_path(),
+            recovery: ledger.journal_path().map(RecoveryHint::journal_kept),
             warnings: Vec::new(),
         })),
     }
@@ -273,15 +271,15 @@ where
 
 /// Removes the journal after verified cleanup, noting a failure.
 ///
-/// Returns the journal path when it remains on disk: either the outcome is
+/// Returns the typed hint when a journal remains on disk: either the outcome is
 /// unknown (so recovery must reconcile the tag first) or the removal failed.
 /// An in-memory ledger has no journal to keep, so its unknown-outcome note
 /// names the allocation tag instead of promising a replay that cannot happen.
-fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<Utf8PathBuf> {
+fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<RecoveryHint> {
     let journal = ledger.journal_path();
     if ledger.has_unknown_outcome() {
         warnings.push(unknown_outcome_note(ledger, journal.as_ref()));
-        return journal;
+        return journal.map(RecoveryHint::journal_kept);
     }
     match ledger.clear_journal() {
         Ok(ClearOutcome::Cleared) => None,
@@ -289,14 +287,14 @@ fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<
         // journal is the safe state either way.
         Ok(ClearOutcome::KeptUnknownOutcome) => {
             warnings.push(unknown_outcome_note(ledger, journal.as_ref()));
-            journal
+            journal.map(RecoveryHint::journal_kept)
         }
         Err(error) => {
             warnings.push(format!(
                 "could not remove the recovery journal: {message}",
                 message = error.message
             ));
-            journal
+            journal.map(RecoveryHint::journal_kept)
         }
     }
 }
@@ -307,8 +305,9 @@ fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<
 /// Only a journal-backed allocation may be replayed. Telling the operator to
 /// run `mriya recover` for an in-memory ledger would send them to a command
 /// that cannot find the allocation; the tag is what they can still correlate
-/// with the provider's own metadata.
-fn unknown_outcome_note(ledger: &ResourceLedger, journal: Option<&Utf8PathBuf>) -> String {
+/// with the provider's own metadata. The recovery clause itself is produced by
+/// the typed renderer, so this note carries the data and not the instructions.
+fn unknown_outcome_note(ledger: &ResourceLedger, journal: Option<&JournalRef>) -> String {
     let tag = ledger.tag();
     journal.map_or_else(
         || {
@@ -316,13 +315,11 @@ fn unknown_outcome_note(ledger: &ResourceLedger, journal: Option<&Utf8PathBuf>) 
                 "an allocation outcome is unknown; no recovery journal exists for allocation {tag}"
             )
         },
-        |path| {
+        |reference| {
             format!(
-                concat!(
-                    "an allocation outcome is unknown; kept the recovery journal at {path}; ",
-                    "run `mriya recover` to reconcile it",
-                ),
-                path = path,
+                "an allocation outcome is unknown; kept the recovery journal at {reference}; \
+                 {recovery}",
+                recovery = render_unknown_outcome_recovery(),
             )
         },
     )

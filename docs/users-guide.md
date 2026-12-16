@@ -543,24 +543,26 @@ to replace the recorded volume. A variable that is set but blank is rejected
 rather than treated as unset. Cleanup is ownership-aware, and the volume's
 disposition decides what happens to it:
 
-- A failure before formatting leaves the new volume **owned**, so cleanup
-  deletes it. Nothing is preserved that the run did not finish preparing.
+- A failure before formatting leaves the new volume **owned**, so verified
+  cleanup deletes it. Nothing is preserved that the run did not finish
+  preparing.
 - A formatted volume is marked **retained** before cleanup runs, so cleanup
   detaches it and preserves it. The helper instance is destroyed, but the
   formatted cache volume is kept.
 - The configuration is written only after cleanup verifies its postconditions.
   If that write fails, the formatted volume is kept and the command prints the
   exact `default_volume_id` (or `SCW_DEFAULT_VOLUME_ID`) setting to add.
-- A cleanup failure reports the residual resource identifiers and the journal
-  path, and the command exits with status 1. Replay the journal with
-  `mriya recover` once no run owns the allocation; see
-  [The recovery journal and `mriya recover`](#the-recovery-journal-and-mriya-recover).
 
-`mriya init` sends no explicit volume-delete request: ownership-aware cleanup
-only deletes a volume the ledger records as owned. An interrupted run leaves a
-journal that `mriya recover` reconciles, rather than a bare volume that only
-manual cleanup can find. The tag-scoped janitor belongs to the live test suite
-and does not sweep resources a run created outside it; see
+`mriya init` deletes a new volume only through ownership-aware cleanup, which
+acts on what the ledger records as owned. When cleanup cannot confirm an
+absence, the command reports the residual resource identifiers and the journal
+path and exits with status 1; replay that journal with `mriya recover` once no
+run owns the allocation, rather than looking for a bare volume. The
+[recovery section](#the-recovery-journal-and-mriya-recover) has the command
+reference. The tag-scoped janitor belongs to the live test suite: it deletes
+each tagged server, then that server's implicit root volume (an SBS root
+included), then the tagged volumes, and it does not sweep resources a run
+created outside that test run; see
 [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
@@ -785,10 +787,15 @@ within that one invocation. It is not a lock: nothing prevents a second
 `make scaleway-test`, or a concurrent `mriya run` that shares a cache volume,
 from running at the same time.
 
-The janitor sweeps only resources whose tag matches the current test run. It
-deletes tagged servers with `with-volumes=none`, then tagged Block Storage
-volumes, and re-lists both to confirm the sweep is clean; IP addresses are not
-listed or checked.
+The janitor sweeps the resources tagged for the current test run, together with
+each tagged server's implicit root volume, which carries no tag of its own. It
+deletes tagged servers with `with-volumes=none`, then removes the recorded root
+volume of each tagged server, then deletes the tagged Block Storage volumes.
+Because a root is untagged, the sweep records it from the server listing and
+deletes it through the API family that owns it: Block Storage for an SBS root,
+the Instances API for a local one. The sweep re-lists the tagged servers and
+volumes and checks the recorded roots to confirm it is clean; IP addresses are
+not listed or checked.
 
 ## Cost and resource lifetime
 
@@ -891,11 +898,14 @@ billing is by the hour but does not publish an explicit rounding rule, so
 confirm the provider's actual treatment. Beyond that, a cache retained for a
 week costs far more than the runs that used it.
 
-Two failure modes extend that lifetime unexpectedly:
+Two behaviours affect that lifetime unexpectedly:
 
-- `mriya init` never deletes the volume it creates. If a later step fails, the
-  volume exists with no configuration entry pointing at it, and nothing sweeps
-  it unless it carries a test-run tag.
+- `mriya init` deletes the volume it created only when formatting had not
+  started: a failure before formatting leaves it owned, and verified cleanup
+  removes it. Once formatting has started, the volume is marked retained,
+  detached, and kept, and its ID is written to configuration only after cleanup
+  succeeds. A failed configuration write keeps the formatted volume and prints
+  the setting to add.
 - `mriya init --force` replaces the configured ID with a new volume. The
   previously configured volume is not deleted, so both are billed until the old
   one is removed by hand.

@@ -19,7 +19,7 @@ fn failed_cleanup() -> Box<RunCleanupFailure<ScalewayBackendError>> {
         output: None,
         cleanup: None,
         cleanup_verified: false,
-        journal: None,
+        recovery: None,
         interrupted: true,
         signal: Some(Signal::Interrupt),
         warnings: Vec::new(),
@@ -34,7 +34,7 @@ fn cancelled_run(
     RunError::Cancelled(Box::new(RunCancellation {
         signal,
         cleanup,
-        journal: None,
+        recovery: None,
         warnings: Vec::new(),
     }))
 }
@@ -48,7 +48,7 @@ fn cancelled_init(
         message: String::from("interrupted"),
         signal,
         cleanup,
-        journal: None,
+        recovery: None,
     }
 }
 
