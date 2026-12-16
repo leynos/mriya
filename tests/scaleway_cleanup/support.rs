@@ -191,17 +191,41 @@ pub(super) fn classify_backend_error(error: &ScalewayBackendError) -> LiveOutcom
         .unwrap_or_else(|| LiveOutcome::Failed(format!("backend failure: {error}")))
 }
 
+/// Reports whether `error` carries an ownership-aware cleanup outcome.
+///
+/// The variants are listed explicitly rather than inferred from the rendered
+/// text: `Cleanup`, `Teardown`, and a cancellation with a cleanup failure each
+/// ran cleanup and may hold residue. A permission-denied message inside any of
+/// them would otherwise match the text check and hide that residue behind a
+/// skip.
+fn carries_cleanup(error: &mriya::RunError<ScalewayBackendError>) -> bool {
+    match error {
+        mriya::RunError::Cleanup { .. } | mriya::RunError::Teardown { .. } => true,
+        mriya::RunError::Cancelled(cancelled) => cancelled.cleanup.is_some(),
+        mriya::RunError::Provision(_)
+        | mriya::RunError::Wait { .. }
+        | mriya::RunError::SshReadiness { .. }
+        | mriya::RunError::BootstrapTimeout { .. }
+        | mriya::RunError::Provisioning { .. }
+        | mriya::RunError::ProvisioningTimeout { .. }
+        | mriya::RunError::Sync { .. }
+        | mriya::RunError::Mount { .. }
+        | mriya::RunError::CacheMount { .. }
+        | mriya::RunError::Remote { .. } => false,
+    }
+}
+
 /// Classifies a run failure as a skip reason, if it reports missing permission.
 ///
-/// A cleanup-bearing failure is never a skip. `RunError::Cleanup` renders its
-/// primary error, so a permission-denied primary that also left cleanup
-/// residue would otherwise match the text check and hide the residue behind a
-/// skip. Only a permission denial with no cleanup failure skips.
+/// Only a permission-only failure skips: a failure that ran cleanup is never a
+/// skip, because the scenario ran and may have left billable residue. A
+/// teardown failure is the same case as a cleanup failure — cleanup runs after
+/// the workload, so a permission-denied message there is the cleanup's, not a
+/// missing prerequisite.
 pub(super) fn run_permission_reason(result: &LiveRunResult) -> Option<LiveOutcome> {
     match result {
         Err(error)
-            if !matches!(error, mriya::RunError::Cleanup { .. })
-                && error.to_string().contains("permissions_denied") =>
+            if !carries_cleanup(error) && error.to_string().contains("permissions_denied") =>
         {
             Some(LiveOutcome::Skip(format!("permissions denied: {error}")))
         }

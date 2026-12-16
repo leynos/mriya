@@ -347,10 +347,15 @@ Unverified values, recorded rather than assumed:
   Whitaker suite enforces, so `rustix` is a direct dependency for this one use.
   The lock file is never unlinked, because removing a locked file would let a
   third process lock a new inode beside it and acquire a second lock.
-- `rustix::fs::flock` is Unix-only. A Windows release build needs an equivalent
-  exclusive lock on the capability handle, or a documented no-op with an
-  in-process mutex fallback where cross-process locking is genuinely
-  unsupported; the `VolumeConfigLock` guard API stays the same either way.
+- `rustix::fs::flock` is Unix-only, so each target takes an equivalent
+  cross-process exclusive lock behind a `#[cfg]` function and the guard API
+  stays the same. Windows clones the capability handle, converts the clone to a
+  standard handle, and takes the standard library's exclusive lock, which is
+  `LockFileEx` there. There is no no-op and no in-process mutex fallback: an
+  in-process mutex cannot serialize separate `mriya init` and `mriya recover`
+  processes, so a fallback would leave the check-and-act race this lock exists
+  to close. Only a clone is converted, so the guard's capability handle keeps
+  the lock alive.
 
 ### Remote execution flow decision (December 2025)
 

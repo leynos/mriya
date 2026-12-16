@@ -94,8 +94,11 @@ where
         if let Some(output) = self.output_message() {
             parts.push(output);
         }
+        // The hint holds the reference, not a sentence: render the replay
+        // instruction here so a kept journal always tells the operator how to
+        // finish the cleanup, in the same words as a cancellation.
         if let Some(RecoveryHint::JournalKept { reference }) = self.recovery.as_ref() {
-            parts.push(format!("journal: {reference}"));
+            parts.push(render_kept_journal(reference));
         }
         if let Some(signal) = self.signal {
             parts.push(format!("{} arrived during cleanup", signal.as_str()));

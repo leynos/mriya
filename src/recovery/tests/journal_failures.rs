@@ -63,3 +63,26 @@ fn an_unwritable_journal_reports_a_persist_failure(
         .expect_err("a journal under a file parent cannot be written");
     assert_ne!(error.message, "");
 }
+
+#[rstest]
+fn malformed_json_is_reported_as_a_parse_failure(journal_dir: JournalDir) {
+    ensure_root(&journal_dir);
+    let path = journal_dir.store.root().join("broken.json");
+    write_file(&path, "not json");
+
+    let error = journal_dir
+        .store
+        .load(&path)
+        .expect_err("malformed JSON must fail");
+    assert!(matches!(error, JournalError::Parse { .. }), "{error:?}");
+}
+
+#[rstest]
+fn a_journal_path_without_a_file_name_is_reported(journal_dir: JournalDir) {
+    ensure_root(&journal_dir);
+    let error = journal_dir
+        .store
+        .load(journal_dir.store.root())
+        .expect_err("a directory is not a journal");
+    assert!(matches!(error, JournalError::Io { .. }), "{error:?}");
+}

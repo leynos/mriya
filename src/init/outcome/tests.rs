@@ -76,7 +76,7 @@ fn a_retained_volume_keeps_the_journal_until_it_is_configured() {
     assert!(
         ledger
             .journal_path()
-            .is_some_and(|reference| std::path::Path::new(reference.as_str()).exists()),
+            .is_some_and(|reference| camino::Utf8Path::new(reference.as_str()).exists()),
         "the journal must remain on disk while the volume is unconfigured"
     );
 

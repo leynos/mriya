@@ -5,7 +5,9 @@ use rstest::{fixture, rstest};
 use tempfile::TempDir;
 
 use super::{JournalError, JournalStore, STATE_DIR_ENV};
+use crate::ownership::AllocationTag;
 
+mod claims;
 mod format_marker;
 mod journal;
 mod journal_failures;
@@ -196,4 +198,28 @@ fn a_missing_state_directory_is_reported() {
     let env = mock_env(&[]);
     let err = JournalStore::from_env(&env).expect_err("no state directory must fail");
     assert!(matches!(err, JournalError::NoStateDir));
+}
+
+/// Returns the lock-file path a claim on `journal` uses.
+pub(super) fn lock_path(
+    journal: &crate::recovery::RecoveryJournal,
+) -> Result<camino::Utf8PathBuf, String> {
+    let parent = journal
+        .path()
+        .parent()
+        .ok_or_else(|| String::from("the journal has a parent"))?;
+    let name = journal
+        .path()
+        .file_name()
+        .ok_or_else(|| String::from("the journal has a name"))?;
+    Ok(parent.join(format!(".{name}.lock")))
+}
+
+/// Creates the journal directory and a journal handle for a new tag.
+pub(super) fn journal_in(dir: &JournalDir) -> Result<crate::recovery::RecoveryJournal, String> {
+    use cap_std::{ambient_authority, fs_utf8::Dir};
+    Dir::create_ambient_dir_all(dir.store.root(), ambient_authority())
+        .map_err(|error| format!("the journal directory must be created: {error}"))?;
+    let tag = AllocationTag::generate();
+    Ok(dir.store.handle(&tag, &crate::recovery::AmbientIdentity))
 }

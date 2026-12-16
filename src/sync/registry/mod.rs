@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-use super::types::process_kill_tree;
+use super::types::{process_kill_group, process_kill_tree};
 
 /// How often a waiting runner checks whether its child has exited.
 ///
@@ -125,8 +125,13 @@ pub fn kill_active_children(scope: Option<u64>) {
     {
         // A signal path has no caller to report a group-signal note to, so the
         // termination stores it on the registration; the runner folds it into
-        // the result it returns.
-        drop(terminate(entry));
+        // the result it returns. A reaped leader still needs its group swept,
+        // because a descendant it left behind holds the output pipes.
+        if entry.reaped {
+            drop(sweep_reaped_leader(entry));
+        } else {
+            drop(terminate(entry));
+        }
     }
 }
 
@@ -134,15 +139,26 @@ pub fn kill_active_children(scope: Option<u64>) {
 ///
 /// The group signal goes through `mriya_process_group`, whose guard admits
 /// only an ordinary group ID; a refused or absent group still stops the direct
-/// child. A child already reaped is left alone, because its group ID may have
-/// been reused by an unrelated process.
+/// child.
 ///
-/// Returns the group signal's cleanup note, which is empty when the child was
-/// already reaped or the group was signalled successfully. The caller folds a
+/// A child that is already reaped may still have left a descendant in its
+/// group, holding the output pipes. Cancellation must reach that descendant,
+/// but a reaped leader no longer reserves the group ID, so the group is
+/// signalled only while the process table proves the ID is still this run's
+/// (see [`group_ownership`]). A group that was reused, found empty, or could
+/// not be proven is never signalled, and the note reports the possible
+/// survivor instead.
+///
+/// Returns the group signal's cleanup note, which is empty when the group was
+/// signalled successfully or nothing remained to signal. The caller folds a
 /// non-empty note into the error it reports, so a group that could not be
-/// stopped is not mistaken for a clean stop.
+/// stopped is not mistaken for a clean stop. A note stored by an earlier
+/// termination is returned unchanged, so it is not lost on a second sweep.
 fn terminate(entry: &mut RegisteredChild) -> String {
     if entry.reaped {
+        // A reaped leader is not signalled by an ordinary termination. The
+        // cancellation sweep calls `sweep_reaped_leader` instead, so a runner
+        // that merely reads its stored note never signals a group.
         return entry.stop_note.clone().unwrap_or_default();
     }
     #[cfg(unix)]
@@ -156,6 +172,37 @@ fn terminate(entry: &mut RegisteredChild) -> String {
         entry.stop_note = Some(stop_note.clone());
     }
     stop_note
+}
+
+/// Stops a reaped leader's surviving descendants during a cancellation sweep.
+///
+/// A launcher that exited can leave a descendant in its group holding the
+/// output pipes. The leader is reaped, so its group ID may have been reused;
+/// the group is signalled only once the process table proves it is still this
+/// run's. The resulting note is stored, so the runner's later read reports a
+/// possible survivor without signalling again.
+fn sweep_reaped_leader(entry: &mut RegisteredChild) -> String {
+    #[cfg(unix)]
+    let stop_note = process_kill_group(entry.pgid, group_is_ours);
+    #[cfg(not(unix))]
+    let stop_note = process_kill_group(entry.pgid);
+    if !stop_note.is_empty() && entry.stop_note.is_none() {
+        entry.stop_note = Some(stop_note.clone());
+    }
+    stop_note
+}
+
+/// Reports whether `pgid` still belongs to this run.
+fn group_is_ours(pgid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        group::group_ownership(pgid) == group::GroupOwnership::Ours
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pgid;
+        false
+    }
 }
 
 /// Terminates the registered child `id`, if it is still registered.
@@ -231,6 +278,8 @@ pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -
 /// Removes the registration `id`, if it is still present.
 fn deregister_child(id: u64) { lock_registry().children.retain(|entry| entry.id != id); }
 
+#[cfg(unix)]
+mod group;
 mod wait;
 
 pub(super) use wait::{poll_registered_child, wait_for_registered_child};

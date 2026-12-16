@@ -6,7 +6,6 @@ use rstest::rstest;
 
 use super::{
     JournalDir,
-    ensure_root,
     journal_dir,
     read_text,
     scope,
@@ -58,6 +57,30 @@ fn a_tag_with_path_syntax_stays_inside_the_journal_directory(journal_dir: Journa
             "the encoded name must be a single component: {path}"
         );
     }
+}
+
+/// A literal `%` in a tag cannot collide with an encoded tag.
+///
+/// `mriya-alloc-a/b` is encoded to `mriya-alloc-a%2Fb`, so a literal tag
+/// `mriya-alloc-a%2Fb` must be encoded too rather than kept verbatim.
+/// Otherwise both tags would name `mriya-alloc-a%2Fb.json`, and persisting
+/// one would overwrite the other's recovery record. The two names must be
+/// distinct, and each must decode back to its own tag from the journal body.
+#[rstest]
+fn distinct_tags_never_share_a_journal_file(journal_dir: JournalDir) {
+    let encoded = AllocationTag::parse("mriya-alloc-a/b").expect("the tag still parses");
+    let literal = AllocationTag::parse("mriya-alloc-a%2Fb").expect("the tag still parses");
+
+    assert!(
+        !JournalStore::is_safe_journal_name(&literal),
+        "a literal percent sign must not be kept verbatim"
+    );
+    let encoded_path = journal_dir.store.journal_path(&encoded);
+    let literal_path = journal_dir.store.journal_path(&literal);
+    assert_ne!(
+        encoded_path, literal_path,
+        "distinct tags must never share a journal file"
+    );
 }
 
 /// A generated tag is always safe, so its journal keeps the exact tag name.
@@ -369,27 +392,4 @@ fn a_recovered_ledger_preloads_and_re_persists_the_record(
         reloaded.entries.first().map(|entry| entry.disposition),
         Some(Disposition::Retained)
     );
-}
-
-#[rstest]
-fn malformed_json_is_reported_as_a_parse_failure(journal_dir: JournalDir) {
-    ensure_root(&journal_dir);
-    let path = journal_dir.store.root().join("broken.json");
-    write_file(&path, "not json");
-
-    let error = journal_dir
-        .store
-        .load(&path)
-        .expect_err("malformed JSON must fail");
-    assert!(matches!(error, JournalError::Parse { .. }), "{error:?}");
-}
-
-#[rstest]
-fn a_journal_path_without_a_file_name_is_reported(journal_dir: JournalDir) {
-    ensure_root(&journal_dir);
-    let error = journal_dir
-        .store
-        .load(journal_dir.store.root())
-        .expect_err("a directory is not a journal");
-    assert!(matches!(error, JournalError::Io { .. }), "{error:?}");
 }

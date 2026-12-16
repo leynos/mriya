@@ -13,7 +13,9 @@ use crate::{
         LedgerEntry,
         LedgerSnapshot,
         PendingCreate,
+        ResourceKind,
         ResourceRef,
+        StorageFamily,
     },
     recovery::{JournalRecord, ProcessIdentity},
 };
@@ -129,3 +131,119 @@ fn the_version_is_carried_by_the_file_only() {
     let restored = record.into_snapshot();
     assert_eq!(restored, snapshot);
 }
+
+/// The leaf types serialize themselves, so their encodings are the schema.
+///
+/// `ResourceRef`, `Disposition`, `AllocationTag`, and `PendingCreate` keep
+/// their own `serde` derives; only the wrappers in this module are decoupled.
+/// These assertions pin the exact on-disk text, so renaming a field or a
+/// variant fails here instead of silently changing the format.
+#[test]
+fn the_leaf_encodings_are_pinned() {
+    for (disposition, encoded) in [
+        (Disposition::Owned, "\"owned\""),
+        (Disposition::Retained, "\"retained\""),
+        (Disposition::Borrowed, "\"borrowed\""),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&disposition).expect("a disposition encodes"),
+            encoded,
+            "the disposition text is the on-disk schema"
+        );
+    }
+
+    for (kind, encoded) in [
+        (ResourceKind::Server, "\"server\""),
+        (ResourceKind::InstanceVolume, "\"instance-volume\""),
+        (ResourceKind::BlockVolume, "\"block-volume\""),
+        (ResourceKind::PublicIp, "\"public-ip\""),
+        (ResourceKind::Image, "\"image\""),
+        (ResourceKind::SshKey, "\"ssh-key\""),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&kind).expect("a kind encodes"),
+            encoded,
+            "the resource-kind text is the on-disk schema"
+        );
+    }
+
+    assert_eq!(
+        serde_json::to_string(&PendingCreate::Volume).expect("a pending create encodes"),
+        "\"volume\"",
+        "the pending-create text is the on-disk schema"
+    );
+
+    // An allocation tag is a bare string, not a wrapped object.
+    assert_eq!(
+        serde_json::to_string(&AllocationTag::parse("mriya-alloc-pinned").expect("a valid tag"))
+            .expect("a tag encodes"),
+        "\"mriya-alloc-pinned\""
+    );
+
+    // A resource reference is an object whose field names are the schema.
+    let volume = ResourceRef::new(ResourceKind::BlockVolume, "vol-1", "fr-par-1")
+        .with_storage_family(StorageFamily::Block);
+    assert_eq!(
+        serde_json::to_value(&volume).expect("a resource ref encodes"),
+        serde_json::json!({
+            "kind": "block-volume",
+            "id": "vol-1",
+            "zone": "fr-par-1",
+            "storage_family": "block",
+        }),
+        "the resource-reference fields are the on-disk schema"
+    );
+
+    // Optional leaf fields are omitted, not written as null, when absent.
+    let server = ResourceRef::server("srv-1", "fr-par-1");
+    assert_eq!(
+        serde_json::to_value(&server).expect("a server ref encodes"),
+        serde_json::json!({ "kind": "server", "id": "srv-1", "zone": "fr-par-1" }),
+        "an absent optional field must be omitted"
+    );
+}
+
+/// The legacy journal JSON is the exact text an earlier build wrote.
+///
+/// Re-encoding the decoded record must reproduce every pinned leaf, so a leaf
+/// change that still round-trips within this build still fails here.
+#[test]
+fn a_decoded_legacy_journal_reencodes_the_pinned_leaf_text() {
+    let legacy = r#"{
+        "version": 1,
+        "allocation": "mriya-alloc-legacy",
+        "scope": { "zone": "fr-par-1", "project_id": "project" },
+        "entries": [
+            {
+                "resource": {
+                    "kind": "instance-volume",
+                    "id": "vol-1",
+                    "zone": "fr-par-1",
+                    "storage_family": "instance"
+                },
+                "disposition": "retained"
+            }
+        ]
+    }"#;
+    let record: JournalRecord = serde_json::from_str(legacy).expect("the legacy journal decodes");
+
+    let encoded = serde_json::to_value(&record).expect("the record encodes");
+    assert_eq!(
+        encoded.get("allocation"),
+        Some(&json_string("mriya-alloc-legacy"))
+    );
+    let entry = encoded
+        .get("entries")
+        .and_then(|entries| entries.get(0))
+        .expect("the entry survives");
+    assert_eq!(entry.get("disposition"), Some(&json_string("retained")));
+    let resource = entry.get("resource").expect("the resource survives");
+    assert_eq!(resource.get("kind"), Some(&json_string("instance-volume")));
+    assert_eq!(
+        resource.get("storage_family"),
+        Some(&json_string("instance"))
+    );
+}
+
+/// Builds the JSON string `value`.
+fn json_string(value: &str) -> serde_json::Value { serde_json::Value::String(value.to_owned()) }

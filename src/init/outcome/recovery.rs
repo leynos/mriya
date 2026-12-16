@@ -66,6 +66,12 @@ pub enum InitRecovery {
         /// Journal reference the note names, when it names one.
         journal: Option<JournalRef>,
     },
+    /// The journal is kept because helper cleanup did not finish, so it is the
+    /// only durable record of the helpers that still need replaying.
+    JournalKeptForUnresolvedHelpers {
+        /// Journal reference the note names, when it names one.
+        journal: Option<JournalRef>,
+    },
     /// A journal is kept because it was not settled after the retained volume
     /// was written to configuration.
     KeptAfterRetention {

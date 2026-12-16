@@ -256,8 +256,17 @@ fn render_journal_recovery(recovery: &InitRecovery) -> String {
             String::from("the journal was removed so `mriya recover` cannot delete it")
         }
         InitRecovery::JournalStillRecordsOwned { journal } => format!(
-            "the journal{note} may still record the volume as owned; remove it before running \
-             `mriya recover`",
+            concat!(
+                "the journal{note} may still record the volume as owned; ",
+                "remove it before running `mriya recover`"
+            ),
+            note = location_or_unknown(journal.as_ref())
+        ),
+        InitRecovery::JournalKeptForUnresolvedHelpers { journal } => format!(
+            concat!(
+                "the journal{note} is kept because helper cleanup did not finish, so it is the ",
+                "only durable record of those helpers; run `mriya recover` to finish them"
+            ),
             note = location_or_unknown(journal.as_ref())
         ),
         InitRecovery::KeptAfterRetention { journal } => {

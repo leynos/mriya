@@ -97,9 +97,11 @@ impl ScalewayBackend {
 ///
 /// The zone comes from the ledger scope rather than the volume object, because
 /// some provider responses omit it and a reference without a zone cannot be
-/// checked or deleted. A volume whose response omits `volume_type` is placed in
-/// the Instances namespace here because neither API family is proven; callers
-/// that must act on the family resolve it first.
+/// checked or deleted. The namespace follows the reported `volume_type`; a
+/// response that omits it falls to the Instances namespace only because no
+/// other fact is available here. A caller that records or acts on the volume
+/// resolves the family first, because an omitted type does not prove the
+/// Instances API owns it.
 pub(in crate::scaleway) fn volume_ref(volume: &VolumeModel, zone: &str) -> ResourceRef {
     match volume.storage_family() {
         StorageFamily::Block => ResourceRef::block_volume(&volume.id, zone),
@@ -158,7 +160,7 @@ impl ScalewayBackend {
         {
             match self.root_storage_family(&zone, &volume).await {
                 Ok(family) => entries.push((
-                    ResourceRef::new(root_kind(family), volume.id.as_str(), &zone)
+                    ResourceRef::new(volume_kind(family), volume.id.as_str(), &zone)
                         .with_storage_family(family),
                     Disposition::Owned,
                 )),
@@ -190,7 +192,11 @@ impl ScalewayBackend {
 }
 
 /// Returns the resource kind that owns a volume of `family`.
-const fn root_kind(family: StorageFamily) -> ResourceKind {
+///
+/// The family, not the attachment index, decides which API later reads or
+/// deletes a volume, so a root and an additional attachment use this mapping
+/// alike.
+pub(super) const fn volume_kind(family: StorageFamily) -> ResourceKind {
     match family {
         StorageFamily::Block => ResourceKind::BlockVolume,
         StorageFamily::Instance => ResourceKind::InstanceVolume,
@@ -319,7 +325,7 @@ impl ScalewayBackend {
                     reason,
                 })?;
             entries.push((
-                ResourceRef::new(root_kind(family), root.id.as_str(), &zone)
+                ResourceRef::new(volume_kind(family), root.id.as_str(), &zone)
                     .with_storage_family(family),
                 Disposition::Owned,
             ));

@@ -179,7 +179,7 @@ impl ScalewayBackend {
         // otherwise be missing from the set and still attached when the server
         // is deleted. The read fails when the provider does not report the
         // attachment map, because an absent map is not evidence of detachment.
-        let (_refreshed, attachments) = match self
+        let (refreshed, attachments) = match self
             .get_server_for_teardown(&server_ref, &acc.project_id)
             .await
         {
@@ -190,6 +190,18 @@ impl ScalewayBackend {
                 return TeardownAttempt::Finished;
             }
         };
+        // The presence read that entered teardown may have omitted the
+        // attachment map, so a boot volume first seen here would otherwise be
+        // detached as preserved and then left unrecorded: no later ledger pass
+        // could find it. Classifying the refreshed server records it before
+        // the detach set is built; a failed classification stops the pass with
+        // the server left in place for a later run.
+        if let Err(error) = self.classify_unrecorded(&refreshed, ledger).await {
+            let cause =
+                format!("unrecorded resources could not be recorded before detach: {error}");
+            acc.add(server_ref, cause);
+            return TeardownAttempt::Finished;
+        }
         let detach = DetachSet::for_volumes(&attachments, ledger, &zone);
         match self.detach_preserved(&handle, &detach, acc).await {
             // The detachment was verified, so the delete may proceed.

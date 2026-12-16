@@ -74,8 +74,15 @@ impl JournalStore {
     /// A journal file must stay inside the state directory. The ownership tag
     /// type is provider-neutral and accepts any non-empty suffix, so the rule
     /// that makes a suffix safe as one filename component lives here in the
-    /// adapter: the suffix must not contain a path separator and must not name
-    /// the parent directory.
+    /// adapter: the suffix must not contain a path separator, must not name
+    /// the parent directory, and must not contain `%`.
+    ///
+    /// `%` is unsafe because [`JournalStore::journal_path`] percent-encodes an
+    /// unsafe tag. A literal `%` left verbatim would let the tag
+    /// `mriya-alloc-a%2Fb` share the name of the encoded tag `mriya-alloc-a/b`,
+    /// so two distinct allocations could overwrite each other's journal. With
+    /// `%` unsafe, every encoded name contains a `%` and no verbatim name does,
+    /// which keeps the two sets of names disjoint.
     ///
     /// # Returns
     ///
@@ -83,17 +90,19 @@ impl JournalStore {
     #[must_use]
     pub fn is_safe_journal_name(tag: &AllocationTag) -> bool {
         let suffix = tag.suffix();
-        !suffix.is_empty() && suffix != ".." && !suffix.contains(['/', '\\'])
+        !suffix.is_empty() && suffix != ".." && !suffix.contains(['/', '\\', '%'])
     }
 
     /// Returns the journal path for `tag`.
     ///
     /// A tag that is not safe as a filename is percent-encoded rather than
-    /// written verbatim, so a journal can never be placed outside `root`.
-    /// Recovery reads the allocation tag from the journal's contents, so the
-    /// encoded name costs nothing on replay. Tags produced by
-    /// [`AllocationTag::generate`] are always safe and keep their exact name.
-    /// An empty suffix is encoded too, which keeps the name non-empty.
+    /// written verbatim, so a journal can never be placed outside `root` and
+    /// no two distinct tags share a name. Recovery reads the allocation tag
+    /// from the journal's contents, so the encoded name costs nothing on
+    /// replay. Tags produced by [`AllocationTag::generate`] are always safe and
+    /// keep their exact name. An empty suffix is encoded too, which keeps the
+    /// name non-empty; a `%` is always encoded, so a literal `%XX` in a tag can
+    /// never be mistaken for the encoding of a path separator.
     #[must_use]
     pub fn journal_path(&self, tag: &AllocationTag) -> Utf8PathBuf {
         let stem = if Self::is_safe_journal_name(tag) {

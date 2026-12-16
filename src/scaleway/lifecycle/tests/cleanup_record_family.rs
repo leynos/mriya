@@ -1,9 +1,11 @@
-//! Recording a refreshed server's root volume through the API that owns it.
+//! Recording a refreshed server's volumes through the API that owns them.
 //!
-//! The Instances API can omit `volume_type` for an SBS root. Recording that
-//! root as an Instance volume would later delete through an API that does not
-//! own it, leaving the Block Storage volume allocated without an error. These
-//! cases pin the family resolution that prevents it.
+//! The Instances API can omit `volume_type` for an SBS volume, root or
+//! additional. Recording one as an Instance volume would later delete through
+//! an API that does not own it, leaving the Block Storage volume allocated
+//! without an error, or verify it through that API and report a volume that
+//! still exists as missing. These cases pin the family resolution that
+//! prevents both for every unrecorded attachment.
 
 use anyhow::Result;
 use rstest::rstest;
@@ -154,6 +156,113 @@ async fn an_unresolved_root_family_is_reported_rather_than_guessed(
         ledger.find(ResourceKind::InstanceVolume, "root").is_none()
             && ledger.find(ResourceKind::BlockVolume, "root").is_none(),
         "an unresolved root must record no volume"
+    );
+    Ok(())
+}
+
+/// A server whose additional attachment at index `"1"` reports no type.
+fn untyped_additional_server() -> ServerModel {
+    server(concat!(
+        r#"{"id":"srv-1","zone":"zone","project":"proj","volumes":{"#,
+        r#""0":{"id":"root","volume_type":"l_ssd","zone":"zone"},"#,
+        r#""1":{"id":"data","zone":"zone"}}}"#,
+    ))
+}
+
+/// Runs `classify_unrecorded` against a stub scripting `replies`, mapping a
+/// classification failure onto a provider error so the reason stays visible.
+async fn classify_with(
+    backend: ScalewayBackend,
+    ledger: &ResourceLedger,
+    server: &ServerModel,
+    replies: Vec<Reply>,
+) -> Result<(Result<(), ScalewayBackendError>, Vec<String>)> {
+    with_stub(backend, replies, async |stubbed| {
+        stubbed
+            .classify_unrecorded(server, ledger)
+            .await
+            .map_err(|error| ScalewayBackendError::Provider {
+                message: error.to_string(),
+            })
+    })
+    .await
+}
+
+/// Scenario: an additional attachment omits `volume_type` and is an SBS volume.
+///
+/// Invariant: the additional volume is recorded through the Block Storage API
+/// that owns it, so cleanup verifies it there rather than reporting a volume
+/// that still exists as missing.
+#[rstest]
+#[tokio::test]
+async fn an_untyped_additional_volume_is_recorded_through_the_api_that_owns_it(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = ledger();
+
+    let (result, requests) = classify_with(
+        backend_fixture,
+        &ledger,
+        &untyped_additional_server(),
+        vec![Reply::new(
+            200,
+            concat!(
+                r#"{"id":"data","status":"available","zone":"zone","#,
+                r#""project_id":"proj","tags":[]}"#,
+            ),
+        )],
+    )
+    .await?;
+
+    result.expect("the SBS attachment is recorded");
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /block/v1/zones/zone/volumes/data")),
+        "an untyped attachment must be resolved through the Block Storage API: {requests:?}"
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::BlockVolume, "data")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Borrowed),
+        "an additional SBS volume is recorded as borrowed under Block Storage"
+    );
+    assert!(
+        ledger.find(ResourceKind::InstanceVolume, "data").is_none(),
+        "an additional SBS volume must not be recorded as an Instance volume"
+    );
+    Ok(())
+}
+
+/// Scenario: an additional attachment's family lookup cannot decide.
+///
+/// Invariant: the whole classification is refused rather than defaulting the
+/// volume to Instances, and no record for it is written.
+#[rstest]
+#[tokio::test]
+async fn an_unresolved_additional_family_is_reported_rather_than_guessed(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = ledger();
+
+    let (result, _requests) = classify_with(
+        backend_fixture,
+        &ledger,
+        &untyped_additional_server(),
+        vec![Reply::new(403, "denied")],
+    )
+    .await?;
+
+    let error = result.expect_err("the family is unresolved");
+    assert!(
+        error.to_string().contains("could not be resolved"),
+        "{error:?}"
+    );
+    assert!(
+        ledger.find(ResourceKind::InstanceVolume, "data").is_none()
+            && ledger.find(ResourceKind::BlockVolume, "data").is_none(),
+        "an unresolved attachment must record no volume"
     );
     Ok(())
 }

@@ -305,6 +305,53 @@ pub(in crate::sync) fn stop_tree(
     stop_note
 }
 
+/// Stops a surviving process group whose leader has already been reaped.
+///
+/// A launcher that exits can leave a descendant holding the output pipes in the
+/// launcher's group. The leader is reaped, so the group ID is free to be reused,
+/// and it may only be signalled while `belongs_to_run` proves it is still this
+/// run's. When the proof holds, the group is signalled through the same guarded
+/// path as [`kill_tree`], without an unreaped child to kill.
+///
+/// # Returns
+///
+/// An empty string when there is nothing to do or the group was signalled. A
+/// non-empty note names a group that was proven reused, found empty, or could
+/// not be proven, so the caller reports that a descendant may remain alive
+/// rather than claiming a clean stop.
+///
+/// [`kill_tree`]: self::kill_tree
+#[cfg(unix)]
+pub(in crate::sync) fn kill_group_of_reaped_leader(
+    group: Option<u32>,
+    belongs_to_run: impl FnOnce(u32) -> bool,
+) -> String {
+    stop_surviving_group(group, belongs_to_run, send_group_kill)
+}
+
+/// [`kill_group_of_reaped_leader`] with an injectable signaller.
+///
+/// Tests pass a recording signaller and a scripted `belongs_to_run`, so the
+/// proof and the refusal note are checked without running `/bin/kill` or
+/// signalling a group that may not be the run's.
+#[cfg(unix)]
+pub(in crate::sync) fn stop_surviving_group(
+    group: Option<u32>,
+    belongs_to_run: impl FnOnce(u32) -> bool,
+    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
+) -> String {
+    let Some(requested) = group else {
+        return String::new();
+    };
+    if !belongs_to_run(requested) {
+        return String::from(
+            " (the reaped leader's process group may have been reused, so a descendant may \
+             remain alive)",
+        );
+    }
+    stop_group(Some(requested), signal)
+}
+
 /// Non-Unix builds create no process group, so only the child is stopped.
 #[cfg(not(unix))]
 pub(in crate::sync) fn kill_tree(child: &mut Child, _group: Option<u32>) -> String {
@@ -312,6 +359,10 @@ pub(in crate::sync) fn kill_tree(child: &mut Child, _group: Option<u32>) -> Stri
     child.wait().ok();
     String::new()
 }
+
+/// Non-Unix builds have no process group to stop once the leader is reaped.
+#[cfg(not(unix))]
+pub(in crate::sync) fn kill_group_of_reaped_leader(_group: Option<u32>) -> String { String::new() }
 
 /// Applies the group-ID guard, then hands an admitted group to `signal`.
 ///
