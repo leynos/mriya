@@ -288,7 +288,7 @@ fn a_recovered_ledger_preloads_and_re_persists_the_record(
         .open(journal.path())
         .expect("the journal must open");
     let recovered = record
-        .into_ledger(sink)
+        .restore_ledger(sink)
         .expect("the journal accepts the restored snapshot");
     assert_eq!(
         recovered

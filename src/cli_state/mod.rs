@@ -25,19 +25,21 @@ use mriya::{
     AllocationTag,
     Cancellation,
     Disposition,
+    JournalError,
     JournalStore,
     LedgerSink,
     ResourceKind,
     ResourceLedger,
     ScalewayBackend,
     ScalewayConfig,
+    Signal,
 };
 
 use crate::CliError;
 
 mod recovery;
 
-use recovery::{LiveVolumeId, Recovery, ReplayStep};
+use recovery::{EffectiveVolumeId, JournalCleanup, LiveVolumeId, Recovery, ReplayStep};
 
 /// Opens a journal-backed ledger for a new allocation.
 ///
@@ -71,17 +73,25 @@ fn open_ledger_with(store: &JournalStore, scope: AllocationScope) -> ResourceLed
 ///
 /// - `env`: environment that resolves the state directory.
 /// - `target`: writer that receives the warning, if any journals remain.
-pub(crate) fn warn_about_pending_journals(env: &impl mockable::Env, target: &mut impl Write) {
-    let Ok(store) = JournalStore::from_env(env) else {
-        return;
-    };
-    let Ok(paths) = store.journals() else {
-        return;
-    };
-    if paths.is_empty() {
-        return;
-    }
+///
+/// # Returns
+///
+/// `Ok(())` after any warning was written, including when no journal exists.
+///
+/// # Errors
+///
+/// Returns the store-resolution or journal-listing failure instead of dropping
+/// it. A caller that cannot check for pending journals would otherwise report a
+/// clean run while leaving resources recovery has not reconciled; the caller
+/// decides whether that is fatal or only a warning.
+pub(crate) fn warn_about_pending_journals(
+    env: &impl mockable::Env,
+    target: &mut impl Write,
+) -> Result<(), JournalError> {
+    let store = JournalStore::from_env(env)?;
+    let paths = store.journals()?;
     warn_with(&store, &paths, target);
+    Ok(())
 }
 
 /// Writes the pending-journal warning, if any journals remain.
@@ -123,23 +133,14 @@ pub(crate) async fn recover_command(
     cancellation: &Cancellation,
     force: bool,
 ) -> Result<i32, CliError> {
-    let store = JournalStore::from_env(&mockable::DefaultEnv)
-        .map_err(|error| CliError::Config(error.to_string()))?;
-    let paths = store
-        .journals()
-        .map_err(|error| CliError::Config(error.to_string()))?;
-
+    let store = recovery_store(&mockable::DefaultEnv)?;
+    let paths = recovery_paths(&store)?;
     let mut stdout = io::stdout();
     if paths.is_empty() {
         writeln!(stdout, "no recovery journals found in {}", store.root()).ok();
         return Ok(0);
     }
-
-    let config = ScalewayConfig::load_without_cli_args()
-        .map_err(|error| CliError::Config(error.to_string()))?;
-    let backend = ScalewayBackend::new(config.clone())
-        .map_err(|error| CliError::Backend(error.to_string()))?;
-    let configured = configured_volume_id(&config);
+    let (backend, configured) = live_recovery_backend()?;
     let config_source = LiveVolumeId;
     let recovery: Recovery<'_, ScalewayBackend, LiveVolumeId> = Recovery {
         store: &store,
@@ -148,8 +149,48 @@ pub(crate) async fn recover_command(
         configured: configured.as_deref(),
         force,
     };
+    replay_journals(&recovery, &paths, cancellation, &mut stdout).await
+}
 
-    let mut failed = false;
+/// Resolves the journal store from the injected environment.
+fn recovery_store(env: &impl mockable::Env) -> Result<JournalStore, CliError> {
+    JournalStore::from_env(env).map_err(|error| CliError::Config(error.to_string()))
+}
+
+/// Lists the journals the store holds, or reports why it cannot.
+fn recovery_paths(store: &JournalStore) -> Result<Vec<camino::Utf8PathBuf>, CliError> {
+    store
+        .journals()
+        .map_err(|error| CliError::Config(error.to_string()))
+}
+
+/// Builds the provider backend and the cache ID configuration captures.
+///
+/// Loading configuration and building a backend is the expensive half of a
+/// recovery, so it happens only once at least one journal exists.
+fn live_recovery_backend() -> Result<(ScalewayBackend, Option<String>), CliError> {
+    let config = ScalewayConfig::load_without_cli_args()
+        .map_err(|error| CliError::Config(error.to_string()))?;
+    let backend = ScalewayBackend::new(config.clone())
+        .map_err(|error| CliError::Backend(error.to_string()))?;
+    Ok((backend, configured_volume_id(&config)))
+}
+
+/// Replays each journal and returns the command's exit status.
+///
+/// Reporting is this loop's job; the status is decided only by
+/// [`recover_exit_code`], a pure function of the outcomes it collected.
+async fn replay_journals<B, C>(
+    recovery: &Recovery<'_, B, C>,
+    paths: &[camino::Utf8PathBuf],
+    cancellation: &Cancellation,
+    stdout: &mut impl Write,
+) -> Result<i32, CliError>
+where
+    B: JournalCleanup,
+    C: EffectiveVolumeId,
+{
+    let mut outcomes = Vec::with_capacity(paths.len());
     for path in paths {
         if let Some(signal) = cancellation.signal() {
             writeln!(
@@ -158,12 +199,12 @@ pub(crate) async fn recover_command(
                 signal.as_str()
             )
             .ok();
-            return Ok(signal.exit_code());
+            outcomes.push(ReplayStep::Interrupted(signal));
+            return Ok(recover_exit_code(&outcomes));
         }
-        match recovery.replay_path(&path, cancellation, &mut stdout).await {
-            ReplayStep::Settled | ReplayStep::Skipped => {}
+        let step = recovery.replay_path(path, cancellation, stdout).await;
+        match &step {
             ReplayStep::Kept(reason) => {
-                failed = true;
                 writeln!(stdout, "journal kept at {path}: {reason}").ok();
             }
             ReplayStep::Interrupted(signal) => {
@@ -173,12 +214,38 @@ pub(crate) async fn recover_command(
                     signal.as_str()
                 )
                 .ok();
-                return Ok(signal.exit_code());
+                outcomes.push(step);
+                return Ok(recover_exit_code(&outcomes));
             }
+            ReplayStep::Settled | ReplayStep::Skipped => {}
         }
+        outcomes.push(step);
     }
+    Ok(recover_exit_code(&outcomes))
+}
 
-    if failed { Ok(1) } else { Ok(0) }
+/// Returns the command status for the outcomes it observed.
+///
+/// An interrupted replay keeps the signal's conventional status so a caller
+/// can tell an interruption from a failure; any journal left in place is a
+/// failure (status 1); a run that settled or skipped every journal succeeds.
+fn recover_exit_code(outcomes: &[ReplayStep]) -> i32 {
+    outcomes.iter().fold(0, |status, outcome| match outcome {
+        ReplayStep::Interrupted(signal) => exit_code_for_signal(*signal),
+        ReplayStep::Kept(_) => 1,
+        ReplayStep::Settled | ReplayStep::Skipped => status,
+    })
+}
+
+/// Maps a signal to the exit status this adapter reports.
+///
+/// The mapping lives here rather than in the domain signal type: it is a
+/// shell-facing convention, not part of what a signal means to the workflow.
+const fn exit_code_for_signal(signal: Signal) -> i32 {
+    match signal {
+        Signal::Interrupt => 130,
+        Signal::Terminate => 143,
+    }
 }
 
 /// Marks a volume named in configuration as retained before recovery cleanup.
@@ -188,18 +255,42 @@ pub(crate) async fn recover_command(
 /// not delete a volume the user has configured as a cache, so the in-memory
 /// disposition takes precedence for this replay even if the journal cannot be
 /// updated.
-fn retain_configured_volume(ledger: &ResourceLedger, configured: Option<&str>) {
+///
+/// # Returns
+///
+/// A warning for each promotion whose durable write failed. The in-memory
+/// disposition is already `Retained`, so cleanup still preserves the volume;
+/// the journal may keep it as `Owned`, and the caller must keep the journal
+/// while reporting that a later replay could delete the cache.
+///
+/// # Errors
+///
+/// Returns a warning rather than failing the replay: the volume is preserved
+/// in this process regardless, and refusing the whole replay would stop the
+/// helper-instance cleanup that is still safe to run.
+fn retain_configured_volume(ledger: &ResourceLedger, configured: Option<&str>) -> Vec<String> {
     let Some(volume_id) = configured else {
-        return;
+        return Vec::new();
     };
-    for kind in [ResourceKind::InstanceVolume, ResourceKind::BlockVolume] {
-        if ledger
-            .find(kind, volume_id)
-            .is_some_and(|entry| entry.disposition == Disposition::Owned)
-        {
-            let _promotion = ledger.promote(kind, volume_id, Disposition::Retained);
-        }
-    }
+    [ResourceKind::InstanceVolume, ResourceKind::BlockVolume]
+        .into_iter()
+        .filter(|kind| {
+            ledger
+                .find(*kind, volume_id)
+                .is_some_and(|entry| entry.disposition == Disposition::Owned)
+        })
+        .filter_map(|kind| {
+            ledger
+                .promote(kind, volume_id, Disposition::Retained)
+                .err()
+                .map(|error| {
+                    format!(
+                        "the configured volume {volume_id} was preserved in memory, but its \
+                         retention could not be written to the journal: {error}"
+                    )
+                })
+        })
+        .collect()
 }
 
 /// Preserves the init cache volume whose formatting may have completed.

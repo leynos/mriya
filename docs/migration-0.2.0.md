@@ -236,11 +236,12 @@ work outcome attempts cleanup. The public error contract changes:
   resources while preserving the cache volume.
 - `mriya init` promotes a formatted volume to `Retained` before cleanup runs,
   so the cache is detached and preserved even though the helper is destroyed.
-  The configuration is written only after teardown resolves successfully. A
-  failure before formatting leaves the volume `Owned`, so cleanup deletes it
-  rather than leaking an unformatted volume. `init` sends no explicit
-  volume-delete request; ownership-aware cleanup only deletes a volume the
-  ledger records as owned.
+  The configuration is written only after cleanup verifies its postconditions.
+  If that write fails, the formatted volume is kept and the command prints the
+  exact `default_volume_id` setting to add. A failure before formatting leaves
+  the volume `Owned`, so cleanup deletes it rather than leaking an unformatted
+  volume. `init` sends no explicit volume-delete request; ownership-aware
+  cleanup only deletes a volume the ledger records as owned.
 
 ## Recover interrupted allocations
 

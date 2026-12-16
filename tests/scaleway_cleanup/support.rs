@@ -192,12 +192,50 @@ pub(super) fn classify_backend_error(error: &ScalewayBackendError) -> LiveOutcom
 }
 
 /// Classifies a run failure as a skip reason, if it reports missing permission.
+///
+/// A cleanup-bearing failure is never a skip. `RunError::Cleanup` renders its
+/// primary error, so a permission-denied primary that also left cleanup
+/// residue would otherwise match the text check and hide the residue behind a
+/// skip. Only a permission denial with no cleanup failure skips.
 pub(super) fn run_permission_reason(result: &LiveRunResult) -> Option<LiveOutcome> {
     match result {
-        Err(error) if error.to_string().contains("permissions_denied") => {
+        Err(error)
+            if !matches!(error, mriya::RunError::Cleanup { .. })
+                && error.to_string().contains("permissions_denied") =>
+        {
             Some(LiveOutcome::Skip(format!("permissions denied: {error}")))
         }
         _ => None,
+    }
+}
+
+/// Combines a cleanup result with the create outcome it precedes.
+///
+/// Cleanup runs before any create outcome is returned, so its failure must
+/// win over a skip or a later failure the create reports. When both fail, both
+/// diagnostics survive rather than the first one hiding the second.
+pub(super) fn with_cleanup(
+    cleanup: Result<(), LiveOutcome>,
+    outcome: Result<(), LiveOutcome>,
+) -> Result<(), LiveOutcome> {
+    match (cleanup, outcome) {
+        (Ok(()), result) => result,
+        (Err(LiveOutcome::Failed(cleanup_cause)), Ok(())) => {
+            Err(LiveOutcome::Failed(cleanup_cause))
+        }
+        (Err(LiveOutcome::Failed(cleanup_cause)), Err(LiveOutcome::Failed(outcome_cause))) => {
+            Err(LiveOutcome::Failed(format!(
+                "{cleanup_cause}; the scenario also failed: {outcome_cause}"
+            )))
+        }
+        (Err(LiveOutcome::Failed(cleanup_cause)), Err(LiveOutcome::Skip(reason))) => {
+            Err(LiveOutcome::Failed(format!(
+                "{cleanup_cause}; the scenario was otherwise skipped: {reason}"
+            )))
+        }
+        // Cleanup never reports a skip, but any other outcome is surfaced
+        // unchanged rather than dropped.
+        (Err(other), _) => Err(other),
     }
 }
 

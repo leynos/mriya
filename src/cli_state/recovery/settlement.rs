@@ -21,15 +21,34 @@ pub(super) enum Settlement {
         reason: String,
         /// Retained volumes whose identifiers are not configured.
         unconfigured: Vec<String>,
+        /// Typed reason, for the adapter that renders the status line.
+        kind: KeptReason,
     },
+}
+
+/// Why a verified journal must stay.
+///
+/// The domain decides the disposition; the adapter owns the wording, so a
+/// change to the operator-facing sentence never touches this enum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum KeptReason {
+    /// A retained volume's identifier is not recorded in configuration.
+    UnconfiguredRetainedVolume,
+    /// The effective configuration could not be read.
+    ConfigurationUnreadable,
+    /// An allocation outcome is still unknown.
+    UnknownOutcome,
+    /// A retained volume's retention could not be written to the journal.
+    RetentionUnwritable,
 }
 
 impl Settlement {
     /// Builds a kept outcome that names no unconfigured volume.
-    pub(super) fn kept(reason: impl Into<String>) -> Self {
+    pub(super) fn kept(reason: impl Into<String>, kind: KeptReason) -> Self {
         Self::Kept {
             reason: reason.into(),
             unconfigured: Vec::new(),
+            kind,
         }
     }
 
@@ -38,6 +57,23 @@ impl Settlement {
         Self::Kept {
             reason: String::from("a retained volume is not recorded in configuration yet"),
             unconfigured,
+            kind: KeptReason::UnconfiguredRetainedVolume,
+        }
+    }
+
+    /// Builds a kept outcome for a retention that could not be written.
+    pub(super) fn kept_retention_unwritable() -> Self {
+        Self::kept(
+            "the configured volume's retention could not be written to the journal",
+            KeptReason::RetentionUnwritable,
+        )
+    }
+
+    /// Returns the typed reason, if this settlement kept the journal.
+    pub(super) const fn kept_reason(&self) -> Option<KeptReason> {
+        match self {
+            Self::Settled => None,
+            Self::Kept { kind, .. } => Some(*kind),
         }
     }
 
@@ -65,9 +101,10 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         let configured = match self.config.effective_volume_id() {
             Ok(value) => value,
             Err(error) => {
-                return Settlement::kept(format!(
-                    "the effective configuration could not be read: {error}"
-                ));
+                return Settlement::kept(
+                    format!("the effective configuration could not be read: {error}"),
+                    KeptReason::ConfigurationUnreadable,
+                );
             }
         };
         // Only a *retained* volume must be configured before the journal can
@@ -90,29 +127,42 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         }
         if ledger.has_unknown_outcome() {
             return match ledger.resolve_outcome() {
-                Ok(()) => Settlement::kept("an allocation outcome is unknown; the journal is kept"),
-                Err(error) => Settlement::kept(format!(
-                    "an allocation outcome is unknown and its resolution could not be written: \
-                     {message}",
-                    message = error.message
-                )),
+                Ok(()) => Settlement::kept(
+                    "an allocation outcome is unknown; the journal is kept",
+                    KeptReason::UnknownOutcome,
+                ),
+                Err(error) => Settlement::kept(
+                    format!(
+                        "an allocation outcome is unknown and its resolution could not be \
+                         written: {message}",
+                        message = error.message
+                    ),
+                    KeptReason::UnknownOutcome,
+                ),
             };
         }
         if let Err(error) = ledger.resolve_outcome() {
-            return Settlement::kept(format!(
-                "the resolved outcome could not be written: {message}",
-                message = error.message
-            ));
+            return Settlement::kept(
+                format!(
+                    "the resolved outcome could not be written: {message}",
+                    message = error.message
+                ),
+                KeptReason::UnknownOutcome,
+            );
         }
         match ledger.clear_journal() {
             Ok(ClearOutcome::Cleared) => Settlement::Settled,
-            Ok(ClearOutcome::KeptUnknownOutcome) => {
-                Settlement::kept("an allocation outcome is unknown; the journal is kept")
-            }
-            Err(error) => Settlement::kept(format!(
-                "the journal could not be removed: {message}",
-                message = error.message
-            )),
+            Ok(ClearOutcome::KeptUnknownOutcome) => Settlement::kept(
+                "an allocation outcome is unknown; the journal is kept",
+                KeptReason::UnknownOutcome,
+            ),
+            Err(error) => Settlement::kept(
+                format!(
+                    "the journal could not be removed: {message}",
+                    message = error.message
+                ),
+                KeptReason::UnknownOutcome,
+            ),
         }
     }
 }

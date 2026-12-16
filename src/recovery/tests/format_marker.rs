@@ -56,7 +56,7 @@ fn the_format_marker_volume_round_trips_through_the_journal(
         .open(journal.path())
         .expect("the journal must open");
     let recovered = record
-        .into_ledger(sink)
+        .restore_ledger(sink)
         .expect("the journal accepts the restored snapshot");
     assert!(recovered.has_format_pending());
     assert_eq!(

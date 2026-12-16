@@ -334,6 +334,24 @@ Unverified values, recorded rather than assumed:
   Scaleway integration suite, and ensures a post-sweep runs via a shell `trap`
   so cleanup executes even when tests fail.
 
+### Volume-configuration lock decision (December 2026)
+
+- `mriya init` can record the cache volume in `mriya.toml` while
+  `mriya recover` is deleting the volumes an interrupted run owned. Deleting
+  the volume the operator just configured would destroy the cache, so both
+  paths take an exclusive advisory lock on a `.<file>.lock` file beside the
+  selected configuration before their check-and-act.
+- The lock is an OS advisory lock taken on a `cap_std` capability handle
+  through `rustix::fs::flock`. `std::fs::File::lock` would escape the handle to
+  a raw descriptor and bypass the capability-based filesystem policy the
+  Whitaker suite enforces, so `rustix` is a direct dependency for this one use.
+  The lock file is never unlinked, because removing a locked file would let a
+  third process lock a new inode beside it and acquire a second lock.
+- `rustix::fs::flock` is Unix-only. A Windows release build needs an equivalent
+  exclusive lock on the capability handle, or a documented no-op with an
+  in-process mutex fallback where cross-process locking is genuinely
+  unsupported; the `VolumeConfigLock` guard API stays the same either way.
+
 ### Remote execution flow decision (December 2025)
 
 - Keep the system `ssh` client for MVP and stream stdout/stderr via a

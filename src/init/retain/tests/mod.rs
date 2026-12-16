@@ -50,6 +50,8 @@ pub(crate) struct FakeBackend {
     helper_ready: bool,
     /// Whether `preflight` never resolves, so a test can cancel it.
     pending_preflight: bool,
+    /// Counts how many times `preflight` has been entered.
+    preflights_started: Arc<AtomicUsize>,
     /// Number of cleanup calls.
     cleanups: Arc<AtomicUsize>,
     /// Identifiers the ledger marked deletable when cleanup ran.
@@ -64,6 +66,7 @@ impl FakeBackend {
             mode,
             helper_ready: false,
             pending_preflight: false,
+            preflights_started: Arc::new(AtomicUsize::new(0)),
             cleanups: Arc::new(AtomicUsize::new(0)),
             removed: Arc::new(Mutex::new(Vec::new())),
             preserved: Arc::new(Mutex::new(Vec::new())),
@@ -80,6 +83,11 @@ impl FakeBackend {
     pub(crate) fn with_pending_preflight(mut self) -> Self {
         self.pending_preflight = true;
         self
+    }
+
+    /// Returns how many times `preflight` has been entered.
+    pub(crate) fn preflights_started(&self) -> usize {
+        self.preflights_started.load(Ordering::Relaxed)
     }
 
     pub(crate) fn cleanup_calls(&self) -> usize { self.cleanups.load(Ordering::Relaxed) }
@@ -115,6 +123,10 @@ impl Backend for FakeBackend {
         &'a self,
         _request: &'a crate::backend::InstanceRequest,
     ) -> BackendFuture<'a, crate::boot_volume::BootVolumePlan, Self::Error> {
+        // The count is the acknowledgement a test polls: it proves execution
+        // reached preflight before the signal is sent, so the cancellation is
+        // observed while preflight is pending rather than before it starts.
+        self.preflights_started.fetch_add(1, Ordering::SeqCst);
         if self.pending_preflight {
             return Box::pin(async {
                 std::future::pending::<()>().await;

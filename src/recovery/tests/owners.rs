@@ -168,19 +168,143 @@ fn journal_in(dir: &JournalDir) -> Result<crate::recovery::RecoveryJournal, Stri
     Ok(dir.store.handle(&tag))
 }
 
+/// Sets the lock file's modification time to `age` before now.
+///
+/// The reclaimer judges a malformed body by its mtime, so a test must be able
+/// to age the file without waiting for the grace period to pass. Setting times
+/// needs a platform call the processing crate does not otherwise expose, and
+/// this suite only runs on Unix hosts.
+#[cfg(unix)]
+fn age_lock(lock: &camino::Utf8Path, age: std::time::Duration) -> Result<(), String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use cap_std::{ambient_authority, fs_utf8::Dir};
+
+    let parent = lock
+        .parent()
+        .ok_or_else(|| String::from("the lock has a parent"))?;
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|now| now.checked_sub(age))
+        .ok_or_else(|| String::from("the aged time must be representable"))?
+        .as_secs();
+    let stamp =
+        i64::try_from(seconds).map_err(|_| String::from("the aged time must fit a timestamp"))?;
+    let times = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: stamp,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: stamp,
+            tv_nsec: 0,
+        },
+    };
+    let dir = Dir::open_ambient_dir(parent, ambient_authority())
+        .map_err(|error| format!("the lock directory must open: {error}"))?;
+    let name = lock
+        .file_name()
+        .ok_or_else(|| String::from("the lock has a name"))?;
+    rustix::fs::utimensat(&dir, name, &times, rustix::fs::AtFlags::empty())
+        .map_err(|error| format!("the lock mtime must be set: {error}"))
+}
+
+/// An empty body is a claimant that has not written its owner yet, not proof
+/// that the holder exited.
+///
+/// The empty body is fresh, so it is inside the grace period and must be left
+/// alone; renaming it would displace a live claim once the writer confirms its
+/// token.
 #[rstest]
-fn an_empty_claim_body_can_be_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+fn a_fresh_empty_claim_body_is_not_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
     let journal = journal_in(&journal_dir)?;
     write_file(&lock_path(&journal)?, "");
     let claim = journal_dir
         .store
         .claim(journal.path())
         .map_err(|error| error.to_string())?;
-    if claim.is_none() {
+    if claim.is_some() {
         return Err(String::from(
-            "an empty lock body must be reclaimable after its writer died",
+            "an empty lock body must not count as proof that its owner exited",
         ));
     }
+    Ok(())
+}
+
+/// A malformed body older than the grace period is reclaimed, so a claim left
+/// by a crash during the write does not block recovery for ever.
+#[cfg(unix)]
+#[rstest]
+fn an_old_malformed_claim_is_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+    let journal = journal_in(&journal_dir)?;
+    let lock = lock_path(&journal)?;
+    write_file(&lock, "{not json");
+    age_lock(
+        &lock,
+        crate::recovery::MALFORMED_CLAIM_GRACE + std::time::Duration::from_secs(1),
+    )?;
+
+    let claim = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?;
+    if claim.is_none() {
+        return Err(String::from(
+            "a malformed body older than the grace period must be reclaimed",
+        ));
+    }
+    Ok(())
+}
+
+/// A fresh malformed body is left alone: it can only be a write in progress.
+#[rstest]
+fn a_fresh_malformed_claim_is_not_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+    let journal = journal_in(&journal_dir)?;
+    write_file(&lock_path(&journal)?, "{not json");
+
+    let claim = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?;
+    if claim.is_some() {
+        return Err(String::from(
+            "a malformed body inside the grace period must not be reclaimed",
+        ));
+    }
+    Ok(())
+}
+
+/// A live claimant never loses its claim, even when a second claimant arrives
+/// while it holds the journal.
+///
+/// The first claim is taken and held; a second claim on the same journal must
+/// be refused, and the first claim's file must still exist afterwards.
+#[rstest]
+fn a_live_claim_is_never_displaced(journal_dir: JournalDir) -> Result<(), String> {
+    let journal = journal_in(&journal_dir)?;
+    let held = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| String::from("the first claim must be taken"))?;
+
+    let second = journal_dir
+        .store
+        .claim(journal.path())
+        .map_err(|error| error.to_string())?;
+
+    if second.is_some() {
+        return Err(String::from(
+            "a live claim must never be displaced by a second claimant",
+        ));
+    }
+    if !lock_path(&journal)?.exists() {
+        return Err(String::from(
+            "the live claim's lock file must survive the refused takeover",
+        ));
+    }
+    drop(held);
     Ok(())
 }
 

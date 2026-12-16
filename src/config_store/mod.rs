@@ -251,7 +251,12 @@ impl ConfigWriter for ConfigStore {
         // write must not name a volume deletion is about to remove. The
         // guard targets the same resolved path this write uses.
         let _guard = VolumeConfigLock::acquire(&target.path)?;
-        let contents = if target.exists {
+        // Re-derive both facts under the lock. Two first-time writers can
+        // resolve the same missing file before either locks; without this
+        // refresh the second would read stale absence and overwrite the first
+        // writer's ID even though `force` was not requested.
+        let exists = path_exists(&target.path)?;
+        let contents = if exists {
             read_config(&target.path)?
         } else {
             String::new()
@@ -381,6 +386,8 @@ fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), ConfigStoreE
         })
 }
 
+#[cfg(test)]
+mod lock_tests;
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]

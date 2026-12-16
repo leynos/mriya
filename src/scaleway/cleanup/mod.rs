@@ -23,7 +23,7 @@ use crate::{
         cleanup_support::{CleanupAccumulator, DetachOutcome, DetachSet, VolumeState, owned_ids},
         lifecycle::{
             models::{Presence, ServerModel},
-            records::{classify_unrecorded, volume_ref},
+            records::volume_ref,
         },
     },
 };
@@ -103,17 +103,16 @@ impl ScalewayBackend {
         match self.server_presence(server_ref, &acc.project_id).await {
             Ok(Presence::ConfirmedAbsent) => acc.removed(server_ref.clone()),
             Ok(Presence::Present(server)) => {
-                if let Err(error) = classify_unrecorded(&server, ledger) {
+                if let Err(error) = self.classify_unrecorded(&server, ledger).await {
                     // Deleting the server before its unrecorded root and IPs
                     // are durable would lose the only way to rediscover them.
                     // The server is named as the residual because its own
-                    // delete is what must not proceed.
-                    acc.add(
-                        server_ref.clone(),
-                        format!(
-                            "unrecorded resources could not be recorded before deletion: {error}"
-                        ),
+                    // delete is what must not proceed; an unresolved root
+                    // records no volume, so the screen text keeps it visible.
+                    let cause = format!(
+                        "unrecorded resources could not be recorded before deletion: {error}"
                     );
+                    acc.add(server_ref.clone(), cause);
                     return;
                 }
                 self.clean_present_server(&server, ledger, acc).await;

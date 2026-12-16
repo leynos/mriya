@@ -33,6 +33,7 @@ use super::{
         permission_reason,
         run_permission_reason,
         scope_of,
+        with_cleanup,
         with_inventory,
     },
 };
@@ -196,19 +197,30 @@ fn a_nonexistent_cache_id_is_rejected_without_leaving_a_server() {
         // succeeded must not leave its server allocated.
         let cleanup = expect_cleanup(&backend, &ledger, "run");
         let Err(error) = created else {
-            return Err(LiveOutcome::Failed(String::from(
-                "a nonexistent cache volume must be rejected",
-            )));
+            // Cleanup still gates the result: a cleanup failure is residue
+            // even though the create should not have succeeded.
+            return with_cleanup(
+                cleanup,
+                Err(LiveOutcome::Failed(String::from(
+                    "a nonexistent cache volume must be rejected",
+                ))),
+            );
         };
-        if let Some(outcome) = permission_reason(&error) {
-            return Err(outcome);
-        }
-        if !matches!(error, ScalewayBackendError::VolumeNotFound { .. }) {
-            return Err(LiveOutcome::Failed(format!(
-                "expected VolumeNotFound, got {error:?}"
-            )));
-        }
-        cleanup
+        // A permission denial skips only when cleanup succeeded; a cleanup
+        // failure is reported rather than hidden behind the skip.
+        let result = permission_reason(&error).map_or_else(
+            || {
+                if matches!(error, ScalewayBackendError::VolumeNotFound { .. }) {
+                    Ok(())
+                } else {
+                    Err(LiveOutcome::Failed(format!(
+                        "expected VolumeNotFound, got {error:?}"
+                    )))
+                }
+            },
+            Err,
+        );
+        with_cleanup(cleanup, result)
     });
     outcome.enforce("nonexistent cache id");
 }
@@ -227,11 +239,8 @@ fn repeated_cleanup_treats_absence_as_success() {
         // A create that records a server and then fails must still be cleaned;
         // propagating the error with `?` would leave the server allocated.
         let first = expect_cleanup(&backend, &ledger, "first");
-        match created {
-            Ok(_handle) => {}
-            Err(outcome) => return Err(outcome),
-        }
-        first?;
+        // A failed first cleanup is residue and outranks a create-side skip.
+        with_cleanup(first, created.map(|_handle| ()))?;
         expect_cleanup(&backend, &ledger, "repeated")
     });
     outcome.enforce("repeated cleanup");
@@ -256,10 +265,9 @@ fn a_retained_cache_survives_cleanup() {
         // Cleanup runs before the result is inspected, so a create failure
         // cannot strand the server it may have recorded.
         let cleanup = expect_cleanup(&backend, &run_ledger, "run");
-        let Ok(_handle) = created else {
-            return Err(created.err().unwrap_or(LiveOutcome::Passed));
-        };
-        cleanup?;
+        // A cleanup failure is residue whatever the create reported, so it is
+        // combined before the create outcome can return a skip.
+        with_cleanup(cleanup, created.map(|_handle| ()))?;
         let disposition = run_ledger
             .find(ResourceKind::InstanceVolume, &cache.id)
             .map(|entry| entry.disposition);

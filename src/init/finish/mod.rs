@@ -106,34 +106,8 @@ where
             ledger,
             cancellation,
         } = *context;
-        let configured = request.configured_volume_id();
-        match self.cleanup(ledger, cancellation).await {
-            CleanupOutcome::Completed(_) => {
-                // Nothing was recorded as owned, so the journal is settled
-                // unless the unknown-outcome flag, a retained volume, or a
-                // removal failure keeps it. That residue must reach the
-                // operator: recovery needs the tag to reconcile the provider.
-                let residue = journal_residue_note(ledger, configured);
-                if residue.is_empty() {
-                    return InitError::Volume(primary);
-                }
-                after_unknown_volume(
-                    primary,
-                    ledger,
-                    format!("the allocation was cleaned up{residue}"),
-                    None,
-                )
-            }
-            CleanupOutcome::Failed(failure) => after_unknown_volume(
-                primary,
-                ledger,
-                format!("cleanup failed and the allocation may remain: {failure}"),
-                Some(failure),
-            ),
-            CleanupOutcome::Interrupted => {
-                after_unknown_volume(primary, ledger, interrupted_note(ledger, None), None)
-            }
-        }
+        let outcome = self.cleanup(ledger, cancellation).await;
+        finish_failure_without_volume_after(request, ledger, primary, outcome)
     }
 
     /// Cleans up after a signal interrupted initialization.
@@ -167,6 +141,53 @@ where
     }
 }
 
+/// Composes a failure before any volume identifier was recorded with the
+/// cleanup outcome the caller already has.
+///
+/// A completed cleanup keeps its own warnings, as `finish_cancelled_after`
+/// does, so the primary failure never loses the cleanup diagnostics.
+pub(super) fn finish_failure_without_volume_after<BackendError>(
+    request: &InitRequest,
+    ledger: &ResourceLedger,
+    primary: BackendError,
+    outcome: CleanupOutcome,
+) -> InitError<BackendError>
+where
+    BackendError: std::error::Error + Send + Sync + 'static,
+{
+    let configured = request.configured_volume_id();
+    match outcome {
+        CleanupOutcome::Completed(report) => {
+            // Nothing was recorded as owned, so the journal is settled
+            // unless the unknown-outcome flag, a retained volume, or a
+            // removal failure keeps it. That residue must reach the
+            // operator: recovery needs the tag to reconcile the provider.
+            let residue = journal_residue_note(ledger, configured);
+            if residue.is_empty() && report.warnings.is_empty() {
+                return InitError::Volume(primary);
+            }
+            after_unknown_volume(
+                primary,
+                ledger,
+                format!(
+                    "the allocation was cleaned up{residue}{warnings}",
+                    warnings = warnings_note(&report.warnings)
+                ),
+                None,
+            )
+        }
+        CleanupOutcome::Failed(failure) => after_unknown_volume(
+            primary,
+            ledger,
+            format!("cleanup failed and the allocation may remain: {failure}"),
+            Some(failure),
+        ),
+        CleanupOutcome::Interrupted => {
+            after_unknown_volume(primary, ledger, interrupted_note(ledger, None), None)
+        }
+    }
+}
+
 /// Composes a failure that happened after the volume was created with the
 /// cleanup outcome the provisioned teardown recorded.
 pub(super) fn finish_failure_after_volume<BackendError>(
@@ -182,7 +203,7 @@ where
         request, ledger, ..
     } = *context;
     match outcome {
-        CleanupOutcome::Completed(_) => {
+        CleanupOutcome::Completed(report) => {
             // The formatter instance is gone, but a volume retained after the
             // format marker was set needs its journal until configuration
             // names it; anything else cleanup verified deleted leaves no
@@ -201,7 +222,18 @@ where
                     zone = volume.zone
                 )
             };
-            after_volume(primary, volume, format!("{note}{residue}"), None)
+            // Keep the completed cleanup's warnings on this path too, so a
+            // work failure that is not the cleanup's own cause still carries
+            // every cleanup diagnostic.
+            after_volume(
+                primary,
+                volume,
+                format!(
+                    "{note}{residue}{warnings}",
+                    warnings = warnings_note(&report.warnings)
+                ),
+                None,
+            )
         }
         CleanupOutcome::Failed(failure) => {
             let note = format!(

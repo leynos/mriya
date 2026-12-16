@@ -158,6 +158,74 @@ fn write_volume_id_overwrites_when_forced(
     Ok(())
 }
 
+/// A first write makes the target exist; the check inside the lock must see
+/// that even though the caller's pre-lock resolution saw the file absent.
+///
+/// A second writer that resolved the same missing file before the first wrote
+/// it would overwrite the first ID without `force` unless the existence and
+/// content are re-derived while the lock is held. `_tmp` keeps the pre-lock
+/// target alive so the store's discovery is identical for both calls.
+#[rstest]
+fn write_volume_id_refreshes_the_target_under_the_lock(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    // Both calls resolve the same candidate; the first creates the file after
+    // that resolution, exactly as an overlapping first-time writer would.
+    fixture
+        .store
+        .write_volume_id("vol-first", true)
+        .context("the first write should create the file")?;
+
+    let Err(err) = fixture.store.write_volume_id("vol-second", false) else {
+        bail!("the second unforced write must refuse the existing id");
+    };
+
+    let ConfigStoreError::VolumeAlreadyConfigured { volume_id } = err else {
+        bail!("expected VolumeAlreadyConfigured, got {err:?}");
+    };
+    ensure!(
+        volume_id == "vol-first",
+        "the refusal should name vol-first"
+    );
+
+    let contents = read_config(&fixture.path).context("read config should succeed")?;
+    let value = parse_toml(&fixture.path, &contents).context("parse config should succeed")?;
+    let stored = read_volume_id(&fixture.path, &value).context("extract volume id")?;
+    ensure!(
+        stored.as_deref() == Some("vol-first"),
+        "the refused write must not replace the existing id: {stored:?}"
+    );
+    Ok(())
+}
+
+/// Forcing a replacement after the first write still replaces the ID, so the
+/// refresh keeps the documented `force` escape.
+#[rstest]
+fn write_volume_id_force_replaces_a_freshly_created_id(
+    config_fixture: anyhow::Result<ConfigFixture>,
+) -> anyhow::Result<()> {
+    let fixture = config_fixture?;
+    fixture
+        .store
+        .write_volume_id("vol-first", true)
+        .context("the first write should create the file")?;
+
+    fixture
+        .store
+        .write_volume_id("vol-second", true)
+        .context("a forced write should replace the id")?;
+
+    let contents = read_config(&fixture.path).context("read config should succeed")?;
+    let value = parse_toml(&fixture.path, &contents).context("parse config should succeed")?;
+    let stored = read_volume_id(&fixture.path, &value).context("extract volume id")?;
+    ensure!(
+        stored.as_deref() == Some("vol-second"),
+        "force must replace"
+    );
+    Ok(())
+}
+
 #[rstest]
 #[case("not = [")]
 #[case("scaleway =")]

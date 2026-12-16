@@ -414,6 +414,14 @@ injected one takes `&impl Env` and is what a test targets:
 | `Syncer::build_ssh_args(..)` / `common_ssh_options` / `build_remote_shell` | the same methods with a trailing `&impl Env`                           | `HOME` for a `~/` identity path |
 | `expand_tilde(path)`                                                       | `home_from_env(env, path)` plus `expand_tilde_with_home`               | `HOME`                          |
 
+The recovery journal's location is a named read on the same boundary.
+`src/recovery/store.rs` resolves a *base* directory from `MRIYA_STATE_DIR`
+first, then `XDG_STATE_HOME`, then `$HOME/.local/state`, reading each through
+`mockable::Env`, and places journals under `mriya/runs` beneath that base. So
+`MRIYA_STATE_DIR=/srv/state` puts a journal at
+`/srv/state/mriya/runs/<tag>.json`. A blank value is treated as absent, so an
+empty variable cannot send the journals to the process working directory.
+
 The public `expand_tilde(path)` entry point is kept for compatibility, so an
 existing library caller needs no change. It reads the live process environment
 through `DefaultEnv`; its undecodable case falls back to the path unchanged
@@ -555,11 +563,12 @@ distinct boundary, and each publishes only what its parent needs:
 
 - `src/janitor/scw.rs` holds the `scw` command runner, JSON list parsing, and
   the four resource operations `list_servers`, `delete_server`, `list_volumes`,
-  and `delete_volume`, all `pub(super)`. `janitor/mod.rs` keeps the sweep
-  policy and re-exports nothing, so a caller still reaches a sweep only through
-  `Janitor`. The delete operations take their zone from the listed resource
-  rather than from configuration, which is what lets one sweep remove a server
-  and a volume that report different zones.
+  and `delete_volume`, all `pub(super)`. `src/janitor/sweep.rs` owns the
+  tag-scoped sweep and its boot-volume removal, and re-exports nothing, so a
+  caller still reaches a sweep only through `Janitor`. The delete operations
+  take their zone from the listed resource rather than from configuration,
+  which is what lets one sweep remove a server and a volume that report
+  different zones.
 - `src/init/request.rs` holds `InitRequest`, the value that describes a
   volume preparation, and `VolumeIdSource`, the required statement of where the
   volume ID comes from (`None`, `File`, or `Environment(value)`). The module
@@ -602,6 +611,33 @@ distinct boundary, and each publishes only what its parent needs:
   root-level `default_volume_id` with its legacy `[scaleway]` fallback, and
   writing the root-level key. It publishes those functions to its parent only,
   plus the two key names for tests. It reads no environment.
+
+- `src/config_store/lock.rs` owns the cross-process volume-configuration lock.
+  `VolumeConfigLock::acquire` opens a `.<file>.lock` file beside the selected
+  configuration and takes an exclusive advisory lock on it; the guard is held
+  across both `ConfigStore::write_volume_id` and an owned-volume deletion, so a
+  writer and `mriya recover` cannot act on one volume between the other's check
+  and change. The lock file is never unlinked, because removing a locked file
+  would let a third process lock a new inode beside it. The lock is taken on the
+  `cap_std` handle through `rustix::fs::flock`, not on an escaped
+  `std::fs::File`, because escaping the descriptor would bypass the
+  capability-based filesystem policy the Whitaker suite enforces (see
+  [Dependencies and the advisory lock](#dependencies-and-the-advisory-lock)).
+
+- `src/backend/mod.rs` and `src/backend/request.rs` split the backend port from
+  its request and handle vocabulary. `mod.rs` owns the `Backend` trait, the
+  cleanup report and failure types, and the inventory types; `request.rs` owns
+  `InstanceRequest`, `InstanceHandle`, and the values a create is handed. The
+  split keeps each file reviewable on its own without changing the public
+  surface, which re-exports both through `backend`.
+
+- `src/scaleway/cleanup/mod.rs` and `src/scaleway/cleanup/reconcile.rs` own
+  ownership-aware teardown and interrupted-create reconciliation.
+  `cleanup/mod.rs` powers each owned server off, detaches preserved volumes,
+  deletes the owned resources, and verifies each absence;
+  `cleanup/reconcile.rs` finds a server or volume whose create response was
+  lost, records it before acting, and keeps the pending marker until every
+  recovered resource is durable.
 
 - `src/sync/types/destination.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
@@ -747,7 +783,7 @@ distinct boundary, and each publishes only what its parent needs:
   owner's process id and kernel start time, so a reused id does not make an
   abandoned journal look live.
 
-- `src/cli_state/recovery.rs` is the binary-internal replay engine behind
+- `src/cli_state/recovery/mod.rs` is the binary-internal replay engine behind
   `mriya recover`: it claims one journal, decides permission from the recorded
   owner (a live owner is always skipped, and `--force` admits only an
   unidentified one), opens the journal into a ledger with any configured or
@@ -791,11 +827,11 @@ distinct boundary, and each publishes only what its parent needs:
   `src/run/mount/classification.rs` translates the adapter's typed outcome: a
   tolerated failure is recorded on the phase with its status and stderr, while
   a transport failure is `RunError::CacheMount`. A mount call that could not be
-  invoked is `RunError::Mount`, not a sync failure. `src/run/flow.rs` composes
-  the run's provisioned lifetime: its teardown step runs ownership-aware
-  cleanup, which detaches preserved volumes before deleting owned resources. A
-  teardown failure after completed work carries the workload in
-  `RunError::Teardown`, so the remote status remains visible. The SSH status
+  invoked is `RunError::Mount`, not a sync failure. `src/run/flow/mod.rs`
+  composes the run's provisioned lifetime: its teardown step runs
+  ownership-aware cleanup, which detaches preserved volumes before deleting
+  owned resources. A teardown failure after completed work carries the workload
+  in `RunError::Teardown`, so the remote status remains visible. The SSH status
   contract belongs to the sync adapter: `src/sync/remote_command.rs` builds the
   payload and its 255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies
   the completed call into `CacheMountOutcome`. The run layer never matches a
@@ -1147,6 +1183,23 @@ CodeScene's ceiling. `dylint.toml` opts in with
 `[whitaker] experimental = ["macro_aware_cognitive_complexity"]`. Fix a finding
 by extracting named helpers, never by raising the threshold.
 
+### Dependencies and the advisory lock
+
+`rustix` (feature `fs`) is a direct dependency for one reason: the
+volume-configuration lock in `src/config_store/lock.rs`. An advisory lock must
+be taken on a `cap_std` capability handle; `std::fs::File::lock` would escape
+that handle to a raw descriptor and bypass the capability-based filesystem
+policy the Whitaker suite enforces. `rustix::fs::flock` takes the lock through
+the handle instead, so the lock stays inside the same policy as every other
+read and write.
+
+`rustix::fs::flock` is Unix-only, so the lock is Unix-only too. A Windows
+release build needs an equivalent exclusive lock on the `cap_std` handle, or a
+documented no-op with an in-process mutex fallback where cross-process locking
+is genuinely unsupported; the guard API stays the same either way. The decision
+and its rationale are mirrored in
+[`docs/mriya-technical-design.md`](mriya-technical-design.md).
+
 ### Release identity
 
 The release workflow resolves the Linux package maintainer and the macOS
@@ -1236,6 +1289,11 @@ installer produced.
   maintainer and macOS identifier: both inputs, both metadata outputs and both
   packaging-step inputs. Its rules live in `release_identity_rules.py`, which
   also runs the resolver script against valid and unusable candidates.
+- `tests/documented_examples.rs` executes the commands and settings the
+  documentation shows. It starts `mriya recover` for the recover example and
+  loads the configuration block to assert the `default_volume_id` setting, so a
+  guide that drifts from the binary fails the suite rather than misleading a
+  reader.
 
 The contract runs `make -n`, so a direct `cargo test` needs GNU make on the
 `PATH`; it fails when `make` is missing instead of skipping. The decision is
@@ -1298,6 +1356,16 @@ supplying the documented defaults so the cases read no process environment.
   Each gets twenty warning periods (1,200 s), because a cold build looks like a
   hang and a nested build can wait behind a shared compiler-admission queue
   before it starts.
+- The `scaleway_cleanup` binary runs the opt-in live inventory scenarios. It is
+  the only target that creates real, billable Scaleway resources, and it is
+  gated on `MRIYA_RUN_SCALEWAY_TESTS` (`1`, `true`, or `yes`): an unconfigured
+  run skips every scenario without provisioning anything. The binary's tests
+  compare project-wide inventory before and after each run, so two at once
+  would see each other's resources; the `live-scaleway-cleanup` test group runs
+  it one test at a time. Under `cargo test`, which cannot apply a group, a
+  process-wide mutex in `tests/scaleway_cleanup/support.rs` serializes the
+  scenarios instead. `make scaleway-test` sets the gate and wraps the run in
+  the janitor sweep.
 - Documentation tests are outside nextest's limits: `make test` runs them
   separately with `cargo test --doc`, and the coverage action does the same.
 
@@ -1307,6 +1375,16 @@ shell shim to verify the `--rsh` encoding against rsync's parser. The test
 fails with installation guidance rather than skipping when the binary is
 missing, and both CI workflows install `rsync` when the runner image does not
 already provide it.
+
+CodeScene's rules are tuned per path in `.codescene/code-health-rules.json`,
+which down-weights structural repetition in test files so it does not mask
+production findings. The `tests/**`, `**/tests/**`, `**/tests.rs` and
+`**/*_tests.rs` path sets set `Code Duplication`, `Large Assertion Blocks`,
+`Large Method` and `String Heavy Function Arguments` to weight 0, while
+critical rules such as `Bumpy Road Ahead` keep their default weight everywhere.
+Inline test modules inside production files are unaffected. Coverage ownership
+and the CodeScene upload are described under
+[Coverage ownership](#coverage-ownership).
 
 Property coverage uses `proptest` for 256 generated Cargo message histories of
 0–31 records, varying matching fields, distractors, repeated matches, and

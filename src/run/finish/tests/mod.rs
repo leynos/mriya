@@ -133,9 +133,9 @@ fn a_cancelled_run_with_verified_cleanup_reports_the_signal() {
         panic!("expected a cancellation, got {error:?}");
     };
     assert_eq!(
-        cancelled.signal.exit_code(),
-        130,
-        "SIGINT must map to the conventional status"
+        cancelled.signal,
+        crate::cancel::Signal::Interrupt,
+        "the interruption must be recorded as SIGINT"
     );
     assert!(
         cancelled.cleanup.is_none(),
@@ -223,9 +223,9 @@ fn a_cancelled_run_with_failed_cleanup_reports_both() {
         panic!("expected a cancellation, got {error:?}");
     };
     assert_eq!(
-        cancelled.signal.exit_code(),
-        143,
-        "SIGTERM must map to the conventional status"
+        cancelled.signal,
+        crate::cancel::Signal::Terminate,
+        "the termination must be recorded as SIGTERM"
     );
     assert!(
         cancelled.cleanup.is_some(),

@@ -85,6 +85,14 @@ mod tests {
         assert_eq!(replay_permission(owner, force), expected);
     }
 
+    /// A recorded owner whose liveness is `Exited` is replayed without
+    /// `--force`; an owner whose liveness cannot be read is not.
+    ///
+    /// The owner is probed against the host, so on a host without `/proc` its
+    /// liveness is `Unidentified` rather than `Exited`. That host-dependent
+    /// case is asserted explicitly against the policy, mirroring the
+    /// live-owner test, and the parameterized cases above remain the primary
+    /// assertion of the replay policy.
     #[test]
     fn a_dead_owner_is_replayed_without_force() {
         let owner = ProcessIdentity {
@@ -92,10 +100,21 @@ mod tests {
             start_time: 0,
         };
 
-        assert_eq!(
-            replay_permission(Some(owner), false),
-            ReplayPermission::Allowed
-        );
+        match owner.liveness() {
+            Liveness::Exited => assert_eq!(
+                replay_permission(Some(owner), false),
+                ReplayPermission::Allowed,
+                "a provably exited owner must be replayed without force"
+            ),
+            Liveness::Unidentified => assert_eq!(
+                replay_permission(Some(owner), false),
+                ReplayPermission::Unidentified,
+                "an unreadable owner must be kept until --force"
+            ),
+            Liveness::Alive => {
+                panic!("a pid the kernel cannot match must never read as alive")
+            }
+        }
     }
 
     #[test]

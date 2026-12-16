@@ -90,6 +90,12 @@ fn assert_bounded_hold_open(script: &str) {
 /// in its own foreground sleep. The process-group kill must reach both, so the
 /// recorded descendant cannot still be alive after the call returns. Replacing
 /// `send_group_kill` with a no-op makes this test fail.
+///
+/// The liveness probe reads `/proc/<pid>/stat`, so the test runs only where
+/// `/proc` exists. macOS is a supported development host but has no `/proc`;
+/// there the probe is compiled out rather than reporting every process dead,
+/// which would make the test pass without proving the descendant was killed.
+#[cfg(target_os = "linux")]
 #[rstest]
 fn deadline_runner_kills_the_descendant_it_detaches_from() {
     let sandbox = TempDir::new().expect("the sandbox should be created");
@@ -142,6 +148,10 @@ fn deadline_runner_kills_the_descendant_it_detaches_from() {
 /// handle on `/proc`, so it stays inside the filesystem policy the lint
 /// enforces. A missing entry means the process is gone; a probe that cannot
 /// open `/proc` or read any other error is not proof that it exited.
+///
+/// Only compiled on Linux, where `/proc` exists; its only caller is gated the
+/// same way.
+#[cfg(target_os = "linux")]
 fn process_is_alive(pid: u32) -> std::io::Result<bool> {
     let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())?;
     match proc_dir.read_to_string(format!("{pid}/stat")) {

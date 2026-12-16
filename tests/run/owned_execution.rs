@@ -93,8 +93,9 @@ fn a_signal_killed_sync_is_reported_as_cancelled(run_context_result: RunContextR
     let RunError::Cancelled(cancelled) = error else {
         panic!("expected a cancellation, got {error:?}");
     };
+    // The signal status is mapped by the CLI adapter, so this domain test
+    // asserts the recorded signal rather than a shell convention.
     assert_eq!(cancelled.signal, Signal::Interrupt);
-    assert_eq!(cancelled.signal.exit_code(), 130);
     assert!(
         cancelled.cleanup.is_none(),
         "cleanup verified, so the cancellation must not carry a failure"

@@ -4,14 +4,14 @@
 //! record it durably, and keep an unresolved outcome from being settled.
 
 use crate::{
-    ownership::{LedgerPersistError, PendingCreate, ResourceKind, ResourceLedger, ResourceRef},
+    ownership::{PendingCreate, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::{
         ScalewayBackend,
         ScalewayBackendError,
         cleanup_support::CleanupAccumulator,
         lifecycle::{
             models::{ServerModel, VolumeModel},
-            records::record_server_creation,
+            records::ClassifyError,
         },
     },
 };
@@ -32,12 +32,13 @@ fn settle_pending_create(ledger: &ResourceLedger, pending: bool) {
 ///
 /// The pending marker is settled only once every recovered resource is
 /// durable; an error leaves the marker in place so a later recovery retries.
-fn record_reconciled_server(
+async fn record_reconciled_server(
+    backend: &ScalewayBackend,
     server: &ServerModel,
     ledger: &ResourceLedger,
     pending: bool,
-) -> Result<(), LedgerPersistError> {
-    record_server_creation(server, ledger)?;
+) -> Result<(), ClassifyError> {
+    backend.record_server_creation(server, ledger).await?;
     settle_pending_create(ledger, pending);
     Ok(())
 }
@@ -115,7 +116,7 @@ impl ScalewayBackend {
         };
         match self.find_or_reconcile_server(ledger, pending).await {
             Ok(Some(server)) => {
-                if let Err(error) = record_reconciled_server(&server, ledger, pending) {
+                if let Err(error) = record_reconciled_server(self, &server, ledger, pending).await {
                     // The recovered server and its attachments are in memory
                     // only. Keep the journal unresolved, report the server as
                     // residual, and block its teardown: deleting it would
