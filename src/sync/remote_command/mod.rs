@@ -65,32 +65,24 @@ impl WrapperChannel {
     pub fn classify(&self, result: CommandResult<'_>) -> crate::sync::WrapperOutcome {
         let CommandResult { code, stderr } = result;
         // Only the wrapper's own nonce is trusted; the status alone is not
-        // enough because a workload can choose any status it likes. An
-        // unbounded channel has no markers, and an empty needle must never
-        // match every result. A marker must occupy a whole line, because a
-        // workload can echo its ancestor's arguments (which contain the
-        // nonce) without ever reaching the wrapper's own exit path.
-        if self.carries(&self.failure_marker, stderr) {
+        // enough because a workload can choose any status it likes. A marker
+        // must occupy a whole line, because a workload can echo its ancestor's
+        // arguments (which contain the nonce) without ever reaching the
+        // wrapper's own exit path. A failure marker wins at any status; the
+        // deadline marker only counts when the wrapper reported its timeout
+        // status, so a workload that prints the text still runs normally.
+        let carries =
+            |marker: &str| !marker.is_empty() && stderr.lines().any(|line| line == marker);
+        if carries(&self.failure_marker) {
             return crate::sync::WrapperOutcome::WrapperFailed;
         }
         if code != Some(WRAPPER_TIMEOUT_EXIT_STATUS) {
             return crate::sync::WrapperOutcome::WorkloadFinished;
         }
-        if self.carries(&self.deadline_marker, stderr) {
+        if carries(&self.deadline_marker) {
             return crate::sync::WrapperOutcome::DeadlineExceeded;
         }
         crate::sync::WrapperOutcome::WorkloadFinished
-    }
-
-    /// Returns whether `stderr` carries `marker` as a complete line.
-    ///
-    /// The wrapper prints each marker as its own line, so a whole-line match
-    /// distinguishes the wrapper's channel from workload output that merely
-    /// quotes the marker, for example by printing an ancestor's command
-    /// arguments. An empty marker never matches, so an unbounded channel
-    /// reports no marker at all.
-    fn carries(&self, marker: &str, stderr: &str) -> bool {
-        !marker.is_empty() && stderr.lines().any(|line| line == marker)
     }
 }
 
