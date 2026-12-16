@@ -235,12 +235,12 @@ fn a_stop_keeps_provider_teardown_text_out_of_the_manifest() {
             message: String::from("during sync"),
         },
     ] {
-        let error = error.with_teardown_note(Some(&"provider api-key secret-123"));
+        let noted = error.with_teardown_note(Some(&"provider api-key secret-123"));
 
-        let recorded = error.manifest_message();
+        let recorded = noted.manifest_message();
         assert!(!recorded.contains("secret-123"), "{recorded}");
         assert!(recorded.contains("during sync"), "{recorded}");
         // The operator's own diagnostic keeps the detail.
-        assert!(error.to_string().contains("secret-123"), "{error}");
+        assert!(noted.to_string().contains("secret-123"), "{noted}");
     }
 }
