@@ -147,41 +147,62 @@ pub(super) fn assemble(
 /// Name of the staged root inside the private staging directory.
 const STAGED_DIRECTORY_NAME: &str = "source";
 
-/// Creates a private staging directory under the system temporary directory.
+/// Creates the staging directory under the system temporary directory.
 ///
-/// `tempfile` creates a temporary directory with the umask-derived default,
-/// which is world-readable under the usual umask. The staging directory is
-/// therefore asked for explicitly: it is the privacy boundary for everything
-/// staged below it, so another account must not be able to traverse it.
+/// The directory's mode is tightened to the private boundary in
+/// [`create_staged_root`], which runs before anything is written, so this only
+/// creates an empty directory the caller immediately protects.
 pub(super) fn staging_directory() -> Result<TempDir, ProvenanceError> {
-    let mut builder = Builder::new();
-    builder.prefix("mriya-stage-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    builder.tempdir().map_err(|err| ProvenanceError::Staging {
-        message: err.to_string(),
-    })
+    Builder::new()
+        .prefix("mriya-stage-")
+        .tempdir()
+        .map_err(|err| ProvenanceError::Staging {
+            message: err.to_string(),
+        })
 }
 
 /// Creates the staged root as a child of the private staging directory.
 ///
-/// Nothing is written into the private parent itself. Rsync archive mode
-/// applies the source root's permissions to the directory it copies into, and
-/// an extraction writes into this child as well, so the parent keeps its
-/// `0700` mode as the privacy boundary on a shared machine.
+/// The parent is first made owner-only through a capability handle, so the
+/// boundary exists before anything is staged. Nothing is then written into the
+/// parent itself: rsync archive mode applies the source root's permissions to
+/// the directory it copies into, and an extraction writes into this child too,
+/// so the parent keeps its `0700` mode as the privacy boundary on a shared
+/// machine.
 pub(super) fn create_staged_root(directory: &TempDir) -> Result<Utf8PathBuf, ProvenanceError> {
     let parent = utf8_path(directory.path())?;
     let staging = cap_std::fs_utf8::Dir::open_ambient_dir(&parent, cap_std::ambient_authority())
         .map_err(|err| ProvenanceError::Staging {
             message: format!("could not open {parent}: {err}"),
         })?;
+    tighten_to_owner_only(&staging, &parent)?;
     staging
         .create_dir(STAGED_DIRECTORY_NAME)
         .map_err(|err| ProvenanceError::Staging {
             message: format!("could not create the staged root: {err}"),
         })?;
     Ok(parent.join(STAGED_DIRECTORY_NAME))
+}
+
+/// Restricts the staging directory to its owner, through a capability handle.
+#[cfg(unix)]
+fn tighten_to_owner_only(
+    staging: &cap_std::fs_utf8::Dir,
+    parent: &Utf8Path,
+) -> Result<(), ProvenanceError> {
+    use cap_std::fs::{Permissions, PermissionsExt as _};
+    staging
+        .set_permissions(".", Permissions::from_mode(0o700))
+        .map_err(|err| ProvenanceError::Staging {
+            message: format!("could not restrict {parent}: {err}"),
+        })
+}
+
+/// Leaves the staging directory's mode as the platform created it.
+#[cfg(not(unix))]
+fn tighten_to_owner_only(
+    _staging: &cap_std::fs_utf8::Dir,
+    _parent: &Utf8Path,
+) -> Result<(), ProvenanceError> {
+    Ok(())
 }
