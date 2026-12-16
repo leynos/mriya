@@ -192,20 +192,35 @@ pub(super) fn recovery_hint(ledger: &ResourceLedger) -> Option<InitRecovery> {
 #[must_use]
 pub fn render_init_recovery(recovery: &InitRecovery) -> String {
     match recovery {
-        InitRecovery::RetainedFormatted { volume_id } => format!(
-            concat!(
-                "the new volume {volume_id} is retained; configure it with ",
-                "{key} = \"{volume_id}\" or {env}={volume_id}, ",
-                "then run `mriya recover` to confirm it"
-            ),
-            volume_id = volume_id,
-            key = VOLUME_KEY,
-            env = VOLUME_ENV_VAR
-        ),
+        InitRecovery::RetainedFormatted { volume_id } => retained_formatted_note(volume_id),
         InitRecovery::RetainedUnconfigured {
             volume_ids,
             journal,
         } => retained_unconfigured_note(volume_ids, &journal_suffix(journal.as_ref())),
+        InitRecovery::RetainedBecauseFormatted { volume_ids } => {
+            retained_because_formatted_note(volume_ids)
+        }
+        other => render_journal_recovery(other),
+    }
+}
+
+/// Renders the outcome when the help is a volume the operator must configure.
+fn retained_formatted_note(volume_id: &str) -> String {
+    format!(
+        concat!(
+            "the new volume {volume_id} is retained; configure it with ",
+            "{key} = \"{volume_id}\" or {env}={volume_id}, ",
+            "then run `mriya recover` to confirm it"
+        ),
+        volume_id = volume_id,
+        key = VOLUME_KEY,
+        env = VOLUME_ENV_VAR
+    )
+}
+
+/// Renders the outcomes about the recovered journal itself.
+fn render_journal_recovery(recovery: &InitRecovery) -> String {
+    match recovery {
         InitRecovery::OutcomeUnknownKept => {
             String::from("an allocation outcome is unknown; the recovery journal is kept")
         }
@@ -226,27 +241,17 @@ pub fn render_init_recovery(recovery: &InitRecovery) -> String {
         InitRecovery::CleanupInterrupted {
             retained_volume,
             journal,
-        } => {
-            format!(
+        } => format!(
             "cleanup was interrupted by a second signal; {configure}run `mriya recover`{note}",
-            configure = retained_volume.as_deref().map_or_else(String::new, |id| format!(
-                concat!(
-                    "configure the retained volume {id} with {key} = \"{id}\" or {env}={id}; "
-                ),
-                id = id,
-                key = VOLUME_KEY,
-                env = VOLUME_ENV_VAR
-            )),
+            configure = retained_volume
+                .as_deref()
+                .map_or_else(String::new, retained_configure_hint),
             note = journal_suffix(journal.as_ref())
-        )
-        }
+        ),
         InitRecovery::CleanupInterruptedAfterSweep { journal } => format!(
             "cleanup was interrupted; run `mriya recover` to finish it{note}",
             note = journal_suffix(journal.as_ref())
         ),
-        InitRecovery::RetainedBecauseFormatted { volume_ids } => {
-            retained_because_formatted_note(volume_ids)
-        }
         InitRecovery::JournalRemovedForRetention => {
             String::from("the journal was removed so `mriya recover` cannot delete it")
         }
@@ -258,7 +263,20 @@ pub fn render_init_recovery(recovery: &InitRecovery) -> String {
         InitRecovery::KeptAfterRetention { journal } => {
             format!("run `mriya recover` to finish; the recovery journal at {journal} is kept")
         }
+        InitRecovery::RetainedFormatted { .. }
+        | InitRecovery::RetainedUnconfigured { .. }
+        | InitRecovery::RetainedBecauseFormatted { .. } => String::new(),
     }
+}
+
+/// Renders the "configure the retained volume" hint.
+fn retained_configure_hint(id: &str) -> String {
+    format!(
+        concat!("configure the retained volume {id} with {key} = \"{id}\" or {env}={id}; "),
+        id = id,
+        key = VOLUME_KEY,
+        env = VOLUME_ENV_VAR
+    )
 }
 
 /// Renders why the journal is kept for unconfigured retained volumes.
