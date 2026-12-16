@@ -70,28 +70,28 @@ impl WrapperChannel {
         // match every result. A marker must occupy a whole line, because a
         // workload can echo its ancestor's arguments (which contain the
         // nonce) without ever reaching the wrapper's own exit path.
-        if contains_marker_line(stderr, &self.failure_marker) {
+        if self.carries(&self.failure_marker, stderr) {
             return crate::sync::WrapperOutcome::WrapperFailed;
         }
         if code != Some(WRAPPER_TIMEOUT_EXIT_STATUS) {
             return crate::sync::WrapperOutcome::WorkloadFinished;
         }
-        if contains_marker_line(stderr, &self.deadline_marker) {
+        if self.carries(&self.deadline_marker, stderr) {
             return crate::sync::WrapperOutcome::DeadlineExceeded;
         }
         crate::sync::WrapperOutcome::WorkloadFinished
     }
-}
 
-/// Returns whether `stderr` carries `marker` as a complete line.
-///
-/// The wrapper prints each marker as its own line, so a whole-line match
-/// distinguishes the wrapper's channel from workload output that merely quotes
-/// the marker, for example by printing an ancestor's command arguments. An
-/// empty marker never matches, so an unbounded channel reports no marker at
-/// all.
-fn contains_marker_line(stderr: &str, marker: &str) -> bool {
-    !marker.is_empty() && stderr.lines().any(|line| line == marker)
+    /// Returns whether `stderr` carries `marker` as a complete line.
+    ///
+    /// The wrapper prints each marker as its own line, so a whole-line match
+    /// distinguishes the wrapper's channel from workload output that merely
+    /// quotes the marker, for example by printing an ancestor's command
+    /// arguments. An empty marker never matches, so an unbounded channel
+    /// reports no marker at all.
+    fn carries(&self, marker: &str, stderr: &str) -> bool {
+        !marker.is_empty() && stderr.lines().any(|line| line == marker)
+    }
 }
 
 /// The exit status reported when the wrapper itself could not run the workload.

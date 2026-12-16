@@ -9,10 +9,23 @@ use camino::Utf8Path;
 
 use super::{ObservedRun, RunError, RunInputs, RunOrchestrator, RunRecorder, RunStop};
 use crate::{
-    backend::Backend,
+    backend::{Backend, InstanceHandle},
     provenance::RunStatus,
-    sync::{CommandRunner, RemoteCommandOutput},
+    sync::{CommandRunner, RemoteCommandOutput, WrapperOutcome},
 };
+
+/// The instance and wrapper result a failed wrapper stop tears down.
+///
+/// Grouped so [`RunOrchestrator::fail_wrapper_work`] states the instance, the
+/// wrapper outcome and the cache volume in one value.
+struct WrapperStop<'a> {
+    /// Instance to tear down.
+    handle: InstanceHandle,
+    /// What the guest wrapper reported.
+    wrapper: WrapperOutcome,
+    /// Cache volume attached to the request, when it configured one.
+    volume_id: Option<&'a str>,
+}
 
 impl<B, R> RunOrchestrator<B, R>
 where
@@ -173,24 +186,54 @@ where
         // cleanup, which detaches a configured cache, rather than the plain
         // destroy. A genuine workload exit keeps the completed-work teardown.
         if observed.output.wrapper != crate::sync::WrapperOutcome::WorkloadFinished {
-            let volume_id = inputs.request.volume_id.as_deref();
-            let error = match observed.output.wrapper {
-                crate::sync::WrapperOutcome::DeadlineExceeded => RunError::Expired {
-                    message: String::from("the declared lifetime expired during the workload"),
-                },
-                _ => RunError::WrapperFailed {
-                    message: String::from(crate::run::error::WRAPPER_FAILED_REASON),
-                },
+            let stop = WrapperStop {
+                handle,
+                wrapper: observed.output.wrapper,
+                volume_id: inputs.request.volume_id.as_deref(),
             };
-            let teardown_error = self.cleanup_after_failure(handle, volume_id).await.err();
-            if let Some(active) = recorder {
-                let note = teardown_error
-                    .as_ref()
-                    .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
-                active.record_teardown(note.is_none(), note, self.clock);
-            }
-            return Err(error.with_teardown_note(teardown_error.as_ref()));
+            return Err(self.fail_wrapper_work(stop, recorder).await);
         }
+        self.finish_observed(handle, observed, recorder).await
+    }
+
+    /// Tears down after a wrapper failure or deadline stop and reports it.
+    ///
+    /// Kept out of [`RunOrchestrator::execute_inner`] so the ordinary
+    /// completed-work teardown reads as one path rather than a branch beside a
+    /// branch.
+    async fn fail_wrapper_work(
+        &self,
+        stop: WrapperStop<'_>,
+        recorder: Option<&mut RunRecorder<'_>>,
+    ) -> RunError<B::Error> {
+        let error = match stop.wrapper {
+            crate::sync::WrapperOutcome::DeadlineExceeded => RunError::Expired {
+                message: String::from("the declared lifetime expired during the workload"),
+            },
+            _ => RunError::WrapperFailed {
+                message: String::from(crate::run::error::WRAPPER_FAILED_REASON),
+            },
+        };
+        let teardown_error = self
+            .cleanup_after_failure(stop.handle, stop.volume_id)
+            .await
+            .err();
+        if let Some(active) = recorder {
+            let note = teardown_error
+                .as_ref()
+                .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
+            active.record_teardown(note.is_none(), note, self.clock);
+        }
+        error.with_teardown_note(teardown_error.as_ref())
+    }
+
+    /// Tears the completed work down and records the outcome.
+    async fn finish_observed(
+        &self,
+        handle: crate::backend::InstanceHandle,
+        observed: ObservedRun,
+        mut recorder: Option<&mut RunRecorder<'_>>,
+    ) -> Result<ObservedRun, RunError<B::Error>> {
         match self.teardown_observed(handle).await {
             Ok(()) => {
                 if let Some(active) = recorder.as_deref_mut() {

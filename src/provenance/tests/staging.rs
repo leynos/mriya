@@ -30,11 +30,18 @@ fn a_staged_tree_keeps_its_private_parent() {
 
     let staged = stage_working_tree(&utf8(&source), &syncer()).expect("the tree should stage");
 
-    let parent = staged.root().parent().expect("the staged root's parent");
-    assert_eq!(super::mode_of(parent), 0o700, "the parent stays private");
-    assert_eq!(staged.root().file_name(), Some("source"));
-    assert_eq!(super::mode_of(staged.root()), 0o755);
+    assert_private_parent(staged.root());
     assert_eq!(read(staged.root().as_std_path(), "keep.txt"), "keep");
+}
+
+/// Asserts the staged root sits under an owner-only parent and carries the
+/// source's mode, so the privacy boundary survives archive-mode copying.
+#[cfg(unix)]
+fn assert_private_parent(root: &camino::Utf8Path) {
+    let parent = root.parent().expect("the staged root's parent");
+    assert_eq!(super::mode_of(parent), 0o700, "the parent stays private");
+    assert_eq!(root.file_name(), Some("source"));
+    assert_eq!(super::mode_of(root), 0o755);
 }
 
 #[test]
