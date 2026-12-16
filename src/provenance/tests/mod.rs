@@ -96,6 +96,16 @@ pub(super) fn mode_of(path: &Utf8Path) -> u32 {
         & 0o777
 }
 
+/// Asserts a staged root sits under an owner-only parent and carries the
+/// source's mode, so the privacy boundary survives archive-mode copying.
+#[cfg(unix)]
+pub(super) fn assert_private_parent(root: &Utf8Path) {
+    let parent = root.parent().expect("the staged root's parent");
+    assert_eq!(mode_of(parent), 0o700, "the parent stays private");
+    assert_eq!(root.file_name(), Some("source"));
+    assert_eq!(mode_of(root), 0o755);
+}
+
 /// Creates a symbolic link at `dir/link` pointing at `target`.
 #[cfg(unix)]
 pub(super) fn symlink(dir: &Path, link: &str, target: &str) {
