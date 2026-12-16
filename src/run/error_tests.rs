@@ -67,6 +67,36 @@ fn provisioning_cases() -> Vec<Case> {
             status: RunStatus::Failed,
             fragment: "timed out",
         },
+        Case {
+            error: RunError::SshReadiness {
+                message: String::from("key rejected"),
+                source: crate::readiness::AccessReadinessFailure::new(
+                    2,
+                    std::time::Duration::from_secs(1),
+                    "key rejected",
+                ),
+            },
+            status: RunStatus::Failed,
+            fragment: "SSH readiness",
+        },
+        Case {
+            error: RunError::CacheMount {
+                message: String::from("transport failed: stderr"),
+            },
+            status: RunStatus::Failed,
+            fragment: "did not complete",
+        },
+        Case {
+            error: RunError::Mount {
+                message: String::from("mount start failed"),
+                source: SyncError::Spawn {
+                    program: String::from("ssh"),
+                    message: String::from("missing"),
+                },
+            },
+            status: RunStatus::Failed,
+            fragment: "mount",
+        },
     ]
 }
 
@@ -197,14 +227,20 @@ fn every_sync_error_has_a_manifest_safe_description() {
 /// A stop whose teardown also failed must not copy the backend text.
 #[test]
 fn a_stop_keeps_provider_teardown_text_out_of_the_manifest() {
-    let error = RunError::<BackendError>::Expired {
-        message: String::from("during sync"),
-    }
-    .with_teardown_note(Some(&"provider api-key secret-123"));
+    for error in [
+        RunError::<BackendError>::Expired {
+            message: String::from("during sync"),
+        },
+        RunError::<BackendError>::Interrupted {
+            message: String::from("during sync"),
+        },
+    ] {
+        let error = error.with_teardown_note(Some(&"provider api-key secret-123"));
 
-    let recorded = error.manifest_message();
-    assert!(!recorded.contains("secret-123"), "{recorded}");
-    assert!(recorded.contains("during sync"), "{recorded}");
-    // The operator's own diagnostic keeps the detail.
-    assert!(error.to_string().contains("secret-123"), "{error}");
+        let recorded = error.manifest_message();
+        assert!(!recorded.contains("secret-123"), "{recorded}");
+        assert!(recorded.contains("during sync"), "{recorded}");
+        // The operator's own diagnostic keeps the detail.
+        assert!(error.to_string().contains("secret-123"), "{error}");
+    }
 }
