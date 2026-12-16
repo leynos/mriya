@@ -297,8 +297,18 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("/var/state/mriya/runs/a.json"),
-            "{rendered}"
+            rendered.contains(
+                "run `mriya recover` to finish cleanup recorded in /var/state/mriya/runs/a.json"
+            ),
+            "a kept journal must carry the replay instruction: {rendered}"
+        );
+        assert!(
+            rendered.contains("cleanup failed: backend said no"),
+            "the primary error must survive the instruction: {rendered}"
+        );
+        assert!(
+            rendered.contains("remote command exited with status 7"),
+            "the completed output must survive the instruction: {rendered}"
         );
     }
 

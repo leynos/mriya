@@ -4,8 +4,17 @@
 //! about JSON. This module owns the persistence format: it defines the record
 //! that is written, keeps its field names and defaults stable so journals from
 //! earlier builds still decode, and converts explicitly in both directions.
-//! Because the domain types carry no `serde` derives, a change to the domain
-//! shape cannot silently change the file format, and vice versa.
+//!
+//! Only the snapshot and entry *wrappers* are decoupled from the domain. The
+//! leaf types they carry — [`ResourceRef`], [`Disposition`],
+//! [`AllocationTag`], and [`PendingCreate`] — keep their own `serde` derives,
+//! so a change to one of them is a schema change: a renamed variant or field
+//! alters the on-disk journal without touching this module. Any such change
+//! needs a schema version bump and an updated
+//! [`schema`](super::tests::schema) test, which pins the leaf encodings.
+//!
+//! [`Disposition`]: crate::ownership::Disposition
+//! [`PendingCreate`]: crate::ownership::PendingCreate
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +37,11 @@ use crate::{
 /// Only the snapshot and entry wrappers are duplicated here, which is enough to
 /// keep the on-disk schema out of the domain module while leaving the field
 /// types a caller reads unchanged.
+///
+/// Neither field is a private copy: [`ResourceRef`] and
+/// [`Disposition`](crate::ownership::Disposition) serialize themselves, so a
+/// change to either is a change to this record's on-disk shape. See the module
+/// documentation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct JournalEntry {
     /// The resource itself.

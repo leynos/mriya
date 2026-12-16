@@ -17,14 +17,7 @@ use crate::{
     cleanup::CleanupFailure,
     config_store::ConfigStoreError,
     init::{InitOrchestrator, InitRequest, VolumeIdSource},
-    ownership::{
-        AllocationTag,
-        JournalRef,
-        LedgerEntry,
-        LedgerPersistError,
-        LedgerSink,
-        LedgerSnapshot,
-    },
+    ownership::{AllocationTag, LedgerEntry, LedgerSink},
     sync::{SyncConfig, Syncer},
     test_support::ScriptedRunner,
     volume::VolumeRequest,
@@ -259,18 +252,6 @@ impl ConfigWriter for FakeWriter {
         }
         Ok(Utf8PathBuf::from("mriya.toml"))
     }
-}
-
-/// Journal sink whose writes always fail.
-#[derive(Debug)]
-pub(crate) struct FailingSink;
-
-impl LedgerSink for FailingSink {
-    fn persist(&self, _snapshot: &LedgerSnapshot) -> Result<(), LedgerPersistError> {
-        Err(LedgerPersistError::new("disk full"))
-    }
-
-    fn location(&self) -> Option<JournalRef> { JournalRef::parse("/state/mriya/runs/journal.json") }
 }
 
 pub(crate) fn request() -> InitRequest {

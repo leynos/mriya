@@ -20,34 +20,57 @@ fn only_transient_wait_errors_are_retried(#[case] kind: io::ErrorKind, #[case] e
 
 /// A refused group is reported back to the caller, and the reaped guard
 /// makes a second termination a no-op rather than a second signal.
+///
+/// The refusal is driven through an injected recording signaller: a production
+/// termination here would hand `pgid: Some(0)` to `/bin/kill`, and if the
+/// refusal guard regressed the test would signal the test runner's own process
+/// group instead of reporting a failure.
 #[cfg(unix)]
 #[test]
 fn a_refused_group_note_is_returned_with_the_termination() {
+    use std::cell::Cell;
+    // A real child is registered so the reaped guard has a leader to stop, but
+    // the refusal is proven separately: the group ID is refused before the
+    // signaller is reached, so no process group is ever signalled.
     use std::{os::unix::process::CommandExt as _, process::Command};
 
-    let child = Command::new("sleep")
-        .arg("120")
+    use mriya_process_group::SignallableGroup;
+
+    use crate::sync::types::stop_tree;
+    let mut child = Command::new("true")
         .process_group(0)
         .spawn()
-        .expect("the sleep child should start");
+        .expect("the probe child should start");
+    let signalled = Cell::new(None);
+    let refused = stop_tree(&mut child, Some(0), |group: SignallableGroup| {
+        signalled.set(Some(group.get()));
+        Ok(())
+    });
+
+    assert_eq!(
+        signalled.get(),
+        None,
+        "a refused group must not be signalled"
+    );
+    assert!(
+        refused.contains("refused to signal process group 0"),
+        "{refused:?}"
+    );
+
+    // The stored-note contract: a reaped registration keeps returning the note
+    // it stored, so a caller that composes its result late still sees it.
     let id = NEXT_CHILD_ID.fetch_add(1, Ordering::Relaxed);
     lock_registry().children.push(RegisteredChild {
         id,
         scope: None,
         child,
         pgid: Some(0),
-        reaped: false,
-        stop_note: None,
+        reaped: true,
+        stop_note: Some(refused.clone()),
     });
 
     let note = terminate_registered_child(id);
-    assert!(
-        note.contains("refused to signal process group 0"),
-        "{note:?}"
-    );
-    // A second call must not signal the reaped group again; it reports the
-    // note already stored rather than an empty string, so a caller that
-    // composes its result late still sees the refusal.
+    assert_eq!(note, refused, "the stored refusal note must be returned");
     assert_eq!(
         terminate_registered_child(id),
         note,
@@ -55,6 +78,57 @@ fn a_refused_group_note_is_returned_with_the_termination() {
     );
 
     deregister_child(id);
+}
+
+/// A surviving group of a reaped leader is signalled only after the process
+/// table proves the group ID is still the run's.
+#[cfg(unix)]
+#[test]
+fn a_reaped_leaders_group_is_signalled_only_while_proven_ours() {
+    use std::cell::Cell;
+
+    use mriya_process_group::SignallableGroup;
+
+    use crate::sync::types::stop_surviving_group;
+
+    // Proven ours: the group is signalled exactly once with its own ID.
+    let proven_signalled = Cell::new(None);
+    let proven_note = stop_surviving_group(
+        Some(4_242),
+        |_pgid| true,
+        |group: SignallableGroup| {
+            proven_signalled.set(Some(group.get()));
+            Ok(())
+        },
+    );
+    assert_eq!(
+        proven_signalled.get(),
+        Some(4_242),
+        "the proven group is stopped"
+    );
+    assert!(proven_note.is_empty(), "{proven_note:?}");
+
+    // Not proven ours: the signaller must never be reached, and the note must
+    // report the possible survivor.
+    let unproven_signalled = Cell::new(None);
+    let unproven_note = stop_surviving_group(
+        Some(4_242),
+        |_pgid| false,
+        |group: SignallableGroup| {
+            unproven_signalled.set(Some(group.get()));
+            Ok(())
+        },
+    );
+    assert_eq!(
+        unproven_signalled.get(),
+        None,
+        "a group that is not proven ours must never be signalled"
+    );
+    assert!(
+        unproven_note.contains("may have been reused")
+            && unproven_note.contains("descendant may remain alive"),
+        "{unproven_note:?}"
+    );
 }
 
 /// A child registered under a scope that was never swept is not

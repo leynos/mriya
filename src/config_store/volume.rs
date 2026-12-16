@@ -5,10 +5,10 @@
 //! table, which the loader never read; a read still detects that shape so
 //! `mriya init` keeps refusing to replace an ID an earlier run recorded.
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use ortho_config::toml;
 
-use super::ConfigStoreError;
+use super::{ConfigStoreError, ConfigTarget, parse_toml, path_exists, read_config, write_config};
 
 /// Root-level key read by `ortho_config`'s file layer.
 pub(crate) const VOLUME_KEY: &str = "default_volume_id";
@@ -119,6 +119,46 @@ fn parse_volume_id(
         return Ok(None);
     }
     Ok(Some(trimmed.to_owned()))
+}
+
+/// Writes the ID into a target resolved before the lock was taken.
+///
+/// Existence and content are re-derived here rather than read from
+/// [`ConfigTarget::exists`]. Two first-time writers can resolve the same
+/// missing file before either locks; without this refresh the second would
+/// read stale absence and overwrite the first writer's ID even though `force`
+/// was not requested. The target's path is still the one to edit, because the
+/// lock beside it is what serializes the write.
+///
+/// # Errors
+///
+/// Returns [`ConfigStoreError::VolumeAlreadyConfigured`] when the file already
+/// names an ID and `force` is false, and any I/O or parse failure the refresh
+/// or the write reports.
+pub(super) fn write_after_lock(
+    target: &ConfigTarget,
+    volume_id: &str,
+    force: bool,
+) -> Result<Utf8PathBuf, ConfigStoreError> {
+    let exists = path_exists(&target.path)?;
+    let contents = if exists {
+        read_config(&target.path)?
+    } else {
+        String::new()
+    };
+
+    let mut value = parse_toml(&target.path, &contents)?;
+    if let Some(existing) = read_volume_id(&target.path, &value)?
+        && !force
+    {
+        return Err(ConfigStoreError::VolumeAlreadyConfigured {
+            volume_id: existing,
+        });
+    }
+
+    write_volume_id_value(&target.path, &mut value, volume_id)?;
+    write_config(&target.path, &value)?;
+    Ok(target.path.clone())
 }
 
 #[cfg(test)]

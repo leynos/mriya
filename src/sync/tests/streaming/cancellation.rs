@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use crate::{
     cancel::{CancelHandle, Signal},
-    sync::{CommandRunner, StreamingCommandRunner, SyncError},
+    sync::{CommandOutput, CommandRunner, StreamingCommandRunner, SyncError},
 };
 
 /// A cancelled unbounded run returns even when a descendant holds the pipe.
@@ -73,4 +73,115 @@ fn a_cancelled_streaming_run_detaches_a_descendant_holding_the_pipe() {
         ),
         other => panic!("expected SyncError::Cancelled, got {other:?}"),
     }
+}
+
+/// A background descendant of a leader that has already exited is stopped by
+/// cancellation.
+///
+/// The outer shell exits at once and leaves a background shell in its process
+/// group. That background shell holds the inherited output pipes and runs
+/// `sleep`, so the registered leader is reaped while a descendant still holds
+/// the pipes. Cancellation must still reach the descendant: the registry
+/// signals the reaped leader's group once the process table proves the group
+/// ID is still this run's. The descendant writes the marker and then waits, so
+/// the marker proves it started and its absence from the process table proves
+/// it was stopped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cancelled_run_stops_a_background_descendant_of_a_reaped_leader() {
+    use std::process::Command;
+
+    let sandbox = TempDir::new().expect("the sandbox should be created");
+    let marker = sandbox.path().join("sleep.started");
+    // The background shell writes the marker (so the test can wait for it),
+    // then sleeps; it keeps the inherited output pipes for the whole sleep.
+    let script = format!(
+        "sh -c 'printf started > \"$0\"; sleep 30' {marker} & exit 0",
+        marker = escape(marker.to_string_lossy())
+    );
+
+    let (cancel, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
+    let runner = StreamingCommandRunner::new(cancellation.scope());
+    let started = Instant::now();
+    let canceller = std::thread::spawn(move || {
+        let limit = Instant::now() + Duration::from_secs(5);
+        let seen = loop {
+            if marker.exists() {
+                break true;
+            }
+            if Instant::now() >= limit {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        cancel.cancel(Signal::Interrupt);
+        seen
+    });
+
+    let result = runner.run("sh", &[OsString::from("-c"), OsString::from(script)]);
+    let elapsed = started.elapsed();
+    let marker_seen = canceller
+        .join()
+        .expect("the canceller thread should finish");
+
+    assert!(marker_seen, "the descendant must start before cancellation");
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "cancellation must bound the drain, took {elapsed:?}"
+    );
+    // The leader exited on its own before cancellation; the drain was held by
+    // the descendant, and cancellation stopped it.
+    assert_eq!(
+        result.expect("the leader exited with success"),
+        CommandOutput {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    );
+    assert!(
+        !process_table_mentions(&sandbox),
+        "the background descendant must be stopped by cancellation"
+    );
+
+    // The direct-child path is untouched: a shell with no descendant is not
+    // signalled and exits on its own.
+    let probe = Command::new("sh")
+        .arg("-c")
+        .arg("exit 0")
+        .status()
+        .expect("the probe shell should run");
+    assert!(probe.success(), "the probe shell must exit cleanly");
+}
+
+/// Reports whether any process still names a path under `sandbox`.
+///
+/// `sleep` keeps the marker path in its argument list after writing it, so a
+/// stopped descendant is absent from the process table while a survivor is
+/// found. The scan is read-only over `/proc`, opened through a capability
+/// handle so it stays inside the filesystem policy.
+#[cfg(target_os = "linux")]
+fn process_table_mentions(sandbox: &TempDir) -> bool {
+    let needle = sandbox.path().to_string_lossy().into_owned();
+    let Ok(proc_dir) =
+        cap_std::fs_utf8::Dir::open_ambient_dir("/proc", cap_std::ambient_authority())
+    else {
+        return false;
+    };
+    proc_dir
+        .entries()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let Ok(name) = entry.file_name() else {
+                return false;
+            };
+            if name.parse::<u32>().is_err() {
+                return false;
+            }
+            proc_dir
+                .read_to_string(format!("{name}/cmdline"))
+                .is_ok_and(|cmdline| cmdline.contains(&needle))
+        })
 }

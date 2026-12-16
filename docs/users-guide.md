@@ -543,9 +543,13 @@ to replace the recorded volume. A variable that is set but blank is rejected
 rather than treated as unset. Cleanup is ownership-aware, and the volume's
 disposition decides what happens to it:
 
-- A failure before formatting leaves the new volume **owned**, so verified
-  cleanup deletes it. Nothing is preserved that the run did not finish
+- A failure before formatting starts leaves the new volume **owned**, so
+  verified cleanup deletes it. Nothing is preserved that the run did not finish
   preparing.
+- A failure after formatting starts may leave a filesystem on the volume, so
+  the run marks it format-pending and cleanup promotes it to **retained**,
+  detaches it, and preserves it. That retains a billable volume even though
+  preparation did not complete; remove it by hand if you do not want it.
 - A formatted volume is marked **retained** before cleanup runs, so cleanup
   detaches it and preserves it. The helper instance is destroyed, but the
   formatted cache volume is kept.
@@ -901,11 +905,14 @@ week costs far more than the runs that used it.
 Two behaviours affect that lifetime unexpectedly:
 
 - `mriya init` deletes the volume it created only when formatting had not
-  started: a failure before formatting leaves it owned, and verified cleanup
-  removes it. Once formatting has started, the volume is marked retained,
-  detached, and kept, and its ID is written to configuration only after cleanup
-  succeeds. A failed configuration write keeps the formatted volume and prints
-  the setting to add.
+  started: a failure before formatting starts leaves it owned, and verified
+  cleanup removes it. Once formatting has started, the volume is marked
+  retained, detached, and kept, and its ID is written to configuration only
+  after cleanup succeeds. A failed configuration write keeps the formatted
+  volume and prints the setting to add. A format that started but whose outcome
+  is uncertain is retained too: the format-pending marker makes the next
+  attempt or recovery preserve the volume, so an incomplete preparation can
+  still leave a billable volume behind.
 - `mriya init --force` replaces the configured ID with a new volume. The
   previously configured volume is not deleted, so both are billed until the old
   one is removed by hand.

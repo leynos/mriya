@@ -2,9 +2,17 @@
 //!
 //! Once formatting succeeds the volume belongs to the user: it is promoted to
 //! `Retained` before cleanup runs, so cleanup detaches but never deletes it,
-//! and its identifier is written to configuration. A promotion that cannot be
-//! persisted still runs helper cleanup, but the journal is removed so recovery
-//! cannot delete the formatted cache.
+//! and its identifier is written to configuration.
+//!
+//! A promotion that cannot be persisted still runs helper cleanup. The journal
+//! is then removed only when the formatted volume is safe from a later replay
+//! *and* the helpers were verified gone: either the retry recorded the volume as
+//! retained, or the journal was removed after a verified cleanup. When helper
+//! cleanup stopped as `Failed` or `Interrupted`, the journal is both the record
+//! that protects the formatted volume and the only durable record of the
+//! unresolved helpers, so it is kept — deleting it would make the helpers
+//! unrecoverable. Recovery preserves a volume whose format marker names it, so a
+//! kept journal is still safe for the cache.
 
 use std::fmt::Display;
 
@@ -48,10 +56,17 @@ pub(super) enum CleanupStop {
 
 /// Composes the retained-volume note for a cleanup that did not complete.
 ///
-/// The journal still says `Owned`. The promotion is retried once cleanup has
-/// run; a success means recovery preserves the volume instead of deleting it.
-/// Otherwise the journal is removed when possible, because replaying an
-/// `Owned` entry would delete a formatted cache.
+/// The journal still says `Owned` unless the retention retry below succeeds.
+/// The retry is attempted, but the journal is never removed on this path:
+/// helper cleanup stopped as `Failed` or `Interrupted`, so at least one helper
+/// is unresolved and the journal is its only durable record.
+///
+/// The journal is not a risk to the formatted volume. Recovery preserves a
+/// volume named by the format marker before it runs cleanup, so a replay
+/// detaches the cache rather than deleting it. Keeping the journal therefore
+/// meets both requirements: the formatted volume stays protected, and the
+/// unresolved helpers stay recoverable by `mriya recover` after the command
+/// exits.
 fn incomplete_cleanup_note(
     context: &InitContext<'_>,
     volume: &VolumeHandle,
@@ -65,20 +80,23 @@ fn incomplete_cleanup_note(
             Disposition::Retained,
         )
         .is_ok();
+    // Helper cleanup is unresolved on this path, so the journal is never
+    // removed: it is the only durable record of the helpers that still need
+    // replaying. Removing it to protect the formatted volume would trade one
+    // leak for another; keeping it protects both, because recovery preserves a
+    // volume the format marker names.
     let journal_state = if persisted {
+        // The volume is now durably retained, so a replay cannot delete it. The
+        // journal still stays, because it names the unresolved helpers.
         String::from("the journal now records the volume as retained")
     } else {
-        match context.ledger.clear_journal() {
-            Ok(ClearOutcome::Cleared) => {
-                render_init_recovery(&InitRecovery::JournalRemovedForRetention)
-            }
-            Ok(ClearOutcome::KeptUnknownOutcome) | Err(_) => {
-                render_init_recovery(&InitRecovery::JournalStillRecordsOwned {
-                    journal: context.ledger.journal_path(),
-                })
-            }
-        }
+        render_init_recovery(&InitRecovery::JournalStillRecordsOwned {
+            journal: context.ledger.journal_path(),
+        })
     };
+    let helper_note = render_init_recovery(&InitRecovery::JournalKeptForUnresolvedHelpers {
+        journal: context.ledger.journal_path(),
+    });
     let (cleanup_note, cleanup_failure) = match stop {
         CleanupStop::Failed(failure) => (format!("cleanup also failed: {failure}"), Some(failure)),
         CleanupStop::Interrupted => (
@@ -91,7 +109,7 @@ fn incomplete_cleanup_note(
     };
     (
         format!(
-            "{retained}; {cleanup_note}; {journal_state}",
+            "{retained}; {cleanup_note}; {journal_state}; {helper_note}",
             retained = retained_note(&volume.id)
         ),
         cleanup_failure,

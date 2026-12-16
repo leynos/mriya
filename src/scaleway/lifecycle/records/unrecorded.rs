@@ -5,14 +5,17 @@
 //! already recorded keeps its disposition: an owned allocation is never
 //! downgraded, and a retained cache volume stays retained.
 //!
-//! The root volume's family is resolved before it is recorded. The Instances
-//! API can omit `volume_type` for an SBS root, and recording that root as an
-//! Instances API volume would later delete through an API that does not own
-//! it, leaving the Block Storage volume allocated without an error.
+//! Every unrecorded volume's family is resolved before it is recorded. The
+//! Instances API can omit `volume_type` for an SBS volume, and recording it as
+//! an Instances API volume would either delete through an API that does not
+//! own it, leaving the Block Storage volume allocated without an error, or
+//! verify it through that API and report a volume that still exists as
+//! missing. An unresolved family is therefore an error for any attachment, not
+//! just the root.
 
 use thiserror::Error;
 
-use super::{recorded_volume, root_kind, volume_ref};
+use super::{recorded_volume, volume_kind};
 use crate::{
     ownership::{
         Disposition,
@@ -50,11 +53,11 @@ pub(in crate::scaleway) enum ClassifyError {
     /// The journal could not persist the record.
     #[error(transparent)]
     Persist(#[from] LedgerPersistError),
-    /// A root volume's storage family could not be resolved, so the volume
-    /// cannot be recorded under the API that owns it.
-    #[error("root volume {volume_id} storage family could not be resolved: {reason}")]
+    /// A volume's storage family could not be resolved, so the volume cannot
+    /// be recorded under the API that owns it.
+    #[error("volume {volume_id} storage family could not be resolved: {reason}")]
     Family {
-        /// Identifier of the root volume that could not be placed.
+        /// Identifier of the volume that could not be placed.
         volume_id: String,
         /// Why the family lookup could not decide.
         reason: String,
@@ -78,8 +81,8 @@ impl ScalewayBackend {
     ///
     /// # Errors
     ///
-    /// Returns [`ClassifyError::Family`] when the server's unrecorded root
-    /// volume cannot be placed under either API, and
+    /// Returns [`ClassifyError::Family`] when an unrecorded volume cannot be
+    /// placed under either API, and
     /// [`ClassifyError::Persist`] when a record cannot be written.
     pub(in crate::scaleway) async fn classify_unrecorded(
         &self,
@@ -125,12 +128,16 @@ impl ScalewayBackend {
 
     /// Records one unrecorded volume with the disposition its index implies.
     ///
-    /// The root at index `"0"` is owned, so its family must be proven before
-    /// it is recorded; an unresolved family is an error rather than an
-    /// Instances API default. Any other volume is borrowed and is never
-    /// deleted through its record, so its family is resolved only when the
-    /// response says it is a Block Storage volume, and an omitted type is
-    /// recorded without blocking the teardown.
+    /// The root at index `"0"` is owned, and every other attachment is
+    /// borrowed. Both are recorded under the API family that owns them, which
+    /// is resolved first: an omitted `volume_type` is not evidence that the
+    /// Instances API owns the volume, and a record under the wrong family
+    /// would later delete or verify through an API that cannot see it.
+    ///
+    /// An unresolved family is an error for every attachment, so the caller
+    /// stops before acting on the server. Not recording the volume would leave
+    /// a refreshed root unknown to the ledger, and recording it under a guess
+    /// is what this resolution exists to prevent.
     async fn record_unrecorded_volume(
         &self,
         ledger: &ResourceLedger,
@@ -149,20 +156,16 @@ impl ScalewayBackend {
         // policy decides the disposition.
         let role = volume_role(index);
         let is_root = role == VolumeRole::AllocationRoot;
-        let resource = if is_root {
-            let family = self.volume_family(zone, volume).await?;
-            ResourceRef::new(root_kind(family), volume.id.as_str(), zone)
-                .with_storage_family(family)
-        } else {
-            volume_ref(volume, zone)
-        };
+        let family = self.volume_family(zone, volume).await?;
+        let resource = ResourceRef::new(volume_kind(family), volume.id.as_str(), zone)
+            .with_storage_family(family);
         let disposition = classify_unrecorded_volume(role, is_root);
         ledger
             .record_durable(resource, disposition)
             .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))
     }
 
-    /// Resolves the family of an attachment that may become a recorded root.
+    /// Resolves the family an unrecorded attachment must be recorded under.
     ///
     /// # Errors
     ///

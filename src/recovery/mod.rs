@@ -118,7 +118,7 @@ mod store;
 
 pub use claim::JournalClaim;
 #[cfg(test)]
-pub(crate) use claim::MALFORMED_CLAIM_GRACE;
+pub(crate) use claim::{CLAIM_STALENESS_WINDOW, MALFORMED_CLAIM_GRACE};
 pub use identity::{AmbientIdentity, IdentitySource, Liveness, ProcessIdentity};
 pub use journal_dto::{JournalEntry, JournalRecord};
 pub use journal_file::RecoveryJournal;
