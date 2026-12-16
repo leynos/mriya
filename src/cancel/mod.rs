@@ -35,15 +35,6 @@ pub enum Signal {
 }
 
 impl Signal {
-    /// Returns the conventional shell exit status for this signal.
-    #[must_use]
-    pub const fn exit_code(self) -> i32 {
-        match self {
-            Self::Interrupt => 130,
-            Self::Terminate => 143,
-        }
-    }
-
     /// Returns the signal name used in messages.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

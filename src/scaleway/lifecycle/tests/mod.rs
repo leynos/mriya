@@ -67,6 +67,8 @@ mod cleanup_ips_flow;
 
 mod cleanup_reconcile;
 
+mod cleanup_record_family;
+
 mod cleanup_records;
 
 mod cleanup_sbs;

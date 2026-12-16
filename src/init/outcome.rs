@@ -78,8 +78,10 @@ pub(super) fn journal_residue_note(ledger: &ResourceLedger, configured: Option<&
     match ledger.clear_journal() {
         Ok(ClearOutcome::Cleared) => String::new(),
         Ok(ClearOutcome::KeptUnknownOutcome) => format!(
-            "; an allocation outcome is unknown, so the recovery journal{note} is kept; \
-             run `mriya recover` to reconcile it",
+            concat!(
+                "; an allocation outcome is unknown, so the recovery journal{note} is kept; ",
+                "run `mriya recover` to reconcile it"
+            ),
             note = journal_location(ledger)
         ),
         Err(error) => format!(
@@ -112,14 +114,23 @@ fn unconfigured_retained_note(ids: &[String], location: &str) -> String {
     match ids {
         [] => String::new(),
         [id] => format!(
-            "the retained volume {id} is not configured yet, so the recovery journal{location} is \
-             kept; configure it as {VOLUME_KEY} or {VOLUME_ENV_VAR} and run `mriya recover` to \
-             confirm it"
+            concat!(
+                "the retained volume {id} is not configured yet, so the recovery journal{location} ",
+                "is kept; configure it as {key} or {env} and run `mriya recover` to confirm it"
+            ),
+            id = id,
+            location = location,
+            key = VOLUME_KEY,
+            env = VOLUME_ENV_VAR
         ),
         remaining => format!(
-            "the retained volumes {ids} are not configured yet, so the recovery journal{location} \
-             is kept; configure one as {VOLUME_KEY} and run `mriya recover` to confirm it",
-            ids = remaining.join(", ")
+            concat!(
+                "the retained volumes {ids} are not configured yet, so the recovery journal{location} ",
+                "is kept; configure one as {key} and run `mriya recover` to confirm it"
+            ),
+            ids = remaining.join(", "),
+            location = location,
+            key = VOLUME_KEY
         ),
     }
 }
@@ -134,9 +145,14 @@ fn journal_location(ledger: &ResourceLedger) -> String {
 /// Describes how to configure a retained volume, including the recovery step.
 pub(super) fn retained_note(volume_id: &str) -> String {
     format!(
-        "the new volume {volume_id} is retained; configure it with \
-         {VOLUME_KEY} = \"{volume_id}\" or {VOLUME_ENV_VAR}={volume_id}, \
-         then run `mriya recover` to confirm it"
+        concat!(
+            "the new volume {volume_id} is retained; configure it with ",
+            "{key} = \"{volume_id}\" or {env}={volume_id}, ",
+            "then run `mriya recover` to confirm it"
+        ),
+        volume_id = volume_id,
+        key = VOLUME_KEY,
+        env = VOLUME_ENV_VAR
     )
 }
 
@@ -156,13 +172,21 @@ pub(super) fn retained_volume_note(ledger: &ResourceLedger) -> String {
     match retained.as_slice() {
         [] => String::new(),
         [id] => format!(
-            "; the volume {id} is retained because formatting may have started; configure it \
-             with {VOLUME_KEY} = \"{id}\" or {VOLUME_ENV_VAR}={id}"
+            concat!(
+                "; the volume {id} is retained because formatting may have started; configure it ",
+                "with {key} = \"{id}\" or {env}={id}"
+            ),
+            id = id,
+            key = VOLUME_KEY,
+            env = VOLUME_ENV_VAR
         ),
         remaining => format!(
-            "; the volumes {ids} are retained because formatting may have started; configure one \
-             of them as {VOLUME_KEY}",
-            ids = remaining.join(", ")
+            concat!(
+                "; the volumes {ids} are retained because formatting may have started; configure ",
+                "one of them as {key}"
+            ),
+            ids = remaining.join(", "),
+            key = VOLUME_KEY
         ),
     }
 }
@@ -175,8 +199,10 @@ pub(super) fn interrupted_note(ledger: &ResourceLedger, retained_volume: Option<
     format!(
         "cleanup was interrupted by a second signal; {configure}run `mriya recover`{note}",
         configure = retained_volume.map_or_else(String::new, |id| format!(
-            "configure the retained volume {id} with {VOLUME_KEY} = \"{id}\" or \
-             {VOLUME_ENV_VAR}={id}; "
+            concat!("configure the retained volume {id} with {key} = \"{id}\" or {env}={id}; "),
+            id = id,
+            key = VOLUME_KEY,
+            env = VOLUME_ENV_VAR
         )),
         note = journal_note(ledger.journal_path().as_deref())
     )

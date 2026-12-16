@@ -73,6 +73,11 @@ async fn an_sbs_root_detach_resolves_block_storage_volumes() {
     );
     assert_eq!(harness.api.volume_ids(), Vec::<String>::new());
     assert_eq!(harness.api.ip_ids(), Vec::<String>::new());
+    // The server is gone, so this must consult the surviving cache's own
+    // attachment field. A stale `attached_to` left in the Block Storage store
+    // would otherwise read as detached and hide a leaked attachment; the
+    // helper reads both stores, which is what makes this assert provider-side
+    // detachment rather than repeat the server-deletion check above.
     assert!(
         !harness.api.is_attached("vol-cache"),
         "the retained cache must be detached"

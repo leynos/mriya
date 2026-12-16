@@ -3,15 +3,24 @@
 //!
 //! `mriya init` can record the cache volume in `mriya.toml` while `mriya
 //! recover` is deleting the volumes an interrupted run owned. Both paths take
-//! an advisory lock on a file beside the selected configuration file, so the
-//! deletion check and the configuration write cannot interleave: either the
-//! write completes before the deletion reads the effective ID, or the deletion
-//! finishes before the write begins.
+//! an exclusive advisory lock on a file beside the selected configuration
+//! file, so the deletion check and the configuration write cannot interleave:
+//! either the write completes before the deletion reads the effective ID, or
+//! the deletion finishes before the write begins.
 //!
 //! The lock is an OS advisory lock on a stable lock file. The file is
 //! deliberately not removed when the guard drops, because unlinking a locked
 //! file would let a third process create a different inode and acquire a
 //! second lock alongside the first.
+//!
+//! The guard keeps the `cap_std` handle, so the capability policy still
+//! governs which directory the lock lives in. Unix takes `flock(2)` through
+//! `rustix` on that handle. Windows converts a clone of it to a standard
+//! handle and takes the standard library's exclusive lock, which is
+//! `LockFileEx` on that target; there is no no-op fallback, because a silently
+//! unguarded configuration write could race a deletion there too. The Windows
+//! conversion is compiled only on Windows, so the standard handle and its
+//! lock never appear on the path this host builds.
 
 use camino::Utf8Path;
 #[cfg(unix)]
@@ -30,7 +39,8 @@ pub struct VolumeConfigLock {
     /// Open lock-file handle. The advisory lock is released when it drops.
     ///
     /// The handle stays a capability handle: escaping it to `std::fs::File` to
-    /// call `lock` would bypass the capability-based filesystem policy.
+    /// call the platform lock would bypass the capability-based filesystem
+    /// policy. The Windows path clones it inside a `#[cfg(windows)]` function.
     _file: File,
 }
 
@@ -86,12 +96,38 @@ impl VolumeConfigLock {
                 path: lock_path.clone(),
                 message: error.to_string(),
             })?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|error| {
-            ConfigStoreError::Io {
-                path: lock_path,
-                message: error.to_string(),
-            }
-        })?;
+        lock_exclusively(&file, &lock_path)?;
         Ok(Self { _file: file })
     }
+}
+
+/// Takes the exclusive platform lock on `file`.
+///
+/// Unix uses `flock(2)` directly on the capability handle, so the original
+/// handle is what holds the lock.
+#[cfg(unix)]
+fn lock_exclusively(file: &File, path: &Utf8Path) -> Result<(), ConfigStoreError> {
+    rustix::fs::flock(file, rustix::fs::FlockOperation::LockExclusive).map_err(|error| {
+        ConfigStoreError::Io {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        }
+    })
+}
+
+/// Takes the exclusive platform lock on `file` for Windows.
+///
+/// The standard library's exclusive lock is `LockFileEx` on Windows. Only a
+/// clone is converted, so the capability handle kept by the guard still owns
+/// the file and the converted handle is dropped at the end of this call; the
+/// lock belongs to the underlying file object, not to the clone.
+#[cfg(windows)]
+fn lock_exclusively(file: &File, path: &Utf8Path) -> Result<(), ConfigStoreError> {
+    file.try_clone()
+        .and_then(|clone| Ok(clone.into_std()))
+        .and_then(|owned| owned.lock())
+        .map_err(|error| ConfigStoreError::Io {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })
 }

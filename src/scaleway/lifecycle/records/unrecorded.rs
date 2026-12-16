@@ -4,81 +4,185 @@
 //! This runs at cleanup, after the server has been refreshed. A resource
 //! already recorded keeps its disposition: an owned allocation is never
 //! downgraded, and a retained cache volume stays retained.
+//!
+//! The root volume's family is resolved before it is recorded. The Instances
+//! API can omit `volume_type` for an SBS root, and recording that root as an
+//! Instances API volume would later delete through an API that does not own
+//! it, leaving the Block Storage volume allocated without an error.
 
-use super::volume_ref;
+use thiserror::Error;
+
+use super::{recorded_volume, root_kind, volume_ref};
 use crate::{
-    ownership::{Disposition, LedgerPersistError, ResourceKind, ResourceLedger, ResourceRef},
-    scaleway::lifecycle::models::{ServerModel, VolumeModel},
+    ownership::{
+        Disposition,
+        LedgerPersistError,
+        ResourceKind,
+        ResourceLedger,
+        ResourceRef,
+        StorageFamily,
+    },
+    scaleway::{
+        ScalewayBackend,
+        lifecycle::models::{ServerModel, VolumeModel},
+    },
 };
 
-/// Records resources an owned server reports that the ledger never saw.
+/// One volume a refreshed server reports, with the scope it is recorded in.
 ///
-/// An unrecorded *dynamic* public IP on a run-owned server is recorded as
-/// `Owned`: mriya only ever creates servers with a routed dynamic address, so
-/// such an address was allocated for this run, and it can appear after the
-/// single post-power-on refresh. Recording it as borrowed would leak it.
-/// An unrecorded *static* IP is recorded as `Borrowed`: a pre-existing address
-/// attached after creation is the user's, and requesting a dynamic address at
-/// creation does not establish ownership of every address attached later.
-/// An unrecorded *volume* stays `Borrowed`: it may be a user's, attached after
-/// mriya read the server.
-pub(in crate::scaleway) fn classify_unrecorded(
-    server: &ServerModel,
-    ledger: &ResourceLedger,
-) -> Result<(), LedgerPersistError> {
-    record_unrecorded_volumes(server, ledger)?;
-    record_unrecorded_ips(server, ledger)
+/// Grouping these keeps the recording helper's signature small and makes the
+/// three values that decide a record's identity read as one input.
+struct AttachedVolume<'a> {
+    /// The volume object the provider reported.
+    volume: &'a VolumeModel,
+    /// Zone the ledger is scoped to.
+    zone: &'a str,
+    /// Index the volume is attached at; `"0"` is the boot volume.
+    index: &'a str,
 }
 
-/// Records every volume the ledger has not seen.
-///
-/// Index `"0"` is the boot volume created with the server, so a journal that
-/// lost the root entry — for example a crash between recording the server and
-/// its root — still treats it as owned and deletes it. Any other unrecorded
-/// volume stays borrowed: it may have been attached by the user after Mriya
-/// read the server.
-fn record_unrecorded_volumes(
-    server: &ServerModel,
-    ledger: &ResourceLedger,
-) -> Result<(), LedgerPersistError> {
-    // A response without an attachment map reports no volumes to classify;
-    // the teardown read that follows refuses to treat that as detached.
-    let Some(volumes) = server.volumes.as_ref() else {
-        return Ok(());
-    };
-    let zone = ledger.scope().zone;
-    for (index, volume) in volumes {
-        record_unrecorded_volume(ledger, volume, &zone, index)?;
-    }
-    Ok(())
+/// Why recording a refreshed server's allocation could not be completed.
+#[derive(Debug, Error)]
+pub(in crate::scaleway) enum ClassifyError {
+    /// The journal could not persist the record.
+    #[error(transparent)]
+    Persist(#[from] LedgerPersistError),
+    /// A root volume's storage family could not be resolved, so the volume
+    /// cannot be recorded under the API that owns it.
+    #[error("root volume {volume_id} storage family could not be resolved: {reason}")]
+    Family {
+        /// Identifier of the root volume that could not be placed.
+        volume_id: String,
+        /// Why the family lookup could not decide.
+        reason: String,
+    },
 }
 
-/// Records one unrecorded volume with the disposition its index implies.
-fn record_unrecorded_volume(
-    ledger: &ResourceLedger,
-    volume: &VolumeModel,
-    zone: &str,
-    index: &str,
-) -> Result<(), LedgerPersistError> {
-    let resource = volume_ref(volume, zone);
-    if ledger.find(resource.kind(), resource.id()).is_some() {
-        return Ok(());
+impl ScalewayBackend {
+    /// Records resources an owned server reports that the ledger never saw.
+    ///
+    /// An unrecorded *dynamic* public IP on a run-owned server is recorded as
+    /// `Owned`: mriya only ever creates servers with a routed dynamic address,
+    /// so such an address was allocated for this run, and it can appear after
+    /// the single post-power-on refresh. Recording it as borrowed would leak
+    /// it. An unrecorded *static* IP is recorded as `Borrowed`: a pre-existing
+    /// address attached after creation is the user's, and requesting a dynamic
+    /// address at creation does not establish ownership of every address
+    /// attached later.
+    ///
+    /// An unrecorded *volume* stays `Borrowed`, because it may be a user's,
+    /// attached after mriya read the server.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClassifyError::Family`] when the server's unrecorded root
+    /// volume cannot be placed under either API, and
+    /// [`ClassifyError::Persist`] when a record cannot be written.
+    pub(in crate::scaleway) async fn classify_unrecorded(
+        &self,
+        server: &ServerModel,
+        ledger: &ResourceLedger,
+    ) -> Result<(), ClassifyError> {
+        self.record_unrecorded_volumes(server, ledger).await?;
+        record_unrecorded_ips(server, ledger)
     }
-    let disposition = if index == "0" {
-        Disposition::Owned
-    } else {
-        Disposition::Borrowed
-    };
-    ledger
-        .record_durable(resource, disposition)
-        .map_err(|error| LedgerPersistError::new(error.to_string()))
+
+    /// Records every volume the ledger has not seen.
+    ///
+    /// Index `"0"` is the boot volume created with the server, so a journal
+    /// that lost the root entry — for example a crash between recording the
+    /// server and its root — still treats it as owned and deletes it. Any
+    /// other unrecorded volume stays borrowed: it may have been attached by
+    /// the user after Mriya read the server.
+    async fn record_unrecorded_volumes(
+        &self,
+        server: &ServerModel,
+        ledger: &ResourceLedger,
+    ) -> Result<(), ClassifyError> {
+        // A response without an attachment map reports no volumes to
+        // classify; the teardown read that follows refuses to treat that as
+        // detached.
+        let Some(volumes) = server.volumes.as_ref() else {
+            return Ok(());
+        };
+        let zone = ledger.scope().zone;
+        for (index, volume) in volumes {
+            self.record_unrecorded_volume(
+                ledger,
+                AttachedVolume {
+                    volume,
+                    zone: &zone,
+                    index,
+                },
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Records one unrecorded volume with the disposition its index implies.
+    ///
+    /// The root at index `"0"` is owned, so its family must be proven before
+    /// it is recorded; an unresolved family is an error rather than an
+    /// Instances API default. Any other volume is borrowed and is never
+    /// deleted through its record, so its family is resolved only when the
+    /// response says it is a Block Storage volume, and an omitted type is
+    /// recorded without blocking the teardown.
+    async fn record_unrecorded_volume(
+        &self,
+        ledger: &ResourceLedger,
+        attached: AttachedVolume<'_>,
+    ) -> Result<(), ClassifyError> {
+        let AttachedVolume {
+            volume,
+            zone,
+            index,
+        } = attached;
+        if recorded_volume(ledger, &volume.id).is_some() {
+            return Ok(());
+        }
+        let is_root = index == "0";
+        let resource = if is_root {
+            let family = self.volume_family(zone, volume).await?;
+            ResourceRef::new(root_kind(family), volume.id.as_str(), zone)
+                .with_storage_family(family)
+        } else {
+            volume_ref(volume, zone)
+        };
+        let disposition = if is_root {
+            Disposition::Owned
+        } else {
+            Disposition::Borrowed
+        };
+        ledger
+            .record_durable(resource, disposition)
+            .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))
+    }
+
+    /// Resolves the family of an attachment that may become a recorded root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClassifyError::Family`] when the family cannot be decided.
+    async fn volume_family(
+        &self,
+        zone: &str,
+        volume: &VolumeModel,
+    ) -> Result<StorageFamily, ClassifyError> {
+        self.volume_model_family(zone, volume)
+            .await
+            .map_err(|reason| ClassifyError::Family {
+                volume_id: volume.id.clone(),
+                reason,
+            })
+    }
 }
 
 /// Records every public IP the ledger has not seen, by allocation ownership.
 fn record_unrecorded_ips(
     server: &ServerModel,
     ledger: &ResourceLedger,
-) -> Result<(), LedgerPersistError> {
+) -> Result<(), ClassifyError> {
     let zone = ledger.scope().zone;
     for ip in server.ip_allocations() {
         if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
@@ -96,21 +200,22 @@ fn record_unrecorded_ips(
                 ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
                 disposition,
             )
-            .map_err(|error| LedgerPersistError::new(error.to_string()))?;
+            .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))?;
     }
     Ok(())
 }
 
 /// Returns the disposition recorded for an attached volume.
+///
+/// Both volume families are searched, because a response can omit
+/// `volume_type` for a volume the ledger already recorded under the API that
+/// owns it.
 pub(in crate::scaleway) fn disposition_of(
     ledger: &ResourceLedger,
     volume: &VolumeModel,
-    zone: &str,
+    _zone: &str,
 ) -> Option<Disposition> {
-    let resource = volume_ref(volume, zone);
-    ledger
-        .find(resource.kind(), resource.id())
-        .map(|entry| entry.disposition)
+    recorded_volume(ledger, &volume.id).map(|entry| entry.disposition)
 }
 
 /// Reports whether the ledger confirms the run owns `volume`.

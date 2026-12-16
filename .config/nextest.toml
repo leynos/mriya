@@ -7,7 +7,9 @@
 # (300 s). This governs every test no override matches.
 slow-timeout = { period = "60s", terminate-after = 5 }
 # The whole run, strictly above the largest per-test allowance (1,200 s, below).
-global-timeout = "30m"
+# The live cleanup group is allowed 1,800 s of its own (see below), so the
+# global allowance is raised past that with room for the rest of the suite.
+global-timeout = "45m"
 
 [test-groups.nested-cargo-builds]
 # Tests that start a child cargo or rustc contend for the package-cache lock
@@ -34,3 +36,9 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 [[profile.default.overrides]]
 filter = 'binary(=scaleway_cleanup)'
 test-group = "live-scaleway-cleanup"
+# Thirty warning periods (1,800 s). A healthy cloud-init alone can take six
+# minutes inside its fixed ten-minute window, and the marker and failing-run
+# scenarios each run several provisioning cycles back to back before cleanup.
+# The 300 s default would terminate them mid-run, leaving billable resources
+# with no recovery journal; the serialization group above is preserved.
+slow-timeout = { period = "60s", terminate-after = 30 }

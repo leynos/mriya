@@ -139,6 +139,10 @@ impl JournalRecord {
     /// Builds a ledger that persists through `journal`, preloaded with this
     /// record's entries.
     ///
+    /// The name states the durable write: restoring writes the snapshot back
+    /// through `journal`, so a later allocation change cannot act on a
+    /// journal the process has only read.
+    ///
     /// # Parameters
     ///
     /// - `journal`: durable sink that every later ledger change is written to.
@@ -155,7 +159,7 @@ impl JournalRecord {
     /// written back through `journal`. Recovery must then keep the journal and
     /// report that it could not be replayed rather than clean up from memory
     /// alone.
-    pub fn into_ledger(
+    pub fn restore_ledger(
         self,
         journal: Arc<dyn LedgerSink>,
     ) -> Result<ResourceLedger, LedgerPersistError> {
@@ -192,6 +196,8 @@ mod identity;
 mod store;
 
 pub use claim::JournalClaim;
+#[cfg(test)]
+pub(crate) use claim::MALFORMED_CLAIM_GRACE;
 pub use identity::{Liveness, ProcessIdentity};
 pub use store::{JournalStore, RecoveryJournal};
 

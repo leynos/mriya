@@ -12,7 +12,7 @@ use rstest::rstest;
 
 use super::super::{
     report::{report_recovered, report_settlement},
-    settlement::Settlement,
+    settlement::{KeptReason, Settlement},
 };
 
 #[rstest]
@@ -75,5 +75,23 @@ fn the_settlement_report_names_only_the_volumes_that_keep_the_journal() {
     assert!(
         settled_output.is_empty(),
         "a settled journal needs no configuration hint"
+    );
+}
+
+/// A kept journal that is not an unconfigured retained volume prints no
+/// per-volume configuration hint.
+#[rstest]
+#[case::unknown(KeptReason::UnknownOutcome, "an allocation outcome is unknown")]
+#[case::unreadable(KeptReason::ConfigurationUnreadable, "could not be read")]
+#[case::unwritable(KeptReason::RetentionUnwritable, "retention could not be written")]
+fn other_kept_reasons_print_no_configuration_hint(#[case] kind: KeptReason, #[case] reason: &str) {
+    let mut output = Vec::new();
+
+    report_settlement(&mut output, &Settlement::kept(String::from(reason), kind));
+
+    let rendered = String::from_utf8(output).expect("the report must be UTF-8");
+    assert!(
+        rendered.is_empty(),
+        "only an unconfigured retained volume prints the hint: {rendered}"
     );
 }

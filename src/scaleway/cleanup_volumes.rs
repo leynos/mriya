@@ -12,8 +12,6 @@
 //! the effective configured ID under it, so a volume the operator configured
 //! while recovery ran is promoted to retained instead of deleted.
 
-use mockable::Env as _;
-
 use crate::{
     config_store::{ConfigStore, ConfigStoreError, ConfigWriter},
     init_composition::VOLUME_ID_ENV_VAR,
@@ -143,20 +141,119 @@ impl ScalewayBackend {
 /// Returns the cache volume the run would select right now.
 ///
 /// Environment overrides the file, matching the configuration precedence the
-/// run uses. A file that cannot be read is an error rather than an empty
-/// value: deleting a volume that might be configured is worse than keeping it
-/// for a later recovery.
+/// run uses. The environment is read the way the configuration loader reads
+/// it: keys match case-insensitively, and a value that is not valid Unicode is
+/// an error rather than an absent override, because falling back to the file
+/// could delete the very volume the override names. A file that cannot be read
+/// is an error for the same reason: deleting a volume that might be configured
+/// is worse than keeping it for a later recovery.
 fn effective_volume_id() -> Result<Option<String>, String> {
-    let from_environment = mockable::DefaultEnv
-        .string(VOLUME_ID_ENV_VAR)
-        .filter(|volume_id| !volume_id.trim().is_empty());
-    if from_environment.is_some() {
-        return Ok(from_environment);
+    if let Some(from_environment) = volume_id_from_environment(&mockable::DefaultEnv)? {
+        return Ok(Some(from_environment));
     }
     match ConfigStore::new().current_volume_id() {
         Ok(volume_id) => Ok(volume_id),
         // No TOML candidate at all proves no file configuration exists.
         Err(ConfigStoreError::NoCandidates) => Ok(None),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Reads the volume override from `env`, matching the loader's case folding.
+///
+/// `Env::raw` distinguishes an absent variable from one whose value is not
+/// valid Unicode; only the absent case is allowed to fall through to the file.
+fn volume_id_from_environment(env: &impl mockable::Env) -> Result<Option<String>, String> {
+    // Read through the key the environment actually has, not the canonical
+    // spelling: a case-sensitive environment addresses `raw` by exact name, so
+    // asking for the uppercase form would miss a lowercase override that the
+    // configuration loader itself accepts.
+    let Some(actual_key) = env
+        .all()
+        .keys()
+        .find(|key| key.eq_ignore_ascii_case(VOLUME_ID_ENV_VAR))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let value = env
+        .raw(&actual_key)
+        .map_err(|error| format!("{actual_key} is set but could not be read: {error}"))?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The cleanup-time volume override must match the loader's own reading.
+
+    use std::collections::HashMap;
+
+    use mockable::MockEnv;
+
+    use super::volume_id_from_environment;
+    use crate::init_composition::VOLUME_ID_ENV_VAR;
+
+    /// Builds an environment whose case-insensitive map holds `pairs`.
+    fn env_with(pairs: &[(&str, &str)]) -> MockEnv {
+        let all: HashMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| (String::from(*key), String::from(*value)))
+            .collect();
+        let for_raw = all.clone();
+        let mut env = MockEnv::new();
+        env.expect_all().returning(move || all.clone());
+        env.expect_raw().returning(move |key| {
+            for_raw
+                .get(key)
+                .cloned()
+                .ok_or(std::env::VarError::NotPresent)
+        });
+        env
+    }
+
+    #[test]
+    fn a_mixed_case_override_is_honoured() {
+        let env = env_with(&[("scw_default_volume_id", "vol-cache")]);
+
+        assert_eq!(
+            volume_id_from_environment(&env),
+            Ok(Some(String::from("vol-cache"))),
+            "the loader matches keys case-insensitively, so cleanup must too"
+        );
+    }
+
+    #[test]
+    fn an_absent_override_falls_through_to_the_file() {
+        let env = env_with(&[]);
+
+        assert_eq!(volume_id_from_environment(&env), Ok(None));
+    }
+
+    #[test]
+    fn an_empty_override_falls_through_to_the_file() {
+        let env = env_with(&[(VOLUME_ID_ENV_VAR, "   ")]);
+
+        assert_eq!(volume_id_from_environment(&env), Ok(None));
+    }
+
+    #[test]
+    fn an_undecodable_override_is_an_error_not_a_fallthrough() {
+        let mut env = MockEnv::new();
+        env.expect_all()
+            .returning(|| HashMap::from([(String::from(VOLUME_ID_ENV_VAR), String::new())]));
+        env.expect_raw().returning(|_key| {
+            Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                "x",
+            )))
+        });
+
+        let error = volume_id_from_environment(&env)
+            .expect_err("an unreadable override must not fall through to the file");
+
+        assert!(error.contains(VOLUME_ID_ENV_VAR), "{error}");
     }
 }

@@ -175,7 +175,7 @@ fn exit_code_for(err: &CliError) -> i32 {
 fn run_exit_code(error: &RunError<ScalewayBackendError>) -> i32 {
     match error {
         RunError::Cancelled(cancelled) if cancelled.cleanup.is_none() => {
-            cancelled.signal.exit_code()
+            signal_exit_code(cancelled.signal)
         }
         _ => 1,
     }
@@ -186,8 +186,20 @@ const fn init_exit_code(error: &InitError<ScalewayBackendError>) -> i32 {
     match error {
         InitError::Cancelled {
             signal, cleanup, ..
-        } if cleanup.is_none() => signal.exit_code(),
+        } if cleanup.is_none() => signal_exit_code(*signal),
         _ => 1,
+    }
+}
+
+/// Maps a signal to its conventional shell exit status.
+///
+/// The mapping belongs to the CLI adapter: 130 and 143 are a shell-facing
+/// convention, not part of what a signal means to the workflow. The domain
+/// signal type deliberately carries no exit status.
+const fn signal_exit_code(signal: mriya::Signal) -> i32 {
+    match signal {
+        mriya::Signal::Interrupt => 130,
+        mriya::Signal::Terminate => 143,
     }
 }
 

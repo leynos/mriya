@@ -36,6 +36,7 @@ mod tests;
 
 pub(super) use permission::{ReplayPermission, ownerless_journal_diagnostic, replay_permission};
 use report::{report_recovered, report_settlement};
+use settlement::Settlement;
 
 /// Cleanup operation replayed for one journal.
 ///
@@ -199,10 +200,13 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         cancellation: &Cancellation,
         stdout: &mut impl Write,
     ) -> ReplayOutcome {
-        let (tag, ledger) = match self.open_replay_ledger(path) {
+        let (tag, ledger, warnings) = match self.open_replay_ledger(path) {
             Ok(opened) => opened,
             Err(outcome) => return outcome,
         };
+        for warning in &warnings {
+            writeln!(stdout, "warning: {warning}").ok();
+        }
         let target = ReplayTarget {
             tag: &tag,
             ledger: &ledger,
@@ -211,10 +215,15 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
             Ok(report) => report,
             Err(outcome) => return outcome,
         };
-        // Settlement is the only authority on whether the journal survives,
-        // so its result is rendered after the resource report rather than
-        // predicted from command-start configuration.
-        let settlement = self.settle(&ledger);
+        // A retention that could not be written leaves the journal describing
+        // a preserved volume as owned, so it must not be settled away even if
+        // the in-memory settlement would otherwise remove it. The typed
+        // settlement carries the reason the adapter renders.
+        let settlement = if warnings.is_empty() {
+            self.settle(&ledger)
+        } else {
+            Settlement::kept_retention_unwritable()
+        };
         report_recovered(stdout, &tag, &report, &ledger);
         report_settlement(stdout, &settlement);
         settlement.into_replay_outcome()
@@ -226,17 +235,22 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
     /// retention write left the journal describing it as owned. The
     /// command-start value is only a fallback here: preserving too much is
     /// safe, and settlement still decides from a fresh read.
+    ///
+    /// A promotion that cannot be written does not stop the replay: the
+    /// volume is preserved in memory, so cleanup detaches it, but the journal
+    /// still describes it as owned. Its warning is carried into the replay's
+    /// output so the operator knows the on-disk record is stale.
     fn open_replay_ledger(
         &self,
         path: &Utf8Path,
-    ) -> Result<(AllocationTag, ResourceLedger), ReplayOutcome> {
+    ) -> Result<(AllocationTag, ResourceLedger, Vec<String>), ReplayOutcome> {
         let Ok((record, sink)) = self.store.open(path) else {
             return Err(ReplayOutcome::Kept(String::from(
                 "the journal could not be opened",
             )));
         };
         let tag = record.allocation.clone();
-        let ledger = match record.into_ledger(sink) {
+        let ledger = match record.restore_ledger(sink) {
             Ok(ledger) => ledger,
             Err(error) => {
                 return Err(ReplayOutcome::Kept(format!(
@@ -244,9 +258,9 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
                 )));
             }
         };
-        retain_configured_volume(&ledger, self.preservation_configured().as_deref());
+        let warnings = retain_configured_volume(&ledger, self.preservation_configured().as_deref());
         preserve_formatted_volume(&ledger);
-        Ok((tag, ledger))
+        Ok((tag, ledger, warnings))
     }
 
     /// Returns the value used only to preserve volumes before cleanup.

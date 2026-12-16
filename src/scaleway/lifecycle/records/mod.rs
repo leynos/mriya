@@ -9,7 +9,7 @@
 pub(in crate::scaleway) mod unrecorded;
 
 use thiserror::Error;
-pub(in crate::scaleway) use unrecorded::{classify_unrecorded, is_confirmed_owned};
+pub(in crate::scaleway) use unrecorded::{ClassifyError, is_confirmed_owned};
 
 use super::{
     create::{CreatedServer, CreatedVolume, reported_volume_type},
@@ -96,12 +96,30 @@ impl ScalewayBackend {
 ///
 /// The zone comes from the ledger scope rather than the volume object, because
 /// some provider responses omit it and a reference without a zone cannot be
-/// checked or deleted.
+/// checked or deleted. A volume whose response omits `volume_type` is placed in
+/// the Instances namespace here because neither API family is proven; callers
+/// that must act on the family resolve it first.
 pub(in crate::scaleway) fn volume_ref(volume: &VolumeModel, zone: &str) -> ResourceRef {
     match volume.storage_family() {
         StorageFamily::Block => ResourceRef::block_volume(&volume.id, zone),
         StorageFamily::Instance => ResourceRef::instance_volume(&volume.id, zone),
     }
+}
+
+/// Returns the ledger entry recorded for `id` under either volume family.
+///
+/// The Instances and Block Storage APIs use different identifier namespaces,
+/// so an identifier belongs to at most one family. A response that omits
+/// `volume_type` cannot say which, and an entry recorded under the other family
+/// still names the same provider volume; searching both keeps a recorded root
+/// or cache from being mistaken for an unrecorded attachment.
+pub(in crate::scaleway) fn recorded_volume(
+    ledger: &ResourceLedger,
+    id: &str,
+) -> Option<crate::ownership::LedgerEntry> {
+    ledger
+        .find(ResourceKind::InstanceVolume, id)
+        .or_else(|| ledger.find(ResourceKind::BlockVolume, id))
 }
 
 impl ScalewayBackend {
@@ -250,46 +268,108 @@ impl ScalewayBackend {
     }
 }
 
-/// Builds the entries a server creation records.
-///
-/// The server and its root volume are billable resources of this run. A static
-/// IP is recorded as `Borrowed`; known entries keep their disposition.
-pub(in crate::scaleway) fn server_creation_entries(
-    server: &ServerModel,
-    ledger: &ResourceLedger,
-) -> Vec<(ResourceRef, Disposition)> {
-    let zone = ledger.scope().zone;
-    let mut entries = vec![(ResourceRef::server(&server.id, &zone), Disposition::Owned)];
-    if let Some(root) = server.root_volume() {
-        entries.push((volume_ref(root, &zone), Disposition::Owned));
-    }
-    for ip in server.ip_allocations() {
-        if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
-            continue;
+impl ScalewayBackend {
+    /// Resolves a refreshed attachment's storage family before it is recorded.
+    ///
+    /// A reported `volume_type` is authoritative. Without one the Block
+    /// Storage API is asked, because an omitted type is not evidence that the
+    /// Instances API owns the volume. An unidentified volume is left
+    /// unresolved rather than defaulted to Instances.
+    ///
+    /// # Returns
+    ///
+    /// The storage family that owns `volume`, resolved from the reported type
+    /// or the Block Storage read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider failure, rendered as a diagnostic, when the family
+    /// cannot be decided.
+    pub(in crate::scaleway) async fn volume_model_family(
+        &self,
+        zone: &str,
+        volume: &VolumeModel,
+    ) -> Result<StorageFamily, String> {
+        if volume.volume_type.trim().is_empty() {
+            return self
+                .resolve_storage_family(zone, &volume.id)
+                .await
+                .map_err(|error| error.to_string());
         }
-        entries.push((
-            ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
-            ip_disposition(ip.dynamic),
-        ));
+        Ok(volume.storage_family())
     }
-    entries
-}
 
-/// Records everything a server was created with as owned.
-///
-/// The whole allocation is upserted and persisted in one snapshot, so a
-/// journal write failure still leaves every identifier in memory while
-/// reporting that none of the batch reached the journal.
-///
-/// # Errors
-///
-/// Returns [`LedgerPersistError`] when the single journal write fails; every
-/// entry upserted stays in memory for this process.
-pub(in crate::scaleway) fn record_server_creation(
-    server: &ServerModel,
-    ledger: &ResourceLedger,
-) -> Result<(), LedgerPersistError> {
-    ledger
-        .record_all_durable(server_creation_entries(server, ledger))
-        .map_err(|error| LedgerPersistError::new(error.to_string()))
+    /// Builds the entries a server refresh's creation records.
+    ///
+    /// The server and every public IP are always entries. The root volume is
+    /// an entry only once its family is known; when it cannot be placed, the
+    /// whole batch is refused so nothing is recorded under a guessed family.
+    /// A static IP is recorded as `Borrowed`; known entries keep their
+    /// disposition.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClassifyError::Family`] when the server's root volume cannot
+    /// be placed under either API.
+    async fn creation_entries(
+        &self,
+        server: &ServerModel,
+        ledger: &ResourceLedger,
+    ) -> Result<Vec<(ResourceRef, Disposition)>, ClassifyError> {
+        let zone = ledger.scope().zone;
+        let mut entries = vec![(ResourceRef::server(&server.id, &zone), Disposition::Owned)];
+        if let Some(root) = server.root_volume() {
+            let family = self
+                .volume_model_family(&zone, root)
+                .await
+                .map_err(|reason| ClassifyError::Family {
+                    volume_id: root.id.clone(),
+                    reason,
+                })?;
+            entries.push((
+                ResourceRef::new(root_kind(family), root.id.as_str(), &zone)
+                    .with_storage_family(family),
+                Disposition::Owned,
+            ));
+        }
+        for ip in server.ip_allocations() {
+            if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
+                continue;
+            }
+            entries.push((
+                ResourceRef::public_ip(&ip.id, &zone, ip.dynamic),
+                ip_disposition(ip.dynamic),
+            ));
+        }
+        Ok(entries)
+    }
+
+    /// Records everything a server was created with as owned.
+    ///
+    /// The whole allocation is upserted and persisted in one snapshot, so a
+    /// journal write failure still leaves every identifier in memory while
+    /// reporting that none of the batch reached the journal.
+    ///
+    /// A root volume whose response omits `volume_type` is resolved against the
+    /// Block Storage API before it is recorded, so an SBS root is not recorded
+    /// as an Instances API volume the Instances API does not own. An unresolved
+    /// root is reported and nothing is recorded: guessing a family would later
+    /// act on an identifier through the wrong API.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClassifyError::Family`] when a root volume's family cannot be
+    /// resolved before recording, and [`ClassifyError::Persist`] when the
+    /// single journal write fails; every entry upserted stays in memory for
+    /// this process.
+    pub(in crate::scaleway) async fn record_server_creation(
+        &self,
+        server: &ServerModel,
+        ledger: &ResourceLedger,
+    ) -> Result<(), ClassifyError> {
+        let entries = self.creation_entries(server, ledger).await?;
+        ledger
+            .record_all_durable(entries)
+            .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))
+    }
 }

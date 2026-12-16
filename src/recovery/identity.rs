@@ -49,6 +49,15 @@ impl ProcessIdentity {
     }
 
     /// Reports whether this exact process is still running.
+    ///
+    /// # Returns
+    ///
+    /// `true` only when the same process id and start time are present.
+    /// `false` covers both an exited owner and one whose liveness cannot be
+    /// read ([`Liveness::Unidentified`]), so a `false` result alone does not
+    /// establish that cleanup is safe: the unidentified case may still be
+    /// running. Callers that act on the answer must use [`Self::liveness`] to
+    /// tell the two apart.
     #[must_use]
     pub fn is_alive(&self) -> bool { self.liveness() == Liveness::Alive }
 
@@ -57,6 +66,13 @@ impl ProcessIdentity {
     /// Only a readable start time that differs, or a missing process, proves
     /// that the owner exited. An unreadable `/proc` entry stays unidentified so
     /// a permission problem cannot make a live owner look dead.
+    ///
+    /// # Returns
+    ///
+    /// [`Liveness::Alive`] when the id and start time match,
+    /// [`Liveness::Exited`] when the id is gone or now names a different
+    /// process, and [`Liveness::Unidentified`] when the start time cannot be
+    /// read. Only [`Liveness::Exited`] proves the owner is gone.
     #[must_use]
     pub fn liveness(&self) -> Liveness {
         let Ok(proc_dir) = Dir::open_ambient_dir("/proc", ambient_authority()) else {

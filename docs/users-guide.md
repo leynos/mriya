@@ -540,26 +540,28 @@ currently succeed against Scaleway, as described above. Use
 `SCW_DEFAULT_VOLUME_ID` is set, the environment value overrides the file on
 every run, so `init` refuses even with `--force`; unset the variable and rerun
 to replace the recorded volume. A variable that is set but blank is rejected
-rather than treated as unset. Once the formatter instance handle exists, any
-later failure — including the instance read it performs before detaching the
-volume — makes the command run its teardown policy before reporting the error.
-That policy attempts a detach and then a destroy. It retains the helper when
-the detach cannot be confirmed after failed work; after formatting succeeds, a
-failed detach still attempts to destroy the helper, and that destroy can fail.
-It adds a note when the teardown also fails. A teardown failure leaves the
-server's final state unknown: the delete may have succeeded before the poll
-failed, or the server may still exist and be billable, so check the provider
-console. A failure during instance creation itself, after the server request
-succeeds but before a handle is returned, is attempted as a cleanup when the
-response still names the server. When work fails, including during readiness or
-formatting, the helper is deliberately retained if its detach fails. After
-formatting succeeds, a failed detach still attempts to destroy the helper, so
-the provider may delete the attached cache volume with it and the destroy can
-fail. The cleanup itself can fail, and a response whose identifier cannot be
-recovered can also leave one behind. `mriya init` sends no explicit
-volume-delete request either: a failed run can leave an unrecorded volume that
-only manual cleanup removes, because the janitor sweeps only resources carrying
-a `mriya-test-run-<id>` tag.
+rather than treated as unset. Cleanup is ownership-aware, and the volume's
+disposition decides what happens to it:
+
+- A failure before formatting leaves the new volume **owned**, so cleanup
+  deletes it. Nothing is preserved that the run did not finish preparing.
+- A formatted volume is marked **retained** before cleanup runs, so cleanup
+  detaches it and preserves it. The helper instance is destroyed, but the
+  formatted cache volume is kept.
+- The configuration is written only after cleanup verifies its postconditions.
+  If that write fails, the formatted volume is kept and the command prints the
+  exact `default_volume_id` (or `SCW_DEFAULT_VOLUME_ID`) setting to add.
+- A cleanup failure reports the residual resource identifiers and the journal
+  path, and the command exits with status 1. Replay the journal with
+  `mriya recover` once no run owns the allocation; see
+  [The recovery journal and `mriya recover`](#the-recovery-journal-and-mriya-recover).
+
+`mriya init` sends no explicit volume-delete request: ownership-aware cleanup
+only deletes a volume the ledger records as owned. An interrupted run leaves a
+journal that `mriya recover` reconciles, rather than a bare volume that only
+manual cleanup can find. The tag-scoped janitor belongs to the live test suite
+and does not sweep resources a run created outside it; see
+[Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has

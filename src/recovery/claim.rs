@@ -3,15 +3,32 @@
 //! A claim is a lock file created beside the journal. Holding it across the
 //! owner check and the replay is what stops two `mriya recover` processes from
 //! replaying the same journal at once.
+//!
+//! Creating or taking over a claim is itself serialized: every claimant holds
+//! an OS advisory lock on one stable `.claims.lock` file in the journal
+//! directory for the whole check-and-create step. Without that, a reclaimer
+//! that read an abandoned claim could rename or remove a *replacement* created
+//! by another process in the meantime, and a third process would then create a
+//! second claim while the first was still replaying.
+//!
+//! A recorded owner is taken over only when it provably exited. An empty or
+//! unparsable body is not proof: it may be a claimant that has created the
+//! file but not yet written its owner. Such a body is reclaimed only once the
+//! file's modification time is older than [`MALFORMED_CLAIM_GRACE`], so a
+//! permanently malformed claim left by a crash does not block recovery for
+//! ever while a live writer is still given its whole write window.
 
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::{Duration, SystemTime},
+};
 
 use camino::{Utf8Path, Utf8PathBuf};
 #[cfg(unix)]
 use cap_std::fs_utf8::OpenOptionsExt as _;
 use cap_std::{
     ambient_authority,
-    fs_utf8::{Dir, OpenOptions},
+    fs_utf8::{Dir, File, OpenOptions},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,6 +40,20 @@ use super::{
     ProcessIdentity,
     store::{file_name, open_parent_if_present},
 };
+
+/// Stable file whose advisory lock serializes claim creation and takeover.
+///
+/// The file is never removed: unlinking a locked file would let another
+/// process create a different inode and serialize against nobody.
+const CLAIM_SERIALIZATION_FILE: &str = ".claims.lock";
+
+/// How old an unparsable claim file must be before a reclaimer may take it.
+///
+/// Sixty seconds is far longer than the create-then-write window a claimant
+/// needs, so a body this old was abandoned by a crashed writer rather than
+/// caught mid-write, yet a stale claim still becomes reclaimable without an
+/// operator's help.
+pub(crate) const MALFORMED_CLAIM_GRACE: Duration = Duration::from_secs(60);
 
 impl JournalStore {
     /// Claims `path` for replay, or reports that another process holds it.
@@ -45,7 +76,8 @@ impl JournalStore {
     /// # Errors
     ///
     /// Returns [`JournalError::Io`] when the claim file cannot be created for
-    /// a reason other than an existing claim.
+    /// a reason other than an existing claim, or when the serialization lock
+    /// cannot be taken.
     pub fn claim(&self, path: &Utf8Path) -> Result<Option<JournalClaim>, JournalError> {
         let parent = path
             .parent()
@@ -58,6 +90,9 @@ impl JournalStore {
         let dir = Dir::open_ambient_dir(parent, ambient_authority())
             .map_err(|err| JournalError::io(parent, &err))?;
         let lock_path = parent.join(&lock_name);
+        // Held for the whole create-or-take-over step, so no other claimant can
+        // interleave between reading a claim's body and acting on it.
+        let _serialization = ClaimSerialization::acquire(&dir, parent)?;
         match create_claim(&dir, &lock_name, &lock_path) {
             Ok(token) => Ok(confirmed_claim(&dir, &lock_name, &lock_path, &token)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -69,75 +104,132 @@ impl JournalStore {
 
     /// Takes over a claim whose recorded owner provably exited.
     ///
-    /// The takeover moves the stale lock to a unique tombstone name before
-    /// creating a replacement. A rename of one source succeeds once, so when
-    /// two reclaimers race the loser sees `NotFound` and leaves the claim to
-    /// the winner instead of deleting a lock that was recreated in between.
-    /// The displaced file is re-read before the replacement is created: a live
-    /// owner there means the stale lock was replaced while this process was
-    /// reading it, and the takeover must stop rather than steal a live claim.
-    /// The new claim is then verified against the token this process wrote, so
-    /// a claimant that loses the file after creating it does not believe it
-    /// holds the journal.
+    /// The caller holds the serialization lock, so no other claimant can
+    /// create a replacement between the check and the removal. The stale file
+    /// is removed and a new claim created in its place; the new claim is then
+    /// verified against the token this process wrote, so a claimant that loses
+    /// the file after creating it does not believe it holds the journal.
     ///
-    /// A holder whose owner was not recorded, or whose liveness cannot be
-    /// read, might still be running. Two forced recoveries on such a claim
-    /// would then replay one journal, so a claimant that cannot prove the
-    /// holder exited leaves the claim alone. An empty or malformed body is
-    /// different: it can only be a create that has not written its owner yet,
-    /// and the token check stops that writer from trusting a stolen claim.
+    /// A holder whose owner was not recorded, whose liveness cannot be read,
+    /// or whose body is empty or malformed might still be running, so it is
+    /// left alone. The single exception is a malformed body older than
+    /// [`MALFORMED_CLAIM_GRACE`], which can only have been left by a writer
+    /// that died without finishing.
     fn reclaim_abandoned(
         dir: &Dir,
         lock_name: &str,
         lock_path: &Utf8Path,
     ) -> Result<Option<JournalClaim>, JournalError> {
-        if !holder_provably_exited(dir, lock_name) {
+        if !claim_is_reclaimable(dir, lock_name) {
             return Ok(None);
         }
-        let tombstone = format!(".{lock_name}.stale-{}", Uuid::new_v4().simple());
-        match dir.rename(lock_name, dir, &tombstone) {
+        match dir.remove_file(lock_name) {
             Ok(()) => {}
-            // Another reclaimer moved the lock first; it owns the takeover.
+            // The file disappeared while this process held the serialization
+            // lock, which only the guard's own drop can do; the claim is gone,
+            // so there is nothing to take over.
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(JournalError::io(lock_path, &error)),
         }
-        let claimed = if displaced_holder_may_be_live(dir, &tombstone) {
-            // The owner changed between the check above and the rename, so a
-            // live claimant was displaced. Do not create a competing lock.
-            Ok(None)
-        } else {
-            create_claim_or_none(dir, lock_name, lock_path)
-        };
-        // The displaced inode is unreferenced by the lock name now; failing to
-        // remove it leaves only a harmless dot-file.
-        drop(dir.remove_file(&tombstone));
-        claimed
+        create_claim_or_none(dir, lock_name, lock_path)
     }
 }
 
-/// Reports whether the claim on `lock_name` provably belongs to a dead process.
+/// Reports whether a claim's recorded holder provably exited.
 ///
-/// A claim that is absent, unreadable without an owner, or whose owner is live
-/// or unidentified does not prove the holder exited, so it is never taken over.
-fn holder_provably_exited(dir: &Dir, lock_name: &str) -> bool {
-    read_claim(dir, lock_name).is_none_or(|claim| {
-        claim
+/// An owner that is alive or unidentified does not prove an exit, and neither
+/// does a body that is absent, unreadable, or unparsable. A malformed body is
+/// reclaimable only once it is older than [`MALFORMED_CLAIM_GRACE`], because a
+/// claimant writes its owner immediately after creating the file.
+fn claim_is_reclaimable(dir: &Dir, lock_name: &str) -> bool {
+    match read_claim_body(dir, lock_name) {
+        ClaimBody::Owner(claim) => claim
             .owner
-            .is_some_and(|owner| owner.liveness() == Liveness::Exited)
+            .is_some_and(|recorded| recorded.liveness() == Liveness::Exited),
+        ClaimBody::Malformed => stale_beyond_grace(dir, lock_name),
+        ClaimBody::Missing => false,
+    }
+}
+
+/// Reports whether the claim file's modification time is older than the grace
+/// period.
+///
+/// An unreadable metadata entry or a modification time in the future is not
+/// stale: the reclaimer cannot prove when the body was written.
+fn stale_beyond_grace(dir: &Dir, name: &str) -> bool {
+    // `cap_std` reports time with its own type; convert it so the age is
+    // compared against the standard clock rather than a second time type.
+    let modified = dir
+        .metadata(name)
+        .and_then(|metadata| metadata.modified())
+        .map(cap_std::time::SystemTime::into_std);
+    modified.is_ok_and(|written| {
+        SystemTime::now()
+            .duration_since(written)
+            .is_ok_and(|age| age >= MALFORMED_CLAIM_GRACE)
     })
 }
 
-/// Reports whether the displaced claim read back from `tombstone` may be live.
+/// Serializes claim creation and takeover across processes.
 ///
-/// An unreadable tombstone cannot prove the displaced holder exited; the first
-/// check already proved it for a parseable body, and an empty body belongs to
-/// a create the token check still excludes.
-fn displaced_holder_may_be_live(dir: &Dir, tombstone: &str) -> bool {
-    read_claim(dir, tombstone).is_some_and(|claim| {
-        claim
-            .owner
-            .is_none_or(|owner| owner.liveness() != Liveness::Exited)
-    })
+/// The guard releases the OS advisory lock when it drops, and the kernel
+/// releases it when the process dies, so a crashed claimant never blocks a
+/// later takeover.
+#[derive(Debug)]
+struct ClaimSerialization {
+    /// Handle the advisory lock is held on.
+    _file: File,
+}
+
+impl ClaimSerialization {
+    /// Takes the advisory lock for `parent`, blocking until it is free.
+    fn acquire(dir: &Dir, parent: &Utf8Path) -> Result<Self, JournalError> {
+        let path = parent.join(CLAIM_SERIALIZATION_FILE);
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let file = dir
+            .open_with(CLAIM_SERIALIZATION_FILE, &options)
+            .map_err(|error| JournalError::io(&path, &error))?;
+        lock_exclusively(&file, &path)?;
+        Ok(Self { _file: file })
+    }
+}
+
+/// Takes the exclusive platform lock on `file`.
+#[cfg(unix)]
+fn lock_exclusively(file: &File, path: &Utf8Path) -> Result<(), JournalError> {
+    rustix::fs::flock(file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|error| JournalError::io(path, &io::Error::from(error)))
+}
+
+/// Takes the exclusive platform lock on `file` for Windows.
+///
+/// The standard library's exclusive lock is `LockFileEx` on Windows. Only a
+/// clone is converted, so the capability handle the guard keeps still owns the
+/// file and the converted handle is dropped at the end of this call.
+#[cfg(windows)]
+fn lock_exclusively(file: &File, path: &Utf8Path) -> Result<(), JournalError> {
+    file.try_clone()
+        .and_then(|clone| Ok(clone.into_std()))
+        .and_then(|owned| owned.lock())
+        .map_err(|error| JournalError::io(path, &error))
+}
+
+/// Refuses claim serialization on a platform with no file lock.
+///
+/// Falling back to an unguarded claim would allow two recoveries to replay one
+/// journal, so an unsupported platform reports the failure instead.
+#[cfg(not(any(unix, windows)))]
+fn lock_exclusively(_file: &File, path: &Utf8Path) -> Result<(), JournalError> {
+    Err(JournalError::io(
+        path,
+        &io::Error::new(
+            io::ErrorKind::Unsupported,
+            "claim serialization needs an operating-system file lock",
+        ),
+    ))
 }
 
 /// Creates this process's claim, or reports that another claimant won.
@@ -199,13 +291,32 @@ fn confirmed_claim(
     }
 }
 
-/// Reads the owner record from an existing claim file.
-///
-/// An empty or malformed body returns `None`: a claimant writes the body right
-/// after creating the file, so such a file is either mid-write or abandoned.
+/// What reading an existing claim file established.
+enum ClaimBody {
+    /// The body parsed and records whatever owner it names.
+    Owner(ClaimOwner),
+    /// The body is empty or unparsable, so it cannot prove an exit.
+    Malformed,
+    /// The file is not there any more.
+    Missing,
+}
+
+/// Reads and classifies the body of an existing claim file.
+fn read_claim_body(dir: &Dir, name: &str) -> ClaimBody {
+    match dir.read_to_string(name) {
+        Ok(contents) => serde_json::from_str::<ClaimOwner>(&contents)
+            .map_or(ClaimBody::Malformed, ClaimBody::Owner),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => ClaimBody::Missing,
+        Err(_) => ClaimBody::Malformed,
+    }
+}
+
+/// Reads the owner record from an existing claim file, if it parses.
 fn read_claim(dir: &Dir, name: &str) -> Option<ClaimOwner> {
-    let contents = dir.read_to_string(name).ok()?;
-    serde_json::from_str::<ClaimOwner>(&contents).ok()
+    match read_claim_body(dir, name) {
+        ClaimBody::Owner(owner) => Some(owner),
+        ClaimBody::Malformed | ClaimBody::Missing => None,
+    }
 }
 
 /// Serialized owner of a claim file.

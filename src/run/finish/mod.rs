@@ -318,8 +318,11 @@ fn unknown_outcome_note(ledger: &ResourceLedger, journal: Option<&Utf8PathBuf>) 
         },
         |path| {
             format!(
-                "an allocation outcome is unknown; kept the recovery journal at {path}; \
-                 run `mriya recover` to reconcile it"
+                concat!(
+                    "an allocation outcome is unknown; kept the recovery journal at {path}; ",
+                    "run `mriya recover` to reconcile it",
+                ),
+                path = path,
             )
         },
     )

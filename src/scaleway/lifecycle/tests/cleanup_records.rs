@@ -7,6 +7,7 @@
 
 use rstest::rstest;
 
+use super::backend_fixture;
 use crate::{
     ownership::{
         AllocationScope,
@@ -17,15 +18,11 @@ use crate::{
         StorageFamily,
     },
     scaleway::{
+        ScalewayBackend,
         cleanup_support::{DetachSet, owned_ids},
         lifecycle::{
             models::{ServerModel, VolumeModel},
-            records::{
-                classify_unrecorded,
-                record_server_creation,
-                unrecorded::disposition_of,
-                volume_ref,
-            },
+            records::{unrecorded::disposition_of, volume_ref},
         },
     },
 };
@@ -34,7 +31,7 @@ use crate::{
 fn ledger() -> ResourceLedger { ResourceLedger::in_memory(AllocationScope::new("zone", "proj")) }
 
 /// Decodes a server model from `json`.
-fn server(json: &str) -> ServerModel {
+pub(super) fn server(json: &str) -> ServerModel {
     serde_json::from_str(json).expect("the server fixture should decode")
 }
 
@@ -52,12 +49,18 @@ fn server_with_two_volumes() -> ServerModel {
     ))
 }
 
-#[test]
-fn an_unrecorded_root_is_owned_and_other_volumes_are_borrowed() {
+#[rstest]
+#[tokio::test]
+async fn an_unrecorded_root_is_owned_and_other_volumes_are_borrowed(
+    backend_fixture: ScalewayBackend,
+) {
     let ledger = ledger();
     let server = server_with_two_volumes();
 
-    classify_unrecorded(&server, &ledger).expect("the in-memory journal accepts the records");
+    backend_fixture
+        .classify_unrecorded(&server, &ledger)
+        .await
+        .expect("the in-memory journal accepts the records");
 
     assert_eq!(
         ledger
@@ -73,8 +76,9 @@ fn an_unrecorded_root_is_owned_and_other_volumes_are_borrowed() {
     );
 }
 
-#[test]
-fn a_recorded_disposition_is_not_downgraded() {
+#[rstest]
+#[tokio::test]
+async fn a_recorded_disposition_is_not_downgraded(backend_fixture: ScalewayBackend) {
     let ledger = ledger();
     ledger
         .record(
@@ -83,7 +87,10 @@ fn a_recorded_disposition_is_not_downgraded() {
         )
         .expect("the in-memory ledger persists");
 
-    classify_unrecorded(&server_with_two_volumes(), &ledger).expect("the journal accepts records");
+    backend_fixture
+        .classify_unrecorded(&server_with_two_volumes(), &ledger)
+        .await
+        .expect("the journal accepts records");
 
     assert_eq!(
         ledger
@@ -93,8 +100,11 @@ fn a_recorded_disposition_is_not_downgraded() {
     );
 }
 
-#[test]
-fn unrecorded_dynamic_ips_are_owned_and_static_ips_borrowed() {
+#[rstest]
+#[tokio::test]
+async fn unrecorded_dynamic_ips_are_owned_and_static_ips_borrowed(
+    backend_fixture: ScalewayBackend,
+) {
     let ledger = ledger();
     let server = server(concat!(
         r#"{"id":"srv-1","zone":"zone","project":"proj","public_ips":["#,
@@ -102,7 +112,10 @@ fn unrecorded_dynamic_ips_are_owned_and_static_ips_borrowed() {
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    classify_unrecorded(&server, &ledger).expect("the journal accepts records");
+    backend_fixture
+        .classify_unrecorded(&server, &ledger)
+        .await
+        .expect("the journal accepts records");
 
     assert_eq!(
         ledger
@@ -124,8 +137,9 @@ fn unrecorded_dynamic_ips_are_owned_and_static_ips_borrowed() {
     );
 }
 
-#[test]
-fn a_server_creation_records_its_server_root_and_addresses() {
+#[rstest]
+#[tokio::test]
+async fn a_server_creation_records_its_server_root_and_addresses(backend_fixture: ScalewayBackend) {
     let ledger = ledger();
     let server = server(concat!(
         r#"{"id":"srv-1","zone":"zone","project":"proj","#,
@@ -133,7 +147,10 @@ fn a_server_creation_records_its_server_root_and_addresses() {
         r#""public_ips":[{"id":"ip-1","address":"10.0.0.1","dynamic":true}]}"#,
     ));
 
-    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
+    backend_fixture
+        .record_server_creation(&server, &ledger)
+        .await
+        .expect("the in-memory ledger persists");
 
     assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
     assert_eq!(
@@ -145,8 +162,11 @@ fn a_server_creation_records_its_server_root_and_addresses() {
     assert!(ledger.find(ResourceKind::PublicIp, "ip-1").is_some());
 }
 
-#[test]
-fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed() {
+#[rstest]
+#[tokio::test]
+async fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed(
+    backend_fixture: ScalewayBackend,
+) {
     let ledger = ledger();
     let server = server(concat!(
         r#"{"id":"srv-1","zone":"zone","project":"proj","public_ips":["#,
@@ -154,7 +174,10 @@ fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed() {
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
+    backend_fixture
+        .record_server_creation(&server, &ledger)
+        .await
+        .expect("the in-memory ledger persists");
 
     assert_eq!(
         ledger
@@ -170,8 +193,9 @@ fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed() {
     );
 }
 
-#[test]
-fn a_server_creation_does_not_downgrade_a_recorded_address() {
+#[rstest]
+#[tokio::test]
+async fn a_server_creation_does_not_downgrade_a_recorded_address(backend_fixture: ScalewayBackend) {
     let ledger = ledger();
     ledger
         .record(
@@ -184,7 +208,10 @@ fn a_server_creation_does_not_downgrade_a_recorded_address() {
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
+    backend_fixture
+        .record_server_creation(&server, &ledger)
+        .await
+        .expect("the in-memory ledger persists");
 
     assert_eq!(
         ledger

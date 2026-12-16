@@ -2,15 +2,24 @@
 //!
 //! The resource report and the journal status are separate: resources are
 //! described from the cleanup report and the ledger's dispositions, while the
-//! journal status is rendered from the settlement result. A borrowed volume is
-//! detached by cleanup but belongs to someone else, so it is never presented
-//! as a cache the operator should configure.
+//! journal status is rendered from the settlement's typed reason. A borrowed
+//! volume is detached by cleanup but belongs to someone else, so it is never
+//! presented as a cache the operator should configure.
+//!
+//! The configuration key and environment variable names live here, in the
+//! adapter, rather than in the domain disposition: what to configure is an
+//! operator-facing instruction, not part of what a disposition means.
 
 use std::io::Write;
 
 use mriya::{AllocationTag, CleanupReport, Disposition, ResourceLedger};
 
-use super::settlement::Settlement;
+use super::settlement::{KeptReason, Settlement};
+
+/// Configuration key that holds the cache volume identifier.
+const VOLUME_KEY: &str = "default_volume_id";
+/// Environment variable that overrides the cache volume identifier.
+const VOLUME_ENV_VAR: &str = "SCW_DEFAULT_VOLUME_ID";
 
 /// Prints the resources one verified recovery removed or preserved.
 ///
@@ -34,8 +43,8 @@ pub(super) fn report_recovered(
             Some(Disposition::Retained) => {
                 writeln!(
                     stdout,
-                    "  retained {resource}; configure it with default_volume_id = \"{id}\" \
-                     or SCW_DEFAULT_VOLUME_ID={id}",
+                    "  retained {resource}; configure it with {VOLUME_KEY} = \"{id}\" or \
+                     {VOLUME_ENV_VAR}={id}",
                     id = resource.id()
                 )
                 .ok();
@@ -59,17 +68,24 @@ pub(super) fn report_recovered(
 
 /// Prints the journal's status from the settlement result.
 ///
-/// Only a settlement that kept the journal for an unconfigured retained
-/// volume prints the per-volume hint; cleanup failures and unknown outcomes
-/// are reported by the caller with their own reasons.
+/// Only a kept settlement for an unconfigured retained volume prints the
+/// per-volume hint; cleanup failures and unknown outcomes are reported by the
+/// caller with their own reasons.
 pub(super) fn report_settlement(stdout: &mut impl Write, settlement: &Settlement) {
-    if let Settlement::Kept { unconfigured, .. } = settlement {
-        for volume_id in unconfigured {
-            writeln!(
-                stdout,
-                "  the journal is kept until {volume_id} is recorded in configuration"
-            )
-            .ok();
-        }
+    let Settlement::Kept { unconfigured, .. } = settlement else {
+        return;
+    };
+    if !matches!(
+        settlement.kept_reason(),
+        Some(KeptReason::UnconfiguredRetainedVolume)
+    ) {
+        return;
+    }
+    for volume_id in unconfigured {
+        writeln!(
+            stdout,
+            "  the journal is kept until {volume_id} is recorded in configuration"
+        )
+        .ok();
     }
 }

@@ -114,12 +114,20 @@ impl FakeApi {
     /// Returns the recorded IP identifiers.
     pub(super) fn ip_ids(&self) -> Vec<String> { self.lock().ips.keys().cloned().collect() }
 
-    /// Returns whether `volume_id` is attached to any server.
+    /// Returns whether `volume_id` is recorded as attached to any server.
+    ///
+    /// The check reads the volume's own `attached_to` field rather than the
+    /// server maps, so it keeps working after a delete removes the server and
+    /// still detects a stale attachment recorded on either volume store. One
+    /// lock covers both lookups, so a concurrent update cannot be seen
+    /// half-applied.
     pub(super) fn is_attached(&self, volume_id: &str) -> bool {
-        self.lock()
-            .servers
-            .values()
-            .any(|server| server.volumes.values().any(|volume| volume.id == volume_id))
+        let state = self.lock();
+        state
+            .instance_volumes
+            .get(volume_id)
+            .or_else(|| state.block_volumes.get(volume_id))
+            .is_some_and(|volume| volume.attached_to.is_some())
     }
 }
 

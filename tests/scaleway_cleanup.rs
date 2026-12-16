@@ -64,6 +64,10 @@ macro_rules! require_cache_live {
 #[path = "scaleway_cleanup/support.rs"]
 mod support;
 
+#[cfg(test)]
+#[path = "scaleway_cleanup/support_tests.rs"]
+mod support_tests;
+
 #[path = "scaleway_cleanup/scenarios.rs"]
 mod scenarios;
 

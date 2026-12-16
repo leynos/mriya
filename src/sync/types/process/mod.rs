@@ -114,11 +114,9 @@ pub(super) fn run_streaming(
     // direct child is stopped either way; the group-stop note is carried into
     // the result because a refused group can leave a descendant running even
     // though the leader was reaped.
-    let cancelled_stop_note = if already_cancelled {
-        terminate_registered_child(id)
-    } else {
-        String::new()
-    };
+    if already_cancelled {
+        drop(terminate_registered_child(id));
+    }
 
     let status = wait_for_child(program, id, deadline);
     let (stdout, stderr) = join_streams(
@@ -130,6 +128,12 @@ pub(super) fn run_streaming(
             stderr: stderr_handle,
         },
     );
+    // A cancellation sweep during the wait reaps the child from the signal
+    // path, which has no caller, and stores the group-stop note on the
+    // registration. Read it here so that note reaches the result too: a
+    // surviving descendant must not vanish because a successful drain left no
+    // replacement warning.
+    let cancelled_stop_note = terminate_registered_child(id);
     compose_run_result(
         program,
         RunResultParts {
