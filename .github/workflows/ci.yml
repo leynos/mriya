@@ -95,7 +95,7 @@ jobs:
           format: lcov
           use-cargo-nextest: 'true'
           with-ratchet: 'true'
-          publish-artefact: 'true'
+          publish-artefact: 'false'
 
   install-build-tools:
     # The suite job above gets its `mold` from setup-rust, so its `make
