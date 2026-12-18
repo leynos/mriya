@@ -134,6 +134,7 @@ fn blank_secret_key_config() -> ScalewayConfig {
         default_volume_id: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 
@@ -196,6 +197,31 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
         sync.ssh_known_hosts_file == "\"/home/me/known hosts/mriya_known_hosts\"",
         "the example should keep the inner quotes OpenSSH needs, got {:?}",
         sync.ssh_known_hosts_file
+    );
+
+    check_lifetime_example(&examples)?;
+    Ok(())
+}
+
+/// Checks the bounded-lifetime example sets the root-level key to 60.
+///
+/// Kept out of the main test so the shared checklist stays under the line
+/// limit and the two `layer` bindings are not mistaken for one another.
+fn check_lifetime_example(examples: &[Example]) -> anyhow::Result<()> {
+    let lifetime = example(examples, "users-lifetime-max-minutes")?;
+    ensure!(
+        lifetime.language == "toml",
+        "the lifetime example should be TOML, got {:?}",
+        lifetime.language
+    );
+    let settings: serde_json::Value = ortho_config::toml::from_str(&lifetime.body)
+        .context("the lifetime example should parse as TOML")?;
+    ensure!(
+        settings
+            .get("max_lifetime_minutes")
+            .and_then(serde_json::Value::as_u64)
+            == Some(60),
+        "the example should set the root-level max_lifetime_minutes to 60: {settings:?}"
     );
     Ok(())
 }

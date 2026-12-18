@@ -134,6 +134,7 @@ fn observed_run(exit_code: Option<i32>) -> ObservedRun {
             exit_code,
             stdout: String::new(),
             stderr: String::new(),
+            wrapper: mriya::sync::WrapperOutcome::WorkloadFinished,
         },
         pre_stdout: None,
         post_stdout: None,

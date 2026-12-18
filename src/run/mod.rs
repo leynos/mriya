@@ -1,67 +1,56 @@
 //! Orchestrates end-to-end remote runs over SSH.
 //!
-//! The run workflow provisions an instance via a backend, waits for TCP
-//! reachability and then authenticated SSH readiness, synchronizes the local
-//! workspace, executes a remote command using the system `ssh` client, and
-//! tears the instance down. Remote exit codes are preserved so callers observe
-//! the same status locally.
+//! The run workflow provisions an instance via a backend, waits for SSH
+//! readiness, synchronizes the local workspace, executes a remote command
+//! using the system `ssh` client, and tears the instance down. Remote exit
+//! codes are preserved so callers observe the same status locally.
 
-use std::{convert::Infallible, fmt::Display, sync::Arc, time::Duration};
+use std::{fmt::Display, sync::Arc, time::Duration};
 
-use camino::Utf8Path;
-use mockable::{DefaultEnv, Env};
-
+mod builder;
+mod compare;
+mod compare_finish;
+mod compare_invocation;
+mod compare_prepare;
+mod compare_support;
+mod compare_teardown;
 mod error;
+mod execution;
+mod gate;
+pub mod host;
 mod lifecycle;
 mod mount;
 mod observation;
 mod phases;
+mod prepare;
+pub mod record;
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod record_tests;
+mod schedule;
+mod teardown_note;
+mod types;
 
+pub use compare::{PairedArm, PairedOutcome, PairedRequest};
 pub use error::RunError;
+pub use gate::{Cancellation, RunGate, RunStop};
+pub use host::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};
+pub use record::RunRecorder;
+pub use schedule::{PairedArmSchedule, ScheduledInvocation};
+pub(crate) use types::RunPhase;
+pub use types::{ObservedRun, RunInputs};
 
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
-    bench::observe::{NoopObserver, RunObserver},
-    provisioned,
+    backend::{Backend, InstanceHandle, InstanceRequest},
+    bench::observe::RunObserver,
     provisioning::ProvisioningReporter,
-    readiness::AccessReadiness,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
-    volume::VolumeBackend,
+    sync::{CommandRunner, Syncer},
 };
 
 /// Delay between checks for the cloud-init completion marker.
 const CLOUD_INIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Total time to wait for cloud-init to finish (ten minutes).
 const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// The inputs one run's phases need after readiness is established.
-///
-/// Grouped so the phase sequence takes one argument rather than five, and so a
-/// future phase cannot be added without deciding what it needs. The handle is
-/// deliberately absent: after readiness, the phases act on the connection, and
-/// teardown is the provisioned scope's job rather than a phase's.
-struct RunPhase<'a> {
-    /// How to reach the instance.
-    networking: &'a InstanceNetworking,
-    /// The request that created it.
-    request: &'a InstanceRequest,
-    /// The workspace to synchronize.
-    source: &'a Utf8Path,
-    /// The command to run.
-    remote_command: &'a str,
-}
-
-/// The result of a run that also ran the optional benchmark probes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObservedRun {
-    /// The workload's own output, exactly as [`RunOrchestrator::execute`]
-    /// returns it.
-    pub output: RemoteCommandOutput,
-    /// Standard output of the pre-workload hook, when one was configured.
-    pub pre_stdout: Option<String>,
-    /// Standard output of the post-workload hook, when one was configured.
-    pub post_stdout: Option<String>,
-}
 
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
@@ -77,15 +66,15 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     ///
     /// The defaults match the Scaleway backend's TCP readiness settings, so a
     /// run that used to become ready within its existing budget still does.
-    access_readiness: AccessReadiness,
+    access_readiness: crate::readiness::AccessReadiness,
     /// Environment used for identity expansion.
     ///
-    /// Production constructors install [`DefaultEnv`]; a caller can inject a
-    /// fixed environment with [`Self::with_env`].
-    env: Box<dyn Env>,
+    /// Production constructors install `DefaultEnv`; a caller can inject a
+    /// fixed environment with [`RunOrchestrator::with_env`].
+    env: Box<dyn mockable::Env>,
     /// Receives the phase timings of each run.
     ///
-    /// Defaults to [`NoopObserver`], so a caller that does not ask for
+    /// Defaults to [`crate::bench::observe::NoopObserver`], so a caller that does not ask for
     /// observation gets the same behaviour, the same return values, and the
     /// same phase order as before this field existed.
     observer: Box<dyn RunObserver>,
@@ -102,47 +91,38 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// `None` by default, so an orchestrator built without a reporter keeps
     /// the same silent behaviour.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
-}
-
-impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
-where
-    B: std::fmt::Debug,
-    R: CommandRunner + std::fmt::Debug,
-{
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("RunOrchestrator")
-            .field("backend", &self.backend)
-            .field("syncer", &self.syncer)
-            .field("cloud_init_poll_interval", &self.cloud_init_poll_interval)
-            .field("cloud_init_wait_timeout", &self.cloud_init_wait_timeout)
-            .field("access_readiness", &self.access_readiness)
-            .finish_non_exhaustive()
-    }
+    /// The declared lifetime and cancellation state for this run.
+    ///
+    /// The default gate never stops, so a benchmark or test orchestrator that
+    /// does not declare a lifetime keeps its previous behaviour.
+    gate: RunGate,
+    /// Wall-clock source for every timestamp the run records.
+    ///
+    /// Production uses the system clock; a test can supply a fixed source so
+    /// it asserts the value a manifest carries rather than only its presence.
+    clock: &'static dyn crate::provenance::Clock,
 }
 
 impl<B, R> RunOrchestrator<B, R>
 where
-    B: Backend + VolumeBackend,
+    B: Backend + crate::volume::VolumeBackend,
     B::Error: Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Creates a new orchestrator.
+    /// Installs the declared lifetime and cancellation state for this run.
+    ///
+    /// For example, a gate whose deadline is ten minutes away stops the run
+    /// before the next lifecycle step once that deadline passes, and a gate
+    /// whose cancellation flag is set stops it at the same point.
     #[must_use]
-    pub fn new(backend: B, syncer: Syncer<R>) -> Self {
-        Self {
-            backend,
-            syncer,
-            cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
-            cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
-            access_readiness: AccessReadiness::default(),
-            env: Box::new(DefaultEnv),
-            observer: Box::new(NoopObserver),
-            pre_workload_command: None,
-            post_workload_command: None,
-            reporter: None,
-        }
+    pub fn with_gate(mut self, gate: RunGate) -> Self {
+        self.gate = gate;
+        self
     }
+
+    /// Returns the gate this orchestrator consults.
+    #[must_use]
+    pub const fn gate(&self) -> &RunGate { &self.gate }
 
     /// Sets a remote command to run immediately before the workload.
     ///
@@ -223,160 +203,5 @@ where
     pub const fn with_cloud_init_wait_timeout(mut self, timeout: Duration) -> Self {
         self.cloud_init_wait_timeout = timeout;
         self
-    }
-
-    /// Overrides how long the workflow waits for authentication.
-    ///
-    /// The default budget is 300 seconds, matching the Scaleway backend's TCP
-    /// readiness settings; the sync adapter supplies the probe interval. A
-    /// shorter budget is primarily useful in tests that need the gate to give
-    /// up quickly.
-    #[must_use]
-    pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
-        self.access_readiness = readiness;
-        self
-    }
-
-    /// Injects the environment used for `~/` identity expansion.
-    ///
-    /// Production constructors use [`DefaultEnv`]; tests and embedding callers
-    /// can install a fixed environment so no process-wide `HOME` is read.
-    #[must_use]
-    pub fn with_env(mut self, env: impl Env + 'static) -> Self {
-        self.env = Box::new(env);
-        self
-    }
-
-    /// Runs the end-to-end workflow and returns the remote command output.
-    ///
-    /// The remote exit code is returned even when non-zero. Every resolved
-    /// outcome attempts teardown; cancellation, a panic or a signal can end
-    /// the scope before it runs, and a failed cache detach deliberately
-    /// retains the instance without a delete attempt. When teardown fails the
-    /// error is surfaced even if the remote command succeeded. In that case
-    /// [`RunError::completed_run`] and [`RunError::exit_code`] still expose
-    /// the completed workload and its status.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RunError`] when provisioning, readiness checks,
-    /// synchronization, remote execution, or teardown fail.
-    pub async fn execute(
-        &self,
-        request: &InstanceRequest,
-        source: &Utf8Path,
-        remote_command: &str,
-    ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        self.execute_observed(request, source, remote_command)
-            .await
-            .map(|observed| observed.output)
-    }
-
-    /// Runs the workflow and returns the workload output with the two optional
-    /// probe outputs.
-    ///
-    /// With neither hook configured this performs exactly the calls
-    /// [`RunOrchestrator::execute`] performs and makes no extra remote calls,
-    /// so an ordinary run is unchanged. A benchmark sets both hooks and reads
-    /// the guest facts they report.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RunError`] for the same reasons [`RunOrchestrator::execute`]
-    /// does. A hook that fails is reported as a remote failure, because a
-    /// benchmark that could not measure the guest has not measured the run.
-    /// A teardown failure after the workload completed is
-    /// [`RunError::Teardown`], carrying the completed run so its measurements
-    /// are not discarded.
-    pub async fn execute_observed(
-        &self,
-        request: &InstanceRequest,
-        source: &Utf8Path,
-        remote_command: &str,
-    ) -> Result<ObservedRun, RunError<B::Error>> {
-        let (handle, observed) = self.execute_phases(request, source, remote_command).await?;
-        let mut teardown = async |instance, _cause| self.destroy_observed(instance).await;
-        match provisioned::release(handle, &mut teardown).await {
-            Ok(()) => Ok(observed),
-            Err(failure) => Err(failure.into_error(
-                |_teardown, impossible: Infallible| match impossible {},
-                |(), teardown_error| RunError::Teardown {
-                    completed: Some(Box::new(observed)),
-                    source: teardown_error,
-                },
-            )),
-        }
-    }
-
-    /// Runs every phase between readiness and teardown.
-    ///
-    /// Split from [`RunOrchestrator::execute_observed`] so the sequence reads
-    /// as one list of phases. No step destroys the instance: a resolved error
-    /// leaves the work closure and the provisioned scope runs teardown once.
-    async fn prepare_and_run(
-        &self,
-        phase: &RunPhase<'_>,
-    ) -> Result<ObservedRun, RunError<B::Error>> {
-        self.mount_volume_if_needed(phase.networking, phase.request)?;
-        let dest = self.syncer.destination_for(phase.networking);
-        self.sync(phase.source, &dest)?;
-        if phase.request.cloud_init_user_data.is_some() {
-            self.wait_for_cloud_init(phase.networking).await?;
-        }
-        let pre_stdout = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
-        let output = self.run_remote(phase.networking, phase.remote_command)?;
-        let post_stdout = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
-        Ok(ObservedRun {
-            output,
-            pre_stdout,
-            post_stdout,
-        })
-    }
-
-    /// Runs an optional hook command.
-    ///
-    /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip. Teardown is left to the provisioned
-    /// scope, so this helper only classifies the hook's own failure.
-    fn run_hook(
-        &self,
-        networking: &InstanceNetworking,
-        hook: Option<&str>,
-    ) -> Result<Option<String>, RunError<B::Error>> {
-        let Some(command) = hook else {
-            return Ok(None);
-        };
-        match self
-            .syncer
-            .run_remote_raw_with_env(networking, command, self.env.as_ref())
-        {
-            // A hook that exits non-zero has not done its job: its output may
-            // be a partial probe or no probe at all, and a benchmark must not
-            // record a measurement the hook did not make.
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                let message = err.to_string();
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-            Err(err) => {
-                let message = err.to_string();
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-        }
     }
 }

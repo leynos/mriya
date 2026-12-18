@@ -35,6 +35,7 @@ fn scaleway_with_volume(volume_id: Option<&str>) -> ScalewayConfig {
         default_volume_id: volume_id.map(str::to_owned),
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     }
 }
 
@@ -157,6 +158,7 @@ fn format_failure_message_covers_every_arm(
         exit_code,
         stdout: String::new(),
         stderr: stderr.to_owned(),
+        wrapper: crate::sync::WrapperOutcome::WorkloadFinished,
     };
     assert_eq!(format_failure_message(&output), expected);
 }

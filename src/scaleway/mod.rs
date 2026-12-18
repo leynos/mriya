@@ -2,6 +2,7 @@
 
 mod backend_impl;
 mod boot_volume_mismatch;
+mod create_flow;
 mod error;
 mod lifecycle;
 mod types;
@@ -16,7 +17,13 @@ use backend_impl::{PROVIDER_NAME, may_have_created};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     config::ScalewayConfig,
-    janitor::{TEST_RUN_ID_ENV, TEST_RUN_TAG_PREFIX},
+    janitor::{
+        EXPIRY_TAG_GRACE_SECONDS,
+        EXPIRY_TAG_PREFIX,
+        RUN_TAG_PREFIX,
+        TEST_RUN_ID_ENV,
+        TEST_RUN_TAG_PREFIX,
+    },
 };
 
 /// Port assumed for SSH readiness probes and the returned networking details.
@@ -258,22 +265,49 @@ impl ScalewayBackend {
         tags
     }
 
-    /// Tags applied to created instances: `mriya`, `ephemeral`, and the
-    /// optional test-run tag.
+    /// Tags applied to created instances: `mriya`, `ephemeral`, the optional
+    /// test-run tag, and the run and expiry tags the request carries.
+    ///
+    /// The run tag is what lets an operator attribute an instance to a
+    /// manifest; the expiry tag is what lets an externally scheduled janitor
+    /// remove an instance whose local process never finished.
     ///
     /// # Examples
     ///
     /// ```ignore
     /// assert_eq!(
-    ///     ScalewayBackend::instance_tags(None),
+    ///     ScalewayBackend::instance_tags(None, None, None),
     ///     vec![String::from("mriya"), String::from("ephemeral")]
     /// );
+    /// assert_eq!(
+    ///     ScalewayBackend::instance_tags(None, Some("run-1"), Some(1_800_000_000)),
+    ///     vec![
+    ///         String::from("mriya"),
+    ///         String::from("ephemeral"),
+    ///         String::from("mriya-run-run-1"),
+    ///         String::from("mriya-expires-1800000600"),
+    ///     ]
+    /// );
     /// ```
-    fn instance_tags(test_run_id: Option<&str>) -> Vec<String> {
-        Self::build_tags(
+    fn instance_tags(
+        test_run_id: Option<&str>,
+        run_id: Option<&str>,
+        expires_at_unix_seconds: Option<u64>,
+    ) -> Vec<String> {
+        let mut tags = Self::build_tags(
             vec![String::from("mriya"), String::from("ephemeral")],
             test_run_id,
-        )
+        );
+        if let Some(request_run_id) = run_id.map(str::trim).filter(|value| !value.is_empty()) {
+            tags.push(format!("{RUN_TAG_PREFIX}{request_run_id}"));
+        }
+        if let Some(expires) = expires_at_unix_seconds {
+            // The tag trails the local deadline by a grace period, so a sweep
+            // cannot race the process's own teardown.
+            let swept_after = expires.saturating_add(EXPIRY_TAG_GRACE_SECONDS);
+            tags.push(format!("{EXPIRY_TAG_PREFIX}{swept_after}"));
+        }
+        tags
     }
 
     /// Tags applied to created cache volumes: `mriya`, `cache`, and the

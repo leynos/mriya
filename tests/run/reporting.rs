@@ -50,7 +50,12 @@ fn run_with_reporter(
     runtime
         .block_on(async {
             orchestrator
-                .execute(request, &context.source, "echo ok")
+                .execute_inputs(&mriya::RunInputs {
+                    request,
+                    source: &context.source,
+                    remote_command: "echo ok",
+                    staged: false,
+                })
                 .await
         })
         .expect("the run should succeed");

@@ -40,6 +40,7 @@ fn handle(plan: BootVolumePlan, root_id: &str) -> InstanceHandle {
                 size_bytes: plan.size_bytes,
             },
         }),
+        provisioned: None,
     }
 }
 
@@ -153,6 +154,7 @@ fn allocation_lines_report_an_unknown_boot_record() {
         id: String::from("srv-1"),
         zone: String::from("zone"),
         boot_volume: None,
+        provisioned: None,
     };
     let lines = render_allocation_lines(&handle, None);
     assert_eq!(lines, "boot volume: unknown\ncache volume: none");

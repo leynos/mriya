@@ -7,6 +7,12 @@ __pycache__/
 .coverage
 .coverage.*
 htmlcov/
+# Coverage instrumentation artefacts written by llvm-cov.
+*.profraw
+*.profdata
+lcov.info
+.coverage-baseline
+.coverage-baseline.*
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

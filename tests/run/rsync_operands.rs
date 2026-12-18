@@ -35,8 +35,14 @@ fn run_passes_an_option_shaped_source_to_rsync_after_the_terminator() {
     let request = request().expect("the base request should build");
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
 
+    let inputs = mriya::RunInputs {
+        request: &request,
+        source: source.name(),
+        remote_command: "echo ok",
+        staged: false,
+    };
     let output = runtime
-        .block_on(orchestrator.execute(&request, source.name(), "echo ok"))
+        .block_on(orchestrator.execute_inputs(&inputs))
         .expect("the scripted run should succeed");
 
     assert_eq!(

@@ -1,0 +1,8 @@
+//! Behavioural test suite for paired comparisons.
+
+mod bdd_steps;
+mod failure_steps;
+mod manifest_steps;
+mod scenarios;
+mod test_doubles;
+mod test_helpers;

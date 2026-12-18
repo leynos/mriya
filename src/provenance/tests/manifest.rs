@@ -1,0 +1,201 @@
+//! Manifest construction and atomic-writer tests.
+
+use serde_json::Value;
+
+use super::{temp_dir, utf8};
+use crate::provenance::{
+    ManifestMode,
+    ManifestWriter,
+    RequestRecord,
+    RunManifest,
+    RunStatus,
+    SourceIdentity,
+    SourceInput,
+    run_id,
+};
+
+/// Builds a request record with no optional provider settings.
+fn request() -> RequestRecord {
+    RequestRecord {
+        image_label: String::from("ubuntu"),
+        instance_type: String::from("DEV1-S"),
+        zone: String::from("fr-par-1"),
+        architecture: String::from("x86_64"),
+        cache_volume_id: None,
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
+        cloud_init_requested: false,
+        run_id: Some(String::from("run-1")),
+        expires_at_unix_seconds: Some(1_800_000_000),
+    }
+}
+
+/// Builds a manifest with one source and no provider sections.
+fn manifest() -> RunManifest {
+    let mut manifest = RunManifest::new("run-1", ManifestMode::Run, request());
+    manifest.sources.push(SourceIdentity {
+        arm: None,
+        input: SourceInput::WorkingTree {
+            path: String::from("/work"),
+        },
+        commit: None,
+        tree_digest: String::from("sha256:00"),
+        file_count: 0,
+        total_bytes: 0,
+        pinned_inputs: Vec::new(),
+        git: None,
+        git_unavailable_reason: Some(String::from("not a repository")),
+    });
+    manifest
+}
+
+#[test]
+fn a_manifest_round_trips_through_the_writer() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("manifest.json");
+    let writer = ManifestWriter::new(path.clone());
+    let mut original = manifest();
+    original.set_outcome(RunStatus::Completed, Some(0), None);
+
+    writer.write(&original).expect("the manifest should write");
+    let text = super::read_absolute(&path);
+    let restored: RunManifest = serde_json::from_str(&text).expect("the manifest should parse");
+
+    assert_eq!(restored, original);
+    assert!(
+        text.ends_with('\n'),
+        "a manifest is one newline-terminated document"
+    );
+}
+
+#[test]
+fn absent_sections_are_not_invented() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("manifest.json");
+    ManifestWriter::new(path.clone())
+        .write(&manifest())
+        .expect("the manifest should write");
+    let text = super::read_absolute(&path);
+    let value: Value = serde_json::from_str(&text).expect("the manifest should parse");
+
+    assert!(value.get("instance").is_none());
+    assert!(value.get("host").is_none());
+    assert!(value.get("teardown").is_none());
+    let source = value
+        .get("sources")
+        .and_then(Value::as_array)
+        .and_then(|sources| sources.first())
+        .expect("the source record");
+    assert_eq!(
+        source.get("git"),
+        Some(&Value::Null),
+        "an absent Git identity is recorded as null, not omitted"
+    );
+    assert_eq!(
+        source.get("tree_digest").and_then(Value::as_str),
+        Some("sha256:00")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_manifest_is_owner_only() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("manifest.json");
+    ManifestWriter::new(path.clone())
+        .write(&manifest())
+        .expect("the manifest should write");
+
+    assert_eq!(super::mode_of(&path), 0o600);
+}
+
+#[test]
+fn rewriting_replaces_the_document_without_leaving_temporary_files() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("manifest.json");
+    let writer = ManifestWriter::new(path.clone());
+
+    writer.write(&manifest()).expect("the first write");
+    let mut finished = manifest();
+    finished.set_outcome(RunStatus::Failed, None, Some(String::from("boom")));
+    writer.write(&finished).expect("the second write");
+
+    let entries = super::entry_count(dir.path());
+    assert_eq!(entries, 1, "the temporary file must not survive the rename");
+    let text = super::read_absolute(&path);
+    let restored: RunManifest = serde_json::from_str(&text).expect("the manifest should parse");
+    assert_eq!(restored.outcome.status, RunStatus::Failed);
+    assert_eq!(restored.created_at, finished.created_at);
+}
+
+#[test]
+fn a_manifest_path_without_a_file_name_is_refused() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("nested").join("");
+    // A trailing separator leaves the path without a usable file name.
+    let err = ManifestWriter::new(utf8(&dir).join("nested/").join("..").join(""))
+        .write(&manifest())
+        .expect_err("a path without a file name must be refused");
+    let _ = path;
+
+    assert!(matches!(
+        err,
+        crate::provenance::ProvenanceError::Manifest { .. }
+    ));
+}
+
+#[test]
+fn writing_into_a_missing_directory_is_refused() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("missing").join("manifest.json");
+
+    let err = ManifestWriter::new(path)
+        .write(&manifest())
+        .expect_err("a missing parent must fail the write");
+
+    assert!(
+        err.to_string().contains("could not open"),
+        "the error must name the directory: {err}"
+    );
+}
+
+#[test]
+fn writing_over_a_directory_is_refused_and_leaves_no_temporary_file() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("manifest.json");
+    cap_std::fs_utf8::Dir::open_ambient_dir(utf8(&dir), cap_std::ambient_authority())
+        .expect("the fixture directory")
+        .create_dir("manifest.json")
+        .expect("the fixture directory target");
+
+    let err = ManifestWriter::new(path.clone())
+        .write(&manifest())
+        .expect_err("a directory destination must fail");
+
+    assert!(matches!(
+        err,
+        crate::provenance::ProvenanceError::Manifest { .. }
+    ));
+    assert_eq!(
+        super::entry_count(dir.path()),
+        1,
+        "the temporary file must be removed after a failed rename"
+    );
+}
+
+#[test]
+fn finishing_a_manifest_records_a_completion_time() {
+    let mut manifest = manifest();
+
+    assert!(manifest.finished_at.is_none());
+    manifest.set_outcome(RunStatus::Expired, None, Some(String::from("deadline")));
+
+    assert_eq!(manifest.outcome.status, RunStatus::Expired);
+    assert_eq!(manifest.outcome.message.as_deref(), Some("deadline"));
+    assert!(manifest.finished_at.is_some());
+}
+
+#[test]
+fn generated_run_identifiers_are_unique() {
+    assert_ne!(run_id(), run_id());
+}

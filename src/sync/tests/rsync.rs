@@ -226,3 +226,63 @@ fn sync_succeeds_on_zero_status(base_config: SyncConfig) {
     };
     assert!(syncer.sync(Utf8Path::new("/"), &destination).is_ok());
 }
+
+/// A bounded transfer supplies its deadline to the runner.
+///
+/// The comparison's arm transfer uses this entry point so a transfer cannot
+/// outrun the declared lifetime; the recorded deadline is the proof that the
+/// bound reached the runner rather than being dropped on the way.
+#[rstest]
+fn a_bounded_transfer_supplies_its_deadline(base_config: SyncConfig) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    syncer
+        .sync_staged_until(
+            StagedTransfer {
+                source: Utf8Path::new("/"),
+                destination: &destination,
+                deadline,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect("a zero-status transfer succeeds");
+
+    assert_eq!(syncer.runner().deadlines(), vec![deadline]);
+}
+
+/// A bounded transfer stopped at its deadline is reported as such.
+#[rstest]
+fn a_bounded_transfer_stopped_at_its_deadline_reports_expiry(base_config: SyncConfig) {
+    let runner = ScriptedRunner::new();
+    runner.push_error(SyncError::DeadlineExceeded {
+        program: String::from("rsync"),
+        stop_note: String::new(),
+    });
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    let err = syncer
+        .sync_staged_until(
+            StagedTransfer {
+                source: Utf8Path::new("/"),
+                destination: &destination,
+                deadline,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect_err("a deadline stop is an error");
+
+    assert!(
+        matches!(err, SyncError::DeadlineExceeded { .. }),
+        "the typed expiry must survive: {err:?}"
+    );
+}

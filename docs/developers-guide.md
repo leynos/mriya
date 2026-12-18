@@ -5,6 +5,10 @@ the project-wide guidance in `AGENTS.md` first.
 
 ## Workspace layout
 
+The [repository layout](repository-layout.md) documents the tree and the
+responsibility of each path; this section records only what the workspace
+membership itself requires of a contributor.
+
 The root `Cargo.toml` is both the `mriya` package and a Cargo workspace root.
 The other members are `crates/mriya-test-macros`, a private (`publish = false`)
 proc-macro crate, and `crates/mriya-process-group`, the private crate that owns
@@ -458,7 +462,10 @@ case, without touching the process environment.
 ### Internal module boundaries
 
 Sibling modules keep their parents inside the 400-line budget or separate a
-distinct boundary, and each publishes only what its parent needs:
+distinct boundary, and each publishes only what its parent needs. The
+[repository layout](repository-layout.md) is the canonical map of which module
+owns which path; the notes below record the operational rule or the reason a
+boundary exists, rather than restating that map.
 
 - `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
   `parse_override` trims a command-line override and rejects a blank one,
@@ -545,13 +552,23 @@ distinct boundary, and each publishes only what its parent needs:
   an `Option<String>`, so a routed response without an address maps to no
   address.
 
-- `src/janitor/scw.rs` holds the `scw` command runner, JSON list parsing, and
-  the four resource operations `list_servers`, `delete_server`, `list_volumes`,
-  and `delete_volume`, all `pub(super)`. `janitor/mod.rs` keeps the sweep
-  policy and re-exports nothing, so a caller still reaches a sweep only through
+- The per-path ownership maps that used to sit here — `src/janitor/`,
+  `src/provenance/`, `src/commands/`, `src/run/`, and `src/sync/` — now live in
+  the [repository layout](repository-layout.md), which is their canonical
+  location. The notes below keep only the rule a change must follow and the
+  reason for it.
+
+- The janitor's provider operations publish only to their parent, and the
+  sweep module re-exports nothing, so a caller reaches a sweep only through
   `Janitor`. The delete operations take their zone from the listed resource
   rather than from configuration, which is what lets one sweep remove a server
   and a volume that report different zones.
+
+- Run orchestration is driven by `RunInputs`: `RunOrchestrator::execute` and
+  `execute_observed` take `&RunInputs`, and `RunInputs.staged` selects exact
+  (checksum) transfer for a staged tree. An unstaged working tree keeps the
+  ordinary `.gitignore` filter, so an ignored file is never sent.
+
 - `src/init/request.rs` holds `InitRequest`, the value that describes a
   volume preparation, and `VolumeIdSource`, the required statement of where the
   volume ID comes from (`None`, `File`, or `Environment(value)`). The module
@@ -595,21 +612,20 @@ distinct boundary, and each publishes only what its parent needs:
   writing the root-level key. It publishes those functions to its parent only,
   plus the two key names for tests. It reads no environment.
 
-- `src/sync/types/destination.rs` owns the destination and output values.
-  `SyncDestination` names a remote user, host, port and path, or a local path
-  for tests. `RemoteCommandOutput` and `CommandOutput` carry an optional exit
-  code, stdout and stderr; `CommandOutput::is_success` is true only for
-  `Some(0)`, and the conversion to `RemoteCommandOutput` keeps all three fields.
+- In the sync types, `CommandOutput::is_success` is true only for `Some(0)`,
+  and the conversion to `RemoteCommandOutput` keeps all three fields (exit
+  code, stdout, and stderr). `SyncDestination` names either a remote user,
+  host, port, and path, or a local path for tests.
 
-- `src/sync/types/command.rs` defines the `CommandRunner` port and its
-  `run_until(program, args, deadline)` default. The default delegates to `run`
+- The `CommandRunner` port includes the `run_until(program, args, deadline)`
+  default and its environment-aware variants. The default delegates to `run`
   and ignores the deadline, so a runner that cannot bound its children still
   satisfies the port; callers must treat the bound as best effort for runners
-  they do not own. `StreamingCommandRunner` and `ProcessCommandRunner` in
-  `src/sync/types/runner.rs` and `src/sync/types/process/mod.rs` enforce the
-  deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound and
-  the caller's, so a benchmark campaign's overall limit is never extended by a
-  single call.
+  they do not own. `ProcessCommandRunner` and `StreamingCommandRunner` enforce
+  the deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound
+  and the caller's, so a benchmark campaign's overall limit is never extended
+  by a single call. The [repository layout](repository-layout.md) names the
+  module that defines each runner.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
@@ -634,48 +650,42 @@ distinct boundary, and each publishes only what its parent needs:
     probe, the cache mount, rsync's `--rsh`, the workload hooks, the remote
     command and the init format command.
   - `SshReadinessPolicy` carries the adapter timing for callers that need it.
-    It is defined in `src/sync/readiness/policy.rs` with
     `DEFAULT_SSH_READINESS_INTERVAL` (five seconds) and
-    `DEFAULT_SSH_READINESS_TIMEOUT` (300 seconds) feeding its `Default`, and is
-    re-exported from `src/sync/mod.rs` and the crate root.
+    `DEFAULT_SSH_READINESS_TIMEOUT` (300 seconds) feed its `Default`, and it is
+    re-exported from the sync adapter and the crate root.
     `Syncer::wait_for_authenticated_ssh` builds a policy from an
     `AccessReadiness` and the default interval;
     `wait_for_authenticated_ssh_with_policy` consumes an explicit policy.
 
-- `src/sync/ssh.rs` owns every SSH invocation: argument construction,
-  environment-injected identity expansion, and the optional deadline through
-  `SshCall`. Each remote entry point has an env-accepting variant
-  (`sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env` and
-  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. The
-  readiness gate exposes `wait_for_authenticated_ssh_with_policy_and_env`
-  beside its policy wrapper. `Syncer::mount_cache` also lives here, so the
-  cache-mount payload, its execution and its typed classification stay in the
-  adapter.
+- Every SSH entry point has an env-accepting variant (`sync_with_env`,
+  `run_remote_with_env`, `run_remote_raw_with_env` and
+  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. When a
+  call carries both the configured lifetime bound and its own deadline, the
+  earlier of the two applies. The readiness gate exposes
+  `wait_for_authenticated_ssh_with_policy_and_env` beside its policy wrapper.
+  Only the declared attempt lifetime wraps the guest command, so a readiness
+  probe stays the plain command it advertises. See the
+  [repository layout](repository-layout.md) for which module holds each part.
 
-- `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
-  the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout
-  and command diagnostics, `identity.rs` the identity description, `probe.rs`
-  the probe invocation, `gate.rs` the retry loop, and `deadline.rs` the pure
-  deadline arithmetic. The orchestrator starts one bootstrap budget before the
-  backend readiness wait, caps that wait with it, and passes what remains to
-  the gate, so the TCP and authentication steps share it. A backend wait that
-  outlives the budget becomes `RunError::BootstrapTimeout` or
-  `InitError::BootstrapTimeout` after teardown. The gate resolves the
-  configured identity once, computes one absolute deadline from the remaining
-  budget, and runs `true` as the configured user until status 0.
-  `next_attempt_deadline_at` and `attempt_pause_at` expose the arithmetic to
-  the property tests, and the async loop uses tokio's clock so tests can pause
-  it. The typed timeout payload reports the user, host, identity, attempt
-  count, elapsed time, last probe, and any runner cleanup warning, and is
-  translated into the domain `AccessReadinessFailure`. A probe that cannot
-  start keeps the attempts and elapsed time it had reached. The modules emit no
-  process output and add no logging framework.
+- The authenticated gate splits by reason to change, and the split is recorded
+  in the [repository layout](repository-layout.md). The orchestrator starts one
+  bootstrap budget before the backend readiness wait, caps that wait with it,
+  and passes what remains to the gate, so the TCP and authentication steps
+  share it. A backend wait that outlives the budget becomes
+  `RunError::BootstrapTimeout` or `InitError::BootstrapTimeout` after teardown.
+  The gate resolves the configured identity once, computes one absolute
+  deadline from the remaining budget, and runs `true` as the configured user
+  until status 0. `next_attempt_deadline_at` and `attempt_pause_at` expose the
+  arithmetic to the property tests, and the async loop uses tokio's clock so
+  tests can pause it. The typed timeout payload reports the user, host,
+  identity, attempt count, elapsed time, last probe, and any runner cleanup
+  warning, and is translated into the domain `AccessReadinessFailure`. A probe
+  that cannot start keeps the attempts and elapsed time it had reached. The
+  modules emit no process output and add no logging framework.
 
-- `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
-  child, including the process-group signal used only while the leader is
-  unreaped. `src/sync/types/process/forwarding.rs` owns the stdout/stderr
-  forwarders and their bounded joins. Keeping them apart lets each file stay
-  inside the module line limit and keeps the unsafe-free process-group
+- The bounded-runner machinery is split across several small modules, listed
+  in the [repository layout](repository-layout.md). Keeping them apart lets
+  each file stay inside the module line limit and keeps the process-group
   invariant next to the code that relies on it.
 
   Every process-group signal goes through the `crates/mriya-process-group`
@@ -683,9 +693,15 @@ distinct boundary, and each publishes only what its parent needs:
   built through `SignallableGroup::new` and admits only IDs in `2..=i32::MAX`.
   `/bin/kill` reads `-<pgid>` as a signed 32-bit value, so `0` would signal the
   caller's own group, `1` every process the user owns, and an ID above
-  `i32::MAX` wraps around (`u32::MAX` also becomes `-1`). `kill_tree` refuses
-  those IDs, records the refusal in the stop note, and still stops the direct
-  child through `Child::kill`, so the deadline holds.
+  `i32::MAX` wraps around (`u32::MAX` also becomes `-1`). `group_for_child`
+  applies that guard when a bounded child's group is created, so a refused ID
+  yields no group at all, and the waiter still stops the direct child through
+  `Child::kill`, so the deadline holds.
+
+  Only the waiter thread signals the group. It polls the child, so it can tell
+  an unreaped leader from a reaped one: once the leader has been reaped, its
+  group ID may have been reused, and the group must not be signalled. The
+  caller asks for a stop through shared state and waits a bounded time for it.
 
   Three suites pin the boundary, and none of them runs `/bin/kill` with a
   refused ID:
@@ -703,10 +719,10 @@ distinct boundary, and each publishes only what its parent needs:
     a proof: a program name assembled at run time would pass it. Its allow list
     names `src/sync/tests/streaming.rs`, whose `kill -0` liveness probe
     delivers no signal.
-  - `src/sync/types/process/signal_tests.rs` drives `stop_tree`, which
-    `kill_tree` delegates to, with a real `sleep` child and a recording
-    signaller, and `stop_group` directly. The crate's own unit tests cover
-    `SignallableGroup::new` and the `kill` arguments.
+  - `src/sync/types/waiter_tests.rs` drives the stop sequence with a real
+    `sleep` child and a recording signaller, so a regression cannot signal
+    anything. The crate's own unit tests cover `SignallableGroup::new` and the
+    `kill` arguments.
 
   The real signal path is covered by the behavioural test
   `deadline_runner_kills_the_descendant_it_detaches_from`, which only ever uses
@@ -725,32 +741,33 @@ distinct boundary, and each publishes only what its parent needs:
   closure, after readiness, and returns its error rather than tearing down
   itself.
 
-- `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
-  one failure vocabulary without any file growing past the line limit.
-  `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
-  `src/run/mount/classification.rs` translates the adapter's typed outcome: a
-  tolerated failure is recorded on the phase with its status and stderr, while
-  a transport failure is `RunError::CacheMount`. A mount call that could not be
-  invoked is `RunError::Mount`, not a sync failure. `src/run/lifecycle.rs` owns
-  the run teardown policy: a failed work closure detaches a configured cache
-  volume first and retains the instance when that detach cannot be confirmed; a
-  completed workload is destroyed without a detach. A teardown failure after
-  completed work carries the workload in `RunError::Teardown`, so the remote
-  status remains visible. The SSH status contract belongs to the sync adapter:
-  `src/sync/remote_command.rs` builds the payload and its 255-to-1 rewrite, and
-  `src/sync/mount_outcome.rs` classifies the completed call into
-  `CacheMountOutcome`. The run layer never matches a raw status.
+- A cache mount is classified by the sync adapter, never by the run layer,
+  which never matches a raw status. A tolerated failure is recorded on the
+  phase with its status and stderr, a transport failure is
+  `RunError::CacheMount`, and a mount call that could not be invoked is
+  `RunError::Mount`, not a sync failure. The modules that hold each rule are
+  listed in the [repository layout](repository-layout.md).
 
-- `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
-  `HOME` remedy that `write_error` would otherwise omit, leaving
-  `src/init/mod.rs` focused on ordering and configuration writes.
-  `src/init/teardown.rs` owns the helper's detach-and-destroy policy, which
-  retains the helper when any work step failed and a detach cannot be
-  confirmed, including a formatting failure; after formatting succeeds, a
-  failed detach still attempts to destroy the helper, and that attempt can fail.
-  `src/init/guards.rs` refuses an unhonourable volume-ID source before any
-  provider call, and `src/init/debug.rs` renders `InitOrchestrator` without
-  requiring the injected environment to implement `Debug`.
+- `RunError` holds the one failure vocabulary the orchestrator and its phases
+  share, so no file grows past the line limit. The run teardown policy is: a
+  failed work closure detaches a configured cache volume first and retains the
+  instance when that detach cannot be confirmed, while a completed workload is
+  destroyed without a detach. A teardown failure after completed work carries
+  the workload in `RunError::Teardown`, so the remote status remains visible.
+
+- `mriya init` keeps its `mkfs.ext4` failure messages beside the format step,
+  because `write_error` prints only the outermost `Display` and no cause chain,
+  so the message must carry the cause and the `HOME` remedy itself. The
+  helper's detach-and-destroy policy retains it when any work step failed and a
+  detach cannot be confirmed, including a formatting failure; after formatting
+  succeeds, a failed detach still attempts to destroy the helper, and that
+  attempt can fail.
+
+- `mriya init` refuses an unhonourable volume-ID source before any provider
+  call, so an invalid source leaves no volume behind, and it renders
+  `InitOrchestrator` without requiring the injected environment to implement
+  `Debug`. The [repository layout](repository-layout.md) names the module that
+  owns each rule.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a

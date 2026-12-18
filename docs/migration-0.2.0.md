@@ -129,6 +129,33 @@ that matches the old message text.
 `ssh_identity_file` is optional. When it is absent, SSH uses its default key
 locations; blank values remain rejected.
 
+## Runs are bounded by a maximum lifetime
+
+Every `mriya run` and `mriya compare` is now bounded by `max_lifetime_minutes`.
+`max_lifetime_minutes` defaults to 120 minutes and accepts 1–1440. Set the
+root-level key in `mriya.toml`, set `SCW_MAX_LIFETIME_MINUTES`, or pass
+`--max-lifetime-minutes`. A workload that can run longer than two hours must
+raise it; otherwise the local gate stops the run at the next lifecycle step and
+tears the instance down, while the guest bounds each remote invocation with
+`timeout`. Configuration files use root-level keys, so do not place this
+setting in a `[scaleway]` table.
+
+The provider expiry tag trails the local deadline. The manifest records the
+local deadline as `request.expires_at_unix_seconds`; the instance tag
+`mriya-expires-<unix-seconds>` is that value plus `EXPIRY_TAG_GRACE_SECONDS`
+(600 seconds), so expiry-based cleanup becomes eligible ten minutes after the
+requested expiry. See [max lifetime](users-guide.md#bounded-lifetimes).
+
+Three features arrive beside the lifetime bound:
+
+- [`mriya compare`](users-guide.md#paired-comparison-on-one-vm) runs two
+  named sources alternately on one instance for a paired comparison.
+- [`mriya run --manifest`](users-guide.md#provenance-manifest) writes the run
+  manifest described in the user's guide.
+- [`mriya-janitor --expired`](users-guide.md#running-the-integration-check)
+  runs the expiry sweep, and `--dry-run` reports its matches without deleting
+  anything.
+
 ## Library API changes
 
 - `mriya::init::InitRequest` can no longer be built with a struct literal
@@ -202,6 +229,26 @@ locations; blank values remain rejected.
   `RunError::CacheMount` keeps its `message` field only; the SSH status and
   identity details stay inside the sync adapter and are rendered into that
   message. Add match arms to exhaustive matches for the new variants.
+
+- `RemoteCommandOutput` gains a required `wrapper: WrapperOutcome` field, so
+  every struct literal must set it. `WrapperOutcome` is new, with the variants
+  `WorkloadFinished`, `DeadlineExceeded` and `WrapperFailed`, and is reachable
+  as `mriya::sync::WrapperOutcome`. The wrapper's result is separate from the
+  workload's exit code, so a deadline stop or a wrapper failure is reported as
+  a run error rather than as the workload's own failure.
+
+A constructed value now names the wrapper outcome:
+
+```rust
+use mriya::sync::{RemoteCommandOutput, WrapperOutcome};
+
+let output = RemoteCommandOutput {
+    exit_code: Some(0),
+    stdout: String::from("ok"),
+    stderr: String::new(),
+    wrapper: WrapperOutcome::WorkloadFinished,
+};
+```
 
 ### Structural teardown changes `RunError`
 
