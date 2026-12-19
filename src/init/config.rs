@@ -1,16 +1,14 @@
-//! Init-specific configuration values.
+//! Init configuration values and validation.
 //!
-//! These layer under the `MRIYA_INIT_` prefix, separately from the Scaleway
-//! credentials and defaults, so the cache volume's size can be set without
-//! touching anything the instance depends on.
-
-use std::ffi::OsString;
+//! This module holds only the domain values and pure validation. Reading the
+//! configuration file and scanning the environment live in
+//! `crate::init_composition`, so the domain type carries no I/O.
 
 use ortho_config::OrthoConfig;
 use serde::Deserialize;
 
-use super::InitConfigError;
-use crate::config_diagnostics::render_without_cli_routes;
+use super::error::InitConfigError;
+use crate::volume::{MIN_VOLUME_SIZE_GB, VolumeTier};
 
 /// Init-specific configuration values layered via `OrthoConfig`.
 #[derive(Clone, Debug, Deserialize, OrthoConfig, PartialEq, Eq)]
@@ -25,32 +23,73 @@ use crate::config_diagnostics::render_without_cli_routes;
     )
 )]
 pub struct InitConfig {
-    /// Size of the cache volume in gigabytes.
+    /// Size of the cache volume in decimal gigabytes (10^9 bytes).
     #[ortho_config(default = 20)]
     pub volume_size_gb: u32,
+    /// Block Storage performance tier: `sbs_5k` (default) or `sbs_15k`.
+    #[ortho_config(default = "sbs_5k".to_owned())]
+    pub volume_tier: String,
+}
+
+impl Default for InitConfig {
+    fn default() -> Self {
+        Self {
+            volume_size_gb: 20,
+            volume_tier: String::from("sbs_5k"),
+        }
+    }
 }
 
 impl InitConfig {
-    /// Loads init configuration without parsing CLI arguments.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`InitConfigError::Parse`] when merging sources fails.
-    pub fn load_without_cli_args() -> Result<Self, InitConfigError> {
-        Self::load_from_iter([OsString::from("mriya")])
-            .map_err(|err| InitConfigError::Parse(render_without_cli_routes(&err)))
-    }
-
     /// Validates init configuration.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` when the size meets the provider minimum and the tier is
+    /// supported.
     ///
     /// # Errors
     ///
     /// Returns [`InitConfigError::InvalidVolumeSize`] when the configured
-    /// volume size is zero.
-    pub const fn validate(&self) -> Result<(), InitConfigError> {
-        if self.volume_size_gb == 0 {
+    /// volume size is below the provider's 5 GB minimum, and
+    /// [`InitConfigError::InvalidVolumeTier`] when the tier is not `sbs_5k` or
+    /// `sbs_15k`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mriya::InitConfig;
+    ///
+    /// let config = InitConfig {
+    ///     volume_size_gb: 4,
+    ///     volume_tier: String::from("sbs_5k"),
+    /// };
+    /// assert!(config.validate().is_err());
+    ///
+    /// let config = InitConfig {
+    ///     volume_size_gb: 5,
+    ///     volume_tier: String::from("sbs_15k"),
+    /// };
+    /// assert!(config.validate().is_ok());
+    /// ```
+    pub fn validate(&self) -> Result<(), InitConfigError> {
+        if u64::from(self.volume_size_gb) < MIN_VOLUME_SIZE_GB {
             return Err(InitConfigError::InvalidVolumeSize);
         }
+        VolumeTier::parse(&self.volume_tier)?;
         Ok(())
+    }
+
+    /// Returns the parsed performance tier.
+    ///
+    /// # Returns
+    ///
+    /// The configured tier, ready for a volume request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InitConfigError::InvalidVolumeTier`] for an unsupported value.
+    pub fn tier(&self) -> Result<VolumeTier, InitConfigError> {
+        Ok(VolumeTier::parse(&self.volume_tier)?)
     }
 }

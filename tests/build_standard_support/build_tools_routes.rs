@@ -76,7 +76,13 @@ fn is_assignment(word: impl AsRef<str>) -> bool {
 /// executable("scripts/check-build-tools.sh")              == Some("scripts/check-build-tools.sh")
 /// ```
 fn executable(command: impl AsRef<str>) -> Option<String> {
-    words(command).into_iter().find(|word| !is_assignment(word))
+    // `run_phase` is the live-suite wrapper that keeps a phase's process group
+    // alive, and `env` sets the phase's environment; both hand off to the
+    // command that follows them. Skipping them keeps the probe visible.
+    words(command)
+        .into_iter()
+        .filter(|word| !is_assignment(word))
+        .find(|word| !matches!(word.as_str(), "run_phase" | "env"))
 }
 
 /// Returns every command `make -n` printed, one per entry, in the order Make printed them.

@@ -239,19 +239,26 @@ API. Tests replace it with a loopback HTTP script; every Instance API path the
 backend formats itself uses it: the single-instance `GET`, the paginated list
 and snapshot `GET`, instance `DELETE`, the lifecycle action `POST` used for
 power-on and the rollback's power-off, server `POST` during creation, the
-user-data `PATCH` to `user_data/cloud-init`, the volume `POST`, and the
-attachment `PATCH` that both attach and detach send. The rollback's
-stopped-state polling reuses the paginated list `GET`, so it reaches the same
-stub. Those tests exercise the backend's `create`, `wait_for_ready`, `destroy`,
-and volume paths through the local minimal response model rather than the SDK's
-full server response type: the model requires only the fields the lifecycle
-reads, keeps volume entries as raw JSON until one is selected, and tolerates a
-missing volume `name` or a null size. They also cover the authentication
-header, query parameters, pagination, and provider error handling. A loopback
-SSH listener covers readiness through the SSH check. The shared HTTP client
-applies a 30-second per-request timeout to these calls; the SDK's own helpers
-apply none, so a detachment read that stays on the SDK could wait indefinitely.
-The base URL is an internal test seam, not a user configuration option.
+user-data `PATCH` to `user_data/cloud-init`, and the dedicated `attach-volume`
+and `detach-volume` `POST`s. The rollback's stopped-state polling reuses the
+paginated list `GET`, so it reaches the same stub. Volume creation, lookup,
+listing and deletion use the separate private `block_api_base`, which points at
+Block Storage v1. The loopback tests in `src/scaleway/lifecycle/tests/`
+exercise both seams: `volumes.rs`, `volume_attach.rs`, `volume_detach.rs`,
+`volume_reconcile.rs` and `block_readiness.rs` cover the Block Storage paths,
+while `instances.rs`, `create_*.rs`, `root_volume.rs`, `user_data.rs` and
+`wait.rs` cover the Instances paths. They exercise those paths through the
+local minimal response model rather than the SDK's full server response type:
+the model requires only the fields the lifecycle reads, keeps volume entries as
+raw JSON until one is selected, and tolerates a missing volume `name` or a null
+size. They also cover the authentication header, query parameters, pagination,
+and provider error handling. `cache_device_shell.rs` runs the generated guest
+scripts against fake tools, and `scaleway_cache_volume_support/flow.rs` drives
+the opt-in three-VM suite. A loopback SSH listener covers readiness through the
+SSH check. The shared HTTP client applies a 30-second per-request timeout to
+these calls; the SDK's own helpers apply none, so a detachment read that stays
+on the SDK could wait indefinitely. The base URLs are internal test seams, not
+user configuration options.
 
 Configured user-data is uploaded after creation and before cache attachment and
 power-on. A rejected upload on a create response that is already `stopped`
@@ -325,7 +332,7 @@ scenario requested, carried on `RunContext::requested_command`, so its ordering
 assertions fail when the remote command is skipped instead of passing on any
 trailing SSH call.
 
-`ScriptedRunner` in `src/test_support.rs` queues one outcome per invocation.
+`ScriptedRunner` in `src/test_support/mod.rs` queues one outcome per invocation.
 `push_front_exit_code` prepends a probe failure ahead of the fixture's queued
 success, `push_error` queues a runner error such as a bounded-call timeout, and
 `deadlines()` records the bound each call carried. Both behavioural suites
@@ -334,11 +341,11 @@ cache mount or format command, and the run suite identifies that probe by its
 payload, so probe ordering is asserted rather than assumed.
 
 The cache-mount shell payload is executed, not searched.
-`src/sync/tests/mount_shell.rs` runs `mount_cache_command` under `/bin/sh` with
-stubbed `mountpoint`, `sudo` and `mount` executables on `PATH`. The
-already-mounted, failed-mount, SSH-reserved-255, success-without-mount and
-concurrent-mount statuses are therefore proven by exit status, including the
-order of the mount-point recheck and the 255 rewrite.
+`tests/cache_device_shell.rs` runs `cache_device::mount_script` under `/bin/sh`
+with fake `lsblk`, `findmnt`, `blkid`, `sudo`, `mount`, `chown` and other guest
+utilities on a restricted `PATH`. Every refusal and the verified path are
+therefore proven by the status the script reports and by the fake-utility log,
+which shows that a refusal never ran a destructive command.
 
 Mutation exclusions in `.cargo/mutants.toml` remain limited to three recorded
 categories: the test-only fake-run functions, the equivalent instance-request
@@ -457,8 +464,34 @@ case, without touching the process environment.
 
 ### Internal module boundaries
 
-Sibling modules keep their parents inside the 400-line budget or separate a
-distinct boundary, and each publishes only what its parent needs:
+Several sibling modules exist to keep their parents inside the 400-line budget
+without changing behaviour, and each publishes only what its parent needs. The
+cache-volume work added these boundaries:
+
+- `src/volume/` holds the `VolumeBackend` port, `VolumeTier`, `VolumeState`
+  and the ordered `TeardownStage`; Scaleway Block Storage vocabulary (`sbs_5k`,
+  `sbs_15k`, status names, `b_ssd`/`bssd` legacy classification) is accepted
+  domain vocabulary for this single-provider client and no adapter type crosses
+  into it. `src/volume/tests/` covers the request boundaries and the tier
+  parser.
+- `src/cache_device/` builds the guest shell scripts that resolve, format,
+  mount and unmount the cache, and parses their single status line.
+  `tests/cache_device_shell.rs` executes each script against fake tools;
+  `tests/cache_device_support/` holds the guest sandbox and case tables.
+- `src/config_store/` splits discovery, access checks, reading, writing and the
+  volume document; `src/config_store/volume.rs` edits the root-level key and
+  still reads the legacy `[scaleway]` shape. `tests/config_roundtrip.rs` writes
+  through the store and reads back through the loader overlay.
+- `src/init/` splits the orchestrator from its steps, rollback and recovery
+  text, and `src/init_composition.rs` keeps the environment scan at the adapter
+  boundary. `src/run/` splits phases, steps, observation and error mapping.
+  `src/backend/` splits request validation from the port definition.
+- `scripts/cache-manifest.sh` emits the NUL-delimited migration manifest.
+  `tests/workflow_contracts/cache_migration_manifest_test.py` pins its format,
+  `cache_migration_transfer_test.py` pins the guide's transfer blocks, and
+  `cache_migration_support.py` holds their shared extraction and fake-tool
+  helpers. They need `sha256sum`; the ext4 image cases need `mkfs.ext4`,
+  `debugfs` and `e2fsck` and are skipped when those are absent.
 
 - `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
   `parse_override` trims a command-line override and rejects a blank one,
@@ -478,7 +511,7 @@ distinct boundary, and each publishes only what its parent needs:
   binary-facing loaders. `render_without_cli_routes` rebuilds a
   `MissingRequiredValues` report without its command-line routes, because the
   handwritten `run`/`init` parser does not accept the derived flags.
-  `ScalewayConfig`, `SyncConfig`, and `InitConfig::load_without_cli_args` call
+  `ScalewayConfig`, `SyncConfig`, and `load_init_config_without_cli_args` call
   it; `load_from_sources` keeps the full report for library callers that parse
   the derived flags. Keeping the filter crate-private leaves the public loading
   surface unchanged.
@@ -564,13 +597,42 @@ distinct boundary, and each publishes only what its parent needs:
   value is refused even with `--force`, a file value is refused without it, and
   a `File` source with no recorded ID is refused as malformed either way.
 
-- `src/init_composition.rs` is the adapter between that domain type and
+- `src/init_composition.rs` is the adapter between the `init` domain and
   `ortho_config`. It scans through `ScanEnvSource`, translates the result into
-  `VolumeIdSource`, and builds the request the binary runs. Production passes
-  `process_scan_env_source`; tests pass `ortho_config::MapEnv`. The narrow
-  boundary is about environment scanning and volume-ID provenance: the `init`
-  module still derives and loads `InitConfig` through `ortho_config`, as it did
-  before this change, but it never scans the environment for the volume ID.
+  `VolumeIdSource`, resolves the `[init]` configuration overlay, and builds the
+  request the binary runs. Production passes `process_scan_env_source`; tests
+  pass `ortho_config::MapEnv`. `load_init_config_without_cli_args` and
+  `init_config_with_file_settings` are the only paths that read the `[init]`
+  table or scan `MRIYA_INIT_` overrides; `InitConfig` holds values and pure
+  validation only. The scan is non-panicking, so an unrelated variable with a
+  non-UTF-8 value cannot abort init.
+
+- `src/init/config_port.rs` owns the `ConfigWriter` port, with
+  `VolumeConfigOutcome` (`Published` or `Unconfirmed`) and `VolumeConfigError`.
+  `src/config_store/port.rs` is the adapter: it maps `ConfigStoreError` into
+  the domain error, and maps a written-but-unflushed file to `Unconfirmed`
+  rather than an error so the domain decides not to roll the volume back.
+  `src/init/guest.rs` defines `GuestFormatter`, implemented for `Syncer<R>` in
+  `src/sync/init_guest.rs`; script construction and status parsing stay in that
+  adapter. `src/cli_report.rs` renders the overwrite and legacy-migration
+  guidance that domain errors omit. `src/init` therefore contains no direct
+  configuration-file I/O or SSH transport code.
+
+- `src/provisioning/mod.rs`, `src/provisioning/events.rs` and the unit tests in
+  `src/provisioning/tests.rs` own the operator diagnostics emitted by
+  long-running paths. `ProvisioningReporter` has default no-op methods for
+  volume status polls (each attempt, with a transition flag), create
+  reconciliation outcomes, guest cache unmounts (including whether provider
+  teardown followed), and janitor-skipped retained volumes. `StderrReporter`
+  prints one line per state transition and each decision point;
+  `RecordingReporter` records every attempt for tests. The project does not
+  export a Prometheus or other metrics endpoint for these paths; the
+  `StderrReporter` lines are the operator signal. If metrics are added later,
+  use the names `mriya_volume_status_poll_total`,
+  `mriya_volume_reconcile_total`, `mriya_cache_unmount_total` and
+  `mriya_janitor_volume_skipped_total`, with bounded labels (expected/observed
+  status, outcome, verified boolean, reason) and never volume IDs, tokens,
+  credentials or request bodies. No diagnostics carry those values.
 
 - `src/config_store/mod.rs` owns target selection for the configuration store.
   `ConfigStore::resolve_target` asks discovery to compose the first loaded
@@ -594,6 +656,11 @@ distinct boundary, and each publishes only what its parent needs:
   root-level `default_volume_id` with its legacy `[scaleway]` fallback, and
   writing the root-level key. It publishes those functions to its parent only,
   plus the two key names for tests. It reads no environment.
+  `src/config_store/port.rs` implements the init domain's `ConfigWriter` port
+  over the store's raw operations. Checked writes name the expected prior state
+  with `ExpectedPrevious` (`Unbound`, `Absent` or `Configured`) rather than a
+  nested `Option`, so the comparison under the file lock cannot be confused
+  with an unbound write.
 
 - `src/sync/types/destination.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
@@ -651,6 +718,20 @@ distinct boundary, and each publishes only what its parent needs:
   beside its policy wrapper. `Syncer::mount_cache` also lives here, so the
   cache-mount payload, its execution and its typed classification stay in the
   adapter.
+
+- `src/sync/config.rs` owns sync validation: `SyncConfig::validate` rejects a
+  `remote_path` that is not an absolute guest path with
+  `SyncError::RemotePathNotAbsolute`, and a `volume_mount_path` containing a
+  newline or carriage return with `SyncError::MountPathLineBreak` through its
+  `require_single_line` helper, because the cache-device status protocol
+  carries the path on one line; paths containing spaces remain valid.
+  `Syncer::new` still reports both through `validate`, so a loaded
+  configuration can be checked without building a syncer, before any rsync
+  operand is built. `sync_with_env` takes a `TransferPolicy` naming the
+  environment and a `CacheProtection`: `Unprotected` transfers the workspace
+  as-is, while `Attached` protects a verified mounted cache from `--delete` and
+  refuses a workspace at or inside the mount. `sync` and `sync_and_run` take
+  the no-cache path.
 
 - `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
   the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout
@@ -713,44 +794,82 @@ distinct boundary, and each publishes only what its parent needs:
   the child's own group. Never test a refused ID through the real `/bin/kill`:
   if the guard regressed, that test would itself run `kill -KILL -1`.
 
-- `src/provisioned/` owns the one post-handle teardown point shared by
-  `run` and `init`. Work receives a borrow of the `InstanceHandle`; the
-  teardown closure consumes it and is told whether the work failed or
-  succeeded, because the two paths can differ. `run_or_destroy` hands the
-  handle back on success for the benchmark's split deadlines, `release`
-  destroys an already-completed attempt, and `with_provisioned` composes both
-  for `init`. Every resolved work outcome passes through teardown; a cancelled
-  future, a panic, a signal and provider-side deletion are outside that
-  guarantee. The rule for a new phase is that it belongs inside the work
-  closure, after readiness, and returns its error rather than tearing down
-  itself.
+- `src/run/lifecycle.rs` owns the run teardown policy. `execute_phases`
+  returns a `CleanupToken` that binds the instance handle, its networking, the
+  cache volume ID from the request and the mount path, together with the
+  observed workload. `RunOrchestrator::teardown_observed` consumes the token,
+  unmounts the cache and then tears the instance down; the token's volume ID is
+  the only one teardown uses, so a caller cannot detach a different volume.
+  `teardown_observed_until` bounds only the guest unmount for the benchmark's
+  split deadlines. A failure path that cannot return a token calls
+  `teardown_with_note` and appends the teardown outcome to the original error.
+  Every resolved work outcome attempts teardown; a cancelled future, a panic, a
+  signal and provider-side deletion are outside that guarantee. The rule for a
+  new phase is that it belongs inside the work closure, after readiness, and
+  returns its error rather than tearing down itself.
 
 - `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
   one failure vocabulary without any file growing past the line limit.
-  `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
-  `src/run/mount/classification.rs` translates the adapter's typed outcome: a
-  tolerated failure is recorded on the phase with its status and stderr, while
-  a transport failure is `RunError::CacheMount`. A mount call that could not be
-  invoked is `RunError::Mount`, not a sync failure. `src/run/lifecycle.rs` owns
-  the run teardown policy: a failed work closure detaches a configured cache
-  volume first and retains the instance when that detach cannot be confirmed; a
-  completed workload is destroyed without a detach. A teardown failure after
-  completed work carries the workload in `RunError::Teardown`, so the remote
-  status remains visible. The SSH status contract belongs to the sync adapter:
-  `src/sync/remote_command.rs` builds the payload and its 255-to-1 rewrite, and
-  `src/sync/mount_outcome.rs` classifies the completed call into
-  `CacheMountOutcome`. The run layer never matches a raw status.
+  `src/run/steps.rs` owns cache mounting, the `CacheRestore` observation, the
+  mount script's workspace alias guard and cache-directory creation: a mount
+  transport failure is `RunError::CacheMount` with a source, a completed guest
+  refusal is the same variant without a source, and a mount failure is reported
+  with its teardown outcome. The mount script prepends a check that
+  `readlink -f` of the configured workspace equals the lexically normalized
+  path, so equivalent spellings pass while a workspace resolving through a
+  symlink is refused as `workspace-aliased` before any directory is created.
+  `src/run/unmount.rs` bounds the guest unmount with `UNMOUNT_CLEANUP_TIMEOUT`
+  (300 seconds); an expiry becomes an unverified unmount note and the provider
+  teardown still runs. Provider teardown itself has no overall bound, though
+  the benchmark campaign applies its own outer grace. A teardown failure after
+  completed work carries the workload in `RunError::Teardown`, and an unmount
+  failure carries it in `RunError::Unmount`, whose diagnostic names the
+  provider teardown stage when that also failed, so the remote status remains
+  visible. `src/sync/cache_sync.rs` owns the cache-aware rsync policy: an
+  attached cache adds a literal exclusion for a mount below the destination and
+  refuses a destination at or inside the mount as
+  `SyncError::WorkspaceInsideCache`. The SSH status contract belongs to the
+  sync adapter: `src/sync/ssh.rs` defines `CachedRemoteCommand`, builds one
+  per-invocation guard token for both the command and the classifier, and
+  classifies only that token as `SyncError::CacheSetup`;
+  `src/sync/remote_command.rs` owns `CacheRouting` (`Unconfigured` or
+  `Required { device }`), builds the verified-mount preamble and cache exports,
+  normalizes guest paths and constructs the symlink-checked cache-directory
+  command. The verified-cache guard prints the token from
+  `generate_guard_token`, of the form `MRIYA_CACHE_GUARD=refused:<uuid>`, so a
+  workload that prints the marker text cannot be misread as a setup failure.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
-  `HOME` remedy that `write_error` would otherwise omit, leaving
-  `src/init/mod.rs` focused on ordering and configuration writes.
-  `src/init/teardown.rs` owns the helper's detach-and-destroy policy, which
-  retains the helper when any work step failed and a detach cannot be
-  confirmed, including a formatting failure; after formatting succeeds, a
-  failed detach still attempts to destroy the helper, and that attempt can fail.
+  `HOME` remedy that `write_error` would otherwise omit. `src/init/steps.rs`
+  owns the ordered init steps, including `teardown_formatter` and
+  `delete_detached_volume`: a stop or detach failure retains the helper and
+  keeps the volume attached, while a destroy failure after a confirmed detach
+  allows the detached volume to be deleted, preserving the detach-before-delete
+  rule. `src/init/rollback.rs` owns ownership-safe rollback of a failed init:
+  it deletes only the volume this run created, and only when the cache is known
+  to be detached; `RollbackTarget` records whether a formatter exists and
+  whether the cache may still be attached. `src/init/recovery.rs` renders the
+  stop, detach and destroy recovery steps for a failed `TeardownStage`.
   `src/init/guards.rs` refuses an unhonourable volume-ID source before any
-  provider call, and `src/init/debug.rs` renders `InitOrchestrator` without
-  requiring the injected environment to implement `Debug`.
+  provider call, and the orchestrator refuses `--force` on a platform without
+  an advisory file lock before allocating anything, because the checked update
+  cannot be serialized there; the error directs the operator to update
+  `default_volume_id` in the configuration file by hand. `src/init/debug.rs`
+  renders `InitOrchestrator` without requiring the injected environment to
+  implement `Debug`.
+
+- `src/janitor/volume_steps.rs` owns the janitor's pre-deletion attachment
+  checks. A tagged server with an attached volume cannot be deleted safely
+  because the provider would delete the volume with the server, so the sweep
+  refuses; a missing attachment list is unknown, not detached. The configured
+  cache volume is excluded from janitor deletion by its ID.
+
+- `src/config/volume_id.rs` owns the loader's volume-ID precedence rule: an
+  explicit CLI value wins, then an environment value in either case spelling,
+  then a usable root-level file value, with the legacy `[scaleway]` section
+  consulted only when the merged configuration holds no usable root-level ID.
+  The lookup reads no environment itself; the caller supplies the environment
+  check.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a
@@ -976,9 +1095,12 @@ must be trustworthy are the parts which are easiest to test:
 - `campaign.rs` is the paid harness. It is gated, fail-closed, and driven
   entirely through injected collaborators. Every remote command of an attempt
   shares one absolute deadline, enforced by `DeadlineCommandRunner`, which
-  kills a stalled `ssh` or `rsync`; only teardown may use the grace period. An
-  attempt that outlives its deadline is reconciled with a campaign-tagged sweep
-  before the campaign stops.
+  kills a stalled `ssh` or `rsync`; only teardown may use the grace period.
+  `src/bench/campaign/scaleway_bounds.rs` gives teardown its own
+  `TEARDOWN_GRACE` of 300 seconds, which bounds the provider calls as well as
+  the guest unmount. Outside the campaign, only the guest unmount has a fixed
+  300-second bound. An attempt that outlives its deadline is reconciled with a
+  campaign-tagged sweep before the campaign stops.
 
 Three observation seams connect the harness to the existing pipeline, and all
 three default to doing nothing:
@@ -1118,6 +1240,13 @@ every gap in one pass:
 - `cc` links a trivial program with `-fuse-ld=mold` (GCC 12.1 or newer, or
   clang; `clang` itself is not required);
 - the toolchain pinned in `rust-toolchain.toml` is installed.
+
+`make scaleway-test` additionally requires `setsid`, because each live phase
+runs in its own session so a stop can be delivered to the whole process group.
+`SETSID_BIN` overrides the executable. The check lives in the recipe rather than
+`scripts/check-build-tools.sh`: the preflight runs for every build, and only
+the live suite needs a session leader, so failing a plain `make build` on a
+missing `setsid` would be a false negative.
 
 A missing tool stops the route with an installation hint. There is no fallback
 to another linker. `release` has no preflight, because it needs none of these

@@ -32,6 +32,8 @@ use super::{
         COVERAGE_WITH_THREADS,
         LINKER_IN_BUILD,
         LINUX_LOSES_LINKER,
+        LINUX_STEP_INPUT_OFF,
+        MACOS_STEP_INPUT_OFF,
         NIGHTLY,
         NIGHTLY_OK,
         NIGHTLY_SPELLED_APART,
@@ -209,7 +211,8 @@ fn the_command_reader_refuses_what_it_cannot_parse(#[case] line: Fixture) -> Res
 
 /// Scenario: workflow steps read by each workflow reader.
 ///
-/// Invariant: a `setup-rust` step must pass `install-mold: 'true'` itself, and a
+/// Invariant: a `setup-rust` step must pass `install-mold: 'true'` itself, except
+/// on a macOS runner, which keeps the platform linker and may pass `'false'`. A
 /// coverage step must assign `RUSTFLAGS` itself and name neither standard flag.
 /// Another step's input or assignment does not count, and a comment naming the
 /// action is not a step.
@@ -218,6 +221,8 @@ fn the_command_reader_refuses_what_it_cannot_parse(#[case] line: Fixture) -> Res
 #[case::bare_true(Reader::InstallInput, Fixture(STEP_INSTALLS_BARE), 0)]
 #[case::missing_input(Reader::InstallInput, Fixture(STEP_MISSING_INPUT), 1)]
 #[case::input_off(Reader::InstallInput, Fixture(STEP_INPUT_OFF), 1)]
+#[case::macos_input_off(Reader::InstallInput, Fixture(MACOS_STEP_INPUT_OFF), 0)]
+#[case::linux_input_off(Reader::InstallInput, Fixture(LINUX_STEP_INPUT_OFF), 1)]
 #[case::input_on_a_sibling_step(
     Reader::InstallInput,
     Fixture(STEP_BEFORE_A_SIBLING_THAT_INSTALLS),

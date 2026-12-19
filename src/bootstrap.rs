@@ -1,19 +1,19 @@
 //! The shared bootstrap readiness sequence for `run` and `init`.
 //!
-//! Both workflows start one budget, wait for the backend's TCP readiness, and
-//! authenticate as the configured user with whatever remains. The teardown
-//! policy belongs to each workflow's provisioned scope; this module keeps the
-//! budget, the retry hand-off and the detach-failure wording identical for
-//! both.
-
-use std::fmt::Display;
+//! Both workflows start one budget, wait for the backend's TCP readiness,
+//! authenticate as the configured user with whatever remains, and — on any
+//! failure — detach a configured cache volume before tearing the instance
+//! down. A failed detach retains the instance and reports that detachment
+//! could not be confirmed, because deleting an instance can delete an attached
+//! volume. Keeping this in one unit makes the budget, the retry hand-off and
+//! the teardown policy identical for both workflows.
 
 use mockable::Env;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
+    init::GuestFormatter,
     readiness::{AccessReadiness, AccessReadinessFailure},
-    sync::{CommandRunner, Syncer},
     volume::VolumeBackend,
 };
 
@@ -36,11 +36,11 @@ pub(crate) struct BootstrapStop<BackendError> {
 }
 
 /// The inputs the shared bootstrap sequence needs.
-pub(crate) struct BootstrapInputs<'a, B, R: CommandRunner> {
+pub(crate) struct BootstrapInputs<'a, B, G: ?Sized> {
     /// Backend that waits for TCP readiness and performs teardown.
     pub(crate) backend: &'a B,
-    /// Syncer that runs the authenticated probe.
-    pub(crate) syncer: &'a Syncer<R>,
+    /// Guest formatter that runs the authenticated probe.
+    pub(crate) guest: &'a G,
     /// Instance or helper the workflow is bringing up.
     pub(crate) handle: &'a InstanceHandle,
     /// Budget shared by the TCP wait and authentication.
@@ -58,17 +58,17 @@ pub(crate) struct BootstrapInputs<'a, B, R: CommandRunner> {
 /// # Errors
 ///
 /// Returns a [`BootstrapStop`] naming the failed step and its diagnostic.
-pub(crate) async fn wait_for_readiness<B, R>(
-    inputs: BootstrapInputs<'_, B, R>,
-    env: &(impl Env + ?Sized),
+pub(crate) async fn wait_for_readiness<B, G>(
+    inputs: BootstrapInputs<'_, B, G>,
+    env: &dyn Env,
 ) -> Result<InstanceNetworking, BootstrapStop<B::Error>>
 where
     B: Backend + VolumeBackend,
-    R: CommandRunner,
+    G: GuestFormatter + ?Sized,
 {
     let BootstrapInputs {
         backend,
-        syncer,
+        guest,
         handle,
         readiness,
     } = inputs;
@@ -92,8 +92,8 @@ where
         }
     };
     let remaining = readiness.remaining_after(started.elapsed());
-    match syncer
-        .wait_for_authenticated_ssh_with_env(&networking, remaining, env)
+    match guest
+        .wait_for_authentication(&networking, remaining, env)
         .await
     {
         Ok(()) => Ok(networking),
@@ -102,18 +102,4 @@ where
             failure: BootstrapFailure::Authentication(source),
         }),
     }
-}
-
-/// Describes a failed cache detach that left the instance running.
-///
-/// One helper owns the wording. The provider error is preserved so an operator
-/// can check the actual state before retrying cleanup.
-pub(crate) fn detach_failure_note(err: &impl Display) -> String {
-    format!(
-        concat!(
-            " (cache detach failed: {err}; the instance was retained because ",
-            "detachment could not be confirmed)"
-        ),
-        err = err
-    )
 }

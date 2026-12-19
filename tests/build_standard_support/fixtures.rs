@@ -103,6 +103,20 @@ pub const STEP_INPUT_OFF: &str = concat!(
     "        uses: org/shared-actions/.github/actions/setup-rust@0123456789abcdef0123456789abcdef01234567\n",
     "        with:\n          install-mold: 'false'\n"
 );
+/// A macOS job that explicitly turns the linker install off.
+pub const MACOS_STEP_INPUT_OFF: &str = concat!(
+    "    runs-on: macos-15\n",
+    "    steps:\n      - name: Setup Rust\n",
+    "        uses: org/shared-actions/.github/actions/setup-rust@0123456789abcdef0123456789abcdef01234567\n",
+    "        with:\n          install-mold: 'false'\n"
+);
+/// A Linux job that turns the linker install off.
+pub const LINUX_STEP_INPUT_OFF: &str = concat!(
+    "    runs-on: ubuntu-latest\n",
+    "    steps:\n      - name: Setup Rust\n",
+    "        uses: org/shared-actions/.github/actions/setup-rust@0123456789abcdef0123456789abcdef01234567\n",
+    "        with:\n          install-mold: 'false'\n"
+);
 /// A step without the input, followed by a step that has one for another
 /// action.
 pub const STEP_BEFORE_A_SIBLING_THAT_INSTALLS: &str = concat!(

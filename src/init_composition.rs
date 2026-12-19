@@ -1,12 +1,33 @@
 //! Composition of an init request with the environment boundary.
 //!
-//! The `init` request and guard must not scan the process environment. This
-//! module is the adapter: it scans the injected environment source, translates
-//! the result into the domain's [`VolumeIdSource`], and builds the request the
-//! binary runs with. The `init` module still derives and loads `InitConfig`
-//! through `ortho_config`; what stays out of it is the volume-ID scan.
+//! The `init` request and guard must not scan the process environment or read
+//! configuration files. This module is the adapter: it scans the injected
+//! environment source, translates the result into the domain's
+//! [`VolumeIdSource`], resolves the `[init]` configuration overlay, and builds
+//! the request the binary runs with.
 
-use crate::init::{InitRequest, InitRequestError, InitRequestInputs, VolumeIdSource};
+use std::{borrow::Cow, ffi::OsString};
+
+use camino::Utf8PathBuf;
+use ortho_config::{MergeLayer, MergeProvenance, ScanEnvSource, declarative::LayerComposition};
+
+use crate::{
+    config_diagnostics::render_without_cli_routes,
+    config_store::{ConfigStore, INIT_SECTION, INIT_SIZE_KEY, INIT_TIER_KEY, InitField},
+    init::{
+        InitConfig,
+        InitConfigError,
+        InitRequest,
+        InitRequestError,
+        InitRequestInputs,
+        VolumeIdSource,
+    },
+};
+
+/// Environment variable that overrides the volume size.
+const SIZE_ENV_VAR: &str = "MRIYA_INIT_VOLUME_SIZE_GB";
+/// Environment variable that overrides the storage tier.
+const TIER_ENV_VAR: &str = "MRIYA_INIT_VOLUME_TIER";
 
 /// Errors raised while composing a request from configuration and environment.
 #[derive(Debug, thiserror::Error)]
@@ -111,128 +132,163 @@ pub fn request_from_loaded_config(
     Ok(request)
 }
 
-#[cfg(test)]
-mod tests {
-    //! Unit tests for the environment-to-domain volume-ID translation.
-
-    use std::ffi::OsStr;
-
-    use ortho_config::MapEnv;
-
-    use super::*;
-
-    /// A scanning environment map with `vars` set.
-    fn volume_env(vars: &[(&str, &OsStr)]) -> MapEnv {
-        vars.iter()
-            .fold(MapEnv::new(), |env, (key, value)| env.with_var(*key, value))
-    }
-
-    #[test]
-    fn environment_volume_id_is_absent_when_unset() {
-        let env = volume_env(&[]);
-
-        let source = environment_volume_id(&env).expect("an unset variable should be accepted");
-
-        assert_eq!(source, VolumeIdSource::None);
-    }
-
-    #[test]
-    fn environment_volume_id_is_trimmed_when_set() {
-        let env = volume_env(&[(VOLUME_ID_ENV_VAR, OsStr::new("  volume-123 "))]);
-
-        let source = environment_volume_id(&env).expect("a set variable should be accepted");
-
-        assert_eq!(
-            source,
-            VolumeIdSource::Environment {
-                variable: VOLUME_ID_ENV_VAR,
-                value: String::from("volume-123"),
-            }
-        );
-    }
-
-    /// The loader matches environment keys case-insensitively, so the adapter
-    /// must too.
-    #[test]
-    fn environment_volume_id_matches_a_case_variant_key() {
-        let env = volume_env(&[("scw_default_volume_id", OsStr::new("old-id"))]);
-
-        let source = environment_volume_id(&env).expect("a case variant should be accepted");
-
-        assert_eq!(
-            source,
-            VolumeIdSource::Environment {
-                variable: VOLUME_ID_ENV_VAR,
-                value: String::from("old-id"),
-            }
-        );
-    }
-
-    #[test]
-    fn environment_volume_id_records_a_blank_value() {
-        let env = volume_env(&[(VOLUME_ID_ENV_VAR, OsStr::new("   "))]);
-
-        let source = environment_volume_id(&env).expect("a blank value is recorded");
-
-        assert_eq!(
-            source,
-            VolumeIdSource::Environment {
-                variable: VOLUME_ID_ENV_VAR,
-                value: String::new(),
-            }
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn environment_volume_id_rejects_a_non_utf8_value() {
-        use std::os::unix::ffi::OsStrExt as _;
-
-        let env = volume_env(&[(VOLUME_ID_ENV_VAR, OsStr::from_bytes(&[0xff]))]);
-
-        let err = environment_volume_id(&env).expect_err("a non-UTF-8 value must be rejected");
-
-        assert!(
-            matches!(err, InitCompositionError::NonUtf8VolumeId { variable } if variable == VOLUME_ID_ENV_VAR),
-            "unexpected error: {err}"
-        );
-    }
-
-    proptest::proptest! {
-        /// Any casing of the canonical spelling is found and trimmed.
-        #[test]
-        fn environment_volume_id_matches_any_key_casing(
-            bits in proptest::collection::vec(
-                proptest::prelude::any::<bool>(),
-                VOLUME_ID_ENV_VAR.len()..=VOLUME_ID_ENV_VAR.len(),
-            ),
-            id in "[A-Za-z0-9_-]{1,24}",
-            leading in "[ \\t]{0,4}",
-            trailing in "[ \\t]{0,4}",
-        ) {
-            let key: String = VOLUME_ID_ENV_VAR
-                .chars()
-                .zip(bits.iter())
-                .map(|(character, uppercase)| {
-                    if *uppercase {
-                        character.to_ascii_uppercase()
-                    } else {
-                        character.to_ascii_lowercase()
-                    }
-                })
-                .collect();
-            let value = format!("{leading}{id}{trailing}");
-            let env = MapEnv::new().with_var(key.as_str(), value.as_str());
-
-            let source = environment_volume_id(&env).expect("a UTF-8 value should be accepted");
-
-            assert_eq!(
-                source,
-                VolumeIdSource::Environment {
-                    variable: VOLUME_ID_ENV_VAR,
-                    value: id.clone(),
-                }
-            );
-        }
-    }
+/// Reports whether `env` supplies `variable` in any casing the loader accepts.
+///
+/// The derived loader matches environment names case-insensitively (figment's
+/// environment provider lower-cases each key), so a spelling such as
+/// `mriya_init_volume_size_gb` overrides the file just as the documented
+/// upper-case name does. Checking only the exact name would let an overridden
+/// file value replace the value the operator set. The scan is non-panicking,
+/// so an unrelated variable with a non-UTF-8 value cannot abort init.
+fn environment_supplies(env: &dyn ScanEnvSource, variable: &str) -> bool {
+    env.scan()
+        .into_iter()
+        .any(|(key, _)| key.to_string_lossy().trim().eq_ignore_ascii_case(variable))
 }
+
+/// Reports whether a file layer carries the key inside its `[init]` table.
+fn layer_section_has(value: &serde_json::Value, key: &str) -> bool {
+    value
+        .get(INIT_SECTION)
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|section| section.contains_key(key))
+}
+
+/// Removes a root-level key that a higher-precedence source makes ineffective.
+///
+/// The typed loader decodes the root value before the `[init]` overlay runs, so
+/// an invalid root value would fail even when `[init]` or the environment
+/// supplies the effective value. Removing only an ineffective key lets the
+/// effective source decode normally; an effective invalid root value stays in
+/// place and is still rejected.
+fn remove_overridden_root_key(
+    layers: Vec<MergeLayer<'static>>,
+    is_overridden: bool,
+    key: &str,
+) -> Vec<MergeLayer<'static>> {
+    if !is_overridden {
+        return layers;
+    }
+    layers
+        .into_iter()
+        .map(|layer| {
+            if layer.provenance() != MergeProvenance::File {
+                return layer;
+            }
+            let path = layer.path().map(Utf8PathBuf::from);
+            let mut value = layer.into_value();
+            if let Some(object) = value.as_object_mut() {
+                object.remove(key);
+            }
+            MergeLayer::file(Cow::Owned(value), path)
+        })
+        .collect()
+}
+
+/// Loads init configuration without parsing CLI arguments.
+///
+/// The configuration file and environment are reached only through this
+/// composition adapter; [`InitConfig`] itself carries no I/O. The documented
+/// `[init]` precedence is resolved before the typed merge, so an invalid
+/// root-level value cannot block an effective `[init]` or environment value.
+///
+/// # Returns
+///
+/// The merged configuration; call [`InitConfig::validate`] before use.
+///
+/// # Errors
+///
+/// Returns [`InitConfigError::Parse`] when merging sources fails.
+pub fn load_init_config_without_cli_args() -> Result<InitConfig, InitConfigError> {
+    let env = ortho_config::process_scan_env_source();
+    let composition = InitConfig::compose_layers_from_iter_with_sources(
+        [OsString::from("mriya")],
+        ortho_config::process_env_source(),
+        env.clone(),
+    );
+    let (layers, errors) = composition.into_parts();
+    let size_section = layers.iter().any(|layer| {
+        layer.provenance() == MergeProvenance::File
+            && layer_section_has(layer.value(), INIT_SIZE_KEY)
+    });
+    let tier_section = layers.iter().any(|layer| {
+        layer.provenance() == MergeProvenance::File
+            && layer_section_has(layer.value(), INIT_TIER_KEY)
+    });
+    let size_overridden = environment_supplies(env.as_ref(), SIZE_ENV_VAR) || size_section;
+    let tier_overridden = environment_supplies(env.as_ref(), TIER_ENV_VAR) || tier_section;
+    let size_pruned = remove_overridden_root_key(layers, size_overridden, INIT_SIZE_KEY);
+    let pruned_layers = remove_overridden_root_key(size_pruned, tier_overridden, INIT_TIER_KEY);
+    let config = LayerComposition::new(pruned_layers, errors)
+        .into_merge_result(InitConfig::merge_from_layers)
+        .map_err(|err| InitConfigError::Parse(render_without_cli_routes(&err)))?;
+    init_config_with_file_settings(config, &ConfigStore::new(), env.as_ref())
+}
+
+/// Applies `[init]` values from the configuration file.
+///
+/// The derived loader merges the file at its root and does not read the
+/// documented `[init]` table (issue #195).
+///
+/// # Parameters
+///
+/// - `config`: configuration already resolved from the loader's root-level, environment and default
+///   layers.
+/// - `store`: configuration store that reads the `[init]` table.
+/// - `env`: scanning environment source for the documented `MRIYA_INIT_` overrides. Production
+///   passes `ortho_config::process_scan_env_source`; tests can pass a `MapEnv`.
+///
+/// # Returns
+///
+/// The updated configuration. A field whose environment variable is set, in
+/// any casing the loader accepts, keeps the value already held in `config`, so
+/// the documented precedence holds; an overridden file value is not validated
+/// because it has no effect.
+///
+/// # Errors
+///
+/// Returns [`InitConfigError::Parse`] when the configuration file cannot be
+/// read or parsed, or when the effective file size cannot be represented as a
+/// decimal gigabyte count.
+pub fn init_config_with_file_settings(
+    mut config: InitConfig,
+    store: &ConfigStore,
+    env: &dyn ScanEnvSource,
+) -> Result<InitConfig, InitConfigError> {
+    // The predicate is consulted only for a key the file supplies, so a file
+    // with no `[init]` value never needs the environment enumerated for every
+    // casing the loader accepts.
+    let is_overridden = |field: InitField| match field {
+        InitField::VolumeSizeGb => environment_supplies(env, SIZE_ENV_VAR),
+        InitField::VolumeTier => environment_supplies(env, TIER_ENV_VAR),
+    };
+    let Some(settings) = store
+        .raw_init_settings(&is_overridden)
+        .map_err(|err| InitConfigError::Parse(err.to_string()))?
+    else {
+        return Ok(config);
+    };
+    if let Some(size) = settings.volume_size_gb
+        && !is_overridden(InitField::VolumeSizeGb)
+    {
+        // An ineffective file value is never validated: an environment
+        // override wins, even when the file holds a value that could not be
+        // used as a size.
+        let converted = u32::try_from(size).map_err(|_| {
+            InitConfigError::Parse(format!(
+                "[init].volume_size_gb value {size} is out of range for a decimal gigabyte count"
+            ))
+        })?;
+        config.volume_size_gb = converted;
+    }
+    if let Some(tier) = settings.volume_tier
+        && !is_overridden(InitField::VolumeTier)
+    {
+        config.volume_tier = tier;
+    }
+    Ok(config)
+}
+
+#[cfg(test)]
+#[path = "init_composition_tests.rs"]
+mod tests;

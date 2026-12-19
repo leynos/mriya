@@ -19,6 +19,9 @@ use crate::{
     scaleway::{ScalewayBackend, ScalewayBackendError, lifecycle::CreatedInstance},
 };
 
+/// Canonical cache identifier: the request validator refuses any other shape.
+const CACHE_ID: &str = "11111111-1111-1111-1111-111111111111";
+
 /// A create request carrying a cache volume to attach.
 fn request_with_cache() -> InstanceRequest {
     InstanceRequest::builder()
@@ -27,27 +30,30 @@ fn request_with_cache() -> InstanceRequest {
         .zone("zone")
         .project_id("proj")
         .architecture("x86_64")
-        .volume_id(Some(String::from("vol-cache")))
+        .volume_id(Some(String::from(CACHE_ID)))
         .build()
         .expect("a complete request should build")
 }
 
-/// A stopped local-server response that the provider will power on.
-fn power_on_server() -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
+/// A stopped local server whose boot-flagged local root sits at `index`.
+fn server_with_root_at(index: &str) -> Result<crate::scaleway::lifecycle::create::CreatedServer> {
+    let mut volumes = serde_json::Map::new();
+    volumes.insert(
+        index.to_owned(),
+        serde_json::json!({
+            "id": "vol-root",
+            "size": 20_000_000_000_u64,
+            "volume_type": "l_ssd",
+            "boot": true,
+        }),
+    );
     serde_json::from_value(serde_json::json!({
         "id": "srv-1",
         "state": "stopped",
         "allowed_actions": ["poweron"],
-        "volumes": {
-            "0": {
-                "id": "vol-root",
-                "size": 20_000_000_000_u64,
-                "volume_type": "l_ssd",
-                "boot": true,
-            }
-        }
+        "volumes": serde_json::Value::Object(volumes),
     }))
-    .context("the power-on fixture should decode")
+    .context("the server fixture should decode")
 }
 
 /// The 20 GB local plan the fixture's root matches.
@@ -59,8 +65,61 @@ fn local_plan() -> BootVolumePlan {
     )
 }
 
-/// A successful reply with an empty body.
-fn ok() -> Reply { Reply::new(200, String::from("{}")) }
+/// A successful attach response carrying root and cache entries.
+fn attached_map() -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
+            "server": {
+                "volumes": {
+                    "0": {
+                        "id": "vol-root",
+                        "volume_type": "l_ssd",
+                    },
+                    "1": {
+                        "id": CACHE_ID,
+                        "volume_type": "sbs_volume",
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// The cache report after a successful attachment.
+fn in_use_volume() -> Reply {
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-in-use.json").to_owned(),
+    )
+}
+
+/// The cache report after a successful detachment.
+fn available_volume() -> Reply {
+    Reply::new(
+        200,
+        include_str!("fixtures/block-volume-available.json").to_owned(),
+    )
+}
+
+/// A successful detach response keeping only the root entry.
+fn detached_map() -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
+            "server": {
+                "volumes": {
+                    "0": {
+                        "id": "vol-root",
+                        "volume_type": "l_ssd",
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+}
 
 /// A provider rejection.
 fn rejected() -> Reply { Reply::new(500, String::from(r#"{"message":"boom"}"#)) }
@@ -94,9 +153,16 @@ fn instance_read() -> Reply {
 #[rstest]
 #[tokio::test]
 async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend) -> Result<()> {
-    let server = power_on_server()?;
+    let server = server_with_root_at("0")?;
     let plan = local_plan();
-    let replies = vec![ok(), rejected(), instance_read(), ok()];
+    let replies = vec![
+        attached_map(),
+        in_use_volume(),
+        rejected(),
+        instance_read(),
+        detached_map(),
+        available_volume(),
+    ];
 
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         let request = request_with_cache();
@@ -123,28 +189,31 @@ async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend)
         "the power-on rejection must survive unchanged: {:?}",
         failure.error
     );
-    let [attach, action, read, detach] = requests.as_slice() else {
-        panic!("expected four requests, got {}", requests.len());
+    let [attach, attached, action, read, detach, detached] = requests.as_slice() else {
+        panic!("expected six requests, got {}", requests.len());
     };
-    assert!(attach.starts_with("PATCH "), "{attach}");
+    assert!(attach.starts_with("POST "), "{attach}");
+    assert_eq!(
+        request_url(attach)?.path(),
+        "/instance/v1/zones/zone/servers/id/attach-volume"
+    );
+    assert_eq!(
+        request_body(attach)?,
+        serde_json::json!({"volume_id": CACHE_ID, "volume_type": "sbs_volume"})
+    );
+    assert!(attached.starts_with("GET /block/v1/"), "{attached}");
     assert!(action.starts_with("POST "), "{action}");
     assert_eq!(
         request_url(action)?.path(),
         "/instance/v1/zones/zone/servers/srv-1/action"
     );
     assert!(read.starts_with("GET "), "{read}");
-    assert!(detach.starts_with("PATCH "), "{detach}");
-
-    let body = request_body(detach)?;
-    let volumes = body
-        .get("volumes")
-        .and_then(serde_json::Value::as_object)
-        .expect("the detach payload carries a volumes object");
+    assert!(detach.starts_with("POST "), "{detach}");
     assert_eq!(
-        volumes.keys().collect::<Vec<_>>(),
-        vec!["0"],
-        "only the root volume may remain in the detach payload"
+        request_body(detach)?,
+        serde_json::json!({"volume_id": CACHE_ID})
     );
+    assert!(detached.starts_with("GET /block/v1/"), "{detached}");
     Ok(())
 }
 
@@ -155,9 +224,15 @@ async fn a_power_on_failure_detaches_the_cache(backend_fixture: ScalewayBackend)
 #[rstest]
 #[tokio::test]
 async fn a_failed_detach_keeps_the_server_running(backend_fixture: ScalewayBackend) -> Result<()> {
-    let server = power_on_server()?;
+    let server = server_with_root_at("0")?;
     let plan = local_plan();
-    let replies = vec![ok(), rejected(), instance_read(), rejected()];
+    let replies = vec![
+        attached_map(),
+        in_use_volume(),
+        rejected(),
+        instance_read(),
+        rejected(),
+    ];
 
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         let request = request_with_cache();
@@ -185,12 +260,58 @@ async fn a_failed_detach_keeps_the_server_running(backend_fixture: ScalewayBacke
             failure.error
         );
     };
-    assert!(message.contains("vol-cache"), "{message}");
+    assert!(message.contains(CACHE_ID), "{message}");
     assert!(message.contains("left running"), "{message}");
     assert!(
         matches!(&**source, ScalewayBackendError::Provider { .. }),
         "the power-on rejection must be preserved as the source: {source:?}"
     );
-    assert_eq!(requests.len(), 4, "{requests:?}");
+    assert_eq!(requests.len(), 5, "{requests:?}");
+    Ok(())
+}
+
+/// Scenario: the created root is not the entry at index "0".
+///
+/// Invariant: the cache is refused before any attach request is sent, because
+/// a later detach would require index "0" and retain the server when it is
+/// missing. Nothing was attached, so the server stays deletable.
+#[rstest]
+#[tokio::test]
+async fn a_root_outside_index_zero_refuses_the_cache_before_attaching(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let server = server_with_root_at("1")?;
+    let plan = local_plan();
+    let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
+        let request = request_with_cache();
+        let failure = backend
+            .finish_created_server(CreatedInstance {
+                request: &request,
+                server: &server,
+                plan: &plan,
+                handle: handle(),
+            })
+            .await
+            .expect_err("a root outside index zero must refuse the cache");
+        Ok::<_, ScalewayBackendError>(failure)
+    })
+    .await?;
+
+    let failure = result.expect("the refusal should be reported");
+    assert!(
+        !failure.keep_server,
+        "no attachment was attempted, so the server is deletable"
+    );
+    let ScalewayBackendError::VolumeAttachmentFailed {
+        status: 0, message, ..
+    } = failure.error
+    else {
+        panic!("expected a pre-request refusal, got {:?}", failure.error);
+    };
+    assert!(message.contains("index 0"), "{message}");
+    assert!(
+        requests.is_empty(),
+        "no attach POST may be sent: {requests:?}"
+    );
     Ok(())
 }

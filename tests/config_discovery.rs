@@ -13,7 +13,14 @@ use anyhow::{Context as _, bail, ensure};
 use camino::Utf8Path;
 use cap_std::ambient_authority;
 use config_support::{Workspace, path_text, shared_env};
-use mriya::{ConfigStore, ConfigStoreError, ConfigWriter, ScalewayConfig, SyncConfig};
+use mriya::{
+    ConfigStore,
+    ConfigWriter,
+    ExpectedPrevious,
+    ScalewayConfig,
+    SyncConfig,
+    VolumeConfigError,
+};
 use ortho_config::{ConfigDiscovery, MapEnv, OrthoConfig, SharedEnvSource};
 
 /// Builds the map alone, for discovery sources that are supplied separately.
@@ -166,11 +173,11 @@ fn config_store_writes_volume_id_that_scaleway_config_reads() -> anyhow::Result<
     )?;
     let store = store_for(&workspace);
 
-    let written = store
-        .write_volume_id("volume-123", true)
+    let outcome = store
+        .write_volume_id("volume-123", true, ExpectedPrevious::Unbound)
         .context("write volume id")?;
     ensure!(
-        written.as_str() == workspace.config,
+        outcome.path().as_str() == workspace.config,
         "store should write the discovered file"
     );
 
@@ -221,12 +228,12 @@ fn assert_store_and_loader_agree(
     vars: &[(&str, &str)],
     expected: &Utf8Path,
 ) -> anyhow::Result<()> {
-    let written = store
-        .write_volume_id("volume-123", false)
+    let outcome = store
+        .write_volume_id("volume-123", false, ExpectedPrevious::Unbound)
         .context("write volume id")?;
     ensure!(
-        written == expected,
-        "store should write {expected}, wrote {written}"
+        outcome.path() == expected,
+        "store should write {expected}, wrote {outcome:?}"
     );
 
     let config = load_scaleway_with_layout(workspace, vars)?;
@@ -301,10 +308,11 @@ fn store_and_loader_both_reject_an_absent_explicit_path() -> anyhow::Result<()> 
     vars.push(("MRIYA_CONFIG_PATH", missing.as_str()));
     let store = store_for_layout(&workspace, &vars);
 
-    let Err(store_err) = store.write_volume_id("volume-123", false) else {
+    let Err(store_err) = store.write_volume_id("volume-123", false, ExpectedPrevious::Unbound)
+    else {
         bail!("the store must not write a file the loader will not read");
     };
-    let ConfigStoreError::Selection { message } = store_err else {
+    let VolumeConfigError::Selection { message } = store_err else {
         bail!("expected a selector error, got {store_err:?}");
     };
     ensure!(
@@ -340,12 +348,12 @@ fn forced_write_to_a_child_file_overrides_an_inherited_volume_id() -> anyhow::Re
     workspace.write("mriya.toml", "extends = \"parent.toml\"\n")?;
     let store = store_for(&workspace);
 
-    let written = store
-        .write_volume_id("child-volume", true)
+    let outcome = store
+        .write_volume_id("child-volume", true, ExpectedPrevious::Unbound)
         .context("forced write to the child should succeed")?;
     ensure!(
-        written.as_str() == workspace.config,
-        "store should write the child file, wrote {written}"
+        outcome.path().as_str() == workspace.config,
+        "store should write the child file, wrote {outcome:?}"
     );
 
     let config = load_scaleway(&workspace)?;

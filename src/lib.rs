@@ -1,3 +1,5 @@
+#![deny(unsafe_code)] // The macOS ACL reader in `config_store::macos_acl` is the reviewed exception.
+
 //! Core library for the Mriya remote execution tool.
 //!
 //! The crate exposes a backend abstraction for provisioning short‑lived
@@ -8,6 +10,7 @@ pub mod backend;
 pub mod bench;
 pub mod boot_volume;
 mod bootstrap;
+pub mod cache_device;
 pub mod cloud_init;
 pub mod config;
 pub mod config_store;
@@ -16,7 +19,6 @@ pub mod init;
 mod config_diagnostics;
 mod init_composition;
 pub mod janitor;
-mod provisioned;
 pub mod provisioning;
 pub mod readiness;
 pub mod run;
@@ -46,20 +48,28 @@ pub use boot_volume::{
     RootVolume,
 };
 pub use config::ScalewayConfig;
-pub use config_store::{ConfigStore, ConfigStoreError, ConfigWriter};
+pub use config_store::{ConfigStore, ConfigStoreError};
 pub use init::{
+    ConfigWriter,
+    ExpectedPrevious,
+    FormatFailure,
+    GuestFormatter,
     InitConfig,
     InitError,
     InitOrchestrator,
     InitOutcome,
     InitRequest,
     InitRequestInputs,
+    VolumeConfigError,
+    VolumeConfigOutcome,
     VolumeIdSource,
 };
 pub use init_composition::{
     InitCompositionError,
     VOLUME_ID_ENV_VAR,
     environment_volume_id,
+    init_config_with_file_settings,
+    load_init_config_without_cli_args,
     request_from_loaded_config,
 };
 pub use janitor::{
@@ -91,4 +101,13 @@ pub use sync::{
     SyncError,
     Syncer,
 };
-pub use volume::{VolumeBackend, VolumeHandle, VolumeRequest};
+pub use volume::{
+    TeardownFailure,
+    TeardownStage,
+    VolumeBackend,
+    VolumeHandle,
+    VolumeRequest,
+    VolumeState,
+    VolumeStatus,
+    VolumeTier,
+};

@@ -7,7 +7,7 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 
-use super::{ConfigStore, ConfigStoreError, path_exists};
+use super::{ConfigStore, ConfigStoreError, read::path_exists};
 
 impl ConfigStore {
     /// Returns the file discovery loaded, or `None` when no file loaded.
