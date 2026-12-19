@@ -413,6 +413,21 @@ updates.
   command even when the test failed or was interrupted, while the earlier
   status is preserved. Contract tests cover a successful retry with no warning
   and a failed final sweep after both a failed and an interrupted test.
+- [x] 2026-12-19: The remaining review findings are closed: the macOS ACL
+  check is descriptor-bound again with corrected `acl_get_entry` semantics and
+  passes the macOS CI contract; create-response identity, environment-key
+  spelling, symlinked configuration reads, lenient overridden `[init]` values,
+  and `[init]` precedence before typed decoding are covered by loopback and
+  child-process tests; deadline handling, guard refusal classification,
+  workspace-alias protection, link-safe `stat` absence probes, cache command
+  operand and symlink checks, script path encoding and unmount error reporting
+  have direct regression tests. The duplicate-heavy tests and volume poller
+  were refactored to clear CodeScene health findings. On head `a84b749`,
+  `make check-fmt`, `make lint`, `make test-workflow-contracts` (127 cases),
+  focused shell tests and CodeScene's local delta pass; hosted `build-test`,
+  `macos-config-tests` and the Release dry run also pass. The full local
+  `make test` passed on `6afed9e` (1577 tests plus doctests), and the four
+  added unmount path cases pass on the current head.
 
 ## Surprises & discoveries
 
@@ -1212,3 +1227,30 @@ before and after the read. Those checks still do not bind the ACL read to the
 descriptor, so a path substitution between the check and the read remains a
 limitation. The crate no longer contains the unsafe FFI block, and
 `unsafe_code = "forbid"` is restored in the workspace lint table.
+
+Revision 49 (19 December 2026) records the return to the descriptor-bound macOS
+ACL reader at commit `aeb8477`, with the macOS contract now passing on the 15.x
+runner. `src/config_store/macos_acl.rs` calls `acl_get_fd_np` with
+`ACL_TYPE_EXTENDED`, interprets `acl_get_entry` with the macOS contract (`0`
+means an entry is present and `-1` means none or an error), treats `ENOENT` as
+an ACL-free file, fails closed for every other error, and frees the ACL before
+returning. `has_macos_acl` takes the opened `cap_std::fs_utf8::File` and passes
+its borrowed descriptor, so `write_private` checks the temporary replacement
+before writing credentials and the target check is bound to the exact opened
+object; the `exacl` dependency is removed and the scoped `unsafe_code`
+exception is the module's only unsafe block.
+`src/config_store/tests/macos_acl.rs` covers allow and deny target ACLs,
+inherited ACL refusal, an injected ACL-read failure, and a path-swap
+regression. A macOS-only CI job runs that module; it passed on heads `54e0e54`
+and `a84b749`. Clearing or preserving inherited native ACLs instead of refusing
+remains tracked in #305. The same review round also closed the remaining
+correctness and style findings: polling deadlines reject late observations,
+guard refusals require exit status 125 and the session token, workspace alias
+checks run for every attached-cache transfer, absence probes require the
+explicit missing-path diagnostic, create responses are identity-checked before
+rollback can use them, script paths round-trip without truncation, and the
+complete loader applies `[init]` precedence before typed decoding.
+Duplicate-heavy helpers were refactored for CodeScene, and the new head passes
+`make check-fmt`, `make lint`, `make test-workflow-contracts` (127 cases),
+`cs delta origin/main`, hosted `build-test`, hosted `macos-config-tests` and
+the Release dry run.
