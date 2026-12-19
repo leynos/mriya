@@ -6,18 +6,13 @@
 //! before that cleanup runs so formatting survives, and a failure before
 //! formatting leaves the volume `Owned`, so cleanup deletes it.
 
-use std::{
-    fmt::Display,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::{fmt::Display, sync::Arc};
 
-use camino::Utf8PathBuf;
 use finish::InitContext;
 use format::{format_failure_message, format_spawn_failure};
 use guards::{refuse_environment_source, refuse_file_source};
 use helpers::{format_command, volume_name_for_project, volume_size_bytes};
 use mockable::{DefaultEnv, Env};
-use teardown::TeardownOutcome;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -51,7 +46,7 @@ pub use error::{InitConfigError, InitError, InitErrorKind, InitRequestError};
 
 mod outcome;
 
-pub use outcome::{InitRecovery, render_init_recovery};
+pub use outcome::{InitCancelState, InitCancellation, InitNote, InitRecovery, InitWarning};
 
 mod request;
 pub use request::{InitRequest, InitRequestInputs, VolumeIdSource};
@@ -62,15 +57,32 @@ mod teardown;
 
 mod work;
 
+/// Domain identifier for the configuration file initialization updated.
+///
+/// The presentation layer maps this location to a path when it prints the
+/// outcome; the domain never carries a filesystem path type.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfigLocation(String);
+
+impl ConfigLocation {
+    /// Creates a configuration location from its textual path.
+    #[must_use]
+    pub fn new(location: impl Into<String>) -> Self { Self(location.into()) }
+
+    /// Returns the location as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
 /// Outcome returned after successfully preparing a cache volume.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitOutcome {
     /// Identifier of the newly created volume.
     pub volume_id: String,
-    /// Configuration file path that was updated.
-    pub config_path: Utf8PathBuf,
+    /// Configuration location that was updated.
+    pub config_path: ConfigLocation,
     /// Non-fatal notes, such as a journal that could not be removed.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<InitWarning>,
 }
 
 /// Why the initialization steps stopped.
@@ -337,9 +349,10 @@ where
         networking: &InstanceNetworking,
         volume_id: &str,
     ) -> Result<(), InitError<B::Error>> {
+        let device = self.backend.device_ref(volume_id);
         let output = self
             .syncer
-            .run_remote_raw_with_env(networking, &format_command(volume_id), self.env.as_ref())
+            .run_remote_raw_with_env(networking, &format_command(&device), self.env.as_ref())
             .map_err(|err| {
                 let failure = format_spawn_failure(err);
                 InitError::Format {
@@ -357,43 +370,6 @@ where
             source: None,
         })
     }
-}
-
-/// Takes the completed outcome the success teardown stored.
-///
-/// The scope's success path always runs the success teardown, which stores the
-/// outcome before returning; a missing value means the policy and the scope
-/// disagreed, and that is reported rather than panicking.
-fn take_completed<BackendError>(
-    outcome: &Mutex<TeardownOutcome>,
-) -> Result<InitOutcome, InitError<BackendError>>
-where
-    BackendError: std::error::Error + 'static,
-{
-    let completed = outcome
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .completed
-        .take();
-    completed.ok_or_else(|| {
-        InitError::Ledger(String::from(
-            "the init scope completed without a teardown outcome",
-        ))
-    })
-}
-
-/// Takes the cleanup outcome the failure teardown stored.
-///
-/// A resolved work failure always runs the failure teardown. If it somehow did
-/// not, the interrupted outcome is the safe report: it claims no verification
-/// and keeps the journal's recovery guidance.
-fn take_cleanup_outcome(outcome: &Mutex<TeardownOutcome>) -> CleanupOutcome {
-    outcome
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .cleanup
-        .take()
-        .unwrap_or(CleanupOutcome::Interrupted)
 }
 
 #[cfg(test)]

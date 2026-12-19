@@ -20,7 +20,7 @@ use crate::{
     scaleway::{
         ScalewayBackend,
         ScalewayBackendError,
-        lifecycle::{CreatedInstance, CreatedServer},
+        lifecycle::{CreatedInstance, CreatedServer, cache_family::resolve_cache_family},
     },
 };
 
@@ -215,9 +215,7 @@ async fn an_sbs_cache_reported_by_both_apis_resolves_to_block(
     ];
 
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
-        backend
-            .resolve_cache_family("vol-cache", "zone", "proj")
-            .await
+        resolve_cache_family(backend, "vol-cache", "zone", "proj").await
     })
     .await?;
 

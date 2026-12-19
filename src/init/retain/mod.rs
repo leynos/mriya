@@ -18,13 +18,16 @@ use std::fmt::Display;
 
 use super::{
     CleanupOutcome,
+    ConfigLocation,
+    InitCancellation,
     InitError,
+    InitNote,
     InitOrchestrator,
     InitOutcome,
     InitRecovery,
+    InitWarning,
     failure::after_volume,
     finish::InitContext,
-    outcome::{render_init_recovery, retained_note},
 };
 use crate::{
     backend::Backend,
@@ -71,7 +74,7 @@ fn incomplete_cleanup_note(
     context: &InitContext<'_>,
     volume: &VolumeHandle,
     stop: CleanupStop,
-) -> (String, Option<CleanupFailure>) {
+) -> (InitNote, Option<CleanupFailure>) {
     let persisted = context
         .ledger
         .promote(
@@ -80,40 +83,18 @@ fn incomplete_cleanup_note(
             Disposition::Retained,
         )
         .is_ok();
-    // Helper cleanup is unresolved on this path, so the journal is never
-    // removed: it is the only durable record of the helpers that still need
-    // replaying. Removing it to protect the formatted volume would trade one
-    // leak for another; keeping it protects both, because recovery preserves a
-    // volume the format marker names.
-    let journal_state = if persisted {
-        // The volume is now durably retained, so a replay cannot delete it. The
-        // journal still stays, because it names the unresolved helpers.
-        String::from("the journal now records the volume as retained")
-    } else {
-        render_init_recovery(&InitRecovery::JournalStillRecordsOwned {
-            journal: context.ledger.journal_path(),
-        })
+    let journal = context.ledger.journal_path();
+    let failure = match stop {
+        CleanupStop::Failed(failure) => Some(failure),
+        CleanupStop::Interrupted => None,
     };
-    let helper_note = render_init_recovery(&InitRecovery::JournalKeptForUnresolvedHelpers {
-        journal: context.ledger.journal_path(),
-    });
-    let (cleanup_note, cleanup_failure) = match stop {
-        CleanupStop::Failed(failure) => (format!("cleanup also failed: {failure}"), Some(failure)),
-        CleanupStop::Interrupted => (
-            render_init_recovery(&InitRecovery::CleanupInterrupted {
-                retained_volume: None,
-                journal: None,
-            }),
-            None,
-        ),
+    let note = InitNote::IncompleteCleanup {
+        volume_id: volume.id.clone(),
+        failure: failure.clone(),
+        journal_persisted: persisted,
+        journal,
     };
-    (
-        format!(
-            "{retained}; {cleanup_note}; {journal_state}; {helper_note}",
-            retained = retained_note(&volume.id)
-        ),
-        cleanup_failure,
-    )
+    (note, failure)
 }
 
 impl<B, R, W> InitOrchestrator<B, R, W>
@@ -189,34 +170,25 @@ where
         volume: &VolumeHandle,
         error: InitError<B::Error>,
     ) -> InitError<B::Error> {
-        let mut note = format!(
-            "{retained}; {state}",
-            retained = retained_note(&volume.id),
-            state = render_init_recovery(&InitRecovery::JournalRemovedForRetention)
-        );
         match self.cleanup_retained(context).await {
             Ok(warnings) => {
-                if context.ledger.journal_path().is_some()
+                let journal_still_records_owned = if context.ledger.journal_path().is_some()
                     && context.ledger.clear_journal() != Ok(ClearOutcome::Cleared)
                 {
-                    note = format!(
-                        "{retained}; {state}",
-                        retained = retained_note(&volume.id),
-                        state = render_init_recovery(&InitRecovery::JournalStillRecordsOwned {
-                            journal: context.ledger.journal_path(),
-                        })
-                    );
-                }
-                for warning in warnings {
-                    note.push_str("; note: ");
-                    note.push_str(&warning);
-                }
+                    context.ledger.journal_path()
+                } else {
+                    None
+                };
+                let note = InitNote::UnrecordedRetention {
+                    volume_id: volume.id.clone(),
+                    journal_still_records_owned,
+                    warnings,
+                };
                 after_volume(error, volume, note, None)
             }
             Err(stop) => {
-                let (cleanup_note, cleanup_failure) =
-                    incomplete_cleanup_note(context, volume, stop);
-                after_volume(error, volume, cleanup_note, cleanup_failure)
+                let (note, cleanup_failure) = incomplete_cleanup_note(context, volume, stop);
+                after_volume(error, volume, note, cleanup_failure)
             }
         }
     }
@@ -228,10 +200,12 @@ where
     pub(super) async fn cleanup_retained(
         &self,
         context: &InitContext<'_>,
-    ) -> Result<Vec<String>, CleanupStop> {
+    ) -> Result<Vec<InitWarning>, CleanupStop> {
         let mut warnings = Vec::new();
         match self.cleanup(context.ledger, context.cancellation).await {
-            CleanupOutcome::Completed(report) => warnings.extend(report.warnings),
+            CleanupOutcome::Completed(report) => {
+                warnings.extend(report.warnings.into_iter().map(InitWarning::Cleanup));
+            }
             CleanupOutcome::Failed(failure) => return Err(CleanupStop::Failed(failure)),
             CleanupOutcome::Interrupted => return Err(CleanupStop::Interrupted),
         }
@@ -259,16 +233,16 @@ where
             },
             Err(_) => ledger.journal_path(),
         };
+        let written_result = match written {
+            Ok(location) => Ok(ConfigLocation::new(location.into_string())),
+            Err(error) => Err(error.to_string()),
+        };
         InitError::Cancelled {
-            message: format!(
-                "{} received during cleanup; the volume {volume_id} is retained{written}",
-                signal.as_str(),
-                volume_id = volume.id,
-                written = match written {
-                    Ok(path) => format!(" and recorded in {path}"),
-                    Err(error) => format!(", but recording it failed: {error}"),
-                }
-            ),
+            message: Box::new(InitCancellation::RetainedDuringCleanup {
+                signal,
+                volume_id: volume.id.clone(),
+                written: written_result,
+            }),
             signal,
             cleanup: None,
             recovery: journal
@@ -282,7 +256,7 @@ where
         &self,
         context: &InitContext<'_>,
         volume: &VolumeHandle,
-        mut warnings: Vec<String>,
+        mut warnings: Vec<InitWarning>,
     ) -> Result<InitOutcome, InitError<B::Error>> {
         let InitContext {
             request,
@@ -299,30 +273,28 @@ where
             Ok(config_path) => {
                 match ledger.clear_journal() {
                     Ok(ClearOutcome::Cleared) => {}
-                    Ok(ClearOutcome::KeptUnknownOutcome) => warnings.push(format!(
-                        "an allocation outcome is unknown; kept the recovery journal{note}",
-                        note = ledger
-                            .journal_path()
-                            .map_or_else(String::new, |path| format!(" at {path}"))
-                    )),
-                    Err(error) => warnings.push(format!(
-                        "could not remove the recovery journal{note}: {message}",
-                        note = ledger
-                            .journal_path()
-                            .map_or_else(String::new, |path| format!(" at {path}")),
-                        message = error.message
-                    )),
+                    Ok(ClearOutcome::KeptUnknownOutcome) => {
+                        warnings.push(InitWarning::OutcomeUnknownKept {
+                            journal: ledger.journal_path(),
+                        });
+                    }
+                    Err(error) => warnings.push(InitWarning::JournalRemovalFailed {
+                        journal: ledger.journal_path(),
+                        message: error.message,
+                    }),
                 }
                 Ok(InitOutcome {
                     volume_id: volume.id.clone(),
-                    config_path,
+                    config_path: ConfigLocation::new(config_path.into_string()),
                     warnings,
                 })
             }
             Err(error) => Err(after_volume(
                 InitError::Config(error),
                 volume,
-                retained_note(&volume.id),
+                InitNote::Recovery(InitRecovery::RetainedFormatted {
+                    volume_id: volume.id.clone(),
+                }),
                 None,
             )),
         }

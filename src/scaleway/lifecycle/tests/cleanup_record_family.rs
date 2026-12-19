@@ -17,7 +17,14 @@ use super::{
 };
 use crate::{
     ownership::{AllocationScope, Disposition, ResourceKind, ResourceLedger},
-    scaleway::{ScalewayBackend, ScalewayBackendError, lifecycle::models::ServerModel},
+    scaleway::{
+        ScalewayBackend,
+        ScalewayBackendError,
+        lifecycle::{
+            models::ServerModel,
+            records::{classify_unrecorded, record_server_creation},
+        },
+    },
 };
 
 /// A fresh in-memory ledger scoped to `zone`/`proj`.
@@ -51,8 +58,7 @@ async fn record_with(
     replies: Vec<Reply>,
 ) -> Result<(Result<(), ScalewayBackendError>, Vec<String>)> {
     with_stub(backend, replies, async |stubbed| {
-        stubbed
-            .record_server_creation(server, ledger)
+        record_server_creation(stubbed, server, ledger)
             .await
             .map_err(|error| ScalewayBackendError::Provider {
                 message: error.to_string(),
@@ -178,8 +184,7 @@ async fn classify_with(
     replies: Vec<Reply>,
 ) -> Result<(Result<(), ScalewayBackendError>, Vec<String>)> {
     with_stub(backend, replies, async |stubbed| {
-        stubbed
-            .classify_unrecorded(server, ledger)
+        classify_unrecorded(stubbed, server, ledger)
             .await
             .map_err(|error| ScalewayBackendError::Provider {
                 message: error.to_string(),

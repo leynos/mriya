@@ -8,7 +8,6 @@ mod models;
 
 use self::models::{CreateVolumeRequest, CreateVolumeResponse, ScalewayVolume, VOLUME_TYPE_BLOCK};
 use super::{
-    HTTP_CLIENT,
     api::{Operation, classify_error, request_error},
     create::CreateReply,
 };
@@ -134,7 +133,7 @@ impl ScalewayBackend {
         };
 
         let request_body = self
-            .authorized(HTTP_CLIENT.post(&url))
+            .authorized(self.http_client.post(&url))
             .json(&payload)
             .timeout(super::HTTP_TIMEOUT);
         let call = VolumeCreateCall {

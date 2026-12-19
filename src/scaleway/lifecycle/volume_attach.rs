@@ -229,7 +229,8 @@ impl ScalewayBackend {
             self.instance_api_base, handle.zone, handle.id
         );
 
-        let response = super::HTTP_CLIENT
+        let response = self
+            .http_client
             .patch(&url)
             .header("X-Auth-Token", &self.config.secret_key)
             .json(request)

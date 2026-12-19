@@ -28,6 +28,7 @@ use super::{
     RunInputs,
     RunOrchestrator,
     RunOutcome,
+    RunWarning,
     StepFailure,
     finish::{RunCompletion, finish_success},
 };
@@ -71,7 +72,7 @@ struct RunScopeState {
     /// Networking details readiness reached, when it did.
     networking: Option<InstanceNetworking>,
     /// Notes gathered before cleanup, such as a failed cache release.
-    warnings: Vec<String>,
+    warnings: Vec<super::error::RunWarning>,
 }
 
 /// Locks the scope state, treating a poisoned lock as recoverable.
@@ -99,7 +100,7 @@ where
     /// The verified report, when cleanup completed.
     report: Option<CleanupReport>,
     /// Notes gathered before teardown.
-    warnings: Vec<String>,
+    warnings: Vec<super::error::RunWarning>,
 }
 
 /// Composes a resolved work failure with the cleanup outcome it produced.
@@ -328,7 +329,7 @@ where
     async fn execute_owned_observed(
         &self,
         inputs: RunInputs<'_>,
-    ) -> Result<(ObservedRun, Vec<String>), RunError<B::Error>> {
+    ) -> Result<(ObservedRun, Vec<RunWarning>), RunError<B::Error>> {
         let RunInputs {
             request,
             ledger,

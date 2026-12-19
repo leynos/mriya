@@ -25,6 +25,8 @@ mod cli_commands;
 
 mod cli_state;
 
+mod signal_handlers;
+
 #[cfg(test)]
 mod test_backdoors;
 
@@ -144,7 +146,7 @@ fn main() {
 async fn async_main() -> i32 {
     let cli = Cli::parse();
     let (handle, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
-    if let Err(error) = handle.install_signal_handlers() {
+    if let Err(error) = signal_handlers::install_signal_handlers(&handle) {
         writeln!(
             io::stderr(),
             "warning: signal handlers are unavailable, so Ctrl+C cannot clean up: {error}"

@@ -22,7 +22,12 @@ use crate::{
         cleanup_support::{DetachSet, owned_ids},
         lifecycle::{
             models::{ServerModel, VolumeModel},
-            records::{unrecorded::disposition_of, volume_ref},
+            records::{
+                classify_unrecorded,
+                record_server_creation,
+                unrecorded::disposition_of,
+                volume_ref,
+            },
         },
     },
 };
@@ -62,8 +67,7 @@ async fn a_recorded_disposition_is_not_downgraded(backend_fixture: ScalewayBacke
         )
         .expect("the in-memory ledger persists");
 
-    backend_fixture
-        .classify_unrecorded(&server_with_two_volumes(), &ledger)
+    classify_unrecorded(&backend_fixture, &server_with_two_volumes(), &ledger)
         .await
         .expect("the journal accepts records");
 
@@ -87,8 +91,7 @@ async fn unrecorded_dynamic_ips_are_owned_and_static_ips_borrowed(
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    backend_fixture
-        .classify_unrecorded(&server, &ledger)
+    classify_unrecorded(&backend_fixture, &server, &ledger)
         .await
         .expect("the journal accepts records");
 
@@ -122,8 +125,7 @@ async fn a_server_creation_records_its_server_root_and_addresses(backend_fixture
         r#""public_ips":[{"id":"ip-1","address":"10.0.0.1","dynamic":true}]}"#,
     ));
 
-    backend_fixture
-        .record_server_creation(&server, &ledger)
+    record_server_creation(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory ledger persists");
 
@@ -154,8 +156,7 @@ async fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed(
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    backend_fixture
-        .record_server_creation(&server, &ledger)
+    record_server_creation(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory ledger persists");
 
@@ -188,8 +189,7 @@ async fn a_server_creation_does_not_downgrade_a_recorded_address(backend_fixture
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    backend_fixture
-        .record_server_creation(&server, &ledger)
+    record_server_creation(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory ledger persists");
 

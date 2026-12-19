@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rstest::rstest;
 
-use super::{JournalDir, journal_dir, scope, write_file};
+use super::{JournalDir, journal_dir, journal_in, scope, write_file};
 use crate::ownership::{AllocationScope, AllocationTag, LedgerSink};
 
 #[rstest]
@@ -12,7 +12,8 @@ fn a_persisted_journal_records_its_owner(journal_dir: JournalDir, scope: Allocat
     let tag = AllocationTag::generate();
     let journal = journal_dir
         .store
-        .handle(&tag, &crate::recovery::AmbientIdentity);
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let ledger = crate::ownership::ResourceLedger::with_tag(
         scope,
         tag,
@@ -26,17 +27,14 @@ fn a_persisted_journal_records_its_owner(journal_dir: JournalDir, scope: Allocat
         .store
         .load(journal.path())
         .expect("the journal must load");
-    match (crate::recovery::ProcessIdentity::current(), record.owner) {
-        // Hosts without `/proc` cannot identify an owner; the journal is then
-        // ownerless, which recovery refuses to replay without `--force`.
-        (None, None) => {}
-        (Some(current), Some(owner)) => {
+    let current =
+        crate::recovery::ProcessIdentity::current().expect("the identity is readable on this host");
+    match record.owner {
+        Some(owner) => {
             assert_eq!(owner, current);
             assert!(owner.is_alive(), "the current process is alive");
         }
-        (expected, actual) => {
-            panic!("owner availability must match: expected {expected:?}, got {actual:?}");
-        }
+        None => panic!("the journal must record the current owner"),
     }
 }
 
@@ -79,7 +77,8 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
     let tag = AllocationTag::generate();
     let journal = journal_dir
         .store
-        .handle(&tag, &crate::recovery::AmbientIdentity);
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let record = crate::recovery::JournalRecord {
         version: crate::recovery::JOURNAL_VERSION,
         allocation: tag.into(),
@@ -117,7 +116,8 @@ fn an_abandoned_claim_is_reclaimed(
     let tag = AllocationTag::generate();
     let journal = journal_dir
         .store
-        .handle(&tag, &crate::recovery::AmbientIdentity);
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let ledger = crate::ownership::ResourceLedger::with_tag(
         scope,
         tag,
@@ -148,4 +148,92 @@ fn an_abandoned_claim_is_reclaimed(
         return Err(String::from("a dead owner's claim must be reclaimable"));
     }
     Ok(())
+}
+
+/// Identity source whose read fails with a chosen error class.
+struct FailedIdentity(crate::recovery::IdentityReadError);
+
+impl crate::recovery::IdentitySource for FailedIdentity {
+    fn current(
+        &self,
+    ) -> Result<crate::recovery::ProcessIdentity, crate::recovery::IdentityReadError> {
+        match &self.0 {
+            crate::recovery::IdentityReadError::ProcUnavailable { source } => {
+                Err(crate::recovery::IdentityReadError::ProcUnavailable {
+                    source: std::io::Error::new(source.kind(), source.to_string()),
+                })
+            }
+            crate::recovery::IdentityReadError::EntryMissing { pid } => {
+                Err(crate::recovery::IdentityReadError::EntryMissing { pid: *pid })
+            }
+            crate::recovery::IdentityReadError::EntryUnreadable { pid, source } => {
+                Err(crate::recovery::IdentityReadError::EntryUnreadable {
+                    pid: *pid,
+                    source: std::io::Error::new(source.kind(), source.to_string()),
+                })
+            }
+            crate::recovery::IdentityReadError::StartTimeUnreadable { pid } => {
+                Err(crate::recovery::IdentityReadError::StartTimeUnreadable { pid: *pid })
+            }
+        }
+    }
+}
+
+#[rstest]
+fn a_failed_identity_read_is_reported_by_handle(journal_dir: JournalDir) {
+    let identity = FailedIdentity(crate::recovery::IdentityReadError::EntryUnreadable {
+        pid: std::process::id(),
+        source: std::io::Error::other("denied"),
+    });
+    let error = journal_dir
+        .store
+        .handle(&AllocationTag::generate(), &identity)
+        .expect_err("an unreadable owner must fail the handle");
+    assert!(
+        matches!(error, crate::recovery::JournalError::Identity(_)),
+        "{error:?}"
+    );
+}
+
+#[rstest]
+fn an_unavailable_proc_records_an_ownerless_journal(
+    journal_dir: JournalDir,
+    scope: AllocationScope,
+) {
+    let identity = FailedIdentity(crate::recovery::IdentityReadError::ProcUnavailable {
+        source: std::io::Error::from(std::io::ErrorKind::NotFound),
+    });
+    let tag = AllocationTag::generate();
+    let journal = journal_dir
+        .store
+        .handle(&tag, &identity)
+        .expect("an unavailable proc filesystem records no owner");
+    let ledger = crate::ownership::ResourceLedger::with_tag(
+        scope,
+        tag,
+        Some(Arc::new(journal.clone()) as Arc<dyn LedgerSink>),
+    );
+    ledger
+        .persist_initial()
+        .expect("the initial journal must persist");
+    let record = journal_dir
+        .store
+        .load(journal.path())
+        .expect("the journal must load");
+    assert!(record.owner.is_none(), "the journal must be ownerless");
+}
+
+#[rstest]
+fn a_failed_identity_read_is_reported_by_claim(journal_dir: JournalDir) -> Result<(), String> {
+    let journal = journal_in(&journal_dir)?;
+    let identity = FailedIdentity(crate::recovery::IdentityReadError::StartTimeUnreadable {
+        pid: std::process::id(),
+    });
+    let result = journal_dir.store.claim(journal.path(), &identity);
+    match result {
+        Err(crate::recovery::JournalError::Identity(_)) => Ok(()),
+        other => Err(format!(
+            "claim must surface the identity failure: {other:?}"
+        )),
+    }
 }

@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn a_live_owner_is_skipped_even_with_force() {
-        let Some(owner) = ProcessIdentity::current() else {
+        let Ok(owner) = ProcessIdentity::current() else {
             // A host without /proc cannot identify any owner; the ownerless
             // cases above cover the policy that applies there.
             return;

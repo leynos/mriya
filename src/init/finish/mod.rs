@@ -6,24 +6,25 @@
 //! identifier. Each outcome keeps the primary failure and reports what happened
 //! to the volume.
 
-use std::fmt::{Display, Write as _};
+use std::fmt::Display;
 
 use super::{
     CleanupOutcome,
+    InitCancelState,
+    InitCancellation,
     InitError,
+    InitNote,
     InitOrchestrator,
     InitOutcome,
-    InitRecovery,
     InitRequest,
+    InitWarning,
     failure::{after_unknown_volume, after_volume},
     outcome::{
         clear_journal,
-        interrupted_note,
-        journal_residue_note,
+        interrupted_recovery,
+        journal_residue,
         recovery_hint,
-        render_init_recovery,
-        retained_note,
-        retained_volume_note,
+        retained_volume_recovery,
     },
     retain::CleanupStop,
 };
@@ -74,10 +75,10 @@ where
         let warnings = match self.cleanup_retained(context).await {
             Ok(warnings) => warnings,
             Err(CleanupStop::Failed(failure)) => {
-                let note = format!(
-                    "{retained}; cleanup could not verify it: {failure}",
-                    retained = retained_note(&volume.id)
-                );
+                let note = InitNote::RetainedCleanupUnverified {
+                    volume_id: volume.id.clone(),
+                    failure: failure.clone(),
+                };
                 return Err(after_volume(
                     InitError::Cleanup(failure.clone()),
                     volume,
@@ -89,7 +90,7 @@ where
                 return Err(after_volume(
                     InitError::Cleanup(CleanupFailure::new()),
                     volume,
-                    interrupted_note(ledger, Some(&volume.id)),
+                    InitNote::Recovery(interrupted_recovery(ledger, Some(&volume.id))),
                     None,
                 ));
             }
@@ -164,29 +165,32 @@ where
             // unless the unknown-outcome flag, a retained volume, or a
             // removal failure keeps it. That residue must reach the
             // operator: recovery needs the tag to reconcile the provider.
-            let residue = journal_residue_note(ledger, configured);
-            if residue.is_empty() && report.warnings.is_empty() {
+            let residue = journal_residue(ledger, configured);
+            if residue.is_none() && report.warnings.is_empty() {
                 return InitError::Volume(primary);
             }
             after_unknown_volume(
                 primary,
                 ledger,
-                format!(
-                    "the allocation was cleaned up{residue}{warnings}",
-                    warnings = warnings_note(&report.warnings)
-                ),
+                InitNote::AllocationCleanedUp {
+                    residue,
+                    warnings: report_warnings(&report.warnings),
+                },
                 None,
             )
         }
-        CleanupOutcome::Failed(failure) => after_unknown_volume(
+        CleanupOutcome::Failed(failure) => {
+            let note = InitNote::AllocationMayRemain {
+                failure: failure.clone(),
+            };
+            after_unknown_volume(primary, ledger, note, Some(failure))
+        }
+        CleanupOutcome::Interrupted => after_unknown_volume(
             primary,
             ledger,
-            format!("cleanup failed and the allocation may remain: {failure}"),
-            Some(failure),
+            InitNote::Recovery(interrupted_recovery(ledger, None)),
+            None,
         ),
-        CleanupOutcome::Interrupted => {
-            after_unknown_volume(primary, ledger, interrupted_note(ledger, None), None)
-        }
     }
 }
 
@@ -210,46 +214,46 @@ where
             // format marker was set needs its journal until configuration
             // names it; anything else cleanup verified deleted leaves no
             // residue.
-            let residue = journal_residue_note(ledger, request.configured_volume_id());
+            let residue = journal_residue(ledger, request.configured_volume_id());
+            let warnings = report_warnings(&report.warnings);
             // A work failure after the format marker was set promotes the
             // volume to retained before cleanup runs, so cleanup verifies it
             // as preserved rather than deleting it. The note must say which
             // happened.
             let note = if retained_volume_id(ledger, volume).is_some() {
-                retained_note(&volume.id)
+                InitNote::VolumeRetained {
+                    volume_id: volume.id.clone(),
+                    residue,
+                    warnings,
+                }
             } else {
-                format!(
-                    "the new volume {volume_id} in zone {zone} was deleted",
-                    volume_id = volume.id,
-                    zone = volume.zone
-                )
+                InitNote::VolumeDeleted {
+                    volume_id: volume.id.clone(),
+                    zone: volume.zone.clone(),
+                    residue,
+                    warnings,
+                }
             };
             // Keep the completed cleanup's warnings on this path too, so a
             // work failure that is not the cleanup's own cause still carries
             // every cleanup diagnostic.
-            after_volume(
-                primary,
-                volume,
-                format!(
-                    "{note}{residue}{warnings}",
-                    warnings = warnings_note(&report.warnings)
-                ),
-                None,
-            )
+            after_volume(primary, volume, note, None)
         }
         CleanupOutcome::Failed(failure) => {
-            let note = format!(
-                "cleanup failed, so the new volume {volume_id} in zone {zone} may remain: \
-                 {failure}",
-                volume_id = volume.id,
-                zone = volume.zone
-            );
+            let note = InitNote::VolumeMayRemain {
+                volume_id: volume.id.clone(),
+                zone: volume.zone.clone(),
+                failure: failure.clone(),
+            };
             after_volume(primary, volume, note, Some(failure))
         }
         CleanupOutcome::Interrupted => after_volume(
             primary,
             volume,
-            interrupted_note(ledger, retained_volume_id(ledger, volume)),
+            InitNote::Recovery(interrupted_recovery(
+                ledger,
+                retained_volume_id(ledger, volume),
+            )),
             None,
         ),
     }
@@ -279,55 +283,45 @@ where
     let signal = cancellation.signal().unwrap_or(Signal::Interrupt);
     let mut recovery = recovery_hint(ledger);
     let mut cleanup_failure = None;
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<InitWarning> = Vec::new();
     let state = match outcome {
         CleanupOutcome::Completed(report) => {
-            warnings.extend(report.warnings);
+            warnings.extend(report.warnings.into_iter().map(InitWarning::Cleanup));
             // Owned resources are gone, so a journal with nothing left to
             // recover must not keep warning the operator. A retained volume
             // configuration does not name still needs its journal.
             recovery = clear_journal(ledger, request.configured_volume_id(), &mut warnings);
-            if recovery.is_some() {
-                String::from(
-                    "cleanup verified the provisioned resources, but the recovery journal was kept",
-                )
-            } else {
-                String::from("provisioned resources were cleaned up")
+            InitCancelState::CleanedUp {
+                journal_kept: recovery.is_some(),
             }
         }
         CleanupOutcome::Failed(failure) => {
-            let message = format!("ownership-aware cleanup did not complete: {failure}");
-            cleanup_failure = Some(Box::new(failure));
-            message
+            cleanup_failure = Some(Box::new(failure.clone()));
+            InitCancelState::CleanupFailed(failure)
         }
         CleanupOutcome::Interrupted => {
             recovery = recovery_hint(ledger);
-            let state = InitRecovery::CleanupInterruptedAfterSweep {
+            InitCancelState::Interrupted {
                 journal: ledger.journal_path(),
-            };
-            render_init_recovery(&state)
+            }
         }
     };
     InitError::Cancelled {
-        message: format!(
-            "{signal_name} received; {state}{retained}{warnings}",
-            signal_name = signal.as_str(),
-            retained = retained_volume_note(ledger),
-            warnings = warnings_note(&warnings)
-        ),
+        message: Box::new(InitCancellation::AfterCleanup {
+            signal,
+            state,
+            retained: retained_volume_recovery(ledger),
+            warnings,
+        }),
         signal,
         cleanup: cleanup_failure,
         recovery,
     }
 }
 
-/// Renders collected cleanup warnings as diagnostic suffixes.
-fn warnings_note(warnings: &[String]) -> String {
-    warnings.iter().fold(String::new(), |mut notes, warning| {
-        // Writing into a `String` cannot fail.
-        let _written = write!(notes, "; note: {warning}");
-        notes
-    })
+/// Maps cleanup report warnings into typed init warnings.
+fn report_warnings(warnings: &[String]) -> Vec<InitWarning> {
+    warnings.iter().cloned().map(InitWarning::Cleanup).collect()
 }
 
 #[cfg(test)]

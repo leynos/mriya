@@ -14,7 +14,7 @@
 //! the same marker. The cleanup outcome is recorded for the caller, which
 //! composes the primary failure with any residue.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use super::{CleanupOutcome, InitError, InitOrchestrator, InitOutcome, finish::InitContext};
 use crate::{
@@ -125,6 +125,43 @@ where
             }
         }
     }
+}
+
+/// Takes the completed outcome the success teardown stored.
+///
+/// The scope's success path always runs the success teardown, which stores the
+/// outcome before returning; a missing value means the policy and the scope
+/// disagreed, and that is reported rather than panicking.
+pub(super) fn take_completed<BackendError>(
+    outcome: &Mutex<TeardownOutcome>,
+) -> Result<InitOutcome, InitError<BackendError>>
+where
+    BackendError: std::error::Error + 'static,
+{
+    let completed = outcome
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .completed
+        .take();
+    completed.ok_or_else(|| {
+        InitError::Ledger(String::from(
+            "the init scope completed without a teardown outcome",
+        ))
+    })
+}
+
+/// Takes the cleanup outcome the failure teardown stored.
+///
+/// A resolved work failure always runs the failure teardown. If it somehow did
+/// not, the interrupted outcome is the safe report: it claims no verification
+/// and keeps the journal's recovery guidance.
+pub(super) fn take_cleanup_outcome(outcome: &Mutex<TeardownOutcome>) -> CleanupOutcome {
+    outcome
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .cleanup
+        .take()
+        .unwrap_or(CleanupOutcome::Interrupted)
 }
 
 #[cfg(test)]

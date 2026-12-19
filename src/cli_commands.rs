@@ -109,7 +109,7 @@ pub(crate) async fn run_command(
 }
 
 /// Writes each non-fatal note to standard error.
-fn report_warnings(warnings: &[String]) {
+fn report_warnings<T: std::fmt::Display>(warnings: &[T]) {
     let mut stderr = io::stderr();
     for warning in warnings {
         writeln!(stderr, "warning: {warning}").ok();
@@ -192,7 +192,7 @@ pub(crate) async fn init_command(
         io::stdout(),
         "created cache volume {} and updated {}",
         outcome.volume_id,
-        outcome.config_path
+        outcome.config_path.as_str()
     )
     .ok();
 

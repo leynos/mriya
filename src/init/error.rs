@@ -2,6 +2,7 @@
 
 use thiserror::Error;
 
+use super::{InitCancellation, InitNote};
 use crate::{
     cancel::Signal,
     cleanup::CleanupFailure,
@@ -189,9 +190,8 @@ where
         volume_id: String,
         /// Zone that holds the volume.
         zone: String,
-        /// What happened to the volume, including configuration instructions
-        /// when it was retained.
-        note: String,
+        /// Typed note describing what happened to the volume.
+        note: Box<InitNote>,
         /// Typed cleanup failure, when cleanup could not verify its
         /// postconditions.
         cleanup: Option<Box<CleanupFailure>>,
@@ -199,8 +199,8 @@ where
     /// Raised when a signal interrupted initialization.
     #[error("{message}")]
     Cancelled {
-        /// Description naming the signal, the cleanup outcome and the journal.
-        message: String,
+        /// Typed message naming the signal, the cleanup outcome and the journal.
+        message: Box<InitCancellation>,
         /// Signal that requested cancellation.
         signal: Signal,
         /// Typed cleanup failure, when cleanup could not verify its

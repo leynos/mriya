@@ -26,14 +26,7 @@ mod phases;
 mod support;
 
 pub use cancel_error::RunCancellation;
-pub use error::{
-    RunCleanupFailure,
-    RunError,
-    RunOutcome,
-    render_interrupted_cleanup,
-    render_kept_journal,
-    render_unknown_outcome_recovery,
-};
+pub use error::{RunCleanupFailure, RunError, RunOutcome, RunWarning};
 use support::remote_status_detail;
 
 use crate::{
@@ -339,7 +332,7 @@ where
         &self,
         request: &InstanceRequest,
         networking: Option<&InstanceNetworking>,
-    ) -> Vec<String> {
+    ) -> Vec<RunWarning> {
         if request.volume_id.is_none() {
             return Vec::new();
         }
@@ -362,13 +355,14 @@ where
             .run_remote_raw_until_with_env(ready, &call, self.env.as_ref())
         {
             Ok(output) if output.exit_code == Some(0) => Vec::new(),
-            Ok(output) => vec![format!(
-                "could not release the cache volume at {mount_path}: {detail}",
-                detail = remote_status_detail(&output)
-            )],
-            Err(error) => vec![format!(
-                "could not release the cache volume at {mount_path}: {error}"
-            )],
+            Ok(output) => vec![RunWarning::CacheRelease {
+                mount_path: mount_path.clone(),
+                detail: remote_status_detail(&output),
+            }],
+            Err(error) => vec![RunWarning::CacheRelease {
+                mount_path: mount_path.clone(),
+                detail: error.to_string(),
+            }],
         }
     }
 }

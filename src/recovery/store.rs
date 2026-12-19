@@ -20,11 +20,13 @@ use cap_std::{
 use super::{
     APP_DIR,
     HOME_ENV,
+    IdentityReadError,
     IdentitySource,
     JOURNAL_EXTENSION,
     JOURNAL_VERSION,
     JournalError,
     JournalRecord,
+    ProcessIdentity,
     RUNS_DIR,
     STATE_DIR_ENV,
     XDG_STATE_HOME_ENV,
@@ -119,12 +121,20 @@ impl JournalStore {
     ///
     /// The owner is read through `identity`, so the caller decides whether the
     /// record describes the current process or a fixed test identity.
-    #[must_use]
-    pub fn handle(&self, tag: &AllocationTag, identity: &dyn IdentitySource) -> RecoveryJournal {
-        RecoveryJournal {
+    /// # Errors
+    ///
+    /// Returns [`JournalError::Identity`] when the current process entry
+    /// exists but cannot be read; a host without `/proc` records no owner.
+    pub fn handle(
+        &self,
+        tag: &AllocationTag,
+        identity: &dyn IdentitySource,
+    ) -> Result<RecoveryJournal, JournalError> {
+        let owner = read_owner(identity)?;
+        Ok(RecoveryJournal {
             path: self.journal_path(tag),
-            owner: identity.current(),
-        }
+            owner,
+        })
     }
 
     /// Lists every journal file, sorted, treating a missing directory as none.
@@ -217,9 +227,10 @@ impl JournalStore {
         identity: &dyn IdentitySource,
     ) -> Result<(JournalRecord, Arc<dyn LedgerSink>), JournalError> {
         let record = self.load(path)?;
+        let owner = read_owner(identity)?;
         let journal: Arc<dyn LedgerSink> = Arc::new(RecoveryJournal {
             path: path.to_path_buf(),
-            owner: identity.current(),
+            owner,
         });
         Ok((record, journal))
     }
@@ -246,6 +257,19 @@ impl JournalStore {
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(JournalError::io(path, &err)),
         }
+    }
+}
+
+/// Reads the writer's owner, keeping an unsupported platform ownerless.
+///
+/// A host without `/proc` cannot identify any process and records no owner;
+/// an entry that exists but cannot be read or parsed remains an error so a
+/// real ownership problem is never hidden as ownerless.
+fn read_owner(identity: &dyn IdentitySource) -> Result<Option<ProcessIdentity>, JournalError> {
+    match identity.current() {
+        Ok(owner) => Ok(Some(owner)),
+        Err(IdentityReadError::ProcUnavailable { .. }) => Ok(None),
+        Err(error) => Err(JournalError::Identity(error)),
     }
 }
 

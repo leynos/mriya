@@ -279,10 +279,13 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         &self,
         path: &Utf8Path,
     ) -> Result<(AllocationTag, ResourceLedger, Vec<String>), ReplayOutcome> {
-        let Ok((record, sink)) = self.store.open(path, self.identity) else {
-            return Err(ReplayOutcome::Kept(String::from(
-                "the journal could not be opened",
-            )));
+        let (record, sink) = match self.store.open(path, self.identity) {
+            Ok(opened) => opened,
+            Err(error) => {
+                return Err(ReplayOutcome::Kept(format!(
+                    "the journal could not be opened: {error}"
+                )));
+            }
         };
         let tag: AllocationTag = record.allocation.clone().into();
         let ledger = match record.restore_ledger(sink) {

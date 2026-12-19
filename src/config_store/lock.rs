@@ -42,6 +42,13 @@ pub struct VolumeConfigLock {
     /// call the platform lock would bypass the capability-based filesystem
     /// policy. The Windows path clones it inside a `#[cfg(windows)]` function.
     _file: File,
+    /// The standard handle that actually holds the Windows lock.
+    ///
+    /// Closing this handle releases the `LockFileEx` lock, so it must live as
+    /// long as the guard; dropping the temporary clone at the end of
+    /// acquisition would release the lock immediately.
+    #[cfg(windows)]
+    _locked: std::fs::File,
 }
 
 impl ConfigStore {
@@ -96,8 +103,19 @@ impl VolumeConfigLock {
                 path: lock_path.clone(),
                 message: error.to_string(),
             })?;
-        lock_exclusively(&file, &lock_path)?;
-        Ok(Self { _file: file })
+        #[cfg(unix)]
+        {
+            lock_exclusively(&file, &lock_path)?;
+            Ok(Self { _file: file })
+        }
+        #[cfg(windows)]
+        {
+            let locked = lock_exclusively(&file, &lock_path)?;
+            Ok(Self {
+                _file: file,
+                _locked: locked,
+            })
+        }
     }
 }
 
@@ -115,19 +133,26 @@ fn lock_exclusively(file: &File, path: &Utf8Path) -> Result<(), ConfigStoreError
     })
 }
 
-/// Takes the exclusive platform lock on `file` for Windows.
+/// Takes the exclusive platform lock on `file` for Windows and returns the
+/// handle that holds it.
 ///
-/// The standard library's exclusive lock is `LockFileEx` on Windows. Only a
-/// clone is converted, so the capability handle kept by the guard still owns
-/// the file and the converted handle is dropped at the end of this call; the
-/// lock belongs to the underlying file object, not to the clone.
+/// The standard library's exclusive lock is `LockFileEx` on Windows. A clone
+/// is converted to a standard handle and the guard keeps it: closing the
+/// handle releases the lock, so returning only `()` would drop the guard's
+/// hold immediately. The capability handle is kept alongside it so the
+/// original open handle also remains governed by the directory capability.
 #[cfg(windows)]
-fn lock_exclusively(file: &File, path: &Utf8Path) -> Result<(), ConfigStoreError> {
-    file.try_clone()
-        .and_then(|clone| Ok(clone.into_std()))
-        .and_then(|owned| owned.lock())
+fn lock_exclusively(file: &File, path: &Utf8Path) -> Result<std::fs::File, ConfigStoreError> {
+    let owned = file
+        .try_clone()
+        .map(|clone| clone.into_std())
         .map_err(|error| ConfigStoreError::Io {
             path: path.to_path_buf(),
             message: error.to_string(),
-        })
+        })?;
+    owned.lock().map_err(|error| ConfigStoreError::Io {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    Ok(owned)
 }

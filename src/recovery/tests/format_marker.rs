@@ -27,7 +27,8 @@ fn the_format_marker_volume_round_trips_through_the_journal(
     let tag = AllocationTag::generate();
     let journal = journal_dir
         .store
-        .handle(&tag, &crate::recovery::AmbientIdentity);
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let ledger = ResourceLedger::with_tag(
         scope,
         tag,

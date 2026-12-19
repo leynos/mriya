@@ -21,7 +21,7 @@ false positive that cannot be fixed at source. This attribute is the only
 sanctioned workaround: do not hand-write `#[allow]` or `#[expect]` for it.
 Place it immediately above `#[fixture]`, and only on a fixture that triggers
 the diagnostic. `crates/mriya-test-macros/src/lib.rs` is copied verbatim from
-`leynos/weaver` (`crates/weaver-test-macros/src/lib.rs`, last changed in commit
+`leynos/weaver` (its `crates/weaver-test-macros` crate, last changed in commit
 `cc9397eec1921dbfef951bcf4c9f650915c7f4b9`); do not edit it.
 
 The root crate lists the macro crate as a path-only dev-dependency, which
@@ -248,10 +248,12 @@ full server response type: the model requires only the fields the lifecycle
 reads, keeps volume entries as raw JSON until one is selected, and tolerates a
 missing volume `name` or a null size. They also cover the authentication
 header, query parameters, pagination, and provider error handling. A loopback
-SSH listener covers readiness through the SSH check. The shared HTTP client
-applies a 30-second per-request timeout to these calls; the SDK's own helpers
-apply none, so a detachment read that stays on the SDK could wait indefinitely.
-The base URL is an internal test seam, not a user configuration option.
+SSH listener covers readiness through the SSH check. Each backend holds an
+injected `reqwest::Client` (set by `ScalewayBackend::with_http_client`); the
+default client applies a 30-second per-request timeout to these calls, while
+the SDK's own helpers apply none, so a detachment read that stays on the SDK
+could wait indefinitely. The base URL and client are internal test seams, not
+user configuration options.
 
 Configured user-data is uploaded after creation and before cache attachment and
 power-on. A rejected upload on a create response that is already `stopped`
@@ -349,16 +351,17 @@ third is a blocking boundary: flipping `read == 0` to `read != 0` stops the
 forwarder breaking at end of file, so a pipe that stays at end of file answers
 zero for ever and the spawned thread spins while holding the process stdout
 lock. Its join is unbounded, and the real-subprocess tests in
-`src/sync/tests/streaming.rs` legitimately reach end of file, so the run hangs
-until cargo-mutants records `TIMEOUT` rather than `CAUGHT`. A bounded wait
-cannot turn that into `CAUGHT`, because the spinning thread holds the lock the
-wait would need to report through. The intended behaviour is covered directly
-instead, by the controlled-reader tests in `src/sync/types/tests.rs`: their
-read after end of file fails, so a flipped check reports a `Spawn` error when
-end of file is immediate, or breaks on the first non-zero read and returns an
-empty capture for a payload. Both assertions fail promptly instead of hanging.
-Production keeps the plain zero-byte break and adds no read guard, because a
-zero-byte read is legitimate end of file, not a fault to bound.
+`src/sync/tests/streaming/mod.rs` legitimately reach end of file, so the run
+hangs until cargo-mutants records `TIMEOUT` rather than `CAUGHT`. A bounded
+wait cannot turn that into `CAUGHT`, because the spinning thread holds the lock
+the wait would need to report through. The intended behaviour is covered
+directly instead, by the controlled-reader tests in
+`src/sync/types/tests/mod.rs`: their read after end of file fails, so a flipped
+check reports a `Spawn` error when end of file is immediate, or breaks on the
+first non-zero read and returns an empty capture for a payload. Both assertions
+fail promptly instead of hanging. Production keeps the plain zero-byte break
+and adds no read guard, because a zero-byte read is legitimate end of file, not
+a fault to bound.
 
 An exclusion for a blocking boundary is accepted only with both halves: a hang
 that no bounded wait can convert into a catch, and direct non-hanging coverage
@@ -757,8 +760,9 @@ distinct boundary, and each publishes only what its parent needs:
     and fails if one appears, so a raw call added beside the guarded path is
     caught without being run. It reads source text only. It is a tripwire, not
     a proof: a program name assembled at run time would pass it. Its allow list
-    names `src/sync/tests/streaming.rs`, whose `kill -0` liveness probe
-    delivers no signal.
+    is empty: the former `kill -0` probe is gone, and
+    `src/sync/tests/streaming/mod.rs` now reads `/proc/<pid>/stat` through
+    `process_is_alive` instead of sending any signal.
   - `src/sync/types/process/signal_tests.rs` drives `stop_tree`, which
     `kill_tree` delegates to, with a real `sleep` child and a recording
     signaller, and `stop_group` directly. The crate's own unit tests cover
@@ -779,8 +783,10 @@ distinct boundary, and each publishes only what its parent needs:
   library tests and a caller with no signal handling. `CancelHandle` is the
   write side: `channel` allocates a process-unique operation scope and returns
   the handle with one read side, `cancellation` subscribes another, `cancel`
-  publishes a `Signal`, and `install_signal_handlers` wires `SIGINT` and
-  `SIGTERM` on Unix and returns `Unsupported` elsewhere.
+  publishes a `Signal`. Installing `SIGINT` and `SIGTERM` handlers belongs to
+  the CLI adapter: `src/signal_handlers.rs` owns `install_signal_handlers`,
+  which wires the listeners on Unix and returns `Unsupported` elsewhere, so the
+  domain `cancel` module carries no `tokio::signal` dependency.
   `until_cancelled(future, cancellation)` races a future against the channel
   and drops it when cancellation wins, so a signal can interrupt an awaited
   provider call between request and response; it checks cancellation first, so
@@ -895,13 +901,14 @@ distinct boundary, and each publishes only what its parent needs:
   later sweep. The module adds no crate-root surface beyond `Janitor::sweep`;
   its helpers stay `pub(super)`.
 
-- `src/sync/registry.rs` holds the process-wide registry of streaming children;
-  `kill_active_children` is re-exported through `sync`, while registration and
-  polling stay `pub(super)`. It is process-wide because signal delivery goes
-  through the cancellation listener, which must reach every child registered
-  for the cancelled operation, whichever layer started it; registration and the
-  cancellation check share one lock, so a sweep cannot run between them and
-  leave a child running.
+- `src/sync/registry/mod.rs` holds the process-wide registry of streaming
+  children; `kill_active_children` is re-exported through `sync`, while
+  registration and polling stay `pub(super)`. `src/sync/registry/wait.rs` owns
+  the wait loop and its exit classification. The registry is process-wide
+  because signal delivery goes through the cancellation listener, which must
+  reach every child registered for the cancelled operation, whichever layer
+  started it; registration and the cancellation check share one lock, so a
+  sweep cannot run between them and leave a child running.
 
 - `src/run/error/mod.rs` holds `RunError` so the orchestrator and its phases
   share one failure vocabulary without any file growing past the line limit.
@@ -978,6 +985,101 @@ distinct boundary, and each publishes only what its parent needs:
   `--rsh` is missing or cannot be decoded, because either is a broken test
   arrangement rather than a production verdict. See
   [the technical design](mriya-technical-design.md) for the design rationale.
+
+- `src/init/work/` owns the init work closure: helper creation, formatting and
+  its cleanup composition. It sits beside the shared provisioned scope so every
+  resolved init outcome runs ownership-aware cleanup once; outcome composition
+  itself stays in `src/init/finish/mod.rs`, and ledger/recovery decisions stay
+  in `src/init/outcome/`.
+
+- `src/init/retain/` owns retaining a formatted volume and recording its
+  identifier in configuration. It promotes the volume to `Retained` before
+  cleanup, decides when the journal can be removed safely after retention, and
+  composes a cancellation that arrives during retention cleanup. Journal
+  removal helpers live in `src/init/outcome/mod.rs`; the ledger owns recorded
+  state, and no cleanup deletion policy lives here.
+
+- `src/init/outcome/` holds the typed init outcome vocabulary:
+  `InitRecovery` in `recovery.rs` and `InitNote`, `InitWarning`,
+  `InitCancellation` and `InitCancelState` in `note.rs`. It re-exports those
+  types through `init` and the crate root and exposes only internal helpers
+  that decide journal removal and build typed reasons. It carries no operator
+  wording; `src/presentation/init/` renders the types, and `src/cli_state/`
+  remains the configuration adapter.
+
+- `src/init/failure.rs` constructs the `AfterVolume` error wrapper for failures
+  after a volume exists. Both constructors share one shape so a caller walking
+  the source chain finds the provider or configuration cause; it re-exports no
+  names and leaves cleanup and retention decisions to `src/init/outcome/` and
+  `src/init/retain/`.
+
+- `src/run/finish/mod.rs` owns cleanup invocation and outcome composition for
+  the run orchestrator: it runs ownership-aware cleanup once through the
+  provisioned scope, clears or keeps the journal, and composes success,
+  step-failure, teardown-failure and cancellation results with typed warnings.
+  Warnings and error types live in `src/run/error/`; presentation wording lives
+  in `src/presentation/run.rs`.
+
+- `src/run/flow/scratch.rs` owns the in-memory ledger and cancellation view
+  used by run entry points without a durable journal. It creates the scope and
+  returns the ledger to the caller, leaving cleanup and composition to
+  `src/run/finish/`.
+
+- `src/scaleway/create_flow.rs` owns the create half of the Scaleway adapter:
+  server creation, user-data upload, attachment, power-on, rollback and the
+  cheap teardown used when a create fails. The trait surface stays in
+  `src/scaleway/backend_impl.rs`, and allocation recording stays in
+  `src/scaleway/lifecycle/records/`.
+
+- `src/scaleway/lifecycle/records/` owns recording provider allocations and
+  classifying unrecorded attachments. Its `persist.rs` submodule persists a
+  create-time allocation from a resolved `CreatedRoot` with no provider calls;
+  `unrecorded.rs` classifies volumes and IPs through the provider-neutral
+  policy in `src/ownership/policy.rs`. The Scaleway adapter translates provider
+  responses, while `src/ownership/` owns the ledger and classification policy.
+
+- `src/scaleway/lifecycle/cache_family.rs` resolves and checks a configured
+  cache volume's storage family before anything is recorded or attached,
+  rejecting an unprovable or contradictory family. It leaves ledger recording to
+  `src/scaleway/lifecycle/records/persist.rs` and cleanup deletion policy to
+  `src/scaleway/cleanup_volumes.rs`.
+
+- `src/scaleway/lifecycle/reconcile_create.rs` reconciles an ambiguous server
+  create by allocation tag: it lists by tag, re-reads the matched server, and
+  records the recovered resources through `src/scaleway/lifecycle/records/`. It
+  leaves journal persistence to `LedgerSink` and cleanup to
+  `src/scaleway/cleanup/`.
+
+- `src/ownership/policy.rs` owns provider-neutral ownership policy for
+  resources a run did not record. It exports the pure classifiers
+  `classify_unrecorded_volume`, `classify_unrecorded_root_without_id` and
+  `classify_unrecorded_ip` (plus `VolumeRole`) through `src/ownership/mod.rs`,
+  returns only `Disposition` values, and performs no I/O. The ledger and
+  recovery decisions remain in `src/ownership/` and `src/recovery/`; adapters
+  reduce provider responses to the facts these classifiers take.
+
+- `src/recovery/journal_dto/` owns the on-disk journal schema in `mod.rs` and
+  `leaves.rs`, with explicit conversion to and from the ownership domain types.
+  `src/recovery/journal_file.rs` owns one journal file's handle, owner identity
+  and atomic write/removal; `src/recovery/store.rs` resolves where journals
+  live. The domain types in `src/ownership/` carry no serde attributes, and
+  recovery decisions stay in `src/recovery/`.
+
+- `src/presentation/` owns operator-facing wording for typed domain outcomes:
+  `init/recovery.rs` renders `InitRecovery`, `init/mod.rs` renders init notes,
+  warnings and cancellations, and `run.rs` renders run cleanup failures,
+  cancellations and warnings plus the `Display` implementations the CLI prints.
+  Domain modules never build these sentences; the CLI adapter calls the types
+  or uses their `Display` implementations.
+
+- `src/scaleway/ports.rs` declares the purpose-shaped Scaleway provider ports:
+  `ProviderReads` for reads, presence checks and bounded waits,
+  `ProviderWrites` for mutations used by cleanup, and `ProviderEvents` for
+  uncertain-allocation notifications. Cleanup, allocation recording and create
+  reconciliation take these ports as generic parameters, so their logic is
+  testable without HTTP; `ScalewayBackend` implements the ports by delegating
+  to its provider operations. The backend also carries an injected
+  `reqwest::Client` at this boundary (`ScalewayBackend::with_http_client`).
 
 ### Boot-volume domain and adapter boundary
 
@@ -1106,7 +1208,7 @@ suppress a lint or to gate the module.
   the unwrap to the calling `#[rstest]`.
 - Only a `#[test]` or `#[rstest]` body unwraps, because a failure there is the
   verdict and carries the test's own line. `run_streaming_script` in
-  `src/sync/tests/streaming.rs` returns the runner's
+  `src/sync/tests/streaming/mod.rs` returns the runner's
   `Result<CommandOutput, SyncError>` unchanged, and each test body unwraps it.
 - An assertion helper is the exception to the shape above. It returns `()` and
   reports a wrong outcome with `panic!`, because there is no error to
@@ -1274,19 +1376,20 @@ by extracting named helpers, never by raising the threshold.
 
 `rustix` (feature `fs`) is a direct dependency for the cross-process advisory
 locks: the volume-configuration lock in `src/config_store/lock.rs` and the
-claim serialization in `src/recovery/claim.rs`. An advisory lock must be taken
-on a `cap_std` capability handle; `std::fs::File::lock` would escape that
-handle to a raw descriptor and bypass the capability-based filesystem policy
-the Whitaker suite enforces. `rustix::fs::flock` takes the lock through the
-handle instead, so the lock stays inside the same policy as every other read
-and write.
+claim serialization in `src/recovery/claim/mod.rs` and its lock helpers in
+`src/recovery/claim/lock.rs`. An advisory lock must be taken on a `cap_std`
+capability handle; `std::fs::File::lock` would escape that handle to a raw
+descriptor and bypass the capability-based filesystem policy the Whitaker suite
+enforces. `rustix::fs::flock` takes the lock through the handle instead, so the
+lock stays inside the same policy as every other read and write.
 
 `rustix::fs::flock` is Unix-only, so each lock is taken through a
 `#[cfg(unix)]` function. Windows clones the capability handle, converts the
 clone to a `std` handle, and takes the standard library's exclusive lock, which
-is `LockFileEx` there; there is no no-op fallback, because an unguarded write
-could race a deletion on that target too. The guard API stays the same either
-way. The decision and its rationale are mirrored in
+is `LockFileEx` there; the guard keeps that converted handle alive because
+closing it would release the lock, and there is no no-op fallback, because an
+unguarded write could race a deletion on that target too. The guard API stays
+the same either way. The decision and its rationale are mirrored in
 [`docs/mriya-technical-design.md`](mriya-technical-design.md).
 
 ### Release identity

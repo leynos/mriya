@@ -12,8 +12,28 @@ use crate::{
     boot_volume::BootVolumePlan,
     cleanup::{CleanupFailure, CleanupReport},
     ownership::{Disposition, PendingCreate, ResourceLedger, ResourceRef},
-    volume::{VolumeBackend, VolumeHandle, VolumeRequest},
+    volume::{DeviceRef, VolumeBackend, VolumeHandle, VolumeRequest},
 };
+
+impl ScalewayBackend {
+    /// Classifies API errors that identify the requested instance type.
+    /// For example, a matching `resource_id` is sufficient even when the
+    /// error's resource is `server`.
+    pub(super) fn is_instance_type_error(
+        api_err: &scaleway_rs::ScalewayApiError,
+        request: &InstanceRequest,
+    ) -> bool {
+        // A former third clause (`etype == "invalid_arguments"` with a
+        // `commercial_type` resource) was subsumed by the first check and
+        // has been removed: whenever it held, the first clause had already
+        // classified the error.
+        matches!(api_err.resource.as_deref(), Some("commercial_type"))
+            || api_err
+                .resource_id
+                .as_deref()
+                .is_some_and(|id| id == request.instance_type)
+    }
+}
 
 impl Backend for ScalewayBackend {
     type Error = ScalewayBackendError;
@@ -129,11 +149,19 @@ impl Backend for ScalewayBackend {
         &'a self,
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
-        Box::pin(async move { self.cleanup_ledger(ledger).await })
+        Box::pin(async move { super::cleanup::cleanup_ledger(self, ledger).await })
     }
 }
 
+/// Guest device path prefix under which Scaleway exposes a Block Storage
+/// volume; the volume identifier completes it.
+const DISK_BY_ID_PREFIX: &str = "/dev/disk/by-id/scsi-0SCW_BSSD_";
+
 impl VolumeBackend for ScalewayBackend {
+    fn device_ref(&self, volume_id: &str) -> DeviceRef {
+        DeviceRef::new(format!("{DISK_BY_ID_PREFIX}{}", volume_id.trim()))
+    }
+
     fn create_volume<'a>(
         &'a self,
         request: &'a VolumeRequest,

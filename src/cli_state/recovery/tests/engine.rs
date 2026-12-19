@@ -185,7 +185,7 @@ async fn a_repeated_cancellation_interrupts_cleanup_and_keeps_the_journal() {
 
 #[tokio::test]
 async fn a_live_owner_is_skipped_and_the_journal_remains() {
-    let Some(owner) = ProcessIdentity::current() else {
+    let Ok(owner) = ProcessIdentity::current() else {
         // A host without /proc cannot record an owner; the ownerless policy is
         // covered elsewhere.
         return;

@@ -1,5 +1,7 @@
 //! Volume lifecycle abstractions for persistent cache storage.
 
+use std::fmt;
+
 use crate::{
     backend::{Backend, BackendFuture},
     ownership::{Disposition, LedgerError, ResourceLedger, ResourceRef},
@@ -110,8 +112,50 @@ impl VolumeHandle {
     }
 }
 
+/// Guest device path under which an attached volume is presented.
+///
+/// The provider adapter constructs the path, keeping vendor device-path
+/// prefixes out of the domain.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceRef(String);
+
+impl DeviceRef {
+    /// Creates a device reference from its guest path.
+    ///
+    /// # Parameters
+    ///
+    /// - `device`: guest-facing device path or identifier.
+    ///
+    /// # Returns
+    ///
+    /// A typed device reference for the format command.
+    #[must_use]
+    pub fn new(device: impl Into<String>) -> Self { Self(device.into()) }
+
+    /// Returns the device path as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+impl fmt::Display for DeviceRef {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// Backend operations required for volume management.
 pub trait VolumeBackend: Backend {
+    /// Returns the guest device path for `volume_id` once attached.
+    ///
+    /// # Parameters
+    ///
+    /// - `volume_id`: provider identifier of the volume to format.
+    ///
+    /// # Returns
+    ///
+    /// The provider-specific device reference used by the format command.
+    fn device_ref(&self, volume_id: &str) -> DeviceRef;
+
     /// Creates a new volume and returns its handle.
     ///
     /// The volume is recorded in `ledger` as `Owned` before this call returns,

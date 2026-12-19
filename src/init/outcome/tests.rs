@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     init::retain::tests::ledger_with_journal,
-    ownership::{Disposition, JournalRef, ResourceKind, ResourceRef},
+    ownership::{Disposition, ResourceKind, ResourceRef},
 };
 
 /// Records `vol-1` as owned, promoting it to retained when asked.
@@ -32,9 +32,10 @@ fn an_unknown_outcome_keeps_and_names_the_journal() {
     let kept = clear_journal(&ledger, None, &mut warnings);
 
     assert!(matches!(kept, Some(InitRecovery::OutcomeUnknownKept)));
-    assert!(
-        warnings.iter().any(|warning| warning.contains("kept")),
-        "the note must say the journal was kept: {warnings:?}"
+    assert_eq!(
+        warnings,
+        vec![InitWarning::Recovery(InitRecovery::OutcomeUnknownKept)],
+        "the note must record that the journal was kept"
     );
 }
 
@@ -68,9 +69,13 @@ fn a_retained_volume_keeps_the_journal_until_it_is_configured() {
         "{kept:?}"
     );
     assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("vol-1") && warning.contains("not configured")),
+        matches!(
+            warnings.as_slice(),
+            [InitWarning::Recovery(InitRecovery::RetainedUnconfigured {
+                volume_ids,
+                journal: None,
+            })] if volume_ids.as_slice() == ["vol-1"]
+        ),
         "the note must name the unconfigured volume: {warnings:?}"
     );
     assert!(
@@ -97,8 +102,9 @@ fn a_verified_deletion_removes_the_journal() {
     let (_temp, ledger) = ledger_with_journal();
     record_volume(&ledger, false);
 
-    assert!(
-        journal_residue_note(&ledger, None).is_empty(),
+    assert_eq!(
+        journal_residue(&ledger, None),
+        None,
         "a verified deletion leaves no residue"
     );
 
@@ -117,10 +123,15 @@ fn an_unknown_outcome_residue_names_the_journal() {
         .mark_outcome_unknown()
         .expect("the journal accepts the unknown outcome");
 
-    let note = journal_residue_note(&ledger, None);
+    let residue = journal_residue(&ledger, None);
 
-    assert!(note.contains("unknown"), "{note}");
-    assert!(note.contains("journal"), "{note}");
+    assert!(
+        matches!(
+            residue,
+            Some(InitRecovery::OutcomeUnknownResidue { journal: Some(_) })
+        ),
+        "{residue:?}"
+    );
 }
 
 /// An interrupted cleanup names the retained volume so the operator can
@@ -129,54 +140,28 @@ fn an_unknown_outcome_residue_names_the_journal() {
 fn an_interrupted_cleanup_names_the_retained_volume() {
     let (_temp, ledger) = ledger_with_journal();
 
-    let note = interrupted_note(&ledger, Some("vol-1"));
+    let reason = interrupted_recovery(&ledger, Some("vol-1"));
 
-    for expected in [
-        "interrupted",
-        "vol-1",
-        VOLUME_KEY,
-        VOLUME_ENV_VAR,
-        "mriya recover",
-        "journal",
-    ] {
-        assert!(
-            note.contains(expected),
-            "`{expected}` must appear in: {note}"
-        );
-    }
-
-    let without_volume = interrupted_note(&ledger, None);
     assert!(
-        !without_volume.contains(VOLUME_KEY),
-        "no volume instruction belongs in an allocation-free message: {without_volume}"
+        matches!(
+            reason,
+            InitRecovery::CleanupInterrupted {
+                retained_volume: Some(ref volume_id),
+                journal: Some(_),
+            } if volume_id == "vol-1"
+        ),
+        "{reason:?}"
     );
-}
 
-/// The typed reason itself carries no CLI sentence: the renderer owns the
-/// wording, and the same value renders the same operator text.
-#[test]
-fn a_typed_recovery_reason_renders_into_the_operator_note() {
-    let reason = InitRecovery::CleanupInterrupted {
-        retained_volume: Some(String::from("vol-1")),
-        journal: JournalRef::parse("runs/a.json"),
-    };
-
-    let rendered = render_init_recovery(&reason);
-
-    assert!(rendered.contains("vol-1"), "{rendered}");
-    assert!(rendered.contains("mriya recover"), "{rendered}");
-    assert!(rendered.contains("runs/a.json"), "{rendered}");
-}
-
-/// A retained volume formatted successfully names the configuration key and
-/// the recovery step through the renderer, not through a stored sentence.
-#[test]
-fn a_retained_formatted_volume_renders_its_instructions() {
-    let rendered = render_init_recovery(&InitRecovery::RetainedFormatted {
-        volume_id: String::from("vol-1"),
-    });
-
-    for expected in ["vol-1", VOLUME_KEY, VOLUME_ENV_VAR, "mriya recover"] {
-        assert!(rendered.contains(expected), "{rendered}");
-    }
+    let without_volume = interrupted_recovery(&ledger, None);
+    assert!(
+        matches!(
+            without_volume,
+            InitRecovery::CleanupInterrupted {
+                retained_volume: None,
+                journal: Some(_),
+            }
+        ),
+        "no volume instruction belongs in an allocation-free reason: {without_volume:?}"
+    );
 }

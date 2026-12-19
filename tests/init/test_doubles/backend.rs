@@ -12,6 +12,7 @@ use mriya::{
     CleanupFailure,
     CleanupReport,
     CompatibilityDefault,
+    DeviceRef,
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
@@ -204,6 +205,10 @@ impl Backend for ScriptedVolumeBackend {
 }
 
 impl VolumeBackend for ScriptedVolumeBackend {
+    fn device_ref(&self, volume_id: &str) -> DeviceRef {
+        DeviceRef::new(format!("/dev/disk/by-id/scsi-0SCW_BSSD_{volume_id}"))
+    }
+
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,

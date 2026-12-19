@@ -13,7 +13,7 @@ use super::{
     CleanupOutcome,
     ObservedRun,
     RunOrchestrator,
-    error::{RunCancellation, RunCleanupFailure, RunError, render_unknown_outcome_recovery},
+    error::{RunCancellation, RunCleanupFailure, RunError, RunWarning},
 };
 use crate::{
     backend::Backend,
@@ -72,7 +72,7 @@ pub(super) fn finish_success<BackendError>(
     completion: RunCompletion,
     cancellation: &Cancellation,
     outcome: CleanupOutcome,
-) -> Result<(ObservedRun, Vec<String>), RunError<BackendError>>
+) -> Result<(ObservedRun, Vec<RunWarning>), RunError<BackendError>>
 where
     BackendError: std::error::Error + 'static,
 {
@@ -202,7 +202,7 @@ where
     /// A step failure observed while the signal was handled, if any.
     pub(super) primary: Option<RunError<BackendError>>,
     /// Notes gathered before cleanup, such as a failed cache release.
-    pub(super) warnings: Vec<String>,
+    pub(super) warnings: Vec<RunWarning>,
 }
 
 /// Composes a cancelled run from the outcome its teardown recorded.
@@ -225,9 +225,9 @@ where
             collect_report_notes(&report, &mut warnings);
             let kept = clear_journal(ledger, &mut warnings);
             if let Some(step_error) = primary {
-                warnings.push(format!(
-                    "a step failed while the signal was handled: {step_error}"
-                ));
+                warnings.push(RunWarning::StepFailedDuringSignal {
+                    message: step_error.to_string(),
+                });
             }
             RunError::Cancelled(Box::new(RunCancellation {
                 signal,
@@ -275,10 +275,10 @@ where
 /// unknown (so recovery must reconcile the tag first) or the removal failed.
 /// An in-memory ledger has no journal to keep, so its unknown-outcome note
 /// names the allocation tag instead of promising a replay that cannot happen.
-fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<RecoveryHint> {
+fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<RunWarning>) -> Option<RecoveryHint> {
     let journal = ledger.journal_path();
     if ledger.has_unknown_outcome() {
-        warnings.push(unknown_outcome_note(ledger, journal.as_ref()));
+        warnings.push(unknown_outcome_warning(ledger, journal.as_ref()));
         return journal.map(RecoveryHint::journal_kept);
     }
     match ledger.clear_journal() {
@@ -286,41 +286,32 @@ fn clear_journal(ledger: &ResourceLedger, warnings: &mut Vec<String>) -> Option<
         // The flag was checked above, but another thread may have set it; the
         // journal is the safe state either way.
         Ok(ClearOutcome::KeptUnknownOutcome) => {
-            warnings.push(unknown_outcome_note(ledger, journal.as_ref()));
+            warnings.push(unknown_outcome_warning(ledger, journal.as_ref()));
             journal.map(RecoveryHint::journal_kept)
         }
         Err(error) => {
-            warnings.push(format!(
-                "could not remove the recovery journal: {message}",
-                message = error.message
-            ));
+            warnings.push(RunWarning::JournalRemovalFailed {
+                message: error.message,
+            });
             journal.map(RecoveryHint::journal_kept)
         }
     }
 }
 
-/// Describes an unknown allocation outcome, naming the tag and whether a
-/// journal survives for recovery.
+/// Builds the typed warning for an unknown allocation outcome.
 ///
-/// Only a journal-backed allocation may be replayed. Telling the operator to
-/// run `mriya recover` for an in-memory ledger would send them to a command
-/// that cannot find the allocation; the tag is what they can still correlate
-/// with the provider's own metadata. The recovery clause itself is produced by
-/// the typed renderer, so this note carries the data and not the instructions.
-fn unknown_outcome_note(ledger: &ResourceLedger, journal: Option<&JournalRef>) -> String {
-    let tag = ledger.tag();
+/// Only a journal-backed allocation may be replayed. An in-memory ledger names
+/// the allocation tag instead, because no journal exists for recovery to
+/// replay.
+fn unknown_outcome_warning(ledger: &ResourceLedger, journal: Option<&JournalRef>) -> RunWarning {
     journal.map_or_else(
-        || {
-            format!(
-                "an allocation outcome is unknown; no recovery journal exists for allocation {tag}"
-            )
+        || RunWarning::UnknownOutcome {
+            tag: ledger.tag().as_str().to_owned(),
+            journal: None,
         },
-        |reference| {
-            format!(
-                "an allocation outcome is unknown; kept the recovery journal at {reference}; \
-                 {recovery}",
-                recovery = render_unknown_outcome_recovery(),
-            )
+        |reference| RunWarning::UnknownOutcome {
+            tag: ledger.tag().as_str().to_owned(),
+            journal: Some(reference.clone()),
         },
     )
 }
@@ -331,7 +322,7 @@ pub struct RunCompletion {
     /// The run that completed, including its optional probe outputs.
     pub observed: ObservedRun,
     /// Notes gathered before cleanup ran, such as a failed cache release.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<RunWarning>,
 }
 
 /// A failed step and the notes gathered before cleanup.
@@ -343,14 +334,16 @@ where
     /// The failure that triggered cleanup.
     pub primary: RunError<BackendError>,
     /// Notes gathered before cleanup ran, such as a failed cache release.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<RunWarning>,
 }
 
 /// Adds cleanup warnings and preserved resource identifiers to `warnings`.
-pub(super) fn collect_report_notes(report: &CleanupReport, warnings: &mut Vec<String>) {
-    warnings.extend(report.warnings.iter().cloned());
+pub(super) fn collect_report_notes(report: &CleanupReport, warnings: &mut Vec<RunWarning>) {
+    warnings.extend(report.warnings.iter().cloned().map(RunWarning::Cleanup));
     for resource in &report.preserved {
-        warnings.push(format!("preserved {resource} and left it detached"));
+        warnings.push(RunWarning::Preserved {
+            resource: resource.clone(),
+        });
     }
 }
 

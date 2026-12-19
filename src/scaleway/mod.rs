@@ -10,6 +10,7 @@ mod error;
 mod image_storage_details;
 mod inventory;
 mod lifecycle;
+mod ports;
 mod types;
 mod unreadable_create;
 mod volume;
@@ -56,6 +57,11 @@ pub struct ScalewayBackend {
     ssh_port: u16,
     /// Delay between polls while waiting for readiness or deletion.
     poll_interval: Duration,
+    /// HTTP client shared by every direct Scaleway API request.
+    ///
+    /// Injected at construction so tests and future adapters can substitute a
+    /// client without reaching for a process-global static.
+    http_client: reqwest::Client,
     /// Deadline applied to each wait before a timeout error is returned.
     wait_timeout: Duration,
     /// Optional benchmark sink that receives the identifiers of the resources
@@ -69,24 +75,6 @@ pub struct ScalewayBackend {
 }
 
 impl ScalewayBackend {
-    /// Classifies API errors that identify the requested instance type.
-    /// For example, a matching `resource_id` is sufficient even when the
-    /// error's resource is `server`.
-    fn is_instance_type_error(
-        api_err: &scaleway_rs::ScalewayApiError,
-        request: &InstanceRequest,
-    ) -> bool {
-        // A former third clause (`etype == "invalid_arguments"` with a
-        // `commercial_type` resource) was subsumed by the first check and
-        // has been removed: whenever it held, the first clause had already
-        // classified the error.
-        matches!(api_err.resource.as_deref(), Some("commercial_type"))
-            || api_err
-                .resource_id
-                .as_deref()
-                .is_some_and(|id| id == request.instance_type)
-    }
-
     /// Constructs a new backend from configuration.
     ///
     /// # Errors
@@ -133,6 +121,7 @@ impl ScalewayBackend {
             ssh_port: DEFAULT_SSH_PORT,
             poll_interval: POLL_INTERVAL,
             wait_timeout: WAIT_TIMEOUT,
+            http_client: lifecycle::default_http_client(),
             lifecycle_sink: None,
         })
     }
@@ -167,9 +156,42 @@ impl ScalewayBackend {
         self
     }
 
+    /// Replaces the HTTP client used for direct Scaleway API requests.
+    ///
+    /// # Parameters
+    ///
+    /// - `client`: the client every later request through this backend uses.
+    ///
+    /// # Returns
+    ///
+    /// This backend with the client attached.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let backend = ScalewayBackend::new(config)?.with_http_client(reqwest::Client::new());
+    /// ```
+    #[must_use]
+    pub fn with_http_client(mut self, client: reqwest::Client) -> Self {
+        self.http_client = client;
+        self
+    }
+
     /// Reports an event to the configured sink, if any.
     fn notify_lifecycle(&self, event: &crate::bench::lifecycle::LifecycleEvent) {
         crate::bench::lifecycle::notify(self.lifecycle_sink.as_ref(), event);
+    }
+
+    /// Reports an allocation whose outcome could not be settled.
+    fn report_allocation_uncertain(&self, scope: &crate::ownership::AllocationScope, detail: &str) {
+        self.notify_lifecycle(
+            &crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                provider: String::from(backend_impl::PROVIDER_NAME),
+                location: scope.zone.clone(),
+                reason: detail.to_owned(),
+                resource_id: None,
+            },
+        );
     }
 
     /// Builds an instance request using the backend's defaults.

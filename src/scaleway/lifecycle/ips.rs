@@ -1,7 +1,6 @@
 //! Instances API public IP reads, listings, release, and presence checks.
 
 use super::{
-    HTTP_CLIENT,
     api::{LIST_PAGE_SIZE, Operation, checked_json, checked_response, collect_pages},
     models::{IpList, IpResponse, Presence, PublicIpModel},
 };
@@ -23,8 +22,11 @@ impl ScalewayBackend {
         ip_id: &str,
     ) -> Result<PublicIpModel, ScalewayBackendError> {
         let url = self.instance_zone_url(zone, &format!("ips/{ip_id}"));
-        let response: IpResponse =
-            checked_json(Operation("get ip"), self.authorized(HTTP_CLIENT.get(&url))).await?;
+        let response: IpResponse = checked_json(
+            Operation("get ip"),
+            self.authorized(self.http_client.get(&url)),
+        )
+        .await?;
         Ok(response.ip)
     }
 
@@ -54,7 +56,7 @@ impl ScalewayBackend {
     ) -> Result<Vec<PublicIpModel>, ScalewayBackendError> {
         let url = self.instance_zone_url(zone, "ips");
         let page_text = page.to_string();
-        let request = self.authorized(HTTP_CLIENT.get(&url)).query(&[
+        let request = self.authorized(self.http_client.get(&url)).query(&[
             ("project", project_id),
             ("per_page", &LIST_PAGE_SIZE.to_string()),
             ("page", &page_text),
@@ -77,7 +79,7 @@ impl ScalewayBackend {
         let url = self.instance_zone_url(zone, &format!("ips/{ip_id}"));
         checked_response(
             Operation("delete ip"),
-            self.authorized(HTTP_CLIENT.delete(&url)),
+            self.authorized(self.http_client.delete(&url)),
         )
         .await?;
         Ok(())

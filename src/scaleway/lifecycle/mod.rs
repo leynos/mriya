@@ -1,6 +1,6 @@
 //! Instance lifecycle helpers for the Scaleway backend.
 
-use std::{sync::LazyLock, time::Duration};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -77,17 +77,18 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// Shared HTTP client for direct Instances API calls.
+/// Builds the default HTTP client for direct Scaleway API calls.
 ///
-/// If the timeout-configured builder fails, it falls back to a default
-/// client without the timeout, so callers that must be bounded also set a
-/// per-request timeout.
-static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+/// If the timeout-configured builder fails, it falls back to a default client
+/// without the timeout, so callers that must be bounded also set a per-request
+/// timeout. The backend stores one client and passes it to every request
+/// builder, so a caller can inject its own client at the adapter boundary.
+pub(in crate::scaleway) fn default_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
-});
+}
 
 /// Point-in-time view of a provider instance, reduced to the fields the
 /// lifecycle logic reads when deciding whether to power on or whether the

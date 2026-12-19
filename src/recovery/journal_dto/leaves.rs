@@ -7,6 +7,27 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Implements both `From` directions between a domain enum and its wire twin.
+macro_rules! enum_conversion {
+    ($domain:ty => $wire:ty { $($domain_variant:ident <=> $wire_variant:ident),+ $(,)? }) => {
+        impl From<$wire> for $domain {
+            fn from(value: $wire) -> Self {
+                match value {
+                    $(<$wire>::$wire_variant => Self::$domain_variant,)+
+                }
+            }
+        }
+
+        impl From<$domain> for $wire {
+            fn from(value: $domain) -> Self {
+                match value {
+                    $(<$domain>::$domain_variant => Self::$wire_variant,)+
+                }
+            }
+        }
+    };
+}
+
 use crate::ownership::{
     AllocationScope,
     AllocationTag,
@@ -38,31 +59,14 @@ pub enum JournalResourceKind {
     SshKey,
 }
 
-impl From<JournalResourceKind> for ResourceKind {
-    fn from(kind: JournalResourceKind) -> Self {
-        match kind {
-            JournalResourceKind::Server => Self::Server,
-            JournalResourceKind::InstanceVolume => Self::InstanceVolume,
-            JournalResourceKind::BlockVolume => Self::BlockVolume,
-            JournalResourceKind::PublicIp => Self::PublicIp,
-            JournalResourceKind::Image => Self::Image,
-            JournalResourceKind::SshKey => Self::SshKey,
-        }
-    }
-}
-
-impl From<ResourceKind> for JournalResourceKind {
-    fn from(kind: ResourceKind) -> Self {
-        match kind {
-            ResourceKind::Server => Self::Server,
-            ResourceKind::InstanceVolume => Self::InstanceVolume,
-            ResourceKind::BlockVolume => Self::BlockVolume,
-            ResourceKind::PublicIp => Self::PublicIp,
-            ResourceKind::Image => Self::Image,
-            ResourceKind::SshKey => Self::SshKey,
-        }
-    }
-}
+enum_conversion!(ResourceKind => JournalResourceKind {
+    Server <=> Server,
+    InstanceVolume <=> InstanceVolume,
+    BlockVolume <=> BlockVolume,
+    PublicIp <=> PublicIp,
+    Image <=> Image,
+    SshKey <=> SshKey,
+});
 
 /// On-disk storage API family of a volume.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -74,23 +78,10 @@ pub enum JournalStorageFamily {
     Block,
 }
 
-impl From<JournalStorageFamily> for StorageFamily {
-    fn from(family: JournalStorageFamily) -> Self {
-        match family {
-            JournalStorageFamily::Instance => Self::Instance,
-            JournalStorageFamily::Block => Self::Block,
-        }
-    }
-}
-
-impl From<StorageFamily> for JournalStorageFamily {
-    fn from(family: StorageFamily) -> Self {
-        match family {
-            StorageFamily::Instance => Self::Instance,
-            StorageFamily::Block => Self::Block,
-        }
-    }
-}
+enum_conversion!(StorageFamily => JournalStorageFamily {
+    Instance <=> Instance,
+    Block <=> Block,
+});
 
 /// On-disk ownership disposition of a recorded resource.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -105,25 +96,11 @@ pub enum JournalDisposition {
     Borrowed,
 }
 
-impl From<JournalDisposition> for Disposition {
-    fn from(disposition: JournalDisposition) -> Self {
-        match disposition {
-            JournalDisposition::Owned => Self::Owned,
-            JournalDisposition::Retained => Self::Retained,
-            JournalDisposition::Borrowed => Self::Borrowed,
-        }
-    }
-}
-
-impl From<Disposition> for JournalDisposition {
-    fn from(disposition: Disposition) -> Self {
-        match disposition {
-            Disposition::Owned => Self::Owned,
-            Disposition::Retained => Self::Retained,
-            Disposition::Borrowed => Self::Borrowed,
-        }
-    }
-}
+enum_conversion!(Disposition => JournalDisposition {
+    Owned <=> Owned,
+    Retained <=> Retained,
+    Borrowed <=> Borrowed,
+});
 
 /// On-disk zone and project that bound a journal's resources.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -188,23 +165,10 @@ pub enum JournalPendingCreate {
     Volume,
 }
 
-impl From<JournalPendingCreate> for PendingCreate {
-    fn from(pending: JournalPendingCreate) -> Self {
-        match pending {
-            JournalPendingCreate::Server => Self::Server,
-            JournalPendingCreate::Volume => Self::Volume,
-        }
-    }
-}
-
-impl From<PendingCreate> for JournalPendingCreate {
-    fn from(pending: PendingCreate) -> Self {
-        match pending {
-            PendingCreate::Server => Self::Server,
-            PendingCreate::Volume => Self::Volume,
-        }
-    }
-}
+enum_conversion!(PendingCreate => JournalPendingCreate {
+    Server <=> Server,
+    Volume <=> Volume,
+});
 
 /// On-disk reference to one provider resource.
 ///

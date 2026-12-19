@@ -251,7 +251,7 @@ fn two_live_recoveries_never_both_hold_one_journal(journal_dir: JournalDir) -> R
 
 #[rstest]
 fn a_live_owners_claim_is_not_taken_over(journal_dir: JournalDir) -> Result<(), String> {
-    let Some(owner) = crate::recovery::ProcessIdentity::current() else {
+    let Ok(owner) = crate::recovery::ProcessIdentity::current() else {
         // A host without /proc records no owner; the ownerless case above is
         // the policy that applies there.
         return Ok(());
@@ -315,4 +315,47 @@ fn two_concurrent_reclaimers_never_both_hold_the_claim(
         ));
     }
     Ok(())
+}
+
+/// A held Windows claim lock rejects another handle and is released on drop.
+///
+/// This directly probes `lock_claim_file`: if it dropped its converted handle,
+/// the second probe would acquire the lock while the claim is still held.
+#[cfg(windows)]
+#[rstest]
+fn a_held_windows_claim_rejects_another_handle(journal_dir: JournalDir) -> Result<(), String> {
+    let journal = journal_in(&journal_dir)?;
+    let claim = journal_dir
+        .store
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| String::from("the first claim must be taken"))?;
+    let lock = lock_path(&journal)?;
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock.as_std_path())
+        .map_err(|error| format!("the claim file must open: {error}"))?;
+    match probe.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Ok(()) => return Err(String::from("a held claim must reject another handle")),
+        Err(std::fs::TryLockError::Error(error)) => {
+            return Err(format!("the claim lock probe failed: {error}"));
+        }
+    }
+    drop(claim);
+    let after = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock.as_std_path())
+        .map_err(|error| format!("the claim file must reopen: {error}"))?;
+    match after.try_lock() {
+        Ok(()) => Ok(()),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(String::from("the dropped claim must release its lock"))
+        }
+        Err(std::fs::TryLockError::Error(error)) => {
+            Err(format!("the release probe failed: {error}"))
+        }
+    }
 }

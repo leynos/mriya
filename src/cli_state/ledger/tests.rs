@@ -57,7 +57,8 @@ fn state_environment() -> (TempDir, camino::Utf8PathBuf, mockable::MockEnv) {
 fn write_journal(base: &Utf8Path) -> mriya::RecoveryJournal {
     let tag = AllocationTag::generate();
     let journal = JournalStore::at_root(base.join("mriya").join("runs"))
-        .handle(&tag, &mriya::recovery::AmbientIdentity);
+        .handle(&tag, &mriya::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let snapshot = LedgerSnapshot {
         allocation: tag,
         scope: AllocationScope::new("fr-par-1", "project"),
@@ -132,7 +133,9 @@ fn the_store_warning_reads_the_injected_store(store: (TempDir, JournalStore)) {
 /// Writes one empty journal directly into `store` and returns its handle.
 fn write_journal_in(store: &JournalStore) -> mriya::RecoveryJournal {
     let tag = AllocationTag::generate();
-    let journal = store.handle(&tag, &mriya::recovery::AmbientIdentity);
+    let journal = store
+        .handle(&tag, &mriya::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let snapshot = LedgerSnapshot {
         allocation: tag,
         scope: AllocationScope::new("fr-par-1", "project"),
@@ -202,7 +205,8 @@ fn open_ledger_uses_a_journal_sink(store: (TempDir, JournalStore)) {
         &journal_store,
         AllocationScope::new("fr-par-1", "project"),
         &mriya::recovery::AmbientIdentity,
-    );
+    )
+    .expect("the identity is readable");
 
     let path = ledger
         .journal_path()

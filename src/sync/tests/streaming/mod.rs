@@ -156,9 +156,18 @@ fn process_is_alive(pid: u32) -> std::io::Result<bool> {
     let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())?;
     match proc_dir.read_to_string(format!("{pid}/stat")) {
         Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if is_missing_process(&error) => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+/// Reports whether `error` means the probed process no longer exists.
+///
+/// Linux can report either `ENOENT` or `ESRCH` for a process that is exiting
+/// or already reaped, so both prove the probe cannot observe it alive.
+#[cfg(target_os = "linux")]
+fn is_missing_process(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
 }
 
 /// A stderr survivor is reported even when stdout's join fails first.
