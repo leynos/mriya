@@ -72,12 +72,15 @@ async fn a_failed_create_destroys_the_server(backend_fixture: ScalewayBackend) -
     let (result, requests) = with_stub(backend_fixture, vec![deleted()], async |backend| {
         let request = request();
         let failure = backend
-            .finish_created_server(CreatedInstance {
-                request: &request,
-                server: &server,
-                plan: &plan,
-                handle: handle(),
-            })
+            .finish_created_server(
+                CreatedInstance {
+                    request: &request,
+                    server: &server,
+                    plan: &plan,
+                    handle: handle(),
+                },
+                &super::test_ledger(),
+            )
             .await
             .expect_err("a mismatched root must fail the create");
         Ok::<_, ScalewayBackendError>(backend.clean_up_after_failed_create(failure).await)
@@ -119,12 +122,15 @@ async fn a_failed_cleanup_reports_both_outcomes(backend_fixture: ScalewayBackend
     let (result, _) = with_stub(backend_fixture, vec![rejection], async |backend| {
         let request = request();
         let failure = backend
-            .finish_created_server(CreatedInstance {
-                request: &request,
-                server: &server,
-                plan: &plan,
-                handle: handle(),
-            })
+            .finish_created_server(
+                CreatedInstance {
+                    request: &request,
+                    server: &server,
+                    plan: &plan,
+                    handle: handle(),
+                },
+                &super::test_ledger(),
+            )
             .await
             .expect_err("a mismatched root must fail the create");
         Ok::<_, ScalewayBackendError>(backend.clean_up_after_failed_create(failure).await)

@@ -8,7 +8,12 @@ use anyhow::{Context, Result, bail};
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use super::{backend_fixture, http_stub::with_stub};
+use super::{
+    backend_fixture,
+    create_flow_recovery::empty_server_page,
+    http_stub::with_stub,
+    one_listing_reconcile_window,
+};
 use crate::{
     backend::InstanceRequest,
     boot_volume::{BootVolumePlan, BootVolumeType, CompatibilityDefault},
@@ -17,7 +22,7 @@ use crate::{
         ScalewayBackendError,
         lifecycle::{
             create::CreatedServer,
-            create_response::{DecodedCreate, decode_created_server},
+            create_response::{CreateRecovery, DecodedCreate, decode_created_server},
         },
     },
 };
@@ -285,64 +290,92 @@ fn a_body_without_an_id_yields_none() {
     assert_eq!(id, None);
 }
 
-/// A decoded server with a blank identifier fails before any handle exists and
-/// sends no DELETE for an addressless server.
+/// A decoded server with a blank identifier is reconciled by tag instead of
+/// becoming a handle, and no DELETE is aimed at an addressless server.
 #[rstest]
 #[tokio::test]
-async fn a_blank_decoded_id_is_not_turned_into_a_handle(
-    backend_fixture: ScalewayBackend,
+async fn a_blank_decoded_id_is_reconciled_by_tag(
+    mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    // `finish_create_response` decodes the body it is given, so the stub is
-    // unused: no request may follow a blank identifier.
-    let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
-        backend
-            .finish_create_response(&request(), br#"{"server":{"id":"   ","state":"stopped"}}"#)
-            .await
-            .map(drop)
-    })
+    one_listing_reconcile_window(&mut backend_fixture);
+    let ledger = super::test_ledger();
+    let tag = ledger.tag();
+    let scope = ledger.scope();
+    let request = request();
+    let recovery = CreateRecovery {
+        request: &request,
+        tag: &tag,
+        scope: &scope,
+        ledger: &ledger,
+    };
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![empty_server_page()],
+        async |backend| {
+            backend
+                .finish_create_response(&recovery, br#"{"server":{"id":"   ","state":"stopped"}}"#)
+                .await
+                .map(drop)
+        },
+    )
     .await?;
 
     let error = result.expect_err("a blank identifier cannot produce a handle");
     assert!(
-        matches!(
-            error,
-            ScalewayBackendError::Provider { ref message } if message.contains("blank or unusable")
-        ),
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
         "{error:?}"
     );
-    assert!(requests.is_empty(), "no DELETE may follow a blank id");
+    assert_eq!(requests.len(), 1, "only the tag listing may run");
+    assert!(
+        requests
+            .first()
+            .is_some_and(|captured| captured.starts_with("GET ")),
+        "{requests:?}"
+    );
     Ok(())
 }
 
 /// A decoded identifier with surrounding whitespace is not the value the
-/// provider named, so it must not be used as a DELETE target.
+/// provider named, so it must not be used as a DELETE target; the tag is the
+/// only safe correlation.
 #[rstest]
 #[case::leading(" srv-a")]
 #[case::trailing("srv-a ")]
 #[case::path_separator("srv/a")]
 #[tokio::test]
-async fn an_unsafe_decoded_id_is_not_turned_into_a_handle(
-    backend_fixture: ScalewayBackend,
+async fn an_unsafe_decoded_id_is_reconciled_by_tag(
+    mut backend_fixture: ScalewayBackend,
     #[case] id: &str,
 ) -> Result<()> {
+    one_listing_reconcile_window(&mut backend_fixture);
     let body = serde_json::json!({"server": {"id": id, "state": "stopped"}}).to_string();
-    let (result, requests) = with_stub(backend_fixture, vec![], async |backend| {
-        backend
-            .finish_create_response(&request(), body.as_bytes())
-            .await
-            .map(drop)
-    })
+    let ledger = super::test_ledger();
+    let tag = ledger.tag();
+    let scope = ledger.scope();
+    let request = request();
+    let recovery = CreateRecovery {
+        request: &request,
+        tag: &tag,
+        scope: &scope,
+        ledger: &ledger,
+    };
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![empty_server_page()],
+        async |backend| {
+            backend
+                .finish_create_response(&recovery, body.as_bytes())
+                .await
+                .map(drop)
+        },
+    )
     .await?;
 
     let error = result.expect_err("an unsafe identifier cannot produce a handle");
     assert!(
-        matches!(
-            error,
-            ScalewayBackendError::Provider { ref message }
-                if message.contains("blank or unusable")
-        ),
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
         "{error:?}"
     );
-    assert!(requests.is_empty(), "no DELETE may follow an unsafe id");
+    assert_eq!(requests.len(), 1, "only the tag listing may run");
     Ok(())
 }

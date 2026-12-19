@@ -1,0 +1,120 @@
+//! Server power actions and the state waits that follow them.
+//!
+//! Cleanup powers a server off with the provider's own `poweroff` action and
+//! waits for the `stopped` state before touching its volumes, so a running
+//! guest cannot keep writing to a volume that is about to be detached.
+
+use tokio::time::{Instant, sleep};
+
+use super::{
+    InstanceSnapshot,
+    api::Operation,
+    instances::{ExpectedServer, verify_server_identity},
+};
+use crate::scaleway::{ScalewayBackend, ScalewayBackendError};
+
+impl ScalewayBackend {
+    /// Powers a server off when it is not already stopped, then waits.
+    ///
+    /// # Errors
+    ///
+    /// Returns a provider error when the action is rejected, and
+    /// [`ScalewayBackendError::Timeout`] when the server never reports
+    /// `stopped`.
+    ///
+    /// `project_id` must be the project the server was recorded in: the wait
+    /// confirms an eventual 404 by listing that project, so using the
+    /// backend's default would confirm absence from the wrong project and let
+    /// cleanup detach volumes from a server that is still running.
+    pub(in crate::scaleway) async fn power_off_if_needed(
+        &self,
+        zone: &str,
+        snapshot: &InstanceSnapshot,
+        project_id: &str,
+    ) -> Result<(), ScalewayBackendError> {
+        if snapshot.state.as_str() == "stopped" {
+            return Ok(());
+        }
+
+        let handle = crate::backend::InstanceHandle {
+            id: snapshot.id.as_str().to_owned(),
+            zone: zone.to_owned(),
+            boot_volume: None,
+        };
+        self.send_instance_action(&handle, "poweroff").await?;
+        self.wait_for_stopped_state(zone, snapshot.id.as_str(), project_id)
+            .await
+    }
+
+    /// Polls until the server reports `stopped` or is confirmed absent.
+    ///
+    /// A 404 alone is not proof: as everywhere else, absence is confirmed by a
+    /// successful, identity-checked listing. Without that check a transient
+    /// 404 would let cleanup detach volumes from a guest that is still running.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScalewayBackendError::Timeout`] when the deadline passes with
+    /// the server still not stopped, and any other provider failure.
+    pub(in crate::scaleway) async fn wait_for_stopped_state(
+        &self,
+        zone: &str,
+        server_id: &str,
+        project_id: &str,
+    ) -> Result<(), ScalewayBackendError> {
+        let deadline = Instant::now() + self.wait_timeout;
+        loop {
+            let resource = crate::ownership::ResourceRef::server(server_id, zone);
+            let finished = match self.get_server(&resource).await {
+                Ok(server) => {
+                    // A zone- and project-scoped read that returns a different
+                    // server must not confirm that *this* server stopped.
+                    verify_server_identity(
+                        &server,
+                        ExpectedServer {
+                            operation: Operation("wait for the server to stop"),
+                            id: server_id,
+                            zone,
+                            project: project_id,
+                        },
+                    )?;
+                    server.state == "stopped"
+                }
+                // A listing that still finds the server keeps the loop going;
+                // only confirmed absence ends it.
+                Err(ScalewayBackendError::NotFound { .. }) => {
+                    self.confirmed_absent(zone, server_id, project_id).await?
+                }
+                Err(error) => return Err(error),
+            };
+            if finished {
+                return Ok(());
+            }
+
+            let now = Instant::now();
+            if now > deadline {
+                return Err(ScalewayBackendError::Timeout {
+                    action: String::from("wait for the server to stop"),
+                    instance_id: server_id.to_owned(),
+                });
+            }
+            // Cap the sleep at the remaining budget: the next iteration checks
+            // the deadline before issuing another probe.
+            sleep(self.poll_interval.min(deadline - now)).await;
+        }
+    }
+
+    /// Confirms a server's absence with an identity-checked listing.
+    async fn confirmed_absent(
+        &self,
+        zone: &str,
+        server_id: &str,
+        project_id: &str,
+    ) -> Result<bool, ScalewayBackendError> {
+        let resource = crate::ownership::ResourceRef::server(server_id, zone);
+        Ok(self
+            .server_presence(&resource, project_id)
+            .await?
+            .is_absent())
+    }
+}

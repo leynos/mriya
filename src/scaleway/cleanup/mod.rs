@@ -1,0 +1,234 @@
+//! Ownership-aware cleanup for the Scaleway backend.
+//!
+//! Cleanup is driven entirely by the ledger. For each owned server it powers
+//! the guest off, detaches every volume the ledger does not own as a transient
+//! resource, deletes the server, and verifies it is gone. Owned volumes and
+//! public IPs are then deleted through the API that owns each one and verified
+//! absent. Retained and borrowed volumes are re-checked at the end: they must
+//! still exist and must no longer be attached.
+//!
+//! Every step's result is collected, so one failure does not hide another; a
+//! confirmed absence is success, and an authentication or authorization
+//! failure is a failure, never a silent pass.
+
+mod reconcile;
+mod server;
+
+use reconcile::{reconcile_missing_server, reconcile_missing_volume};
+use server::clean_owned_server;
+
+use crate::{
+    cleanup::{CleanupFailure, CleanupReport},
+    ownership::{ResourceKind, ResourceLedger, ResourceRef},
+    scaleway::{
+        ScalewayBackendError,
+        cleanup_support::{CleanupAccumulator, VolumeState, owned_ids},
+        cleanup_volumes::{self, AmbientProtection, VolumeProtection},
+        lifecycle::models::Presence,
+        ports::{ProviderReads, ProviderWrites},
+    },
+};
+
+/// How one pass of a present server's teardown ended.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TeardownAttempt {
+    /// The pass ran to completion or reported its own failure.
+    Finished,
+    /// A teardown read or detach answered not found; a 404 is evidence, not
+    /// proof, so absence must be confirmed before acting on it.
+    Vanished,
+}
+
+/// The provider capabilities ownership-aware cleanup needs.
+pub(super) trait CleanupProvider: ProviderReads + ProviderWrites {}
+
+impl<T: ProviderReads + ProviderWrites> CleanupProvider for T {}
+
+/// Removes every owned resource and verifies the resulting state.
+///
+/// See [`crate::backend::Backend::cleanup`] for the contract.
+///
+/// # Errors
+///
+/// Returns [`CleanupFailure`] naming the residual resources and the causes
+/// that prevented verification.
+/// Removes every owned resource and verifies the resulting state.
+///
+/// Production enters through this helper with the backend supplying the
+/// provider ports; [`cleanup_ledger_with`] accepts an injected volume
+/// protection port for tests.
+///
+/// # Errors
+///
+/// Returns [`CleanupFailure`] naming the residual resources and the causes
+/// that prevented verification.
+pub(in crate::scaleway) async fn cleanup_ledger<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+) -> Result<CleanupReport, CleanupFailure> {
+    cleanup_ledger_with(provider, ledger, &AmbientProtection).await
+}
+
+/// Removes every owned resource using an injected volume protection.
+///
+/// # Errors
+///
+/// Returns [`CleanupFailure`] naming the residual resources and the causes
+/// that prevented verification.
+pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    protection: &impl VolumeProtection,
+) -> Result<CleanupReport, CleanupFailure> {
+    let mut acc = CleanupAccumulator::new(ledger.scope().project_id);
+
+    reconcile_missing_server(provider, ledger, &mut acc).await;
+    reconcile_missing_volume(provider, ledger, &mut acc).await;
+
+    for server in owned_ids(ledger, ResourceKind::Server) {
+        clean_owned_server(provider, &server, ledger, &mut acc).await;
+    }
+
+    cleanup_volumes::clean_owned_volumes(provider, ledger, &mut acc, protection).await;
+    clean_owned_ips(provider, ledger, &mut acc).await;
+    verify_preserved(provider, ledger, &mut acc).await;
+
+    acc.report.warnings.extend(ledger.warnings());
+    let CleanupAccumulator {
+        report, failure, ..
+    } = acc;
+    if failure.is_empty() {
+        return Ok(report);
+    }
+    Err(failure)
+}
+
+/// Releases every owned public IP and verifies its absence.
+async fn clean_owned_ips<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) {
+    for resource in owned_ids(ledger, ResourceKind::PublicIp) {
+        clean_owned_ip(provider, &resource, acc).await;
+    }
+}
+
+/// Releases one owned public IP and verifies its absence.
+async fn clean_owned_ip<P: CleanupProvider>(
+    provider: &P,
+    resource: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) {
+    match provider.ip_presence(resource, &acc.project_id).await {
+        Ok(Presence::ConfirmedAbsent) => acc.removed(resource.clone()),
+        Ok(Presence::Present(_)) => {
+            release_present_ip(provider, resource, acc).await;
+        }
+        Err(error) => acc.add(resource.clone(), error.to_string()),
+    }
+}
+
+/// Releases an IP the provider still reports, then re-checks its absence.
+async fn release_present_ip<P: CleanupProvider>(
+    provider: &P,
+    resource: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) {
+    if let Err(error) = provider.delete_ip(resource.zone(), resource.id()).await
+        && !matches!(error, ScalewayBackendError::NotFound { .. })
+    {
+        acc.add(resource.clone(), format!("release failed: {error}"));
+        return;
+    }
+    match provider.ip_presence(resource, &acc.project_id).await {
+        Ok(Presence::ConfirmedAbsent) => acc.removed(resource.clone()),
+        Ok(Presence::Present(_)) => {
+            acc.add(resource.clone(), "ip is still present after release");
+        }
+        Err(error) => acc.add(resource.clone(), error.to_string()),
+    }
+}
+
+/// Confirms every retained and borrowed volume survived, detached.
+async fn verify_preserved<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) {
+    let preserved = ledger
+        .entries()
+        .into_iter()
+        .filter(|entry| !entry.disposition.is_deletable())
+        .filter(|entry| {
+            matches!(
+                entry.resource.kind(),
+                ResourceKind::InstanceVolume | ResourceKind::BlockVolume
+            )
+        })
+        .map(|entry| entry.resource)
+        .collect::<Vec<_>>();
+
+    for resource in preserved {
+        match volume_state(provider, &resource, &acc.project_id).await {
+            Ok(VolumeState::Detached) => acc.preserved(resource),
+            Ok(VolumeState::AttachedTo(server)) => acc.add(
+                resource,
+                format!("preserved volume is still attached to server {server}"),
+            ),
+            Ok(VolumeState::Absent) => {
+                acc.add(resource, "preserved volume is missing");
+            }
+            Err(error) => acc.add(resource, error.to_string()),
+        }
+    }
+}
+
+/// Resolves the state of a recorded volume through its owning API.
+pub(super) async fn volume_state<P: CleanupProvider>(
+    provider: &P,
+    resource: &ResourceRef,
+    project_id: &str,
+) -> Result<VolumeState, ScalewayBackendError> {
+    if resource.kind() == ResourceKind::BlockVolume {
+        return block_volume_state(provider, resource, project_id).await;
+    }
+    instance_volume_state(provider, resource, project_id).await
+}
+
+/// Resolves a Block Storage volume's state through the Block API.
+async fn block_volume_state<P: CleanupProvider>(
+    provider: &P,
+    resource: &ResourceRef,
+    project_id: &str,
+) -> Result<VolumeState, ScalewayBackendError> {
+    let state = match provider.block_volume_presence(resource, project_id).await? {
+        Presence::ConfirmedAbsent => VolumeState::Absent,
+        Presence::Present(volume) if volume.is_in_use() => {
+            VolumeState::AttachedTo(String::from("an instance"))
+        }
+        Presence::Present(_) => VolumeState::Detached,
+    };
+    Ok(state)
+}
+
+/// Resolves an Instances API volume's state through the Instances API.
+async fn instance_volume_state<P: CleanupProvider>(
+    provider: &P,
+    resource: &ResourceRef,
+    project_id: &str,
+) -> Result<VolumeState, ScalewayBackendError> {
+    let state = match provider
+        .instance_volume_presence(resource, project_id)
+        .await?
+    {
+        Presence::ConfirmedAbsent => VolumeState::Absent,
+        Presence::Present(volume) => {
+            match volume.server.filter(|server| !server.id.trim().is_empty()) {
+                Some(server) => VolumeState::AttachedTo(server.id),
+                None => VolumeState::Detached,
+            }
+        }
+    };
+    Ok(state)
+}

@@ -12,7 +12,7 @@ fn scenario_propagate_exit_codes(run_context_result: RunContextResult) { drop(ru
 
 #[scenario(
     path = "tests/features/run.feature",
-    name = "Surface sync failures and still teardown"
+    name = "Surface sync failures and still clean up"
 )]
 fn scenario_surface_sync_failures(run_context_result: RunContextResult) {
     drop(run_context_result);
@@ -20,7 +20,7 @@ fn scenario_surface_sync_failures(run_context_result: RunContextResult) {
 
 #[scenario(
     path = "tests/features/run.feature",
-    name = "Surface teardown failure after success"
+    name = "Surface cleanup failure after success"
 )]
 fn scenario_surface_teardown_failures(run_context_result: RunContextResult) {
     drop(run_context_result);
@@ -62,13 +62,13 @@ fn scenario_cloud_init_wait(run_context_result: RunContextResult) { drop(run_con
 
 #[scenario(
     path = "tests/features/run.feature",
-    name = "Surface cloud-init provisioning check failures and still teardown"
+    name = "Surface cloud-init provisioning check failures and still clean up"
 )]
 fn scenario_cloud_init_failure(run_context_result: RunContextResult) { drop(run_context_result); }
 
 #[scenario(
     path = "tests/features/run.feature",
-    name = "Surface cloud-init provisioning timeout and still teardown"
+    name = "Surface cloud-init provisioning timeout and still clean up"
 )]
 fn scenario_cloud_init_timeout(run_context_result: RunContextResult) { drop(run_context_result); }
 
@@ -106,7 +106,7 @@ fn scenario_ssh_readiness_timeout(run_context_result: RunContextResult) {
 
 #[scenario(
     path = "tests/features/run.feature",
-    name = "Surface SSH authentication failure and a failed teardown"
+    name = "Surface SSH authentication failure and a failed cleanup"
 )]
 fn scenario_ssh_readiness_teardown_failure(run_context_result: RunContextResult) {
     drop(run_context_result);
@@ -114,7 +114,7 @@ fn scenario_ssh_readiness_teardown_failure(run_context_result: RunContextResult)
 
 #[scenario(
     path = "tests/features/run.feature",
-    name = "Surface a cache mount transport failure and tear down"
+    name = "Surface a cache mount transport failure and clean up"
 )]
 fn scenario_cache_mount_transport_failure(run_context_result: RunContextResult) {
     drop(run_context_result);

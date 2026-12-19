@@ -32,9 +32,9 @@ fn sbs_root() -> RootVolume {
 
 /// Scenario: attaching a cache volume to an instance with an SBS root.
 ///
-/// Invariant: the root entry keeps its boot flag and gains
-/// `volume_type: "sbs_volume"`, which the Instances API requires for a Block
-/// Storage entry, while the cache entry stays unlabelled.
+/// Invariant: both entries gain `volume_type: "sbs_volume"`, which the
+/// Instances API requires for Block Storage. The cache shares the server's
+/// storage family, so the root's type decides for both.
 #[rstest]
 #[tokio::test]
 async fn attach_volume_labels_an_sbs_root(
@@ -57,7 +57,10 @@ async fn attach_volume_labels_an_sbs_root(
                     "boot": true,
                     "volume_type": "sbs_volume",
                 },
-                "1": {"id": "vol-cache"},
+                "1": {
+                    "id": "vol-cache",
+                    "volume_type": "sbs_volume",
+                },
             }
         })
     );

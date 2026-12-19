@@ -54,7 +54,11 @@ async fn a_running_create_with_user_data_is_stopped_before_deletion(
     ];
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -126,7 +130,11 @@ async fn a_rejected_upload_rolls_back_the_server(backend_fixture: ScalewayBacken
     let observed = backend_fixture.with_lifecycle_sink(sink.clone());
     let (result, requests) = with_stub(observed, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -196,7 +204,11 @@ async fn a_failed_rollback_reports_both_errors(backend_fixture: ScalewayBackend)
     let observed = backend_fixture.with_lifecycle_sink(sink.clone());
     let (result, requests) = with_stub(observed, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;

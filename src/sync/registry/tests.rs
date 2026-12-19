@@ -1,0 +1,238 @@
+//! Unit tests for wait-error classification and termination notes.
+//!
+//! The tests need the registry's private state, so this module is declared
+//! only under `cfg(test)` and uses the registry's internals directly.
+
+use std::io;
+
+use rstest::rstest;
+
+use super::{wait::is_transient_wait_error, *};
+
+/// Only an interrupted or not-yet-ready wait can be retried safely.
+#[rstest]
+#[case::interrupted(io::ErrorKind::Interrupted, true)]
+#[case::would_block(io::ErrorKind::WouldBlock, true)]
+#[case::other(io::ErrorKind::Other, false)]
+fn only_transient_wait_errors_are_retried(#[case] kind: io::ErrorKind, #[case] expected: bool) {
+    assert_eq!(is_transient_wait_error(&io::Error::from(kind)), expected);
+}
+
+/// A refused group is reported back to the caller, and the reaped guard
+/// makes a second termination a no-op rather than a second signal.
+///
+/// The refusal is driven through an injected recording signaller: a production
+/// termination here would hand `pgid: Some(0)` to `/bin/kill`, and if the
+/// refusal guard regressed the test would signal the test runner's own process
+/// group instead of reporting a failure.
+#[cfg(unix)]
+#[test]
+fn a_refused_group_note_is_returned_with_the_termination() {
+    use std::cell::Cell;
+    // A real child is registered so the reaped guard has a leader to stop, but
+    // the refusal is proven separately: the group ID is refused before the
+    // signaller is reached, so no process group is ever signalled.
+    use std::{os::unix::process::CommandExt as _, process::Command};
+
+    use mriya_process_group::SignallableGroup;
+
+    use crate::sync::types::stop_tree;
+    let mut child = Command::new("true")
+        .process_group(0)
+        .spawn()
+        .expect("the probe child should start");
+    let signalled = Cell::new(None);
+    let refused = stop_tree(&mut child, Some(0), |group: SignallableGroup| {
+        signalled.set(Some(group.get()));
+        Ok(())
+    });
+
+    assert_eq!(
+        signalled.get(),
+        None,
+        "a refused group must not be signalled"
+    );
+    assert!(
+        refused.contains("refused to signal process group 0"),
+        "{refused:?}"
+    );
+
+    // The stored-note contract: a reaped registration keeps returning the note
+    // it stored, so a caller that composes its result late still sees it.
+    let id = NEXT_CHILD_ID.fetch_add(1, Ordering::Relaxed);
+    lock_registry().children.push(RegisteredChild {
+        id,
+        scope: None,
+        child,
+        pgid: Some(0),
+        reaped: true,
+        stop_note: Some(refused.clone()),
+    });
+
+    let note = terminate_registered_child(id);
+    assert_eq!(note, refused, "the stored refusal note must be returned");
+    assert_eq!(
+        terminate_registered_child(id),
+        note,
+        "a reaped child must never be signalled again, but its note is kept"
+    );
+
+    deregister_child(id);
+}
+
+/// A surviving group of a reaped leader is signalled only after the process
+/// table proves the group ID is still the run's.
+#[cfg(unix)]
+#[test]
+fn a_reaped_leaders_group_is_signalled_only_while_proven_ours() {
+    use std::cell::Cell;
+
+    use mriya_process_group::SignallableGroup;
+
+    use crate::sync::types::stop_surviving_group;
+
+    // Proven ours: the group is signalled exactly once with its own ID.
+    let proven_signalled = Cell::new(None);
+    let proven_note = stop_surviving_group(
+        Some(4_242),
+        |_pgid| true,
+        |group: SignallableGroup| {
+            proven_signalled.set(Some(group.get()));
+            Ok(())
+        },
+    );
+    assert_eq!(
+        proven_signalled.get(),
+        Some(4_242),
+        "the proven group is stopped"
+    );
+    assert!(proven_note.is_empty(), "{proven_note:?}");
+
+    // Not proven ours: the signaller must never be reached, and the note must
+    // report the possible survivor.
+    let unproven_signalled = Cell::new(None);
+    let unproven_note = stop_surviving_group(
+        Some(4_242),
+        |_pgid| false,
+        |group: SignallableGroup| {
+            unproven_signalled.set(Some(group.get()));
+            Ok(())
+        },
+    );
+    assert_eq!(
+        unproven_signalled.get(),
+        None,
+        "a group that is not proven ours must never be signalled"
+    );
+    assert!(
+        unproven_note.contains("may have been reused")
+            && unproven_note.contains("descendant may remain alive"),
+        "{unproven_note:?}"
+    );
+}
+
+/// A child registered under a scope that was never swept is not
+/// pre-cancelled.
+#[cfg(unix)]
+#[test]
+fn a_child_registered_under_an_uncancelled_scope_starts_uncancelled() {
+    use std::{os::unix::process::CommandExt as _, process::Command};
+
+    let child = Command::new("sleep")
+        .arg("120")
+        .process_group(0)
+        .spawn()
+        .expect("the sleep child should start");
+    // A scope no sweep has named: `u64::MAX - 7` is never allocated.
+    let scope = Some(u64::MAX - 7);
+    let (id, already_cancelled) = register_child(scope, child, true);
+
+    assert!(!already_cancelled, "an unnamed scope is not cancelled");
+
+    drop(terminate_registered_child(id));
+    deregister_child(id);
+}
+
+/// A child registered after its scope was swept is terminated at
+/// registration, so the run does not wait for it to finish on its own.
+///
+/// The registry's cancellation check is the guard: registering under an
+/// already-swept scope reports the cancellation, and the runner terminates
+/// the child through the same path a signal uses.
+#[cfg(unix)]
+#[test]
+fn a_child_registered_after_its_scope_was_cancelled_is_terminated() {
+    use std::{os::unix::process::CommandExt as _, process::Command};
+
+    let scope = Some(u64::MAX - 11);
+    kill_active_children(scope);
+
+    let child = Command::new("sleep")
+        .arg("120")
+        .process_group(0)
+        .spawn()
+        .expect("the sleep child should start");
+    let (id, already_cancelled) = register_child(scope, child, true);
+
+    assert!(
+        already_cancelled,
+        "a child registered after the sweep must learn of it"
+    );
+    // The runner terminates it immediately; prove the child is reaped
+    // without waiting for its own 120-second sleep.
+    let note = terminate_registered_child(id);
+    assert!(
+        !child_is_running(id),
+        "the child must be reaped at registration: {note:?}"
+    );
+    deregister_child(id);
+}
+
+/// Reports whether the registered child `id` is still unreaped.
+///
+/// Reads the registry rather than the process table, so the answer comes
+/// from the same state the runner uses. A registration that is gone is not
+/// running.
+#[cfg(unix)]
+fn child_is_running(id: u64) -> bool {
+    lock_registry()
+        .children
+        .iter()
+        .find(|entry| entry.id == id)
+        .is_some_and(|entry| !entry.reaped)
+}
+
+/// A group-stop note stored by a signal sweep is returned by the runner's
+/// later read, so a surviving descendant is still reported.
+///
+/// The registration is already reaped by the time the note is stored, as it is
+/// after a signal sweep, so this case needs no live child: it asserts only the
+/// composition contract, not the signal itself.
+#[cfg(unix)]
+#[test]
+fn a_stored_stop_note_is_returned_after_the_child_is_reaped() {
+    use std::{os::unix::process::CommandExt as _, process::Command};
+
+    let child = Command::new("true")
+        .process_group(0)
+        .spawn()
+        .expect("the probe child should start");
+    let id = NEXT_CHILD_ID.fetch_add(1, Ordering::Relaxed);
+    let note = String::from(" (could not stop the process group: permission denied)");
+    lock_registry().children.push(RegisteredChild {
+        id,
+        scope: None,
+        child,
+        pgid: Some(0),
+        reaped: true,
+        stop_note: Some(note.clone()),
+    });
+
+    assert_eq!(
+        terminate_registered_child(id),
+        note,
+        "a reaped child's stored note must still reach the runner"
+    );
+
+    deregister_child(id);
+}

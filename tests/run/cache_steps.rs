@@ -4,9 +4,41 @@ use mriya::sync::CACHE_SUBDIRECTORIES;
 use rstest_bdd_macros::{given, then};
 
 use super::{
-    bdd_steps::{StepError, context, last_ssh_remote_command},
+    bdd_steps::{StepError, context},
     test_helpers::{RunContext, RunContextResult},
 };
+
+/// Returns the remote payload of the last SSH invocation for the requested
+/// command.
+///
+/// Selecting by the scenario's own `requested_command` is what makes the
+/// assertion meaningful: a stale text search that merely excludes the cache
+/// release could return a different SSH call and prove nothing about the
+/// workload. The payload is the wrapped command, so a scenario can assert the
+/// cache-routing preamble that precedes the requested command.
+fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepError> {
+    let Some(requested) = run_context.requested_command.as_deref() else {
+        return Err(StepError::Assertion(String::from(
+            "the scenario never requested a remote command",
+        )));
+    };
+    let ssh_bin = run_context.sync_config.ssh_bin.as_str();
+    run_context
+        .runner
+        .invocations()
+        .into_iter()
+        .rev()
+        .filter(|inv| inv.program == ssh_bin)
+        .find_map(|invocation| {
+            let command = invocation.args.last()?.to_string_lossy().into_owned();
+            command.contains(requested).then_some(command)
+        })
+        .ok_or_else(|| {
+            StepError::Assertion(format!(
+                "missing ssh invocation for the requested command {requested:?}"
+            ))
+        })
+}
 
 #[given("cache routing is disabled")]
 fn cache_routing_disabled(

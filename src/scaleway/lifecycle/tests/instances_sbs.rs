@@ -10,8 +10,10 @@ use rstest::rstest;
 use super::{
     backend_fixture,
     base_request,
+    create_flow_recovery::{empty_server_page, verified_absent},
     http_stub::{Reply, only_request, request_body, with_stub},
     instances::{created_instance, local_plan},
+    one_listing_reconcile_window,
 };
 use crate::{
     backend::InstanceRequest,
@@ -38,7 +40,11 @@ async fn create_instance_stopped_sends_an_sbs_boot_volume(
     let (result, requests) =
         with_stub(backend_fixture, vec![created_instance()], async |backend| {
             backend
-                .create_instance_stopped(&base_request, "img-test", &plan)
+                .create_instance_stopped(
+                    &base_request,
+                    &super::resolved_boot("img-test", &plan),
+                    &super::test_ledger(),
+                )
                 .await
         })
         .await?;
@@ -109,7 +115,11 @@ async fn create_instance_stopped_decodes_an_sbs_create_response(
 
     let (result, _) = with_stub(backend_fixture, vec![sbs_response], async |backend| {
         backend
-            .create_instance_stopped(&base_request, "img-test", &plan)
+            .create_instance_stopped(
+                &base_request,
+                &super::resolved_boot("img-test", &plan),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -130,9 +140,9 @@ async fn create_instance_stopped_decodes_an_sbs_create_response(
 /// Scenario: the provider creates a server but answers with a body this client
 /// cannot decode.
 ///
-/// Invariant: the identifier is read from the body and the server is deleted
-/// best-effort, because an unreadable response does not un-create a billing
-/// server.
+/// Invariant: the identifier is read from the body, recorded, deleted, and its
+/// absence verified, because an unreadable response does not un-create a
+/// billing server.
 #[rstest]
 #[tokio::test]
 async fn an_unreadable_create_response_deletes_the_server(
@@ -144,16 +154,19 @@ async fn an_unreadable_create_response_deletes_the_server(
         String::from(r#"{"server":{"id":"srv-orphan","state":42}}"#),
     );
     let deleted = Reply::new(204, String::new());
+    let mut replies = vec![unreadable, deleted];
+    replies.extend(verified_absent());
+    let ledger = super::test_ledger();
 
-    let (result, requests) = with_stub(
-        backend_fixture,
-        vec![unreadable, deleted],
-        async |backend| {
-            backend
-                .create_instance_stopped(&base_request, "img-test", &local_plan())
-                .await
-        },
-    )
+    let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
+        backend
+            .create_instance_stopped(
+                &base_request,
+                &super::resolved_boot("img-test", &local_plan()),
+                &ledger,
+            )
+            .await
+    })
     .await?;
 
     let error = result.expect_err("an unreadable response must fail the create");
@@ -164,41 +177,73 @@ async fn an_unreadable_create_response_deletes_the_server(
     assert_eq!(details.zone, "zone");
     assert!(
         details.teardown_failure.is_none(),
-        "the accepted delete must leave no teardown failure: {:?}",
+        "the verified delete must leave no teardown failure: {:?}",
         details.teardown_failure
     );
-    assert_eq!(requests.len(), 2, "the server should have been deleted");
+    assert_eq!(
+        requests.len(),
+        4,
+        "delete and absence check follow the create"
+    );
     let cleanup = requests.get(1).context("cleanup request missing")?;
     assert!(cleanup.starts_with("DELETE "), "{cleanup}");
     assert!(
         cleanup.contains("srv-orphan"),
         "the cleanup should target the parsed id: {cleanup}"
     );
+    assert!(
+        ledger
+            .find(crate::ownership::ResourceKind::Server, "srv-orphan")
+            .is_some(),
+        "the recovered server must be recorded before rollback"
+    );
     Ok(())
 }
 
 /// Scenario: the create response is not JSON at all.
 ///
-/// Invariant: with no identifier the failure says the server was not cleaned
-/// up, so an operator knows to look for it, and no blind delete is attempted.
+/// Invariant: with no identifier the create is reconciled by its allocation
+/// tag, and a listing that finds nothing leaves the outcome unknown so an
+/// operator knows to look for it. No blind delete is attempted.
 #[rstest]
 #[tokio::test]
-async fn a_non_json_create_response_reports_the_unclean_server(
-    backend_fixture: ScalewayBackend,
+async fn a_non_json_create_response_stays_unknown(
+    mut backend_fixture: ScalewayBackend,
     base_request: InstanceRequest,
 ) -> Result<()> {
+    one_listing_reconcile_window(&mut backend_fixture);
     let unreadable = Reply::new(201, String::from("<html>proxy error</html>"));
 
-    let (result, requests) = with_stub(backend_fixture, vec![unreadable], async |backend| {
-        backend
-            .create_instance_stopped(&base_request, "img-test", &local_plan())
-            .await
-    })
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![unreadable, empty_server_page()],
+        async |backend| {
+            backend
+                .create_instance_stopped(
+                    &base_request,
+                    &super::resolved_boot("img-test", &local_plan()),
+                    &super::test_ledger(),
+                )
+                .await
+        },
+    )
     .await?;
 
     let error = result.expect_err("a non-JSON response must fail the create");
-    let message = error.to_string();
-    assert!(message.contains("not cleaned up"), "{message}");
-    assert_eq!(requests.len(), 1, "no delete can be aimed without an id");
+    assert!(
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        requests.len(),
+        2,
+        "only the tag listing may follow the create"
+    );
+    assert!(
+        requests
+            .get(1)
+            .is_some_and(|request| request.starts_with("GET ")),
+        "{requests:?}"
+    );
     Ok(())
 }

@@ -8,6 +8,8 @@ mod env_identity;
 mod errors;
 mod invocation_steps;
 mod mount_observation;
+
+mod owned_execution;
 mod reporting;
 mod rsync_operands;
 mod scenarios;

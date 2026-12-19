@@ -56,7 +56,7 @@ struct CacheVolumeCase {
     expect_rejection: bool,
 }
 
-type TagBuilder = fn(Option<&str>) -> Vec<String>;
+type TagBuilder = fn(Option<&str>, Option<&str>) -> Vec<String>;
 
 #[derive(Clone, Copy)]
 struct TagCase {
@@ -154,7 +154,7 @@ fn tags_include_test_run_tag_only_for_nonblank_id(#[case] case: TagCase) {
         expected_tags.push(String::from(test_tag));
     }
     assert_eq!(
-        (case.builder)(case.test_run_id),
+        (case.builder)(case.test_run_id, None),
         expected_tags,
         "base={:?} id={:?}",
         case.base_tag,

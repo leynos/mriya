@@ -73,15 +73,18 @@ fn a_post_hook_failure_with_a_failed_teardown_preserves_the_primary_error() {
         })
         .expect_err("the post-hook failure must surface");
 
+    let mriya::RunError::Cleanup { failure } = &error else {
+        panic!("the post-hook's failure and the cleanup residue must both be reported: {error}");
+    };
     assert!(
-        matches!(error, mriya::RunError::Remote { .. }),
-        "the post-hook's own error must remain the primary failure: {error}"
+        matches!(
+            failure.primary.as_deref(),
+            Some(mriya::RunError::Remote { .. })
+        ),
+        "the post-hook's own error must remain the primary failure: {failure:?}"
     );
     let rendered = error.to_string();
-    for expected in [
-        "remote command failed to start",
-        "teardown also failed: scripted teardown failure",
-    ] {
+    for expected in ["remote command failed to start", "cleanup failed"] {
         assert!(
             rendered.contains(expected),
             "the failure must include '{expected}': {rendered}"

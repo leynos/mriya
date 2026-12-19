@@ -1,13 +1,12 @@
-//! A failed readiness wait detaches the cache volume before teardown.
+//! Cleanup after a failure preserves a configured cache volume.
 //!
-//! Deleting an instance can delete an attached volume, so a configured cache
-//! must be detached first. If the detach fails, the instance is retained
-//! rather than risking the volume.
+//! Deleting an instance can delete an attached volume, so ownership-aware
+//! cleanup detaches every retained volume first. When cleanup cannot verify
+//! that, the run reports the residue instead of claiming the instance is gone.
 
 use std::time::Duration;
 
-use anyhow::Result;
-use mriya::{AccessReadiness, RunError, RunOrchestrator, sync::Syncer};
+use mriya::{AccessReadiness, RunCleanupFailure, RunError, RunOrchestrator, sync::Syncer};
 use rstest::{fixture, rstest};
 
 use super::test_helpers::{RunContext, RunContextResult, build_run_context};
@@ -22,7 +21,7 @@ fn volume_context() -> RunContextResult {
 
 /// Builds the orchestrator with the short readiness policy.
 fn orchestrator(
-    context: &super::test_helpers::RunContext,
+    context: &RunContext,
 ) -> RunOrchestrator<super::test_doubles::ScriptedBackend, mriya::test_support::ScriptedRunner> {
     let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
         .expect("the sync configuration should validate");
@@ -30,107 +29,95 @@ fn orchestrator(
         .with_ssh_readiness_policy(AccessReadiness::new(Duration::from_millis(20)))
 }
 
-#[rstest]
-fn a_readiness_failure_detaches_the_volume_before_teardown(
-    volume_context: RunContextResult,
-) -> Result<()> {
-    let context = volume_context?;
-    assert_detach_precedes_destroy(&context);
-    Ok(())
-}
-
-/// Runs the failing readiness gate and asserts the teardown order.
-fn assert_detach_precedes_destroy(context: &RunContext) {
-    for _ in 0..64 {
-        context.runner.push_front_exit_code(255);
-    }
+/// Runs the workflow and returns the error it reported.
+fn run(context: &RunContext) -> RunError<super::test_doubles::ScriptedBackendError> {
     let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
-
     runtime
         .block_on(async {
             orchestrator(context)
                 .execute(&context.request, &context.source, "echo ok")
                 .await
         })
-        .expect_err("authentication never succeeds");
-
-    assert_eq!(
-        context.backend.events(),
-        vec!["detach_volume", "destroy"],
-        "the cache must be detached before the instance is destroyed"
-    );
+        .expect_err("the scenario must fail")
 }
 
 #[rstest]
-fn a_failed_detach_retains_the_instance(volume_context: RunContextResult) -> Result<()> {
-    let context = volume_context?;
-    assert_failed_detach_retains(&context);
-    Ok(())
+fn a_readiness_failure_runs_cleanup(volume_context: RunContextResult) {
+    let context = volume_context.expect("the fixture should build");
+    for _ in 0..64 {
+        context.runner.push_front_exit_code(255);
+    }
+
+    let err = run(&context);
+
+    // The primary readiness failure survives a verified cleanup unchanged.
+    assert!(matches!(err, RunError::SshReadiness { .. }), "{err:?}");
+    assert_eq!(
+        context.backend.events(),
+        vec!["destroy"],
+        "the single top-level exit must run ownership-aware cleanup"
+    );
+    assert_eq!(context.backend.destroy_calls(), 1);
 }
 
-/// Runs the failing readiness gate with a failing detach and asserts retention.
-fn assert_failed_detach_retains(context: &RunContext) {
+#[rstest]
+fn a_failed_cleanup_reports_the_residue_beside_the_primary_failure(
+    volume_context: RunContextResult,
+) {
+    let context = volume_context.expect("the fixture should build");
     context.backend.fail_on_detach();
     for _ in 0..64 {
         context.runner.push_front_exit_code(255);
     }
-    let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
 
-    let err = runtime
-        .block_on(async {
-            orchestrator(context)
-                .execute(&context.request, &context.source, "echo ok")
-                .await
-        })
-        .expect_err("authentication never succeeds");
+    let err = run(&context);
 
-    assert!(matches!(err, RunError::SshReadiness { .. }));
-    assert_eq!(
-        context.backend.events(),
-        vec!["detach_volume"],
-        "the instance must be retained while the volume is attached"
-    );
-    assert_eq!(context.backend.destroy_calls(), 0);
+    let RunError::Cleanup { failure } = &err else {
+        panic!("expected a cleanup failure, got {err:?}");
+    };
+    let RunCleanupFailure {
+        primary,
+        cleanup,
+        cleanup_verified,
+        ..
+    } = failure.as_ref();
     assert!(
-        err.to_string().contains("retained"),
-        "the error must explain the retention: {err}"
+        matches!(primary.as_deref(), Some(RunError::SshReadiness { .. })),
+        "the primary failure must be preserved: {primary:?}"
     );
+    assert!(cleanup.is_some(), "the typed residue must be reported");
+    assert!(!cleanup_verified);
+    let rendered = err.to_string();
+    assert!(rendered.contains("cleanup failed"), "{rendered}");
+    assert!(rendered.contains("SSH readiness failed"), "{rendered}");
 }
 
 #[rstest]
-fn a_mount_transport_failure_with_a_failed_detach_retains_the_instance(
+fn a_mount_transport_failure_with_a_failed_cleanup_reports_the_residue(
     volume_context: RunContextResult,
-) -> Result<()> {
-    let context = volume_context?;
-    assert_mount_failure_retains(&context);
-    Ok(())
-}
-
-/// Runs the mount transport failure with a failing detach and asserts retention.
-fn assert_mount_failure_retains(context: &RunContext) {
+) {
+    let context = volume_context.expect("the fixture should build");
     context.backend.fail_on_detach();
     // The fixture queues the readiness probe; the mount then reports an SSH
-    // transport failure.
+    // transport failure, and the cache release that follows succeeds.
     context.runner.push_output(Some(255), "", "");
-    let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
+    context.runner.push_success();
 
-    let err = runtime
-        .block_on(async {
-            orchestrator(context)
-                .execute(&context.request, &context.source, "echo ok")
-                .await
-        })
-        .expect_err("a mount transport failure aborts the run");
+    let err = run(&context);
 
-    assert!(matches!(err, RunError::CacheMount { .. }));
+    let RunError::Cleanup { failure } = &err else {
+        panic!("expected a cleanup failure, got {err:?}");
+    };
+    assert!(
+        matches!(
+            failure.primary.as_deref(),
+            Some(RunError::CacheMount { .. })
+        ),
+        "the mount transport failure must be preserved: {failure:?}"
+    );
     assert_eq!(
         context.backend.events(),
         vec!["detach_volume"],
-        "the instance must be retained while detachment is unconfirmed"
-    );
-    assert!(
-        err.to_string()
-            .contains("detachment could not be confirmed"),
-        "the error must share the bootstrap detach note: {err}"
+        "a failed detach never reaches the destroy step"
     );
 }

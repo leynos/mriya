@@ -78,6 +78,8 @@ enum InvocationRole {
     Rsync,
     /// An SSH call running the scenario's requested command.
     RemoteCommand,
+    /// The best-effort cache release that precedes ownership-aware cleanup.
+    CacheRelease,
     /// Any other SSH call, such as a cloud-init readiness poll.
     OtherSsh,
 }
@@ -112,6 +114,8 @@ fn classify_invocation(
         InvocationRole::Mount
     } else if payload.contains(command) {
         InvocationRole::RemoteCommand
+    } else if payload.contains("umount") {
+        InvocationRole::CacheRelease
     } else {
         InvocationRole::OtherSsh
     }
@@ -146,6 +150,7 @@ fn mount_precedes_sync(run_context_result: &RunContextResult) -> Result<(), Step
             InvocationRole::Mount,
             InvocationRole::Rsync,
             InvocationRole::RemoteCommand,
+            InvocationRole::CacheRelease,
         ]
     {
         Ok(())
@@ -188,6 +193,7 @@ fn authentication_probes_precede_mount(
             InvocationRole::Mount,
             InvocationRole::Rsync,
             InvocationRole::RemoteCommand,
+            InvocationRole::CacheRelease,
         ]
     {
         Ok(())
@@ -240,28 +246,28 @@ fn cloud_init_checked_before_remote_command(
 
     let cloud_init_index = ssh_invocations.iter().position(is_cloud_init_check);
 
-    // The remote command is the final SSH call in the run. Classifying it by
-    // its payload, rather than by position alone, fails a run that ends on a
-    // readiness poll or a mount instead of the command the scenario requested.
-    let Some(last) = ssh_invocations.last() else {
-        return Err(StepError::Assertion(String::from(
-            "expected an ssh invocation",
-        )));
-    };
+    // The workload is the last call that is neither a readiness poll nor the
+    // cache release. Classifying it by its payload, rather than by position
+    // alone, fails a run that ends on a poll or a mount instead of the command
+    // the scenario requested.
     let Some(command) = run_context.requested_command.as_deref() else {
         return Err(StepError::Assertion(String::from(
             "the scenario never requested a remote command",
         )));
     };
-    let last_role = classify_invocation(last, ssh_bin, command);
-    let last_index = ssh_invocations.len() - 1;
+    let Some((last_index, last_role)) = ssh_invocations
+        .iter()
+        .enumerate()
+        .map(|(index, invocation)| (index, classify_invocation(invocation, ssh_bin, command)))
+        .rfind(|(_, role)| *role == InvocationRole::RemoteCommand)
+    else {
+        return Err(StepError::Assertion(String::from(
+            "missing the requested remote command",
+        )));
+    };
 
     match cloud_init_index {
-        Some(check_index)
-            if check_index < last_index && last_role == InvocationRole::RemoteCommand =>
-        {
-            Ok(())
-        }
+        Some(check_index) if check_index < last_index => Ok(()),
         Some(_) => Err(StepError::Assertion(format!(
             "expected the cloud-init check before the remote command, got {last_role:?} last"
         ))),
