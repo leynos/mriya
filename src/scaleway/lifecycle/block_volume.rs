@@ -246,6 +246,43 @@ fn terminal_volume_error(volume_id: &str, status: &VolumeStatus) -> Option<Scale
     })
 }
 
+/// Reads one volume state within `deadline`, returning `None` when the budget
+/// is exhausted.
+///
+/// Tokio polls the read before its timer, so a read that becomes ready at the
+/// same instant as the deadline can still return `Ok`. Checking the clock
+/// after the read rejects that late observation without discarding the
+/// previously observed status used in the timeout diagnostic.
+async fn bounded_volume_fetch<F, Fut>(
+    deadline: Instant,
+    fetch: &mut F,
+) -> Result<Option<VolumeState>, ScalewayBackendError>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<VolumeState, ScalewayBackendError>>,
+{
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Ok(None);
+    }
+    let state = match timeout(remaining, fetch()).await {
+        Ok(result) => result?,
+        Err(_elapsed) => return Ok(None),
+    };
+    Ok((Instant::now() < deadline).then_some(state))
+}
+
+/// Pauses between polls without exceeding `deadline`, reporting whether any
+/// budget remains for another read.
+async fn pause_before_next_poll(deadline: Instant, poll_interval: Duration) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return false;
+    }
+    sleep(poll_interval.min(left)).await;
+    true
+}
+
 /// Polls `fetch` until the volume reports `expected` or a terminal state.
 ///
 /// Keeping the loop separate from the HTTP call lets unit tests drive the
@@ -279,23 +316,9 @@ where
     let mut attempt: u32 = 0;
 
     loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        let Some(state) = bounded_volume_fetch(deadline, &mut fetch).await? else {
             break;
-        }
-        let state = match timeout(remaining, fetch()).await {
-            Ok(result) => result?,
-            // The in-flight read outlived the wait budget: do not accept a
-            // status that arrived after the deadline.
-            Err(_elapsed) => break,
         };
-        // Tokio polls the read before its timer, so a read that became ready
-        // at the same instant as the deadline can still return `Ok`. Accepting
-        // it would report a status observed after the wait budget. Keep the
-        // previously observed status for the timeout diagnostic.
-        if Instant::now() >= deadline {
-            break;
-        }
         attempt = attempt.saturating_add(1);
         let observed = state.status.to_string();
         let is_transition = previous_observed.as_deref() != Some(observed.as_str());
@@ -318,11 +341,9 @@ where
         }
 
         last_status = state.status.to_string();
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if !pause_before_next_poll(deadline, settings.poll_interval).await {
             break;
         }
-        sleep(settings.poll_interval.min(left)).await;
     }
 
     Err(ScalewayBackendError::VolumeStatusTimeout {

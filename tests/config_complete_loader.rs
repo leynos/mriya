@@ -27,12 +27,66 @@ const CONFIG_FILE_NAME: &str = "mriya.toml";
 /// YAML file name selected by the YAML probe.
 const YAML_FILE_NAME: &str = "mriya.yaml";
 
+/// Metadata shared by the root-versus-section and lowercase-env probes.
+#[derive(Clone, Copy)]
+struct VolumeIdCase {
+    /// Exact test name passed to the child binary.
+    test_name: &'static str,
+    /// Environment marker that selects the child branch.
+    marker: &'static str,
+    /// TOML document written to the fixture.
+    contents: &'static str,
+    /// Extra environment variables supplied to the child.
+    extra_env: &'static [(&'static str, &'static str)],
+    /// Volume ID the child must resolve.
+    expected: &'static str,
+}
+
+/// One child-process probe definition.
+struct Probe<'a> {
+    /// Exact test name passed to the child binary.
+    test_name: &'a str,
+    /// Environment marker that selects the child branch.
+    marker: &'a str,
+    /// Extra environment variables supplied to the child.
+    extra_env: &'a [(&'a str, &'a str)],
+}
+
+impl Probe<'_> {
+    /// Runs the child branch or spawns this test binary with an isolated
+    /// environment, depending on whether the marker is present.
+    fn run(self, setup: impl FnOnce(&TempDir) -> std::path::PathBuf, child: impl FnOnce()) {
+        if std::env::var_os(self.marker).is_some() {
+            child();
+            return;
+        }
+        let dir = TempDir::new().expect("tempdir");
+        let config = setup(&dir);
+        let exe = std::env::current_exe().expect("current test binary");
+        let mut command = loader_child(&exe, self.test_name, &config);
+        for (key, value) in self.extra_env {
+            command.env(key, value);
+        }
+        let output = command
+            .env(self.marker, "1")
+            .output()
+            .expect("spawn the loader child");
+        assert_child_succeeds(&output);
+    }
+}
+
 /// Writes `contents` to `name` in `dir`.
 fn write_fixture(dir: &TempDir, name: &str, contents: &str) -> std::io::Result<()> {
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
         .map_err(|path| std::io::Error::other(format!("non-UTF-8 path: {}", path.display())))?;
     let handle = cap_std::fs_utf8::Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
     handle.write(name, contents)
+}
+
+/// Writes a TOML configuration and returns its selected path.
+fn write_toml_config(dir: &TempDir, contents: &str) -> std::path::PathBuf {
+    write_fixture(dir, CONFIG_FILE_NAME, contents).expect("write config");
+    dir.path().join(CONFIG_FILE_NAME)
 }
 
 /// Builds a child test process with only the loader inputs set.
@@ -74,43 +128,54 @@ fn assert_child_succeeds(output: &std::process::Output) {
     );
 }
 
+/// Runs a probe that writes `case.contents` and expects one volume ID.
+fn run_volume_id_probe(case: VolumeIdCase) {
+    Probe {
+        test_name: case.test_name,
+        marker: case.marker,
+        extra_env: case.extra_env,
+    }
+    .run(
+        |dir| write_toml_config(dir, case.contents),
+        || {
+            let loaded = load_scaleway_in_child();
+            assert_eq!(
+                loaded.default_volume_id.as_deref(),
+                Some(case.expected),
+                "the loader must resolve {}",
+                case.expected
+            );
+        },
+    );
+}
+
+/// Loads the Scaleway configuration in a child process.
+fn load_scaleway_in_child() -> ScalewayConfig {
+    ScalewayConfig::load_without_cli_args().expect("child config loads")
+}
+
+/// Loads the init configuration in a child process.
+fn load_init_in_child() -> InitConfig {
+    load_init_config_without_cli_args().expect("child init config loads")
+}
+
 /// Scenario: the complete loader reads a file with both volume locations.
 ///
 /// Invariant: the root-level value the loader reads wins over the legacy
 /// `[scaleway]` section an earlier release wrote.
 #[test]
 fn the_complete_loader_prefers_the_root_value_over_the_legacy_section() {
-    if std::env::var_os(ROOT_CHILD_MARKER).is_some() {
-        let loaded = ScalewayConfig::load_without_cli_args().expect("child config loads");
-        assert_eq!(
-            loaded.default_volume_id.as_deref(),
-            Some("root-value"),
-            "the root-level value must win over the legacy section"
-        );
-        return;
-    }
-
-    let dir = TempDir::new().expect("tempdir");
-    write_fixture(
-        &dir,
-        CONFIG_FILE_NAME,
-        concat!(
+    run_volume_id_probe(VolumeIdCase {
+        test_name: "the_complete_loader_prefers_the_root_value_over_the_legacy_section",
+        marker: ROOT_CHILD_MARKER,
+        contents: concat!(
             "default_volume_id = \"root-value\"\n",
             "[scaleway]\n",
             "default_volume_id = \"section-value\"\n",
         ),
-    )
-    .expect("write config");
-    let exe = std::env::current_exe().expect("current test binary");
-    let output = loader_child(
-        &exe,
-        "the_complete_loader_prefers_the_root_value_over_the_legacy_section",
-        &dir.path().join(CONFIG_FILE_NAME),
-    )
-    .env(ROOT_CHILD_MARKER, "1")
-    .output()
-    .expect("spawn the loader child");
-    assert_child_succeeds(&output);
+        extra_env: &[],
+        expected: "root-value",
+    });
 }
 
 /// Scenario: the complete loader reads a root-level volume ID from YAML.
@@ -120,28 +185,26 @@ fn the_complete_loader_prefers_the_root_value_over_the_legacy_section() {
 /// that format.
 #[test]
 fn the_complete_loader_reads_a_yaml_volume_id() {
-    if std::env::var_os(YAML_CHILD_MARKER).is_some() {
-        let loaded = ScalewayConfig::load_without_cli_args().expect("child config loads");
-        assert_eq!(
-            loaded.default_volume_id.as_deref(),
-            Some("file-value"),
-            "the complete loader must read the YAML volume ID"
-        );
-        return;
+    Probe {
+        test_name: "the_complete_loader_reads_a_yaml_volume_id",
+        marker: YAML_CHILD_MARKER,
+        extra_env: &[],
     }
-
-    let dir = TempDir::new().expect("tempdir");
-    write_fixture(&dir, YAML_FILE_NAME, "default_volume_id: file-value\n").expect("write config");
-    let exe = std::env::current_exe().expect("current test binary");
-    let output = loader_child(
-        &exe,
-        "the_complete_loader_reads_a_yaml_volume_id",
-        &dir.path().join(YAML_FILE_NAME),
-    )
-    .env(YAML_CHILD_MARKER, "1")
-    .output()
-    .expect("spawn the loader child");
-    assert_child_succeeds(&output);
+    .run(
+        |dir| {
+            write_fixture(dir, YAML_FILE_NAME, "default_volume_id: file-value\n")
+                .expect("write config");
+            dir.path().join(YAML_FILE_NAME)
+        },
+        || {
+            let loaded = load_scaleway_in_child();
+            assert_eq!(
+                loaded.default_volume_id.as_deref(),
+                Some("file-value"),
+                "the complete loader must read the YAML volume ID"
+            );
+        },
+    );
 }
 
 /// Scenario: the complete loader matches a lowercase environment key.
@@ -150,38 +213,17 @@ fn the_complete_loader_reads_a_yaml_volume_id() {
 /// so the section overlay must not replace it with the file's ID.
 #[test]
 fn the_complete_loader_lets_a_lowercase_environment_id_win_over_the_file() {
-    if std::env::var_os(LOWERCASE_ENV_CHILD_MARKER).is_some() {
-        let loaded = ScalewayConfig::load_without_cli_args().expect("child config loads");
-        assert_eq!(
-            loaded.default_volume_id.as_deref(),
-            Some("env-value"),
-            "the case-variant environment ID must win over the file"
-        );
-        return;
-    }
-
-    let dir = TempDir::new().expect("tempdir");
-    write_fixture(
-        &dir,
-        CONFIG_FILE_NAME,
-        concat!(
+    run_volume_id_probe(VolumeIdCase {
+        test_name: "the_complete_loader_lets_a_lowercase_environment_id_win_over_the_file",
+        marker: LOWERCASE_ENV_CHILD_MARKER,
+        contents: concat!(
             "default_volume_id = \"file-value\"\n",
             "[scaleway]\n",
             "default_volume_id = \"section-value\"\n",
         ),
-    )
-    .expect("write config");
-    let exe = std::env::current_exe().expect("current test binary");
-    let output = loader_child(
-        &exe,
-        "the_complete_loader_lets_a_lowercase_environment_id_win_over_the_file",
-        &dir.path().join(CONFIG_FILE_NAME),
-    )
-    .env(LOWERCASE_ENV_CHILD_MARKER, "1")
-    .env("scw_default_volume_id", "env-value")
-    .output()
-    .expect("spawn the loader child");
-    assert_child_succeeds(&output);
+        extra_env: &[("scw_default_volume_id", "env-value")],
+        expected: "env-value",
+    });
 }
 
 /// Scenario: a blank mixed-case environment value is still an environment layer.
@@ -190,42 +232,30 @@ fn the_complete_loader_lets_a_lowercase_environment_id_win_over_the_file() {
 /// value with the file's volume ID.
 #[test]
 fn the_complete_loader_keeps_a_blank_mixed_case_environment_id() {
-    if std::env::var_os(BLANK_ENV_CHILD_MARKER).is_some() {
-        let loaded = ScalewayConfig::load_without_cli_args().expect("child config loads");
-        assert_ne!(
-            loaded.default_volume_id.as_deref(),
-            Some("file-value"),
-            "a blank environment value must not fall back to the file"
-        );
-        assert!(
-            loaded
-                .default_volume_id
-                .as_deref()
-                .is_none_or(|id| id.trim().is_empty()),
-            "unexpected loaded ID: {:?}",
-            loaded.default_volume_id
-        );
-        return;
+    Probe {
+        test_name: "the_complete_loader_keeps_a_blank_mixed_case_environment_id",
+        marker: BLANK_ENV_CHILD_MARKER,
+        extra_env: &[("Scw_Default_Volume_Id", "   ")],
     }
-
-    let dir = TempDir::new().expect("tempdir");
-    write_fixture(
-        &dir,
-        CONFIG_FILE_NAME,
-        "default_volume_id = \"file-value\"\n",
-    )
-    .expect("write config");
-    let exe = std::env::current_exe().expect("current test binary");
-    let output = loader_child(
-        &exe,
-        "the_complete_loader_keeps_a_blank_mixed_case_environment_id",
-        &dir.path().join(CONFIG_FILE_NAME),
-    )
-    .env(BLANK_ENV_CHILD_MARKER, "1")
-    .env("Scw_Default_Volume_Id", "   ")
-    .output()
-    .expect("spawn the loader child");
-    assert_child_succeeds(&output);
+    .run(
+        |dir| write_toml_config(dir, "default_volume_id = \"file-value\"\n"),
+        || {
+            let loaded = load_scaleway_in_child();
+            assert_ne!(
+                loaded.default_volume_id.as_deref(),
+                Some("file-value"),
+                "a blank environment value must not fall back to the file"
+            );
+            assert!(
+                loaded
+                    .default_volume_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty()),
+                "unexpected loaded ID: {:?}",
+                loaded.default_volume_id
+            );
+        },
+    );
 }
 
 /// Scenario: `MRIYA_CONFIG_PATH` selects a symlinked configuration file.
@@ -235,35 +265,33 @@ fn the_complete_loader_keeps_a_blank_mixed_case_environment_id() {
 #[cfg(unix)]
 #[test]
 fn the_complete_loader_reads_the_legacy_id_through_a_symlink() {
-    if std::env::var_os(SYMLINK_CHILD_MARKER).is_some() {
-        let loaded = ScalewayConfig::load_without_cli_args().expect("child config loads");
-        assert_eq!(
-            loaded.default_volume_id.as_deref(),
-            Some("linked-section"),
-            "a symlinked configuration must remain readable"
-        );
-        return;
+    Probe {
+        test_name: "the_complete_loader_reads_the_legacy_id_through_a_symlink",
+        marker: SYMLINK_CHILD_MARKER,
+        extra_env: &[],
     }
-
-    let dir = TempDir::new().expect("tempdir");
-    write_fixture(
-        &dir,
-        "real.toml",
-        "[scaleway]\ndefault_volume_id = \"linked-section\"\n",
-    )
-    .expect("write real config");
-    let link = dir.path().join(CONFIG_FILE_NAME);
-    std::os::unix::fs::symlink(dir.path().join("real.toml"), &link).expect("symlink config");
-    let exe = std::env::current_exe().expect("current test binary");
-    let output = loader_child(
-        &exe,
-        "the_complete_loader_reads_the_legacy_id_through_a_symlink",
-        &link,
-    )
-    .env(SYMLINK_CHILD_MARKER, "1")
-    .output()
-    .expect("spawn the loader child");
-    assert_child_succeeds(&output);
+    .run(
+        |dir| {
+            write_fixture(
+                dir,
+                "real.toml",
+                "[scaleway]\ndefault_volume_id = \"linked-section\"\n",
+            )
+            .expect("write real config");
+            let link = dir.path().join(CONFIG_FILE_NAME);
+            std::os::unix::fs::symlink(dir.path().join("real.toml"), &link)
+                .expect("symlink config");
+            link
+        },
+        || {
+            let loaded = load_scaleway_in_child();
+            assert_eq!(
+                loaded.default_volume_id.as_deref(),
+                Some("linked-section"),
+                "a symlinked configuration must remain readable"
+            );
+        },
+    );
 }
 
 /// Scenario: an invalid root init value is overridden by an `[init]` value.
@@ -272,37 +300,30 @@ fn the_complete_loader_reads_the_legacy_id_through_a_symlink() {
 /// root value is decoded, so the section value is used.
 #[test]
 fn the_complete_loader_accepts_an_init_section_over_an_invalid_root_value() {
-    if std::env::var_os(INIT_SECTION_CHILD_MARKER).is_some() {
-        let loaded: InitConfig =
-            load_init_config_without_cli_args().expect("child init config loads");
-        assert_eq!(loaded.volume_size_gb, 42);
-        assert_eq!(loaded.volume_tier, "sbs_15k");
-        return;
+    Probe {
+        test_name: "the_complete_loader_accepts_an_init_section_over_an_invalid_root_value",
+        marker: INIT_SECTION_CHILD_MARKER,
+        extra_env: &[],
     }
-
-    let dir = TempDir::new().expect("tempdir");
-    write_fixture(
-        &dir,
-        CONFIG_FILE_NAME,
-        concat!(
-            "volume_size_gb = \"bad\"\n",
-            "volume_tier = 17\n",
-            "[init]\n",
-            "volume_size_gb = 42\n",
-            "volume_tier = \"sbs_15k\"\n",
-        ),
-    )
-    .expect("write config");
-    let exe = std::env::current_exe().expect("current test binary");
-    let output = loader_child(
-        &exe,
-        "the_complete_loader_accepts_an_init_section_over_an_invalid_root_value",
-        &dir.path().join(CONFIG_FILE_NAME),
-    )
-    .env(INIT_SECTION_CHILD_MARKER, "1")
-    .output()
-    .expect("spawn the loader child");
-    assert_child_succeeds(&output);
+    .run(
+        |dir| {
+            write_toml_config(
+                dir,
+                concat!(
+                    "volume_size_gb = \"bad\"\n",
+                    "volume_tier = 17\n",
+                    "[init]\n",
+                    "volume_size_gb = 42\n",
+                    "volume_tier = \"sbs_15k\"\n",
+                ),
+            )
+        },
+        || {
+            let loaded = load_init_in_child();
+            assert_eq!(loaded.volume_size_gb, 42);
+            assert_eq!(loaded.volume_tier, "sbs_15k");
+        },
+    );
 }
 
 /// Scenario: the root init value is effective and invalid.
@@ -311,28 +332,22 @@ fn the_complete_loader_accepts_an_init_section_over_an_invalid_root_value() {
 /// the environment supplies an effective value.
 #[test]
 fn the_complete_loader_rejects_an_effective_invalid_root_init_value() {
-    if std::env::var_os(INIT_ROOT_ERROR_CHILD_MARKER).is_some() {
-        let error = load_init_config_without_cli_args()
-            .expect_err("an effective invalid root value must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("invalid type: string \"bad\", expected u32"),
-            "unexpected error: {error}"
-        );
-        return;
+    Probe {
+        test_name: "the_complete_loader_rejects_an_effective_invalid_root_init_value",
+        marker: INIT_ROOT_ERROR_CHILD_MARKER,
+        extra_env: &[],
     }
-
-    let dir = TempDir::new().expect("tempdir");
-    write_fixture(&dir, CONFIG_FILE_NAME, "volume_size_gb = \"bad\"\n").expect("write config");
-    let exe = std::env::current_exe().expect("current test binary");
-    let output = loader_child(
-        &exe,
-        "the_complete_loader_rejects_an_effective_invalid_root_init_value",
-        &dir.path().join(CONFIG_FILE_NAME),
-    )
-    .env(INIT_ROOT_ERROR_CHILD_MARKER, "1")
-    .output()
-    .expect("spawn the loader child");
-    assert_child_succeeds(&output);
+    .run(
+        |dir| write_toml_config(dir, "volume_size_gb = \"bad\"\n"),
+        || {
+            let error = load_init_config_without_cli_args()
+                .expect_err("an effective invalid root value must fail");
+            assert!(
+                error
+                    .to_string()
+                    .contains("invalid type: string \"bad\", expected u32"),
+                "unexpected error: {error}"
+            );
+        },
+    );
 }

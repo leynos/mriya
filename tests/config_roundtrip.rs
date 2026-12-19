@@ -18,6 +18,8 @@ mod init_settings;
 
 /// Application name used by the production discovery settings.
 const APP_NAME: &str = "mriya";
+/// Standard volume ID written by the fixture store.
+const STORED_VOLUME_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 /// Environment variable that overrides the configuration path.
 const CONFIG_ENV_VAR: &str = "MRIYA_CONFIG_PATH";
 /// File name searched for in the configuration directories.
@@ -115,6 +117,22 @@ fn config_without_volume() -> ScalewayConfig {
     }
 }
 
+/// Builds a Scaleway configuration with a volume ID already selected.
+fn config_with_volume_id(id: &str) -> ScalewayConfig {
+    let mut config = config_without_volume();
+    config.default_volume_id = Some(id.to_owned());
+    config
+}
+
+/// Builds a store whose file already records the standard test volume ID.
+fn store_with_stored_volume(dir: &TempDir) -> ConfigStore {
+    let store = store_for(dir).expect("store");
+    store
+        .write_volume_id(STORED_VOLUME_ID, true, ExpectedPrevious::Unbound)
+        .expect("write volume id");
+    store
+}
+
 /// Writes `contents` to `name` in the fixture directory.
 fn write_named_config(dir: &TempDir, config: ConfigContents<'_>) -> std::io::Result<()> {
     let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
@@ -151,12 +169,8 @@ fn empty_scan_env() -> ortho_config::MapEnv { ortho_config::MapEnv::new() }
 #[test]
 fn volume_id_written_by_init_loads_for_run() {
     let dir = TempDir::new().expect("tempdir");
-    let store = store_for(&dir).expect("store");
-    let volume_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-
-    store
-        .write_volume_id(volume_id, true, ExpectedPrevious::Unbound)
-        .expect("write volume id");
+    let store = store_with_stored_volume(&dir);
+    let volume_id = STORED_VOLUME_ID;
     assert!(
         dir.path().join(CONFIG_FILE_NAME).is_file(),
         "the forced write must stay inside the temporary directory"
@@ -175,22 +189,12 @@ fn volume_id_written_by_init_loads_for_run() {
 #[test]
 fn an_environment_volume_id_wins_over_the_file() {
     let dir = TempDir::new().expect("tempdir");
-    let store = store_for(&dir).expect("store");
-    store
-        .write_volume_id(
-            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            true,
-            ExpectedPrevious::Unbound,
-        )
-        .expect("write volume id");
-
+    let store = store_with_stored_volume(&dir);
     let env = ortho_config::MapEnv::new().with_var(
         "SCW_DEFAULT_VOLUME_ID",
         "ffffffff-1111-2222-3333-444444444444",
     );
-    let mut config = config_without_volume();
-    config.default_volume_id = Some(String::from("ffffffff-1111-2222-3333-444444444444"));
-    let loaded = config
+    let loaded = config_with_volume_id("ffffffff-1111-2222-3333-444444444444")
         .with_file_volume_id(&store, &env, false)
         .expect("load config");
     assert_eq!(
@@ -203,15 +207,7 @@ fn an_environment_volume_id_wins_over_the_file() {
 #[test]
 fn a_case_variant_environment_volume_id_wins_over_the_file() {
     let dir = TempDir::new().expect("tempdir");
-    let store = store_for(&dir).expect("store");
-    store
-        .write_volume_id(
-            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            true,
-            ExpectedPrevious::Unbound,
-        )
-        .expect("write volume id");
-
+    let store = store_with_stored_volume(&dir);
     let env = ortho_config::MapEnv::new().with_var(
         "scw_default_volume_id",
         "ffffffff-1111-2222-3333-444444444444",
@@ -228,18 +224,8 @@ fn a_case_variant_environment_volume_id_wins_over_the_file() {
 #[test]
 fn an_explicit_cli_volume_id_is_not_overwritten_by_the_file() {
     let dir = TempDir::new().expect("tempdir");
-    let store = store_for(&dir).expect("store");
-    store
-        .write_volume_id(
-            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            true,
-            ExpectedPrevious::Unbound,
-        )
-        .expect("write volume id");
-
-    let mut config = config_without_volume();
-    config.default_volume_id = Some(String::from("ffffffff-1111-2222-3333-444444444444"));
-    let loaded = config
+    let store = store_with_stored_volume(&dir);
+    let loaded = config_with_volume_id("ffffffff-1111-2222-3333-444444444444")
         .with_file_volume_id(&store, &empty_scan_env(), true)
         .expect("load config");
     assert_eq!(
