@@ -138,21 +138,26 @@ fn mount_guard(
         )),
         CacheRouting::Required { device } => {
             let escaped_device = escape(device.as_str().into());
-            let message = escape(
+            // The marker is printed on a line of its own so the classifier can
+            // require a complete protocol record. SSH diagnostics may include
+            // the sent command (and thus both marker literals) on a prefixed
+            // line; only the guard's own output is an exact marker line.
+            let marker = escape(guard_token.refusal_marker().into());
+            let diagnostic = escape(
                 format!(
-                    "{}: cache volume is not mounted at {mount_path} from {device}; refusing to run",
-                    guard_token.refusal_marker()
+                    "mriya: cache volume is not mounted at {mount_path} from {device}; refusing to run"
                 )
                 .into(),
             );
             Some(format!(
                 concat!(
                     "if [ \"$(findmnt -no SOURCE --mountpoint {mount} 2>/dev/null)\" != {device} ]; then ",
-                    "printf '%s\\n' {message} >&2; exit {status}; fi; "
+                    "printf '%s\\n' {marker} >&2; printf '%s\\n' {diagnostic} >&2; exit {status}; fi; "
                 ),
                 mount = escaped_mount,
                 device = escaped_device,
-                message = message,
+                marker = marker,
+                diagnostic = diagnostic,
                 status = CACHE_GUARD_REFUSAL_STATUS,
             ))
         }

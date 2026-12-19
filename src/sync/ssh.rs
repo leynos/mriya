@@ -81,14 +81,25 @@ impl<'a> SshCall<'a> {
     }
 }
 
+/// Reports whether `text` contains `marker` as a complete protocol line.
+///
+/// The guard writes its markers with `printf '%s\n'`, so the line consists of
+/// the marker alone. OpenSSH diagnostics can include the sent command (and
+/// therefore the marker literals) inside a prefixed log line; matching only a
+/// complete line keeps those diagnostics from proving that the workload ran or
+/// that the guard refused.
+fn has_protocol_line(text: &str, marker: &str) -> bool { text.lines().any(|line| line == marker) }
+
 /// Returns the guard's diagnostic when `output` is a refused cache setup.
 ///
 /// Only a required routing can produce the per-invocation markers, and an
 /// ordinary run's output is never inspected. A refusal must carry the guard's
-/// reserved exit status and refusal token, and must not carry the started
-/// marker the guard prints after verification and before the workload runs.
-/// That started marker keeps a workload that echoes the token from its own
-/// command line and exits with status 125 from being mistaken for a refusal.
+/// reserved exit status and a complete refusal-marker line, and must not carry
+/// a complete started-marker line. The guard prints the started marker after
+/// verification and before the workload runs, so a workload that echoes the
+/// token from its own command line and exits with status 125 is still a
+/// workload, while SSH diagnostics that quote the command do not look like
+/// protocol lines.
 fn guard_refusal(
     routing: &CacheRouting,
     output: &RemoteCommandOutput,
@@ -100,16 +111,16 @@ fn guard_refusal(
         return None;
     }
     let started = guard_token.started_marker();
-    if output.stderr.contains(&started) || output.stdout.contains(&started) {
+    if has_protocol_line(&output.stderr, &started) || has_protocol_line(&output.stdout, &started) {
         return None;
     }
     let refusal = guard_token.refusal_marker();
     let stderr = output.stderr.trim();
-    if stderr.contains(&refusal) {
+    if has_protocol_line(stderr, &refusal) {
         return Some(stderr.to_owned());
     }
     let stdout = output.stdout.trim();
-    if stdout.contains(&refusal) {
+    if has_protocol_line(stdout, &refusal) {
         return Some(stdout.to_owned());
     }
     None

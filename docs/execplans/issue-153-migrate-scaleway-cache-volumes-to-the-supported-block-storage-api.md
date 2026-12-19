@@ -465,6 +465,19 @@ updates.
   doctests), `make test-workflow-contracts` (127 cases), `make markdownlint`,
   `make nixie` and `cs delta origin/main --include-metadata` pass; live
   Scaleway persistence and migration remain unverified against real resources.
+- [x] 2026-12-19: Both assessments on head `f69ec53` found one remaining
+  guard-classification defect: OpenSSH `LogLevel DEBUG` can log the sent
+  command, which contains both guard marker literals, before the guard refuses.
+  The classifier now requires a complete protocol line for both the refusal and
+  started markers, and the guard prints its refusal marker on a separate line
+  from the diagnostic. A regression test places the sent command in stderr
+  before the real refusal and confirms it is still a `CacheSetup` failure,
+  while workload echoes at statuses 7 and 125 keep their statuses. On the
+  repaired candidate, `make check-fmt`, `make lint` (rustdoc, Clippy and
+  Whitaker), `make test` (1,596 nextest tests plus doctests),
+  `make test-workflow-contracts` (127 cases), `make markdownlint`, `make nixie`
+  and `cs delta origin/main --include-metadata` pass; live Scaleway persistence
+  and migration remain unverified against real resources.
 
 ## Surprises & discoveries
 
@@ -1367,3 +1380,26 @@ plus doctests), `make test-workflow-contracts` (127 cases), `make markdownlint`,
 `make nixie` and `cs delta origin/main --include-metadata` pass; the hosted
 macOS contract runs in the `macos-config-tests` job, and live Scaleway
 persistence and migration remain unverified against real resources.
+
+Revision 52 (19 December 2026) records the repair from the assessments of head
+`f69ec53` and base `d2bd6b5`. Both assessments found that `guard_refusal`
+checked for the started marker anywhere in captured output. The remote command
+contains both marker literals, and OpenSSH with `LogLevel DEBUG` can log the
+command to stderr before it executes. If the cache guard then refused with exit
+status 125, the classifier saw the logged started marker and returned a
+workload result even though the workload never ran. The guard now prints the
+refusal marker and its diagnostic on separate lines, and the classifier accepts
+only complete protocol lines for both markers (`has_protocol_line`). SSH
+diagnostics that quote the command cannot match a complete line, while a
+workload that echoes the session token from its command line keeps its own
+status because the guard prints its started protocol line before the workload
+runs. A regression test supplies stderr containing the sent command before the
+real refusal and requires `SyncError::CacheSetup`; the workload-output tests
+for statuses 7 and 125 and the both-streams marker tests remain. The developer
+guide describes complete protocol lines and the diagnostics boundary. On the
+repaired candidate, `make check-fmt`, `make lint` (rustdoc, Clippy and
+Whitaker), `make test` (1,596 nextest tests plus doctests),
+`make test-workflow-contracts` (127 cases), `make markdownlint`, `make nixie`
+and `cs delta origin/main --include-metadata` pass; the hosted macOS contract
+runs in the `macos-config-tests` job, and live Scaleway persistence and
+migration remain unverified against real resources.

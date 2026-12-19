@@ -845,19 +845,22 @@ cache-volume work added these boundaries:
   `src/sync/remote_command.rs` owns `CacheRouting` (`Unconfigured` or
   `Required { device }`), builds the verified-mount preamble and cache exports,
   normalizes guest paths and constructs the symlink-checked cache-directory
-  command. A per-invocation guard token supplies two markers: the guard prints
-  `MRIYA_CACHE_GUARD=refused:<uuid>` only when it refuses, and prints
-  `MRIYA_CACHE_GUARD=started:<uuid>` on standard error after mount verification
-  and before the workload runs. `guard_refusal` treats exit status 125 with the
-  refusal marker as `SyncError::CacheSetup` only when the started marker is
-  absent, so a workload that echoes the session token from its command line and
-  exits 125 keeps its own status. The stream forwarders hide only the first
-  started-marker line from forwarded standard error while still capturing it
-  for classification; `Syncer` then removes only that first line from captured
-  standard error. Standard output and any identical line the workload prints
-  itself survive, so a workload can echo the marker on both streams without
-  losing its output. The refusal and started markers share one token, so a
-  workload cannot predict either marker.
+  command. A per-invocation guard token supplies two markers, each printed as a
+  complete line: the guard prints `MRIYA_CACHE_GUARD=refused:<uuid>` only when
+  it refuses and prints `MRIYA_CACHE_GUARD=started:<uuid>` on standard error
+  after mount verification and before the workload runs. `guard_refusal`
+  matches complete protocol lines rather than substrings, so OpenSSH
+  diagnostics that quote the sent command (and therefore both marker literals)
+  cannot be mistaken for a guard record. It treats exit status 125 with a
+  complete refusal line as `SyncError::CacheSetup` only when no complete
+  started line is present, so a workload that echoes the session token from its
+  command line and exits 125 keeps its own status. The stream forwarders hide
+  only the first started line from forwarded standard error while still
+  capturing it for classification; `Syncer` then removes only that first line
+  from captured standard error. Standard output and any identical line the
+  workload prints itself survive, so a workload can echo the marker on both
+  streams without losing its output. The refusal and started markers share one
+  token, so a workload cannot predict either marker.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit. `src/init/steps.rs`

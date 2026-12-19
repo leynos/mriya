@@ -33,13 +33,18 @@ enum EchoOutcome {
     Workload(i32),
     /// A workload that echoes the session's started marker on both streams.
     WorkloadEchoingStarted(i32),
+    /// The guard refused after SSH logged the sent command containing both
+    /// marker literals.
+    GuardRefusalEchoingCommand,
 }
 
 impl EchoOutcome {
     /// Returns the exit status the simulated remote command reports.
     const fn status(self) -> i32 {
         match self {
-            Self::GuardRefusal => super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS,
+            Self::GuardRefusal | Self::GuardRefusalEchoingCommand => {
+                super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS
+            }
             Self::Workload(status) | Self::WorkloadEchoingStarted(status) => status,
         }
     }
@@ -51,6 +56,9 @@ impl EchoOutcome {
 
     /// Reports whether the workload echoes the started marker on both streams.
     const fn echoes_started(self) -> bool { matches!(self, Self::WorkloadEchoingStarted(_)) }
+
+    /// Reports whether SSH debug output echoes the sent command before refusal.
+    const fn echoes_command(self) -> bool { matches!(self, Self::GuardRefusalEchoingCommand) }
 }
 
 /// A runner that echoes the command's markers and reports a configured status.
@@ -62,6 +70,8 @@ impl EchoOutcome {
 struct TokenEchoRunner {
     /// Token observed in the last command, including its UUID suffix.
     token: Arc<Mutex<Option<String>>>,
+    /// Complete remote command observed in the last call.
+    command: Arc<Mutex<Option<String>>>,
     /// Outcome the runner imitates.
     outcome: EchoOutcome,
 }
@@ -71,6 +81,7 @@ impl TokenEchoRunner {
     fn new(outcome: EchoOutcome) -> Self {
         Self {
             token: Arc::new(Mutex::new(None)),
+            command: Arc::new(Mutex::new(None)),
             outcome,
         }
     }
@@ -82,6 +93,15 @@ impl TokenEchoRunner {
             .expect("the token capture should not be poisoned")
             .clone()
             .expect("the command must have carried a token")
+    }
+
+    /// Returns the complete remote command observed in the last call.
+    fn command(&self) -> String {
+        self.command
+            .lock()
+            .expect("the command capture should not be poisoned")
+            .clone()
+            .expect("a command must have been run")
     }
 }
 
@@ -96,8 +116,17 @@ impl CommandRunner for TokenEchoRunner {
             .token
             .lock()
             .expect("the token capture should not be poisoned") = Some(token.clone());
+        *self
+            .command
+            .lock()
+            .expect("the command capture should not be poisoned") = Some(command.clone());
         let (stdout, stderr) = if !self.outcome.is_started() {
-            (String::new(), token)
+            let stderr = if self.outcome.echoes_command() {
+                format!("debug1: Sending command: {command}\n{token}")
+            } else {
+                token
+            };
+            (String::new(), stderr)
         } else if self.outcome.echoes_started() {
             (format!("{started}\n"), format!("{started}\n{started}\n"))
         } else {
@@ -179,6 +208,35 @@ fn a_real_guard_refusal_is_a_cache_setup_failure(
         expected.len(),
         GUARD_TOKEN_PREFIX.len() + GUARD_TOKEN_ID_LEN,
         "the refusal must include the UUID suffix"
+    );
+}
+
+/// SSH debug output can quote the sent command, which contains both marker
+/// literals, before the real refusal line. Only a complete protocol line
+/// counts, so the refusal is still reported as a cache setup failure.
+#[rstest]
+fn ssh_debug_command_does_not_hide_a_guard_refusal(
+    base_config: SyncConfig,
+    networking: crate::backend::InstanceNetworking,
+) {
+    let runner = TokenEchoRunner::new(EchoOutcome::GuardRefusalEchoingCommand);
+    let syncer = syncer_without_identity(base_config, runner.clone());
+    let routing = required_routing();
+    let call = CachedRemoteCommand {
+        command: "cargo test",
+        routing: &routing,
+    };
+    let result = syncer.run_remote_with_cache_env(&networking, &call, &mockable::DefaultEnv);
+    let expected = runner.token();
+    let command = runner.command();
+    assert!(
+        command.contains(&expected) && command.contains(GUARD_STARTED_PREFIX),
+        "the sent command must contain both marker literals: {command}"
+    );
+    let err = result.expect_err("the debug-logged command must not look like a started workload");
+    assert!(
+        matches!(err, SyncError::CacheSetup { ref message } if message.contains(&expected)),
+        "the refusal must carry the token {expected}; unexpected error: {err}"
     );
 }
 
