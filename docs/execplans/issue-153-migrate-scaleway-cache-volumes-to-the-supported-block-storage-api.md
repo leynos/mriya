@@ -497,6 +497,22 @@ updates.
   `make markdownlint`, `make nixie` and
   `cs delta origin/main --include-metadata` pass; live Scaleway persistence and
   migration remain unverified against real resources.
+- [x] 2026-12-19: Both assessments on head `3126c47` found one output
+  regression from the fresh-line guard framing: the leading framing newline
+  remained in captured and forwarded stderr when the marker was removed, so an
+  otherwise silent successful command returned `"\n"` and an unterminated
+  startup line gained a newline before workload output. Captured stderr now
+  strips the framing newline together with the first started marker, and the
+  streaming protocol filter holds the newline immediately before a potential
+  marker and drops it only when the marker matches. Exact-output tests cover
+  empty stderr, terminated and unterminated startup output, a framing newline
+  split across chunks, and the streaming child probe; refusal, DEBUG-command
+  and workload-marker tests remain. On the repaired candidate, `make check-fmt`,
+  `make lint` (rustdoc, Clippy and Whitaker), `make test` (1,605 nextest tests
+  plus doctests), `make test-workflow-contracts` (127 cases),
+  `make markdownlint`, `make nixie` and
+  `cs delta origin/main --include-metadata` pass; live Scaleway persistence and
+  migration remain unverified against real resources.
 
 ## Surprises & discoveries
 
@@ -1450,3 +1466,25 @@ plus doctests), `make test-workflow-contracts` (127 cases), `make markdownlint`,
 `make nixie` and `cs delta origin/main --include-metadata` pass; the hosted
 macOS contract runs in the `macos-config-tests` job, and live Scaleway
 persistence and migration remain unverified against real resources.
+
+Revision 54 (19 December 2026) records the repair from the assessments of head
+`3126c47` and base `d2bd6b5`. Both assessments found that removing only the
+marker line left the framing newline in stderr. An otherwise silent successful
+cache-routed command therefore returned `"\n"` from captured stderr and
+forwarded that newline to the terminal, and an unterminated startup stderr
+record gained a newline before workload output. `strip_guard_started_marker` in
+`src/sync/ssh.rs` now removes the framing newline together with the first
+started marker line, preserving empty stderr and the original startup/workload
+boundary. `ProtocolLineFilter` in `src/sync/types/process/forwarding.rs` holds
+one line-start newline until the next line decides whether it frames a marker,
+and drops it only when the marker matches; ordinary output streaming and later
+workload copies remain unchanged. Exact-output tests cover empty stderr,
+startup output with and without a trailing newline, a framing newline split
+across chunks, and the streaming child probe, while the refusal, DEBUG-command
+and workload-marker tests remain. The developer guide describes the framing
+newline removal. On the repaired candidate, `make check-fmt`, `make lint`
+(rustdoc, Clippy and Whitaker), `make test` (1,605 nextest tests plus doctests),
+`make test-workflow-contracts` (127 cases), `make markdownlint`, `make nixie`
+and `cs delta origin/main --include-metadata` pass; the hosted macOS contract
+runs in the `macos-config-tests` job, and live Scaleway persistence and
+migration remain unverified against real resources.

@@ -130,7 +130,10 @@ fn guard_refusal(
 /// Removes the guard's first started marker from captured standard error.
 ///
 /// The guard prints the marker on standard error as its proof that a workload
-/// was allowed to run, before the workload output begins. Only that first
+/// was allowed to run, before the workload output begins. The guard frames the
+/// marker with a leading newline so it stays a complete line after unterminated
+/// SSH startup stderr; stripping the marker also removes that framing newline
+/// without disturbing any startup or workload newline. Only the first
 /// occurrence is protocol output; a workload that prints the same marker itself
 /// keeps its line. Standard output never carries the protocol marker.
 fn strip_guard_started_marker(
@@ -142,7 +145,7 @@ fn strip_guard_started_marker(
     output
 }
 
-/// Removes the first complete line equal to `marker` from `text`.
+/// Removes the first complete line equal to `marker` and its framing newline.
 fn strip_first_marker_line(text: &str, marker: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut removed = false;
@@ -150,6 +153,9 @@ fn strip_first_marker_line(text: &str, marker: &str) -> String {
         let bare = line.strip_suffix('\n').unwrap_or(line);
         if !removed && bare == marker {
             removed = true;
+            if kept.ends_with('\n') {
+                kept.pop();
+            }
             continue;
         }
         kept.push_str(line);

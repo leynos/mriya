@@ -108,15 +108,20 @@ fn finish_forwarded(hidden: &mut Option<ProtocolLineFilter>) -> Vec<u8> {
 
 /// Hides the first complete line equal to a protocol marker from a stream.
 ///
-/// The matcher buffers only bytes that could still be a prefix of the marker
-/// at the start of a line, so ordinary output streams with its usual latency.
-/// Once the first matching line is seen it never filters again, leaving any
-/// identical workload line untouched.
+/// The guard frames each protocol marker with a leading newline so it remains
+/// a complete line after unterminated SSH startup stderr. The filter holds one
+/// line-start newline until the next line decides whether that newline was
+/// framing; when the marker matches it drops the newline with the marker.
+/// Holding only a newline and a possible marker prefix keeps ordinary output
+/// streaming with its usual latency. Once the first matching line is seen the
+/// filter never filters again, leaving any later workload line untouched.
 struct ProtocolLineFilter {
     /// Marker plus its terminating newline.
     needle: Vec<u8>,
     /// Bytes at the start of the current line held while they may be a prefix.
     pending: Vec<u8>,
+    /// Whether a line-start newline is held as possible marker framing.
+    held_newline: bool,
     /// Whether the next byte starts a line that may match.
     at_line_start: bool,
     /// Whether the first matching line has already been hidden.
@@ -131,6 +136,7 @@ impl ProtocolLineFilter {
         Self {
             needle,
             pending: Vec::new(),
+            held_newline: false,
             at_line_start: true,
             matched: false,
         }
@@ -154,39 +160,69 @@ impl ProtocolLineFilter {
             out.push(byte);
             return;
         }
-        if !self.at_line_start {
-            out.push(byte);
+        if !self.pending.is_empty() {
+            self.forward_pending_byte(byte, out);
+            return;
+        }
+        if self.at_line_start {
             if byte == b'\n' {
-                self.at_line_start = true;
+                self.hold_newline(out);
+                return;
+            }
+            self.pending.push(byte);
+            if !self.needle.starts_with(&self.pending) {
+                self.flush_mismatched(out);
             }
             return;
         }
-        self.forward_line_start_byte(byte, out);
-    }
-
-    /// Handles a byte at the start of a line that may begin the marker.
-    fn forward_line_start_byte(&mut self, byte: u8, out: &mut Vec<u8>) {
-        self.pending.push(byte);
-        if !self.needle.starts_with(&self.pending) {
-            self.flush_mismatched(byte, out);
+        if byte == b'\n' {
+            self.held_newline = true;
+            self.at_line_start = true;
             return;
         }
-        if self.pending.len() == self.needle.len() {
+        out.push(byte);
+    }
+
+    /// Emits an older held newline and holds `out`'s newline in its place.
+    fn hold_newline(&mut self, out: &mut Vec<u8>) {
+        if self.held_newline {
+            out.push(b'\n');
+        }
+        self.held_newline = true;
+    }
+
+    /// Extends the held line-start prefix and decides whether it is the marker.
+    fn forward_pending_byte(&mut self, byte: u8, out: &mut Vec<u8>) {
+        self.pending.push(byte);
+        if !self.needle.starts_with(&self.pending) {
+            self.flush_mismatched(out);
+        } else if self.pending.len() == self.needle.len() {
             self.consume_marker();
         }
     }
 
     /// Forwards a buffered prefix that stopped matching the marker.
-    fn flush_mismatched(&mut self, byte: u8, out: &mut Vec<u8>) {
-        let ends_line = byte == b'\n';
+    fn flush_mismatched(&mut self, out: &mut Vec<u8>) {
+        if self.held_newline {
+            out.push(b'\n');
+            self.held_newline = false;
+        }
+        let ends_line = self.pending.last() == Some(&b'\n');
+        if ends_line {
+            self.pending.pop();
+        }
         out.extend_from_slice(&self.pending);
         self.pending.clear();
         self.at_line_start = ends_line;
+        if ends_line {
+            self.held_newline = true;
+        }
     }
 
     /// Records that the complete marker line was seen and dropped.
     fn consume_marker(&mut self) {
         self.pending.clear();
+        self.held_newline = false;
         self.matched = true;
         self.at_line_start = true;
     }
@@ -194,6 +230,10 @@ impl ProtocolLineFilter {
     /// Flushes any held bytes when the stream ends.
     fn finish(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
+        if self.held_newline {
+            out.push(b'\n');
+            self.held_newline = false;
+        }
         out.extend_from_slice(&self.pending);
         self.pending.clear();
         out
@@ -336,41 +376,4 @@ fn forwarder_panicked(program: &str, stream_name: &str) -> SyncError {
 const FORWARDER_CLEANUP_GRACE: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
-mod tests {
-    //! Unit tests for the protocol-line filter's chunk and prefix handling.
-
-    use super::ProtocolLineFilter;
-
-    /// Collects the forwarded bytes after filtering `chunks`.
-    fn forwarded(chunks: &[&[u8]]) -> String {
-        let mut filter = ProtocolLineFilter::new("MRIYA_CACHE_GUARD=started:abc");
-        let mut out = Vec::new();
-        for chunk in chunks {
-            out.extend(filter.forward(chunk));
-        }
-        out.extend(filter.finish());
-        String::from_utf8(out).expect("forwarded bytes should be UTF-8")
-    }
-
-    /// A marker split across chunks is hidden, while a later identical line
-    /// from the workload survives.
-    #[test]
-    fn a_split_marker_is_hidden_and_a_later_copy_survives() {
-        assert_eq!(
-            forwarded(&[
-                b"warning\nMRIYA_CACHE",
-                b"_GUARD=started:abc\nworkload\nMRIYA_CACHE_GUARD=started:abc\n",
-            ]),
-            "warning\nworkload\nMRIYA_CACHE_GUARD=started:abc\n"
-        );
-    }
-
-    /// A line that starts like the marker but differs is not hidden.
-    #[test]
-    fn a_non_matching_prefix_is_forwarded() {
-        assert_eq!(
-            forwarded(&[b"MRIYA_CACHE_GUARD=started:not-the-token\n"]),
-            "MRIYA_CACHE_GUARD=started:not-the-token\n"
-        );
-    }
-}
+mod tests;

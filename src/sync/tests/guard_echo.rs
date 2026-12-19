@@ -31,6 +31,36 @@ pub(super) const GUARD_STARTED_PREFIX: &str = "MRIYA_CACHE_GUARD=started:";
 /// Unterminated stderr an SSH startup file can emit before the command runs.
 const UNTERMINATED_SSH_STDERR: &str = "notice: ssh rc banner";
 
+/// Simulated SSH startup and workload stderr around the protocol record.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum StartupStderr {
+    /// Neither startup nor workload writes stderr.
+    Empty,
+    /// Startup output ends with a newline and workload stderr follows.
+    Terminated,
+    /// Startup output ends without a newline and workload stderr follows.
+    Unterminated,
+}
+
+impl StartupStderr {
+    /// Returns the startup bytes written before the guard protocol record.
+    const fn banner(self) -> &'static str {
+        match self {
+            Self::Empty => "",
+            Self::Terminated => "notice: ssh rc banner\n",
+            Self::Unterminated => UNTERMINATED_SSH_STDERR,
+        }
+    }
+
+    /// Returns the workload stderr written after the guard protocol record.
+    const fn workload(self) -> &'static str {
+        match self {
+            Self::Empty => "",
+            Self::Terminated | Self::Unterminated => "workload-err\n",
+        }
+    }
+}
+
 /// The outcome the echo runner imitates.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum EchoOutcome {
@@ -49,6 +79,8 @@ pub(super) enum EchoOutcome {
     /// The guard started after an SSH startup file wrote stderr without a
     /// newline, and the workload echoed the refusal token before exiting.
     WorkloadPrintingRefusalAfterUnterminatedStderr(i32),
+    /// The guard started between simulated SSH startup and workload stderr.
+    WorkloadWithStartup(StartupStderr),
 }
 
 impl EchoOutcome {
@@ -63,6 +95,7 @@ impl EchoOutcome {
             Self::Workload(status)
             | Self::WorkloadEchoingStarted(status)
             | Self::WorkloadPrintingRefusalAfterUnterminatedStderr(status) => status,
+            Self::WorkloadWithStartup(_) => 0,
         }
     }
 
@@ -73,6 +106,7 @@ impl EchoOutcome {
             Self::Workload(_)
                 | Self::WorkloadEchoingStarted(_)
                 | Self::WorkloadPrintingRefusalAfterUnterminatedStderr(_)
+                | Self::WorkloadWithStartup(_)
         )
     }
 
@@ -135,7 +169,16 @@ impl EchoOutcome {
         let separator = marker_separator(command, started);
         let started_text = started.0;
         let token_text = token.0;
-        if self.echoes_started() {
+        if let Self::WorkloadWithStartup(startup) = self {
+            (
+                String::new(),
+                format!(
+                    "{banner}{separator}{started_text}\n{workload}",
+                    banner = startup.banner(),
+                    workload = startup.workload()
+                ),
+            )
+        } else if self.echoes_started() {
             (
                 format!("{started_text}\n"),
                 format!("{separator}{started_text}\n{started_text}\n"),

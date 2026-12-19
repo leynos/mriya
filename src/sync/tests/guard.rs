@@ -14,6 +14,7 @@ use super::{
         GUARD_STARTED_PREFIX,
         GUARD_TOKEN_ID_LEN,
         GUARD_TOKEN_PREFIX,
+        StartupStderr,
         TokenEchoRunner,
     },
 };
@@ -231,6 +232,32 @@ fn a_workload_printing_the_session_token_keeps_its_own_status(
         expected.len(),
         GUARD_TOKEN_PREFIX.len() + GUARD_TOKEN_ID_LEN,
         "the token must be the complete session token"
+    );
+}
+
+/// Removing the framed protocol record preserves exact startup and workload
+/// stderr bytes, including an empty stream and an unterminated startup line.
+#[rstest]
+#[case::empty(StartupStderr::Empty, "")]
+#[case::terminated(StartupStderr::Terminated, "notice: ssh rc banner\nworkload-err\n")]
+#[case::unterminated(StartupStderr::Unterminated, "notice: ssh rc bannerworkload-err\n")]
+fn guard_framing_preserves_exact_stderr(
+    base_config: SyncConfig,
+    networking: crate::backend::InstanceNetworking,
+    #[case] startup: StartupStderr,
+    #[case] expected_stderr: &str,
+) {
+    let (result, _) = run_with_token_echo(
+        base_config,
+        &networking,
+        EchoOutcome::WorkloadWithStartup(startup),
+        "true",
+    );
+    let output = result.expect("a started guard must keep the workload status");
+    assert_eq!(output.exit_code, Some(0), "the workload must succeed");
+    assert_eq!(
+        output.stderr, expected_stderr,
+        "protocol framing must not change the captured stderr bytes"
     );
 }
 

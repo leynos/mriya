@@ -160,15 +160,14 @@ fn streaming_cache_child_probe(
         .expect("the fake ssh should record the marker");
     let marker = marker_text.trim();
     assert_eq!(
-        marker_lines(&output.stderr, marker),
-        1,
-        "captured stderr keeps only the workload's marker: {output:?}"
+        output.stderr,
+        format!("notice: ssh rc bannerworkload-err\n{marker}\n"),
+        "captured stderr must preserve startup and workload bytes: {output:?}"
     );
     assert_eq!(
         marker_lines(&output.stdout, marker),
         1,
         "captured stdout keeps the workload's marker: {output:?}"
     );
-    assert!(output.stderr.contains("workload-err"));
     assert!(output.stdout.contains("workload-out"));
 }

@@ -860,10 +860,12 @@ cache-volume work added these boundaries:
   and exits 125 keeps its own status. The stream forwarders hide only the first
   started line from forwarded standard error while still capturing it for
   classification; `Syncer` then removes only that first line from captured
-  standard error. Standard output and any identical line the workload prints
-  itself survive, so a workload can echo the marker on both streams without
-  losing its output. The refusal and started markers share one token, so a
-  workload cannot predict either marker.
+  standard error. Both paths remove the marker's framing newline with it, so
+  empty stderr stays empty and startup bytes with or without a trailing newline
+  retain their original boundary before workload output. Standard output and
+  any identical line the workload prints itself survive, so a workload can echo
+  the marker on both streams without losing its output. The refusal and started
+  markers share one token, so a workload cannot predict either marker.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit. `src/init/steps.rs`
