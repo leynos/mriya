@@ -150,8 +150,8 @@ fn write_journal_owned(
     let tag = AllocationTag::generate();
     let record = JournalRecord {
         version: 1,
-        allocation: tag.clone(),
-        scope: AllocationScope::new("fr-par-1", "project"),
+        allocation: tag.clone().into(),
+        scope: AllocationScope::new("fr-par-1", "project").into(),
         entries: entries
             .into_iter()
             .map(|entry| mriya::recovery::JournalEntry::from(&entry))

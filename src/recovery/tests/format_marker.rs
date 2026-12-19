@@ -75,7 +75,7 @@ fn a_legacy_journal_without_the_marked_volume_still_decodes(journal_dir: Journal
     let path = journal_dir.store.journal_path(&tag);
     let legacy = serde_json::json!({
         "version": 1,
-        "allocation": tag,
+        "allocation": tag.as_str(),
         "scope": { "zone": "fr-par-1", "project_id": "project" },
         "entries": [],
         "outcome_unknown": false,

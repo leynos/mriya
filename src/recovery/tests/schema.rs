@@ -133,18 +133,24 @@ fn the_version_is_carried_by_the_file_only() {
     assert_eq!(restored, snapshot);
 }
 
-/// The leaf types serialize themselves, so their encodings are the schema.
+/// The DTO enum leaf types own their encodings, so their encodings are the schema.
 ///
-/// `ResourceRef`, `Disposition`, `AllocationTag`, and `PendingCreate` keep
-/// their own `serde` derives; only the wrappers in this module are decoupled.
-/// These assertions pin the exact on-disk text, so renaming a field or a
-/// variant fails here instead of silently changing the format.
+/// The domain types carry no `serde` derives; these assertions pin the exact
+/// on-disk text of the journal DTO types, so renaming a field or a variant
+/// fails here instead of silently changing the format.
 #[test]
 fn the_leaf_encodings_are_pinned() {
+    use crate::recovery::{
+        JournalAllocationTag,
+        JournalDisposition,
+        JournalPendingCreate,
+        JournalResourceKind,
+    };
+
     for (disposition, encoded) in [
-        (Disposition::Owned, "\"owned\""),
-        (Disposition::Retained, "\"retained\""),
-        (Disposition::Borrowed, "\"borrowed\""),
+        (JournalDisposition::Owned, "\"owned\""),
+        (JournalDisposition::Retained, "\"retained\""),
+        (JournalDisposition::Borrowed, "\"borrowed\""),
     ] {
         assert_eq!(
             serde_json::to_string(&disposition).expect("a disposition encodes"),
@@ -154,12 +160,12 @@ fn the_leaf_encodings_are_pinned() {
     }
 
     for (kind, encoded) in [
-        (ResourceKind::Server, "\"server\""),
-        (ResourceKind::InstanceVolume, "\"instance-volume\""),
-        (ResourceKind::BlockVolume, "\"block-volume\""),
-        (ResourceKind::PublicIp, "\"public-ip\""),
-        (ResourceKind::Image, "\"image\""),
-        (ResourceKind::SshKey, "\"ssh-key\""),
+        (JournalResourceKind::Server, "\"server\""),
+        (JournalResourceKind::InstanceVolume, "\"instance-volume\""),
+        (JournalResourceKind::BlockVolume, "\"block-volume\""),
+        (JournalResourceKind::PublicIp, "\"public-ip\""),
+        (JournalResourceKind::Image, "\"image\""),
+        (JournalResourceKind::SshKey, "\"ssh-key\""),
     ] {
         assert_eq!(
             serde_json::to_string(&kind).expect("a kind encodes"),
@@ -169,21 +175,31 @@ fn the_leaf_encodings_are_pinned() {
     }
 
     assert_eq!(
-        serde_json::to_string(&PendingCreate::Volume).expect("a pending create encodes"),
+        serde_json::to_string(&JournalPendingCreate::Volume).expect("a pending create encodes"),
         "\"volume\"",
         "the pending-create text is the on-disk schema"
     );
 
     // An allocation tag is a bare string, not a wrapped object.
     assert_eq!(
-        serde_json::to_string(&AllocationTag::parse("mriya-alloc-pinned").expect("a valid tag"))
-            .expect("a tag encodes"),
+        serde_json::to_string(&JournalAllocationTag::from(
+            AllocationTag::parse("mriya-alloc-pinned").expect("a valid tag")
+        ))
+        .expect("a tag encodes"),
         "\"mriya-alloc-pinned\""
     );
+}
+
+/// The DTO resource-reference fields and their omission rules are the schema.
+#[test]
+fn the_resource_reference_encoding_is_pinned() {
+    use crate::recovery::{JournalResourceRef, JournalStorageFamily};
 
     // A resource reference is an object whose field names are the schema.
-    let volume = ResourceRef::new(ResourceKind::BlockVolume, "vol-1", "fr-par-1")
-        .with_storage_family(StorageFamily::Block);
+    let volume = JournalResourceRef::from(
+        ResourceRef::new(ResourceKind::BlockVolume, "vol-1", "fr-par-1")
+            .with_storage_family(StorageFamily::Block),
+    );
     assert_eq!(
         serde_json::to_value(&volume).expect("a resource ref encodes"),
         serde_json::json!({
@@ -196,11 +212,78 @@ fn the_leaf_encodings_are_pinned() {
     );
 
     // Optional leaf fields are omitted, not written as null, when absent.
-    let server = ResourceRef::server("srv-1", "fr-par-1");
+    let server = JournalResourceRef::from(ResourceRef::server("srv-1", "fr-par-1"));
     assert_eq!(
         serde_json::to_value(&server).expect("a server ref encodes"),
         serde_json::json!({ "kind": "server", "id": "srv-1", "zone": "fr-par-1" }),
         "an absent optional field must be omitted"
+    );
+
+    // The storage family has the same kebab-case schema as before.
+    for (family, encoded) in [
+        (JournalStorageFamily::Instance, "\"instance\""),
+        (JournalStorageFamily::Block, "\"block\""),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&family).expect("a family encodes"),
+            encoded,
+            "the storage-family text is the on-disk schema"
+        );
+    }
+}
+
+/// A journal written by the current build decodes to the same snapshot.
+#[test]
+fn a_current_journal_round_trips_through_dto_conversion() {
+    let snapshot = populated_snapshot();
+    let record = JournalRecord::from_snapshot(1, &snapshot);
+    let encoded = serde_json::to_string_pretty(&record).expect("the record encodes");
+    let decoded: JournalRecord = serde_json::from_str(&encoded).expect("the record decodes");
+    assert_eq!(decoded.into_snapshot(), snapshot);
+}
+
+/// A legacy journal with only required fields decodes and reencodes every
+/// pinned value, so no optional field leaks into an older file's rewrite.
+#[test]
+fn a_legacy_journal_reencodes_without_optional_fields() {
+    let legacy = r#"{
+        "version": 1,
+        "allocation": "mriya-alloc-legacy",
+        "scope": { "zone": "fr-par-1", "project_id": "project" },
+        "entries": [
+            {
+                "resource": {
+                    "kind": "instance-volume",
+                    "id": "vol-1",
+                    "zone": "fr-par-1",
+                    "storage_family": "instance"
+                },
+                "disposition": "retained"
+            }
+        ]
+    }"#;
+    let record: JournalRecord = serde_json::from_str(legacy).expect("the legacy journal decodes");
+    let restored = record.into_snapshot();
+    let reencoded = JournalRecord::from_snapshot(1, &restored);
+    let value = serde_json::to_value(&reencoded).expect("the record encodes");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "version": 1,
+            "allocation": "mriya-alloc-legacy",
+            "scope": { "zone": "fr-par-1", "project_id": "project" },
+            "entries": [{
+                "resource": {
+                    "kind": "instance-volume",
+                    "id": "vol-1",
+                    "zone": "fr-par-1",
+                    "storage_family": "instance"
+                },
+                "disposition": "retained"
+            }],
+            "outcome_unknown": false,
+        }),
+        "a rewritten legacy journal must keep the exact legacy shape"
     );
 }
 

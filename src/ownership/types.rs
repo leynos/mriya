@@ -5,14 +5,11 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
-
 /// Prefix applied to the tag that correlates every resource of one run.
 pub const ALLOCATION_TAG_PREFIX: &str = "mriya-alloc-";
 
 /// Kind of provider resource that mriya may allocate.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ResourceKind {
     /// A compute server (instance).
     Server,
@@ -69,8 +66,7 @@ impl fmt::Display for ResourceKind {
 /// Instances API, and SBS volumes through the Block Storage API. Cleanup must
 /// call the family that actually owns the volume, because an identifier from
 /// one family is unknown to the other.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageFamily {
     /// Volume managed by the Instances API.
     Instance,
@@ -79,8 +75,7 @@ pub enum StorageFamily {
 }
 
 /// Ownership disposition recorded for one resource.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Disposition {
     /// Allocated by this run; cleanup deletes it.
     Owned,
@@ -114,7 +109,7 @@ impl fmt::Display for Disposition {
 }
 
 /// Zone and project that bound a ledger's resources.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AllocationScope {
     /// Availability zone every resource was allocated in.
     pub zone: String,
@@ -142,10 +137,10 @@ impl AllocationScope {
 /// any prefix-bearing suffix and the journal adapter rejects a value it cannot
 /// use as a single filename component.
 ///
-/// The tag is also a string in the journal's on-disk schema, so it keeps the
-/// `serde` conversion that renders it as exactly that string.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(try_from = "String", into = "String")]
+/// The journal's on-disk schema renders the tag as a bare string; that
+/// conversion belongs to the recovery journal DTO, so this type carries no
+/// serialization attributes.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AllocationTag(String);
 
 impl AllocationTag {
@@ -217,7 +212,7 @@ impl fmt::Display for AllocationTag {
 }
 
 /// A reference to one provider resource.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResourceRef {
     /// Kind of resource this reference names.
     kind: ResourceKind,
@@ -226,10 +221,8 @@ pub struct ResourceRef {
     /// Availability zone that holds the resource.
     zone: String,
     /// Storage API family for volume references.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     storage_family: Option<StorageFamily>,
     /// Whether a public IP is dynamic, for references that name an IP.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     ip_dynamic: Option<bool>,
 }
 
@@ -304,6 +297,13 @@ impl ResourceRef {
     #[must_use]
     pub const fn with_storage_family(mut self, family: StorageFamily) -> Self {
         self.storage_family = Some(family);
+        self
+    }
+
+    /// Records whether a public IP reference is dynamic.
+    #[must_use]
+    pub const fn with_ip_dynamic(mut self, is_dynamic: bool) -> Self {
+        self.ip_dynamic = Some(is_dynamic);
         self
     }
 

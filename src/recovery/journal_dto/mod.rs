@@ -1,66 +1,60 @@
 //! The on-disk journal schema and its translation to the ownership domain.
 //!
 //! The ownership module holds the ledger's in-memory types and knows nothing
-//! about JSON. This module owns the persistence format: it defines the record
-//! that is written, keeps its field names and defaults stable so journals from
-//! earlier builds still decode, and converts explicitly in both directions.
+//! about JSON. This module owns the whole persistence format: every type the
+//! journal file contains is defined here or in [`leaves`], with the field
+//! names, defaults and string encodings that earlier builds wrote, and converts
+//! explicitly to and from the domain types. The domain types carry no `serde`
+//! derives or attributes, so changing one cannot silently change the on-disk
+//! format.
 //!
-//! Only the snapshot and entry *wrappers* are decoupled from the domain. The
-//! leaf types they carry — [`ResourceRef`], [`Disposition`],
-//! [`AllocationTag`], and [`PendingCreate`] — keep their own `serde` derives,
-//! so a change to one of them is a schema change: a renamed variant or field
-//! alters the on-disk journal without touching this module. Any such change
-//! needs a schema version bump and an updated
-//! [`schema`](super::tests::schema) test, which pins the leaf encodings.
-//!
-//! [`Disposition`]: crate::ownership::Disposition
-//! [`PendingCreate`]: crate::ownership::PendingCreate
+//! [`ProcessIdentity`] is the one exception: its owner record is defined by the
+//! recovery module and is shared with the claim file, whose format the same
+//! module owns.
 
+mod leaves;
+
+pub use leaves::{
+    JournalAllocationTag,
+    JournalDisposition,
+    JournalPendingCreate,
+    JournalResourceKind,
+    JournalResourceRef,
+    JournalScope,
+    JournalStorageFamily,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ownership::{
-        AllocationScope,
-        AllocationTag,
-        LedgerEntry,
-        LedgerSnapshot,
-        PendingCreate,
-        ResourceRef,
-    },
+    ownership::{LedgerEntry, LedgerSnapshot, PendingCreate, ResourceRef},
     recovery::ProcessIdentity,
 };
 
 /// One resource recorded in a journal file.
-///
-/// The shape mirrors [`LedgerEntry`], and the resource keeps its domain type
-/// because [`ResourceRef`] serializes to exactly the fields this format needs.
-/// Only the snapshot and entry wrappers are duplicated here, which is enough to
-/// keep the on-disk schema out of the domain module while leaving the field
-/// types a caller reads unchanged.
-///
-/// Neither field is a private copy: [`ResourceRef`] and
-/// [`Disposition`](crate::ownership::Disposition) serialize themselves, so a
-/// change to either is a change to this record's on-disk shape. See the module
-/// documentation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct JournalEntry {
     /// The resource itself.
-    pub resource: ResourceRef,
+    pub resource: JournalResourceRef,
     /// How mriya came to hold it.
-    pub disposition: crate::ownership::Disposition,
+    pub disposition: JournalDisposition,
 }
 
 impl From<&LedgerEntry> for JournalEntry {
     fn from(entry: &LedgerEntry) -> Self {
         Self {
-            resource: entry.resource.clone(),
-            disposition: entry.disposition,
+            resource: JournalResourceRef::from(entry.resource.clone()),
+            disposition: entry.disposition.into(),
         }
     }
 }
 
 impl From<&JournalEntry> for LedgerEntry {
-    fn from(entry: &JournalEntry) -> Self { Self::new(entry.resource.clone(), entry.disposition) }
+    fn from(entry: &JournalEntry) -> Self {
+        Self::new(
+            ResourceRef::from(entry.resource.clone()),
+            entry.disposition.into(),
+        )
+    }
 }
 
 /// Contents of one journal file.
@@ -74,9 +68,9 @@ pub struct JournalRecord {
     /// Schema version of this record.
     pub version: u32,
     /// Correlation tag shared by the recorded resources.
-    pub allocation: AllocationTag,
+    pub allocation: JournalAllocationTag,
     /// Zone and project that bound the records.
-    pub scope: AllocationScope,
+    pub scope: JournalScope,
     /// Resources recorded when the snapshot was taken.
     pub entries: Vec<JournalEntry>,
     /// Whether an allocation may exist without a recorded identifier.
@@ -87,7 +81,7 @@ pub struct JournalRecord {
     pub outcome_unknown: bool,
     /// The create request currently in flight, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_create: Option<PendingCreate>,
+    pub pending_create: Option<JournalPendingCreate>,
     /// Whether formatting the init volume may have started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub format_pending: bool,
@@ -123,11 +117,11 @@ impl JournalRecord {
     pub fn from_snapshot(version: u32, snapshot: &LedgerSnapshot) -> Self {
         Self {
             version,
-            allocation: snapshot.allocation.clone(),
-            scope: snapshot.scope.clone(),
+            allocation: snapshot.allocation.clone().into(),
+            scope: snapshot.scope.clone().into(),
             entries: snapshot.entries.iter().map(JournalEntry::from).collect(),
             outcome_unknown: snapshot.outcome_unknown,
-            pending_create: snapshot.pending_create,
+            pending_create: snapshot.pending_create.map(JournalPendingCreate::from),
             format_pending: snapshot.format_pending,
             format_pending_volume: snapshot.format_pending_volume.clone(),
             reported_root_id: snapshot.reported_root_id.clone(),
@@ -151,11 +145,11 @@ impl JournalRecord {
             ..
         } = self;
         LedgerSnapshot {
-            allocation,
-            scope,
+            allocation: allocation.into(),
+            scope: scope.into(),
             entries: entries.iter().map(LedgerEntry::from).collect(),
             outcome_unknown,
-            pending_create,
+            pending_create: pending_create.map(PendingCreate::from),
             format_pending,
             format_pending_volume,
             reported_root_id,

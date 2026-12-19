@@ -97,9 +97,9 @@ impl JournalRecord {
         self,
         journal: Arc<dyn LedgerSink>,
     ) -> Result<ResourceLedger, LedgerPersistError> {
-        let tag = self.allocation.clone();
-        let scope = self.scope.clone();
         let restored = self.into_snapshot();
+        let tag = restored.allocation.clone();
+        let scope = restored.scope.clone();
         let ledger = ResourceLedger::with_tag(scope, tag, Some(journal));
         ledger.restore_snapshot(restored)?;
         Ok(ledger)
@@ -120,7 +120,17 @@ pub use claim::JournalClaim;
 #[cfg(test)]
 pub(crate) use claim::{CLAIM_STALENESS_WINDOW, MALFORMED_CLAIM_GRACE};
 pub use identity::{AmbientIdentity, IdentitySource, Liveness, ProcessIdentity};
-pub use journal_dto::{JournalEntry, JournalRecord};
+pub use journal_dto::{
+    JournalAllocationTag,
+    JournalDisposition,
+    JournalEntry,
+    JournalPendingCreate,
+    JournalRecord,
+    JournalResourceKind,
+    JournalResourceRef,
+    JournalScope,
+    JournalStorageFamily,
+};
 pub use journal_file::RecoveryJournal;
 pub use store::JournalStore;
 

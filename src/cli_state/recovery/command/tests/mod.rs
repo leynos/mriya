@@ -72,8 +72,8 @@ pub(super) fn write_empty_journal(store: &JournalStore) -> Result<camino::Utf8Pa
     let tag = AllocationTag::generate();
     let record = JournalRecord {
         version: 1,
-        allocation: tag.clone(),
-        scope: AllocationScope::new("fr-par-1", "project"),
+        allocation: tag.clone().into(),
+        scope: AllocationScope::new("fr-par-1", "project").into(),
         entries: Vec::new(),
         outcome_unknown: false,
         pending_create: None,
