@@ -4,7 +4,7 @@
 //! mount state cannot be established, and that it flushes before unmounting.
 
 use anyhow::{Result, ensure};
-use mriya::cache_device::unmount_script;
+use mriya::cache_device::{parse_report, unmount_script};
 use rstest::rstest;
 
 use super::guest::{Guest, MOUNT_PATH, StateFile, VOLUME_ID, status_of};
@@ -147,5 +147,25 @@ fn unmount_reports_a_failure() -> Result<()> {
     guest.set(StateFile::MountSource("/dev/sdb"))?;
     guest.set(StateFile::UmountExit("1"))?;
     ensure!(status_of(&unmount_script(VOLUME_ID, MOUNT_PATH), &guest)? == "unmount-failed");
+    Ok(())
+}
+
+/// The unmount script reports a path with control characters unchanged.
+#[rstest]
+#[case::carriage_return("/srv/build\r")]
+#[case::newline("/srv/build\nline")]
+#[case::backslash("/srv/build\\cache")]
+#[case::spaces("/srv/build cache")]
+fn unmount_reports_the_encoded_mount_path(#[case] path: &str) -> Result<()> {
+    let guest = Guest::new()?;
+    guest.set(StateFile::MountSource("/dev/sdb"))?;
+    let (stdout, code) = guest.run(&unmount_script(VOLUME_ID, path))?;
+    ensure!(code == Some(0), "script exited {code:?}: {stdout}");
+    let report = parse_report(&stdout).map_err(|error| anyhow::anyhow!("{error}: {stdout}"))?;
+    ensure!(report.status().as_str() == "unmounted", "{stdout}");
+    ensure!(
+        report.path() == Some(path),
+        "the reported unmount path must round-trip: {stdout:?}"
+    );
     Ok(())
 }
