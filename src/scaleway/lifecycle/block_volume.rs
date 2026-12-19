@@ -289,6 +289,13 @@ where
             // status that arrived after the deadline.
             Err(_elapsed) => break,
         };
+        // Tokio polls the read before its timer, so a read that became ready
+        // at the same instant as the deadline can still return `Ok`. Accepting
+        // it would report a status observed after the wait budget. Keep the
+        // previously observed status for the timeout diagnostic.
+        if Instant::now() >= deadline {
+            break;
+        }
         attempt = attempt.saturating_add(1);
         let observed = state.status.to_string();
         let is_transition = previous_observed.as_deref() != Some(observed.as_str());

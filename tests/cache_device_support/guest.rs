@@ -142,8 +142,10 @@ pub(super) enum StateFile<'a> {
     SignatureUuid(&'a str),
     /// The exit status the `chown` fake returns.
     ChownExit(&'a str),
-    /// The exit status the `test` fake returns, for the absence probe.
-    TestExit(&'a str),
+    /// The exit status the `stat` fake returns, for the absence probe.
+    StatExit(&'a str),
+    /// A non-missing diagnostic the `stat` fake prints, for the absence probe.
+    StatError(&'a str),
     /// Marks the mount path as existing for the absence probe.
     PathExists(&'a str),
 }
@@ -181,7 +183,8 @@ impl<'a> StateFile<'a> {
             "signature-PTTYPE" => Self::SignaturePartitionTable(value),
             "signature-UUID" => Self::SignatureUuid(value),
             "chown-exit" => Self::ChownExit(value),
-            "test-exit" => Self::TestExit(value),
+            "stat-exit" => Self::StatExit(value),
+            "stat-error" => Self::StatError(value),
             "path-exists" => Self::PathExists(value),
             _ => return None,
         })
@@ -216,7 +219,8 @@ impl<'a> StateFile<'a> {
             Self::SignaturePartitionTable(_) => "signature-PTTYPE",
             Self::SignatureUuid(_) => "signature-UUID",
             Self::ChownExit(_) => "chown-exit",
-            Self::TestExit(_) => "test-exit",
+            Self::StatExit(_) => "stat-exit",
+            Self::StatError(_) => "stat-error",
             Self::PathExists(_) => "path-exists",
         }
     }
@@ -250,7 +254,8 @@ impl<'a> StateFile<'a> {
             | Self::SignaturePartitionTable(value)
             | Self::SignatureUuid(value)
             | Self::ChownExit(value)
-            | Self::TestExit(value)
+            | Self::StatExit(value)
+            | Self::StatError(value)
             | Self::PathExists(value) => {
                 if value.ends_with('\n') {
                     (*value).to_owned()

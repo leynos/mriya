@@ -37,8 +37,15 @@ pub(super) fn volume_types_5k_only() -> Reply {
 }
 
 /// A successful create response for a volume in the fixture zone.
+///
+/// The attempt tag is generated per request, so the reply substitutes the tag
+/// from the captured create body before decoding.
 pub(super) fn created_volume() -> Reply {
-    volume_reply(include_str!("fixtures/block-volume-available.json"))
+    let fixture = include_str!("fixtures/block-volume-available.json").replace(
+        "\"tags\": [\"mriya\", \"cache\"]",
+        "\"tags\": [\"mriya\", \"cache\", \"{{attempt_tag}}\"]",
+    );
+    volume_reply(&fixture)
 }
 
 /// A structured provider denial shared by the rejection cases.

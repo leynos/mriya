@@ -29,7 +29,13 @@ pub(super) async fn wait_until_gone(harness: &CacheHarness, volume: &VolumeHandl
             Err(_) => return Ok(false),
             Ok(Err(ScalewayBackendError::VolumeNotInZone { .. })) => return Ok(true),
             Ok(Err(error)) => return Err(error).context("check deleted volume"),
-            Ok(Ok(_)) => tokio::time::sleep(DELETE_POLL.min(remaining)).await,
+            Ok(Ok(_)) => {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    return Ok(false);
+                }
+                tokio::time::sleep(DELETE_POLL.min(left)).await;
+            }
         }
     }
 }

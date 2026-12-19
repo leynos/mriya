@@ -32,21 +32,21 @@ pub(super) fn split_config_path(path: &Utf8Path) -> Result<(&Utf8Path, &str), Co
 
 /// Reports whether `path` exists, treating a missing parent directory as
 /// absence rather than an error.
+///
+/// This is a read-only selection check, so it follows a symbolic link the way
+/// the configuration loader does, including a link that points outside its
+/// parent directory. The capability-based write path keeps its own symlink
+/// refusal in [`read_config_if_present`] and [`super::write`].
 pub(super) fn path_exists(path: &Utf8Path) -> Result<bool, ConfigStoreError> {
-    let (parent, file_name) = split_config_path(path)?;
-
-    match Dir::open_ambient_dir(parent, ambient_authority()) {
-        Ok(dir) => dir
-            .try_exists(file_name)
-            .map_err(|err| ConfigStoreError::Io {
-                path: path.to_path_buf(),
+    match path.try_exists() {
+        Ok(exists) => Ok(exists),
+        Err(err) => {
+            let (parent, _) = split_config_path(path)?;
+            Err(ConfigStoreError::Io {
+                path: parent.to_path_buf(),
                 message: err.to_string(),
-            }),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(ConfigStoreError::Io {
-            path: parent.to_path_buf(),
-            message: err.to_string(),
-        }),
+            })
+        }
     }
 }
 
@@ -93,19 +93,16 @@ pub(super) fn read_config_if_present(path: &Utf8Path) -> Result<Option<String>, 
 pub(super) fn read_config_if_present_following_links(
     path: &Utf8Path,
 ) -> Result<Option<String>, ConfigStoreError> {
-    let (parent, file_name) = split_config_path(path)?;
-    // Opening the directory first is what lets a missing parent be named in the
-    // error: `File::open_ambient` would report the file as "not found", hiding
-    // which directory is actually absent. Only an absent *file* is `None`.
-    let dir =
-        Dir::open_ambient_dir(parent, ambient_authority()).map_err(|err| ConfigStoreError::Io {
-            path: parent.to_path_buf(),
-            message: err.to_string(),
-        })?;
-    // A capability-based read follows a symbolic link within the directory, and
-    // a link pointing outside it fails; either way the loader's selected file
-    // is what gets read, which is the behaviour a read-only lookup must match.
-    let mut file = match dir.open(file_name) {
+    let (parent, _) = split_config_path(path)?;
+    // Check the parent first so a missing directory is reported as the parent
+    // rather than as a missing file. Opening the file itself through ambient
+    // authority is what follows a symbolic link outside its parent directory,
+    // matching the loader's read-only selection behaviour.
+    Dir::open_ambient_dir(parent, ambient_authority()).map_err(|err| ConfigStoreError::Io {
+        path: parent.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    let mut file = match cap_std::fs_utf8::File::open_ambient(path, ambient_authority()) {
         Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {

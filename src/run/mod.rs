@@ -289,8 +289,10 @@ where
     /// The remote exit code is returned even when non-zero. Teardown is
     /// attempted for every resolved outcome; when teardown fails the error is
     /// surfaced even if the remote command succeeded. Cancelling the future
-    /// after the instance is allocated can drop cleanup before it starts, so
-    /// the provider never confirms the instance is gone and it may keep
+    /// after the instance is allocated can drop cleanup before it starts, and
+    /// cancelling while `teardown_observed` is awaited can interrupt cleanup
+    /// after it has started but before the provider confirms deletion. Either
+    /// way the provider may never confirm the instance is gone and it may keep
     /// billing. A caller that needs that confirmation must not cancel once
     /// provisioning has begun.
     ///

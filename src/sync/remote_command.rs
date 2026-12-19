@@ -13,6 +13,13 @@ use super::{
     guest::{GuardToken, GuestOwner, MountPath},
 };
 
+/// Exit status the verified-cache guard uses when it refuses to start.
+///
+/// The value is reserved for the guard so a workload's own non-zero status,
+/// even when its output contains text copied from the command line, is not
+/// mistaken for a guard refusal.
+pub(super) const CACHE_GUARD_REFUSAL_STATUS: i32 = 125;
+
 /// Builds the per-invocation token the verified-cache guard prints when it
 /// refuses to run a workload.
 ///
@@ -135,11 +142,12 @@ fn mount_guard(
             Some(format!(
                 concat!(
                     "if [ \"$(findmnt -no SOURCE --mountpoint {mount} 2>/dev/null)\" != {device} ]; then ",
-                    "printf '%s\\n' {message} >&2; exit 1; fi; "
+                    "printf '%s\\n' {message} >&2; exit {status}; fi; "
                 ),
                 mount = escaped_mount,
                 device = escaped_device,
                 message = message,
+                status = CACHE_GUARD_REFUSAL_STATUS,
             ))
         }
     }

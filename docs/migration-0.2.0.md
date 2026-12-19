@@ -109,8 +109,10 @@ on either must map to the replacement variants:
   `FormatSignaturePresent`, depending on the refusal the cache-device script
   reported.
 - `InitError::Teardown` becomes `FormatterTeardown` when the formatter could
-  not be stopped or detached, or `TeardownAfterDetach` when the formatter was
-  detached and only its destruction failed.
+  not be stopped or detached, or when it was detached and destroying it failed
+  while deleting the detached cache volume succeeded, and `TeardownAfterDetach`
+  when the formatter was detached and deleting the detached cache volume also
+  failed.
 
 `InitError::Volume`, `InitError::Provision` and `InitError::Detach` now box
 their backend payload, so a pattern that binds the error must dereference the

@@ -66,7 +66,7 @@ impl CommandRunner for RefusingGuard {
             .lock()
             .expect("the token capture should not be poisoned") = Some(token.clone());
         Ok(CommandOutput {
-            code: Some(1),
+            code: Some(super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS),
             stdout: String::new(),
             stderr: token,
         })
@@ -126,6 +126,7 @@ fn a_real_guard_refusal_is_a_cache_setup_failure(
 #[rstest]
 #[case::failure(1)]
 #[case::distinct(7)]
+#[case::reserved(125)]
 fn a_workload_printing_the_static_marker_keeps_its_exit_status(
     base_config: SyncConfig,
     networking: crate::backend::InstanceNetworking,
@@ -147,10 +148,96 @@ fn a_workload_printing_the_static_marker_keeps_its_exit_status(
     assert_eq!(
         output.exit_code,
         Some(status),
-        "the workload status must survive even when it matches the guard's own exit code"
+        "the workload status must survive regardless of the static marker"
     );
     assert_eq!(
         output.stdout, "MRIYA_CACHE_GUARD=refused",
         "the workload output must survive"
+    );
+}
+
+/// A runner that imitates a workload which copies the session token out of its
+/// command line and prints it before exiting with its own status.
+#[derive(Clone, Debug)]
+struct PrintingWorkload {
+    /// Token observed in the last command, including its UUID suffix.
+    token: Arc<Mutex<Option<String>>>,
+}
+
+impl PrintingWorkload {
+    /// Builds a workload runner with no observed token yet.
+    fn new() -> Self {
+        Self {
+            token: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Returns the token the workload printed, if one was run.
+    fn token(&self) -> Option<String> {
+        self.token
+            .lock()
+            .expect("the token capture should not be poisoned")
+            .clone()
+    }
+}
+
+impl CommandRunner for PrintingWorkload {
+    fn run(&self, _program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        let command = args
+            .last()
+            .map_or_else(String::new, |arg| arg.to_string_lossy().into_owned());
+        let suffix = command
+            .split("MRIYA_CACHE_GUARD=refused:")
+            .nth(1)
+            .expect("the guard preamble must embed a token prefix");
+        let id: String = suffix.chars().take_while(char::is_ascii_hexdigit).collect();
+        let token = format!("MRIYA_CACHE_GUARD=refused:{id}");
+        *self
+            .token
+            .lock()
+            .expect("the token capture should not be poisoned") = Some(token.clone());
+        Ok(CommandOutput {
+            code: Some(7),
+            stdout: String::new(),
+            stderr: token,
+        })
+    }
+}
+
+/// A workload that prints the session token is still a workload when it exits
+/// with its own status rather than the guard's reserved refusal status.
+#[rstest]
+fn a_workload_printing_the_session_token_keeps_its_own_status(
+    base_config: SyncConfig,
+    networking: crate::backend::InstanceNetworking,
+) {
+    let runner = PrintingWorkload::new();
+    let syncer = syncer_without_identity(base_config, runner.clone());
+    let routing = required_routing();
+    let call = CachedRemoteCommand {
+        command: "printf '%s' \"$0\"; exit 7",
+        routing: &routing,
+    };
+
+    let output = syncer
+        .run_remote_with_cache_env(&networking, &call, &mockable::DefaultEnv)
+        .expect("a workload status is not a cache setup failure");
+    let expected = runner
+        .token()
+        .expect("the workload must have observed the token");
+
+    assert_eq!(
+        output.exit_code,
+        Some(7),
+        "the workload's own status must survive"
+    );
+    assert!(
+        output.stderr.contains(&expected),
+        "the workload output must survive: {output:?}"
+    );
+    assert_eq!(
+        expected.len(),
+        "MRIYA_CACHE_GUARD=refused:".len() + GUARD_TOKEN_ID_LEN,
+        "the token must be the complete session token"
     );
 }

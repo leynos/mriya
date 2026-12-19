@@ -6,13 +6,14 @@
 //! [`VolumeIdSource`], resolves the `[init]` configuration overlay, and builds
 //! the request the binary runs with.
 
-use std::ffi::OsString;
+use std::{borrow::Cow, ffi::OsString};
 
-use ortho_config::{OrthoConfig, ScanEnvSource};
+use camino::Utf8PathBuf;
+use ortho_config::{MergeLayer, MergeProvenance, ScanEnvSource, declarative::LayerComposition};
 
 use crate::{
     config_diagnostics::render_without_cli_routes,
-    config_store::{ConfigStore, InitField},
+    config_store::{ConfigStore, INIT_SECTION, INIT_SIZE_KEY, INIT_TIER_KEY, InitField},
     init::{
         InitConfig,
         InitConfigError,
@@ -142,13 +143,54 @@ pub fn request_from_loaded_config(
 fn environment_supplies(env: &dyn ScanEnvSource, variable: &str) -> bool {
     env.scan()
         .into_iter()
-        .any(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case(variable))
+        .any(|(key, _)| key.to_string_lossy().trim().eq_ignore_ascii_case(variable))
+}
+
+/// Reports whether a file layer carries the key inside its `[init]` table.
+fn layer_section_has(value: &serde_json::Value, key: &str) -> bool {
+    value
+        .get(INIT_SECTION)
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|section| section.contains_key(key))
+}
+
+/// Removes a root-level key that a higher-precedence source makes ineffective.
+///
+/// The typed loader decodes the root value before the `[init]` overlay runs, so
+/// an invalid root value would fail even when `[init]` or the environment
+/// supplies the effective value. Removing only an ineffective key lets the
+/// effective source decode normally; an effective invalid root value stays in
+/// place and is still rejected.
+fn remove_overridden_root_key(
+    layers: Vec<MergeLayer<'static>>,
+    is_overridden: bool,
+    key: &str,
+) -> Vec<MergeLayer<'static>> {
+    if !is_overridden {
+        return layers;
+    }
+    layers
+        .into_iter()
+        .map(|layer| {
+            if layer.provenance() != MergeProvenance::File {
+                return layer;
+            }
+            let path = layer.path().map(Utf8PathBuf::from);
+            let mut value = layer.into_value();
+            if let Some(object) = value.as_object_mut() {
+                object.remove(key);
+            }
+            MergeLayer::file(Cow::Owned(value), path)
+        })
+        .collect()
 }
 
 /// Loads init configuration without parsing CLI arguments.
 ///
 /// The configuration file and environment are reached only through this
-/// composition adapter; [`InitConfig`] itself carries no I/O.
+/// composition adapter; [`InitConfig`] itself carries no I/O. The documented
+/// `[init]` precedence is resolved before the typed merge, so an invalid
+/// root-level value cannot block an effective `[init]` or environment value.
 ///
 /// # Returns
 ///
@@ -158,9 +200,28 @@ fn environment_supplies(env: &dyn ScanEnvSource, variable: &str) -> bool {
 ///
 /// Returns [`InitConfigError::Parse`] when merging sources fails.
 pub fn load_init_config_without_cli_args() -> Result<InitConfig, InitConfigError> {
-    let config = InitConfig::load_from_iter([OsString::from("mriya")])
-        .map_err(|err| InitConfigError::Parse(render_without_cli_routes(&err)))?;
     let env = ortho_config::process_scan_env_source();
+    let composition = InitConfig::compose_layers_from_iter_with_sources(
+        [OsString::from("mriya")],
+        ortho_config::process_env_source(),
+        env.clone(),
+    );
+    let (layers, errors) = composition.into_parts();
+    let size_section = layers.iter().any(|layer| {
+        layer.provenance() == MergeProvenance::File
+            && layer_section_has(layer.value(), INIT_SIZE_KEY)
+    });
+    let tier_section = layers.iter().any(|layer| {
+        layer.provenance() == MergeProvenance::File
+            && layer_section_has(layer.value(), INIT_TIER_KEY)
+    });
+    let size_overridden = environment_supplies(env.as_ref(), SIZE_ENV_VAR) || size_section;
+    let tier_overridden = environment_supplies(env.as_ref(), TIER_ENV_VAR) || tier_section;
+    let size_pruned = remove_overridden_root_key(layers, size_overridden, INIT_SIZE_KEY);
+    let pruned_layers = remove_overridden_root_key(size_pruned, tier_overridden, INIT_TIER_KEY);
+    let config = LayerComposition::new(pruned_layers, errors)
+        .into_merge_result(InitConfig::merge_from_layers)
+        .map_err(|err| InitConfigError::Parse(render_without_cli_routes(&err)))?;
     init_config_with_file_settings(config, &ConfigStore::new(), env.as_ref())
 }
 

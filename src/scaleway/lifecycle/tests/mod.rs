@@ -326,4 +326,5 @@ mod user_data;
 mod volume_attach;
 mod volume_detach;
 mod volume_reconcile;
+mod volume_reconcile_identity;
 mod volumes;

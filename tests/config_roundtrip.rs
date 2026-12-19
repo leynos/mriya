@@ -6,21 +6,15 @@
 //! the same overlay the CLI loaders apply.
 
 use camino::Utf8PathBuf;
-use mriya::{
-    ConfigStore,
-    ConfigWriter,
-    ExpectedPrevious,
-    InitConfig,
-    ScalewayConfig,
-    init_config_with_file_settings,
-};
+use mriya::{ConfigStore, ConfigWriter, ExpectedPrevious, ScalewayConfig};
 use ortho_config::ConfigDiscovery;
-use rstest::rstest;
 use tempfile::TempDir;
 
 #[path = "config_roundtrip/config_dirs.rs"]
 mod config_dirs;
 use config_dirs::config_dirs_for;
+#[path = "config_roundtrip/init_settings.rs"]
+mod init_settings;
 
 /// Application name used by the production discovery settings.
 const APP_NAME: &str = "mriya";
@@ -150,15 +144,6 @@ fn restrict_config_to_owner(dir: &TempDir, name: &str) -> std::io::Result<()> {
     handle.set_permissions(name, cap_std::fs::Permissions::from_mode(0o600))
 }
 
-/// Builds an environment with no variables set.
-fn empty_env() -> mockable::MockEnv {
-    let mut env = mockable::MockEnv::new();
-    env.expect_raw()
-        .returning(|_| Err(std::env::VarError::NotPresent));
-    env.expect_all().returning(std::collections::HashMap::new);
-    env
-}
-
 /// Builds an empty environment for the init settings overlay, whose lookup
 /// scans keys without decoding unrelated non-UTF-8 values.
 fn empty_scan_env() -> ortho_config::MapEnv { ortho_config::MapEnv::new() }
@@ -177,9 +162,8 @@ fn volume_id_written_by_init_loads_for_run() {
         "the forced write must stay inside the temporary directory"
     );
 
-    let env = empty_env();
     let loaded = config_without_volume()
-        .with_file_volume_id(&store, &env, false)
+        .with_file_volume_id(&store, &empty_scan_env(), false)
         .expect("load config");
     assert_eq!(
         loaded.default_volume_id.as_deref(),
@@ -200,17 +184,10 @@ fn an_environment_volume_id_wins_over_the_file() {
         )
         .expect("write volume id");
 
-    let mut env = mockable::MockEnv::new();
-    env.expect_raw().returning(|key| match key {
-        "SCW_DEFAULT_VOLUME_ID" => Ok(String::from("ffffffff-1111-2222-3333-444444444444")),
-        _ => Err(std::env::VarError::NotPresent),
-    });
-    env.expect_all().returning(|| {
-        std::collections::HashMap::from([(
-            String::from("SCW_DEFAULT_VOLUME_ID"),
-            String::from("ffffffff-1111-2222-3333-444444444444"),
-        )])
-    });
+    let env = ortho_config::MapEnv::new().with_var(
+        "SCW_DEFAULT_VOLUME_ID",
+        "ffffffff-1111-2222-3333-444444444444",
+    );
     let mut config = config_without_volume();
     config.default_volume_id = Some(String::from("ffffffff-1111-2222-3333-444444444444"));
     let loaded = config
@@ -220,6 +197,31 @@ fn an_environment_volume_id_wins_over_the_file() {
         loaded.default_volume_id.as_deref(),
         Some("ffffffff-1111-2222-3333-444444444444"),
         "an environment volume ID must win over the file"
+    );
+}
+
+#[test]
+fn a_case_variant_environment_volume_id_wins_over_the_file() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = store_for(&dir).expect("store");
+    store
+        .write_volume_id(
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            true,
+            ExpectedPrevious::Unbound,
+        )
+        .expect("write volume id");
+
+    let env = ortho_config::MapEnv::new().with_var(
+        "scw_default_volume_id",
+        "ffffffff-1111-2222-3333-444444444444",
+    );
+    let loaded = config_without_volume()
+        .with_file_volume_id(&store, &env, false)
+        .expect("load config");
+    assert_eq!(
+        loaded.default_volume_id, None,
+        "a case-variant environment key must suppress the file fallback"
     );
 }
 
@@ -238,7 +240,7 @@ fn an_explicit_cli_volume_id_is_not_overwritten_by_the_file() {
     let mut config = config_without_volume();
     config.default_volume_id = Some(String::from("ffffffff-1111-2222-3333-444444444444"));
     let loaded = config
-        .with_file_volume_id(&store, &empty_env(), true)
+        .with_file_volume_id(&store, &empty_scan_env(), true)
         .expect("load config");
     assert_eq!(
         loaded.default_volume_id.as_deref(),
@@ -260,7 +262,7 @@ fn a_forced_init_replaces_a_root_level_volume_id() {
     let mut root_config = config_without_volume();
     root_config.default_volume_id = Some(String::from("old-root-value"));
     let root_loaded = root_config
-        .with_file_volume_id(&store, &empty_env(), false)
+        .with_file_volume_id(&store, &empty_scan_env(), false)
         .expect("load config");
     assert_eq!(
         root_loaded.default_volume_id.as_deref(),
@@ -272,7 +274,7 @@ fn a_forced_init_replaces_a_root_level_volume_id() {
         .write_volume_id("new-root-value", true, ExpectedPrevious::Unbound)
         .expect("write volume id");
     let updated = config_without_volume()
-        .with_file_volume_id(&store, &empty_env(), false)
+        .with_file_volume_id(&store, &empty_scan_env(), false)
         .expect("load config");
     assert_eq!(
         updated.default_volume_id.as_deref(),
@@ -293,7 +295,7 @@ fn a_yaml_configuration_without_a_volume_id_still_loads() -> Result<(), String> 
     write_named_config(&dir, yaml).map_err(|error| format!("write config: {error}"))?;
 
     let loaded = config_without_volume()
-        .with_file_volume_id(&store, &empty_env(), false)
+        .with_file_volume_id(&store, &empty_scan_env(), false)
         .map_err(|error| error.to_string())?;
 
     if loaded.default_volume_id.is_some() {
@@ -302,92 +304,4 @@ fn a_yaml_configuration_without_a_volume_id_still_loads() -> Result<(), String> 
         ));
     }
     Ok(())
-}
-
-/// Root-level `[init]` values the section overlay starts from.
-#[derive(Clone, Copy)]
-struct RootInit<'a> {
-    /// Root volume size in gigabytes.
-    size_gb: u32,
-    /// Root volume performance tier.
-    tier: &'a str,
-}
-
-/// Loads `[init]` settings from `contents`, starting from `root`, so a case
-/// can observe what the section overlay changes.
-fn init_settings_with(contents: &str, root: RootInit<'_>) -> Result<InitConfig, String> {
-    let dir = TempDir::new().map_err(|error| format!("tempdir: {error}"))?;
-    let store = store_for(&dir)?;
-    write_config(&dir, contents).map_err(|error| format!("write config: {error}"))?;
-    init_config_with_file_settings(
-        InitConfig {
-            volume_size_gb: root.size_gb,
-            volume_tier: root.tier.to_owned(),
-        },
-        &store,
-        &empty_scan_env(),
-    )
-    .map_err(|error| error.to_string())
-}
-
-/// The documented `[init]` precedence, whether or not a root value exists.
-///
-/// The loader supplies any root value; the overlay then applies the section,
-/// so the section size and tier win. One case supplies only the section, the
-/// other a conflicting root value, and both exercise the same overlay.
-#[rstest]
-#[case::section_only(
-    concat!(
-        "[init]\n",
-        "volume_size_gb = 42\n",
-        "volume_tier = \"sbs_15k\"\n",
-    ),
-    20,
-    "sbs_5k",
-)]
-#[case::conflicting_root(
-    concat!(
-        "volume_size_gb = 30\n",
-        "volume_tier = \"sbs_5k\"\n",
-        "[init]\n",
-        "volume_size_gb = 42\n",
-        "volume_tier = \"sbs_15k\"\n",
-    ),
-    30,
-    "sbs_5k",
-)]
-fn an_init_section_value_wins_over_a_root_value(
-    #[case] contents: &str,
-    #[case] root_size: u32,
-    #[case] root_tier: &str,
-) {
-    let root = RootInit {
-        size_gb: root_size,
-        tier: root_tier,
-    };
-    let loaded = init_settings_with(contents, root).expect("the section overlay should load");
-    assert_eq!(loaded.volume_size_gb, 42, "the section size should win");
-    assert_eq!(loaded.volume_tier, "sbs_15k", "the section tier should win");
-}
-
-#[test]
-fn an_environment_size_wins_over_the_file() {
-    let dir = TempDir::new().expect("tempdir");
-    let store = store_for(&dir).expect("store");
-    write_config(&dir, "[init]\nvolume_size_gb = 42\n").expect("write config");
-
-    let env = ortho_config::MapEnv::new().with_var("MRIYA_INIT_VOLUME_SIZE_GB", "7");
-    let loaded = init_config_with_file_settings(
-        InitConfig {
-            volume_size_gb: 7,
-            volume_tier: String::from("sbs_5k"),
-        },
-        &store,
-        &env,
-    )
-    .expect("load init config");
-    assert_eq!(
-        loaded.volume_size_gb, 7,
-        "an environment size must win over the file value"
-    );
 }

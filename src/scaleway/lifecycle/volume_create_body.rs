@@ -32,31 +32,57 @@ pub(super) fn is_usable_volume_id(id: &str) -> bool {
 /// Decodes a successful create body into the volume it names.
 ///
 /// A body only identifies the requested allocation when it carries a usable
-/// identifier in the requested zone. Anything else is returned as a failure so
-/// the caller reconciles through the attempt tag rather than trusting a handle
-/// that a later rollback might use to delete a volume this request does not own.
+/// identifier in the requested zone and project, together with the per-attempt
+/// tag. Anything else is returned as a failure so the caller reconciles through
+/// the attempt tag rather than trusting a handle that a later rollback might
+/// use to delete a volume this request does not own.
 pub(super) fn decode_created_volume(
     request: &VolumeRequest,
+    attempt_tag: &str,
     body: &str,
 ) -> Result<SbsVolume, CreateBodyFailure> {
     match serde_json::from_str::<SbsVolume>(body) {
-        Ok(volume) if is_usable_volume_id(&volume.id) && volume.zone == request.zone => Ok(volume),
-        Ok(volume) if is_usable_volume_id(&volume.id) => Err(CreateBodyFailure {
-            cause: format!(
-                "created volume {} was reported in zone {}, not the requested zone {}",
-                volume.id, volume.zone, request.zone
-            ),
-            note: "named a volume outside the requested zone",
-        }),
-        // A blank identifier cannot name the volume that was created, so it is
-        // treated like a missing one: the attempt tag may still identify the
-        // allocation for reconciliation.
-        Ok(_) => Err(CreateBodyFailure {
-            cause: String::from(
-                "created volume response carried a blank or unusable id, so the volume cannot be addressed",
-            ),
-            note: "did not name a usable volume",
-        }),
+        Ok(volume) => {
+            // A blank identifier cannot name the volume that was created, so it
+            // is treated like a missing one: the attempt tag may still identify
+            // the allocation for reconciliation.
+            if !is_usable_volume_id(&volume.id) {
+                return Err(CreateBodyFailure {
+                    cause: String::from(
+                        "created volume response carried a blank or unusable id, so the volume cannot be addressed",
+                    ),
+                    note: "did not name a usable volume",
+                });
+            }
+            if volume.zone != request.zone {
+                return Err(CreateBodyFailure {
+                    cause: format!(
+                        "created volume {} was reported in zone {}, not the requested zone {}",
+                        volume.id, volume.zone, request.zone
+                    ),
+                    note: "named a volume outside the requested zone",
+                });
+            }
+            if volume.project_id != request.project_id {
+                return Err(CreateBodyFailure {
+                    cause: format!(
+                        "created volume {} was reported for project {}, not the requested project {}",
+                        volume.id, volume.project_id, request.project_id
+                    ),
+                    note: "named a volume outside the requested project",
+                });
+            }
+            if !volume.tags.iter().any(|tag| tag == attempt_tag) {
+                return Err(CreateBodyFailure {
+                    cause: format!(
+                        "created volume {} did not carry attempt tag {attempt_tag}",
+                        volume.id
+                    ),
+                    note: "did not carry the attempt tag",
+                });
+            }
+            Ok(volume)
+        }
         Err(error) => Err(CreateBodyFailure {
             cause: error.to_string(),
             note: "could not be read",

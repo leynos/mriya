@@ -62,10 +62,11 @@ impl ScalewayBackend {
     /// rejects the create request. The same variant is returned after
     /// reconciliation when the outcome is ambiguous: a successful response
     /// whose body cannot be read, whose identifier is blank or unusable, or
-    /// whose zone does not match the requested zone. The lifecycle event
-    /// reports such an allocation as uncertain, because a volume may exist
-    /// without a usable identifier here, and the message names the attempt tag
-    /// so an operator can find and remove it.
+    /// whose zone or project does not match the request, or whose tags do not
+    /// carry the per-attempt tag. The lifecycle event reports such an
+    /// allocation as uncertain, because a volume may exist without a usable
+    /// identifier here, and the message names the attempt tag so an operator
+    /// can find and remove it.
     ///
     /// # Examples
     ///
@@ -152,8 +153,9 @@ impl ScalewayBackend {
     /// Turns the create response into a handle or an error.
     ///
     /// A success body that cannot be parsed, a success body whose identifier is
-    /// blank or unusable, a success body that names a different zone, and any
-    /// other non-success status that is not a client error all take the
+    /// blank or unusable, a success body that names a different zone or
+    /// project, a success body without the per-attempt tag, and any other
+    /// non-success status that is not a client error all take the
     /// reconciliation route, because the provider may have created the volume
     /// and the attempt tag can still identify it. A client-error status is a
     /// definite refusal.
@@ -165,7 +167,7 @@ impl ScalewayBackend {
     ) -> Result<VolumeHandle, ScalewayBackendError> {
         let CreateOutcome { status, body } = outcome;
         if status.is_success() {
-            let volume = match decode_created_volume(request, &body) {
+            let volume = match decode_created_volume(request, attempt_tag, &body) {
                 Ok(volume) => volume,
                 Err(failure) => {
                     // The response cannot prove this attempt owns a volume, so

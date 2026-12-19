@@ -101,6 +101,81 @@ fn create_cache_directories_command_checks_intermediate_components() {
     }
 }
 
+/// A symlink at an intermediate cache directory such as `<mount>/go` is
+/// refused by the shell before `sudo mkdir` or `sudo chown` can follow it.
+#[cfg(unix)]
+#[rstest]
+#[case::symlinked_intermediate(true, false)]
+#[case::ordinary(false, true)]
+fn create_cache_directories_refuses_intermediate_symlinks(
+    #[case] should_symlink: bool,
+    #[case] should_create: bool,
+) {
+    use cap_std::{ambient_authority, fs::PermissionsExt as _, fs_utf8::Dir};
+
+    let temporary = tempfile::TempDir::new().expect("temporary directory");
+    let root = camino::Utf8Path::from_path(temporary.path()).expect("UTF-8 temporary path");
+    let mount = root.join("mnt");
+    let dir = Dir::open_ambient_dir(root, ambient_authority()).expect("open fixture root");
+    dir.create_dir_all("mnt").expect("mount fixture");
+    dir.create_dir_all("outside").expect("outside fixture");
+    dir.create_dir_all("bin").expect("fake bin fixture");
+    if should_symlink {
+        dir.symlink_contents(root.join("outside"), "mnt/go")
+            .expect("intermediate symlink");
+    }
+    let log = root.join("sudo.log");
+    dir.write(
+        "bin/sudo",
+        "#!/bin/sh\nprintf 'sudo %s\\n' \"$*\" >> \"$MRIYA_TEST_SUDO_LOG\"\n",
+    )
+    .expect("write fake sudo");
+    dir.set_permissions("bin/sudo", cap_std::fs::Permissions::from_mode(0o755))
+        .expect("fake sudo executable");
+
+    let command = create_cache_directories_command(mount.as_str(), "ubuntu");
+    let output = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&command)
+        .env("PATH", format!("{root}/bin:/usr/bin:/bin"))
+        .env("MRIYA_TEST_SUDO_LOG", &log)
+        .output()
+        .expect("run cache directory command");
+
+    if should_symlink {
+        assert!(
+            !output.status.success(),
+            "a symlinked intermediate must fail: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("is a symlink"),
+            "the refusal should name the symlink: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let logged = match dir.read_to_string("sudo.log") {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("read fake sudo log: {error}"),
+        };
+        assert!(
+            logged.trim().is_empty(),
+            "mkdir or chown must not run after an intermediate symlink refusal: {logged}"
+        );
+        return;
+    }
+
+    assert!(should_create);
+    assert!(
+        output.status.success(),
+        "an ordinary directory tree should succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let logged = dir.read_to_string("sudo.log").expect("read fake sudo log");
+    assert!(logged.contains("sudo mkdir -p "), "{logged}");
+    assert!(logged.contains("sudo chown ubuntu "), "{logged}");
+}
+
 #[test]
 fn create_cache_directories_command_escapes_special_characters() {
     let cmd = create_cache_directories_command("/mnt/mriya cache", "ubuntu");
@@ -151,9 +226,11 @@ fn build_rsync_args_transfers_project_directories_without_a_cache(base_config: S
 /// A line break in the mount path would truncate the status report, so it is
 /// refused before any script is generated from the path.
 #[rstest]
-fn a_mount_path_with_a_line_break_is_refused(base_config: SyncConfig) {
+#[case::newline("/mriya\nbroken")]
+#[case::carriage_return("/mriya\rbroken")]
+fn a_mount_path_with_a_line_break_is_refused(base_config: SyncConfig, #[case] mount_path: &str) {
     let config = SyncConfig {
-        volume_mount_path: String::from("/mriya\nbroken"),
+        volume_mount_path: String::from(mount_path),
         ..base_config
     };
 

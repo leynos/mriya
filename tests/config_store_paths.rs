@@ -16,6 +16,7 @@ use mriya::{ConfigStore, ConfigWriter, ExpectedPrevious, ScalewayConfig, VolumeC
 #[cfg(unix)]
 use ortho_config::MapEnv;
 use ortho_config::{ConfigDiscovery, OrthoConfig as _};
+use rstest::rstest;
 
 /// A selected path that is not valid UTF-8 cannot be edited through the
 /// store's UTF-8 filesystem API. The store refuses explicitly instead of
@@ -159,6 +160,64 @@ fn store_writes_a_utf8_selected_path() -> anyhow::Result<()> {
     ensure!(
         outcome.path() == &selected,
         "store should write the selected file: {outcome:?}"
+    );
+    Ok(())
+}
+
+/// A read-only lookup follows a symlinked selection outside its directory.
+#[cfg(unix)]
+#[rstest]
+#[case::absolute(true)]
+#[case::parent_relative(false)]
+fn store_reads_a_legacy_id_through_a_symlink_outside_its_directory(
+    #[case] use_absolute: bool,
+) -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+    let config_dir = workspace.root.join("config");
+    let real = workspace.root.join("outside.toml");
+    let config_dir_handle =
+        cap_std::fs_utf8::Dir::open_ambient_dir(&workspace.root, ambient_authority())
+            .context("open fixture root")?;
+    config_dir_handle
+        .create_dir_all("config")
+        .context("create config directory")?;
+    config_dir_handle
+        .write(
+            "outside.toml",
+            "[scaleway]\ndefault_volume_id = \"linked-legacy\"\n",
+        )
+        .context("write real config")?;
+    let link = config_dir.join("mriya.toml");
+    let target = if use_absolute {
+        real.clone()
+    } else {
+        camino::Utf8PathBuf::from("../outside.toml")
+    };
+    std::os::unix::fs::symlink(target.as_std_path(), link.as_std_path())
+        .context("create symlinked config")?;
+    let env: std::sync::Arc<MapEnv> = std::sync::Arc::new(
+        MapEnv::new()
+            .with_var("MRIYA_CONFIG_PATH", link.as_str())
+            .with_current_dir(&workspace.root)
+            .with_var("HOME", workspace.home.as_str()),
+    );
+    let discovery = ConfigDiscovery::builder("mriya")
+        .env_var("MRIYA_CONFIG_PATH")
+        .config_file_name("mriya.toml")
+        .dotfile_name(".mriya.toml")
+        .project_file_name("mriya.toml")
+        .env_source(env)
+        .clear_project_roots()
+        .add_project_root(&workspace.root)
+        .build();
+    let store = ConfigStore::with_discovery(discovery);
+
+    let volume_id = store
+        .current_volume_id()
+        .context("read symlinked configuration")?;
+    ensure!(
+        volume_id.as_deref() == Some("linked-legacy"),
+        "unexpected volume id: {volume_id:?}"
     );
     Ok(())
 }

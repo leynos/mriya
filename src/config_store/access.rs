@@ -154,98 +154,33 @@ pub(super) fn preserve_access_controls(
 
 /// Reports whether an opened macOS file carries native ACL entries.
 ///
-/// macOS stores access ACLs outside the POSIX mode, and the native API is not
-/// bound safely by the current dependency surface. `exacl` wraps that API, but
-/// only by path. The path used here is obtained from the opened descriptor
-/// (`F_GETPATH`), and the object at that path is compared with the descriptor's
-/// own metadata before and after the ACL read, so a redirected configuration
-/// path cannot substitute an ACL-free object for the one being checked. An
-/// ACL-free file yields no entries; any allow or deny entry is reported.
+/// The ACL is read from the exact open descriptor through the native
+/// `acl_get_fd_np` API, so a redirected path or a directory swap cannot
+/// substitute another file between the check and the object the writer holds.
+/// An ACL-free file, including one with an explicitly empty ACL, yields no
+/// entries; any allow or deny entry is reported.
 ///
 /// # Errors
 ///
-/// Returns an I/O error when the descriptor's path or ACL cannot be read, or
-/// when the path no longer names the opened object. An unknown state is not
-/// treated as safe.
+/// Returns an I/O error when the ACL cannot be read, so a write never proceeds
+/// past an unreadable access-control state.
 #[cfg(target_os = "macos")]
 pub(super) fn has_macos_acl(
     file: &cap_std::fs_utf8::File,
     label: &Utf8Path,
 ) -> Result<bool, ConfigStoreError> {
-    let before = file.metadata().map_err(|err| ConfigStoreError::Io {
-        path: label.to_path_buf(),
-        message: err.to_string(),
-    })?;
-    let path = descriptor_path(file, label)?;
-    require_same_object(&before, &path, label)?;
-    let entries = exacl::getfacl(&path, None).map_err(|err| ConfigStoreError::Io {
-        path: label.to_path_buf(),
-        message: err.to_string(),
-    })?;
-    let after = file.metadata().map_err(|err| ConfigStoreError::Io {
-        path: label.to_path_buf(),
-        message: err.to_string(),
-    })?;
-    require_same_object(&after, &path, label)?;
-    Ok(!entries.is_empty())
-}
+    use std::os::fd::AsFd as _;
 
-/// Returns the current path of an open file, as reported by the descriptor.
-#[cfg(target_os = "macos")]
-fn descriptor_path(
-    file: &cap_std::fs_utf8::File,
-    label: &Utf8Path,
-) -> Result<camino::Utf8PathBuf, ConfigStoreError> {
-    use std::{
-        os::{fd::AsFd, unix::ffi::OsStrExt as _},
-        path::Path as StdPath,
-    };
-
-    let raw = rustix::fs::getpath(file.as_fd()).map_err(|err| ConfigStoreError::Io {
-        path: label.to_path_buf(),
-        message: err.to_string(),
-    })?;
-    let os = std::ffi::OsStr::from_bytes(raw.as_bytes());
-    camino::Utf8Path::from_path(StdPath::new(os))
-        .map(camino::Utf8Path::to_path_buf)
-        .ok_or_else(|| ConfigStoreError::Io {
+    #[cfg(test)]
+    if super::macos_acl::take_forced_failure() {
+        return Err(ConfigStoreError::Io {
             path: label.to_path_buf(),
-            message: String::from("the descriptor path is not UTF-8"),
-        })
-}
-
-/// Refuses when `path` no longer names the file described by `metadata`.
-///
-/// The lookup goes through the path's parent opened as a capability directory,
-/// so it uses the same filesystem abstraction as the rest of the config store
-/// rather than the process-wide `std::fs` API.
-#[cfg(target_os = "macos")]
-fn require_same_object(
-    metadata: &cap_std::fs::Metadata,
-    path: &Utf8Path,
-    label: &Utf8Path,
-) -> Result<(), ConfigStoreError> {
-    use cap_std::fs::MetadataExt as _;
-
-    let (parent, name) = super::read::split_config_path(path)?;
-    let dir = Dir::open_ambient_dir(parent, cap_std::ambient_authority()).map_err(|err| {
-        ConfigStoreError::Io {
-            path: label.to_path_buf(),
-            message: err.to_string(),
-        }
-    })?;
-    let on_path = dir.metadata(name).map_err(|err| ConfigStoreError::Io {
-        path: label.to_path_buf(),
-        message: err.to_string(),
-    })?;
-    if metadata.dev() == on_path.dev() && metadata.ino() == on_path.ino() {
-        return Ok(());
+            message: String::from("injected ACL read failure"),
+        });
     }
-    Err(ConfigStoreError::Io {
+    super::macos_acl::has_acl(file.as_fd()).map_err(|err| ConfigStoreError::Io {
         path: label.to_path_buf(),
-        message: String::from(
-            "the opened file is no longer at the path its descriptor reports; refusing to read its ACL",
-        ),
+        message: err.to_string(),
     })
 }
 

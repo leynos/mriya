@@ -1,22 +1,28 @@
 //! File-backed volume-ID resolution for the configuration loader.
 
+use ortho_config::ScanEnvSource;
+
 use super::{ConfigError, ConfigStore, ConfigStoreError, ScalewayConfig, VOLUME_ID_ENV_VAR};
 
 /// Reports whether the loader's environment layer supplies a volume ID.
 ///
-/// The loader matches its environment keys case-insensitively, so the
-/// lowercase `scw_default_volume_id` overrides the file just as the uppercase
-/// spelling does. Both spellings are checked with `Env::raw`; enumerating the
-/// environment would panic on a non-Unicode value such as an undecodable
-/// `HOME`, which the configuration loader must report rather than abort on.
-fn environment_sets_volume_id(env: &impl mockable::Env) -> bool {
-    env.raw(VOLUME_ID_ENV_VAR).is_ok() || env.raw("scw_default_volume_id").is_ok()
+/// The loader matches its environment keys case-insensitively, so any casing
+/// of `SCW_DEFAULT_VOLUME_ID` overrides the file. The scan is non-panicking,
+/// so an unrelated non-UTF-8 value cannot abort configuration loading; a
+/// present blank value still counts as an environment layer so it is not
+/// replaced by the file's value.
+fn environment_sets_volume_id(env: &dyn ScanEnvSource) -> bool {
+    env.scan().into_iter().any(|(key, _)| {
+        key.to_string_lossy()
+            .trim()
+            .eq_ignore_ascii_case(VOLUME_ID_ENV_VAR)
+    })
 }
 
 /// Reports whether the merged loader already supplied a usable volume ID.
 fn loader_supplied_volume_id(
     config: &ScalewayConfig,
-    env: &impl mockable::Env,
+    env: &dyn ScanEnvSource,
     cli_supplied: bool,
 ) -> bool {
     cli_supplied
@@ -52,7 +58,7 @@ impl ScalewayConfig {
     /// # Parameters
     ///
     /// - `store`: configuration store that reads the root-level and legacy volume IDs.
-    /// - `env`: environment lookup used to detect the documented `SCW_DEFAULT_VOLUME_ID` override.
+    /// - `env`: environment scan used to detect `SCW_DEFAULT_VOLUME_ID` in any casing.
     /// - `cli_supplied`: whether the derived loader took the value from an explicit
     ///   `--default-volume-id` flag.
     ///
@@ -69,7 +75,7 @@ impl ScalewayConfig {
     pub fn with_file_volume_id(
         mut self,
         store: &ConfigStore,
-        env: &impl mockable::Env,
+        env: &dyn ScanEnvSource,
         cli_supplied: bool,
     ) -> Result<Self, ConfigError> {
         if loader_supplied_volume_id(&self, env, cli_supplied) {

@@ -73,14 +73,18 @@ impl<'a> SshCall<'a> {
 /// Returns the guard's diagnostic when `output` is a refused cache setup.
 ///
 /// Only a required routing can produce the per-invocation token, and an
-/// ordinary run's output is never inspected, so a workload that prints the
-/// static marker itself cannot be misreported as a setup failure.
+/// ordinary run's output is never inspected. A refusal must also carry the
+/// guard's reserved exit status, so a workload that prints the token it read
+/// from the command line and exits with its own status is still a workload
+/// result rather than a setup failure.
 fn guard_refusal(
     routing: &CacheRouting,
     output: &RemoteCommandOutput,
     guard_token: &GuardToken,
 ) -> Option<String> {
-    if !matches!(routing, CacheRouting::Required { .. }) {
+    if !matches!(routing, CacheRouting::Required { .. })
+        || output.exit_code != Some(super::remote_command::CACHE_GUARD_REFUSAL_STATUS)
+    {
         return None;
     }
     let stderr = output.stderr.trim();

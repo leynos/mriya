@@ -6,30 +6,22 @@
 //! `scripts` submodule.
 
 use anyhow::{Context, Result};
-use mriya::{
-    AccessReadiness,
-    Backend,
-    InstanceHandle,
-    InstanceNetworking,
-    Syncer,
-    VolumeBackend,
-    VolumeHandle,
-    VolumeRequest,
-    VolumeStatus,
-    sync::ProcessCommandRunner,
-};
+use mriya::{InstanceNetworking, Syncer, VolumeBackend, VolumeHandle, sync::ProcessCommandRunner};
 
 #[path = "context.rs"]
 mod context;
 #[path = "deadline.rs"]
 mod deadline;
+#[path = "lifecycle.rs"]
+mod lifecycle;
 
 use self::{
     context::{retained_volume_note, unconfirmed_deletion_note},
     deadline::wait_until_gone,
+    lifecycle::{create_volume, provision, teardown_and_check},
 };
 use super::{
-    harness::{CacheEvidence, CacheHarness, VOLUME_SIZE_BYTES},
+    harness::{CacheEvidence, CacheHarness},
     scripts::{Sentinel, format_volume, mount, read_file, unmount, write_file},
 };
 
@@ -252,14 +244,21 @@ async fn run_lifetimes(
 
 /// Runs the full three-VM flow and returns the collected evidence.
 pub(super) async fn run_flow(harness: &CacheHarness) -> Result<CacheEvidence> {
+    // Validate the syncer before creating the billable volume: a construction
+    // failure must not leave a volume without the deletion path that follows
+    // the lifetimes.
+    let syncer =
+        Syncer::with_process_runner(harness.sync_config.clone()).context("build syncer")?;
     let volume = create_volume(harness).await?;
-    run_with_volume(harness, &volume).await
+    run_with_volume(harness, &syncer, &volume).await
 }
 
 /// Runs the three lifetimes and deletion for an existing volume.
-async fn run_with_volume(harness: &CacheHarness, volume: &VolumeHandle) -> Result<CacheEvidence> {
-    let syncer =
-        Syncer::with_process_runner(harness.sync_config.clone()).context("build syncer")?;
+async fn run_with_volume(
+    harness: &CacheHarness,
+    syncer: &Syncer<ProcessCommandRunner>,
+    volume: &VolumeHandle,
+) -> Result<CacheEvidence> {
     let mount_path = &harness.sync_config.volume_mount_path;
     let sentinels = Sentinels {
         path_a: format!("{mount_path}/sentinel-a"),
@@ -270,7 +269,7 @@ async fn run_with_volume(harness: &CacheHarness, volume: &VolumeHandle) -> Resul
 
     // A lifetime failure can leave the volume attached to a retained server,
     // so it is not deleted here: the tagged volume is left for the janitor.
-    let evidence = run_lifetimes(harness, &syncer, volume, &sentinels)
+    let evidence = run_lifetimes(harness, syncer, volume, &sentinels)
         .await
         .with_context(|| retained_volume_note(&volume.id))?;
 
@@ -292,107 +291,4 @@ async fn run_with_volume(harness: &CacheHarness, volume: &VolumeHandle) -> Resul
         volume_statuses: evidence.statuses,
         volume_gone,
     })
-}
-
-/// Creates a dedicated volume and waits until it is available.
-async fn create_volume(harness: &CacheHarness) -> Result<VolumeHandle> {
-    let name = format!("mriya-cache-{}", uuid::Uuid::new_v4().simple());
-    let request = VolumeRequest::new(
-        name,
-        VOLUME_SIZE_BYTES,
-        harness.config.default_zone.clone(),
-        harness.config.default_project_id.clone(),
-    );
-    let volume = harness
-        .backend
-        .create_volume(&request)
-        .await
-        .context("create cache volume")?;
-    if let Err(error) = harness
-        .backend
-        .wait_for_volume_status(&volume.zone, &volume.id, VolumeStatus::Available)
-        .await
-    {
-        return match harness.backend.delete_volume(&volume).await {
-            Ok(()) => Err(error).context("wait for volume availability"),
-            Err(cleanup) => Err(anyhow::anyhow!(
-                "waiting for volume {} failed: {error}; deleting it also failed: {cleanup}",
-                volume.id
-            )),
-        };
-    }
-    Ok(volume)
-}
-
-/// Creates a server with the cache attached and waits for authenticated SSH.
-///
-/// The TCP wait and the authenticated probe share one bootstrap budget, so a
-/// guest that installs the configured key after the port opens is still given
-/// the remaining time. A failed readiness step goes through ordered teardown.
-async fn provision(
-    harness: &CacheHarness,
-    syncer: &Syncer<ProcessCommandRunner>,
-    volume: &VolumeHandle,
-) -> Result<(InstanceHandle, InstanceNetworking)> {
-    let mut request = harness.config.as_request().context("build request")?;
-    request.volume_id = Some(volume.id.clone());
-    request.cloud_init_user_data = None;
-
-    let handle = harness
-        .backend
-        .create(&request)
-        .await
-        .context("create instance with cache")?;
-    let readiness = AccessReadiness::default();
-    let started = std::time::Instant::now();
-    let budget = readiness.budget();
-    let ready = match tokio::time::timeout(budget, harness.backend.wait_for_ready(&handle)).await {
-        Ok(Ok(networking)) => syncer
-            .wait_for_authenticated_ssh(&networking, readiness.remaining_after(started.elapsed()))
-            .await
-            .map(|()| networking)
-            .map_err(anyhow::Error::new),
-        Ok(Err(error)) => Err(error.into()),
-        Err(_) => Err(anyhow::anyhow!(
-            "the shared bootstrap budget of {budget:?} expired before the instance became TCP-ready"
-        )),
-    };
-    match ready {
-        Ok(networking) => Ok((handle, networking)),
-        Err(error) => {
-            if let Err(teardown) = harness.backend.teardown(&handle, Some(&volume.id)).await {
-                return Err(anyhow::anyhow!(
-                    "readiness failed ({error}) and teardown failed ({teardown}); server {} retained",
-                    handle.id
-                ));
-            }
-            Err(error).context("wait for instance readiness")
-        }
-    }
-}
-
-/// Tears the VM down, then confirms the volume is available.
-async fn teardown_and_check(
-    harness: &CacheHarness,
-    handle: InstanceHandle,
-    volume: &VolumeHandle,
-) -> Result<String> {
-    harness
-        .backend
-        .teardown(&handle, Some(&volume.id))
-        .await
-        .with_context(|| format!("ordered teardown for server {}", handle.id))?;
-    let state = harness
-        .backend
-        .get_volume(&volume.zone, &volume.id)
-        .await
-        .context("read volume after teardown")?;
-    if state.status != VolumeStatus::Available {
-        anyhow::bail!(
-            "volume {} should be available after teardown, got {}",
-            volume.id,
-            state.status
-        );
-    }
-    Ok(state.status.to_string())
 }

@@ -178,6 +178,49 @@ async fn wait_for_volume_status_reports_a_timeout() -> Result<()> {
     Ok(())
 }
 
+/// Scenario: a read becomes ready at the exact instant the deadline expires.
+///
+/// Invariant: Tokio polls the inner future before its timeout timer, so a
+/// status that arrives at the deadline must still produce the timeout with the
+/// last status observed before the budget ran out.
+#[rstest]
+#[tokio::test(start_paused = true)]
+async fn wait_for_volume_status_does_not_accept_a_status_at_the_deadline() -> Result<()> {
+    let mut calls = 0_u32;
+    let result = poll_for_volume_status(
+        "11111111-1111-1111-1111-111111111111",
+        &VolumeStatus::Available,
+        VolumePollSettings {
+            poll_interval: Duration::from_millis(1),
+            wait_timeout: Duration::from_millis(10),
+            reporter: None,
+        },
+        || {
+            calls += 1;
+            let first = calls == 1;
+            async move {
+                if first {
+                    Ok(state("creating"))
+                } else {
+                    tokio::time::sleep(Duration::from_millis(9)).await;
+                    Ok(state("available"))
+                }
+            }
+        },
+    )
+    .await;
+
+    assert_eq!(
+        result.expect_err("a status at the deadline must time out"),
+        ScalewayBackendError::VolumeStatusTimeout {
+            volume_id: String::from("11111111-1111-1111-1111-111111111111"),
+            expected: String::from("available"),
+            last_status: String::from("creating"),
+        }
+    );
+    Ok(())
+}
+
 /// Scenario: the poller reports each attempt and flags state transitions.
 ///
 /// Invariant: every completed read is reported with the attempt number and

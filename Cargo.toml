@@ -141,7 +141,7 @@ result_large_err                    = "deny"
 unknown_lints                       = "deny"
 renamed_and_removed_lints           = "deny"
 missing_docs                        = "deny"
-unsafe_code                         = "forbid"
+unsafe_code                         = "deny"
 
 [workspace.lints.rustdoc]
 missing_crate_level_docs            = "deny"
@@ -154,10 +154,4 @@ unescaped_backticks                 = "deny"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-# macOS keeps access ACLs outside the POSIX mode. The OS exposes them through
-# a C API that the current dependency surface does not bind safely, so this
-# crate provides the safe reader the configuration writer's refusal relies on.
-exacl = "0.13.0"
 

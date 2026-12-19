@@ -61,7 +61,7 @@ impl Fakes<'_> {
             ("mkdir", Self::logger("mkdir")),
             ("chown", Self::exit_status(("chown", "chown-exit"))),
             ("sudo", Self::sudo()),
-            ("test", Self::test()),
+            ("stat", Self::stat()),
             ("mkfs.ext4", Self::exit_status(("mkfs.ext4", "mkfs-exit"))),
             ("mount", Self::mount()),
             ("umount", Self::umount()),
@@ -81,6 +81,24 @@ impl Fakes<'_> {
                 "    for arg in \"$@\"; do target=\"$arg\"; done\n",
                 "    name=\"${{target##*/}}\"\n",
                 "    file=\"$sandbox_root/pkname-$name\"\n",
+                "    case \"$*\" in\n",
+                "      *--nodeps*) ;;\n",
+                "      *)\n",
+                // Model the real `lsblk` listing one child row per partition
+                // for a whole disk when `--nodeps` is absent.
+                "        case \"$name\" in\n",
+                "          sd[a-z])\n",
+                "            while IFS= read -r line; do printf '%s\\n' \"$line\"; done <<EOF\n",
+                "sda1\n",
+                "sda2\n",
+                "EOF\n",
+                "            if [ -f \"$sandbox_root/pkname-exit\" ]; then ",
+                "read -r code < \"$sandbox_root/pkname-exit\"; exit \"$code\"; fi\n",
+                "            exit 0\n",
+                "            ;;\n",
+                "        esac\n",
+                "        ;;\n",
+                "    esac\n",
                 "    if [ -f \"$file\" ]; then while IFS= read -r line; do ",
                 "printf '%s\\n' \"$line\"; done < \"$file\"; fi\n",
                 "    if [ -f \"$sandbox_root/pkname-exit\" ]; then ",
@@ -170,16 +188,24 @@ impl Fakes<'_> {
         Self::state_script(fake, StateExit::WhenConfigured)
     }
 
-    /// Builds the `test` fake used by the absence probe.
-    fn test() -> String {
-        format!(
-            concat!(
-                "{logged}",
-                "if [ -f \"$sandbox_root/path-exists\" ]; then exit 0; fi\n",
-                "exit 1"
-            ),
-            logged = Self::log_with_override(("test", "test-exit")),
+    /// Builds the privileged `stat` fake used by the absence probe.
+    ///
+    /// The real `stat -c %F` distinguishes a missing path by exiting 1 with a
+    /// diagnostic. A `stat-exit` state models a status override, and
+    /// `stat-error` models a diagnostic that is not the missing-path message.
+    fn stat() -> String {
+        concat!(
+            "printf 'stat %s\n' \"$*\" >> \"$sandbox_root/tools.log\"\n",
+            "if [ -f \"$sandbox_root/path-exists\" ]; then printf 'directory\\n'; exit 0; fi\n",
+            "if [ -f \"$sandbox_root/stat-error\" ]; then\n",
+            "  value=''; while IFS= read -r line; do value=\"$line\"; done ",
+            "< \"$sandbox_root/stat-error\"; printf '%s\\n' \"$value\" >&2; exit 1; fi\n",
+            "if [ -f \"$sandbox_root/stat-exit\" ]; then ",
+            "read -r code < \"$sandbox_root/stat-exit\"; exit \"$code\"; fi\n",
+            "printf \"stat: cannot statx '/mriya': No such file or directory\\n\" >&2\n",
+            "exit 1"
         )
+        .to_owned()
     }
 
     /// Builds the `mountpoint` fake, whose status comes from a state file.

@@ -198,6 +198,15 @@ fn teardown_failure_reports_a_missing_remote_status() {
     },
     "failed to destroy instance: stub backend failure (remote command exited with status 7)",
 )]
+#[case::unmount(
+    RunError::Unmount {
+        message: String::from("umount target is busy"),
+        source: None,
+        stage: None,
+        completed: Some(Box::new(observed_run(Some(7)))),
+    },
+    "the cache may not have been unmounted cleanly: umount target is busy (remote command exited with status 7)",
+)]
 fn constructible_errors_render_their_contract(
     #[case] error: RunError<StubError>,
     #[case] expected: &str,

@@ -89,8 +89,9 @@ where
     /// that failed and `source` preserves the provider error for callers that
     /// inspect the error rather than its text.
     #[error(
-        "the cache may not have been unmounted cleanly{stage}: {message}",
-        stage = teardown_stage_note(stage.as_ref())
+        "the cache may not have been unmounted cleanly{stage}: {message}{status}",
+        stage = teardown_stage_note(stage.as_ref()),
+        status = teardown_status_note(completed.as_deref())
     )]
     Unmount {
         /// Description of the unmount failure, including a provider failure

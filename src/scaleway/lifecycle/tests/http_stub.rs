@@ -138,13 +138,18 @@ async fn next_stream(
     }
 }
 
-/// Replaces `{{name}}` and `{{tag}}` with the request's query values.
+/// Replaces reply placeholders with values from the request.
 ///
-/// A reply that has to echo a value the test cannot know in advance, such as a
-/// generated server name or an attempt tag, uses the placeholder instead of a
-/// copied fixture.
+/// `{{name}}` and `{{tag}}` read query parameters, while `{{attempt_tag}}`
+/// reads the last tag from a JSON create body. A reply that has to echo a
+/// value the test cannot know in advance, such as a generated server name or
+/// an attempt tag, uses the placeholder instead of a copied fixture.
 fn substitute_request(body: &str, request: &str) -> String {
-    if !body.contains("{{name}}") && !body.contains("{{tag}}") {
+    const PLACEHOLDERS: [&str; 3] = ["{{name}}", "{{tag}}", "{{attempt_tag}}"];
+    if !PLACEHOLDERS
+        .iter()
+        .any(|placeholder| body.contains(placeholder))
+    {
         return body.to_owned();
     }
     let url = request
@@ -161,8 +166,21 @@ fn substitute_request(body: &str, request: &str) -> String {
             })
             .unwrap_or_default()
     };
+    let attempt_tag = request
+        .split_once("\r\n\r\n")
+        .and_then(|(_, json)| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|value| {
+            value
+                .get("tags")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|tags| tags.last())
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
     body.replace("{{name}}", &query("name"))
         .replace("{{tag}}", &query("tags"))
+        .replace("{{attempt_tag}}", &attempt_tag)
 }
 
 /// Writes one scripted response and closes the connection.

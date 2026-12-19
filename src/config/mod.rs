@@ -121,9 +121,10 @@ impl ScalewayConfig {
         let config = Self::load().map_err(|err| ConfigError::Parse(err.to_string()))?;
         // The derive gives `--default-volume-id` the highest precedence, so
         // the file section must not overwrite an explicit CLI value.
+        let env = ortho_config::process_scan_env_source();
         config.with_file_volume_id(
             &ConfigStore::new(),
-            &mockable::DefaultEnv,
+            env.as_ref(),
             volume_id_flag_present(std::env::args_os()),
         )
     }
@@ -137,7 +138,8 @@ impl ScalewayConfig {
     pub fn load_without_cli_args() -> Result<Self, ConfigError> {
         let config = Self::load_from_iter([std::ffi::OsString::from("mriya")])
             .map_err(|err| ConfigError::Parse(render_without_cli_routes(&err)))?;
-        config.with_file_volume_id(&ConfigStore::new(), &mockable::DefaultEnv, false)
+        let env = ortho_config::process_scan_env_source();
+        config.with_file_volume_id(&ConfigStore::new(), env.as_ref(), false)
     }
 
     /// Builds an [`InstanceRequest`] using the configured defaults.

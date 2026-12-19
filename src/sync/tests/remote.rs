@@ -216,7 +216,7 @@ fn build_remote_command_fails_closed_for_a_required_cache(base_config: SyncConfi
         "expected the refusal to explain itself, got: {command}"
     );
     assert!(
-        command.contains("exit 1; fi; "),
+        command.contains("exit 125; fi; "),
         "expected the preamble to stop the command, got: {command}"
     );
     assert!(

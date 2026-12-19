@@ -21,10 +21,11 @@
 //! line because it may contain spaces, which the `KEY=value` fields on the
 //! status line cannot carry.
 //!
-//! The path must not contain a carriage return or newline. Either character
-//! would end the line early, so the parser would report a truncated path; the
-//! [`crate::sync::Syncer`] therefore refuses such a mount path before any
-//! script is built.
+//! The path line is encoded losslessly for the line protocol: backslashes are
+//! doubled and carriage returns and newlines become the two-character escapes
+//! `\r` and `\n`. The parser reverses this encoding, so even a path containing
+//! a line break cannot truncate the report. [`crate::sync::Syncer`] still
+//! refuses such a configured mount path before building a script.
 //!
 //! Domain refusals exit 0 so the orchestrator reports the parsed status rather
 //! than a generic non-zero exit.
@@ -48,6 +49,17 @@ pub const CACHE_LABEL: &str = "mriya-cache";
 
 /// Escapes one value for safe interpolation into a single-quoted shell word.
 pub(super) fn quoted(value: &str) -> String { escape(value.into()).into_owned() }
+
+/// Encodes a guest path for the single-line report protocol.
+///
+/// Backslashes are doubled and carriage returns and newlines become `\r` and
+/// `\n`, so the path occupies exactly one line and ordinary paths containing
+/// spaces are unchanged. [`super::parse::parse_report`] reverses this.
+fn encode_path_line(path: &str) -> String {
+    path.replace('\\', "\\\\")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
+}
 
 /// Builds the script that formats the new cache volume.
 ///
@@ -110,8 +122,9 @@ pub fn format_script(volume_id: &str) -> String {
 /// # Parameters
 ///
 /// - `volume_id`: provider volume UUID whose guest serial is `volume-<uuid>`.
-/// - `mount_path`: guest directory the volume is mounted at. It must not contain a carriage return
-///   or newline, which would end the path line early; [`crate::sync::Syncer`] refuses such a value.
+/// - `mount_path`: guest directory the volume is mounted at. The reported path is encoded so a
+///   carriage return or newline cannot truncate the status protocol; [`crate::sync::Syncer`] still
+///   refuses such a configured value before building the script.
 /// - `owner`: guest user that receives the mount point.
 ///
 /// # Returns
@@ -140,7 +153,7 @@ pub fn mount_script(volume_id: &str, mount_path: &str, owner: &str) -> String {
         concat!(
             "{prelude}",
             "mriya_path={path}\n",
-            "printf 'MRIYA_CACHE_PATH=%s\\n' \"$mriya_path\"\n",
+            "printf 'MRIYA_CACHE_PATH=%s\\n' {reported_path}\n",
             "mriya_owner={owner}\n",
             "mriya_probe TYPE\n",
             "mriya_type=$mriya_probe_value\n",
@@ -197,6 +210,7 @@ pub fn mount_script(volume_id: &str, mount_path: &str, owner: &str) -> String {
         ),
         prelude = prelude,
         path = quoted(mount_path),
+        reported_path = quoted(&encode_path_line(mount_path)),
         owner = quoted(owner),
         prefix = STATUS_PREFIX,
     )
@@ -211,8 +225,9 @@ pub fn mount_script(volume_id: &str, mount_path: &str, owner: &str) -> String {
 /// # Parameters
 ///
 /// - `volume_id`: provider volume UUID whose guest serial is `volume-<uuid>`.
-/// - `mount_path`: guest directory to unmount. It must not contain a carriage return or newline,
-///   which would end the path line early; [`crate::sync::Syncer`] refuses such a value.
+/// - `mount_path`: guest directory to unmount. The reported path is encoded so a carriage return or
+///   newline cannot truncate the status protocol; [`crate::sync::Syncer`] still refuses such a
+///   configured value before building the script.
 ///
 /// # Returns
 ///
@@ -234,7 +249,7 @@ pub fn unmount_script(volume_id: &str, mount_path: &str) -> String {
     format!(
         concat!(
             "mriya_path={path}\n",
-            "printf 'MRIYA_CACHE_PATH=%s\\n' \"$mriya_path\"\n",
+            "printf 'MRIYA_CACHE_PATH=%s\\n' {reported_path}\n",
             "{source}",
             "mriya_mount_source \"$mriya_path\"\n",
             "if mriya_source_failed; then\n",
@@ -291,6 +306,7 @@ pub fn unmount_script(volume_id: &str, mount_path: &str) -> String {
             "fi\n",
         ),
         path = quoted(mount_path),
+        reported_path = quoted(&encode_path_line(mount_path)),
         source = mount_source_helpers(),
         resolver = resolver_prelude(volume_id),
         prefix = STATUS_PREFIX,

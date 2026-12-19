@@ -7,6 +7,8 @@ use ortho_config::ConfigDiscovery;
 mod access;
 mod error;
 mod init;
+#[cfg(target_os = "macos")]
+mod macos_acl;
 mod port;
 mod read;
 mod write;
@@ -37,11 +39,11 @@ const DOTFILE_NAME: &str = ".mriya.toml";
 /// File name searched for in the project (working) directory.
 const PROJECT_FILE_NAME: &str = "mriya.toml";
 /// TOML table that holds the initialization settings.
-const INIT_SECTION: &str = "init";
+pub(crate) const INIT_SECTION: &str = "init";
 /// Key within the init table that records the volume size.
-const INIT_SIZE_KEY: &str = "volume_size_gb";
+pub(crate) const INIT_SIZE_KEY: &str = "volume_size_gb";
 /// Key within the init table that records the storage tier.
-const INIT_TIER_KEY: &str = "volume_tier";
+pub(crate) const INIT_TIER_KEY: &str = "volume_tier";
 /// Lock file that serializes the read-check-publish sequence.
 ///
 /// The lock is taken with `flock`, so the name is only used where advisory

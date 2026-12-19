@@ -44,7 +44,7 @@ async fn reconcile_against(
 }
 
 /// Extracts the attempt tag from a captured create request.
-fn attempt_tag(create: &str) -> Result<String> {
+pub(super) fn attempt_tag(create: &str) -> Result<String> {
     let body = request_body(create)?;
     body.get("tags")
         .and_then(|value| value.as_array())

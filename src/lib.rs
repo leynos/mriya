@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+#![deny(unsafe_code)] // The macOS ACL reader in `config_store::macos_acl` is the reviewed exception.
 
 //! Core library for the Mriya remote execution tool.
 //!

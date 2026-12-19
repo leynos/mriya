@@ -2,8 +2,8 @@
 //!
 //! The overlay decides whether an environment value replaces a file value.
 //! Enumerating the process environment must never abort the command because an
-//! unrelated value is not valid Unicode; this suite proves that in a child
-//! process, since the test runner's own environment must not be mutated.
+//! unrelated value is not valid Unicode; these cases prove that in child
+//! processes, since the test runner's own environment must not be mutated.
 
 /// Runs `mriya init` with a config file whose `[init] volume_size_gb` is out
 /// of range.
@@ -71,5 +71,62 @@ fn a_non_utf8_environment_value_does_not_abort_the_init_overlay() {
     assert!(
         stderr.contains("out of range for a decimal gigabyte count"),
         "the overlay must reject the oversized value after scanning the environment: {stderr}"
+    );
+}
+
+/// A child process that loads the init configuration directly with an
+/// unrelated non-UTF-8 environment variable.
+#[cfg(unix)]
+#[test]
+fn the_library_loader_tolerates_an_unrelated_non_utf8_value() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt as _};
+
+    const CHILD_MARKER: &str = "MRIYA_INIT_NON_UTF8_CHILD";
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        let loaded = mriya::load_init_config_without_cli_args()
+            .expect("the loader should survive an unrelated non-UTF-8 value");
+        assert_eq!(
+            loaded.volume_size_gb, 42,
+            "the [init] section should still be read after scanning the environment"
+        );
+        return;
+    }
+
+    let dir = tempfile::TempDir::new().expect("a temporary fixture directory");
+    let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf())
+        .expect("the fixture path should be UTF-8");
+    let handle = cap_std::fs_utf8::Dir::open_ambient_dir(&root, cap_std::ambient_authority())
+        .expect("the fixture directory should open");
+    handle
+        .write("mriya.toml", "[init]\nvolume_size_gb = 42\n")
+        .expect("the fixture should write");
+    let exe = std::env::current_exe().expect("the test binary should resolve");
+    let output = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "init::non_utf8_env::the_library_loader_tolerates_an_unrelated_non_utf8_value",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("MRIYA_CONFIG_PATH", root.join("mriya.toml"))
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", &root)
+        .env("XDG_CONFIG_DIRS", &root)
+        .env("SCW_SECRET_KEY", "dummy")
+        .env(
+            "SCW_DEFAULT_PROJECT_ID",
+            "11111111-2222-3333-4444-555555555555",
+        )
+        .env(
+            "MRIYA_UNRELATED_NON_UTF8",
+            OsString::from_vec(vec![0xff, 0xfe]),
+        )
+        .env(CHILD_MARKER, "1")
+        .output()
+        .expect("the child should run");
+    assert!(
+        output.status.success(),
+        "the library loader child failed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }

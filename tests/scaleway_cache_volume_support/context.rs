@@ -25,5 +25,7 @@ pub(super) fn retained_volume_note(volume_id: &str) -> String {
 /// The delete request completed, so the volume may already be gone; this is
 /// not a retention claim.
 pub(super) fn unconfirmed_deletion_note(volume_id: &str) -> String {
-    format!("cache volume {volume_id} was deleted, but its disappearance could not be confirmed")
+    format!(
+        "the delete request for cache volume {volume_id} succeeded, but its disappearance could not be confirmed"
+    )
 }

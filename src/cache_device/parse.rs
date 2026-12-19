@@ -201,6 +201,32 @@ pub enum CacheDeviceParseError {
     EmptyStatus,
 }
 
+/// Decodes the lossless path encoding emitted by the cache-device scripts.
+///
+/// The scripts double backslashes and encode carriage returns and newlines as
+/// `\r` and `\n`, so a path cannot end the line early. Unknown escapes are
+/// preserved verbatim so an older or external producer's raw path still parses.
+fn decode_path_line(encoded: &str) -> String {
+    let mut decoded = String::with_capacity(encoded.len());
+    let mut chars = encoded.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            decoded.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') | None => decoded.push('\\'),
+            Some('r') => decoded.push('\r'),
+            Some('n') => decoded.push('\n'),
+            Some(other) => {
+                decoded.push('\\');
+                decoded.push(other);
+            }
+        }
+    }
+    decoded
+}
+
 /// Parses the last status line in `stdout`.
 ///
 /// # Parameters
@@ -248,13 +274,13 @@ pub fn parse_report(stdout: &str) -> Result<CacheDeviceReport, CacheDeviceParseE
         }
     }
     // The dedicated path line wins: it is the only field that may contain
-    // spaces.
+    // spaces, and its escapes preserve line breaks and backslashes.
     if let Some(path) = stdout
         .lines()
         .rev()
         .find_map(|candidate| candidate.trim_start().strip_prefix(PATH_PREFIX))
     {
-        fields.insert(String::from("PATH"), path.to_owned());
+        fields.insert(String::from("PATH"), decode_path_line(path));
     }
 
     Ok(CacheDeviceReport {
@@ -344,6 +370,16 @@ mod path_tests {
         ))
         .expect("status line parses");
         assert_eq!(report.path(), Some("/srv/cache "));
+    }
+
+    #[test]
+    fn the_path_line_decodes_escaped_line_breaks_and_backslashes() {
+        let report = parse_report(concat!(
+            "MRIYA_CACHE_PATH=/srv/build\\cache\\r\\n \n",
+            "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb\n",
+        ))
+        .expect("status line parses");
+        assert_eq!(report.path(), Some("/srv/build\\cache\r\n "));
     }
 
     #[test]

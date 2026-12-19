@@ -292,11 +292,11 @@ pub(super) fn mount_source_helpers() -> String {
         "  return 1\n",
         "}\n",
         // `mountpoint -q` reports 32 for an existing path that is not a mount
-        // point, and 1 for a missing path or a failed stat. `test -e` is also
-        // false when a parent directory cannot be traversed, so an unreadable
-        // path would otherwise look absent and let the volume be detached
-        // under a live filesystem. Only a confirmed absence counts as "not
-        // mounted"; every other outcome stays a failed query.
+        // point, and 1 for a missing path or a failed stat. A failed stat can
+        // also mean an unreadable path or a symlink loop, so only a diagnostic
+        // that explicitly reports a missing path confirms absence. Every other
+        // outcome stays a failed query, because detaching the volume under a
+        // live filesystem would lose unflushed cache writes.
         "mriya_not_mounted() {\n",
         "  mountpoint -q \"$1\" 2>/dev/null\n",
         "  case \"$?\" in\n",
@@ -309,23 +309,20 @@ pub(super) fn mount_source_helpers() -> String {
         "  return 1\n",
         "}\n",
         "mriya_absent() {\n",
-        // Run the probe as root: the SSH user may be unable to traverse the
-        // parent, and `test -e` is false on that error just as it is on a
-        // missing path. A diagnostic on standard error means sudo or the probe
-        // itself failed, so it cannot confirm absence; and a status above 1 is
-        // the test command reporting an error rather than a plain false.
-        "  mriya_absent_error=$(sudo test -e \"$1\" 2>&1 >/dev/null)\n",
+        // A single privileged `stat` avoids the two-probe ambiguity where a
+        // silent non-zero status could be permission failure, a symlink loop,
+        // or a genuine absence. `LC_ALL=C` pins the diagnostic language so only
+        // the explicit missing-path message confirms absence; any other output
+        // or status remains an unverified query.
+        "  mriya_absent_error=$(LC_ALL=C sudo stat -c '%F' -- \"$1\" 2>&1 >/dev/null)\n",
         "  mriya_absent_code=$?\n",
-        "  if [ -n \"$mriya_absent_error\" ] || [ \"$mriya_absent_code\" -gt 1 ]; then return 2; fi\n",
         "  if [ \"$mriya_absent_code\" -eq 0 ]; then return 1; fi\n",
-        // `test -e` is also false for a symlink loop; a symlink at the mount
-        // path is not an absent directory. Only a plain false result from this
-        // second check confirms absence.
-        "  mriya_absent_error=$(sudo test -L \"$1\" 2>&1 >/dev/null)\n",
-        "  mriya_absent_code=$?\n",
-        "  if [ -n \"$mriya_absent_error\" ] || [ \"$mriya_absent_code\" -gt 1 ]; then return 2; fi\n",
-        "  if [ \"$mriya_absent_code\" -eq 0 ]; then return 1; fi\n",
-        "  return 0\n",
+        "  if [ \"$mriya_absent_code\" -eq 1 ]; then\n",
+        "    case \"$mriya_absent_error\" in\n",
+        "      \"stat: cannot stat\"*\": No such file or directory\") return 0 ;;\n",
+        "    esac\n",
+        "  fi\n",
+        "  return 2\n",
         "}\n",
         "mriya_list_absent() {\n",
         "  while IFS= read -r mriya_entry; do\n",
