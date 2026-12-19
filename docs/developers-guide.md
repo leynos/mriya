@@ -729,9 +729,12 @@ cache-volume work added these boundaries:
   configuration can be checked without building a syncer, before any rsync
   operand is built. `sync_with_env` takes a `TransferPolicy` naming the
   environment and a `CacheProtection`: `Unprotected` transfers the workspace
-  as-is, while `Attached` protects a verified mounted cache from `--delete` and
-  refuses a workspace at or inside the mount. `sync` and `sync_and_run` take
-  the no-cache path.
+  as-is, while `Attached` protects a verified mounted cache from `--delete`,
+  refuses a workspace at or inside the mount, and verifies over SSH that the
+  actual destination supplied to the call and the configured cache mount path
+  do not resolve through a symlink alias. `SyncError::WorkspaceAliased` and
+  `SyncError::MountAliased` report those guest refusals before rsync runs;
+  `sync` and `sync_and_run` take the no-cache path.
 
 - `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
   the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout
@@ -821,32 +824,40 @@ cache-volume work added these boundaries:
   `workspace-aliased` or `mount-aliased` before any directory is created or
   any cache transfer runs. The mount-path check closes the lexical-exclusion
   gap where an aliased mount could otherwise match no exclusion pattern and
-  expose cache contents to rsync `--delete`. `src/run/unmount.rs` bounds the
-  guest unmount with `UNMOUNT_CLEANUP_TIMEOUT` (300 seconds); an expiry becomes
-  an unverified unmount note and the provider teardown still runs. Provider
-  teardown itself has no overall bound, though the benchmark campaign applies
-  its own outer grace. A teardown failure after completed work carries the
-  workload in `RunError::Teardown`, and an unmount failure carries it in
+  expose cache contents to rsync `--delete`; `src/sync/cache_sync.rs` also runs
+  the shared guard for every attached-cache transfer, including direct
+  `Syncer::sync_with_env` callers, against the actual destination and mount
+  paths before rsync. `src/run/unmount.rs` bounds the guest unmount with
+  `UNMOUNT_CLEANUP_TIMEOUT` (300 seconds); an expiry becomes an unverified
+  unmount note and the provider teardown still runs. Provider teardown itself
+  has no overall bound, though the benchmark campaign applies its own outer
+  grace. A teardown failure after completed work carries the workload in
+  `RunError::Teardown`, and an unmount failure carries it in
   `RunError::Unmount`, whose diagnostic names the provider teardown stage when
   that also failed, so the remote status remains visible.
   `src/sync/cache_sync.rs` owns the cache-aware rsync policy: an attached cache
-  adds a literal exclusion for a mount below the destination and refuses a
-  destination at or inside the mount as `SyncError::WorkspaceInsideCache`. The
-  SSH status contract belongs to the sync adapter: `src/sync/ssh.rs` defines
-  `CachedRemoteCommand`, builds one per-invocation guard token for both the
-  command and the classifier, and classifies only that token as
-  `SyncError::CacheSetup`; `src/sync/remote_command.rs` owns `CacheRouting`
-  (`Unconfigured` or `Required { device }`), builds the verified-mount preamble
-  and cache exports, normalizes guest paths and constructs the symlink-checked
-  cache-directory command. A per-invocation guard token supplies two markers:
-  the guard prints `MRIYA_CACHE_GUARD=refused:<uuid>` only when it refuses, and
-  prints `MRIYA_CACHE_GUARD=started:<uuid>` on standard error after mount
-  verification and before the workload runs. `guard_refusal` treats exit status
-  125 with the refusal marker as `SyncError::CacheSetup` only when the started
-  marker is absent, so a workload that echoes the session token from its
-  command line and exits 125 keeps its own status; the started marker is
-  stripped from the returned output. The refusal and started markers share one
-  token, so a workload cannot predict either marker.
+  adds a literal exclusion for a mount below the destination, refuses a
+  destination at or inside the mount as `SyncError::WorkspaceInsideCache`, and
+  verifies guest path aliases before running rsync. The SSH status contract
+  belongs to the sync adapter: `src/sync/ssh.rs` defines `CachedRemoteCommand`,
+  builds one per-invocation guard token for both the command and the
+  classifier, and classifies only that token as `SyncError::CacheSetup`;
+  `src/sync/remote_command.rs` owns `CacheRouting` (`Unconfigured` or
+  `Required { device }`), builds the verified-mount preamble and cache exports,
+  normalizes guest paths and constructs the symlink-checked cache-directory
+  command. A per-invocation guard token supplies two markers: the guard prints
+  `MRIYA_CACHE_GUARD=refused:<uuid>` only when it refuses, and prints
+  `MRIYA_CACHE_GUARD=started:<uuid>` on standard error after mount verification
+  and before the workload runs. `guard_refusal` treats exit status 125 with the
+  refusal marker as `SyncError::CacheSetup` only when the started marker is
+  absent, so a workload that echoes the session token from its command line and
+  exits 125 keeps its own status. The stream forwarders hide only the first
+  started-marker line from forwarded standard error while still capturing it
+  for classification; `Syncer` then removes only that first line from captured
+  standard error. Standard output and any identical line the workload prints
+  itself survive, so a workload can echo the marker on both streams without
+  losing its output. The refusal and started markers share one token, so a
+  workload cannot predict either marker.
 
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit. `src/init/steps.rs`

@@ -19,7 +19,12 @@ mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
-pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
+pub(super) use forwarding::{
+    ForwarderWait,
+    forward_stream,
+    forward_stream_hiding_first_line,
+    join_forwarder,
+};
 #[cfg(unix)]
 use mriya_process_group::{SignallableGroup, send_group_kill};
 
@@ -53,7 +58,7 @@ impl CommandRunner for ProcessCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(deadline))
+        run_streaming(program, args, Some(deadline), None)
     }
 }
 
@@ -70,6 +75,7 @@ pub(super) fn run_streaming(
     program: &str,
     args: &[OsString],
     deadline: Option<Instant>,
+    hidden_stderr_line: Option<&str>,
 ) -> Result<CommandOutput, SyncError> {
     if deadline.is_some_and(|limit| Instant::now() >= limit) {
         return Err(SyncError::DeadlineExceeded {
@@ -96,10 +102,10 @@ pub(super) fn run_streaming(
         .stdout
         .take()
         .map(|stdout| forward_stream(stdout, false, program));
-    let stderr_handle = child
-        .stderr
-        .take()
-        .map(|stderr| forward_stream(stderr, true, program));
+    let stderr_handle = child.stderr.take().map(|stderr| match hidden_stderr_line {
+        Some(line) => forward_stream_hiding_first_line(stderr, true, program, line),
+        None => forward_stream(stderr, true, program),
+    });
 
     let status = match deadline {
         Some(limit) => wait_bounded(&mut child, limit, program, group),

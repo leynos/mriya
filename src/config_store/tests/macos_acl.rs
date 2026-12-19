@@ -15,29 +15,6 @@ use cap_std::{ambient_authority, fs::PermissionsExt as _, fs_utf8::Dir};
 use super::{super::access::has_macos_acl, config_fixture};
 use crate::{ConfigWriter, ExpectedPrevious};
 
-/// Restores the process working directory when a test leaves its scope.
-///
-/// Only the bare-relative-path test below changes the working directory;
-/// sibling cases address their temporary fixtures by absolute path, so the
-/// process-wide change cannot redirect their writes.
-struct CurrentDirGuard {
-    previous: std::path::PathBuf,
-}
-
-impl CurrentDirGuard {
-    /// Switches into `path` and records the previous directory for restoration.
-    fn enter(path: &Utf8Path) -> Self {
-        let previous = std::env::current_dir().expect("the working directory should read");
-        std::env::set_current_dir(path.as_std_path())
-            .expect("the fixture directory should become current");
-        Self { previous }
-    }
-}
-
-impl Drop for CurrentDirGuard {
-    fn drop(&mut self) { let _ = std::env::set_current_dir(&self.previous); }
-}
-
 /// Opens the directory containing `path` as a capability directory.
 fn fixture_dir(path: &Utf8Path) -> Dir {
     let parent = path
@@ -333,12 +310,36 @@ fn an_inheritable_parent_acl_is_refused_before_creating_the_target() {
     );
 }
 
+/// Environment variable that turns the helper below into a child probe.
+const BARE_RELATIVE_CHILD_ENV: &str = "MRIYA_MACOS_BARE_RELATIVE_CHILD";
+
+/// Child probe that performs the bare relative write in its own process.
+///
+/// The parent spawns this test binary with the fixture as its working
+/// directory and this variable set, so the process-wide current directory of
+/// the main test process is never changed.
+#[test]
+fn bare_relative_config_child_probe() {
+    if std::env::var_os(BARE_RELATIVE_CHILD_ENV).is_none() {
+        return;
+    }
+    let relative = Utf8Path::new("mriya.toml");
+    let document = super::super::read::parse_toml(
+        relative,
+        "default_volume_id = \"11111111-1111-1111-1111-111111111111\"\n",
+    )
+    .expect("the replacement document should parse");
+    super::super::write::write_config(relative, &document)
+        .expect("a bare relative path should complete a write");
+}
+
 /// A bare relative target name completes a full write on macOS.
 ///
 /// `split_config_path` maps an empty parent to `.`, so the write reaches the
 /// directory through ambient lookup, the ACL check sees the opened object, and
-/// durability syncs that directory. This exercises the complete macOS writer
-/// with the exact relative spelling, not just the normalization helper.
+/// durability syncs that directory. The write runs in a child process with its
+/// own working directory so parallel tests never observe a changed process
+/// directory.
 #[test]
 fn a_bare_relative_config_name_completes_a_write() {
     let fixture = config_fixture().expect("fixture");
@@ -348,18 +349,20 @@ fn a_bare_relative_config_name_completes_a_write() {
         .path
         .parent()
         .expect("the fixture path should have a parent");
-    let relative = Utf8Path::new("mriya.toml");
-    let document = super::super::read::parse_toml(
-        relative,
-        "default_volume_id = \"11111111-1111-1111-1111-111111111111\"\n",
-    )
-    .expect("the replacement document should parse");
 
-    {
-        let _current = CurrentDirGuard::enter(parent);
-        super::super::write::write_config(relative, &document)
-            .expect("a bare relative path should complete a write");
-    }
+    let output = Command::new(std::env::current_exe().expect("the test binary path should read"))
+        .arg("--nocapture")
+        .arg("bare_relative_config_child_probe")
+        .current_dir(parent.as_std_path())
+        .env(BARE_RELATIVE_CHILD_ENV, "1")
+        .output()
+        .expect("the child test process should run");
+    assert!(
+        output.status.success(),
+        "the child write failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let replaced = dir.read_to_string("mriya.toml").expect("read the target");
     assert!(

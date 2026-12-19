@@ -117,3 +117,192 @@ fn an_attached_cache_allows_a_destination_outside_the_mount(base_config: SyncCon
         "the builder should still produce a complete argv: {args:?}"
     );
 }
+
+/// Alias refusal reported by the guest for one direct transfer.
+#[derive(Clone, Copy, Debug)]
+enum AliasCase {
+    /// The destination path resolves through an alias.
+    Workspace,
+    /// The cache mount path resolves through an alias.
+    Mount,
+}
+
+impl AliasCase {
+    /// Returns the guest status line that reports this alias.
+    const fn status_stdout(self) -> &'static str {
+        match self {
+            Self::Workspace => "MRIYA_CACHE_STATUS=workspace-aliased\n",
+            Self::Mount => "MRIYA_CACHE_STATUS=mount-aliased\n",
+        }
+    }
+
+    /// Returns the guest diagnostic that accompanies the status line.
+    const fn detail(self) -> &'static str {
+        match self {
+            Self::Workspace => "mriya: workspace /actual/work resolves to /srv/real\n",
+            Self::Mount => "mriya: cache mount path /mriya resolves to /srv/mount\n",
+        }
+    }
+
+    /// Returns the typed error expected from the transfer.
+    fn expected(self) -> SyncError {
+        match self {
+            Self::Workspace => SyncError::WorkspaceAliased {
+                remote_path: String::from("/actual/work"),
+            },
+            Self::Mount => SyncError::MountAliased {
+                mount_path: String::from("/mriya"),
+            },
+        }
+    }
+}
+
+/// Runs a direct attached-cache transfer with a remote destination that may
+/// differ from the configured workspace path.
+fn direct_attached_sync(
+    base_config: SyncConfig,
+    mount: &str,
+    destination_path: &str,
+    runner: crate::test_support::ScriptedRunner,
+) -> (Result<(), SyncError>, crate::test_support::ScriptedRunner) {
+    let config = SyncConfig {
+        remote_path: String::from("/configured"),
+        volume_mount_path: String::from(mount),
+        ssh_identity_file: None,
+        ..base_config
+    };
+    let syncer = Syncer::new(config, runner.clone()).expect("the configuration should validate");
+    let (_source_dir, source) = utf8_temp_dir();
+    let destination = SyncDestination::Remote {
+        user: String::from("ubuntu"),
+        host: String::from("1.2.3.4"),
+        port: 2222,
+        path: Utf8PathBuf::from(destination_path),
+    };
+    let result = syncer.sync_with_env(
+        &source,
+        &destination,
+        &TransferPolicy::new(&mockable::DefaultEnv, CacheProtection::Attached),
+    );
+    (result, runner)
+}
+
+/// A direct `sync_with_env` call checks the actual destination supplied to it,
+/// not only the configured remote workspace, before rsync can run.
+#[rstest]
+fn direct_attached_sync_checks_the_actual_destination(base_config: SyncConfig) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    runner.push_success();
+    let (result, recorded) = direct_attached_sync(base_config, "/mriya", "/actual/work", runner);
+    assert!(result.is_ok(), "a clear guest should transfer: {result:?}");
+
+    let invocations = recorded.invocations();
+    assert_eq!(
+        invocations.len(),
+        2,
+        "alias check then rsync: {invocations:?}"
+    );
+    let guard = invocations.first().expect("the alias check invocation");
+    assert_eq!(guard.program, "ssh", "the alias check runs over SSH");
+    let command = guard.command_string();
+    assert!(
+        command.contains("/actual/work") && command.contains("/mriya"),
+        "the guard must check the actual destination and the mount: {command}"
+    );
+    assert!(
+        !command.contains("/configured"),
+        "the configured workspace must not replace the actual destination: {command}"
+    );
+    assert_eq!(
+        invocations.get(1).map(|call| call.program.as_str()),
+        Some("rsync"),
+        "rsync runs only after the alias check succeeds"
+    );
+}
+
+/// An aliased destination or cache mount reported by the guest is refused
+/// before rsync.
+#[rstest]
+#[case::workspace(AliasCase::Workspace)]
+#[case::mount(AliasCase::Mount)]
+fn direct_attached_sync_refuses_an_aliased_path(base_config: SyncConfig, #[case] alias: AliasCase) {
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(125), alias.status_stdout(), alias.detail());
+    let (result, recorded) = direct_attached_sync(base_config, "/mriya", "/actual/work", runner);
+    let err = result.expect_err("an aliased path must be refused");
+    assert_eq!(
+        err,
+        alias.expected(),
+        "the refusal must name the aliased path"
+    );
+    assert_eq!(
+        recorded.invocations().len(),
+        1,
+        "rsync must not run after an alias refusal"
+    );
+}
+
+/// A failed alias-check SSH call is reported as a command failure rather than
+/// silently allowing the transfer.
+#[rstest]
+fn direct_attached_sync_reports_a_failed_alias_check(base_config: SyncConfig) {
+    let runner = ScriptedRunner::new();
+    runner.push_output(Some(255), "", "Connection reset by peer\n");
+    let (result, recorded) = direct_attached_sync(base_config, "/mriya", "/actual/work", runner);
+    let err = result.expect_err("a failed alias check must stop the transfer");
+    assert!(
+        matches!(
+            err,
+            SyncError::CommandFailure {
+                status: Some(255),
+                ..
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        recorded.invocations().len(),
+        1,
+        "rsync must not run when the alias check cannot complete"
+    );
+}
+
+/// The shared guard exits with the requested status when it finds an alias and
+/// exits zero when equivalent spellings resolve to their normalized paths.
+#[cfg(unix)]
+#[rstest]
+fn sync_alias_guard_uses_the_requested_exit_status() {
+    use std::process::Command;
+
+    let guard = crate::sync::guest_alias_guard_script("/work/alias", "/mriya", 125);
+    let script = format!(
+        concat!(
+            "readlink() {{\n",
+            "  for mriya_arg in \"$@\"; do mriya_target=$mriya_arg; done\n",
+            "  if [ \"$mriya_target\" = \"/work/alias\" ]; then\n",
+            "    printf '%s\\n' \"/srv/real\"\n",
+            "  else\n",
+            "    printf '%s\\n' \"/mriya\"\n",
+            "  fi\n",
+            "}}\n",
+            "{guard}"
+        ),
+        guard = guard,
+    );
+    let output = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .output()
+        .expect("the shell should start");
+    assert_eq!(
+        output.status.code(),
+        Some(125),
+        "an alias must exit with the requested status: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("MRIYA_CACHE_STATUS=workspace-aliased"),
+        "the guard must print the workspace alias status"
+    );
+}

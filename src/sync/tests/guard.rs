@@ -31,6 +31,8 @@ enum EchoOutcome {
     GuardRefusal,
     /// The guard started the workload, which exited with this status.
     Workload(i32),
+    /// A workload that echoes the session's started marker on both streams.
+    WorkloadEchoingStarted(i32),
 }
 
 impl EchoOutcome {
@@ -38,12 +40,17 @@ impl EchoOutcome {
     const fn status(self) -> i32 {
         match self {
             Self::GuardRefusal => super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS,
-            Self::Workload(status) => status,
+            Self::Workload(status) | Self::WorkloadEchoingStarted(status) => status,
         }
     }
 
     /// Reports whether the guard's started marker precedes the workload output.
-    const fn is_started(self) -> bool { matches!(self, Self::Workload(_)) }
+    const fn is_started(self) -> bool {
+        matches!(self, Self::Workload(_) | Self::WorkloadEchoingStarted(_))
+    }
+
+    /// Reports whether the workload echoes the started marker on both streams.
+    const fn echoes_started(self) -> bool { matches!(self, Self::WorkloadEchoingStarted(_)) }
 }
 
 /// A runner that echoes the command's markers and reports a configured status.
@@ -89,14 +96,16 @@ impl CommandRunner for TokenEchoRunner {
             .token
             .lock()
             .expect("the token capture should not be poisoned") = Some(token.clone());
-        let stderr = if self.outcome.is_started() {
-            format!("{started}\n{token}")
+        let (stdout, stderr) = if !self.outcome.is_started() {
+            (String::new(), token)
+        } else if self.outcome.echoes_started() {
+            (format!("{started}\n"), format!("{started}\n{started}\n"))
         } else {
-            token
+            (String::new(), format!("{started}\n{token}"))
         };
         Ok(CommandOutput {
             code: Some(self.outcome.status()),
-            stdout: String::new(),
+            stdout,
             stderr,
         })
     }
@@ -241,5 +250,48 @@ fn a_workload_printing_the_session_token_keeps_its_own_status(
         expected.len(),
         GUARD_TOKEN_PREFIX.len() + GUARD_TOKEN_ID_LEN,
         "the token must be the complete session token"
+    );
+}
+
+/// A workload that echoes the started marker on both streams keeps its output,
+/// while only the guard's first protocol marker is removed from stderr.
+#[rstest]
+#[case::distinct(7)]
+#[case::reserved(125)]
+fn a_workload_printing_the_started_marker_on_both_streams_keeps_it(
+    base_config: SyncConfig,
+    networking: crate::backend::InstanceNetworking,
+    #[case] status: i32,
+) {
+    let (result, _) = run_with_token_echo(
+        base_config,
+        &networking,
+        EchoOutcome::WorkloadEchoingStarted(status),
+        "printf '%s' \"$0\"",
+    );
+    let output = result.expect("a workload status is not a cache setup failure");
+
+    assert_eq!(
+        output.exit_code,
+        Some(status),
+        "the workload's own status must survive"
+    );
+    assert_eq!(
+        output
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with(GUARD_STARTED_PREFIX))
+            .count(),
+        1,
+        "the guard marker must be removed once while the workload's stderr copy survives: {output:?}"
+    );
+    assert_eq!(
+        output
+            .stdout
+            .lines()
+            .filter(|line| line.starts_with(GUARD_STARTED_PREFIX))
+            .count(),
+        1,
+        "the workload's stdout marker must survive: {output:?}"
     );
 }

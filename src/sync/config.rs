@@ -284,6 +284,30 @@ pub enum SyncError {
         /// Configured cache mount path.
         mount_path: String,
     },
+    /// Raised when the guest resolves the transfer destination through an
+    /// alias such as a symbolic link.
+    ///
+    /// The cache exclusion compares guest paths lexically. A destination that
+    /// resolves elsewhere could therefore hide the mounted cache from the
+    /// guard and expose its contents to rsync `--delete`.
+    #[error(
+        "remote destination `{remote_path}` resolves through a symlink or alias; refusing to transfer into it"
+    )]
+    WorkspaceAliased {
+        /// Destination path supplied to the transfer.
+        remote_path: String,
+    },
+    /// Raised when the guest resolves the cache mount path through an alias.
+    ///
+    /// A mount path that resolves elsewhere makes the lexical cache exclusion
+    /// protect the wrong path and leaves the real mounted cache exposed.
+    #[error(
+        "cache mount path `{mount_path}` resolves through a symlink or alias; refusing to transfer through it"
+    )]
+    MountAliased {
+        /// Configured cache mount path.
+        mount_path: String,
+    },
     /// Raised when the workspace destination is at or inside the cache mount.
     ///
     /// Rsync runs with `--delete`, so writing the workspace into the mounted

@@ -9,6 +9,7 @@ use mockable::{DefaultEnv, Env};
 
 use crate::backend::InstanceNetworking;
 
+mod alias_guard;
 mod cache_sync;
 mod config;
 mod guest;
@@ -19,6 +20,7 @@ mod ssh;
 mod types;
 mod util;
 
+pub(crate) use alias_guard::guest_alias_guard_script;
 pub use camino::Utf8PathBuf;
 pub use config::{
     DEFAULT_REMOTE_PATH,
@@ -34,7 +36,6 @@ pub use readiness::{
     SshReadinessPolicy,
     SshReadinessTimeout,
 };
-pub(crate) use remote_command::normalize_guest_path;
 pub use remote_command::{CACHE_SUBDIRECTORIES, CacheRouting, create_cache_directories_command};
 pub use ssh::{BoundedRemoteCommand, CachedRemoteCommand};
 pub use types::{
@@ -191,10 +192,12 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// With [`CacheProtection::Attached`] the caller must have verified that
     /// the cache is mounted: the mount is excluded from the transfer so
-    /// rsync's `--delete` cannot remove cache entries, and a workspace that is
-    /// the mount or sits inside it is refused. With
-    /// [`CacheProtection::Unprotected`] a project directory below the mount
-    /// path transfers normally.
+    /// rsync's `--delete` cannot remove cache entries, a workspace that is the
+    /// mount or sits inside it is refused, and the guest resolves both the
+    /// actual destination supplied to this call and the configured mount path
+    /// before rsync runs so a symlink alias cannot bypass the lexical check.
+    /// With [`CacheProtection::Unprotected`] a project directory below the
+    /// mount path transfers normally.
     ///
     /// # Parameters
     ///
@@ -208,9 +211,11 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// # Errors
     ///
-    /// Returns the same failures as [`Syncer::sync`], and
+    /// Returns the same failures as [`Syncer::sync`],
     /// [`SyncError::WorkspaceInsideCache`] when the cache is attached and the
-    /// destination is at or below the cache mount.
+    /// destination is at or below the cache mount, and
+    /// [`SyncError::WorkspaceAliased`] or [`SyncError::MountAliased`] when the
+    /// guest resolves the destination or mount through an alias.
     pub fn sync_with_env<E: Env + ?Sized>(
         &self,
         source: &Utf8Path,
@@ -286,29 +291,6 @@ impl<R: CommandRunner> Syncer<R> {
         let remote_cmd_wrapped =
             self.build_remote_command(remote_command, &CacheRouting::Unconfigured);
         self.run_remote_raw_with_env(networking, &remote_cmd_wrapped, env)
-    }
-
-    /// Builds the `ssh` argument list for one remote command.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SyncError::HomeUnavailable`] when the configured identity
-    /// file starts with `~/` and `HOME` cannot be decoded, because
-    /// `ssh` would otherwise be handed the literal path `~/…` and fail for a
-    /// reason the user cannot act on.
-    fn build_ssh_args(
-        &self,
-        networking: &InstanceNetworking,
-        remote_command: &str,
-        env: &(impl Env + ?Sized),
-    ) -> Result<Vec<OsString>, SyncError> {
-        let mut args = self.common_ssh_options(networking.ssh_port, env)?;
-        args.push(OsString::from(format!(
-            "{}@{}",
-            self.config.ssh_user, networking.public_ip
-        )));
-        args.push(OsString::from(remote_command));
-        Ok(args)
     }
 
     /// Builds the SSH options shared by `ssh` and the rsync remote shell.

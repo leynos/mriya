@@ -11,7 +11,7 @@ pub struct StreamingCommandRunner;
 
 impl CommandRunner for StreamingCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, None)
+        run_streaming(program, args, None, None)
     }
 
     fn run_until(
@@ -20,7 +20,16 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(deadline))
+        run_streaming(program, args, Some(deadline), None)
+    }
+
+    fn run_with_hidden_forwarded_stderr_line(
+        &self,
+        program: &str,
+        args: &[OsString],
+        protocol_line: &str,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming(program, args, None, Some(protocol_line))
     }
 }
 
@@ -49,7 +58,7 @@ impl DeadlineCommandRunner {
 
 impl CommandRunner for DeadlineCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(self.deadline))
+        run_streaming(program, args, Some(self.deadline), None)
     }
 
     fn run_until(
@@ -58,6 +67,15 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(self.deadline.min(deadline)))
+        run_streaming(program, args, Some(self.deadline.min(deadline)), None)
+    }
+
+    fn run_with_hidden_forwarded_stderr_line(
+        &self,
+        program: &str,
+        args: &[OsString],
+        protocol_line: &str,
+    ) -> Result<CommandOutput, SyncError> {
+        run_streaming(program, args, Some(self.deadline), Some(protocol_line))
     }
 }

@@ -39,12 +39,12 @@ fn a_complete_run_reports_every_phase_in_order() {
 #[test]
 fn a_mounted_cache_is_reported_as_the_cache_restore_phase() {
     let fixture = fixture().expect("a fixture");
-    // The readiness probe, mount, cache directories, rsync, the remote
-    // command, and unmount each consume a status.
+    // The readiness probe, mount, cache directories, guest alias check, rsync,
+    // the remote command, and unmount each consume a status.
     let (result, observer) = run_once(
         &fixture,
         ScriptedBackend::default(),
-        [0, 0, 0, 0, 0, 0],
+        [0, 0, 0, 0, 0, 0, 0],
         Some("11111111-2222-3333-4444-555555555555"),
     )
     .expect("the run fixture should build");

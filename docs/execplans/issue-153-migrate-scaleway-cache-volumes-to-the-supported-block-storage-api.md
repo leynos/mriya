@@ -446,6 +446,25 @@ updates.
   `make test-workflow-contracts` (127 cases), `make markdownlint`, `make nixie`
   and `cs delta origin/main --include-metadata` pass; the hosted macOS contract
   runs on the pushed head.
+- [x] 2026-12-19: Both assessments on head `89ed89c` found the same two
+  output and test-isolation defects, and the issue assessment additionally
+  found that a direct `Syncer::sync_with_env` call with
+  `CacheProtection::Attached` skipped guest alias checks. The guarded started
+  marker is now removed from captured standard error only once, by line, and
+  streaming runners hide only the first protocol line from forwarded standard
+  error while retaining raw output for classification and preserving workload
+  copies on both streams. The macOS bare-relative configuration write test now
+  spawns a child process instead of changing the test process's working
+  directory. Attached-cache transfers now verify guest path aliases over SSH
+  against the actual destination supplied to the transfer and the configured
+  cache mount path, returning `SyncError::WorkspaceAliased` or
+  `SyncError::MountAliased` before rsync runs; the mount script shares the same
+  guard. New direct-API and streaming child-process regression tests cover
+  these paths. On the repaired candidate, `make check-fmt`, `make lint`
+  (rustdoc, Clippy and Whitaker), `make test` (1,595 nextest tests and
+  doctests), `make test-workflow-contracts` (127 cases), `make markdownlint`,
+  `make nixie` and `cs delta origin/main --include-metadata` pass; live
+  Scaleway persistence and migration remain unverified against real resources.
 
 ## Surprises & discoveries
 
@@ -1313,3 +1332,38 @@ nextest tests plus 78 doctests), `make test-workflow-contracts` (127 cases),
 `make markdownlint`, `make nixie` and `cs delta origin/main --include-metadata`
 pass; the macOS contract runs in the hosted `macos-config-tests` job, and live
 Scaleway persistence and migration remain unverified against real resources.
+
+Revision 51 (19 December 2026) records the repairs from the assessments of head
+`89ed89c` and base `d2bd6b5`. Both assessments found that a workload printing
+the guard's started marker could lose its own output: the previous synchronous
+removal stripped every line equal to the marker, including lines the workload
+printed after the guard protocol line, and streaming runners forwarded the
+protocol line to the terminal. The capture now keeps the raw output for
+classification and removes only the first complete marker line from captured
+standard error; `CommandRunner` gained `run_with_hidden_forwarded_stderr_line`,
+which the streaming and deadline runners implement with a `ProtocolLineFilter`
+that hides only the first protocol line from forwarded standard error while
+preserving raw capture, standard output, and any later workload copy on either
+stream. A child-process regression test observes the real forwarded streams of
+`StreamingCommandRunner` and the synchronous classifier tests cover workload
+copies on both streams at exit status 7 and 125. Both assessments also found
+that the macOS bare-relative configuration regression changed the test
+process's current directory, which could race with parallel tests; the test now
+spawns its own test binary as a child in the temporary directory and performs
+the write there without mutating the parent process. The issue assessment found
+that direct `Syncer::sync_with_env` callers with `CacheProtection::Attached`
+ran rsync after only lexical exclusion checks, without the guest alias checks
+used by the run workflow. Attached transfers now run the shared guest alias
+guard over SSH against the actual destination supplied to the transfer and the
+configured cache mount path before rsync, returning
+`SyncError::WorkspaceAliased` or `SyncError::MountAliased`; the mount script
+reuses the same guard module. Direct-API tests cover an aliased destination, an
+aliased mount, a failed check and the guard script's selected exit status, and
+the run integration fixtures account for the extra SSH check. The developer
+guide, migration guide and mount documentation describe the transfer-level
+check and new error variants. On the repaired candidate, `make check-fmt`,
+`make lint` (rustdoc, Clippy and Whitaker), `make test` (1,595 nextest tests
+plus doctests), `make test-workflow-contracts` (127 cases), `make markdownlint`,
+`make nixie` and `cs delta origin/main --include-metadata` pass; the hosted
+macOS contract runs in the `macos-config-tests` job, and live Scaleway
+persistence and migration remain unverified against real resources.

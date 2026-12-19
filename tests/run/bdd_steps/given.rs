@@ -31,6 +31,11 @@ fn scripted_exit(
     if has_volume && run_context.sync_config.create_cache_directories {
         run_context.runner.push_success();
     }
+    if has_volume {
+        // The attached-cache transfer verifies guest path aliases over SSH
+        // before running rsync.
+        run_context.runner.push_success();
+    }
     run_context.runner.push_success();
     run_context.runner.push_exit_code(code);
     // The unmount follows the remote command when a cache is configured, and
@@ -64,6 +69,11 @@ fn scripted_sync_failure(
     // before rsync, so the scripted sync failure belongs after that success.
     let has_volume = run_context.request.volume_id.is_some();
     if has_volume && run_context.sync_config.create_cache_directories {
+        run_context.runner.push_success();
+    }
+    if has_volume {
+        // The attached-cache transfer's alias check precedes rsync, so the
+        // scripted sync failure belongs after a successful check.
         run_context.runner.push_success();
     }
     run_context.runner.push_failure(code);

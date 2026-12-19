@@ -18,6 +18,17 @@ use super::{
 };
 use crate::backend::InstanceNetworking;
 
+/// Explicit SSH user, host and port for one invocation.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SshTarget<'a> {
+    /// Login account on the guest.
+    pub(super) user: &'a str,
+    /// Guest address or hostname.
+    pub(super) host: &'a str,
+    /// SSH port number.
+    pub(super) port: u16,
+}
+
 /// A remote command and the absolute deadline that bounds it.
 ///
 /// Grouped so the bounded env-accepting entry point stays within the argument
@@ -104,34 +115,81 @@ fn guard_refusal(
     None
 }
 
-/// Removes the guard's started marker from captured streams.
+/// Removes the guard's first started marker from captured standard error.
 ///
 /// The guard prints the marker on standard error as its proof that a workload
-/// was allowed to run. Callers never need to see it, so it is stripped after
-/// classification.
+/// was allowed to run, before the workload output begins. Only that first
+/// occurrence is protocol output; a workload that prints the same marker itself
+/// keeps its line. Standard output never carries the protocol marker.
 fn strip_guard_started_marker(
     mut output: RemoteCommandOutput,
     guard_token: &GuardToken,
 ) -> RemoteCommandOutput {
     let marker = guard_token.started_marker();
-    output.stdout = strip_marker_line(&output.stdout, &marker);
-    output.stderr = strip_marker_line(&output.stderr, &marker);
+    output.stderr = strip_first_marker_line(&output.stderr, &marker);
     output
 }
 
-/// Removes complete lines equal to `marker` from `text`.
-fn strip_marker_line(text: &str, marker: &str) -> String {
+/// Removes the first complete line equal to `marker` from `text`.
+fn strip_first_marker_line(text: &str, marker: &str) -> String {
     let mut kept = String::with_capacity(text.len());
+    let mut removed = false;
     for line in text.split_inclusive('\n') {
         let bare = line.strip_suffix('\n').unwrap_or(line);
-        if bare != marker {
-            kept.push_str(line);
+        if !removed && bare == marker {
+            removed = true;
+            continue;
         }
+        kept.push_str(line);
     }
     kept
 }
 
 impl<R: CommandRunner> Syncer<R> {
+    /// Builds the `ssh` argument list for one remote command.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::HomeUnavailable`] when the configured identity
+    /// file starts with `~/` and `HOME` cannot be decoded, because
+    /// `ssh` would otherwise be handed the literal path `~/…` and fail for a
+    /// reason the user cannot act on.
+    pub(super) fn build_ssh_args(
+        &self,
+        networking: &InstanceNetworking,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<Vec<std::ffi::OsString>, SyncError> {
+        self.build_ssh_args_for_target(
+            SshTarget {
+                user: &self.config.ssh_user,
+                host: &networking.public_ip.to_string(),
+                port: networking.ssh_port,
+            },
+            remote_command,
+            env,
+        )
+    }
+
+    /// Builds the `ssh` argument list for an explicit target.
+    ///
+    /// Shared by the instance-networking helpers and direct cache transfers so
+    /// both paths deliver the same SSH options and identity expansion.
+    pub(super) fn build_ssh_args_for_target(
+        &self,
+        target: SshTarget<'_>,
+        remote_command: &str,
+        env: &(impl Env + ?Sized),
+    ) -> Result<Vec<std::ffi::OsString>, SyncError> {
+        let mut args = self.common_ssh_options(target.port, env)?;
+        args.push(std::ffi::OsString::from(format!(
+            "{}@{}",
+            target.user, target.host
+        )));
+        args.push(std::ffi::OsString::from(remote_command));
+        Ok(args)
+    }
+
     /// Executes `remote_command` over SSH without applying the working
     /// directory prefix or cache routing preamble.
     ///
@@ -206,7 +264,18 @@ impl<R: CommandRunner> Syncer<R> {
         let guard_token = super::remote_command::generate_guard_token();
         let command =
             self.build_remote_command_with_token(call.command, call.routing, &guard_token);
-        let output = self.run_remote_raw_with_env(networking, &command, env)?;
+        let output = if matches!(call.routing, CacheRouting::Required { .. }) {
+            let args = self.build_ssh_args(networking, &command, env)?;
+            let marker = guard_token.started_marker();
+            let output = self.runner.run_with_hidden_forwarded_stderr_line(
+                &self.config.ssh_bin,
+                &args,
+                &marker,
+            )?;
+            RemoteCommandOutput::from(output)
+        } else {
+            self.run_remote_raw_with_env(networking, &command, env)?
+        };
         if let Some(message) = guard_refusal(call.routing, &output, &guard_token) {
             return Err(SyncError::CacheSetup { message });
         }

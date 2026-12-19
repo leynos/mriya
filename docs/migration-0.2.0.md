@@ -317,11 +317,14 @@ locations; blank values remain rejected.
   and a `CacheProtection`. `Unprotected` transfers the workspace as-is, so a
   run without an attached volume still copies a project directory below the
   configured mount path; `Attached` protects a verified mounted cache from
-  rsync's `--delete` and refuses a workspace at or inside the mount. `sync` and
-  `sync_and_run` take the no-cache path, so a run with an attached volume calls
-  `sync_with_env` with a policy naming `CacheProtection::Attached` itself. The
-  former `sync_with_cache`, `sync_with_cache_env`, `sync_and_run_with_cache` and
-  `sync_without_cache` entry points are removed.
+  rsync's `--delete`, refuses a workspace at or inside the mount, and checks on
+  the guest that neither the supplied destination nor the cache mount resolves
+  through a symlink alias (`SyncError::WorkspaceAliased` or
+  `SyncError::MountAliased`). `sync` and `sync_and_run` take the no-cache path,
+  so a run with an attached volume calls `sync_with_env` with a policy naming
+  `CacheProtection::Attached` itself. The former `sync_with_cache`,
+  `sync_with_cache_env`, `sync_and_run_with_cache` and `sync_without_cache`
+  entry points are removed.
 
 ### Boot-volume size errors are nested
 

@@ -16,7 +16,7 @@ use crate::{
         RemoteCommandOutput,
         SyncDestination,
         create_cache_directories_command,
-        normalize_guest_path,
+        guest_alias_guard_script,
     },
     volume::VolumeBackend,
 };
@@ -59,49 +59,17 @@ fn ssh_endpoint(destination: &SyncDestination) -> String {
 /// The checks run in the same SSH call as the mount, so they apply to every
 /// attached-cache transfer whether or not cache directory creation is enabled.
 /// Both configured guest paths are resolved and compared with their lexically
-/// normalized spellings: an aliased workspace or an aliased mount path could
-/// otherwise make the lexical cache exclusion miss the mounted cache and let
-/// rsync `--delete` remove its contents. Equivalent spellings such as `/work/.`
-/// and `/work//` pass. `readlink -m` tolerates components that do not exist
-/// yet, because rsync creates the workspace; `-f` is the fallback on guests
-/// without `-m`.
+/// normalized spellings before the mount script runs. The shared guard reports
+/// a refusal as a status line and exits zero here so the mount stage can
+/// describe it.
 pub(super) fn mount_script_with_workspace_guard(
     script: &str,
     remote_path: &str,
     volume_mount_path: &str,
 ) -> String {
-    let workspace = escape(remote_path.into());
-    let expected_workspace = escape(normalize_guest_path(remote_path).into());
-    let mount = escape(volume_mount_path.into());
-    let expected_mount = escape(normalize_guest_path(volume_mount_path).into());
-    format!(
-        concat!(
-            "mriya_workspace={workspace}\n",
-            "mriya_resolved=$(readlink -m \"$mriya_workspace\" 2>/dev/null || ",
-            "readlink -f \"$mriya_workspace\" 2>/dev/null || true)\n",
-            "if [ \"$mriya_resolved\" != {expected_workspace} ]; then\n",
-            "  printf 'mriya: workspace %s resolves to %s; refusing to sync into an aliased path\\n' ",
-            "\"$mriya_workspace\" \"$mriya_resolved\" >&2\n",
-            "  echo \"MRIYA_CACHE_STATUS=workspace-aliased\"\n",
-            "  exit 0\n",
-            "fi\n",
-            "mriya_mount={mount}\n",
-            "mriya_mount_resolved=$(readlink -m \"$mriya_mount\" 2>/dev/null || ",
-            "readlink -f \"$mriya_mount\" 2>/dev/null || true)\n",
-            "if [ \"$mriya_mount_resolved\" != {expected_mount} ]; then\n",
-            "  printf 'mriya: cache mount path %s resolves to %s; refusing to sync through an aliased path\\n' ",
-            "\"$mriya_mount\" \"$mriya_mount_resolved\" >&2\n",
-            "  echo \"MRIYA_CACHE_STATUS=mount-aliased\"\n",
-            "  exit 0\n",
-            "fi\n",
-            "{script}"
-        ),
-        workspace = workspace,
-        expected_workspace = expected_workspace,
-        mount = mount,
-        expected_mount = expected_mount,
-        script = script,
-    )
+    let mut guarded = guest_alias_guard_script(remote_path, volume_mount_path, 0);
+    guarded.push_str(script);
+    guarded
 }
 
 /// Builds the guarded mount script from a run's sync configuration.
@@ -241,10 +209,11 @@ where
     /// The script resolves the disk by its `volume-<uuid>` serial, refuses the
     /// root disk, requires an ext4 signature, refuses a different source at the
     /// path, mounts the device and confirms with `findmnt` that the path's
-    /// source is that device. It also refuses a configured workspace that
-    /// resolves through a symbolic link, because the cache exclusion compares
-    /// guest paths lexically. Any other outcome fails the run and tears the
-    /// instance down: a configured cache is required, not best-effort.
+    /// source is that device. It also refuses a configured workspace or cache
+    /// mount path that resolves through a symbolic link, because the cache
+    /// exclusion compares guest paths lexically. Any other outcome fails the
+    /// run and tears the instance down: a configured cache is required, not
+    /// best-effort.
     ///
     /// When `create_cache_directories` is enabled, the cache subdirectories are
     /// created after verification so language toolchains can write

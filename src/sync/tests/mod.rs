@@ -9,6 +9,8 @@ mod config;
 pub(super) mod fixtures;
 mod guard;
 #[cfg(unix)]
+mod guard_streaming;
+#[cfg(unix)]
 mod raw_until;
 mod readiness;
 mod remote;

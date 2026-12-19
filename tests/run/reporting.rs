@@ -37,14 +37,15 @@ fn run_with_reporter(
     // The authenticated readiness probe runs before the cache work.
     runner.push_success();
     // Responses in order: the verified cache mount (only when a volume is
-    // configured), the cache-directory creation, the rsync, the remote
-    // command, and the unmount. Extra queued responses are harmless.
+    // configured), the cache-directory creation, the guest alias check, the
+    // rsync, the remote command, and the unmount. Extra queued responses are
+    // harmless.
     runner.push_output(
         Some(0),
         "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb PATH=/mriya\n",
         "",
     );
-    for _ in 0..3 {
+    for _ in 0..4 {
         runner.push_success();
     }
     runner.push_output(Some(0), "MRIYA_CACHE_STATUS=unmounted PATH=/mriya\n", "");
