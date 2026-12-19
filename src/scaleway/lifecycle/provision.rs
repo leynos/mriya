@@ -204,27 +204,25 @@ struct PreflightTarget<'a> {
     project_id: &'a str,
 }
 
-/// Rejects an existing volume whose size is outside the supported range.
+/// Rejects an existing volume below the provider minimum or not whole GB.
 ///
-/// The contract for an existing cache is the provider-wide Block Storage range
-/// in whole decimal gigabytes, not the creation request's defaults: an
-/// imported volume is judged on the bytes the provider reports.
+/// The contract for an existing cache is the provider's decimal-gigabyte
+/// granularity with a 5 GB minimum; the provider enforces any upper bound, so
+/// a larger volume reported by the provider is accepted rather than refused
+/// against a stale local maximum.
 fn check_size(
     state: &crate::volume::VolumeState,
     target: &PreflightTarget<'_>,
 ) -> Result<(), ScalewayBackendError> {
     let minimum_bytes =
         crate::volume::MIN_VOLUME_SIZE_GB.saturating_mul(crate::volume::BYTES_PER_GB);
-    let maximum_bytes =
-        crate::volume::MAX_VOLUME_SIZE_GB.saturating_mul(crate::volume::BYTES_PER_GB);
-    let clamped = state.size_bytes.clamp(minimum_bytes, maximum_bytes);
     let aligned = state.size_bytes.is_multiple_of(crate::volume::BYTES_PER_GB);
-    if clamped != state.size_bytes || !aligned {
+    if state.size_bytes < minimum_bytes || !aligned {
         return Err(ScalewayBackendError::VolumeSizeUnsupported {
             volume_id: target.volume_id.to_owned(),
             size_bytes: state.size_bytes,
             guidance: format!(
-                "the contract is {minimum_bytes}..={maximum_bytes} bytes in whole decimal gigabytes; resize or replace the volume"
+                "the contract is at least {minimum_bytes} bytes in whole decimal gigabytes; resize or replace the volume"
             ),
         });
     }

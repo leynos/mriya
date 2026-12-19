@@ -21,25 +21,50 @@ use crate::test_support::ScriptedRunner;
 const GUARD_TOKEN_ID_LEN: usize = 32;
 /// Prefix the guard uses for its per-invocation refusal token.
 const GUARD_TOKEN_PREFIX: &str = "MRIYA_CACHE_GUARD=refused:";
+/// Prefix the guard uses for its started marker.
+const GUARD_STARTED_PREFIX: &str = "MRIYA_CACHE_GUARD=started:";
 
-/// A runner that echoes the command's token with a configured exit status.
+/// The outcome the echo runner imitates.
+#[derive(Clone, Copy, Debug)]
+enum EchoOutcome {
+    /// The guard refused before the workload started.
+    GuardRefusal,
+    /// The guard started the workload, which exited with this status.
+    Workload(i32),
+}
+
+impl EchoOutcome {
+    /// Returns the exit status the simulated remote command reports.
+    const fn status(self) -> i32 {
+        match self {
+            Self::GuardRefusal => super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS,
+            Self::Workload(status) => status,
+        }
+    }
+
+    /// Reports whether the guard's started marker precedes the workload output.
+    const fn is_started(self) -> bool { matches!(self, Self::Workload(_)) }
+}
+
+/// A runner that echoes the command's markers and reports a configured status.
 ///
 /// It imitates both the verified-cache guard refusing to start and a workload
-/// that copies the session token out of its command line and prints it.
+/// that copies the session token out of its command line and prints it after
+/// the guard has started.
 #[derive(Clone, Debug)]
 struct TokenEchoRunner {
     /// Token observed in the last command, including its UUID suffix.
     token: Arc<Mutex<Option<String>>>,
-    /// Exit status the runner reports to the syncer.
-    status: i32,
+    /// Outcome the runner imitates.
+    outcome: EchoOutcome,
 }
 
 impl TokenEchoRunner {
     /// Builds an echo runner with no observed token yet.
-    fn new(status: i32) -> Self {
+    fn new(outcome: EchoOutcome) -> Self {
         Self {
             token: Arc::new(Mutex::new(None)),
-            status,
+            outcome,
         }
     }
 
@@ -55,30 +80,36 @@ impl TokenEchoRunner {
 
 impl CommandRunner for TokenEchoRunner {
     fn run(&self, _program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        let token = extract_guard_token(args);
+        let command = args
+            .last()
+            .map_or_else(String::new, |arg| arg.to_string_lossy().into_owned());
+        let token = extract_marker(&command, GUARD_TOKEN_PREFIX);
+        let started = extract_marker(&command, GUARD_STARTED_PREFIX);
         *self
             .token
             .lock()
             .expect("the token capture should not be poisoned") = Some(token.clone());
+        let stderr = if self.outcome.is_started() {
+            format!("{started}\n{token}")
+        } else {
+            token
+        };
         Ok(CommandOutput {
-            code: Some(self.status),
+            code: Some(self.outcome.status()),
             stdout: String::new(),
-            stderr: token,
+            stderr,
         })
     }
 }
 
-/// Extracts the complete per-invocation token from the remote command.
-fn extract_guard_token(args: &[OsString]) -> String {
-    let command = args
-        .last()
-        .map_or_else(String::new, |arg| arg.to_string_lossy().into_owned());
+/// Extracts the complete per-invocation marker with `prefix` from `command`.
+fn extract_marker(command: &str, prefix: &str) -> String {
     let suffix = command
-        .split(GUARD_TOKEN_PREFIX)
+        .split(prefix)
         .nth(1)
-        .expect("the guard preamble must embed a token prefix");
+        .expect("the guard preamble must embed the requested marker");
     let id: String = suffix.chars().take_while(char::is_ascii_hexdigit).collect();
-    format!("{GUARD_TOKEN_PREFIX}{id}")
+    format!("{prefix}{id}")
 }
 
 /// A required-cache routing for a run whose cache was verified at `/dev/sdb`.
@@ -101,10 +132,10 @@ fn syncer_without_identity<R: CommandRunner>(base_config: SyncConfig, runner: R)
 fn run_with_token_echo(
     base_config: SyncConfig,
     networking: &crate::backend::InstanceNetworking,
-    status: i32,
+    outcome: EchoOutcome,
     command: &str,
 ) -> (Result<RemoteCommandOutput, SyncError>, String) {
-    let runner = TokenEchoRunner::new(status);
+    let runner = TokenEchoRunner::new(outcome);
     let syncer = syncer_without_identity(base_config, runner.clone());
     let routing = required_routing();
     let call = CachedRemoteCommand {
@@ -123,7 +154,7 @@ fn a_real_guard_refusal_is_a_cache_setup_failure(
     let (result, expected) = run_with_token_echo(
         base_config,
         &networking,
-        super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS,
+        EchoOutcome::GuardRefusal,
         "exit 7",
     );
     let err = result.expect_err("a guard refusal must not be reported as a workload status");
@@ -175,25 +206,36 @@ fn a_workload_printing_the_static_marker_keeps_its_exit_status(
     );
 }
 
-/// A workload that prints the session token is still a workload when it exits
-/// with its own status rather than the guard's reserved refusal status.
+/// A workload that prints the session token is still a workload, including
+/// when it exits with the guard's reserved status.
 #[rstest]
+#[case::distinct(7)]
+#[case::reserved(125)]
 fn a_workload_printing_the_session_token_keeps_its_own_status(
     base_config: SyncConfig,
     networking: crate::backend::InstanceNetworking,
+    #[case] status: i32,
 ) {
-    let (result, expected) =
-        run_with_token_echo(base_config, &networking, 7, "printf '%s' \"$0\"; exit 7");
+    let (result, expected) = run_with_token_echo(
+        base_config,
+        &networking,
+        EchoOutcome::Workload(status),
+        "printf '%s' \"$0\"",
+    );
     let output = result.expect("a workload status is not a cache setup failure");
 
     assert_eq!(
         output.exit_code,
-        Some(7),
+        Some(status),
         "the workload's own status must survive"
     );
     assert!(
         output.stderr.contains(&expected),
         "the workload output must survive: {output:?}"
+    );
+    assert!(
+        !output.stderr.contains(GUARD_STARTED_PREFIX),
+        "the guard's started marker must be stripped: {output:?}"
     );
     assert_eq!(
         expected.len(),

@@ -37,21 +37,35 @@ impl From<&str> for GuestOwner {
     fn from(owner: &str) -> Self { Self(owner.to_owned()) }
 }
 
-/// The per-invocation token the verified-cache guard prints when it refuses.
+/// Prefix the guard uses for its refusal marker.
+const GUARD_REFUSAL_PREFIX: &str = "MRIYA_CACHE_GUARD=refused:";
+/// Prefix the guard uses once the cache mount has been verified.
+const GUARD_STARTED_PREFIX: &str = "MRIYA_CACHE_GUARD=started:";
+
+/// The per-invocation token the verified-cache guard prints.
 ///
-/// The token is random so a workload cannot guess it: matching a static marker
-/// would misreport a workload that printed that text and exited non-zero as a
-/// cache setup failure.
+/// The token is random so a workload cannot guess it. The guard prints a
+/// refusal marker only when it refuses to run, and a started marker after the
+/// mount verification passes and before the workload runs. The started marker
+/// is what distinguishes a genuine refusal from a workload that echoes the
+/// refusal token from its command line and exits with status 125.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct GuardToken(String);
+pub(super) struct GuardToken {
+    /// Random per-invocation identifier shared by both markers.
+    id: String,
+}
 
 impl GuardToken {
     /// Generates a fresh token for one remote command.
     pub(super) fn generate() -> Self {
-        let id = uuid::Uuid::new_v4().simple();
-        Self(format!("MRIYA_CACHE_GUARD=refused:{id}"))
+        Self {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+        }
     }
 
-    /// Returns the token as it is printed by the guard.
-    pub(super) fn as_str(&self) -> &str { &self.0 }
+    /// Returns the refusal marker printed when the guard stops the workload.
+    pub(super) fn refusal_marker(&self) -> String { format!("{GUARD_REFUSAL_PREFIX}{}", self.id) }
+
+    /// Returns the started marker printed after the guard verifies the mount.
+    pub(super) fn started_marker(&self) -> String { format!("{GUARD_STARTED_PREFIX}{}", self.id) }
 }

@@ -214,6 +214,40 @@ async fn create_with_image_id_attaches_before_power_on(
     Ok(())
 }
 
+/// Scenario: a provider-reported cache volume above the old 15 TB local cap.
+///
+/// Invariant: the provider owns the upper size bound, so preflight accepts a
+/// larger whole-gigabyte volume and proceeds to server creation.
+#[rstest]
+#[tokio::test]
+async fn create_accepts_a_large_whole_gigabyte_volume(
+    backend_fixture: ScalewayBackend,
+    base_request: InstanceRequest,
+) -> Result<()> {
+    let request = request_with_volume(&base_request);
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![
+            with_size(20_000_000_000_000),
+            created_server(),
+            attached_server(),
+            in_use_volume(),
+            action_ok(),
+        ],
+        async |backend| {
+            backend
+                .create_with_plan_and_image(&request, "img-test", &local_plan())
+                .await
+        },
+    )
+    .await?;
+
+    let handle = result?;
+    assert_eq!(handle.id, "id");
+    assert_eq!(requests.len(), 5);
+    Ok(())
+}
+
 /// Scenario: creating a server without a cache volume.
 ///
 /// Invariant: no Block Storage request is made and the server is powered on

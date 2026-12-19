@@ -529,13 +529,13 @@ The steps are:
 `mriya run` looks the configured volume up before creating any server. A volume
 in another zone, in another project, of the legacy `b_ssd` class, already
 attached to another instance, or not in the `available` status is refused
-before anything is created. The reported size must also sit inside Scaleway's
-Block Storage range (5 GB to 15 TB) and be a whole number of decimal gigabytes;
-a volume outside that range is refused rather than used with a contract it does
-not meet. A provider response that omits the attachment list is refused too,
-because a missing list is not evidence that the volume is detached. The mount
-itself must also be verified: an ext4 filesystem on the resolved device, and
-`findmnt` reporting that device as the mount path's source.
+before anything is created. The reported size must also be at least 5 GB and a
+whole number of decimal gigabytes; Mriya leaves the upper bound to the provider
+and reports the provider's refusal rather than hard-coding a maximum. A
+provider response that omits the attachment list is refused too, because a
+missing list is not evidence that the volume is detached. The mount itself must
+also be verified: an ext4 filesystem on the resolved device, and `findmnt`
+reporting that device as the mount path's source.
 
 ### Create and format a volume with `mriya init`
 
@@ -608,7 +608,7 @@ mount is refused unless the filesystem is ext4.
 Mriya multiplies that number by 1,000,000,000. The configured number is
 therefore a count of decimal gigabytes, matching Scaleway's Block Storage
 granularity: the default is **20 GB**, or 20,000,000,000 bytes. The minimum is
-5 GB and the maximum is 15,000 GB.
+5 GB; the provider enforces any upper bound.
 
 `mriya init` has no size flag, so the size comes from configuration or the
 environment only. The example below is illustrative: it requests 50 GB, or

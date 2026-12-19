@@ -15,6 +15,29 @@ use cap_std::{ambient_authority, fs::PermissionsExt as _, fs_utf8::Dir};
 use super::{super::access::has_macos_acl, config_fixture};
 use crate::{ConfigWriter, ExpectedPrevious};
 
+/// Restores the process working directory when a test leaves its scope.
+///
+/// Only the bare-relative-path test below changes the working directory;
+/// sibling cases address their temporary fixtures by absolute path, so the
+/// process-wide change cannot redirect their writes.
+struct CurrentDirGuard {
+    previous: std::path::PathBuf,
+}
+
+impl CurrentDirGuard {
+    /// Switches into `path` and records the previous directory for restoration.
+    fn enter(path: &Utf8Path) -> Self {
+        let previous = std::env::current_dir().expect("the working directory should read");
+        std::env::set_current_dir(path.as_std_path())
+            .expect("the fixture directory should become current");
+        Self { previous }
+    }
+}
+
+impl Drop for CurrentDirGuard {
+    fn drop(&mut self) { let _ = std::env::set_current_dir(&self.previous); }
+}
+
 /// Opens the directory containing `path` as a capability directory.
 fn fixture_dir(path: &Utf8Path) -> Dir {
     let parent = path
@@ -307,5 +330,45 @@ fn an_inheritable_parent_acl_is_refused_before_creating_the_target() {
         !dir.try_exists("mriya.toml")
             .expect("the target existence should be readable"),
         "a refused write must not create the target"
+    );
+}
+
+/// A bare relative target name completes a full write on macOS.
+///
+/// `split_config_path` maps an empty parent to `.`, so the write reaches the
+/// directory through ambient lookup, the ACL check sees the opened object, and
+/// durability syncs that directory. This exercises the complete macOS writer
+/// with the exact relative spelling, not just the normalization helper.
+#[test]
+fn a_bare_relative_config_name_completes_a_write() {
+    let fixture = config_fixture().expect("fixture");
+    let dir = fixture_dir(&fixture.path);
+    seed_private(&dir, "default_volume_id = \"sentinel\"\n");
+    let parent = fixture
+        .path
+        .parent()
+        .expect("the fixture path should have a parent");
+    let relative = Utf8Path::new("mriya.toml");
+    let document = super::super::read::parse_toml(
+        relative,
+        "default_volume_id = \"11111111-1111-1111-1111-111111111111\"\n",
+    )
+    .expect("the replacement document should parse");
+
+    {
+        let _current = CurrentDirGuard::enter(parent);
+        super::super::write::write_config(relative, &document)
+            .expect("a bare relative path should complete a write");
+    }
+
+    let replaced = dir.read_to_string("mriya.toml").expect("read the target");
+    assert!(
+        replaced.contains("11111111-1111-1111-1111-111111111111"),
+        "the write should replace the target: {replaced}"
+    );
+    let remaining = leftovers(&dir);
+    assert!(
+        remaining.is_empty(),
+        "a completed write must not leave a temporary file: {remaining:?}"
     );
 }

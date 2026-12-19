@@ -1,18 +1,12 @@
 //! Boundary tests for provider-independent volume validation.
 //!
-//! The size contract is decimal gigabytes with a 5 GB minimum and a 15,000 GB
-//! maximum. Each case asserts the exact error variant and its values, so a
-//! boundary moved in either direction fails the suite.
+//! The size contract is decimal gigabytes with a 5 GB minimum. The provider
+//! enforces the upper bound, so a large whole-gigabyte request is accepted and
+//! any provider refusal is surfaced through the create response.
 
 use rstest::rstest;
 
-use super::{
-    BYTES_PER_GB,
-    MAX_VOLUME_SIZE_GB,
-    MIN_VOLUME_SIZE_GB,
-    VolumeRequest,
-    VolumeRequestError,
-};
+use super::{BYTES_PER_GB, MIN_VOLUME_SIZE_GB, VolumeRequest, VolumeRequestError};
 
 /// Builds a request at the given size with otherwise valid fields.
 fn request(size_bytes: u64) -> VolumeRequest {
@@ -20,16 +14,16 @@ fn request(size_bytes: u64) -> VolumeRequest {
 }
 
 #[test]
-fn the_minimum_and_maximum_are_accepted() {
+fn the_minimum_and_large_whole_gigabyte_sizes_are_accepted() {
     let minimum = MIN_VOLUME_SIZE_GB.saturating_mul(BYTES_PER_GB);
-    let maximum = MAX_VOLUME_SIZE_GB.saturating_mul(BYTES_PER_GB);
     assert_eq!(minimum, 5_000_000_000, "the documented minimum is 5 GB");
-    assert_eq!(
-        maximum, 15_000_000_000_000,
-        "the documented maximum is 15 TB"
-    );
     assert!(request(minimum).validate().is_ok());
-    assert!(request(maximum).validate().is_ok());
+    for gigabytes in [15_001, 20_000] {
+        assert!(
+            request(gigabytes * BYTES_PER_GB).validate().is_ok(),
+            "{gigabytes} GB must be left to the provider"
+        );
+    }
 }
 
 #[test]
@@ -40,18 +34,6 @@ fn one_gigabyte_below_the_minimum_is_rejected() {
         Err(VolumeRequestError::SizeTooSmall {
             size_bytes: size,
             minimum_bytes: MIN_VOLUME_SIZE_GB.saturating_mul(BYTES_PER_GB),
-        })
-    );
-}
-
-#[test]
-fn one_gigabyte_above_the_maximum_is_rejected() {
-    let size = (MAX_VOLUME_SIZE_GB + 1).saturating_mul(BYTES_PER_GB);
-    assert_eq!(
-        request(size).validate(),
-        Err(VolumeRequestError::SizeTooLarge {
-            size_bytes: size,
-            maximum_bytes: MAX_VOLUME_SIZE_GB.saturating_mul(BYTES_PER_GB),
         })
     );
 }
@@ -79,7 +61,6 @@ mod properties {
 
     use super::super::{
         BYTES_PER_GB,
-        MAX_VOLUME_SIZE_GB,
         MIN_VOLUME_SIZE_GB,
         VolumeRequest,
         VolumeRequestError,
@@ -88,15 +69,14 @@ mod properties {
     };
 
     proptest! {
-        /// A size is accepted exactly when it is a whole number of decimal
-        /// gigabytes inside the documented range.
+        /// A size is accepted exactly when it is at least the minimum and a
+        /// whole number of decimal gigabytes; larger sizes are left to the
+        /// provider.
         #[test]
-        fn validate_accepts_exactly_the_documented_sizes(size in 0_u64..=20_000_000_000_000) {
+        fn validate_accepts_exactly_the_documented_sizes(size in 0_u64..=30_000_000_000_000) {
             let request = VolumeRequest::new("cache", size, "fr-par-1", "project");
             let minimum = MIN_VOLUME_SIZE_GB * BYTES_PER_GB;
-            let maximum = MAX_VOLUME_SIZE_GB * BYTES_PER_GB;
-            let expected = (minimum..=maximum).contains(&size)
-                && size.is_multiple_of(BYTES_PER_GB);
+            let expected = size >= minimum && size.is_multiple_of(BYTES_PER_GB);
             prop_assert_eq!(request.validate().is_ok(), expected, "size {}", size);
             if size < minimum {
                 prop_assert_eq!(
@@ -104,14 +84,6 @@ mod properties {
                     Err(VolumeRequestError::SizeTooSmall {
                         size_bytes: size,
                         minimum_bytes: minimum,
-                    })
-                );
-            } else if size > maximum {
-                prop_assert_eq!(
-                    request.validate(),
-                    Err(VolumeRequestError::SizeTooLarge {
-                        size_bytes: size,
-                        maximum_bytes: maximum,
                     })
                 );
             } else if !size.is_multiple_of(BYTES_PER_GB) {

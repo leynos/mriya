@@ -54,45 +54,68 @@ fn ssh_endpoint(destination: &SyncDestination) -> String {
     }
 }
 
-/// Builds the mount script with the workspace alias check prepended.
+/// Builds the mount script with workspace and cache-mount alias checks.
 ///
-/// The check runs in the same SSH call as the mount, so it applies to every
-/// attached-cache transfer whether or not cache directory creation is
-/// enabled. It compares a canonicalizing `readlink` with the lexically
-/// normalized configured path, so equivalent spellings such as `/work/.` and
-/// `/work//` pass while a path that resolves through a symlink is refused.
-/// `readlink -m` tolerates components that do not exist yet, because rsync
-/// creates the workspace; `-f` is the fallback on guests without `-m`.
-pub(super) fn mount_script_with_workspace_guard(script: &str, remote_path: &str) -> String {
+/// The checks run in the same SSH call as the mount, so they apply to every
+/// attached-cache transfer whether or not cache directory creation is enabled.
+/// Both configured guest paths are resolved and compared with their lexically
+/// normalized spellings: an aliased workspace or an aliased mount path could
+/// otherwise make the lexical cache exclusion miss the mounted cache and let
+/// rsync `--delete` remove its contents. Equivalent spellings such as `/work/.`
+/// and `/work//` pass. `readlink -m` tolerates components that do not exist
+/// yet, because rsync creates the workspace; `-f` is the fallback on guests
+/// without `-m`.
+pub(super) fn mount_script_with_workspace_guard(
+    script: &str,
+    remote_path: &str,
+    volume_mount_path: &str,
+) -> String {
     let workspace = escape(remote_path.into());
-    let expected = escape(normalize_guest_path(remote_path).into());
+    let expected_workspace = escape(normalize_guest_path(remote_path).into());
+    let mount = escape(volume_mount_path.into());
+    let expected_mount = escape(normalize_guest_path(volume_mount_path).into());
     format!(
         concat!(
             "mriya_workspace={workspace}\n",
             "mriya_resolved=$(readlink -m \"$mriya_workspace\" 2>/dev/null || ",
             "readlink -f \"$mriya_workspace\" 2>/dev/null || true)\n",
-            "if [ \"$mriya_resolved\" != {expected} ]; then\n",
+            "if [ \"$mriya_resolved\" != {expected_workspace} ]; then\n",
             "  printf 'mriya: workspace %s resolves to %s; refusing to sync into an aliased path\\n' ",
             "\"$mriya_workspace\" \"$mriya_resolved\" >&2\n",
             "  echo \"MRIYA_CACHE_STATUS=workspace-aliased\"\n",
             "  exit 0\n",
             "fi\n",
+            "mriya_mount={mount}\n",
+            "mriya_mount_resolved=$(readlink -m \"$mriya_mount\" 2>/dev/null || ",
+            "readlink -f \"$mriya_mount\" 2>/dev/null || true)\n",
+            "if [ \"$mriya_mount_resolved\" != {expected_mount} ]; then\n",
+            "  printf 'mriya: cache mount path %s resolves to %s; refusing to sync through an aliased path\\n' ",
+            "\"$mriya_mount\" \"$mriya_mount_resolved\" >&2\n",
+            "  echo \"MRIYA_CACHE_STATUS=mount-aliased\"\n",
+            "  exit 0\n",
+            "fi\n",
             "{script}"
         ),
         workspace = workspace,
-        expected = expected,
+        expected_workspace = expected_workspace,
+        mount = mount,
+        expected_mount = expected_mount,
         script = script,
     )
 }
 
 /// Builds the guarded mount script from a run's sync configuration.
 ///
-/// Kept separate so the test suite can prove the workspace guard is present
+/// Kept separate so the test suite can prove both alias guards are present
 /// whether or not `create_cache_directories` is enabled.
 pub(super) fn guarded_mount_script(config: &crate::sync::SyncConfig, volume_id: &str) -> String {
     let mount_script =
         cache_device::mount_script(volume_id, &config.volume_mount_path, &config.ssh_user);
-    mount_script_with_workspace_guard(&mount_script, &config.remote_path)
+    mount_script_with_workspace_guard(
+        &mount_script,
+        &config.remote_path,
+        &config.volume_mount_path,
+    )
 }
 
 /// Parses the mount report, requiring a successful command, a verified status

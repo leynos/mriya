@@ -429,6 +429,24 @@ updates.
   `make test` passed on `6afed9e` (1577 tests plus doctests), and the four
   added unmount path cases pass on the current head.
 
+- [x] 2026-12-19: Both assessments on head `8010e22` found the same two
+  execution-path defects, so both are repaired. The mount script now resolves
+  and rejects aliases on the cache mount path as well as the workspace
+  (`mount-aliased`), with regression coverage for an aliased mount beneath a
+  non-aliased workspace. The verified-cache guard now prints a started marker
+  after mount verification and before the workload, and a refusal is classified
+  only for exit status 125 with the refusal token and no started marker; a
+  workload that prints the session token and exits 125 keeps its own status.
+  The client-side 15 TB upper bound was removed from volume creation and
+  preflight so the provider owns the upper bound, matching the coding plan;
+  docs and tests now cover larger whole-gigabyte volumes. A macOS regression
+  test exercises a complete write through a bare relative `mriya.toml` path. On
+  the repaired candidate, `make check-fmt`, `make lint` (rustdoc, Clippy and
+  Whitaker), `make test` (1584 nextest tests plus 78 doctests),
+  `make test-workflow-contracts` (127 cases), `make markdownlint`, `make nixie`
+  and `cs delta origin/main --include-metadata` pass; the hosted macOS contract
+  runs on the pushed head.
+
 ## Surprises & discoveries
 
 - Scaleway's quickstart shows `/block/v1/zone/` (singular), but the OpenAPI
@@ -1254,3 +1272,44 @@ Duplicate-heavy helpers were refactored for CodeScene, and the new head passes
 `make check-fmt`, `make lint`, `make test-workflow-contracts` (127 cases),
 `cs delta origin/main`, hosted `build-test`, hosted `macos-config-tests` and
 the Release dry run.
+
+Revision 50 (19 December 2026) records the repairs from the two assessments of
+head `8010e22` and base `d2bd6b5`. Both found two correctness defects in the
+cache execution path. First, the mount script checked only the configured
+workspace for symlink aliasing, while `src/sync/remote_command.rs` compared the
+workspace and cache mount paths lexically; an aliased cache mount beneath a
+non-aliased workspace could therefore miss every exclusion pattern and expose
+cache contents to rsync `--delete`. The mount script now resolves both
+configured paths with `readlink -m` (falling back to `-f`) and refuses either
+an aliased workspace (the existing `workspace-aliased` status) or an aliased
+mount path (the new `mount-aliased` status), comparing each against its
+lexically normalized spelling. New tests cover an aliased mount under a
+non-aliased workspace and equivalent spellings of both paths. Second, a
+workload that echoed the per-invocation guard token from its command line and
+exited with the guard's reserved status 125 was misreported as
+`SyncError::CacheSetup`. The guard token now supplies two markers from one
+random identifier: the guard prints `MRIYA_CACHE_GUARD=refused:<uuid>` only on
+refusal, and prints `MRIYA_CACHE_GUARD=started:<uuid>` on standard error after
+mount verification and before the workload runs. `guard_refusal` classifies an
+exit-125 result as a refusal only when the refusal marker is present and the
+started marker is absent; `strip_guard_started_marker` removes the started line
+from the returned output. Tests cover a workload that prints the session token
+and exits with status 7 or 125, and verify that only required routing embeds
+the started marker. The issue assessment also identified an incorporated-plan
+discrepancy: the full coding plan leaves the maximum cache volume size to the
+provider, but `VolumeRequest::validate` and preflight `check_size` rejected
+volumes above 15,000 GB. Both local limits and
+`VolumeRequestError::SizeTooLarge` were removed; creation and existing-volume
+preflight accept any size at least 5 GB that is a whole number of decimal
+gigabytes and leave the upper bound to the provider, with a 20,000 GB preflight
+case and updated user and migration guides. Both assessments also asked for a
+complete macOS write through a bare relative filename rather than only a
+path-normalization check; the macOS-only contract now writes `mriya.toml`
+through `write_config` from the fixture as the current directory and asserts
+the replacement and absence of temporary files. The developer guide describes
+both alias guards and the two-marker guard protocol. On the repaired candidate,
+`make check-fmt`, `make lint` (rustdoc, Clippy and Whitaker), `make test` (1584
+nextest tests plus 78 doctests), `make test-workflow-contracts` (127 cases),
+`make markdownlint`, `make nixie` and `cs delta origin/main --include-metadata`
+pass; the macOS contract runs in the hosted `macos-config-tests` job, and live
+Scaleway persistence and migration remain unverified against real resources.

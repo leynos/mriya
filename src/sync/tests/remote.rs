@@ -197,6 +197,10 @@ fn build_remote_command_keeps_the_guarded_preamble_without_a_cache(base_config: 
             "expected cache routing var '{var}' inside the guard, got: {command}"
         );
     }
+    assert!(
+        !command.contains("MRIYA_CACHE_GUARD=started:"),
+        "an unconfigured cache must not print the required-cache started marker: {command}"
+    );
 }
 
 #[rstest]
@@ -222,6 +226,10 @@ fn build_remote_command_fails_closed_for_a_required_cache(base_config: SyncConfi
     assert!(
         !command.contains("mountpoint -q /mriya"),
         "a verified cache needs the source check, not the weak mountpoint guard: {command}"
+    );
+    assert!(
+        command.contains("MRIYA_CACHE_GUARD=started:"),
+        "the guard must report that it started the workload, got: {command}"
     );
 }
 

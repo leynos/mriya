@@ -45,6 +45,8 @@ pub enum CacheDeviceStatus {
     OwnershipFailed,
     /// The configured workspace resolves through a symbolic link.
     WorkspaceAliased,
+    /// The configured cache mount path resolves through a symbolic link.
+    MountAliased,
     /// The format command failed.
     FormatFailed,
     /// The unmount command failed.
@@ -86,6 +88,7 @@ impl CacheDeviceStatus {
             "wrong-source" => Self::WrongSource,
             "ownership-failed" => Self::OwnershipFailed,
             "workspace-aliased" => Self::WorkspaceAliased,
+            "mount-aliased" => Self::MountAliased,
             "format-failed" => Self::FormatFailed,
             "unmount-failed" => Self::UnmountFailed,
             other => Self::Unknown(other.to_owned()),
@@ -113,6 +116,7 @@ impl CacheDeviceStatus {
             Self::WrongSource => "wrong-source",
             Self::OwnershipFailed => "ownership-failed",
             Self::WorkspaceAliased => "workspace-aliased",
+            Self::MountAliased => "mount-aliased",
             Self::FormatFailed => "format-failed",
             Self::UnmountFailed => "unmount-failed",
             Self::Unknown(value) => value.as_str(),
@@ -302,6 +306,7 @@ mod tests {
     #[case("root-disk", CacheDeviceStatus::RootDisk)]
     #[case("signature-present", CacheDeviceStatus::SignaturePresent)]
     #[case("workspace-aliased", CacheDeviceStatus::WorkspaceAliased)]
+    #[case("mount-aliased", CacheDeviceStatus::MountAliased)]
     #[case(
         "future-status",
         CacheDeviceStatus::Unknown(String::from("future-status"))

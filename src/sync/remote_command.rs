@@ -109,6 +109,12 @@ fn cache_routing_preamble(
     if config.route_build_caches {
         preamble.push_str(&cache_exports(config));
     }
+    if matches!(routing, CacheRouting::Required { .. }) {
+        let marker = escape(guard_token.started_marker().into());
+        preamble.push_str("printf '%s\\n' ");
+        preamble.push_str(&marker);
+        preamble.push_str(" >&2; ");
+    }
     if matches!(routing, CacheRouting::Unconfigured) {
         preamble.push_str("fi; ");
     }
@@ -135,7 +141,7 @@ fn mount_guard(
             let message = escape(
                 format!(
                     "{}: cache volume is not mounted at {mount_path} from {device}; refusing to run",
-                    guard_token.as_str()
+                    guard_token.refusal_marker()
                 )
                 .into(),
             );

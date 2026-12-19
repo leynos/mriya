@@ -72,11 +72,12 @@ impl<'a> SshCall<'a> {
 
 /// Returns the guard's diagnostic when `output` is a refused cache setup.
 ///
-/// Only a required routing can produce the per-invocation token, and an
-/// ordinary run's output is never inspected. A refusal must also carry the
-/// guard's reserved exit status, so a workload that prints the token it read
-/// from the command line and exits with its own status is still a workload
-/// result rather than a setup failure.
+/// Only a required routing can produce the per-invocation markers, and an
+/// ordinary run's output is never inspected. A refusal must carry the guard's
+/// reserved exit status and refusal token, and must not carry the started
+/// marker the guard prints after verification and before the workload runs.
+/// That started marker keeps a workload that echoes the token from its own
+/// command line and exits with status 125 from being mistaken for a refusal.
 fn guard_refusal(
     routing: &CacheRouting,
     output: &RemoteCommandOutput,
@@ -87,15 +88,47 @@ fn guard_refusal(
     {
         return None;
     }
+    let started = guard_token.started_marker();
+    if output.stderr.contains(&started) || output.stdout.contains(&started) {
+        return None;
+    }
+    let refusal = guard_token.refusal_marker();
     let stderr = output.stderr.trim();
-    if stderr.contains(guard_token.as_str()) {
+    if stderr.contains(&refusal) {
         return Some(stderr.to_owned());
     }
     let stdout = output.stdout.trim();
-    if stdout.contains(guard_token.as_str()) {
+    if stdout.contains(&refusal) {
         return Some(stdout.to_owned());
     }
     None
+}
+
+/// Removes the guard's started marker from captured streams.
+///
+/// The guard prints the marker on standard error as its proof that a workload
+/// was allowed to run. Callers never need to see it, so it is stripped after
+/// classification.
+fn strip_guard_started_marker(
+    mut output: RemoteCommandOutput,
+    guard_token: &GuardToken,
+) -> RemoteCommandOutput {
+    let marker = guard_token.started_marker();
+    output.stdout = strip_marker_line(&output.stdout, &marker);
+    output.stderr = strip_marker_line(&output.stderr, &marker);
+    output
+}
+
+/// Removes complete lines equal to `marker` from `text`.
+fn strip_marker_line(text: &str, marker: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let bare = line.strip_suffix('\n').unwrap_or(line);
+        if bare != marker {
+            kept.push_str(line);
+        }
+    }
+    kept
 }
 
 impl<R: CommandRunner> Syncer<R> {
@@ -177,7 +210,7 @@ impl<R: CommandRunner> Syncer<R> {
         if let Some(message) = guard_refusal(call.routing, &output, &guard_token) {
             return Err(SyncError::CacheSetup { message });
         }
-        Ok(output)
+        Ok(strip_guard_started_marker(output, &guard_token))
     }
 
     /// Executes `remote_command` over SSH, stopping it at `deadline`.

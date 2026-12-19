@@ -108,7 +108,7 @@ impl PreflightCase {
                 volume_id: String::from(CACHE_ID),
                 size_bytes: 4_000_000_000,
                 guidance: String::from(
-                    "the contract is 5000000000..=15000000000000 bytes in whole decimal gigabytes; resize or replace the volume",
+                    "the contract is at least 5000000000 bytes in whole decimal gigabytes; resize or replace the volume",
                 ),
             },
             Self::ReferencesUnknown => ScalewayBackendError::VolumeAttachmentUnknown {

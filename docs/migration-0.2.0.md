@@ -50,8 +50,8 @@ Block Storage v1 API, and attached to the instance with
 - The supported classes are `sbs_5k` (the default) and `sbs_15k`. Set
   `MRIYA_INIT_VOLUME_TIER` or `[init].volume_tier`.
 - `volume_size_gb` and `MRIYA_INIT_VOLUME_SIZE_GB` count decimal gigabytes
-  (10^9 bytes), not binary gibibytes. The default is 20, the minimum is 5 GB
-  and the maximum is 15,000 GB; review any configured size.
+  (10^9 bytes), not binary gibibytes. The default is 20 and the minimum is 5
+  GB; the provider enforces any upper bound, so review any configured size.
 - `InitConfig` gains `volume_tier`. A struct literal that names only
   `volume_size_gb` must add the tier or take its default:
   `InitConfig { volume_size_gb: 20, ..InitConfig::default() }`. `validate` is

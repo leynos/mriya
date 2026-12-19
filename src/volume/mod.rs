@@ -20,8 +20,6 @@ use crate::backend::{Backend, BackendFuture, InstanceHandle};
 pub const BYTES_PER_GB: u64 = 1_000_000_000;
 /// Smallest Block Storage volume Scaleway accepts, in decimal gigabytes.
 pub const MIN_VOLUME_SIZE_GB: u64 = 5;
-/// Largest Block Storage volume Scaleway documents, in decimal gigabytes.
-pub const MAX_VOLUME_SIZE_GB: u64 = 15_000;
 
 mod state;
 mod teardown;
@@ -133,13 +131,15 @@ impl VolumeRequest {
     /// # Returns
     ///
     /// `Ok(())` when the name and location are present and the size is a whole
-    /// number of decimal gigabytes within the provider limits.
+    /// number of decimal gigabytes at or above the provider minimum.
     ///
     /// # Errors
     ///
     /// Returns [`VolumeRequestError`] when a required field is blank, when the
-    /// size is below 5 GB or above 15 TB, or when it is not a whole number of
-    /// decimal gigabytes.
+    /// size is below 5 GB, or when it is not a whole number of decimal
+    /// gigabytes. The provider enforces its own upper bound; hard-coding a
+    /// local maximum would reject a provider-accepted volume and duplicate a
+    /// limit that can change independently.
     ///
     /// # Examples
     ///
@@ -169,17 +169,10 @@ impl VolumeRequest {
         }
 
         let minimum = MIN_VOLUME_SIZE_GB.saturating_mul(BYTES_PER_GB);
-        let maximum = MAX_VOLUME_SIZE_GB.saturating_mul(BYTES_PER_GB);
         if self.size_bytes < minimum {
             return Err(VolumeRequestError::SizeTooSmall {
                 size_bytes: self.size_bytes,
                 minimum_bytes: minimum,
-            });
-        }
-        if self.size_bytes > maximum {
-            return Err(VolumeRequestError::SizeTooLarge {
-                size_bytes: self.size_bytes,
-                maximum_bytes: maximum,
             });
         }
         if !self.size_bytes.is_multiple_of(BYTES_PER_GB) {
@@ -209,14 +202,6 @@ pub enum VolumeRequestError {
         size_bytes: u64,
         /// Smallest accepted size in bytes.
         minimum_bytes: u64,
-    },
-    /// The requested size is above the documented maximum.
-    #[error("volume size {size_bytes} bytes exceeds the 15 TB maximum of {maximum_bytes} bytes")]
-    SizeTooLarge {
-        /// Requested size in bytes.
-        size_bytes: u64,
-        /// Largest accepted size in bytes.
-        maximum_bytes: u64,
     },
     /// The requested size is not a whole number of decimal gigabytes.
     #[error(
