@@ -15,7 +15,7 @@ use super::{
 };
 use crate::{
     ownership::{Disposition, ResourceKind},
-    scaleway::ScalewayBackend,
+    scaleway::{ScalewayBackend, lifecycle::records::classify_unrecorded},
 };
 
 /// A server carrying `tag` with the same two attachment slots.
@@ -45,8 +45,7 @@ async fn an_unrecorded_root_matching_the_created_root_is_owned(backend_fixture: 
     let ledger = ledger_with_reported_root("root");
     let server = server_with_two_volumes();
 
-    backend_fixture
-        .classify_unrecorded(&server, &ledger)
+    classify_unrecorded(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory journal accepts the records");
 
@@ -70,8 +69,7 @@ async fn a_replaced_root_in_slot_zero_is_borrowed(backend_fixture: ScalewayBacke
     let ledger = ledger_with_reported_root("original-root");
     let server = server_with_two_volumes();
 
-    backend_fixture
-        .classify_unrecorded(&server, &ledger)
+    classify_unrecorded(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory journal accepts the records");
 
@@ -96,8 +94,7 @@ async fn a_lost_root_on_a_tagged_server_is_owned(backend_fixture: ScalewayBacken
     let ledger = ledger();
     let server = server_tagged_with_two_volumes(ledger.tag().as_str());
 
-    backend_fixture
-        .classify_unrecorded(&server, &ledger)
+    classify_unrecorded(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory journal accepts the records");
 
@@ -122,8 +119,7 @@ async fn a_lost_root_on_an_untagged_server_is_borrowed(backend_fixture: Scaleway
     let ledger = ledger();
     let server = server_with_two_volumes();
 
-    backend_fixture
-        .classify_unrecorded(&server, &ledger)
+    classify_unrecorded(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory journal accepts the records");
 

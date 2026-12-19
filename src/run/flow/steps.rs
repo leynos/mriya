@@ -26,6 +26,7 @@ use crate::{
         RunError,
         RunInputs,
         RunOrchestrator,
+        RunWarning,
         StepFailure,
         finish::{CancelledContext, RunFailureInputs, finish_cancelled, finish_failure},
         support::check_cancelled,
@@ -247,7 +248,7 @@ pub(super) fn compose_teardown_failure<BackendError>(
     ledger: &ResourceLedger,
     error: RunTeardownError,
     completed: Option<ObservedRun>,
-    warnings: Vec<String>,
+    warnings: Vec<RunWarning>,
 ) -> RunError<BackendError>
 where
     BackendError: std::error::Error + 'static,
@@ -283,7 +284,7 @@ where
     /// The failure the step sequence reported.
     pub(super) error: StepFailure<BackendError>,
     /// Notes gathered before teardown.
-    pub(super) warnings: Vec<String>,
+    pub(super) warnings: Vec<RunWarning>,
     /// The run's cancellation view.
     pub(super) cancellation: &'a Cancellation,
     /// How ownership-aware cleanup ended.

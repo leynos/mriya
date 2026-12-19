@@ -221,55 +221,6 @@ impl CancelHandle {
         });
         (self.terminate)(Some(self.scope));
     }
-
-    /// Installs SIGINT and SIGTERM handlers that cancel this channel.
-    ///
-    /// # Errors
-    ///
-    /// Returns the operating-system error when either handler cannot be
-    /// installed, and [`std::io::ErrorKind::Unsupported`] on platforms without
-    /// Unix signals.
-    #[cfg(unix)]
-    pub fn install_signal_handlers(&self) -> Result<(), std::io::Error> {
-        let mut interrupt =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-        let mut terminate =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        let handle = self.clone();
-        tokio::spawn(async move {
-            loop {
-                let signal = tokio::select! {
-                    received = interrupt.recv() => {
-                        if received.is_none() {
-                            return;
-                        }
-                        Signal::Interrupt
-                    }
-                    received = terminate.recv() => {
-                        if received.is_none() {
-                            return;
-                        }
-                        Signal::Terminate
-                    }
-                };
-                handle.cancel(signal);
-            }
-        });
-        Ok(())
-    }
-
-    /// Installs signal handlers where the platform provides none.
-    ///
-    /// # Errors
-    ///
-    /// Always returns [`std::io::ErrorKind::Unsupported`].
-    #[cfg(not(unix))]
-    pub fn install_signal_handlers(&self) -> Result<(), std::io::Error> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "signal handling requires a Unix platform",
-        ))
-    }
 }
 
 /// Resolves `future`, returning `None` when cancellation arrives first.

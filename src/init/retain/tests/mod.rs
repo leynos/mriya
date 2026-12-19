@@ -20,7 +20,7 @@ use crate::{
     ownership::{AllocationTag, LedgerEntry, LedgerSink},
     sync::{SyncConfig, Syncer},
     test_support::ScriptedRunner,
-    volume::VolumeRequest,
+    volume::{DeviceRef, VolumeRequest},
 };
 
 mod retention;
@@ -206,6 +206,10 @@ impl Backend for FakeBackend {
 }
 
 impl VolumeBackend for FakeBackend {
+    fn device_ref(&self, volume_id: &str) -> DeviceRef {
+        DeviceRef::new(format!("/dev/disk/by-id/scsi-0SCW_BSSD_{volume_id}"))
+    }
+
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,
@@ -312,7 +316,9 @@ pub(crate) fn ledger_with_journal() -> (tempfile::TempDir, ResourceLedger) {
         .join("runs");
     let store = crate::recovery::JournalStore::at_root(root);
     let tag = AllocationTag::generate();
-    let journal = store.handle(&tag, &crate::recovery::AmbientIdentity);
+    let journal = store
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let sink: Arc<dyn LedgerSink> = Arc::new(journal);
     let ledger = ResourceLedger::with_tag(
         crate::ownership::AllocationScope::new("fr-par-1", "project"),

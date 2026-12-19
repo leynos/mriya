@@ -16,7 +16,7 @@ use crate::{
     scaleway::lifecycle::{
         create::{CreateServerResponse, CreatedServer},
         models::Presence,
-        records::persist_created_server,
+        records::{created_root, persist_created_server},
         server_id::{created_server_id, is_usable_server_id},
     },
 };
@@ -145,7 +145,7 @@ impl ScalewayBackend {
         let zone = recovery.request.zone.clone();
         let id = server.id.clone();
         let scope_zone = recovery.ledger.scope().zone;
-        let root = self.created_root(&scope_zone, server).await;
+        let root = created_root(self, &scope_zone, server).await;
         if let Err(error) = persist_created_server(server, &scope_zone, root, recovery.ledger) {
             return recovered_unknown(
                 recovery.ledger,
@@ -208,18 +208,21 @@ impl ScalewayBackend {
         error: &str,
     ) -> Result<CreatedServer, ScalewayBackendError> {
         let Some(id) = created_server_id(body) else {
-            return self
-                .reconcile_created_server(
-                    recovery.tag,
-                    recovery.scope,
-                    &format!(
+            return super::reconcile_create::reconcile_created_server(
+                self,
+                self,
+                super::reconcile_create::ReconcileTarget {
+                    tag: recovery.tag,
+                    scope: recovery.scope,
+                    detail: format!(
                         "the provider reported a successful create but its response body could \
                          not be read ({error}); no identifier was recovered from the {received} \
                          bytes read",
                         received = body.len(),
                     ),
-                )
-                .await;
+                },
+            )
+            .await;
         };
 
         self.notify_lifecycle(
@@ -266,10 +269,16 @@ impl ScalewayBackend {
             // reconcile instead of reporting a resource the caller can never
             // destroy.
             DecodedCreate::Server(server) if !is_usable_server_id(&server.id) => {
-                self.reconcile_created_server(
-                    recovery.tag,
-                    recovery.scope,
-                    "created server response carried a blank or unusable id",
+                super::reconcile_create::reconcile_created_server(
+                    self,
+                    self,
+                    super::reconcile_create::ReconcileTarget {
+                        tag: recovery.tag,
+                        scope: recovery.scope,
+                        detail: String::from(
+                            "created server response carried a blank or unusable id",
+                        ),
+                    },
                 )
                 .await
             }
@@ -300,13 +309,17 @@ impl ScalewayBackend {
                     .await)
             }
             DecodedCreate::Unreadable { id: None, message } => {
-                self.reconcile_created_server(
-                    recovery.tag,
-                    recovery.scope,
-                    &format!(
-                        "created server response could not be read ({message}) and its id \
+                super::reconcile_create::reconcile_created_server(
+                    self,
+                    self,
+                    super::reconcile_create::ReconcileTarget {
+                        tag: recovery.tag,
+                        scope: recovery.scope,
+                        detail: format!(
+                            "created server response could not be read ({message}) and its id \
                          could not be extracted"
-                    ),
+                        ),
+                    },
                 )
                 .await
             }

@@ -70,7 +70,9 @@ fn ledger_with_unpromotable_journal() -> (tempfile::TempDir, ResourceLedger) {
         .join("runs");
     let store = crate::recovery::JournalStore::at_root(root);
     let tag = AllocationTag::generate();
-    let journal = store.handle(&tag, &crate::recovery::AmbientIdentity);
+    let journal = store
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let sink = UnpromotableJournal {
         inner: journal,
         seeded: std::sync::atomic::AtomicBool::new(false),

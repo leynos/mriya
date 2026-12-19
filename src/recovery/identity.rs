@@ -10,6 +10,7 @@ use std::io;
 
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 /// How a recorded owner's liveness could be established.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,8 +30,13 @@ pub enum Liveness {
 /// identity and a host without `/proc` records none. [`AmbientIdentity`] is
 /// the production implementation.
 pub trait IdentitySource: Send + Sync {
-    /// Returns the current process, or `None` where `/proc` is unavailable.
-    fn current(&self) -> Option<ProcessIdentity>;
+    /// Returns the current process identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns a typed [`IdentityReadError`] when `/proc` cannot be opened or
+    /// the current process's start time cannot be read or parsed.
+    fn current(&self) -> Result<ProcessIdentity, IdentityReadError>;
 }
 
 /// Production identity source: the current process's `/proc` entry.
@@ -38,7 +44,46 @@ pub trait IdentitySource: Send + Sync {
 pub struct AmbientIdentity;
 
 impl IdentitySource for AmbientIdentity {
-    fn current(&self) -> Option<ProcessIdentity> { ProcessIdentity::current() }
+    fn current(&self) -> Result<ProcessIdentity, IdentityReadError> { ProcessIdentity::current() }
+}
+
+/// Why the current process identity could not be read.
+///
+/// Each failure class stays distinct so a caller can tell an unavailable
+/// proc filesystem from an unreadable or malformed entry. A platform without
+/// `/proc` reports [`Self::ProcUnavailable`], which the journal and claim
+/// paths treat as an ownerless record; the other classes remain errors so a
+/// readable-looking host never silently loses an owner.
+#[derive(Debug, Error)]
+pub enum IdentityReadError {
+    /// `/proc` could not be opened.
+    #[error("could not open /proc to read the current process identity: {source}")]
+    ProcUnavailable {
+        /// Operating-system failure opening `/proc`.
+        #[source]
+        source: io::Error,
+    },
+    /// The entry for the current process does not exist.
+    #[error("the /proc entry for process {pid} is missing")]
+    EntryMissing {
+        /// Process identifier whose entry is missing.
+        pid: u32,
+    },
+    /// The entry for the current process could not be read.
+    #[error("the /proc entry for process {pid} could not be read: {source}")]
+    EntryUnreadable {
+        /// Process identifier whose entry could not be read.
+        pid: u32,
+        /// Operating-system failure reading the entry.
+        #[source]
+        source: io::Error,
+    },
+    /// The entry exists but carries no parseable start time.
+    #[error("the /proc entry for process {pid} has no readable start time")]
+    StartTimeUnreadable {
+        /// Process identifier whose entry is malformed.
+        pid: u32,
+    },
 }
 
 /// Identity of the process that owns a journal.
@@ -57,14 +102,22 @@ pub struct ProcessIdentity {
 }
 
 impl ProcessIdentity {
-    /// Captures the current process, or `None` where `/proc` is unavailable.
-    #[must_use]
-    pub fn current() -> Option<Self> {
+    /// Captures the current process identity.
+    ///
+    /// # Returns
+    ///
+    /// The current process id and its kernel start time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdentityReadError`] naming the class of failure when `/proc`
+    /// cannot be opened or the current entry cannot be read or parsed.
+    pub fn current() -> Result<Self, IdentityReadError> {
         let pid = std::process::id();
-        Some(Self {
-            pid,
-            start_time: process_start_time(pid)?,
-        })
+        let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())
+            .map_err(|source| IdentityReadError::ProcUnavailable { source })?;
+        let start_time = read_identity_in(&proc_dir, pid)?;
+        Ok(Self { pid, start_time })
     }
 
     /// Reports whether this exact process is still running.
@@ -112,40 +165,40 @@ fn liveness_in(proc_dir: &Dir, pid: u32, expected: u64) -> Liveness {
         // absent entry means the process exited. Both prove it is not the
         // recorded owner.
         StartTime::Found(_) | StartTime::Absent => Liveness::Exited,
-        StartTime::Unreadable => Liveness::Unidentified,
+        StartTime::ReadFailed(_) | StartTime::Malformed => Liveness::Unidentified,
     }
 }
 
 /// What reading `/proc/<pid>/stat` established.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 enum StartTime {
     /// The start time was read.
     Found(u64),
     /// The process entry does not exist, so the process has exited.
     Absent,
-    /// The entry exists but could not be read or parsed.
-    Unreadable,
+    /// The entry exists but could not be read.
+    ReadFailed(io::Error),
+    /// The entry exists but carries no parseable start time.
+    Malformed,
 }
 
 /// Reads the kernel start time of `pid` beneath `proc_dir`.
 fn read_start_time(proc_dir: &Dir, pid: u32) -> StartTime {
     let stat_path = format!("{pid}/stat");
     match proc_dir.read_to_string(stat_path.as_str()) {
-        Ok(stat) => parse_start_time(&stat).map_or(StartTime::Unreadable, StartTime::Found),
+        Ok(stat) => parse_start_time(&stat).map_or(StartTime::Malformed, StartTime::Found),
         Err(error) if error.kind() == io::ErrorKind::NotFound => StartTime::Absent,
-        Err(_) => StartTime::Unreadable,
+        Err(error) => StartTime::ReadFailed(error),
     }
 }
 
-/// Reads field 22 (`starttime`) from `/proc/<pid>/stat`.
-///
-/// The `comm` field can contain spaces and parentheses, so parsing starts after
-/// the last `)`.
-fn process_start_time(pid: u32) -> Option<u64> {
-    let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority()).ok()?;
-    match read_start_time(&proc_dir, pid) {
-        StartTime::Found(start) => Some(start),
-        StartTime::Absent | StartTime::Unreadable => None,
+/// Reads the start time of `pid` under `proc_dir`, keeping failures typed.
+fn read_identity_in(proc_dir: &Dir, pid: u32) -> Result<u64, IdentityReadError> {
+    match read_start_time(proc_dir, pid) {
+        StartTime::Found(start) => Ok(start),
+        StartTime::Absent => Err(IdentityReadError::EntryMissing { pid }),
+        StartTime::ReadFailed(source) => Err(IdentityReadError::EntryUnreadable { pid, source }),
+        StartTime::Malformed => Err(IdentityReadError::StartTimeUnreadable { pid }),
     }
 }
 
@@ -167,7 +220,14 @@ mod tests {
     use rstest::rstest;
     use tempfile::TempDir;
 
-    use super::{Liveness, StartTime, liveness_in, read_start_time};
+    use super::{
+        IdentityReadError,
+        Liveness,
+        StartTime,
+        liveness_in,
+        read_identity_in,
+        read_start_time,
+    };
 
     /// Builds a `/proc/<pid>/stat` body whose start time is `start_time`.
     fn stat_body(pid: u32, start_time: u64) -> String {
@@ -195,7 +255,7 @@ mod tests {
             .expect("the stat file must be written");
 
         assert_eq!(liveness_in(&dir, 42, 700), Liveness::Alive);
-        assert_eq!(read_start_time(&dir, 42), StartTime::Found(700));
+        assert!(matches!(read_start_time(&dir, 42), StartTime::Found(700)));
     }
 
     #[rstest]
@@ -213,7 +273,7 @@ mod tests {
     fn a_missing_process_has_exited() {
         let (_temp, dir) = proc_dir();
 
-        assert_eq!(read_start_time(&dir, 42), StartTime::Absent);
+        assert!(matches!(read_start_time(&dir, 42), StartTime::Absent));
         assert_eq!(liveness_in(&dir, 42, 700), Liveness::Exited);
     }
 
@@ -227,8 +287,15 @@ mod tests {
         dir.create_dir("42/stat")
             .expect("the unreadable entry must be created");
 
-        assert_eq!(read_start_time(&dir, 42), StartTime::Unreadable);
+        assert!(matches!(
+            read_start_time(&dir, 42),
+            StartTime::ReadFailed(_)
+        ));
         assert_eq!(liveness_in(&dir, 42, 700), Liveness::Unidentified);
+        assert!(matches!(
+            read_identity_in(&dir, 42),
+            Err(IdentityReadError::EntryUnreadable { pid: 42, .. })
+        ));
     }
 
     #[rstest]
@@ -239,7 +306,34 @@ mod tests {
         dir.write("42/stat", "not a stat line")
             .expect("the stat file must be written");
 
-        assert_eq!(read_start_time(&dir, 42), StartTime::Unreadable);
+        assert!(matches!(read_start_time(&dir, 42), StartTime::Malformed));
         assert_eq!(liveness_in(&dir, 42, 700), Liveness::Unidentified);
+        assert!(matches!(
+            read_identity_in(&dir, 42),
+            Err(IdentityReadError::StartTimeUnreadable { pid: 42 })
+        ));
+    }
+
+    #[rstest]
+    fn a_missing_entry_reports_the_missing_pid() {
+        let (_temp, dir) = proc_dir();
+
+        assert!(matches!(
+            read_identity_in(&dir, 42),
+            Err(IdentityReadError::EntryMissing { pid: 42 })
+        ));
+    }
+
+    #[rstest]
+    fn an_unavailable_proc_filesystem_is_reported() {
+        let (temp, _dir) = proc_dir();
+        let root = Utf8Path::from_path(temp.path()).expect("the temporary path must be UTF-8");
+        let missing = root.join("absent");
+
+        let error = Dir::open_ambient_dir(&missing, ambient_authority())
+            .map_err(|source| IdentityReadError::ProcUnavailable { source })
+            .expect_err("a missing proc directory cannot open");
+
+        assert!(matches!(error, IdentityReadError::ProcUnavailable { .. }));
     }
 }

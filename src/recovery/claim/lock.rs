@@ -71,12 +71,36 @@ fn probe_exclusive_lock(file: &File) -> ClaimLock {
     }
 }
 
+/// Platform handle that keeps an exclusive claim lock held.
+///
+/// On Unix the lock is attached to the capability file handle the caller
+/// keeps, so this guard is empty. On Windows the lock belongs to the standard
+/// handle that took it, so that handle is stored here until the holder drops
+/// its claim.
+#[derive(Debug)]
+pub(super) struct ClaimFileLock {
+    /// Converted handle holding the `LockFileEx` lock on Windows.
+    #[cfg(windows)]
+    _owned: std::fs::File,
+}
+
 /// Locks a claim file for the whole replay.
 ///
-/// The caller keeps `file` alive as long as the claim is held: the lock
-/// belongs to the underlying file object, so a lock taken on a clone stays
-/// held while that file object remains open.
-pub(super) fn lock_claim_file(file: &File) -> std::io::Result<()> { lock_exclusively(file) }
+/// The returned guard must be kept alongside `file` for as long as the claim
+/// is held. Unix holds the lock on `file` itself; Windows holds it on the
+/// converted clone stored in the returned guard.
+#[cfg(unix)]
+pub(super) fn lock_claim_file(file: &File) -> std::io::Result<ClaimFileLock> {
+    lock_exclusively(file)?;
+    Ok(ClaimFileLock {})
+}
+
+/// Locks a claim file for the whole replay on Windows.
+#[cfg(windows)]
+pub(super) fn lock_claim_file(file: &File) -> std::io::Result<ClaimFileLock> {
+    let owned = lock_exclusively(file)?;
+    Ok(ClaimFileLock { _owned: owned })
+}
 
 /// Takes the exclusive platform lock on `file` for Unix.
 #[cfg(unix)]
@@ -85,13 +109,15 @@ fn lock_exclusively(file: &File) -> std::io::Result<()> {
         .map_err(|error| std::io::Error::other(format!("the claim could not be locked: {error}")))
 }
 
-/// Takes the exclusive platform lock on `file` for Windows.
+/// Takes the exclusive platform lock on `file` for Windows and returns the
+/// handle that holds it.
 #[cfg(windows)]
-fn lock_exclusively(file: &File) -> std::io::Result<()> {
-    file.try_clone()
-        .and_then(|clone| Ok(clone.into_std()))
-        .and_then(|owned| owned.lock())
-        .map_err(|error| std::io::Error::other(format!("the claim could not be locked: {error}")))
+fn lock_exclusively(file: &File) -> std::io::Result<std::fs::File> {
+    let owned = file.try_clone().map(|clone| clone.into_std())?;
+    owned.lock().map_err(|error| {
+        std::io::Error::other(format!("the claim could not be locked: {error}"))
+    })?;
+    Ok(owned)
 }
 
 /// Reports whether the claim file's modification time is older than `window`.
@@ -119,13 +145,13 @@ pub(super) fn stale_beyond(dir: &Dir, name: &str, window: Duration) -> bool {
 /// later takeover.
 #[derive(Debug)]
 pub(super) struct ClaimSerialization {
-    /// Handle the advisory lock is held on.
+    /// Handle the advisory lock was requested on.
     ///
-    /// The locked handle is deliberately the owned one: a lock taken on a
-    /// clone is released as soon as that clone closes, which would leave the
-    /// guard serializing nothing. It stays a capability handle so the lock is
-    /// taken inside the filesystem policy.
+    /// On Unix this capability handle holds the lock. On Windows the lock is
+    /// held by `_lock`, the converted clone that must stay alive alongside it.
     _file: cap_std::fs_utf8::File,
+    /// Platform handle holding the exclusive lock.
+    _lock: ClaimFileLock,
 }
 
 impl ClaimSerialization {
@@ -139,10 +165,13 @@ impl ClaimSerialization {
         let file = dir
             .open_with(CLAIM_SERIALIZATION_FILE, &options)
             .map_err(|error| JournalError::io(&path, &error))?;
-        lock_claim_file(&file).map_err(|error| JournalError::Io {
+        let lock = lock_claim_file(&file).map_err(|error| JournalError::Io {
             path: path.clone(),
             message: error.to_string(),
         })?;
-        Ok(Self { _file: file })
+        Ok(Self {
+            _file: file,
+            _lock: lock,
+        })
     }
 }

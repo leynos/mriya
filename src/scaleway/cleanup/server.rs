@@ -1,0 +1,240 @@
+//! Server teardown helpers for ownership-aware cleanup.
+//!
+//! Each helper acts on one server through the injected provider ports and
+//! records every failure in the caller's accumulator so one failed step does
+//! not hide another.
+
+use super::{CleanupProvider, TeardownAttempt};
+use crate::{
+    backend::InstanceHandle,
+    ownership::{ResourceLedger, ResourceRef},
+    scaleway::{
+        ScalewayBackendError,
+        cleanup_support::{CleanupAccumulator, DetachOutcome, DetachSet},
+        lifecycle::{
+            models::{Presence, ServerModel},
+            records::{classify_unrecorded, volume_ref},
+        },
+    },
+};
+
+/// Cleans one owned server, if the provider still has it.
+pub(super) async fn clean_owned_server<P: CleanupProvider>(
+    provider: &P,
+    server_ref: &ResourceRef,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) {
+    // A recovered server that could not be written to the journal must
+    // keep its resources: deleting them would destroy an allocation whose
+    // identifiers a later recovery could no longer find.
+    if acc.is_blocked(server_ref) {
+        return;
+    }
+    // Every operation below is scoped to the ledger's zone, so a record
+    // from another zone would be read and deleted through the wrong one.
+    if server_ref.zone() != ledger.scope().zone {
+        acc.add(
+            server_ref.clone(),
+            format!(
+                "recorded in zone {zone}, but the ledger is scoped to {scope}",
+                zone = server_ref.zone(),
+                scope = ledger.scope().zone
+            ),
+        );
+        return;
+    }
+    match provider.server_presence(server_ref, &acc.project_id).await {
+        Ok(Presence::ConfirmedAbsent) => acc.removed(server_ref.clone()),
+        Ok(Presence::Present(server)) => {
+            if let Err(error) = classify_unrecorded(provider, &server, ledger).await {
+                // Deleting the server before its unrecorded root and IPs
+                // are durable would lose the only way to rediscover them.
+                // The server is named as the residual because its own
+                // delete is what must not proceed; an unresolved root
+                // records no volume, so the screen text keeps it visible.
+                let cause =
+                    format!("unrecorded resources could not be recorded before deletion: {error}");
+                acc.add(server_ref.clone(), cause);
+                return;
+            }
+            clean_present_server(provider, &server, ledger, acc).await;
+        }
+        Err(error) => acc.add(server_ref.clone(), error.to_string()),
+    }
+}
+
+/// Powers off, detaches preserved volumes, and deletes a present server.
+///
+/// A teardown read or detach that answers not found does not prove the
+/// server is gone, so absence is confirmed through an identity-checked
+/// presence read before anything else. When that read still finds the
+/// server, one restart runs the teardown from the verified attachment map
+/// the read reports; a second not-found answer is reported as residue
+/// rather than retried forever.
+pub(super) async fn clean_present_server<P: CleanupProvider>(
+    provider: &P,
+    server: &ServerModel,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) {
+    let zone = ledger.scope().zone;
+    let mut current = server.clone();
+    let mut has_restarted = false;
+    loop {
+        if teardown_present_server(provider, &current, ledger, acc).await
+            == TeardownAttempt::Finished
+        {
+            return;
+        }
+        let server_ref = ResourceRef::server(&current.id, &zone);
+        match provider.server_presence(&server_ref, &acc.project_id).await {
+            Ok(Presence::ConfirmedAbsent) => {
+                acc.removed(server_ref);
+                return;
+            }
+            Ok(Presence::Present(refreshed)) if !has_restarted => {
+                has_restarted = true;
+                current = refreshed;
+            }
+            Ok(Presence::Present(_)) => {
+                acc.add(
+                    server_ref,
+                    "server remained present after a not-found teardown read",
+                );
+                return;
+            }
+            Err(error) => {
+                acc.add(server_ref, error.to_string());
+                return;
+            }
+        }
+    }
+}
+
+/// Runs one teardown pass for a server the provider reported present.
+pub(super) async fn teardown_present_server<P: CleanupProvider>(
+    provider: &P,
+    server: &ServerModel,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) -> TeardownAttempt {
+    let zone = ledger.scope().zone;
+    let server_ref = ResourceRef::server(&server.id, &zone);
+    let handle = InstanceHandle {
+        id: server.id.clone(),
+        zone: zone.clone(),
+        boot_volume: None,
+    };
+
+    if let Err(error) = provider
+        .power_off_if_needed(&zone, &server.snapshot(), &acc.project_id)
+        .await
+    {
+        acc.add(server_ref, format!("power off failed: {error}"));
+        return TeardownAttempt::Finished;
+    }
+
+    // The detach set is derived from a fresh teardown read taken after
+    // power-off: a volume attached between the first read and now would
+    // otherwise be missing from the set and still attached when the server
+    // is deleted. The read fails when the provider does not report the
+    // attachment map, because an absent map is not evidence of detachment.
+    let (refreshed, attachments) = match provider
+        .get_server_for_teardown(&server_ref, &acc.project_id)
+        .await
+    {
+        Ok(pair) => pair,
+        Err(ScalewayBackendError::NotFound { .. }) => return TeardownAttempt::Vanished,
+        Err(error) => {
+            acc.add(server_ref, format!("refresh before delete failed: {error}"));
+            return TeardownAttempt::Finished;
+        }
+    };
+    // The presence read that entered teardown may have omitted the
+    // attachment map, so a boot volume first seen here would otherwise be
+    // detached as preserved and then left unrecorded: no later ledger pass
+    // could find it. Classifying the refreshed server records it before
+    // the detach set is built; a failed classification stops the pass with
+    // the server left in place for a later run.
+    if let Err(error) = classify_unrecorded(provider, &refreshed, ledger).await {
+        let cause = format!("unrecorded resources could not be recorded before detach: {error}");
+        acc.add(server_ref, cause);
+        return TeardownAttempt::Finished;
+    }
+    let detach = DetachSet::for_volumes(&attachments, ledger, &zone);
+    match detach_preserved(provider, &handle, &detach, acc).await {
+        // The detachment was verified, so the delete may proceed.
+        DetachOutcome::Detached => {
+            delete_and_verify_server(provider, &server_ref, acc).await;
+            TeardownAttempt::Finished
+        }
+        DetachOutcome::ServerGone => TeardownAttempt::Vanished,
+        DetachOutcome::Failed => {
+            acc.add(
+                server_ref,
+                "not deleted while a preserved volume may remain attached",
+            );
+            TeardownAttempt::Finished
+        }
+    }
+}
+
+/// Detaches every unconfirmed volume and reports any failure.
+pub(super) async fn detach_preserved<P: CleanupProvider>(
+    provider: &P,
+    handle: &InstanceHandle,
+    detach: &DetachSet<'_>,
+    acc: &mut CleanupAccumulator,
+) -> DetachOutcome {
+    match provider.detach_volumes(handle, detach.ledger).await {
+        Ok(()) => DetachOutcome::Detached,
+        // The server vanished between the refresh and the patch, so no
+        // preserved volume remains attached to it; the caller verifies the
+        // absence and records it as removed.
+        Err(ScalewayBackendError::NotFound { .. }) => DetachOutcome::ServerGone,
+        Err(error) => {
+            let mut reported = false;
+            for volume in detach.attached_volumes() {
+                acc.add(
+                    volume_ref(volume, detach.zone),
+                    format!("detach failed: {error}"),
+                );
+                reported = true;
+            }
+            // A volume attached after the refresh is not in this set, so
+            // the server is named instead: the error still names the
+            // lingering volume, and the server must not be deleted.
+            if !reported {
+                acc.add(
+                    ResourceRef::server(&handle.id, &handle.zone),
+                    format!("detach failed: {error}"),
+                );
+            }
+            DetachOutcome::Failed
+        }
+    }
+}
+
+/// Deletes the server and confirms its absence.
+pub(super) async fn delete_and_verify_server<P: CleanupProvider>(
+    provider: &P,
+    server_ref: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) {
+    match provider.delete_server(server_ref).await {
+        Ok(()) | Err(ScalewayBackendError::NotFound { .. }) => {}
+        Err(error) => {
+            acc.add(server_ref.clone(), format!("delete failed: {error}"));
+            return;
+        }
+    }
+
+    match provider.server_presence(server_ref, &acc.project_id).await {
+        Ok(Presence::ConfirmedAbsent) => acc.removed(server_ref.clone()),
+        Ok(Presence::Present(_)) => {
+            acc.add(server_ref.clone(), "server is still present after deletion");
+        }
+        Err(error) => acc.add(server_ref.clone(), error.to_string()),
+    }
+}

@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 
 use super::{
-    HTTP_CLIENT,
     api::{
         LIST_PAGE_SIZE,
         ListQuery,
@@ -66,7 +65,7 @@ impl ScalewayBackend {
         resource: &ResourceRef,
     ) -> reqwest::RequestBuilder {
         let url = self.instance_zone_url(resource.zone(), &format!("volumes/{}", resource.id()));
-        self.authorized(HTTP_CLIENT.request(method, &url))
+        self.authorized(self.http_client.request(method, &url))
     }
 
     /// Lists Instances API volumes in `zone`, optionally keeping only those
@@ -139,7 +138,7 @@ impl ScalewayBackend {
     ) -> Result<Vec<VolumeModel>, ScalewayBackendError> {
         let url = self.instance_zone_url(query.zone, "volumes");
         let page_text = page.to_string();
-        let mut request = self.authorized(HTTP_CLIENT.get(&url)).query(&[
+        let mut request = self.authorized(self.http_client.get(&url)).query(&[
             ("project", query.project_id),
             ("per_page", &LIST_PAGE_SIZE.to_string()),
             ("page", &page_text),

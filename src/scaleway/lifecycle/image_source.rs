@@ -115,7 +115,8 @@ impl ImageFilters {
             params.push(("organization", organization.clone()));
         }
         let response = super::http::checked_response(
-            super::HTTP_CLIENT
+            backend
+                .http_client
                 .get(&url)
                 .header("X-Auth-Token", &backend.config.secret_key)
                 .query(&params),

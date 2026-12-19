@@ -183,6 +183,19 @@ impl ScalewayConfig {
             .map_err(|err| ConfigError::Parse(err.to_string()))
     }
 
+    /// Returns the configured cache volume identifier when it is usable.
+    ///
+    /// A blank value records nothing and yields `None`. Callers use this
+    /// accessor rather than reading the raw field, so the blank-value rule has
+    /// one home.
+    #[must_use]
+    pub fn configured_volume_id(&self) -> Option<&str> {
+        self.default_volume_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|volume_id| !volume_id.is_empty())
+    }
+
     /// Resolves the boot-volume settings, refusing values the backend cannot
     /// request.
     ///

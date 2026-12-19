@@ -36,7 +36,7 @@ pub(in crate::scaleway) enum CreatedRoot {
 /// This is the persistence half of create-time recording: it performs no
 /// provider request, so the recording rules can be tested with an in-memory
 /// ledger. The reported root identifier is stored as create-time evidence even
-/// when its family is unresolved, so cleanup can recognise the root without
+/// when its family is unresolved, so cleanup can recognize the root without
 /// relying on attachment slot position.
 ///
 /// # Parameters

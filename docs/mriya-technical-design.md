@@ -1654,12 +1654,13 @@ not evidence for it. This section records how Mriya measures the cost of a
 completed gate, and why the measurement is shaped the way it is.
 
 The contract is a protocol plus a persisted record format, both defined in
-`docs/backend-cost-benchmark-protocol.md` and `src/bench/record.rs`. The split
-is deliberate: the protocol states what must be pinned and how phases are
+`docs/backend-cost-benchmark-protocol.md` and `src/bench/record/mod.rs`. The
+split is deliberate: the protocol states what must be pinned and how phases are
 bounded, and the record states what a file must carry. A validator
-(`src/bench/validate.rs`) and a billing calculator (`src/bench/billing.rs`)
-read the records without a provider, a credential, or a clock, so a campaign
-can be checked and priced by a reviewer who cannot run it.
+(`src/bench/validate/mod.rs`) and a billing calculator
+(`src/bench/billing/mod.rs`) read the records without a provider, a credential,
+or a clock, so a campaign can be checked and priced by a reviewer who cannot
+run it.
 
 Three ports connect the harness to the pipeline:
 
@@ -1684,12 +1685,13 @@ a two-minute Scaleway run is correctly priced as an hour. Marginal cost is what
 one more identical gate costs; total-account cost is what the campaign adds to
 the bill. They differ exactly when a plan includes usage, and both are printed.
 
-Comparison rules are enforced in `src/bench/report.rs`: equal command,
-revision, and architecture; CPU results never ranked against GPU ones; and a
-difference in cache class or storage capability printed as a capability
-difference rather than averaged into a cost. A backend adapter may claim a
-measured advantage only after passing the protocol's conformance checklist,
-which for Scaleway depends on issues #153–#155.
+Comparison rules are enforced in the `src/bench/report/` modules (merging and
+comparison in `merge.rs`): equal command, revision, and architecture; CPU
+results never ranked against GPU ones; and a difference in cache class or
+storage capability printed as a capability difference rather than averaged into
+a cost. A backend adapter may claim a measured advantage only after passing the
+protocol's conformance checklist, which for Scaleway depends on creations
+153–155.
 
 ## Toolchain and Performance Optimization
 

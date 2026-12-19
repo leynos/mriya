@@ -257,19 +257,27 @@ impl ScalewayBackend {
             })?;
         Self::validate_cache_volume_id(cache_volume_id, &root.id, handle).map_err(fail)?;
         let required_family = super::cache_family::root_family(&root);
-        let proven_family = self
-            .resolve_cache_family(cache_volume_id, &request.zone, &request.project_id)
-            .await
-            .map_err(fail)?;
+        let proven_family = super::cache_family::resolve_cache_family(
+            self,
+            cache_volume_id,
+            &request.zone,
+            &request.project_id,
+        )
+        .await
+        .map_err(fail)?;
         super::cache_family::ensure_family_matches(cache_volume_id, required_family, proven_family)
             .map_err(fail)?;
-        let recorded_family =
-            Self::record_configured_cache(cache_volume_id, &request.zone, proven_family, ledger)
-                .map_err(|error| {
-                    fail(ScalewayBackendError::Journal {
-                        message: error.to_string(),
-                    })
-                })?;
+        let recorded_family = super::records::record_configured_cache(
+            cache_volume_id,
+            &request.zone,
+            proven_family,
+            ledger,
+        )
+        .map_err(|error| {
+            fail(ScalewayBackendError::Journal {
+                message: error.to_string(),
+            })
+        })?;
         super::cache_family::ensure_recorded_family(
             cache_volume_id,
             recorded_family,

@@ -385,6 +385,10 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
 }
 
 impl VolumeBackend for ScriptedBackend {
+    fn device_ref(&self, volume_id: &str) -> mriya::DeviceRef {
+        mriya::DeviceRef::new(format!("/dev/disk/by-id/scsi-0SCW_BSSD_{volume_id}"))
+    }
+
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,

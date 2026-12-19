@@ -3,7 +3,6 @@
 use tokio::time::{Instant, sleep};
 
 use super::{
-    HTTP_CLIENT,
     api::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
     instances::ExpectedScope,
     models::{BlockVolumeList, BlockVolumeModel, Presence},
@@ -40,7 +39,7 @@ impl ScalewayBackend {
         resource: &ResourceRef,
     ) -> reqwest::RequestBuilder {
         let url = self.block_zone_url(resource.zone(), &format!("volumes/{}", resource.id()));
-        self.authorized(HTTP_CLIENT.request(method, &url))
+        self.authorized(self.http_client.request(method, &url))
     }
 
     /// Lists Block Storage volumes in `zone`, optionally keeping only those
@@ -81,7 +80,7 @@ impl ScalewayBackend {
     ) -> Result<Vec<BlockVolumeModel>, ScalewayBackendError> {
         let url = self.block_zone_url(query.zone, "volumes");
         let page_text = page.to_string();
-        let mut request = self.authorized(HTTP_CLIENT.get(&url)).query(&[
+        let mut request = self.authorized(self.http_client.get(&url)).query(&[
             ("project_id", query.project_id),
             ("page_size", &LIST_PAGE_SIZE.to_string()),
             ("page", &page_text),

@@ -223,7 +223,7 @@ impl ScalewayBackend {
         let mut page = 1_u64;
         loop {
             let response = super::http::checked_response(
-                super::HTTP_CLIENT
+                self.http_client
                     .get(&url)
                     .header("X-Auth-Token", &self.config.secret_key)
                     .query(&[("page", page.to_string()), ("per_page", "100".to_owned())]),

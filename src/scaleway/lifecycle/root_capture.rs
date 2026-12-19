@@ -87,8 +87,7 @@ impl ScalewayBackend {
         // decide leaves the create unresolved.
         let volume_type = match super::create::reported_volume_type(&volume) {
             Some(volume_type) => volume_type,
-            None => match self
-                .resolve_storage_family(zone, &volume.id)
+            None => match super::records::resolve_storage_family(self, zone, &volume.id)
                 .await
                 .map_err(|error| ScalewayBackendError::BootVolumeInvalid {
                     message: format!(
@@ -145,7 +144,8 @@ impl ScalewayBackend {
         volume_id: &str,
     ) -> Result<BlockVolume, ScalewayBackendError> {
         let url = format!("{}/zones/{zone}/volumes/{volume_id}", self.block_api_base);
-        let response = super::HTTP_CLIENT
+        let response = self
+            .http_client
             .get(&url)
             .header("X-Auth-Token", &self.config.secret_key)
             .timeout(super::HTTP_TIMEOUT)

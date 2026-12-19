@@ -186,7 +186,7 @@ impl ScalewayBackend {
         };
 
         let request_body = self
-            .authorized(super::HTTP_CLIENT.post(&url))
+            .authorized(self.http_client.post(&url))
             .json(&payload)
             .timeout(super::HTTP_TIMEOUT);
         let (status, body) = match self.create_server_response(&recovery, request_body).await? {
@@ -219,10 +219,17 @@ impl ScalewayBackend {
                 return Err(request_error(Operation("create server"), &error));
             }
             Err(error) => {
-                return self
-                    .reconcile_created_server(recovery.tag, recovery.scope, &error.to_string())
-                    .await
-                    .map(CreateReply::Reconciled);
+                return super::reconcile_create::reconcile_created_server(
+                    self,
+                    self,
+                    super::reconcile_create::ReconcileTarget {
+                        tag: recovery.tag,
+                        scope: recovery.scope,
+                        detail: error.to_string(),
+                    },
+                )
+                .await
+                .map(CreateReply::Reconciled);
             }
         };
 
@@ -254,9 +261,17 @@ impl ScalewayBackend {
                 // names no allocation this client can address. The tag is the
                 // only correlation, so reconcile rather than roll back an id
                 // taken from an error body.
-                self.reconcile_created_server(recovery.tag, recovery.scope, &error)
-                    .await
-                    .map(CreateReply::Reconciled)
+                super::reconcile_create::reconcile_created_server(
+                    self,
+                    self,
+                    super::reconcile_create::ReconcileTarget {
+                        tag: recovery.tag,
+                        scope: recovery.scope,
+                        detail: error.clone(),
+                    },
+                )
+                .await
+                .map(CreateReply::Reconciled)
             }
         }
     }
@@ -311,7 +326,15 @@ impl ScalewayBackend {
                     .to_string(),
             });
         }
-        self.reconcile_created_server(recovery.tag, recovery.scope, &text)
-            .await
+        super::reconcile_create::reconcile_created_server(
+            self,
+            self,
+            super::reconcile_create::ReconcileTarget {
+                tag: recovery.tag,
+                scope: recovery.scope,
+                detail: text.clone(),
+            },
+        )
+        .await
     }
 }

@@ -15,6 +15,7 @@ pub mod config;
 pub mod config_store;
 pub mod init;
 pub mod ownership;
+pub mod presentation;
 pub mod recovery;
 
 mod config_diagnostics;
@@ -54,13 +55,18 @@ pub use cleanup::{CleanupFailure, CleanupReport, ResidualResource};
 pub use config::ScalewayConfig;
 pub use config_store::{ConfigStore, ConfigStoreError, ConfigWriter};
 pub use init::{
+    ConfigLocation,
+    InitCancelState,
+    InitCancellation,
     InitConfig,
     InitError,
     InitErrorKind,
+    InitNote,
     InitOrchestrator,
     InitOutcome,
     InitRequest,
     InitRequestInputs,
+    InitWarning,
     VolumeIdSource,
 };
 pub use init_composition::{
@@ -99,6 +105,7 @@ pub use run::{
     RunError,
     RunOrchestrator,
     RunOutcome,
+    RunWarning,
 };
 pub use scaleway::{
     ResourceInventory,
@@ -123,4 +130,4 @@ pub use sync::{
     SyncError,
     Syncer,
 };
-pub use volume::{VolumeBackend, VolumeHandle, VolumeRequest};
+pub use volume::{DeviceRef, VolumeBackend, VolumeHandle, VolumeRequest};

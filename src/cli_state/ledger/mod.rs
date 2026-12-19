@@ -37,23 +37,23 @@ pub(crate) fn open_ledger(
     env: &impl mockable::Env,
 ) -> Result<ResourceLedger, CliError> {
     let store = JournalStore::from_env(env).map_err(|error| CliError::Config(error.to_string()))?;
-    Ok(open_ledger_with(
-        &store,
-        scope,
-        &mriya::recovery::AmbientIdentity,
-    ))
+    open_ledger_with(&store, scope, &mriya::recovery::AmbientIdentity)
+        .map_err(|error| CliError::Config(error.to_string()))
 }
 
 /// Opens a journal-backed ledger in an explicit store.
+/// # Errors
+///
+/// Returns the identity-read failure when the journal owner cannot be read.
 pub(crate) fn open_ledger_with(
     store: &JournalStore,
     scope: AllocationScope,
     identity: &dyn mriya::recovery::IdentitySource,
-) -> ResourceLedger {
+) -> Result<ResourceLedger, JournalError> {
     let tag = AllocationTag::generate();
-    let journal = store.handle(&tag, identity);
+    let journal = store.handle(&tag, identity)?;
     let sink: Arc<dyn LedgerSink> = Arc::new(journal);
-    ResourceLedger::with_tag(scope, tag, Some(sink))
+    Ok(ResourceLedger::with_tag(scope, tag, Some(sink)))
 }
 
 /// Warns on `target` when earlier runs left recovery journals behind.

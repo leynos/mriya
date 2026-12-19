@@ -17,8 +17,8 @@ use crate::{
     init_composition::VOLUME_ID_ENV_VAR,
     ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::{
-        ScalewayBackend,
         ScalewayBackendError,
+        cleanup::{CleanupProvider, volume_state},
         cleanup_support::{CleanupAccumulator, VolumeState, owned_ids},
     },
 };
@@ -72,130 +72,127 @@ impl VolumeProtection for AmbientProtection {
     fn effective_volume_id(&self) -> Result<Option<String>, String> { selected_volume_id() }
 }
 
-impl ScalewayBackend {
-    /// Deletes every owned volume, waiting for block volumes to leave use.
-    pub(super) async fn clean_owned_volumes(
-        &self,
-        ledger: &ResourceLedger,
-        acc: &mut CleanupAccumulator,
-        protection: &impl VolumeProtection,
-    ) {
-        let volumes = owned_ids(ledger, ResourceKind::InstanceVolume)
-            .into_iter()
-            .chain(owned_ids(ledger, ResourceKind::BlockVolume));
-        for resource in volumes {
-            let target = VolumeTarget {
-                resource: &resource,
-                ledger,
-                protection,
-            };
-            self.delete_owned_volume(target, acc).await;
-        }
-    }
-
-    /// Deletes one owned volume and verifies its absence.
-    async fn delete_owned_volume(
-        &self,
-        target: VolumeTarget<'_, impl VolumeProtection>,
-        acc: &mut CleanupAccumulator,
-    ) {
-        let resource = target.resource;
-        // `ledger` and `protection` stay in `target`, which is handed to the
-        // delete step unchanged rather than re-listed here.
-        match self.volume_state(resource, &acc.project_id).await {
-            Ok(VolumeState::Absent) => acc.removed(resource.clone()),
-            // A block volume released with its server can take a moment to
-            // leave `in_use`, so it gets a bounded wait; a local volume keeps
-            // its attached state instead, because deleting it while attached
-            // is rejected.
-            Ok(VolumeState::AttachedTo(_)) if resource.kind() == ResourceKind::BlockVolume => {
-                if let Err(error) = self.wait_for_block_volume_idle(resource).await {
-                    acc.add(resource.clone(), error.to_string());
-                    return;
-                }
-                self.delete_and_verify_volume(target, acc).await;
-            }
-            Ok(VolumeState::AttachedTo(server)) => {
-                acc.add(
-                    resource.clone(),
-                    format!("still attached to server {server}"),
-                );
-            }
-            Ok(VolumeState::Detached) => {
-                if resource.kind() == ResourceKind::BlockVolume
-                    && let Err(error) = self.wait_for_block_volume_idle(resource).await
-                {
-                    acc.add(resource.clone(), error.to_string());
-                    return;
-                }
-                self.delete_and_verify_volume(target, acc).await;
-            }
-            Err(error) => acc.add(resource.clone(), error.to_string()),
-        }
-    }
-
-    /// Deletes a detached owned volume and confirms it is gone, unless
-    /// configuration now names it as the cache.
-    ///
-    /// The configuration guard is held across the check and the delete
-    /// request, so a concurrent `write_volume_id` either completes before the
-    /// check or waits until the request was sent.
-    async fn delete_and_verify_volume(
-        &self,
-        target: VolumeTarget<'_, impl VolumeProtection>,
-        acc: &mut CleanupAccumulator,
-    ) {
-        let VolumeTarget {
-            resource,
+/// Deletes every owned volume, waiting for block volumes to leave use.
+pub(super) async fn clean_owned_volumes<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+    protection: &impl VolumeProtection,
+) {
+    let volumes = owned_ids(ledger, ResourceKind::InstanceVolume)
+        .into_iter()
+        .chain(owned_ids(ledger, ResourceKind::BlockVolume));
+    for resource in volumes {
+        let target = VolumeTarget {
+            resource: &resource,
             ledger,
             protection,
-        } = target;
-        let guard = match protection.lock() {
-            Ok(guard) => guard,
-            Err(error) => {
-                acc.add(
-                    resource.clone(),
-                    format!("configuration lock unavailable: {error}"),
-                );
-                return;
-            }
         };
-        match protection.effective_volume_id() {
-            Ok(Some(configured)) if configured.trim() == resource.id().trim() => {
-                // The operator configured this volume while cleanup ran, so
-                // cleanup must detach and preserve it instead of deleting it.
-                let _promotion =
-                    ledger.promote(resource.kind(), resource.id(), Disposition::Retained);
+        delete_owned_volume(provider, target, acc).await;
+    }
+}
+
+/// Deletes one owned volume and verifies its absence.
+async fn delete_owned_volume<P: CleanupProvider>(
+    provider: &P,
+    target: VolumeTarget<'_, impl VolumeProtection>,
+    acc: &mut CleanupAccumulator,
+) {
+    let resource = target.resource;
+    // `ledger` and `protection` stay in `target`, which is handed to the
+    // delete step unchanged rather than re-listed here.
+    match volume_state(provider, resource, &acc.project_id).await {
+        Ok(VolumeState::Absent) => acc.removed(resource.clone()),
+        // A block volume released with its server can take a moment to
+        // leave `in_use`, so it gets a bounded wait; a local volume keeps
+        // its attached state instead, because deleting it while attached
+        // is rejected.
+        Ok(VolumeState::AttachedTo(_)) if resource.kind() == ResourceKind::BlockVolume => {
+            if let Err(error) = provider.wait_for_block_volume_idle(resource).await {
+                acc.add(resource.clone(), error.to_string());
                 return;
             }
-            Ok(_) => {}
-            Err(error) => {
-                acc.add(
-                    resource.clone(),
-                    format!("the configured volume could not be checked: {error}"),
-                );
-                return;
-            }
+            delete_and_verify_volume(provider, target, acc).await;
         }
+        Ok(VolumeState::AttachedTo(server)) => {
+            acc.add(
+                resource.clone(),
+                format!("still attached to server {server}"),
+            );
+        }
+        Ok(VolumeState::Detached) => {
+            if resource.kind() == ResourceKind::BlockVolume
+                && let Err(error) = provider.wait_for_block_volume_idle(resource).await
+            {
+                acc.add(resource.clone(), error.to_string());
+                return;
+            }
+            delete_and_verify_volume(provider, target, acc).await;
+        }
+        Err(error) => acc.add(resource.clone(), error.to_string()),
+    }
+}
 
-        let deleted = match resource.kind() {
-            ResourceKind::BlockVolume => self.delete_block_volume(resource).await,
-            _ => self.delete_instance_volume(resource).await,
-        };
-        drop(guard);
-
-        if let Err(error) = deleted
-            && !matches!(error, ScalewayBackendError::NotFound { .. })
-        {
-            acc.add(resource.clone(), format!("delete failed: {error}"));
+/// Deletes a detached owned volume and confirms it is gone, unless
+/// configuration now names it as the cache.
+///
+/// The configuration guard is held across the check and the delete
+/// request, so a concurrent `write_volume_id` either completes before the
+/// check or waits until the request was sent.
+async fn delete_and_verify_volume<P: CleanupProvider>(
+    provider: &P,
+    target: VolumeTarget<'_, impl VolumeProtection>,
+    acc: &mut CleanupAccumulator,
+) {
+    let VolumeTarget {
+        resource,
+        ledger,
+        protection,
+    } = target;
+    let guard = match protection.lock() {
+        Ok(guard) => guard,
+        Err(error) => {
+            acc.add(
+                resource.clone(),
+                format!("configuration lock unavailable: {error}"),
+            );
             return;
         }
-
-        match self.volume_state(resource, &acc.project_id).await {
-            Ok(VolumeState::Absent) => acc.removed(resource.clone()),
-            Ok(_) => acc.add(resource.clone(), "volume is still present after deletion"),
-            Err(error) => acc.add(resource.clone(), error.to_string()),
+    };
+    match protection.effective_volume_id() {
+        Ok(Some(configured)) if configured.trim() == resource.id().trim() => {
+            // The operator configured this volume while cleanup ran, so
+            // cleanup must detach and preserve it instead of deleting it.
+            let _promotion = ledger.promote(resource.kind(), resource.id(), Disposition::Retained);
+            return;
         }
+        Ok(_) => {}
+        Err(error) => {
+            acc.add(
+                resource.clone(),
+                format!("the configured volume could not be checked: {error}"),
+            );
+            return;
+        }
+    }
+
+    let deleted = match resource.kind() {
+        ResourceKind::BlockVolume => provider.delete_block_volume(resource).await,
+        _ => provider.delete_instance_volume(resource).await,
+    };
+    drop(guard);
+
+    if let Err(error) = deleted
+        && !matches!(error, ScalewayBackendError::NotFound { .. })
+    {
+        acc.add(resource.clone(), format!("delete failed: {error}"));
+        return;
+    }
+
+    match volume_state(provider, resource, &acc.project_id).await {
+        Ok(VolumeState::Absent) => acc.removed(resource.clone()),
+        Ok(_) => acc.add(resource.clone(), "volume is still present after deletion"),
+        Err(error) => acc.add(resource.clone(), error.to_string()),
     }
 }
 

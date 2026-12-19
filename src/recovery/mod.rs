@@ -49,6 +49,9 @@ pub enum JournalError {
         /// Human-readable failure description.
         message: String,
     },
+    /// Raised when the current process identity cannot be read.
+    #[error("could not read the current process identity: {0}")]
+    Identity(#[from] IdentityReadError),
     /// Raised when a journal is not valid JSON or has an unsupported schema.
     #[error("failed to parse journal {path}: {message}")]
     Parse {
@@ -119,7 +122,7 @@ mod store;
 pub use claim::JournalClaim;
 #[cfg(test)]
 pub(crate) use claim::{CLAIM_STALENESS_WINDOW, MALFORMED_CLAIM_GRACE};
-pub use identity::{AmbientIdentity, IdentitySource, Liveness, ProcessIdentity};
+pub use identity::{AmbientIdentity, IdentityReadError, IdentitySource, Liveness, ProcessIdentity};
 pub use journal_dto::{
     JournalAllocationTag,
     JournalDisposition,

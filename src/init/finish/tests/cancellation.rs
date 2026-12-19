@@ -137,19 +137,20 @@ fn a_cancelled_run_settles_the_journal_only_when_safe(
     else {
         panic!("a completed cleanup must report a cancellation: {error:?}");
     };
+    let rendered = message.to_string();
     for fragment in expected {
         assert!(
-            message.contains(fragment),
-            "`{fragment}` must appear in: {message}"
+            rendered.contains(fragment),
+            "`{fragment}` must appear in: {rendered}"
         );
     }
     let path = journal_path(&ledger);
     if keeps_journal {
-        assert!(recovery.is_some(), "{message}");
-        assert!(path.exists(), "the journal must remain on disk: {message}");
+        assert!(recovery.is_some(), "{rendered}");
+        assert!(path.exists(), "the journal must remain on disk: {rendered}");
     } else {
-        assert!(recovery.is_none(), "{message}");
-        assert!(!path.exists(), "the journal must be removed: {message}");
+        assert!(recovery.is_none(), "{rendered}");
+        assert!(!path.exists(), "the journal must be removed: {rendered}");
     }
 }
 

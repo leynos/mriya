@@ -6,13 +6,13 @@
 use crate::{
     ownership::{PendingCreate, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::{
-        ScalewayBackend,
         ScalewayBackendError,
         cleanup_support::CleanupAccumulator,
         lifecycle::{
             models::{ServerModel, VolumeModel},
-            records::ClassifyError,
+            records::{ClassifyError, record_server_creation},
         },
+        ports::ProviderReads,
     },
 };
 
@@ -32,13 +32,13 @@ fn settle_pending_create(ledger: &ResourceLedger, pending: bool) {
 ///
 /// The pending marker is settled only once every recovered resource is
 /// durable; an error leaves the marker in place so a later recovery retries.
-async fn record_reconciled_server(
-    backend: &ScalewayBackend,
+async fn record_reconciled_server<R: ProviderReads>(
+    reads: &R,
     server: &ServerModel,
     ledger: &ResourceLedger,
     pending: bool,
 ) -> Result<(), ClassifyError> {
-    backend.record_server_creation(server, ledger).await?;
+    record_server_creation(reads, server, ledger).await?;
     settle_pending_create(ledger, pending);
     Ok(())
 }
@@ -101,87 +101,85 @@ fn record_reconciled_volume(
     settle_pending_create(ledger, pending);
 }
 
-impl ScalewayBackend {
-    /// Records a server found by tag when the ledger has no server identifier.
-    ///
-    /// This is the recovery path for an interrupted allocation: the tag was
-    /// persisted before the create request, and the server it found is ours.
-    pub(super) async fn reconcile_missing_server(
-        &self,
-        ledger: &ResourceLedger,
-        acc: &mut CleanupAccumulator,
-    ) {
-        let Some(pending) = server_reconciliation_state(ledger) else {
-            return;
-        };
-        match self.find_or_reconcile_server(ledger, pending).await {
-            Ok(Some(server)) => {
-                if let Err(error) = record_reconciled_server(self, &server, ledger, pending).await {
-                    // The recovered server and its attachments are in memory
-                    // only. Keep the journal unresolved, report the server as
-                    // residual, and block its teardown: deleting it would
-                    // destroy an allocation whose identifiers the journal
-                    // cannot name.
-                    ledger.mark_outcome_unknown_tolerant();
-                    let server_ref = ResourceRef::server(&server.id, &ledger.scope().zone);
-                    acc.add(
-                        server_ref.clone(),
-                        format!(
-                            "the recovered server {server_id} was not recorded: {error}",
-                            server_id = server.id
-                        ),
-                    );
-                    acc.block(server_ref);
-                }
+/// Records a server found by tag when the ledger has no server identifier.
+///
+/// This is the recovery path for an interrupted allocation: the tag was
+/// persisted before the create request, and the server it found is ours.
+pub(super) async fn reconcile_missing_server<R: ProviderReads>(
+    reads: &R,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) {
+    let Some(pending) = server_reconciliation_state(ledger) else {
+        return;
+    };
+    match find_or_reconcile_server(reads, ledger, pending).await {
+        Ok(Some(server)) => {
+            if let Err(error) = record_reconciled_server(reads, &server, ledger, pending).await {
+                // The recovered server and its attachments are in memory
+                // only. Keep the journal unresolved, report the server as
+                // residual, and block its teardown: deleting it would
+                // destroy an allocation whose identifiers the journal
+                // cannot name.
+                ledger.mark_outcome_unknown_tolerant();
+                let server_ref = ResourceRef::server(&server.id, &ledger.scope().zone);
+                acc.add(
+                    server_ref.clone(),
+                    format!(
+                        "the recovered server {server_id} was not recorded: {error}",
+                        server_id = server.id
+                    ),
+                );
+                acc.block(server_ref);
             }
-            Ok(None) if pending => acc.add_cause(format!(
-                "server create outcome unresolved: no server matched tag {tag}",
-                tag = ledger.tag()
-            )),
-            Ok(None) => {}
-            Err(error) => acc.add_cause(format!("server reconciliation failed: {error}")),
         }
+        Ok(None) if pending => acc.add_cause(format!(
+            "server create outcome unresolved: no server matched tag {tag}",
+            tag = ledger.tag()
+        )),
+        Ok(None) => {}
+        Err(error) => acc.add_cause(format!("server reconciliation failed: {error}")),
     }
+}
 
-    /// Finds or polls for the server named by an unresolved create.
-    async fn find_or_reconcile_server(
-        &self,
-        ledger: &ResourceLedger,
-        pending: bool,
-    ) -> Result<Option<ServerModel>, ScalewayBackendError> {
-        let scope = ledger.scope();
-        if pending || ledger.has_unknown_outcome() {
-            // An unresolved create may still be settling, so use the bounded
-            // polling reconciliation rather than one listing.
-            self.reconcile_server(&ledger.tag(), &scope).await
-        } else {
-            self.find_server_by_tag(&ledger.tag(), &scope).await
-        }
+/// Finds or polls for the server named by an unresolved create.
+async fn find_or_reconcile_server<R: ProviderReads>(
+    reads: &R,
+    ledger: &ResourceLedger,
+    pending: bool,
+) -> Result<Option<ServerModel>, ScalewayBackendError> {
+    let scope = ledger.scope();
+    if pending || ledger.has_unknown_outcome() {
+        // An unresolved create may still be settling, so use the bounded
+        // polling reconciliation rather than one listing.
+        reads.reconcile_server(&ledger.tag(), &scope).await
+    } else {
+        reads.find_server_by_tag(&ledger.tag(), &scope).await
     }
+}
 
-    /// Records a volume found by tag when an interrupted create recorded none.
-    ///
-    /// Without this lookup the outcome could be resolved and the journal
-    /// removed while a volume the provider accepted stayed allocated. A lookup
-    /// failure leaves the unknown-outcome flag set, so the journal survives
-    /// until a later recovery can reconcile it.
-    pub(super) async fn reconcile_missing_volume(
-        &self,
-        ledger: &ResourceLedger,
-        acc: &mut CleanupAccumulator,
-    ) {
-        if !volume_reconciliation_needed(ledger) {
-            return;
-        }
-        let pending = matches!(ledger.pending_create(), Some(PendingCreate::Volume));
-        let scope = ledger.scope();
-        match self.reconcile_volume(&ledger.tag(), &scope).await {
-            Ok(Some(volume)) => record_reconciled_volume(&volume, ledger, acc, pending),
-            Ok(None) => acc.add_cause(format!(
-                "allocation outcome unknown: no server or volume matched tag {tag}",
-                tag = ledger.tag()
-            )),
-            Err(error) => acc.add_cause(format!("volume reconciliation failed: {error}")),
-        }
+/// Records a volume found by tag when an interrupted create recorded none.
+///
+/// Without this lookup the outcome could be resolved and the journal
+/// removed while a volume the provider accepted stayed allocated. A lookup
+/// failure leaves the unknown-outcome flag set, so the journal survives
+/// until a later recovery can reconcile it.
+pub(super) async fn reconcile_missing_volume<R: ProviderReads>(
+    reads: &R,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) {
+    if !volume_reconciliation_needed(ledger) {
+        return;
+    }
+    let pending = matches!(ledger.pending_create(), Some(PendingCreate::Volume));
+    let scope = ledger.scope();
+    match reads.reconcile_volume(&ledger.tag(), &scope).await {
+        Ok(Some(volume)) => record_reconciled_volume(&volume, ledger, acc, pending),
+        Ok(None) => acc.add_cause(format!(
+            "allocation outcome unknown: no server or volume matched tag {tag}",
+            tag = ledger.tag()
+        )),
+        Err(error) => acc.add_cause(format!("volume reconciliation failed: {error}")),
     }
 }

@@ -4,9 +4,7 @@
 //! keeps a [`RecoveryHint`] when a journal survives, and the adapter that
 //! prints the result renders the hint into the wording an operator reads.
 
-use std::fmt;
-
-use super::error::{RunCleanupFailure, render_kept_journal};
+use super::error::{RunCleanupFailure, RunWarning};
 use crate::{cancel::Signal, ownership::RecoveryHint};
 
 /// Result of a signal-driven cancellation.
@@ -22,34 +20,7 @@ where
     /// Typed reason recovery is needed, when a journal remains to replay.
     pub recovery: Option<RecoveryHint>,
     /// Non-fatal notes gathered before and during cleanup.
-    pub warnings: Vec<String>,
-}
-
-impl<BackendError> fmt::Display for RunCancellation<BackendError>
-where
-    BackendError: std::error::Error + 'static,
-{
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = if self.cleanup.is_some() {
-            "ownership-aware cleanup did not complete"
-        } else {
-            "provisioned resources were cleaned up"
-        };
-        write!(formatter, "{} received; {state}", self.signal.as_str())?;
-        if let Some(cleanup) = self.cleanup.as_deref() {
-            write!(formatter, ": {cleanup}")?;
-        }
-        // The hint holds data, not a sentence: this renderer is the one place
-        // the operator-facing wording is produced, so the library `Display`
-        // and the CLI print the same text.
-        if let Some(RecoveryHint::JournalKept { reference }) = &self.recovery {
-            write!(formatter, "; {}", render_kept_journal(reference))?;
-        }
-        for warning in &self.warnings {
-            write!(formatter, "; note: {warning}")?;
-        }
-        Ok(())
-    }
+    pub warnings: Vec<RunWarning>,
 }
 
 impl<BackendError> std::error::Error for RunCancellation<BackendError>
@@ -114,7 +85,7 @@ mod tests {
         ));
         cancelled
             .warnings
-            .push(String::from("cache release failed"));
+            .push(RunWarning::from("cache release failed"));
 
         let rendered = cancelled.to_string();
 

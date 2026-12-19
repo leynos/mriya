@@ -14,9 +14,7 @@ use super::{
     InitWork,
     StepFailure,
     finish::{InitContext, finish_cancelled_after, finish_failure_after_volume},
-    take_cleanup_outcome,
-    take_completed,
-    teardown::{TeardownOutcome, TeardownScope},
+    teardown::{TeardownOutcome, TeardownScope, take_cleanup_outcome, take_completed},
 };
 use crate::{
     backend::{Backend, InstanceHandle},

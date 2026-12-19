@@ -11,6 +11,7 @@ mod claims;
 mod format_marker;
 mod journal;
 mod journal_failures;
+mod journal_recovery;
 mod owners;
 mod schema;
 use crate::{ownership::AllocationScope, test_helpers::mock_env};
@@ -221,5 +222,7 @@ pub(super) fn journal_in(dir: &JournalDir) -> Result<crate::recovery::RecoveryJo
     Dir::create_ambient_dir_all(dir.store.root(), ambient_authority())
         .map_err(|error| format!("the journal directory must be created: {error}"))?;
     let tag = AllocationTag::generate();
-    Ok(dir.store.handle(&tag, &crate::recovery::AmbientIdentity))
+    dir.store
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .map_err(|error| error.to_string())
 }

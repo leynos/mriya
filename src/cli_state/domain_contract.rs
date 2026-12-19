@@ -11,12 +11,13 @@
 const DOMAIN_ROOTS: [&str; 4] = ["init", "run", "cancel", "ownership"];
 
 /// Tokens that must not appear outside a test module.
-const FORBIDDEN: [(&str, &str); 5] = [
+const FORBIDDEN: [(&str, &str); 6] = [
     ("mriya ", "the CLI binary name"),
     ("SCW_", "a provider environment variable"),
     ("default_volume_id", "the configuration key"),
     ("std::process::exit", "the process-exit call"),
     ("Utf8PathBuf", "a path type"),
+    ("fn render_", "operator-text rendering"),
 ];
 
 /// Returns the offending tokens a single source line names, unless the
@@ -42,37 +43,6 @@ struct Scan {
     /// Offences found so far.
     offences: Vec<String>,
 }
-
-/// Sites still carrying adapter text or paths, each named with the reason
-/// it is tolerated.
-///
-/// This list exists because the typed-rendering migration is not finished:
-/// `InitError`, `RunCancelled` and `LedgerSink` still expose rendered
-/// operator text and journal paths. Every entry must shrink; adding one
-/// means new adapter coupling in a domain module. The owning work is the
-/// third-review "Domain Architecture" item.
-const ALLOWED: &[&str] = &[
-    // The init outcome module is the one place the init library renders
-    // operator remediation: it maps typed `InitRecovery` values onto the
-    // `mriya recover` guidance and the `default_volume_id` / environment
-    // names. Every other domain module carries typed reasons only.
-    "init/outcome/mod.rs",
-    // The cleanup-failure renderers turn typed recovery hints into the
-    // operator text the run error's Display shows. They are the adapter
-    // side of the split; the structs themselves hold `RecoveryHint`.
-    "run/error/cleanup_failure.rs",
-    // `mriya init` reports the configuration file it wrote, and the request
-    // carries the camino type AGENTS.md requires for paths, so the init
-    // module necessarily names a path type. The value flows to the operator
-    // and never decides provider behaviour.
-    "init/mod.rs",
-    // The helper that picks a cache volume reads the configured default so it
-    // can refuse a blank one; the identifier itself is a plain string and the
-    // module's environment access is already injected. This is the request
-    // surface, not rendering, and moving it is a separate change.
-    "init/helpers.rs",
-    "init/request.rs",
-];
 
 /// Reports every production line under `src/<module>` naming a forbidden
 /// token.
@@ -129,13 +99,6 @@ impl Scan {
 /// scan stops there. Comment lines are explainable prose, not a
 /// dependency, and are skipped.
 fn scan_source(path: &camino::Utf8Path, source: &str) -> Vec<String> {
-    let relative = path
-        .strip_prefix(camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR")))
-        .and_then(|stripped| stripped.strip_prefix("src"))
-        .unwrap_or(path);
-    let is_allowed = ALLOWED
-        .iter()
-        .any(|allowed| camino::Utf8Path::new(allowed) == relative);
     source
         .lines()
         .take_while(|line| !line.trim_start().starts_with("#[cfg(test)]"))
@@ -144,7 +107,6 @@ fn scan_source(path: &camino::Utf8Path, source: &str) -> Vec<String> {
         .flat_map(|(number, line)| {
             offences_in(line)
                 .into_iter()
-                .filter(move |_| !is_allowed)
                 .map(move |reason| format!("{path}:{number}: {reason}"))
         })
         .collect()
@@ -175,20 +137,6 @@ fn domain_modules_hold_no_adapter_text_or_paths() {
     );
 }
 
-/// Every allowed path names a real file, so the allowance cannot hide a
-/// file that was moved or deleted and leave the list stale.
-#[test]
-fn every_allowed_domain_file_exists() {
-    let root = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"));
-    for allowed in ALLOWED {
-        let path = root.join("src").join(allowed);
-        assert!(
-            path.exists(),
-            "the allowance names a missing file: {allowed}"
-        );
-    }
-}
-
 /// The scan catches a known offender, so an empty result means the tokens
 /// were absent rather than the scan broken.
 #[test]
@@ -205,5 +153,24 @@ fn the_scan_catches_a_planted_adapter_token() {
     assert!(
         offences_in("std::process::exit(1);").contains(&"the process-exit call"),
         "the process-exit call must be caught"
+    );
+    assert!(
+        offences_in("pub fn render_init_note() -> String").contains(&"operator-text rendering"),
+        "a domain-side operator renderer must be caught"
+    );
+}
+
+/// A domain module that starts rendering operator text fails the scan.
+#[test]
+fn a_domain_module_that_renders_operator_text_is_rejected() {
+    let source = concat!(
+        "pub fn render_init_note() -> String {\n",
+        "    String::from(\"run `mriya recover`\")\n",
+        "}\n"
+    );
+    let offences = scan_source(camino::Utf8Path::new("src/init/outcome/mod.rs"), source);
+    assert!(
+        !offences.is_empty(),
+        "a domain renderer must be rejected by the contract scan"
     );
 }

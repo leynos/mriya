@@ -136,16 +136,17 @@ impl JournalStore {
         // interleave between reading a claim's body and acting on it.
         let _serialization = ClaimSerialization::acquire(&dir, parent)?;
         match create_claim(&dir, &lock_name, identity) {
-            Ok((token, lock)) => Ok(confirmed_claim(
+            Ok(created) => Ok(confirmed_claim(
                 &dir,
                 &lock_name,
                 &lock_path,
-                (&token, lock),
+                (created.0.as_str(), created.1, created.2),
             )),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(CreateClaimError::AlreadyExists) => {
                 Self::reclaim_abandoned(&dir, &lock_name, &lock_path, identity)
             }
-            Err(error) => Err(JournalError::io(&lock_path, &error)),
+            Err(CreateClaimError::Io(error)) => Err(JournalError::io(&lock_path, &error)),
+            Err(CreateClaimError::Identity(error)) => Err(JournalError::Identity(error)),
         }
     }
 
@@ -195,7 +196,14 @@ mod body;
 mod lock;
 
 use body::{ClaimBody, ClaimOwner, read_claim, read_claim_body};
-use lock::{ClaimLock, ClaimSerialization, claim_lock_state, lock_claim_file, stale_beyond};
+use lock::{
+    ClaimFileLock,
+    ClaimLock,
+    ClaimSerialization,
+    claim_lock_state,
+    lock_claim_file,
+    stale_beyond,
+};
 
 /// Reports whether a claim's holder is proven gone.
 ///
@@ -242,17 +250,33 @@ fn create_claim_or_none(
     identity: &dyn IdentitySource,
 ) -> Result<Option<JournalClaim>, JournalError> {
     match create_claim(dir, lock_name, identity) {
-        Ok((token, lock)) => Ok(confirmed_claim(dir, lock_name, lock_path, (&token, lock))),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
-        Err(error) => Err(JournalError::io(lock_path, &error)),
+        Ok((token, file, file_lock)) => Ok(confirmed_claim(
+            dir,
+            lock_name,
+            lock_path,
+            (token.as_str(), file, file_lock),
+        )),
+        Err(CreateClaimError::AlreadyExists) => Ok(None),
+        Err(CreateClaimError::Io(error)) => Err(JournalError::io(lock_path, &error)),
+        Err(CreateClaimError::Identity(error)) => Err(JournalError::Identity(error)),
     }
+}
+
+/// Failure creating a claim file.
+enum CreateClaimError {
+    /// A claim file already exists beside the journal.
+    AlreadyExists,
+    /// The file could not be opened, locked, or written.
+    Io(io::Error),
+    /// The current process identity could not be read.
+    Identity(crate::recovery::IdentityReadError),
 }
 
 /// Creates the claim file, locks it, and records this process as its owner.
 ///
 /// Returns the unique token written to the file, which the caller verifies
-/// after creation. The token distinguishes two claimants even on a host where
-/// `ProcessIdentity::current` is `None`.
+/// after creation. The token distinguishes two claimants even if a host records
+/// no owner.
 ///
 /// The lock is recorded in the body so a later claimant can tell this build
 /// kept it from one written before the lock existed, and the locked handle is
@@ -261,7 +285,7 @@ fn create_claim(
     dir: &Dir,
     name: &str,
     identity: &dyn IdentitySource,
-) -> io::Result<(String, File)> {
+) -> Result<(String, File, ClaimFileLock), CreateClaimError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
@@ -270,21 +294,37 @@ fn create_claim(
     // kept so the exclusive lock stays held for the whole replay. A lock taken
     // on a dropped clone would be released by that close, which is why the
     // handle that holds the lock is the one stored on the claim.
-    let mut file = dir.open_with(name, &options)?;
-    lock_claim_file(&file)?;
-    let token = Uuid::new_v4().to_string();
+    let mut file = match dir.open_with(name, &options) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(CreateClaimError::AlreadyExists);
+        }
+        Err(error) => return Err(CreateClaimError::Io(error)),
+    };
+    let file_lock = lock_claim_file(&file).map_err(CreateClaimError::Io)?;
     let owner = ClaimOwner {
-        owner: identity.current(),
-        token: Some(token.clone()),
+        owner: match identity.current() {
+            Ok(owner) => Some(owner),
+            Err(crate::recovery::IdentityReadError::ProcUnavailable { .. }) => None,
+            Err(error) => return Err(CreateClaimError::Identity(error)),
+        },
+        token: Some(Uuid::new_v4().to_string()),
         locked: true,
     };
-    let rendered = serde_json::to_string(&owner)
-        .map_err(|error| io::Error::other(format!("the claim owner must serialize: {error}")))?;
-    file.write_all(rendered.as_bytes())?;
-    file.sync_all().map_err(|error| {
-        io::Error::other(format!("the claim owner could not be synced: {error}"))
+    let token = owner.token.clone().unwrap_or_default();
+    let rendered = serde_json::to_string(&owner).map_err(|error| {
+        CreateClaimError::Io(io::Error::other(format!(
+            "the claim owner must serialize: {error}"
+        )))
     })?;
-    Ok((token, file))
+    file.write_all(rendered.as_bytes())
+        .map_err(CreateClaimError::Io)?;
+    file.sync_all().map_err(|error| {
+        CreateClaimError::Io(io::Error::other(format!(
+            "the claim owner could not be synced: {error}"
+        )))
+    })?;
+    Ok((token, file, file_lock))
 }
 
 /// Returns the claim when the lock file still carries `token`.
@@ -296,7 +336,7 @@ fn confirmed_claim(
     dir: &Dir,
     lock_name: &str,
     lock_path: &Utf8Path,
-    (token, lock): (&str, File),
+    (token, lock, file_lock): (&str, File, ClaimFileLock),
 ) -> Option<JournalClaim> {
     let is_ours = read_claim(dir, lock_name)
         .and_then(|claim| claim.token)
@@ -309,6 +349,7 @@ fn confirmed_claim(
     Some(JournalClaim {
         path: lock_path.to_path_buf(),
         lock: Some(lock),
+        file_lock: Some(file_lock),
     })
 }
 
@@ -328,10 +369,17 @@ pub struct JournalClaim {
     /// handle releases the exclusive lock on every platform, and Windows may
     /// refuse to remove a file that is still open.
     lock: Option<File>,
+    /// Platform handle holding the exclusive lock.
+    ///
+    /// On Windows this is the converted handle that holds `LockFileEx`; on
+    /// Unix it is empty because `lock` holds the `flock`. It is dropped before
+    /// `lock` so both handles close before the claim file is removed.
+    file_lock: Option<ClaimFileLock>,
 }
 
 impl Drop for JournalClaim {
     fn drop(&mut self) {
+        self.file_lock = None;
         drop(self.lock.take());
         if let Ok(Some(dir)) = open_parent_if_present(&self.path)
             && let Ok(name) = file_name(&self.path)

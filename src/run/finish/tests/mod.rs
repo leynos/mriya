@@ -70,7 +70,7 @@ fn a_failure_with_residue_reports_the_cleanup_failure() {
         &ledger,
         RunFailureInputs {
             primary: RunError::Provision(FakeError),
-            warnings: vec![String::from("cache release failed")],
+            warnings: vec![RunWarning::Other(String::from("cache release failed"))],
         },
         &cancellation,
         CleanupOutcome::Failed(cleanup_failure()),
@@ -165,10 +165,11 @@ fn a_cancelled_run_keeps_a_racing_step_failure_as_a_note() {
         panic!("expected a cancellation, got {error:?}");
     };
     assert!(
-        cancelled
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("fake backend failure")),
+        cancelled.warnings.iter().any(|warning| matches!(
+            warning,
+            RunWarning::StepFailedDuringSignal { message }
+                if message.contains("fake backend failure")
+        )),
         "the racing failure must be reported: {:?}",
         cancelled.warnings
     );
@@ -213,7 +214,7 @@ fn a_cancelled_run_with_failed_cleanup_reports_both() {
         &ledger,
         CancelledContext {
             primary: None,
-            warnings: vec![String::from("cache release failed")],
+            warnings: vec![RunWarning::Other(String::from("cache release failed"))],
         },
         &cancellation,
         CleanupOutcome::Failed(cleanup_failure()),
@@ -242,7 +243,7 @@ fn a_successful_run_with_failed_cleanup_is_a_teardown_failure() {
         &ledger,
         RunCompletion {
             observed: observed(),
-            warnings: vec![String::from("cache release failed")],
+            warnings: vec![RunWarning::Other(String::from("cache release failed"))],
         },
         &cancellation,
         CleanupOutcome::Failed(cleanup_failure()),
@@ -263,7 +264,9 @@ fn a_successful_run_with_failed_cleanup_is_a_teardown_failure() {
         "the completed workload must be preserved"
     );
     assert!(
-        warnings.iter().any(|note| note == "cache release failed"),
+        warnings.iter().any(
+            |note| matches!(note, RunWarning::Other(message) if message == "cache release failed")
+        ),
         "the notes gathered before teardown must survive: {warnings:?}"
     );
     assert_eq!(
@@ -318,7 +321,7 @@ fn a_verified_cleanup_note_exposes_the_primary_failure_as_the_source() {
         &ledger,
         RunFailureInputs {
             primary: RunError::Provision(FakeError),
-            warnings: vec![String::from("cache release failed")],
+            warnings: vec![RunWarning::Other(String::from("cache release failed"))],
         },
         &cancellation,
         CleanupOutcome::Completed(CleanupReport::default()),

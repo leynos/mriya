@@ -232,3 +232,33 @@ fn a_volume_write_waits_for_the_cleanup_guard(
     }
     Ok(())
 }
+
+/// A held guard keeps the Windows lock file locked against another handle.
+///
+/// The probe uses a non-blocking standard lock, so it fails if
+/// `lock_exclusively` dropped the converted handle and released the lock
+/// immediately.
+#[cfg(windows)]
+#[rstest]
+fn a_held_windows_lock_rejects_another_handle(
+    config_dir: (TempDir, camino::Utf8PathBuf),
+) -> Result<(), String> {
+    let (_temp, config) = config_dir;
+    let guard = VolumeConfigLock::acquire(&config).map_err(|error| error.to_string())?;
+    let lock = lock_path(&config);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock.as_std_path())
+        .map_err(|error| format!("the lock file must open: {error}"))?;
+
+    match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Ok(()) => return Err(String::from("the held lock must reject another handle")),
+        Err(std::fs::TryLockError::Error(error)) => {
+            return Err(format!("the lock probe failed: {error}"));
+        }
+    }
+    drop(guard);
+    Ok(())
+}

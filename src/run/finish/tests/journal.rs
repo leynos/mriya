@@ -51,9 +51,10 @@ fn a_journal_that_cannot_be_removed_is_reported_as_a_warning() {
     .expect("verified cleanup succeeds");
 
     assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("could not remove the recovery journal")),
+        warnings.iter().any(|warning| matches!(
+            warning,
+            RunWarning::JournalRemovalFailed { message } if message.contains("read-only")
+        )),
         "{warnings:?}"
     );
 }
@@ -84,22 +85,16 @@ fn an_in_memory_unknown_outcome_says_no_journal_exists() {
     let RunError::Cleanup { failure } = error else {
         panic!("expected a cleanup failure, got {error:?}");
     };
-    let warning = failure
-        .warnings
-        .iter()
-        .find(|warning| warning.contains("outcome is unknown"))
-        .expect("the unknown outcome must be reported");
     assert!(
-        warning.contains("no recovery journal exists"),
-        "an in-memory ledger has no journal: {warning}"
-    );
-    assert!(
-        warning.contains(ledger.tag().as_str()),
-        "the warning must name the allocation tag: {warning}"
-    );
-    assert!(
-        !warning.contains("mriya recover"),
-        "an in-memory ledger cannot be replayed: {warning}"
+        failure.warnings.iter().any(|warning| matches!(
+            warning,
+            RunWarning::UnknownOutcome {
+                tag,
+                journal: None,
+            } if tag == ledger.tag().as_str()
+        )),
+        "the unknown outcome must name the allocation tag without a journal: {:?}",
+        failure.warnings
     );
 }
 
@@ -111,7 +106,9 @@ fn a_journal_backed_unknown_outcome_keeps_the_journal_and_says_where() {
         .expect("the sandbox path should be UTF-8");
     let store = crate::recovery::JournalStore::at_root(root);
     let tag = crate::ownership::AllocationTag::generate();
-    let journal = store.handle(&tag, &crate::recovery::AmbientIdentity);
+    let journal = store
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let ledger = ResourceLedger::with_tag(
         crate::ownership::AllocationScope::new("zone", "project"),
         tag,
@@ -138,18 +135,16 @@ fn a_journal_backed_unknown_outcome_keeps_the_journal_and_says_where() {
     let RunError::Cleanup { failure } = error else {
         panic!("expected a cleanup failure, got {error:?}");
     };
-    let warning = failure
-        .warnings
-        .iter()
-        .find(|warning| warning.contains("kept the recovery journal"))
-        .expect("the kept journal must be reported");
     assert!(
-        warning.contains(journal.path().as_str()),
-        "the warning must name the journal path: {warning}"
-    );
-    assert!(
-        warning.contains("mriya recover"),
-        "a journal-backed allocation can be replayed: {warning}"
+        failure.warnings.iter().any(|warning| matches!(
+            warning,
+            RunWarning::UnknownOutcome {
+                journal: Some(reference),
+                ..
+            } if reference.as_str() == journal.path().as_str()
+        )),
+        "the kept journal must be named: {:?}",
+        failure.warnings
     );
     assert!(
         journal.path().exists(),

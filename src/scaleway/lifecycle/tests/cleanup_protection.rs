@@ -23,7 +23,7 @@ use crate::{
         test_support::store_selecting,
     },
     ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
-    scaleway::{ScalewayBackend, cleanup_volumes::VolumeProtection},
+    scaleway::{ScalewayBackend, cleanup::cleanup_ledger_with, cleanup_volumes::VolumeProtection},
 };
 
 /// A detached Instances API volume the provider still reports.
@@ -75,7 +75,7 @@ async fn protected_cleanup(
     let stub = StubApi::start(replies).await?;
     backend.instance_api_base.clone_from(&stub.base_url);
     backend.block_api_base.clone_from(&stub.block_base_url);
-    let result = backend.cleanup_ledger_with(ledger, protection).await;
+    let result = cleanup_ledger_with(&backend, ledger, protection).await;
     Ok((result, stub.finish().await?))
 }
 

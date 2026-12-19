@@ -111,7 +111,7 @@ impl ScalewayBackend {
         handle: &InstanceHandle,
     ) -> Result<CreatedServer, ScalewayBackendError> {
         let url = self.instance_url(handle);
-        let response = checked_response(self.authenticated(super::HTTP_CLIENT.get(&url))).await?;
+        let response = checked_response(self.authenticated(self.http_client.get(&url))).await?;
         let result = response
             .json::<GetInstanceResponse>()
             .await
@@ -132,7 +132,7 @@ impl ScalewayBackend {
         let mut last_server = None;
         loop {
             let response = checked_response(
-                self.authenticated(super::HTTP_CLIENT.get(&url))
+                self.authenticated(self.http_client.get(&url))
                     .query(&[("servers", handle.id.as_str()), ("per_page", "1")])
                     .query(&[("page", page)]),
             )
@@ -158,7 +158,7 @@ impl ScalewayBackend {
         handle: &InstanceHandle,
     ) -> Result<(), ScalewayBackendError> {
         let url = self.instance_url(handle);
-        checked_response(self.authenticated(super::HTTP_CLIENT.delete(&url))).await?;
+        checked_response(self.authenticated(self.http_client.delete(&url))).await?;
         Ok(())
     }
 
@@ -173,7 +173,7 @@ impl ScalewayBackend {
     ) -> Result<(), ScalewayBackendError> {
         let url = format!("{}/action", self.instance_url(handle));
         checked_response(
-            self.authenticated(super::HTTP_CLIENT.post(&url))
+            self.authenticated(self.http_client.post(&url))
                 .json(&serde_json::json!({"action": action})),
         )
         .await?;

@@ -15,13 +15,57 @@ use crate::{
     sync::{RemoteCommandOutput, SyncError},
 };
 
+/// A non-fatal warning gathered before or during a run.
+///
+/// Warnings carry typed data or an opaque diagnostic string from the backend.
+/// The presentation layer renders the operator-facing wording.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RunWarning {
+    /// An allocation outcome is unknown; recovery must reconcile the tag.
+    UnknownOutcome {
+        /// Allocation tag recorded for the run.
+        tag: String,
+        /// Journal reference, when the ledger has a journal.
+        journal: Option<crate::ownership::JournalRef>,
+    },
+    /// Removing the recovery journal failed.
+    JournalRemovalFailed {
+        /// Human-readable removal failure.
+        message: String,
+    },
+    /// A preserved resource was detached and left in place.
+    Preserved {
+        /// Resource left detached.
+        resource: crate::ownership::ResourceRef,
+    },
+    /// A warning reported by ownership-aware cleanup.
+    Cleanup(String),
+    /// The cache volume could not be released before cleanup.
+    CacheRelease {
+        /// Mount path the unmount targeted.
+        mount_path: String,
+        /// Why the release failed.
+        detail: String,
+    },
+    /// A step failed while a signal was being handled.
+    StepFailedDuringSignal {
+        /// Rendered failure from the racing step.
+        message: String,
+    },
+    /// Any other warning carried as text.
+    Other(String),
+}
+
+impl From<String> for RunWarning {
+    fn from(message: String) -> Self { Self::Other(message) }
+}
+
+impl From<&str> for RunWarning {
+    fn from(message: &str) -> Self { Self::Other(message.to_owned()) }
+}
+
 mod cleanup_failure;
-pub use cleanup_failure::{
-    RunCleanupFailure,
-    render_interrupted_cleanup,
-    render_kept_journal,
-    render_unknown_outcome_recovery,
-};
+pub use cleanup_failure::RunCleanupFailure;
 
 /// Errors surfaced while performing a remote run.
 #[derive(Debug, Error)]
@@ -122,8 +166,8 @@ where
     /// a [`crate::cleanup::CleanupFailure`] rather than a backend error.
     #[error(
         "failed to destroy instance: {source}{status}{notes}",
-        status = teardown_status_note(completed.as_deref()),
-        notes = teardown_warnings_note(warnings)
+        status = crate::presentation::run::teardown_status_note(completed.as_deref()),
+        notes = crate::presentation::run::teardown_warnings_note(warnings)
     )]
     Teardown {
         /// The completed workload, when the teardown followed successful work.
@@ -137,7 +181,7 @@ where
         source: Box<dyn std::error::Error + Send + Sync>,
         /// Non-fatal notes gathered before and during teardown, such as a
         /// cache volume that could not be unmounted.
-        warnings: Vec<String>,
+        warnings: Vec<RunWarning>,
     },
     /// Raised when ownership-aware cleanup cannot verify its postconditions.
     ///
@@ -214,35 +258,7 @@ pub struct RunOutcome {
     /// Output of the remote command.
     pub output: RemoteCommandOutput,
     /// Non-fatal notes, such as a cache volume that could not be unmounted.
-    pub warnings: Vec<String>,
-}
-
-/// Describes the status a completed workload reported.
-///
-/// A teardown failure after a completed workload keeps the status visible even
-/// though the CLI exits 1. An absent status uses the same wording as
-/// `CliError::MissingExitCode`, so the two paths cannot describe the same
-/// condition differently.
-fn teardown_status_note(completed: Option<&ObservedRun>) -> String {
-    completed.map_or_else(String::new, |run| {
-        run.output.exit_code.map_or_else(
-            || String::from(" (remote command terminated without an exit status)"),
-            |code| format!(" (remote command exited with status {code})"),
-        )
-    })
-}
-
-/// Renders the non-fatal notes gathered before teardown failed.
-///
-/// The notes are appended rather than dropped so a cache volume that could not
-/// be unmounted, or a journal that could not be removed, still reaches the
-/// operator beside the teardown failure.
-fn teardown_warnings_note(warnings: &[String]) -> String {
-    warnings.iter().fold(String::new(), |mut note, warning| {
-        note.push_str("; note: ");
-        note.push_str(warning);
-        note
-    })
+    pub warnings: Vec<RunWarning>,
 }
 
 #[cfg(test)]
@@ -343,7 +359,7 @@ mod tests {
             recovery: None,
             interrupted: false,
             signal: None,
-            warnings: vec![String::from("preserved volume vol-1")],
+            warnings: vec![RunWarning::Other(String::from("preserved volume vol-1"))],
         };
 
         let rendered = failure.to_string();

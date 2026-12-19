@@ -22,6 +22,7 @@ use mriya::{
     ResourceRef,
     RunError,
     RunOrchestrator,
+    RunWarning,
     Signal,
     run::RunInputs,
     sync::{CommandOutput, CommandRunner, SyncError, Syncer},
@@ -101,10 +102,11 @@ fn a_signal_killed_sync_is_reported_as_cancelled(run_context_result: RunContextR
         "cleanup verified, so the cancellation must not carry a failure"
     );
     assert!(
-        cancelled
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("workspace sync failed")),
+        cancelled.warnings.iter().any(|warning| matches!(
+            warning,
+            RunWarning::StepFailedDuringSignal { message }
+                if message.contains("workspace sync failed")
+        )),
         "the killed sync must still be reported: {:?}",
         cancelled.warnings
     );
@@ -137,7 +139,9 @@ fn journal_ledger(
         .expect("the sandbox path should be UTF-8");
     let store = mriya::JournalStore::at_root(root);
     let tag = mriya::AllocationTag::generate();
-    let journal = store.handle(&tag, &mriya::recovery::AmbientIdentity);
+    let journal = store
+        .handle(&tag, &mriya::recovery::AmbientIdentity)
+        .expect("the identity is readable");
     let path = journal.path().to_path_buf();
     let ledger = ResourceLedger::with_tag(
         AllocationScope::new(
@@ -288,10 +292,13 @@ fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown(
         .expect("the run succeeds");
 
     assert!(
-        outcome
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("kept the recovery journal")),
+        outcome.warnings.iter().any(|warning| matches!(
+            warning,
+            RunWarning::UnknownOutcome {
+                journal: Some(_),
+                ..
+            }
+        )),
         "{:?}",
         outcome.warnings
     );

@@ -2,11 +2,14 @@
 
 use mriya::{
     CleanupFailure,
+    InitCancelState,
+    InitCancellation,
     RunCancellation,
     RunCleanupFailure,
     RunError,
     ScalewayBackendError,
     Signal,
+    init::InitRecovery,
 };
 use rstest::rstest;
 
@@ -45,7 +48,16 @@ fn cancelled_init(
     cleanup: Option<Box<CleanupFailure>>,
 ) -> InitError<ScalewayBackendError> {
     InitError::Cancelled {
-        message: String::from("interrupted"),
+        message: Box::new(InitCancellation::AfterCleanup {
+            signal,
+            state: InitCancelState::CleanedUp {
+                journal_kept: false,
+            },
+            retained: InitRecovery::RetainedBecauseFormatted {
+                volume_ids: Vec::new(),
+            },
+            warnings: Vec::new(),
+        }),
         signal,
         cleanup,
         recovery: None,

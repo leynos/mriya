@@ -6,7 +6,7 @@
 //! one `AfterVolume` shape, so a caller walking the chain finds the provider or
 //! configuration cause rather than only the rendered message.
 
-use super::{InitError, InitErrorKind};
+use super::{InitError, InitErrorKind, InitNote};
 use crate::{cleanup::CleanupFailure, ownership::ResourceLedger, volume::VolumeHandle};
 
 /// Wraps `primary` in the volume context `note`.
@@ -17,7 +17,7 @@ use crate::{cleanup::CleanupFailure, ownership::ResourceLedger, volume::VolumeHa
 pub(super) fn after_volume<BackendError>(
     primary: InitError<BackendError>,
     volume: &VolumeHandle,
-    note: String,
+    note: InitNote,
     cleanup: Option<CleanupFailure>,
 ) -> InitError<BackendError>
 where
@@ -49,7 +49,7 @@ impl VolumeContext {
     /// Wraps the context with the operator-facing `note`.
     fn wrap<BackendError>(
         self,
-        note: String,
+        note: InitNote,
         cleanup: Option<CleanupFailure>,
     ) -> InitError<BackendError>
     where
@@ -61,7 +61,7 @@ impl VolumeContext {
             cause: Some(self.cause),
             volume_id: self.volume_id,
             zone: self.zone,
-            note,
+            note: Box::new(note),
             cleanup: cleanup.map(Box::new),
         }
     }
@@ -75,7 +75,7 @@ impl VolumeContext {
 pub(super) fn after_unknown_volume<BackendError>(
     primary: BackendError,
     ledger: &ResourceLedger,
-    note: String,
+    note: InitNote,
     cleanup: Option<CleanupFailure>,
 ) -> InitError<BackendError>
 where
