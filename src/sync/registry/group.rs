@@ -56,30 +56,54 @@ pub(super) fn group_ownership_in(proc_dir: &Dir, pgid: u32) -> GroupOwnership {
         let Some(process_id) = numeric_name(name.as_str()) else {
             continue;
         };
-        let stat_path = format!("{process_id}/stat");
-        // A process that exited between the directory read and the stat read
-        // is gone, which proves nothing either way beyond its absence.
-        match proc_dir.read_to_string(stat_path.as_str()) {
-            Ok(stat) => match ProcessGroup::parse(&stat) {
-                Some(group) if group.pgid == pgid => {
-                    has_member = true;
-                    // A process whose own ID is the group ID is a leader, so
-                    // the ID was reaped and reused.
-                    if process_id == pgid {
-                        return GroupOwnership::Reused;
-                    }
-                }
-                Some(_) => {}
-                None => return GroupOwnership::Unreadable,
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return GroupOwnership::Unreadable,
+        match inspect_process(proc_dir, process_id, pgid) {
+            ProcessMembership::Unreadable => return GroupOwnership::Unreadable,
+            ProcessMembership::LeaderReused => return GroupOwnership::Reused,
+            ProcessMembership::Member => has_member = true,
+            ProcessMembership::Absent => {}
         }
     }
     if has_member {
         GroupOwnership::Ours
     } else {
         GroupOwnership::Empty
+    }
+}
+
+/// What one process-table entry established about its group membership.
+enum ProcessMembership {
+    /// The process is in `pgid` and its own ID is not the group ID.
+    Member,
+    /// The process holds the group ID itself, so that ID was reused.
+    LeaderReused,
+    /// The process is in another group, or exited during the scan.
+    Absent,
+    /// The entry could not be read or understood.
+    Unreadable,
+}
+
+/// Classifies one process-table entry against `pgid`.
+fn inspect_process(proc_dir: &Dir, process_id: u32, pgid: u32) -> ProcessMembership {
+    let stat_path = format!("{process_id}/stat");
+    // A process that exited between the directory read and the stat read is
+    // gone, which proves nothing either way beyond its absence.
+    let stat = match proc_dir.read_to_string(stat_path.as_str()) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return ProcessMembership::Absent,
+        Err(_) => return ProcessMembership::Unreadable,
+    };
+    let Some(group) = ProcessGroup::parse(&stat) else {
+        return ProcessMembership::Unreadable;
+    };
+    if group.pgid != pgid {
+        return ProcessMembership::Absent;
+    }
+    // A process whose own ID is the group ID is a leader, so the ID was
+    // reaped and reused.
+    if process_id == pgid {
+        ProcessMembership::LeaderReused
+    } else {
+        ProcessMembership::Member
     }
 }
 

@@ -40,6 +40,7 @@ fn populated_snapshot() -> LedgerSnapshot {
         pending_create: Some(PendingCreate::Volume),
         format_pending: true,
         format_pending_volume: Some(String::from("vol-1")),
+        reported_root_id: Some(String::from("vol-root")),
     }
 }
 

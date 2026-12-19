@@ -85,6 +85,45 @@ impl ResourceLedger {
         })
     }
 
+    /// Records every entry of `entries` together with the create-reported root
+    /// volume identifier, persisting them in one snapshot.
+    ///
+    /// The root identifier is create-time evidence: cleanup uses it to tell
+    /// the root the provider created with this run's server from a different
+    /// volume later occupying the same attachment slot. Recording both in one
+    /// snapshot means a crash cannot leave the allocation recorded without the
+    /// evidence that identifies its root.
+    ///
+    /// # Parameters
+    ///
+    /// - `entries`: the resources to upsert, each with its disposition.
+    /// - `reported_root_id`: the volume identifier the create response reported as the server's
+    ///   root, when it reported one.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal agree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Persist`] when the single journal write fails; all
+    /// entries and the root identifier are still present in memory.
+    pub fn record_creation_durable(
+        &self,
+        entries: Vec<(ResourceRef, Disposition)>,
+        reported_root_id: Option<&str>,
+    ) -> Result<(), LedgerError> {
+        let mut state = self.lock();
+        for (resource, disposition) in entries {
+            state.upsert(resource, disposition);
+        }
+        state.reported_root_id = reported_root_id.map(str::to_owned);
+        let snapshot = state.snapshot();
+        self.persist(&snapshot).map_err(|err| LedgerError::Persist {
+            message: err.message,
+        })
+    }
+
     /// Changes the disposition recorded for an already-recorded resource.
     ///
     /// # Errors

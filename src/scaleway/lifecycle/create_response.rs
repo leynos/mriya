@@ -16,6 +16,7 @@ use crate::{
     scaleway::lifecycle::{
         create::{CreateServerResponse, CreatedServer},
         models::Presence,
+        records::persist_created_server,
         server_id::{created_server_id, is_usable_server_id},
     },
 };
@@ -143,7 +144,9 @@ impl ScalewayBackend {
     ) -> ScalewayBackendError {
         let zone = recovery.request.zone.clone();
         let id = server.id.clone();
-        if let Err(error) = self.record_created_server(server, recovery.ledger).await {
+        let scope_zone = recovery.ledger.scope().zone;
+        let root = self.created_root(&scope_zone, server).await;
+        if let Err(error) = persist_created_server(server, &scope_zone, root, recovery.ledger) {
             return recovered_unknown(
                 recovery.ledger,
                 &zone,

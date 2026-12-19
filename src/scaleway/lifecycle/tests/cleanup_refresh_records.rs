@@ -13,24 +13,34 @@ use rstest::rstest;
 
 use super::{
     backend_fixture,
-    cleanup_flow::{NO_SERVERS, NO_VOLUMES, cleanup_with, ledger_with},
+    cleanup_flow::{NO_SERVERS, NO_VOLUMES, cleanup_with},
     http_stub::Reply,
 };
 use crate::{
-    ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
+    ownership::{
+        AllocationScope,
+        AllocationTag,
+        Disposition,
+        ResourceKind,
+        ResourceLedger,
+        ResourceRef,
+    },
     scaleway::ScalewayBackend,
 };
+
+/// Allocation tag the server-only ledger uses; the server fixtures carry it.
+const LEDGER_TAG: &str = "mriya-alloc-refresh";
 
 /// A server whose response omits the attachment map entirely.
 const SERVER_WITHOUT_MAP: &str = concat!(
     r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":[],"allowed_actions":[]}}"#,
+    r#""tags":["mriya-alloc-refresh"],"allowed_actions":[]}}"#,
 );
 
 /// The same server refreshed, now reporting an unrecorded boot volume.
 const SERVER_WITH_UNRECORDED_ROOT: &str = concat!(
     r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":[],"allowed_actions":[],"volumes":{"#,
+    r#""tags":["mriya-alloc-refresh"],"allowed_actions":[],"volumes":{"#,
     r#""0":{"id":"vol-new","volume_type":"l_ssd","zone":"zone"}}}}"#,
 );
 
@@ -40,13 +50,24 @@ const NEW_ROOT_VOLUME: &str = r#"{"volume":{"id":"vol-new","volume_type":"l_ssd"
 /// The refreshed boot volume whose response omits `volume_type`.
 const SERVER_WITH_UNTYPED_ROOT: &str = concat!(
     r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":[],"allowed_actions":[],"volumes":{"#,
+    r#""tags":["mriya-alloc-refresh"],"allowed_actions":[],"volumes":{"#,
     r#""0":{"id":"vol-new","zone":"zone"}}}}"#,
 );
 
 /// A ledger owning only the server, as a crash before the root record leaves.
+///
+/// Its tag matches the server fixtures, so the refresh's unrecorded root is
+/// reconciled by the allocation tag when the root entry was lost.
 fn server_only_ledger() -> ResourceLedger {
-    ledger_with(&[(ResourceRef::server("srv-1", "zone"), Disposition::Owned)])
+    let ledger = ResourceLedger::with_tag(
+        AllocationScope::new("zone", "proj"),
+        AllocationTag::parse(LEDGER_TAG).expect("the fixture tag is valid"),
+        None,
+    );
+    ledger
+        .record(ResourceRef::server("srv-1", "zone"), Disposition::Owned)
+        .expect("the in-memory ledger persists");
+    ledger
 }
 
 /// Scenario: the presence read omits the map and the refresh reports the root.

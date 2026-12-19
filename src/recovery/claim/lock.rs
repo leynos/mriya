@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use camino::Utf8Path;
 #[cfg(unix)]
 use cap_std::fs_utf8::OpenOptionsExt as _;
-use cap_std::fs_utf8::{Dir, OpenOptions};
+use cap_std::fs_utf8::{Dir, File, OpenOptions};
 
 use super::super::JournalError;
 
@@ -36,14 +36,62 @@ pub(super) fn claim_lock_state(dir: &Dir, name: &str) -> ClaimLock {
     let Ok(file) = dir.open(name) else {
         return ClaimLock::Unavailable;
     };
-    // The lock is taken on the capability handle itself, so it stays inside
-    // the filesystem policy, and the non-blocking form distinguishes a held
-    // lock from an unavailable one.
-    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+    probe_exclusive_lock(&file)
+}
+
+/// Attempts a non-blocking exclusive lock on an open handle.
+///
+/// Unix takes the lock on the capability handle itself, so it stays inside the
+/// filesystem policy, and the non-blocking form distinguishes a held lock from
+/// an unavailable one.
+#[cfg(unix)]
+fn probe_exclusive_lock(file: &File) -> ClaimLock {
+    match rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => ClaimLock::Free,
         Err(error) if error == rustix::io::Errno::WOULDBLOCK => ClaimLock::Held,
         Err(_) => ClaimLock::Unavailable,
     }
+}
+
+/// Attempts a non-blocking exclusive lock on an open handle for Windows.
+///
+/// There is no `flock` on Windows; the standard library's non-blocking
+/// exclusive lock is `LockFileEx` there. A clone is converted so the caller's
+/// capability handle still owns the file, and the lock belongs to the
+/// underlying file object rather than to the converted handle.
+#[cfg(windows)]
+fn probe_exclusive_lock(file: &File) -> ClaimLock {
+    let Ok(owned) = file.try_clone().map(|clone| clone.into_std()) else {
+        return ClaimLock::Unavailable;
+    };
+    match owned.try_lock() {
+        Ok(()) => ClaimLock::Free,
+        Err(std::fs::TryLockError::WouldBlock) => ClaimLock::Held,
+        Err(std::fs::TryLockError::Error(_)) => ClaimLock::Unavailable,
+    }
+}
+
+/// Locks a claim file for the whole replay.
+///
+/// The caller keeps `file` alive as long as the claim is held: the lock
+/// belongs to the underlying file object, so a lock taken on a clone stays
+/// held while that file object remains open.
+pub(super) fn lock_claim_file(file: &File) -> std::io::Result<()> { lock_exclusively(file) }
+
+/// Takes the exclusive platform lock on `file` for Unix.
+#[cfg(unix)]
+fn lock_exclusively(file: &File) -> std::io::Result<()> {
+    rustix::fs::flock(file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|error| std::io::Error::other(format!("the claim could not be locked: {error}")))
+}
+
+/// Takes the exclusive platform lock on `file` for Windows.
+#[cfg(windows)]
+fn lock_exclusively(file: &File) -> std::io::Result<()> {
+    file.try_clone()
+        .and_then(|clone| Ok(clone.into_std()))
+        .and_then(|owned| owned.lock())
+        .map_err(|error| std::io::Error::other(format!("the claim could not be locked: {error}")))
 }
 
 /// Reports whether the claim file's modification time is older than `window`.
@@ -91,11 +139,9 @@ impl ClaimSerialization {
         let file = dir
             .open_with(CLAIM_SERIALIZATION_FILE, &options)
             .map_err(|error| JournalError::io(&path, &error))?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).map_err(|error| {
-            JournalError::Io {
-                path: path.clone(),
-                message: error.to_string(),
-            }
+        lock_claim_file(&file).map_err(|error| JournalError::Io {
+            path: path.clone(),
+            message: error.to_string(),
         })?;
         Ok(Self { _file: file })
     }

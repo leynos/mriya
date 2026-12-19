@@ -89,6 +89,7 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
         pending_create: None,
         format_pending: false,
         format_pending_volume: None,
+        reported_root_id: None,
         // A process id the kernel has no start time for cannot be alive.
         owner: Some(crate::recovery::ProcessIdentity {
             pid: u32::MAX,

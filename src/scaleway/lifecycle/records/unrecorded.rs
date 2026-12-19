@@ -26,7 +26,9 @@ use crate::{
         StorageFamily,
         VolumeRole,
         classify_unrecorded_ip,
+        classify_unrecorded_root_without_id,
         classify_unrecorded_volume,
+        is_proven_allocation_root,
     },
     scaleway::{
         ScalewayBackend,
@@ -45,6 +47,8 @@ struct AttachedVolume<'a> {
     zone: &'a str,
     /// Index the volume is attached at; `"0"` is the boot volume.
     index: &'a str,
+    /// Whether the refreshed server still carries this run's allocation tag.
+    server_carries_tag: bool,
 }
 
 /// Why recording a refreshed server's allocation could not be completed.
@@ -76,8 +80,12 @@ impl ScalewayBackend {
     /// address at creation does not establish ownership of every address
     /// attached later.
     ///
-    /// An unrecorded *volume* stays `Borrowed`, because it may be a user's,
-    /// attached after mriya read the server.
+    /// An unrecorded *volume* is owned only when create-time evidence proves
+    /// it is this run's allocation root; every other unrecorded volume is
+    /// `Borrowed`, because it may be a user's, attached after mriya read the
+    /// server. A volume matching a recorded create-reported root identifier is
+    /// owned even when its own entry was lost; a journal without that evidence
+    /// falls back to the allocation tag on the server.
     ///
     /// # Errors
     ///
@@ -95,11 +103,12 @@ impl ScalewayBackend {
 
     /// Records every volume the ledger has not seen.
     ///
-    /// Index `"0"` is the boot volume created with the server, so a journal
-    /// that lost the root entry — for example a crash between recording the
-    /// server and its root — still treats it as owned and deletes it. Any
-    /// other unrecorded volume stays borrowed: it may have been attached by
-    /// the user after Mriya read the server.
+    /// A volume that matches the create-reported root identifier this run
+    /// recorded is owned even when its own entry was lost. A journal without
+    /// that evidence falls back to the allocation-tag rule: the volume at
+    /// index `"0"` of a server still carrying this run's tag is the root the
+    /// provider created with it. Any other unrecorded volume stays borrowed:
+    /// it may have been attached by the user after Mriya read the server.
     async fn record_unrecorded_volumes(
         &self,
         server: &ServerModel,
@@ -112,6 +121,7 @@ impl ScalewayBackend {
             return Ok(());
         };
         let zone = ledger.scope().zone;
+        let server_carries_tag = server.has_tag(ledger.tag().as_str());
         for (index, volume) in volumes {
             self.record_unrecorded_volume(
                 ledger,
@@ -119,6 +129,7 @@ impl ScalewayBackend {
                     volume,
                     zone: &zone,
                     index,
+                    server_carries_tag,
                 },
             )
             .await?;
@@ -126,13 +137,17 @@ impl ScalewayBackend {
         Ok(())
     }
 
-    /// Records one unrecorded volume with the disposition its index implies.
+    /// Records one unrecorded volume with the disposition the domain policy
+    /// returns.
     ///
-    /// The root at index `"0"` is owned, and every other attachment is
-    /// borrowed. Both are recorded under the API family that owns them, which
-    /// is resolved first: an omitted `volume_type` is not evidence that the
-    /// Instances API owns the volume, and a record under the wrong family
-    /// would later delete or verify through an API that cannot see it.
+    /// When the ledger recorded the root identifier the create response
+    /// reported, ownership requires that same identifier, so a different
+    /// volume placed in slot `"0"` later is borrowed. A journal without that
+    /// create-time evidence falls back to the allocation-tag rule. Both paths
+    /// resolve the API family that owns the volume first: an omitted
+    /// `volume_type` is not evidence that the Instances API owns the volume,
+    /// and a record under the wrong family would later delete or verify
+    /// through an API that cannot see it.
     ///
     /// An unresolved family is an error for every attachment, so the caller
     /// stops before acting on the server. Not recording the volume would leave
@@ -147,19 +162,27 @@ impl ScalewayBackend {
             volume,
             zone,
             index,
+            server_carries_tag,
         } = attached;
         if recorded_volume(ledger, &volume.id).is_some() {
             return Ok(());
         }
-        // The adapter supplies the provider facts — which slot the volume
-        // occupies and whether it is the allocation's root — and the domain
-        // policy decides the disposition.
+        // The adapter supplies the provider facts — the attachment slot, the
+        // create-reported root identifier, and whether the server carries this
+        // run's tag — and the domain policy decides the disposition.
         let role = volume_role(index);
-        let is_root = role == VolumeRole::AllocationRoot;
+        let disposition = ledger.reported_root_id().map_or_else(
+            || classify_unrecorded_root_without_id(role, server_carries_tag),
+            |reported_root_id| {
+                classify_unrecorded_volume(
+                    role,
+                    is_proven_allocation_root(role, Some(reported_root_id.as_str()), &volume.id),
+                )
+            },
+        );
         let family = self.volume_family(zone, volume).await?;
         let resource = ResourceRef::new(volume_kind(family), volume.id.as_str(), zone)
             .with_storage_family(family);
-        let disposition = classify_unrecorded_volume(role, is_root);
         ledger
             .record_durable(resource, disposition)
             .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))

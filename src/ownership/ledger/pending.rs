@@ -50,6 +50,11 @@ impl ResourceLedger {
     #[must_use]
     pub fn pending_create(&self) -> Option<PendingCreate> { self.lock().pending_create }
 
+    /// Returns the volume identifier the run's create response reported as the
+    /// server's root, when one was recorded.
+    #[must_use]
+    pub fn reported_root_id(&self) -> Option<String> { self.lock().reported_root_id.clone() }
+
     /// Records that formatting `volume_id` may start.
     ///
     /// The identifier is stored beside the marker so recovery promotes exactly

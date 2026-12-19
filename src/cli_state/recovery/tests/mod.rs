@@ -160,6 +160,7 @@ fn write_journal_owned(
         pending_create: None,
         format_pending: false,
         format_pending_volume: None,
+        reported_root_id: None,
         owner,
     };
     let path = store.journal_path(&tag);

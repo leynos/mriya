@@ -195,7 +195,7 @@ mod body;
 mod lock;
 
 use body::{ClaimBody, ClaimOwner, read_claim, read_claim_body};
-use lock::{ClaimLock, ClaimSerialization, claim_lock_state, stale_beyond};
+use lock::{ClaimLock, ClaimSerialization, claim_lock_state, lock_claim_file, stale_beyond};
 
 /// Reports whether a claim's holder is proven gone.
 ///
@@ -271,8 +271,7 @@ fn create_claim(
     // on a dropped clone would be released by that close, which is why the
     // handle that holds the lock is the one stored on the claim.
     let mut file = dir.open_with(name, &options)?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-        .map_err(|error| io::Error::other(format!("the claim could not be locked: {error}")))?;
+    lock_claim_file(&file)?;
     let token = Uuid::new_v4().to_string();
     let owner = ClaimOwner {
         owner: identity.current(),
