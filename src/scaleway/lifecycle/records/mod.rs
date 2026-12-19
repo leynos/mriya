@@ -6,8 +6,10 @@
 //! seen as borrowed, so an attachment mriya did not create is detached and
 //! preserved rather than deleted.
 
+pub(in crate::scaleway) mod persist;
 pub(in crate::scaleway) mod unrecorded;
 
+pub(in crate::scaleway) use persist::{CreatedRoot, persist_created_server};
 use thiserror::Error;
 pub(in crate::scaleway) use unrecorded::{ClassifyError, is_confirmed_owned};
 
@@ -126,68 +128,35 @@ pub(in crate::scaleway) fn recorded_volume(
 }
 
 impl ScalewayBackend {
-    /// Records everything a create response reports as owned.
+    /// Resolves the root volume a create response reported.
     ///
-    /// This runs as soon as the server exists, before user-data, cache
-    /// attachment, or power-on can fail, so a crash at any later point leaves a
-    /// journal that names the server, its root volume, and its routed address.
-    /// The whole allocation is upserted and persisted in one snapshot, so a
-    /// journal write failure still leaves every identifier in memory.
-    ///
-    /// The root volume's family decides which API must later delete it. It comes
-    /// from the type the response reports; when that is missing or unrecognized,
-    /// the Block Storage API is asked, and an identifier it does not know belongs
-    /// to the Instances API. When neither answers, the server and address are
-    /// still recorded and the caller reports the root as unresolved rather than
-    /// guessing an API that may not own it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RecordCreateError::Persist`] when the single journal write fails,
-    /// after marking the outcome unknown, or
-    /// [`RecordCreateError::UnresolvedRootFamily`] when the root volume cannot be
-    /// placed under either API.
-    pub(in crate::scaleway) async fn record_created_server(
+    /// The provider query is kept here so the caller performs it explicitly;
+    /// persistence runs separately through [`persist_created_server`], which
+    /// makes no provider request. An unresolved family is returned as data
+    /// rather than an error so the persistence step can still record the
+    /// server, its address, and the reported root identifier before reporting
+    /// the unresolved root.
+    pub(in crate::scaleway) async fn created_root(
         &self,
+        zone: &str,
         server: &CreatedServer,
-        ledger: &ResourceLedger,
-    ) -> Result<(), RecordCreateError> {
-        let zone = ledger.scope().zone;
-        let mut entries = vec![(ResourceRef::server(&server.id, &zone), Disposition::Owned)];
-        let mut root_failure = None;
-        if let Ok(Some((_index, volume))) = server.boot_volume()
-            && !volume.id.trim().is_empty()
-        {
-            match self.root_storage_family(&zone, &volume).await {
-                Ok(family) => entries.push((
-                    ResourceRef::new(volume_kind(family), volume.id.as_str(), &zone)
-                        .with_storage_family(family),
-                    Disposition::Owned,
-                )),
-                Err(reason) => root_failure = Some((volume.id.clone(), reason)),
-            }
+    ) -> CreatedRoot {
+        let Ok(Some((_index, volume))) = server.boot_volume() else {
+            return CreatedRoot::Absent;
+        };
+        if volume.id.trim().is_empty() {
+            return CreatedRoot::Absent;
         }
-        if let Some(ip) = server.public_ip.as_ref()
-            && let Some(id) = ip.id.as_deref()
-        {
-            // The create requested a routed dynamic address, so a dynamic address
-            // the response reports was allocated for this run. A statically
-            // reported address is preserved exactly as classify_unrecorded would.
-            let is_dynamic = ip.dynamic.unwrap_or(true);
-            entries.push((
-                ResourceRef::public_ip(id, &zone, is_dynamic),
-                classify_unrecorded_ip(is_dynamic, true),
-            ));
+        match self.root_storage_family(zone, &volume).await {
+            Ok(family) => CreatedRoot::Resolved {
+                volume_id: volume.id.clone(),
+                family,
+            },
+            Err(reason) => CreatedRoot::Unresolved {
+                volume_id: volume.id.clone(),
+                reason,
+            },
         }
-        ledger.record_all_durable(entries).map_err(|error| {
-            // The marker keeps recovery looking for the tag; a failed second
-            // write is a warning beside the primary failure.
-            ledger.mark_outcome_unknown_tolerant();
-            RecordCreateError::Persist(error)
-        })?;
-        root_failure.map_or(Ok(()), |(volume_id, reason)| {
-            Err(RecordCreateError::UnresolvedRootFamily { volume_id, reason })
-        })
     }
 }
 
@@ -366,8 +335,9 @@ impl ScalewayBackend {
         ledger: &ResourceLedger,
     ) -> Result<(), ClassifyError> {
         let entries = self.creation_entries(server, ledger).await?;
+        let reported_root_id = server.root_volume().map(|root| root.id.as_str());
         ledger
-            .record_all_durable(entries)
+            .record_creation_durable(entries, reported_root_id)
             .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))
     }
 }

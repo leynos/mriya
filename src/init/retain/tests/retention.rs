@@ -8,6 +8,7 @@ use rstest::rstest;
 use super::{
     CleanupMode,
     FakeBackend,
+    FakeError,
     FakeWriter,
     ledger_with_owned_volume,
     orchestrator,
@@ -17,8 +18,9 @@ use super::{
 use crate::{
     Cancellation,
     cancel::{CancelHandle, Signal},
-    init::finish::InitContext,
+    init::{InitError, InitOrchestrator, InitOutcome, finish::InitContext},
     ownership::{AllocationTag, Disposition, LedgerSink, ResourceKind, ResourceLedger},
+    test_support::ScriptedRunner,
 };
 
 /// Journal sink that accepts the first snapshot and refuses every later one.
@@ -165,6 +167,143 @@ impl RetentionCase {
     }
 }
 
+/// The observed outcome of one retention run, with the fakes to assert on.
+struct RetentionRun {
+    /// The scripted case that was run.
+    case: RetentionCase,
+    /// Backend the orchestrator called for cleanup.
+    backend: FakeBackend,
+    /// Configuration writer the orchestrator called for the retained ID.
+    writer: FakeWriter,
+    /// Ledger the run used.
+    ledger: ResourceLedger,
+    /// Temporary directory holding the unpersistable journal, when one was used.
+    journal_guard: Option<tempfile::TempDir>,
+    /// What `finish_success` returned.
+    result: Result<InitOutcome, InitError<FakeError>>,
+}
+
+impl RetentionRun {
+    /// Runs one scripted retention case end to end.
+    async fn start(case: RetentionCase) -> Self {
+        let backend = FakeBackend::new(case.cleanup_mode());
+        let writer = FakeWriter::new(case.writer_fails());
+        let orchestrator = orchestrator(backend.clone(), writer.clone());
+        let request = request();
+        // The unpersistable cases need a journal that exists but refuses the
+        // retention write, so the test can assert whether it survives.
+        let (journal_guard, ledger) = if case.is_unpersistable() {
+            let (guard, ledger) = ledger_with_unpromotable_journal();
+            (Some(guard), ledger)
+        } else {
+            (None, ledger_with_owned_volume(None))
+        };
+        let (handle, cancellation) = case.cancellation();
+        let context = InitContext {
+            request: &request,
+            ledger: &ledger,
+            cancellation: &cancellation,
+        };
+        let result = run_finish(orchestrator, case, handle, &context).await;
+        Self {
+            case,
+            backend,
+            writer,
+            ledger,
+            journal_guard,
+            result,
+        }
+    }
+
+    /// Asserts the run's outcome, writes, cleanup call, and journal policy.
+    fn assert_outcome(&self, expected_fragments: Option<&[&str]>) {
+        match expected_fragments {
+            Some(fragments) => self.assert_failure(fragments),
+            None => self.assert_success(),
+        }
+        assert_eq!(self.writer.write_attempts(), self.case.expected_writes());
+        assert_eq!(self.backend.cleanup_calls(), 1);
+        self.assert_journal_policy();
+    }
+
+    /// Asserts the run reported a failure naming every expected fragment.
+    fn assert_failure(&self, fragments: &[&str]) {
+        let error = self
+            .result
+            .as_ref()
+            .expect_err("this case must report a failure");
+        let rendered = error.to_string();
+        for fragment in fragments {
+            assert!(
+                rendered.contains(fragment),
+                "`{fragment}` must appear in: {rendered}"
+            );
+        }
+        assert_eq!(
+            rendered.matches("vol-1 is retained").count(),
+            1,
+            "the retained note must appear exactly once: {rendered}"
+        );
+    }
+
+    /// Asserts the run succeeded and the ledger marks the volume retained.
+    fn assert_success(&self) {
+        let outcome = self.result.as_ref().expect("retention must succeed");
+        assert_eq!(outcome.volume_id, "vol-1");
+        assert_eq!(
+            self.ledger
+                .find(ResourceKind::InstanceVolume, "vol-1")
+                .map(|entry| entry.disposition),
+            Some(Disposition::Retained)
+        );
+    }
+
+    /// Checks the journal survives whenever unresolved helpers still need it.
+    ///
+    /// The journal is the only durable record of unresolved helpers, so it
+    /// must survive whenever the promotion could not be persisted and cleanup
+    /// did not verify. This is the finding's guard: a regression that clears
+    /// the journal here fails on the missing file.
+    fn assert_journal_policy(&self) {
+        if self.journal_guard.is_none() || !self.case.helpers_unresolved() {
+            return;
+        }
+        assert!(
+            self.ledger
+                .journal_path()
+                .is_some_and(|reference| camino::Utf8Path::new(reference.as_str()).exists()),
+            "the journal must be kept while helper cleanup is unresolved"
+        );
+    }
+}
+
+/// Drives `finish_success`, sending an interrupt for a cancelled cleanup.
+async fn run_finish(
+    orchestrator: InitOrchestrator<FakeBackend, ScriptedRunner, FakeWriter>,
+    case: RetentionCase,
+    handle: Option<CancelHandle>,
+    context: &InitContext<'_>,
+) -> Result<InitOutcome, InitError<FakeError>> {
+    // An interrupted cleanup only stops on a second signal, so a helper thread
+    // sends one shortly after cleanup has started waiting. The first signal is
+    // already in place, so the select's baseline is the count it observes on
+    // its first poll; the second pushes it higher.
+    let canceller = handle
+        .filter(|_| matches!(case.cleanup_mode(), CleanupMode::Pending))
+        .map(|signal_handle| {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                signal_handle.cancel(Signal::Terminate);
+            })
+        });
+    let volume_handle = volume();
+    let result = orchestrator.finish_success(context, &volume_handle).await;
+    if let Some(thread) = canceller {
+        thread.join().expect("the canceller thread should finish");
+    }
+    result
+}
+
 #[rstest]
 #[case::success(RetentionCase::Success, None::<&[&str]>)]
 #[case::failed_cleanup(
@@ -210,85 +349,6 @@ async fn retention_reports_the_outcome_and_keeps_the_volume(
     #[case] case: RetentionCase,
     #[case] expected_fragments: Option<&[&str]>,
 ) {
-    let backend = FakeBackend::new(case.cleanup_mode());
-    let writer = FakeWriter::new(case.writer_fails());
-    let orchestrator = orchestrator(backend.clone(), writer.clone());
-    let request = request();
-    // The unpersistable cases need a journal that exists but refuses the
-    // retention write, so the test can assert whether it survives.
-    let journal_guard = case
-        .is_unpersistable()
-        .then(ledger_with_unpromotable_journal);
-    let ledger = journal_guard.as_ref().map_or_else(
-        || ledger_with_owned_volume(None),
-        |(_, ledger)| ledger.clone(),
-    );
-    let (handle, cancellation) = case.cancellation();
-    let context = InitContext {
-        request: &request,
-        ledger: &ledger,
-        cancellation: &cancellation,
-    };
-
-    let volume_handle = volume();
-    let result = match handle {
-        // An interrupted cleanup only stops on a second signal, so a helper
-        // thread sends one shortly after cleanup has started waiting. The
-        // first signal is already in place, so the select's baseline is the
-        // count it observes on its first poll; the second pushes it higher.
-        Some(signal_handle) if matches!(case.cleanup_mode(), CleanupMode::Pending) => {
-            let canceller = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                signal_handle.cancel(Signal::Terminate);
-            });
-            let interrupted = orchestrator.finish_success(&context, &volume_handle).await;
-            canceller
-                .join()
-                .expect("the canceller thread should finish");
-            interrupted
-        }
-        _ => orchestrator.finish_success(&context, &volume_handle).await,
-    };
-
-    if let Some(fragments) = expected_fragments {
-        let error = result.expect_err("this case must report a failure");
-        let rendered = error.to_string();
-        for fragment in fragments {
-            assert!(
-                rendered.contains(fragment),
-                "`{fragment}` must appear in: {rendered}"
-            );
-        }
-        assert_eq!(
-            rendered.matches("vol-1 is retained").count(),
-            1,
-            "the retained note must appear exactly once: {rendered}"
-        );
-    } else {
-        let outcome = result.expect("retention must succeed");
-        assert_eq!(outcome.volume_id, "vol-1");
-        assert_eq!(
-            ledger
-                .find(ResourceKind::InstanceVolume, "vol-1")
-                .map(|entry| entry.disposition),
-            Some(Disposition::Retained)
-        );
-    }
-    assert_eq!(writer.write_attempts(), case.expected_writes());
-    assert_eq!(backend.cleanup_calls(), 1);
-
-    // The journal is the only durable record of unresolved helpers, so it must
-    // survive whenever the promotion could not be persisted and cleanup did not
-    // verify. This is the finding's guard: a regression that clears the journal
-    // here fails on the missing file.
-    if let Some((_, _ledger)) = journal_guard.as_ref()
-        && case.helpers_unresolved()
-    {
-        assert!(
-            ledger
-                .journal_path()
-                .is_some_and(|reference| camino::Utf8Path::new(reference.as_str()).exists()),
-            "the journal must be kept while helper cleanup is unresolved"
-        );
-    }
+    let run = RetentionRun::start(case).await;
+    run.assert_outcome(expected_fragments);
 }

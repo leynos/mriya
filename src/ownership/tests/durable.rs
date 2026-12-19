@@ -83,6 +83,7 @@ fn restore_snapshot_reports_a_failed_persist(scope: AllocationScope) {
         pending_create: None,
         format_pending: true,
         format_pending_volume: None,
+        reported_root_id: None,
     };
 
     let error = ledger
@@ -146,6 +147,7 @@ fn restore_snapshot_tolerant_collects_the_persist_failure(scope: AllocationScope
         pending_create: None,
         format_pending: false,
         format_pending_volume: None,
+        reported_root_id: None,
     };
 
     ledger.restore_snapshot_tolerant(snapshot);

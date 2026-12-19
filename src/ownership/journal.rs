@@ -63,4 +63,12 @@ pub struct LedgerSnapshot {
     /// stays absent in journals written before it existed; those carry
     /// [`LedgerSnapshot::format_pending`] alone.
     pub format_pending_volume: Option<String>,
+    /// Volume identifier this run's create response reported as the server's
+    /// root, when one was reported.
+    ///
+    /// Cleanup uses this create-time evidence to tell the run's own root from
+    /// a different volume that later occupies the same attachment slot. A
+    /// journal written before this field existed carries `None`, and cleanup
+    /// falls back to reconciliation by the run's allocation tag.
+    pub reported_root_id: Option<String>,
 }

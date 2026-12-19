@@ -66,6 +66,7 @@ fn write_journal(base: &Utf8Path) -> mriya::RecoveryJournal {
         pending_create: None,
         format_pending: false,
         format_pending_volume: None,
+        reported_root_id: None,
     };
     journal
         .persist(&snapshot)
@@ -140,6 +141,7 @@ fn write_journal_in(store: &JournalStore) -> mriya::RecoveryJournal {
         pending_create: None,
         format_pending: false,
         format_pending_volume: None,
+        reported_root_id: None,
     };
     journal
         .persist(&snapshot)

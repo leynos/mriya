@@ -102,6 +102,11 @@ async fn a_detach_that_finds_the_server_gone_still_verifies_absence(
             Disposition::Retained,
         ),
     ]);
+    // The create response reported `vol-root` as the server's root, so the
+    // untagged server's unrecorded root is still proven owned and deleted.
+    ledger
+        .record_creation_durable(Vec::new(), Some("vol-root"))
+        .expect("the in-memory ledger persists");
     let replies = vec![
         Reply::new(200, SERVER_WITH_CACHE),
         Reply::new(200, SERVER_WITH_CACHE),

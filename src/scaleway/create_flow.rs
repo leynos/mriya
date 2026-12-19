@@ -18,7 +18,7 @@ use crate::{
         CreatedServer,
         ResolvedBoot,
         ShutdownOutcome,
-        records::RecordCreateError,
+        records::{RecordCreateError, persist_created_server},
     },
 };
 
@@ -99,10 +99,13 @@ impl ScalewayBackend {
             .await?;
 
         // The server is billing from this point, so record it before any step
-        // that can fail. The in-flight marker is dropped only once the create's
+        // that can fail. The caller resolves the root's family through the
+        // explicit provider query; persistence itself performs no provider
+        // request. The in-flight marker is dropped only once the create's
         // resources are durable.
-        self.record_created_server(&server, ledger)
-            .await
+        let zone = ledger.scope().zone;
+        let root = self.created_root(&zone, &server).await;
+        persist_created_server(&server, &zone, root, ledger)
             .map_err(|error| record_failure(error, request, ledger))?;
         settle_create(ledger);
 

@@ -96,6 +96,7 @@ proptest! {
             pending_create: None,
             format_pending: false,
             format_pending_volume: None,
+            reported_root_id: None,
         };
 
         ledger

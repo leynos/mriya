@@ -28,7 +28,9 @@ use crate::{
 };
 
 /// A fresh in-memory ledger scoped to `zone`/`proj`.
-fn ledger() -> ResourceLedger { ResourceLedger::in_memory(AllocationScope::new("zone", "proj")) }
+pub(super) fn ledger() -> ResourceLedger {
+    ResourceLedger::in_memory(AllocationScope::new("zone", "proj"))
+}
 
 /// Decodes a server model from `json`.
 pub(super) fn server(json: &str) -> ServerModel {
@@ -41,39 +43,12 @@ fn volume(json: &str) -> VolumeModel {
 }
 
 /// A server whose root is at index `"0"` and a user volume at index `"1"`.
-fn server_with_two_volumes() -> ServerModel {
+pub(super) fn server_with_two_volumes() -> ServerModel {
     server(concat!(
         r#"{"id":"srv-1","zone":"zone","project":"proj","volumes":{"#,
         r#""0":{"id":"root","volume_type":"l_ssd","zone":"zone"},"#,
         r#""1":{"id":"user","volume_type":"l_ssd","zone":"zone"}}}"#,
     ))
-}
-
-#[rstest]
-#[tokio::test]
-async fn an_unrecorded_root_is_owned_and_other_volumes_are_borrowed(
-    backend_fixture: ScalewayBackend,
-) {
-    let ledger = ledger();
-    let server = server_with_two_volumes();
-
-    backend_fixture
-        .classify_unrecorded(&server, &ledger)
-        .await
-        .expect("the in-memory journal accepts the records");
-
-    assert_eq!(
-        ledger
-            .find(ResourceKind::InstanceVolume, "root")
-            .map(|entry| entry.disposition),
-        Some(Disposition::Owned)
-    );
-    assert_eq!(
-        ledger
-            .find(ResourceKind::InstanceVolume, "user")
-            .map(|entry| entry.disposition),
-        Some(Disposition::Borrowed)
-    );
 }
 
 #[rstest]
@@ -160,6 +135,11 @@ async fn a_server_creation_records_its_server_root_and_addresses(backend_fixture
         Some(Disposition::Owned)
     );
     assert!(ledger.find(ResourceKind::PublicIp, "ip-1").is_some());
+    assert_eq!(
+        ledger.reported_root_id().as_deref(),
+        Some("root"),
+        "the reconciled root must be recorded as create-time evidence"
+    );
 }
 
 #[rstest]

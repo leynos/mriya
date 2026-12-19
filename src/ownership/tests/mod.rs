@@ -228,6 +228,7 @@ fn restore_snapshot_restores_entries_and_flags(scope: AllocationScope) {
         pending_create: Some(super::PendingCreate::Volume),
         format_pending: true,
         format_pending_volume: Some(String::from("vol-1")),
+        reported_root_id: Some(String::from("vol-1")),
     };
 
     ledger

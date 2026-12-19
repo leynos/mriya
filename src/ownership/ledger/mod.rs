@@ -53,6 +53,8 @@ pub(super) struct LedgerState {
     format_pending: bool,
     /// Identifier of the cache volume whose formatting may have started.
     format_pending_volume: Option<String>,
+    /// Volume identifier the run's create response reported as the root.
+    reported_root_id: Option<String>,
 }
 
 impl LedgerState {
@@ -80,6 +82,7 @@ impl LedgerState {
             pending_create: self.pending_create,
             format_pending: self.format_pending,
             format_pending_volume: self.format_pending_volume.clone(),
+            reported_root_id: self.reported_root_id.clone(),
         }
     }
 }
@@ -136,6 +139,7 @@ impl ResourceLedger {
                 pending_create: None,
                 format_pending: false,
                 format_pending_volume: None,
+                reported_root_id: None,
             })),
             sink,
         }
@@ -250,6 +254,7 @@ impl ResourceLedger {
         state.pending_create = restored.pending_create;
         state.format_pending = restored.format_pending;
         state.format_pending_volume = restored.format_pending_volume;
+        state.reported_root_id = restored.reported_root_id;
         let snapshot = state.snapshot();
         self.persist(&snapshot)
     }

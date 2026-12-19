@@ -98,6 +98,12 @@ pub struct JournalRecord {
     /// recorded instance volume.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format_pending_volume: Option<String>,
+    /// Volume identifier the run's create response reported as the root.
+    ///
+    /// Absent in journals written before the field existed; cleanup then falls
+    /// back to reconciliation by the run's allocation tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_root_id: Option<String>,
     /// Process that owns this journal, when it could be identified.
     ///
     /// Recovery refuses to clean a journal whose owner is still running: a live
@@ -124,6 +130,7 @@ impl JournalRecord {
             pending_create: snapshot.pending_create,
             format_pending: snapshot.format_pending,
             format_pending_volume: snapshot.format_pending_volume.clone(),
+            reported_root_id: snapshot.reported_root_id.clone(),
             owner: None,
         }
     }
@@ -140,6 +147,7 @@ impl JournalRecord {
             pending_create,
             format_pending,
             format_pending_volume,
+            reported_root_id,
             ..
         } = self;
         LedgerSnapshot {
@@ -150,6 +158,7 @@ impl JournalRecord {
             pending_create,
             format_pending,
             format_pending_volume,
+            reported_root_id,
         }
     }
 }
