@@ -4,151 +4,20 @@
 //! the command can recognize its own refusal. A workload's own output must
 //! never be reinterpreted as a cache setup failure.
 
-use std::{
-    ffi::OsString,
-    sync::{Arc, Mutex},
-};
-
 use rstest::rstest;
 
 use super::{
     super::*,
     fixtures::{base_config, networking},
+    guard_echo::{
+        EchoOutcome,
+        GUARD_STARTED_PREFIX,
+        GUARD_TOKEN_ID_LEN,
+        GUARD_TOKEN_PREFIX,
+        TokenEchoRunner,
+    },
 };
 use crate::test_support::ScriptedRunner;
-
-/// The length of the simple UUID suffix in a guard token.
-const GUARD_TOKEN_ID_LEN: usize = 32;
-/// Prefix the guard uses for its per-invocation refusal token.
-const GUARD_TOKEN_PREFIX: &str = "MRIYA_CACHE_GUARD=refused:";
-/// Prefix the guard uses for its started marker.
-const GUARD_STARTED_PREFIX: &str = "MRIYA_CACHE_GUARD=started:";
-
-/// The outcome the echo runner imitates.
-#[derive(Clone, Copy, Debug)]
-enum EchoOutcome {
-    /// The guard refused before the workload started.
-    GuardRefusal,
-    /// The guard started the workload, which exited with this status.
-    Workload(i32),
-    /// A workload that echoes the session's started marker on both streams.
-    WorkloadEchoingStarted(i32),
-    /// The guard refused after SSH logged the sent command containing both
-    /// marker literals.
-    GuardRefusalEchoingCommand,
-}
-
-impl EchoOutcome {
-    /// Returns the exit status the simulated remote command reports.
-    const fn status(self) -> i32 {
-        match self {
-            Self::GuardRefusal | Self::GuardRefusalEchoingCommand => {
-                super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS
-            }
-            Self::Workload(status) | Self::WorkloadEchoingStarted(status) => status,
-        }
-    }
-
-    /// Reports whether the guard's started marker precedes the workload output.
-    const fn is_started(self) -> bool {
-        matches!(self, Self::Workload(_) | Self::WorkloadEchoingStarted(_))
-    }
-
-    /// Reports whether the workload echoes the started marker on both streams.
-    const fn echoes_started(self) -> bool { matches!(self, Self::WorkloadEchoingStarted(_)) }
-
-    /// Reports whether SSH debug output echoes the sent command before refusal.
-    const fn echoes_command(self) -> bool { matches!(self, Self::GuardRefusalEchoingCommand) }
-}
-
-/// A runner that echoes the command's markers and reports a configured status.
-///
-/// It imitates both the verified-cache guard refusing to start and a workload
-/// that copies the session token out of its command line and prints it after
-/// the guard has started.
-#[derive(Clone, Debug)]
-struct TokenEchoRunner {
-    /// Token observed in the last command, including its UUID suffix.
-    token: Arc<Mutex<Option<String>>>,
-    /// Complete remote command observed in the last call.
-    command: Arc<Mutex<Option<String>>>,
-    /// Outcome the runner imitates.
-    outcome: EchoOutcome,
-}
-
-impl TokenEchoRunner {
-    /// Builds an echo runner with no observed token yet.
-    fn new(outcome: EchoOutcome) -> Self {
-        Self {
-            token: Arc::new(Mutex::new(None)),
-            command: Arc::new(Mutex::new(None)),
-            outcome,
-        }
-    }
-
-    /// Returns the token captured from the command, if one was run.
-    fn token(&self) -> String {
-        self.token
-            .lock()
-            .expect("the token capture should not be poisoned")
-            .clone()
-            .expect("the command must have carried a token")
-    }
-
-    /// Returns the complete remote command observed in the last call.
-    fn command(&self) -> String {
-        self.command
-            .lock()
-            .expect("the command capture should not be poisoned")
-            .clone()
-            .expect("a command must have been run")
-    }
-}
-
-impl CommandRunner for TokenEchoRunner {
-    fn run(&self, _program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        let command = args
-            .last()
-            .map_or_else(String::new, |arg| arg.to_string_lossy().into_owned());
-        let token = extract_marker(&command, GUARD_TOKEN_PREFIX);
-        let started = extract_marker(&command, GUARD_STARTED_PREFIX);
-        *self
-            .token
-            .lock()
-            .expect("the token capture should not be poisoned") = Some(token.clone());
-        *self
-            .command
-            .lock()
-            .expect("the command capture should not be poisoned") = Some(command.clone());
-        let (stdout, stderr) = if !self.outcome.is_started() {
-            let stderr = if self.outcome.echoes_command() {
-                format!("debug1: Sending command: {command}\n{token}")
-            } else {
-                token
-            };
-            (String::new(), stderr)
-        } else if self.outcome.echoes_started() {
-            (format!("{started}\n"), format!("{started}\n{started}\n"))
-        } else {
-            (String::new(), format!("{started}\n{token}"))
-        };
-        Ok(CommandOutput {
-            code: Some(self.outcome.status()),
-            stdout,
-            stderr,
-        })
-    }
-}
-
-/// Extracts the complete per-invocation marker with `prefix` from `command`.
-fn extract_marker(command: &str, prefix: &str) -> String {
-    let suffix = command
-        .split(prefix)
-        .nth(1)
-        .expect("the guard preamble must embed the requested marker");
-    let id: String = suffix.chars().take_while(char::is_ascii_hexdigit).collect();
-    format!("{prefix}{id}")
-}
 
 /// A required-cache routing for a run whose cache was verified at `/dev/sdb`.
 fn required_routing() -> CacheRouting {
@@ -237,6 +106,60 @@ fn ssh_debug_command_does_not_hide_a_guard_refusal(
     assert!(
         matches!(err, SyncError::CacheSetup { ref message } if message.contains(&expected)),
         "the refusal must carry the token {expected}; unexpected error: {err}"
+    );
+}
+
+/// A refusal remains a cache setup failure when an SSH startup file writes
+/// stderr without a trailing newline before the guard runs.
+#[rstest]
+fn ssh_rc_unterminated_stderr_does_not_hide_a_guard_refusal(
+    base_config: SyncConfig,
+    networking: crate::backend::InstanceNetworking,
+) {
+    let runner = TokenEchoRunner::new(EchoOutcome::GuardRefusalAfterUnterminatedStderr);
+    let syncer = syncer_without_identity(base_config, runner.clone());
+    let routing = required_routing();
+    let call = CachedRemoteCommand {
+        command: "cargo test",
+        routing: &routing,
+    };
+    let result = syncer.run_remote_with_cache_env(&networking, &call, &mockable::DefaultEnv);
+    let expected = runner.token();
+    let err = result.expect_err("a framed refusal must not become a workload status");
+    assert!(
+        matches!(err, SyncError::CacheSetup { ref message } if message.contains(&expected)),
+        "the refusal must carry the token {expected}; unexpected error: {err}"
+    );
+}
+
+/// The started marker survives an unterminated SSH startup stderr record, so
+/// a workload that prints the refusal token and exits 125 keeps its status.
+#[rstest]
+fn ssh_rc_unterminated_stderr_does_not_hide_the_started_marker(
+    base_config: SyncConfig,
+    networking: crate::backend::InstanceNetworking,
+) {
+    let (result, expected) = run_with_token_echo(
+        base_config,
+        &networking,
+        EchoOutcome::WorkloadPrintingRefusalAfterUnterminatedStderr(
+            super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS,
+        ),
+        "printf '%s' \"$0\"",
+    );
+    let output = result.expect("the started guard must keep the workload status");
+    assert_eq!(
+        output.exit_code,
+        Some(super::super::remote_command::CACHE_GUARD_REFUSAL_STATUS),
+        "the workload status must survive an unterminated SSH stderr prefix"
+    );
+    assert!(
+        output.stderr.contains(&expected),
+        "the workload's refusal-marker copy must survive: {output:?}"
+    );
+    assert!(
+        !output.stderr.contains(GUARD_STARTED_PREFIX),
+        "the guard's started marker must still be stripped: {output:?}"
     );
 }
 

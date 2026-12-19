@@ -231,6 +231,13 @@ fn build_remote_command_fails_closed_for_a_required_cache(base_config: SyncConfi
         command.contains("MRIYA_CACHE_GUARD=started:"),
         "the guard must report that it started the workload, got: {command}"
     );
+    assert_eq!(
+        command
+            .matches(super::super::remote_command::GUARD_MARKER_PRINTF)
+            .count(),
+        2,
+        "both markers must start on fresh lines, got: {command}"
+    );
 }
 
 #[rstest]

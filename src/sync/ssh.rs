@@ -83,11 +83,12 @@ impl<'a> SshCall<'a> {
 
 /// Reports whether `text` contains `marker` as a complete protocol line.
 ///
-/// The guard writes its markers with `printf '%s\n'`, so the line consists of
-/// the marker alone. OpenSSH diagnostics can include the sent command (and
-/// therefore the marker literals) inside a prefixed log line; matching only a
-/// complete line keeps those diagnostics from proving that the workload ran or
-/// that the guard refused.
+/// The guard writes its markers with `printf '\n%s\n'`, starting each marker
+/// on a fresh line even after unterminated SSH startup stderr, so the line
+/// consists of the marker alone. OpenSSH diagnostics can include the sent
+/// command (and therefore the marker literals) inside a prefixed log line;
+/// matching only a complete line keeps those diagnostics from proving that the
+/// workload ran or that the guard refused.
 fn has_protocol_line(text: &str, marker: &str) -> bool { text.lines().any(|line| line == marker) }
 
 /// Returns the guard's diagnostic when `output` is a refused cache setup.

@@ -32,10 +32,11 @@ const CHILD_ENV: &str = "MRIYA_GUARD_STREAMING_CHILD";
 /// marker echoing.
 ///
 /// It reads the started marker from the last argument (the remote command),
-/// writes it to the marker file, prints it once as the guard's protocol line,
-/// then emits workload output with the same marker on both streams. The
-/// protocol line must be hidden from forwarded stderr while the workload copy
-/// must survive.
+/// writes it to the marker file, emits an unterminated SSH startup warning,
+/// prints the marker once as the guard's fresh-line protocol record, then
+/// emits workload output with the same marker on both streams. The protocol
+/// line must be hidden from forwarded stderr while the warning and workload
+/// copy survive.
 const FAKE_SSH_SCRIPT: &str = concat!(
     "#!/bin/sh\n",
     "last=\n",
@@ -44,7 +45,8 @@ const FAKE_SSH_SCRIPT: &str = concat!(
     "'s/.*\\(MRIYA_CACHE_GUARD=started:[0-9a-f][0-9a-f]*\\).*/\\1/p' | head -n 1)\n",
     "[ -n \"$marker\" ] || exit 3\n",
     "printf '%s\\n' \"$marker\" >> \"$MRIYA_GUARD_STREAMING_MARKER_FILE\"\n",
-    "printf '%s\\n' \"$marker\" >&2\n",
+    "printf 'notice: ssh rc banner' >&2\n",
+    "printf '\\n%s\\n' \"$marker\" >&2\n",
     "printf 'workload-out\\n'\n",
     "printf 'workload-err\\n' >&2\n",
     "printf '%s\\n' \"$marker\" >&2\n",

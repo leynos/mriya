@@ -8,6 +8,7 @@ mod cache_guard;
 mod config;
 pub(super) mod fixtures;
 mod guard;
+mod guard_echo;
 #[cfg(unix)]
 mod guard_streaming;
 #[cfg(unix)]

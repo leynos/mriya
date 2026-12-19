@@ -478,6 +478,25 @@ updates.
   `make test-workflow-contracts` (127 cases), `make markdownlint`, `make nixie`
   and `cs delta origin/main --include-metadata` pass; live Scaleway persistence
   and migration remain unverified against real resources.
+- [x] 2026-12-19: Both assessments on head `07b70c0` found one remaining
+  guard-framing defect: an SSH startup file such as `~/.ssh/rc` can write to
+  standard error without a trailing newline, joining the guard's refusal or
+  started marker onto a prefixed line so complete-line recognition misses it.
+  Both markers now use `printf '\n%s\n'`, placing each protocol record on a
+  fresh line even after unterminated startup output while keeping only the
+  literal `\n` escape in the sent command, so OpenSSH DEBUG command lines still
+  cannot match a complete protocol line. Regression tests cover an unterminated
+  stderr prefix before a real refusal (still `SyncError::CacheSetup`) and
+  before the started marker with a workload printing the refusal token and
+  exiting 125 (still a workload status); the command test requires both markers
+  to use fresh-line framing, and the streaming child-process test emits an
+  unterminated startup warning before the framed protocol line and still hides
+  only the protocol marker. On the repaired candidate, `make check-fmt`,
+  `make lint` (rustdoc, Clippy and Whitaker), `make test` (1,598 nextest tests
+  plus doctests), `make test-workflow-contracts` (127 cases),
+  `make markdownlint`, `make nixie` and
+  `cs delta origin/main --include-metadata` pass; live Scaleway persistence and
+  migration remain unverified against real resources.
 
 ## Surprises & discoveries
 
@@ -1403,3 +1422,31 @@ Whitaker), `make test` (1,596 nextest tests plus doctests),
 and `cs delta origin/main --include-metadata` pass; the hosted macOS contract
 runs in the `macos-config-tests` job, and live Scaleway persistence and
 migration remain unverified against real resources.
+
+Revision 53 (19 December 2026) records the repair from the assessments of head
+`07b70c0` and base `d2bd6b5`. Both assessments found that guard protocol
+markers could be joined to an unterminated stderr record from an SSH startup
+file such as `~/.ssh/rc`. The refusal marker was printed without a leading
+newline, and `has_protocol_line` recognized only a complete line. If
+`~/.ssh/rc` wrote `notice:` without a newline, a real refusal exited 125 but
+the classifier returned a workload result even though the workload never ran;
+the same prefix could hide the started marker and make a workload that printed
+the refusal marker and exited 125 look like a cache setup failure. Both markers
+now use `printf '\n%s\n'` (`GUARD_MARKER_PRINTF`), so each protocol record
+begins on a fresh line regardless of preceding output. The sent command
+contains only the literal two-character `\n` escape, so OpenSSH DEBUG command
+lines still cannot match a complete protocol line. The refusal diagnostic
+remains on the following line. Regression tests in `src/sync/tests/guard.rs`
+supply an unterminated SSH stderr prefix before a real refusal and require
+`SyncError::CacheSetup`, and supply the same prefix before the started marker
+with a workload printing the refusal token and exiting 125 and require the
+workload status; the command test requires both markers to use fresh-line
+framing, and the streaming child-process test emits an unterminated startup
+warning before the framed protocol line while still hiding only the first
+protocol marker. The developer guide describes the fresh-line framing and the
+startup-stderr boundary. On the repaired candidate, `make check-fmt`,
+`make lint` (rustdoc, Clippy and Whitaker), `make test` (1,598 nextest tests
+plus doctests), `make test-workflow-contracts` (127 cases), `make markdownlint`,
+`make nixie` and `cs delta origin/main --include-metadata` pass; the hosted
+macOS contract runs in the `macos-config-tests` job, and live Scaleway
+persistence and migration remain unverified against real resources.

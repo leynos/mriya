@@ -20,6 +20,15 @@ use super::{
 /// mistaken for a guard refusal.
 pub(super) const CACHE_GUARD_REFUSAL_STATUS: i32 = 125;
 
+/// Format string the guard uses to print protocol markers on fresh lines.
+///
+/// The leading newline keeps a marker on its own line even when an SSH
+/// startup file such as `~/.ssh/rc` writes to standard error without a
+/// trailing newline. The sent command carries the literal two-character
+/// `\n` escape, so OpenSSH diagnostics that quote the command cannot match
+/// the marker as a complete protocol line.
+pub(super) const GUARD_MARKER_PRINTF: &str = "printf '\\n%s\\n' ";
+
 /// Builds the per-invocation token the verified-cache guard prints when it
 /// refuses to run a workload.
 ///
@@ -111,7 +120,7 @@ fn cache_routing_preamble(
     }
     if matches!(routing, CacheRouting::Required { .. }) {
         let marker = escape(guard_token.started_marker().into());
-        preamble.push_str("printf '%s\\n' ");
+        preamble.push_str(GUARD_MARKER_PRINTF);
         preamble.push_str(&marker);
         preamble.push_str(" >&2; ");
     }
@@ -138,10 +147,11 @@ fn mount_guard(
         )),
         CacheRouting::Required { device } => {
             let escaped_device = escape(device.as_str().into());
-            // The marker is printed on a line of its own so the classifier can
-            // require a complete protocol record. SSH diagnostics may include
-            // the sent command (and thus both marker literals) on a prefixed
-            // line; only the guard's own output is an exact marker line.
+            // The marker starts on a fresh line so the classifier can require
+            // a complete protocol record even after unterminated SSH startup
+            // stderr. SSH diagnostics may include the sent command (and thus
+            // both marker literals) on a prefixed line; only the guard's own
+            // output is an exact marker line.
             let marker = escape(guard_token.refusal_marker().into());
             let diagnostic = escape(
                 format!(
@@ -152,10 +162,11 @@ fn mount_guard(
             Some(format!(
                 concat!(
                     "if [ \"$(findmnt -no SOURCE --mountpoint {mount} 2>/dev/null)\" != {device} ]; then ",
-                    "printf '%s\\n' {marker} >&2; printf '%s\\n' {diagnostic} >&2; exit {status}; fi; "
+                    "{marker_printf}{marker} >&2; printf '%s\\n' {diagnostic} >&2; exit {status}; fi; "
                 ),
                 mount = escaped_mount,
                 device = escaped_device,
+                marker_printf = GUARD_MARKER_PRINTF,
                 marker = marker,
                 diagnostic = diagnostic,
                 status = CACHE_GUARD_REFUSAL_STATUS,
