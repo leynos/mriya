@@ -120,7 +120,7 @@ fn persist_then_load_round_trips_and_restricts_permissions(
         .store
         .load(journal.path())
         .expect("the journal must load");
-    assert_eq!(record.allocation, tag);
+    assert_eq!(AllocationTag::from(record.allocation), tag);
     assert_eq!(record.entries.len(), 1);
 
     #[cfg(unix)]
@@ -181,7 +181,7 @@ fn a_second_persist_replaces_the_first(journal_dir: JournalDir, scope: Allocatio
     assert_eq!(record.entries.len(), 1);
     assert_eq!(
         record.entries.first().map(|entry| entry.disposition),
-        Some(Disposition::Retained)
+        Some(crate::recovery::JournalDisposition::Retained)
     );
 }
 
@@ -390,6 +390,6 @@ fn a_recovered_ledger_preloads_and_re_persists_the_record(
         .expect("the rewritten journal must load");
     assert_eq!(
         reloaded.entries.first().map(|entry| entry.disposition),
-        Some(Disposition::Retained)
+        Some(crate::recovery::JournalDisposition::Retained)
     );
 }

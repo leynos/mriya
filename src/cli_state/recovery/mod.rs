@@ -284,7 +284,7 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
                 "the journal could not be opened",
             )));
         };
-        let tag = record.allocation.clone();
+        let tag: AllocationTag = record.allocation.clone().into();
         let ledger = match record.restore_ledger(sink) {
             Ok(ledger) => ledger,
             Err(error) => {

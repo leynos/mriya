@@ -82,8 +82,8 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
         .handle(&tag, &crate::recovery::AmbientIdentity);
     let record = crate::recovery::JournalRecord {
         version: crate::recovery::JOURNAL_VERSION,
-        allocation: tag,
-        scope,
+        allocation: tag.into(),
+        scope: scope.into(),
         entries: Vec::new(),
         outcome_unknown: false,
         pending_create: None,
