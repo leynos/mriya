@@ -121,7 +121,7 @@ fn an_unopenable_target_is_refused_without_writing() {
             }
         })
         .expect("the existing target should be removed if present");
-    dir.symlink("mriya.toml", &dir, "mriya.toml")
+    dir.symlink("mriya.toml", "mriya.toml")
         .expect("the self-symlink should be created");
 
     let attempt = fixture.store.write_volume_id(
