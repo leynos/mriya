@@ -8,6 +8,7 @@ use std::fmt::{self, Write as _};
 
 use crate::{
     ownership::JournalRef,
+    presentation::cleanup::render_cleanup_failure,
     run::{ObservedRun, RunCancellation, RunCleanupFailure, RunWarning},
     sync::RemoteCommandOutput,
 };
@@ -124,7 +125,7 @@ where
         return render_interrupted_cleanup();
     }
     if let Some(error) = failure.cleanup.as_ref() {
-        return format!("cleanup failed: {error}");
+        return render_cleanup_failure(error);
     }
     if failure.cleanup_verified {
         return String::from("cleanup verified every postcondition");

@@ -20,6 +20,14 @@ use crate::ownership::{LedgerPersistError, PendingCreate};
 impl ResourceLedger {
     /// Records that `pending` is about to be sent to the provider.
     ///
+    /// # Parameters
+    ///
+    /// - `pending`: the provider kind whose create request is about to start.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal record the in-flight request.
+    ///
     /// # Errors
     ///
     /// Returns [`LedgerPersistError`] when the journal cannot record the
@@ -34,6 +42,10 @@ impl ResourceLedger {
 
     /// Clears the in-flight create after its outcome was recorded.
     ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal no longer carry the marker.
+    ///
     /// # Errors
     ///
     /// Returns [`LedgerPersistError`] when the updated journal cannot be
@@ -47,11 +59,20 @@ impl ResourceLedger {
     }
 
     /// Returns the create request that may still be in flight.
+    ///
+    /// # Returns
+    ///
+    /// The pending provider kind, or `None` when no create is marked.
     #[must_use]
     pub fn pending_create(&self) -> Option<PendingCreate> { self.lock().pending_create }
 
     /// Returns the volume identifier the run's create response reported as the
     /// server's root, when one was recorded.
+    ///
+    /// # Returns
+    ///
+    /// The recorded root identifier, or `None` when no create response
+    /// reported one.
     #[must_use]
     pub fn reported_root_id(&self) -> Option<String> { self.lock().reported_root_id.clone() }
 
@@ -65,6 +86,10 @@ impl ResourceLedger {
     /// # Parameters
     ///
     /// - `volume_id`: provider identifier of the cache volume about to be formatted.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal record the marker and identifier.
     ///
     /// # Errors
     ///
@@ -83,6 +108,10 @@ impl ResourceLedger {
     }
 
     /// Clears the formatting marker and its volume identifier.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal no longer carry either value.
     ///
     /// # Errors
     ///
@@ -105,6 +134,10 @@ impl ResourceLedger {
     /// so this returns `true` while [`ResourceLedger::format_pending_volume`]
     /// returns `None`; recovery then falls back to the first recorded instance
     /// volume, the ordering those journals relied on.
+    ///
+    /// # Returns
+    ///
+    /// `true` when formatting may have started, `false` otherwise.
     #[must_use]
     pub fn has_format_pending(&self) -> bool { self.lock().format_pending }
 
@@ -119,6 +152,64 @@ impl ResourceLedger {
     #[must_use]
     pub fn format_pending_volume(&self) -> Option<String> {
         self.lock().format_pending_volume.clone()
+    }
+
+    /// Persists that `volume_id`'s attachment request may still commit.
+    ///
+    /// Call before sending the attachment PATCH so a timeout, crash, or lost
+    /// response leaves the uncertainty durable. The in-memory marker is
+    /// rolled back if the journal write fails, so the caller must not send the
+    /// PATCH.
+    ///
+    /// # Parameters
+    ///
+    /// - `volume_id`: cache volume whose attachment is about to be requested.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal record the uncertainty.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerPersistError`] when the marker cannot be persisted; the
+    /// previous marker is restored.
+    pub fn mark_attachment_uncertain(&self, volume_id: &str) -> Result<(), LedgerPersistError> {
+        let mut state = self.lock();
+        let previous = state.attachment_uncertain.clone();
+        state.attachment_uncertain = Some(volume_id.to_owned());
+        self.persist_or_restore(&mut state, |guarded| {
+            guarded.attachment_uncertain = previous;
+        })
+    }
+
+    /// Clears the attachment uncertainty once the outcome is safely resolved.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal no longer carry the marker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerPersistError`] when the journal cannot be written; the
+    /// previous marker is restored.
+    pub fn clear_attachment_uncertain(&self) -> Result<(), LedgerPersistError> {
+        let mut state = self.lock();
+        let previous = state.attachment_uncertain.clone();
+        state.attachment_uncertain = None;
+        self.persist_or_restore(&mut state, |guarded| {
+            guarded.attachment_uncertain = previous;
+        })
+    }
+
+    /// Returns the cache volume whose attachment may still commit.
+    ///
+    /// # Returns
+    ///
+    /// The volume identifier while uncertainty remains, or `None` when no
+    /// attachment is ambiguous.
+    #[must_use]
+    pub fn attachment_uncertain(&self) -> Option<String> {
+        self.lock().attachment_uncertain.clone()
     }
 
     /// Persists the guarded state, restoring it with `restore` on failure.

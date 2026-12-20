@@ -94,6 +94,30 @@ fn instance_destroyed(run_context_result: &RunContextResult) -> Result<(), StepE
     )
 }
 
+#[then("the instance destroy was attempted exactly once")]
+fn instance_destroy_attempted(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    assert_backend(
+        run_context_result,
+        "one failed destroy attempt with the created handle",
+        |backend| {
+            backend.destroy_calls() == 1
+                && backend.destroyed_ids() == ["scripted-id"]
+                && backend.successful_destroy_calls() == 0
+        },
+    )
+}
+
+#[then("the failed server is reported as residual")]
+fn failed_server_reported_as_residual(
+    run_context_result: &RunContextResult,
+) -> Result<(), StepError> {
+    assert_failure(
+        run_context_result,
+        "residual server scripted-id",
+        |failure| failure.message.contains("server scripted-id@test-zone"),
+    )
+}
+
 #[then("the run error reports sync status \"{code}\"")]
 fn run_error_reports_sync_status(
     run_context_result: &RunContextResult,

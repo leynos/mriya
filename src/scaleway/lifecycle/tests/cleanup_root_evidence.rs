@@ -2,20 +2,20 @@
 //!
 //! Cleanup must decide whether an unrecorded attachment is the volume a create
 //! response reported as its root. Slot position alone is not proof: a caller
-//! can replace the root after creation. These cases pin the three sources of
-//! evidence — the reported root identifier recorded at create time, the
-//! allocation tag on a legacy journal, and the absence of both — so a
+//! can replace the root after creation. These cases pin the create-time root
+//! identifier as the only ownership evidence — even a server carrying the
+//! allocation tag proves nothing about the volume now in slot zero — so a
 //! replaced or borrowed volume is never deleted.
 
 use rstest::rstest;
 
 use super::{
     backend_fixture,
-    cleanup_records::{ledger, server, server_with_two_volumes},
+    cleanup_records::{classify_and_record, ledger, server, server_with_two_volumes},
 };
 use crate::{
     ownership::{Disposition, ResourceKind},
-    scaleway::{ScalewayBackend, lifecycle::records::classify_unrecorded},
+    scaleway::ScalewayBackend,
 };
 
 /// A server carrying `tag` with the same two attachment slots.
@@ -45,7 +45,7 @@ async fn an_unrecorded_root_matching_the_created_root_is_owned(backend_fixture: 
     let ledger = ledger_with_reported_root("root");
     let server = server_with_two_volumes();
 
-    classify_unrecorded(&backend_fixture, &server, &ledger)
+    classify_and_record(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory journal accepts the records");
 
@@ -69,7 +69,7 @@ async fn a_replaced_root_in_slot_zero_is_borrowed(backend_fixture: ScalewayBacke
     let ledger = ledger_with_reported_root("original-root");
     let server = server_with_two_volumes();
 
-    classify_unrecorded(&backend_fixture, &server, &ledger)
+    classify_and_record(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory journal accepts the records");
 
@@ -90,11 +90,11 @@ async fn a_replaced_root_in_slot_zero_is_borrowed(backend_fixture: ScalewayBacke
 
 #[rstest]
 #[tokio::test]
-async fn a_lost_root_on_a_tagged_server_is_owned(backend_fixture: ScalewayBackend) {
+async fn a_lost_root_on_a_tagged_server_is_borrowed(backend_fixture: ScalewayBackend) {
     let ledger = ledger();
     let server = server_tagged_with_two_volumes(ledger.tag().as_str());
 
-    classify_unrecorded(&backend_fixture, &server, &ledger)
+    classify_and_record(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory journal accepts the records");
 
@@ -102,8 +102,8 @@ async fn a_lost_root_on_a_tagged_server_is_owned(backend_fixture: ScalewayBacken
         ledger
             .find(ResourceKind::InstanceVolume, "root")
             .map(|entry| entry.disposition),
-        Some(Disposition::Owned),
-        "a legacy journal without root evidence reconciles by allocation tag"
+        Some(Disposition::Borrowed),
+        "the server tag cannot prove the volume in slot zero is the created root"
     );
     assert_eq!(
         ledger
@@ -119,7 +119,7 @@ async fn a_lost_root_on_an_untagged_server_is_borrowed(backend_fixture: Scaleway
     let ledger = ledger();
     let server = server_with_two_volumes();
 
-    classify_unrecorded(&backend_fixture, &server, &ledger)
+    classify_and_record(&backend_fixture, &server, &ledger)
         .await
         .expect("the in-memory journal accepts the records");
 
@@ -128,6 +128,6 @@ async fn a_lost_root_on_an_untagged_server_is_borrowed(backend_fixture: Scaleway
             .find(ResourceKind::InstanceVolume, "root")
             .map(|entry| entry.disposition),
         Some(Disposition::Borrowed),
-        "without create evidence or the allocation tag, slot zero proves nothing"
+        "without create-time root evidence, slot zero proves nothing"
     );
 }

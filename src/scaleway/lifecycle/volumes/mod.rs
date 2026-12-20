@@ -13,7 +13,7 @@ use super::{
         request_error,
     },
     models::{InstanceVolumeList, InstanceVolumeResponse, Presence, VolumeModel},
-    records::is_confirmed_owned,
+    records::{is_confirmed_owned, recorded_volume},
     volume_attach::VolumePatchContext,
     volume_types::{INSTANCE_VOLUME_TYPES, InstanceVolumeType},
 };
@@ -305,7 +305,10 @@ fn unconfirmed_volume_ids(
 ///
 /// The Instances API replaces the whole map, so every confirmed-owned entry
 /// must be resent in full, including the root at index `"0"` and the family
-/// its provider type implies.
+/// its ledger record belongs to. The ledger family wins over the refreshed
+/// response because the provider can omit `volume_type` for an SBS volume;
+/// classifying that omission as a local volume would omit the required type
+/// and make the provider reject the detach.
 fn confirmed_attachment_map(
     attachments: &HashMap<String, VolumeModel>,
     ledger: &ResourceLedger,
@@ -316,13 +319,19 @@ fn confirmed_attachment_map(
         if !is_confirmed_owned(ledger, volume, zone) {
             continue;
         }
+        let family = recorded_volume(ledger, &volume.id)
+            .and_then(|entry| entry.resource.storage_family())
+            .unwrap_or_else(|| volume.storage_family());
         volumes.insert(
             index.clone(),
-            VolumeAttachment::new(volume.id.clone(), index == "0", volume.storage_family()),
+            VolumeAttachment::new(volume.id.clone(), index == "0", family),
         );
     }
     volumes
 }
+
+#[cfg(test)]
+mod attachment_tests;
 
 /// Rejects a volume whose reported zone or project contradicts the record.
 ///

@@ -17,7 +17,8 @@ use crate::sync::{SyncError, registry::scope_cancelled};
 /// as it arrives while also capturing it.
 ///
 /// The thread returns the captured text, decoded lossily as UTF-8, or a
-/// `Spawn` error naming `program` when reading or writing fails.
+/// [`SyncError::Forwarding`] error naming `program` when reading or writing
+/// fails.
 ///
 /// The process stream's lock is taken per chunk, never across a blocking read.
 /// Holding stdout and stderr locks for the whole forwarder lets two concurrent
@@ -37,7 +38,7 @@ pub(crate) fn forward_stream(
         loop {
             let read = buffered_reader
                 .read(&mut buffer)
-                .map_err(|err| SyncError::Spawn {
+                .map_err(|err| SyncError::Forwarding {
                     program: program_name.clone(),
                     message: err.to_string(),
                 })?;
@@ -68,14 +69,14 @@ fn write_chunk(chunk: &[u8], is_stderr: bool, program: &str) -> Result<(), SyncE
         stream.write_all(chunk).and_then(|()| stream.flush())
     };
 
-    result.map_err(|err| SyncError::Spawn {
+    result.map_err(|err| SyncError::Forwarding {
         program: program.to_owned(),
         message: err.to_string(),
     })
 }
 
 /// Join a forwarder thread, mapping panics and stream errors to
-/// [`SyncError::Spawn`].
+/// [`SyncError::Forwarding`].
 ///
 /// Returns an empty string when no forwarder was spawned for the stream. With
 /// a deadline, the wait is bounded. Without one, it is still bounded once the
@@ -231,7 +232,7 @@ pub(crate) fn wait_for_forwarder(
 
 /// Builds the error a panicked forwarder reports.
 fn forwarder_panicked(program: &str, stream_name: &str) -> SyncError {
-    SyncError::Spawn {
+    SyncError::Forwarding {
         program: program.to_owned(),
         message: format!("{stream_name} forwarder panicked"),
     }

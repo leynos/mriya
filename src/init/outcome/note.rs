@@ -72,6 +72,8 @@ pub enum InitCancellation {
         volume_id: String,
         /// Where the volume identifier was recorded, or why recording failed.
         written: Result<ConfigLocation, String>,
+        /// Recovery reason for a journal that remains on disk, when any.
+        recovery: Option<InitRecovery>,
     },
 }
 

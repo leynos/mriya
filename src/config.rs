@@ -188,6 +188,11 @@ impl ScalewayConfig {
     /// A blank value records nothing and yields `None`. Callers use this
     /// accessor rather than reading the raw field, so the blank-value rule has
     /// one home.
+    ///
+    /// # Returns
+    ///
+    /// The configured identifier trimmed of surrounding whitespace, or `None`
+    /// when the setting is absent or blank.
     #[must_use]
     pub fn configured_volume_id(&self) -> Option<&str> {
         self.default_volume_id

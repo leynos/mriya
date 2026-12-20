@@ -98,6 +98,12 @@ pub struct JournalRecord {
     /// back to reconciliation by the run's allocation tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_root_id: Option<String>,
+    /// Cache volume whose attachment request may still commit.
+    ///
+    /// Present while a timed-out or failed attachment could still apply;
+    /// cleanup and recovery refuse to delete the server until it is resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment_uncertain: Option<String>,
     /// Process that owns this journal, when it could be identified.
     ///
     /// Recovery refuses to clean a journal whose owner is still running: a live
@@ -125,6 +131,7 @@ impl JournalRecord {
             format_pending: snapshot.format_pending,
             format_pending_volume: snapshot.format_pending_volume.clone(),
             reported_root_id: snapshot.reported_root_id.clone(),
+            attachment_uncertain: snapshot.attachment_uncertain.clone(),
             owner: None,
         }
     }
@@ -142,6 +149,7 @@ impl JournalRecord {
             format_pending,
             format_pending_volume,
             reported_root_id,
+            attachment_uncertain,
             ..
         } = self;
         LedgerSnapshot {
@@ -153,6 +161,7 @@ impl JournalRecord {
             format_pending,
             format_pending_volume,
             reported_root_id,
+            attachment_uncertain,
         }
     }
 }

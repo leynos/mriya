@@ -55,6 +55,8 @@ pub(super) struct LedgerState {
     format_pending_volume: Option<String>,
     /// Volume identifier the run's create response reported as the root.
     reported_root_id: Option<String>,
+    /// Cache volume whose attachment outcome is still uncertain.
+    attachment_uncertain: Option<String>,
 }
 
 impl LedgerState {
@@ -83,6 +85,7 @@ impl LedgerState {
             format_pending: self.format_pending,
             format_pending_volume: self.format_pending_volume.clone(),
             reported_root_id: self.reported_root_id.clone(),
+            attachment_uncertain: self.attachment_uncertain.clone(),
         }
     }
 }
@@ -140,6 +143,7 @@ impl ResourceLedger {
                 format_pending: false,
                 format_pending_volume: None,
                 reported_root_id: None,
+                attachment_uncertain: None,
             })),
             sink,
         }
@@ -255,6 +259,7 @@ impl ResourceLedger {
         state.format_pending = restored.format_pending;
         state.format_pending_volume = restored.format_pending_volume;
         state.reported_root_id = restored.reported_root_id;
+        state.attachment_uncertain = restored.attachment_uncertain;
         let snapshot = state.snapshot();
         self.persist(&snapshot)
     }
@@ -326,7 +331,12 @@ impl ResourceLedger {
     /// removed; the caller must then report the journal path so `mriya
     /// recover` can find it.
     pub fn clear_journal(&self) -> Result<ClearOutcome, LedgerPersistError> {
-        if self.lock().outcome_unknown {
+        // Keep the lock across the sink call so a concurrent
+        // `mark_outcome_unknown` cannot persist a journal that this clear then
+        // removes. Holding it also orders the unknown-outcome check before any
+        // later mutation can publish a snapshot.
+        let state = self.lock();
+        if state.outcome_unknown {
             return Ok(ClearOutcome::KeptUnknownOutcome);
         }
         self.sink

@@ -4,6 +4,8 @@
 //! records every failure in the caller's accumulator so one failed step does
 //! not hide another.
 
+use std::collections::HashMap;
+
 use super::{CleanupProvider, TeardownAttempt};
 use crate::{
     backend::InstanceHandle,
@@ -12,8 +14,8 @@ use crate::{
         ScalewayBackendError,
         cleanup_support::{CleanupAccumulator, DetachOutcome, DetachSet},
         lifecycle::{
-            models::{Presence, ServerModel},
-            records::{classify_unrecorded, volume_ref},
+            models::{Presence, ServerModel, VolumeModel},
+            records::{classify_unrecorded, record_unrecorded, volume_ref},
         },
     },
 };
@@ -47,7 +49,8 @@ pub(super) async fn clean_owned_server<P: CleanupProvider>(
     match provider.server_presence(server_ref, &acc.project_id).await {
         Ok(Presence::ConfirmedAbsent) => acc.removed(server_ref.clone()),
         Ok(Presence::Present(server)) => {
-            if let Err(error) = classify_unrecorded(provider, &server, ledger).await {
+            let classified = classify_unrecorded(provider, &server, ledger).await;
+            if let Err(error) = classified.and_then(|records| record_unrecorded(ledger, records)) {
                 // Deleting the server before its unrecorded root and IPs
                 // are durable would lose the only way to rediscover them.
                 // The server is named as the residual because its own
@@ -135,11 +138,8 @@ pub(super) async fn teardown_present_server<P: CleanupProvider>(
         return TeardownAttempt::Finished;
     }
 
-    // The detach set is derived from a fresh teardown read taken after
-    // power-off: a volume attached between the first read and now would
-    // otherwise be missing from the set and still attached when the server
-    // is deleted. The read fails when the provider does not report the
-    // attachment map, because an absent map is not evidence of detachment.
+    // Re-read after power-off: a volume attached since the first read would
+    // otherwise stay attached through the delete. An absent map is not proof.
     let (refreshed, attachments) = match provider
         .get_server_for_teardown(&server_ref, &acc.project_id)
         .await
@@ -151,21 +151,32 @@ pub(super) async fn teardown_present_server<P: CleanupProvider>(
             return TeardownAttempt::Finished;
         }
     };
-    // The presence read that entered teardown may have omitted the
-    // attachment map, so a boot volume first seen here would otherwise be
-    // detached as preserved and then left unrecorded: no later ledger pass
-    // could find it. Classifying the refreshed server records it before
-    // the detach set is built; a failed classification stops the pass with
-    // the server left in place for a later run.
-    if let Err(error) = classify_unrecorded(provider, &refreshed, ledger).await {
+    // Record resources the first read omitted before building the detach
+    // set; a failed classification leaves the server in place for later.
+    let classified = classify_unrecorded(provider, &refreshed, ledger).await;
+    if let Err(error) = classified.and_then(|records| record_unrecorded(ledger, records)) {
         let cause = format!("unrecorded resources could not be recorded before detach: {error}");
         acc.add(server_ref, cause);
         return TeardownAttempt::Finished;
     }
+    let uncertainty = attachment_uncertainty(ledger, &attachments, &server_ref, acc);
+    if uncertainty == AttachmentUncertainty::Unobserved {
+        return TeardownAttempt::Finished;
+    }
     let detach = DetachSet::for_volumes(&attachments, ledger, &zone);
     match detach_preserved(provider, &handle, &detach, acc).await {
-        // The detachment was verified, so the delete may proceed.
+        // The detachment was verified, so the delete may proceed once a
+        // previously ambiguous cache attachment is recorded as resolved.
         DetachOutcome::Detached => {
+            if uncertainty == AttachmentUncertainty::Observed
+                && let Err(error) = ledger.clear_attachment_uncertain()
+            {
+                acc.add(
+                    server_ref,
+                    format!("cache attachment uncertainty could not be cleared: {error}"),
+                );
+                return TeardownAttempt::Finished;
+            }
             delete_and_verify_server(provider, &server_ref, acc).await;
             TeardownAttempt::Finished
         }
@@ -178,6 +189,51 @@ pub(super) async fn teardown_present_server<P: CleanupProvider>(
             TeardownAttempt::Finished
         }
     }
+}
+
+/// Whether a recorded cache attachment may still be in flight.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AttachmentUncertainty {
+    /// No ambiguous attachment is recorded.
+    NotMarked,
+    /// The marker names a cache now observed attached to the server.
+    Observed,
+    /// The marker names a cache absent from the server's attachments.
+    Unobserved,
+}
+
+/// Checks a recorded attachment uncertainty against the server's attachments.
+///
+/// An unobserved cache blocks deletion: the timed-out PATCH may commit after
+/// this read, so the server is left in place and named as residual. Returns
+/// the state so the caller knows when a verified detach resolves it.
+fn attachment_uncertainty(
+    ledger: &ResourceLedger,
+    attachments: &HashMap<String, VolumeModel>,
+    server_ref: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) -> AttachmentUncertainty {
+    let Some(uncertain_volume) = ledger.attachment_uncertain() else {
+        return AttachmentUncertainty::NotMarked;
+    };
+    if attachments
+        .values()
+        .any(|volume| volume.id == uncertain_volume)
+    {
+        return AttachmentUncertainty::Observed;
+    }
+    acc.add(
+        server_ref.clone(),
+        format!(
+            concat!(
+                "cache volume {uncertain_volume} attachment outcome is uncertain and ",
+                "it is not attached; refusing to delete the server while the ",
+                "attachment may still commit"
+            ),
+            uncertain_volume = uncertain_volume,
+        ),
+    );
+    AttachmentUncertainty::Unobserved
 }
 
 /// Detaches every unconfirmed volume and reports any failure.

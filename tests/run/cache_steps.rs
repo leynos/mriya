@@ -5,17 +5,17 @@ use rstest_bdd_macros::{given, then};
 
 use super::{
     bdd_steps::{StepError, context},
+    invocation_steps::{InvocationRole, classify_invocation, last_arg},
     test_helpers::{RunContext, RunContextResult},
 };
 
-/// Returns the remote payload of the last SSH invocation for the requested
-/// command.
+/// Returns the remote payload of the last SSH invocation classified as the
+/// requested workload.
 ///
-/// Selecting by the scenario's own `requested_command` is what makes the
-/// assertion meaningful: a stale text search that merely excludes the cache
-/// release could return a different SSH call and prove nothing about the
-/// workload. The payload is the wrapped command, so a scenario can assert the
-/// cache-routing preamble that precedes the requested command.
+/// The shared classifier identifies the probe, mount, cloud-init poll and
+/// cache release by their own structure before matching the requested command,
+/// so a workload named `sync` or `umount` cannot be confused with the cache
+/// release payload that also contains those words.
 fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepError> {
     let Some(requested) = run_context.requested_command.as_deref() else {
         return Err(StepError::Assertion(String::from(
@@ -28,11 +28,10 @@ fn last_ssh_remote_command(run_context: &RunContext) -> Result<String, StepError
         .invocations()
         .into_iter()
         .rev()
-        .filter(|inv| inv.program == ssh_bin)
-        .find_map(|invocation| {
-            let command = invocation.args.last()?.to_string_lossy().into_owned();
-            command.contains(requested).then_some(command)
+        .filter(|invocation| {
+            classify_invocation(invocation, ssh_bin, requested) == InvocationRole::RemoteCommand
         })
+        .find_map(|invocation| last_arg(&invocation))
         .ok_or_else(|| {
             StepError::Assertion(format!(
                 "missing ssh invocation for the requested command {requested:?}"

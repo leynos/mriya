@@ -189,6 +189,51 @@ async fn an_ambiguous_cache_family_is_rejected_before_the_patch(
     Ok(())
 }
 
+/// Scenario: the provider rejects or loses the attachment PATCH.
+///
+/// Invariant: a 4xx proves the PATCH did not apply, so the server stays
+/// deletable and no uncertainty remains; a 5xx leaves the outcome unknown, so
+/// the server is kept and the ledger records the cache whose attachment may
+/// still commit.
+#[rstest]
+#[case(400, false, None)]
+#[case(500, true, Some("vol-cache"))]
+#[tokio::test]
+async fn an_attachment_failure_marks_uncertainty_only_when_the_outcome_is_unknown(
+    backend_fixture: ScalewayBackend,
+    #[case] status: u16,
+    #[case] expected_keep_server: bool,
+    #[case] expected_uncertain: Option<&str>,
+) -> Result<()> {
+    let mut replies = vec![Reply::new(
+        200,
+        String::from(r#"{"volume":{"id":"vol-cache","volume_type":"l_ssd","zone":"zone"}}"#),
+    )];
+    replies.extend(block_cache_absent());
+    replies.push(Reply::new(
+        status,
+        String::from(r#"{"message":"rejected"}"#),
+    ));
+
+    let (result, ledger, requests) = finish_cache_attach(backend_fixture, replies).await?;
+    let failure = result.expect_err("a failed attachment must fail the create");
+
+    assert_eq!(
+        failure.keep_server, expected_keep_server,
+        "the server retention must match whether the PATCH could have applied"
+    );
+    assert_eq!(
+        ledger.attachment_uncertain().as_deref(),
+        expected_uncertain,
+        "the uncertainty marker must survive only an unknown outcome"
+    );
+    assert!(
+        requests.iter().any(|request| request.starts_with("PATCH ")),
+        "the attachment PATCH must have been sent: {requests:?}"
+    );
+    Ok(())
+}
+
 /// Scenario: the Instances API also lists an SBS cache the Block API reports.
 ///
 /// Invariant: the Instances row's `sbs_volume` type agrees with the Block

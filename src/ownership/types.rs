@@ -301,6 +301,14 @@ impl ResourceRef {
     }
 
     /// Records whether a public IP reference is dynamic.
+    ///
+    /// # Parameters
+    ///
+    /// - `is_dynamic`: whether the address is dynamically allocated.
+    ///
+    /// # Returns
+    ///
+    /// The updated reference carrying that allocation flag.
     #[must_use]
     pub const fn with_ip_dynamic(mut self, is_dynamic: bool) -> Self {
         self.ip_dynamic = Some(is_dynamic);

@@ -246,11 +246,20 @@ fn a_held_windows_lock_rejects_another_handle(
     let (_temp, config) = config_dir;
     let guard = VolumeConfigLock::acquire(&config).map_err(|error| error.to_string())?;
     let lock = lock_path(&config);
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock.as_std_path())
-        .map_err(|error| format!("the lock file must open: {error}"))?;
+    let parent = lock
+        .parent()
+        .ok_or_else(|| String::from("the lock path has a parent"))?;
+    let name = lock
+        .file_name()
+        .ok_or_else(|| String::from("the lock path has a name"))?;
+    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+        .map_err(|error| format!("the lock directory must open: {error}"))?;
+    let mut options = cap_std::fs_utf8::OpenOptions::new();
+    options.read(true).write(true);
+    let file = dir
+        .open_with(name, &options)
+        .map_err(|error| format!("the lock file must open: {error}"))?
+        .into_std();
 
     match file.try_lock() {
         Err(std::fs::TryLockError::WouldBlock) => {}

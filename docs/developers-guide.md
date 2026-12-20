@@ -807,18 +807,21 @@ distinct boundary, and each publishes only what its parent needs:
   counterpart, carrying `ResidualResource` entries plus causes that name no
   single resource, and implements `std::error::Error` so an orchestrator can
   keep it as a typed source. `ResidualResource` pairs a `ResourceRef` with the
-  cause that prevented verification, and renders as `kind id@zone (cause)`.
-  Ownership is layered: the types live here because they are shared, the
-  Scaleway backend under `src/scaleway/cleanup/` decides which resources are
-  owned, retained or residual, and `src/run/error/cleanup_failure.rs` and
-  `src/init/` compose the failure with a primary error and the journal path for
-  the CLI. `CleanupReport::preserved_ids` deliberately does not consult
-  configuration, so a caller that removes the journal must first confirm each
-  retained volume's ID is recorded. The deterministic suite exercises these
-  outcomes against a loopback provider; the opt-in live inventory scenarios
-  that check the same postconditions against the real API are the
-  `scaleway_cleanup` binary, gated on `MRIYA_RUN_SCALEWAY_TESTS` and serialized
-  by the `live-scaleway-cleanup` nextest group, all described under
+  cause that prevented verification. The module itself carries structured data
+  and no operator wording: `src/presentation/cleanup.rs` owns the `Display`
+  implementations and `render_cleanup_failure`, which renders the residual list
+  as `kind id@zone (cause)`. Ownership is layered: the types live here because
+  they are shared, the Scaleway backend under `src/scaleway/cleanup/` decides
+  which resources are owned, retained or residual, and
+  `src/run/error/cleanup_failure.rs` and `src/init/` compose the failure with a
+  primary error and the journal path for the CLI.
+  `CleanupReport::preserved_ids` deliberately does not consult configuration,
+  so a caller that removes the journal must first confirm each retained
+  volume's ID is recorded. The deterministic suite exercises these outcomes
+  against a loopback provider; the opt-in live inventory scenarios that check
+  the same postconditions against the real API are the `scaleway_cleanup`
+  binary, gated on `MRIYA_RUN_SCALEWAY_TESTS` and serialized by the
+  `live-scaleway-cleanup` nextest group, all described under
   [Test runner policy](#test-runner-policy).
 
 - `src/ownership/` is a public module, re-exported from the crate root, and
@@ -845,7 +848,10 @@ distinct boundary, and each publishes only what its parent needs:
   exclusive lock file taken before the owner check, so two `mriya recover`
   processes cannot replay one journal; and `ProcessIdentity` records the
   owner's process id and kernel start time, so a reused id does not make an
-  abandoned journal look live.
+  abandoned journal look live. Creation, confirmation from the locked handle,
+  and serialized removal live in `src/recovery/claim/` (`mod.rs`, `confirm.rs`,
+  and `lock.rs`). An ownerless claim from an older unlocked build cannot be
+  proven abandoned, so takeover is refused rather than decided by file age.
 
 - `src/cli_state/` is split by reason to change. `src/cli_state/ledger/` owns
   the storage-facing setup both workflows use: it opens the journal-backed
@@ -1034,9 +1040,12 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/scaleway/lifecycle/records/` owns recording provider allocations and
   classifying unrecorded attachments. Its `persist.rs` submodule persists a
   create-time allocation from a resolved `CreatedRoot` with no provider calls;
-  `unrecorded.rs` classifies volumes and IPs through the provider-neutral
-  policy in `src/ownership/policy.rs`. The Scaleway adapter translates provider
-  responses, while `src/ownership/` owns the ledger and classification policy.
+  `unrecorded.rs` separates the read-only classifier `classify_unrecorded`,
+  which plans unrecorded volumes and IPs through the provider-neutral policy in
+  `src/ownership/policy.rs`, from the explicit `record_unrecorded` command that
+  persists the plan through the ledger. The Scaleway adapter translates
+  provider responses, while `src/ownership/` owns the ledger and classification
+  policy.
 
 - `src/scaleway/lifecycle/cache_family.rs` resolves and checks a configured
   cache volume's storage family before anything is recorded or attached,
@@ -1052,11 +1061,13 @@ distinct boundary, and each publishes only what its parent needs:
 
 - `src/ownership/policy.rs` owns provider-neutral ownership policy for
   resources a run did not record. It exports the pure classifiers
-  `classify_unrecorded_volume`, `classify_unrecorded_root_without_id` and
+  `classify_unrecorded_volume`, `is_proven_allocation_root` and
   `classify_unrecorded_ip` (plus `VolumeRole`) through `src/ownership/mod.rs`,
-  returns only `Disposition` values, and performs no I/O. The ledger and
-  recovery decisions remain in `src/ownership/` and `src/recovery/`; adapters
-  reduce provider responses to the facts these classifiers take.
+  returns only `Disposition` values, and performs no I/O. An unrecorded volume
+  requires create-time root identifier evidence; the server allocation tag
+  alone does not prove which volume occupies slot zero. The ledger and recovery
+  decisions remain in `src/ownership/` and `src/recovery/`; adapters reduce
+  provider responses to the facts these classifiers take.
 
 - `src/recovery/journal_dto/` owns the on-disk journal schema in `mod.rs` and
   `leaves.rs`, with explicit conversion to and from the ownership domain types.
@@ -1066,6 +1077,7 @@ distinct boundary, and each publishes only what its parent needs:
   recovery decisions stay in `src/recovery/`.
 
 - `src/presentation/` owns operator-facing wording for typed domain outcomes:
+  `cleanup.rs` renders `CleanupFailure` and `ResidualResource`,
   `init/recovery.rs` renders `InitRecovery`, `init/mod.rs` renders init notes,
   warnings and cancellations, and `run.rs` renders run cleanup failures,
   cancellations and warnings plus the `Display` implementations the CLI prints.

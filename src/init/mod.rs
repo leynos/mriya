@@ -66,10 +66,22 @@ pub struct ConfigLocation(String);
 
 impl ConfigLocation {
     /// Creates a configuration location from its textual path.
+    ///
+    /// # Parameters
+    ///
+    /// - `location`: textual path of the configuration file for operator messages.
+    ///
+    /// # Returns
+    ///
+    /// A configuration location carrying `location`.
     #[must_use]
     pub fn new(location: impl Into<String>) -> Self { Self(location.into()) }
 
     /// Returns the location as a string slice.
+    ///
+    /// # Returns
+    ///
+    /// The textual path supplied when the location was created.
     #[must_use]
     pub fn as_str(&self) -> &str { &self.0 }
 }

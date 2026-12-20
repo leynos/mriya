@@ -25,6 +25,7 @@ use tokio::{
 };
 
 mod handlers;
+mod parsing_tests;
 mod state;
 mod storage;
 
@@ -234,8 +235,9 @@ async fn read_request(stream: &mut TcpStream) -> Result<Option<Request>> {
 /// The frame ends when the declared `Content-Length` bytes have arrived. The
 /// boundary and length are found in bytes before decoding anything: a
 /// multibyte character can be split across reads, and decoding an incomplete
-/// buffer would fail a valid request.
-async fn read_framed_message(stream: &mut TcpStream) -> Result<Option<(String, String)>> {
+/// buffer would fail a valid request. The body is returned as bytes so its
+/// UTF-8 decoding is reported as a parse error by [`parse_request`].
+async fn read_framed_message(stream: &mut TcpStream) -> Result<Option<(String, Vec<u8>)>> {
     let mut buffer = Vec::new();
     loop {
         let mut chunk = [0_u8; 1024];
@@ -267,13 +269,16 @@ async fn read_framed_message(stream: &mut TcpStream) -> Result<Option<(String, S
         let Some(body_region) = body_bytes.get(..length) else {
             continue;
         };
-        let body = std::str::from_utf8(body_region)?;
-        return Ok(Some((headers.to_owned(), body.to_owned())));
+        return Ok(Some((headers.to_owned(), body_region.to_vec())));
     }
 }
 
 /// Parses the request line, query, and JSON body of one frame.
-fn parse_request(headers: &str, body: &str) -> Result<Request> {
+///
+/// The body arrives as raw bytes; a body that is not valid UTF-8 is rejected
+/// here as a parse error rather than failing while the frame is read.
+fn parse_request(headers: &str, raw_body: &[u8]) -> Result<Request> {
+    let body = std::str::from_utf8(raw_body).context("request body is not valid UTF-8")?;
     let mut lines = headers.lines();
     let request_line = lines.next().context("request line missing")?;
     let mut parts = request_line.split_whitespace();

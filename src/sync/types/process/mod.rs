@@ -7,7 +7,7 @@
 
 use std::{
     ffi::OsString,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -27,6 +27,7 @@ use crate::sync::{
 };
 
 mod forwarding;
+mod group_stop;
 mod result;
 
 #[cfg(test)]
@@ -38,8 +39,12 @@ mod signal_tests;
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
+#[cfg(not(unix))]
+pub(in crate::sync) use group_stop::{kill_group_of_reaped_leader, kill_tree};
 #[cfg(unix)]
-use mriya_process_group::{SignallableGroup, send_group_kill};
+pub(in crate::sync) use group_stop::{kill_group_of_reaped_leader, kill_tree};
+#[cfg(all(test, unix))]
+pub(in crate::sync) use group_stop::{stop_surviving_group, stop_tree};
 
 /// Real command runner that shells out to the host operating system.
 #[derive(Clone, Debug, Default)]
@@ -227,7 +232,7 @@ fn wait_for_child(
     deadline: Option<Instant>,
 ) -> Result<ExitStatus, SyncError> {
     deadline.map_or_else(
-        || wait_for_registered_child(id).map_err(|err| spawn_error(program, &err)),
+        || wait_for_registered_child(id).map_err(|err| wait_error(program, &err)),
         |limit| wait_bounded(id, limit, program),
     )
 }
@@ -240,7 +245,7 @@ fn wait_for_child(
 /// caller cannot report success from an attempt that outlived its allowance.
 fn wait_bounded(id: u64, deadline: Instant, program: &str) -> Result<ExitStatus, SyncError> {
     loop {
-        if let Some(status) = poll_registered_child(id).map_err(|err| spawn_error(program, &err))? {
+        if let Some(status) = poll_registered_child(id).map_err(|err| wait_error(program, &err))? {
             if completed_in_time(Instant::now(), deadline) {
                 return Ok(status);
             }
@@ -271,124 +276,17 @@ fn wait_bounded(id: u64, deadline: Instant, program: &str) -> Result<ExitStatus,
 /// left implicit in the polling loop.
 pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now < deadline }
 
-/// Stops a bounded child and every descendant that stayed in its group.
-///
-/// The caller must invoke this only while `child` is unreaped. A zombie leader
-/// keeps its process-group ID from being reused, so signalling the group here
-/// cannot reach an unrelated process. Once the leader has been reaped, its
-/// group ID may be reassigned and must not be signalled.
-///
-/// Returns why the group could not be signalled, if it could not. The direct
-/// child is killed either way, so the attempt still returns at its deadline.
-/// The group signal is sent by `mriya_process_group::send_group_kill`, the
-/// only code in the workspace allowed to signal a process; see
-/// `tests/process_group_boundary.rs`.
-#[cfg(unix)]
-pub(in crate::sync) fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
-    stop_tree(child, group, send_group_kill)
-}
-
-/// [`kill_tree`] with the group signaller supplied by the caller.
-///
-/// Tests drive this with a real child and a recording signaller, so the
-/// whole stop sequence, including the refusal note, is checked without
-/// ever running `/bin/kill`.
-#[cfg(unix)]
-pub(in crate::sync) fn stop_tree(
-    child: &mut Child,
-    group: Option<u32>,
-    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
-) -> String {
-    let stop_note = stop_group(group, signal);
-    child.kill().ok();
-    child.wait().ok();
-    stop_note
-}
-
-/// Stops a surviving process group whose leader has already been reaped.
-///
-/// A launcher that exits can leave a descendant holding the output pipes in the
-/// launcher's group. The leader is reaped, so the group ID is free to be reused,
-/// and it may only be signalled while `belongs_to_run` proves it is still this
-/// run's. When the proof holds, the group is signalled through the same guarded
-/// path as [`kill_tree`], without an unreaped child to kill.
-///
-/// # Returns
-///
-/// An empty string when there is nothing to do or the group was signalled. A
-/// non-empty note names a group that was proven reused, found empty, or could
-/// not be proven, so the caller reports that a descendant may remain alive
-/// rather than claiming a clean stop.
-///
-/// [`kill_tree`]: self::kill_tree
-#[cfg(unix)]
-pub(in crate::sync) fn kill_group_of_reaped_leader(
-    group: Option<u32>,
-    belongs_to_run: impl FnOnce(u32) -> bool,
-) -> String {
-    stop_surviving_group(group, belongs_to_run, send_group_kill)
-}
-
-/// [`kill_group_of_reaped_leader`] with an injectable signaller.
-///
-/// Tests pass a recording signaller and a scripted `belongs_to_run`, so the
-/// proof and the refusal note are checked without running `/bin/kill` or
-/// signalling a group that may not be the run's.
-#[cfg(unix)]
-pub(in crate::sync) fn stop_surviving_group(
-    group: Option<u32>,
-    belongs_to_run: impl FnOnce(u32) -> bool,
-    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
-) -> String {
-    let Some(requested) = group else {
-        return String::new();
-    };
-    if !belongs_to_run(requested) {
-        return String::from(
-            " (the reaped leader's process group may have been reused, so a descendant may \
-             remain alive)",
-        );
-    }
-    stop_group(Some(requested), signal)
-}
-
-/// Non-Unix builds create no process group, so only the child is stopped.
-#[cfg(not(unix))]
-pub(in crate::sync) fn kill_tree(child: &mut Child, _group: Option<u32>) -> String {
-    child.kill().ok();
-    child.wait().ok();
-    String::new()
-}
-
-/// Non-Unix builds have no process group to stop once the leader is reaped.
-#[cfg(not(unix))]
-pub(in crate::sync) fn kill_group_of_reaped_leader(_group: Option<u32>) -> String { String::new() }
-
-/// Applies the group-ID guard, then hands an admitted group to `signal`.
-///
-/// `signal` accepts only a [`SignallableGroup`], which nothing outside the
-/// `mriya-process-group` crate can construct without the guard. Tests pass a
-/// recording signaller here, so none of them reaches `/bin/kill` with a
-/// refused ID.
-#[cfg(unix)]
-fn stop_group(
-    group: Option<u32>,
-    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
-) -> String {
-    let Some(requested) = group else {
-        return String::new();
-    };
-    let Some(admitted) = SignallableGroup::new(requested) else {
-        return format!(" (refused to signal process group {requested}: not an ordinary group ID)");
-    };
-    match signal(admitted) {
-        Ok(()) => String::new(),
-        Err(err) => format!(" (could not stop the process group: {err})"),
-    }
-}
-/// Builds the error a failed spawn or wait reports.
+/// Builds the error a failed spawn reports.
 fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
     SyncError::Spawn {
+        program: program.to_owned(),
+        message: err.to_string(),
+    }
+}
+
+/// Builds the error a failed wait for a started child reports.
+fn wait_error(program: &str, err: &std::io::Error) -> SyncError {
+    SyncError::Wait {
         program: program.to_owned(),
         message: err.to_string(),
     }

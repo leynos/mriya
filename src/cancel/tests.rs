@@ -83,6 +83,45 @@ fn repeated_ignores_signals_received_before_it_starts() {
     );
 }
 
+/// The baseline is captured when `repeated()` is called, not on first poll.
+#[test]
+fn repeated_captures_its_baseline_when_called() {
+    use std::task::{Context, Poll, Waker};
+
+    let (handle, cancellation) = CancelHandle::channel(no_termination);
+    let mut repeated = std::pin::pin!(cancellation.repeated());
+    let mut context = Context::from_waker(Waker::noop());
+
+    handle.cancel(Signal::Interrupt);
+    handle.cancel(Signal::Terminate);
+    assert!(
+        matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
+        "two signals after the baseline was captured must resolve on the first poll"
+    );
+}
+
+/// One signal after a clean start is not a repeated signal.
+#[test]
+fn a_single_signal_after_the_start_does_not_interrupt_cleanup() {
+    use std::task::{Context, Poll, Waker};
+
+    let (handle, cancellation) = CancelHandle::channel(no_termination);
+    let mut repeated = std::pin::pin!(cancellation.repeated());
+    let mut context = Context::from_waker(Waker::noop());
+
+    handle.cancel(Signal::Interrupt);
+    assert!(
+        repeated.as_mut().poll(&mut context).is_pending(),
+        "the first signal must not resolve the repeated-signal wait"
+    );
+
+    handle.cancel(Signal::Terminate);
+    assert!(
+        matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
+        "a second signal after the baseline must resolve the wait"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn two_signals_before_cleanup_do_not_abort_the_cleanup_that_starts() {
     let (handle, cancellation) = CancelHandle::channel(no_termination);

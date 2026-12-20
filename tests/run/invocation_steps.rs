@@ -71,7 +71,7 @@ fn mount_command_cannot_start(
 
 /// Classification of a recorded runner invocation by its role in a run.
 #[derive(Debug, PartialEq, Eq)]
-enum InvocationRole {
+pub(super) enum InvocationRole {
     /// The authenticated SSH readiness probe.
     Probe,
     Mount,
@@ -85,7 +85,7 @@ enum InvocationRole {
 }
 
 /// Returns the last argument, which is the remote payload for SSH calls.
-fn last_arg(invocation: &CommandInvocation) -> Option<String> {
+pub(super) fn last_arg(invocation: &CommandInvocation) -> Option<String> {
     invocation
         .args
         .last()
@@ -94,10 +94,11 @@ fn last_arg(invocation: &CommandInvocation) -> Option<String> {
 
 /// Classifies one invocation given the command the scenario requested.
 ///
-/// Matching the payload rather than "anything that is not the mount" is what
-/// makes the ordering assertions meaningful: a run that skipped the remote
-/// command would otherwise still produce an `OtherSsh` tail and pass.
-fn classify_invocation(
+/// Auxiliary SSH commands are identified by their own structure first, before
+/// the requested workload is matched. A workload such as `sync` or `umount`
+/// otherwise shares a substring with the cache-release payload and would be
+/// confused with it.
+pub(super) fn classify_invocation(
     invocation: &CommandInvocation,
     ssh_bin: &str,
     command: &str,
@@ -109,16 +110,21 @@ fn classify_invocation(
         return InvocationRole::OtherSsh;
     };
     if payload == "true" {
-        InvocationRole::Probe
-    } else if payload.contains("mount /dev/vdb") {
-        InvocationRole::Mount
-    } else if payload.contains(command) {
-        InvocationRole::RemoteCommand
-    } else if payload.contains("umount") {
-        InvocationRole::CacheRelease
-    } else {
-        InvocationRole::OtherSsh
+        return InvocationRole::Probe;
     }
+    if payload.contains("boot-finished") {
+        return InvocationRole::OtherSsh;
+    }
+    if payload.contains("mount /dev/vdb") {
+        return InvocationRole::Mount;
+    }
+    if payload.starts_with("sync; if mountpoint -q ") {
+        return InvocationRole::CacheRelease;
+    }
+    if payload.ends_with(&format!("&& {command}")) {
+        return InvocationRole::RemoteCommand;
+    }
+    InvocationRole::OtherSsh
 }
 
 /// Classifies every recorded invocation for the scenario's requested command.

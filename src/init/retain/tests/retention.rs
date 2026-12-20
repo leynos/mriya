@@ -189,6 +189,7 @@ impl RetentionRun {
     /// Runs one scripted retention case end to end.
     async fn start(case: RetentionCase) -> Self {
         let backend = FakeBackend::new(case.cleanup_mode());
+        let observer = backend.clone();
         let writer = FakeWriter::new(case.writer_fails());
         let orchestrator = orchestrator(backend.clone(), writer.clone());
         let request = request();
@@ -206,7 +207,16 @@ impl RetentionRun {
             ledger: &ledger,
             cancellation: &cancellation,
         };
-        let result = run_finish(orchestrator, case, handle, &context).await;
+        let result = run_finish(
+            orchestrator,
+            &context,
+            FinishRun {
+                case,
+                handle,
+                observer,
+            },
+        )
+        .await;
         Self {
             case,
             backend,
@@ -246,6 +256,16 @@ impl RetentionRun {
             1,
             "the retained note must appear exactly once: {rendered}"
         );
+        if self.case.helpers_unresolved() {
+            assert!(
+                !rendered.contains("remove it before running"),
+                "the only record of unresolved helpers must not be removed: {rendered}"
+            );
+            assert!(
+                rendered.contains("preserves the formatted volume"),
+                "the note must explain that recovery preserves the formatted volume: {rendered}"
+            );
+        }
     }
 
     /// Asserts the run succeeded and the ledger marks the volume retained.
@@ -279,29 +299,46 @@ impl RetentionRun {
     }
 }
 
+/// Inputs that decide how one scripted finish run is driven.
+struct FinishRun {
+    /// Scripted case, which decides whether cleanup waits for a second signal.
+    case: RetentionCase,
+    /// Cancellation handle the interrupted case signals.
+    handle: Option<CancelHandle>,
+    /// Backend the canceller polls before sending its signal.
+    observer: FakeBackend,
+}
+
 /// Drives `finish_success`, sending an interrupt for a cancelled cleanup.
 async fn run_finish(
     orchestrator: InitOrchestrator<FakeBackend, ScriptedRunner, FakeWriter>,
-    case: RetentionCase,
-    handle: Option<CancelHandle>,
     context: &InitContext<'_>,
+    run: FinishRun,
 ) -> Result<InitOutcome, InitError<FakeError>> {
-    // An interrupted cleanup only stops on a second signal, so a helper thread
-    // sends one shortly after cleanup has started waiting. The first signal is
-    // already in place, so the select's baseline is the count it observes on
-    // its first poll; the second pushes it higher.
+    // An interrupted cleanup stops only on a signal that raises the count
+    // above the baseline captured when `repeated()` was called. The first
+    // signal was already published, so wait until cleanup is in progress,
+    // then send the second; the synchronous baseline capture makes the
+    // ordering independent of the first poll.
+    let FinishRun {
+        case,
+        handle,
+        observer,
+    } = run;
     let canceller = handle
         .filter(|_| matches!(case.cleanup_mode(), CleanupMode::Pending))
         .map(|signal_handle| {
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+            tokio::spawn(async move {
+                while observer.cleanup_calls() == 0 {
+                    tokio::task::yield_now().await;
+                }
                 signal_handle.cancel(Signal::Terminate);
             })
         });
     let volume_handle = volume();
     let result = orchestrator.finish_success(context, &volume_handle).await;
-    if let Some(thread) = canceller {
-        thread.join().expect("the canceller thread should finish");
+    if let Some(task) = canceller {
+        task.await.expect("the canceller task should finish");
     }
     result
 }
@@ -331,6 +368,7 @@ async fn run_finish(
         "may still record the volume as owned",
         "only durable record of those helpers",
         "run `mriya recover` to finish them",
+        "preserves the formatted volume",
     ] as &[&str])
 )]
 #[case::unpersistable_and_interrupted(
@@ -340,6 +378,7 @@ async fn run_finish(
         "interrupted",
         "may still record the volume as owned",
         "only durable record of those helpers",
+        "preserves the formatted volume",
     ] as &[&str])
 )]
 #[case::signalled(

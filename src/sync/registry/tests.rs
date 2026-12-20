@@ -129,6 +129,37 @@ fn a_reaped_leaders_group_is_signalled_only_while_proven_ours() {
             && unproven_note.contains("descendant may remain alive"),
         "{unproven_note:?}"
     );
+
+    // The proof is checked again immediately before the signal, so a group ID
+    // reused between the initial scan and the signal is refused.
+    let checks = Cell::new(0_u32);
+    let revalidated_signalled = Cell::new(None);
+    let revalidated_note = stop_surviving_group(
+        Some(4_242),
+        |_pgid| {
+            let next = checks.get() + 1;
+            checks.set(next);
+            next == 1
+        },
+        |group: SignallableGroup| {
+            revalidated_signalled.set(Some(group.get()));
+            Ok(())
+        },
+    );
+    assert_eq!(
+        checks.get(),
+        2,
+        "the proof must be rechecked before signalling"
+    );
+    assert_eq!(
+        revalidated_signalled.get(),
+        None,
+        "a group that stopped being ours must not be signalled"
+    );
+    assert!(
+        revalidated_note.contains("may have been reused"),
+        "{revalidated_note:?}"
+    );
 }
 
 /// A child registered under a scope that was never swept is not

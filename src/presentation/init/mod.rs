@@ -96,17 +96,25 @@ fn render_incomplete_cleanup(
         },
         |cleanup_failure| format!("cleanup also failed: {cleanup_failure}"),
     );
-    let journal_state = if journal_persisted {
-        String::from("the journal now records the volume as retained")
+    let (journal_state, helper_note) = if journal_persisted {
+        (
+            String::from("the journal now records the volume as retained"),
+            format!(
+                "; {}",
+                render_init_recovery(&InitRecovery::JournalKeptForUnresolvedHelpers {
+                    journal: journal.cloned(),
+                })
+            ),
+        )
     } else {
-        render_init_recovery(&InitRecovery::JournalStillRecordsOwned {
-            journal: journal.cloned(),
-        })
+        (
+            render_init_recovery(&InitRecovery::JournalKeptStillRecordsOwned {
+                journal: journal.cloned(),
+            }),
+            String::new(),
+        )
     };
-    let helper_note = render_init_recovery(&InitRecovery::JournalKeptForUnresolvedHelpers {
-        journal: journal.cloned(),
-    });
-    format!("{retained}; {cleanup_note}; {journal_state}; {helper_note}")
+    format!("{retained}; {cleanup_note}; {journal_state}{helper_note}")
 }
 
 /// Renders a typed init note.
@@ -210,15 +218,20 @@ fn render_init_cancellation(cancellation: &InitCancellation) -> String {
             signal,
             volume_id,
             written,
+            recovery,
         } => {
             let written_clause = match written {
                 Ok(location) => format!(" and recorded in {}", location.as_str()),
                 Err(error) => format!(", but recording it failed: {error}"),
             };
-            format!(
-                "{} received during cleanup; the volume {volume_id} is retained{written_clause}",
+            let recovery_clause = recovery.as_ref().map_or_else(String::new, |reason| {
+                format!("; {}", render_init_recovery(reason))
+            });
+            let retained = format!(
+                "{} received during cleanup; the volume {volume_id} is retained",
                 signal.as_str()
-            )
+            );
+            format!("{retained}{written_clause}{recovery_clause}")
         }
     }
 }

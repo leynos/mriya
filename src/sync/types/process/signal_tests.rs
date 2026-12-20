@@ -17,10 +17,11 @@ use std::{
     time::Duration,
 };
 
+use mriya_process_group::SignallableGroup;
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::{SignallableGroup, stop_group, stop_tree};
+use super::group_stop::{stop_group, stop_tree};
 
 /// The guard's verdict on `pgid`, as a plain ID.
 fn admitted(pgid: u32) -> Option<u32> { SignallableGroup::new(pgid).map(SignallableGroup::get) }

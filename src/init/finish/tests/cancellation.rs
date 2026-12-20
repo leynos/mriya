@@ -166,3 +166,47 @@ fn journal_path(ledger: &crate::ownership::ResourceLedger) -> camino::Utf8PathBu
             .as_str(),
     )
 }
+
+/// A cancellation that keeps a journal names the recovery reason, while a
+/// cancellation with no journal carries no recovery instruction.
+#[test]
+fn a_cancelled_retention_renders_the_kept_journal_only_when_one_remains() {
+    let orchestrator = orchestrator(
+        FakeBackend::new(CleanupMode::Completed),
+        FakeWriter::new(true),
+    );
+    let request = request();
+    let cancellation = Cancellation::never();
+    let volume = volume();
+    let (_temp, ledger) = ledger_with_journal();
+    let kept = context(&request, &ledger, &cancellation);
+
+    let error = orchestrator.cancelled_after_cleanup(&kept, &volume, Signal::Interrupt);
+    let rendered = error.to_string();
+    let reference = ledger
+        .journal_path()
+        .expect("the journal-backed ledger names its journal")
+        .into_inner();
+    assert!(
+        rendered.contains("SIGINT received during cleanup"),
+        "{rendered}"
+    );
+    assert!(rendered.contains(&reference), "{rendered}");
+    assert!(rendered.contains("mriya recover"), "{rendered}");
+
+    let memory = ResourceLedger::in_memory(crate::ownership::AllocationScope::new(
+        "fr-par-1", "project",
+    ));
+    let memory_context = context(&request, &memory, &cancellation);
+    let memory_error =
+        orchestrator.cancelled_after_cleanup(&memory_context, &volume, Signal::Interrupt);
+    let memory_rendered = memory_error.to_string();
+    assert!(
+        memory_rendered.contains("recording it failed"),
+        "{memory_rendered}"
+    );
+    assert!(
+        !memory_rendered.contains("mriya recover"),
+        "no recovery instruction belongs without a journal: {memory_rendered}"
+    );
+}

@@ -38,6 +38,8 @@ enum FormatFailure {
     Spawn,
     /// The SSH connection failed after the remote command may have started.
     Transport,
+    /// Output forwarding failed after the remote command started.
+    Forwarding,
     /// The remote command started and exited non-zero.
     NonZeroExit,
 }
@@ -49,6 +51,10 @@ impl FormatFailure {
             Self::Spawn => runner.push_error(SyncError::Spawn {
                 program: String::from("ssh"),
                 message: String::from("no such file"),
+            }),
+            Self::Forwarding => runner.push_error(SyncError::Forwarding {
+                program: String::from("ssh"),
+                message: String::from("output pipe closed"),
             }),
             Self::Transport => runner.push_error(SyncError::CommandFailure {
                 program: String::from("ssh"),
@@ -119,6 +125,7 @@ async fn run_failure(case: FormatFailure) -> (ResourceLedger, StepFailure<FakeEr
 /// teardown preserves a volume that could already hold a filesystem.
 #[rstest]
 #[case::transport(FormatFailure::Transport, true)]
+#[case::forwarding(FormatFailure::Forwarding, true)]
 #[case::non_zero_exit(FormatFailure::NonZeroExit, true)]
 #[case::spawn(FormatFailure::Spawn, false)]
 #[tokio::test]

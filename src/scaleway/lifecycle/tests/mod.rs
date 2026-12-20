@@ -53,6 +53,8 @@ mod boot_plan_defaults;
 
 mod cache_family;
 
+mod cleanup_ambiguous_attachment;
+
 mod cleanup_detach_verification;
 
 mod cleanup_edge_paths;
@@ -70,6 +72,7 @@ mod cleanup_reconcile;
 mod cleanup_record_family;
 
 mod cleanup_records;
+mod unrecorded_plan;
 
 mod cleanup_root_evidence;
 
@@ -89,6 +92,7 @@ mod create_fixtures;
 
 mod create_flow;
 
+mod create_flow_observed;
 mod create_flow_probe;
 
 mod create_flow_recovery;

@@ -1,9 +1,8 @@
 //! Orchestrator entry points that own an externally supplied ledger.
 //!
-//! `execute_owned` composes the run outcome and cleans up on every exit, while
-//! `execute_phases` hands the ledger back for a separately bounded teardown.
-//! These cases drive both against the scripted backend and assert what the
-//! provider saw and which notes reached the caller.
+//! These cases drive `execute_owned` and `execute_phases` against the
+//! scripted backend and assert what the provider saw and which notes reached
+//! the caller.
 
 use std::{
     ffi::OsString,
@@ -18,6 +17,7 @@ use mriya::{
     AllocationScope,
     Backend,
     CancelHandle,
+    Disposition,
     ResourceLedger,
     ResourceRef,
     RunError,
@@ -113,14 +113,16 @@ fn a_signal_killed_sync_is_reported_as_cancelled(run_context_result: RunContextR
 }
 
 /// Builds the orchestrator for the context's scripted doubles.
-fn orchestrator(context: &RunContext) -> Result<RunOrchestrator<ScriptedBackend, ScriptedRunner>> {
+pub(super) fn orchestrator(
+    context: &RunContext,
+) -> Result<RunOrchestrator<ScriptedBackend, ScriptedRunner>> {
     let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
         .map_err(|error| anyhow!("{error}"))?;
     Ok(RunOrchestrator::new(context.backend.clone(), syncer))
 }
 
 /// Builds an in-memory ledger scoped to the fixture request.
-fn ledger(context: &RunContext) -> ResourceLedger {
+pub(super) fn ledger(context: &RunContext) -> ResourceLedger {
     ResourceLedger::in_memory(AllocationScope::new(
         context.request.zone.clone(),
         context.request.project_id.clone(),
@@ -198,6 +200,31 @@ fn the_scripted_cleanup_requires_a_recorded_server(run_context_result: RunContex
             .contains("no server in the run's ledger"),
         "{failure}"
     );
+}
+
+/// The scripted cleanup refuses a ledger whose server ID is not its own.
+#[rstest]
+fn the_scripted_cleanup_requires_the_scripted_server_id(run_context_result: RunContextResult) {
+    let context = run_context_result.expect("the fixture should build");
+    let ledger = ledger(&context);
+    ledger
+        .record(
+            ResourceRef::server("other-id", "test-zone"),
+            Disposition::Owned,
+        )
+        .expect("the in-memory ledger records the server");
+    let runtime = Runtime::new().expect("the async runtime should start");
+
+    let failure = runtime
+        .block_on(context.backend.cleanup(&ledger))
+        .expect_err("a server with a different ID must not be destroyed");
+    let message = failure.to_string();
+
+    assert!(
+        message.contains("no server in the run's ledger"),
+        "{message}"
+    );
+    assert_eq!(context.backend.destroy_calls(), 0);
 }
 
 /// The scripted cleanup reports the ledger's entries rather than inventing a

@@ -301,8 +301,12 @@ mod tests {
         };
         let rendered = failure.to_string();
         assert!(
-            rendered.contains("cleanup failed: backend said no"),
+            rendered.starts_with("cleanup failed: backend said no"),
             "{rendered}"
+        );
+        assert!(
+            !rendered.contains("cleanup failed: cleanup failed:"),
+            "the cleanup failure prefix must appear once: {rendered}"
         );
         assert!(
             rendered.contains("after: failed to create instance"),

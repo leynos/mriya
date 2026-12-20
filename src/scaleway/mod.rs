@@ -261,21 +261,22 @@ impl ScalewayBackend {
 
     /// Builds the `mriya`/`kind` base plus the optional correlation tags.
     ///
+    /// A trimmed, non-blank test-run tag is appended first, followed by a
+    /// trimmed, non-blank allocation tag. The allocation tag rides on every
+    /// resource the run creates so an interrupted create can be reconciled by
+    /// tag.
+    ///
     /// # Examples
     ///
     /// ```ignore
     /// // A blank identifier adds nothing; a real one is appended after a trim.
     /// assert_eq!(
     ///     ScalewayBackend::build_tags("ephemeral", None, None),
-    ///     vec![String::from("mriya"), String::from("ephemeral")]
+    ///     ["mriya", "ephemeral"]
     /// );
     /// assert_eq!(
-    ///     ScalewayBackend::build_tags("ephemeral", Some(" abc "), None),
-    ///     vec![
-    ///         String::from("mriya"),
-    ///         String::from("ephemeral"),
-    ///         format!("{TEST_RUN_TAG_PREFIX}abc"),
-    ///     ]
+    ///     ScalewayBackend::build_tags("ephemeral", Some(" abc "), Some(" mriya-alloc-1 ")),
+    ///     ["mriya", "ephemeral", "mriya-test-run-abc", "mriya-alloc-1"]
     /// );
     /// ```
     fn build_tags(
@@ -301,15 +302,18 @@ impl ScalewayBackend {
         }
     }
 
-    /// Tags applied to created instances: `mriya`, `ephemeral`, and the
-    /// optional correlation tags.
+    /// Tags applied to created instances: `mriya`, `ephemeral`, the optional
+    /// test-run tag, and then the allocation tag.
+    ///
+    /// The allocation tag follows the optional test-run tag, matching
+    /// [`ScalewayBackend::build_tags`].
     ///
     /// # Examples
     ///
     /// ```ignore
     /// assert_eq!(
-    ///     ScalewayBackend::instance_tags(None, None),
-    ///     vec![String::from("mriya"), String::from("ephemeral")]
+    ///     ScalewayBackend::instance_tags(Some("run-1"), Some("mriya-alloc-1")),
+    ///     ["mriya", "ephemeral", "mriya-test-run-run-1", "mriya-alloc-1"]
     /// );
     /// ```
     pub(in crate::scaleway) fn instance_tags(
@@ -319,15 +323,18 @@ impl ScalewayBackend {
         Self::build_tags("ephemeral", test_run_id, allocation_tag)
     }
 
-    /// Tags applied to created cache volumes: `mriya`, `cache`, and the
-    /// optional correlation tags.
+    /// Tags applied to created cache volumes: `mriya`, `cache`, the optional
+    /// test-run tag, and then the allocation tag.
+    ///
+    /// The allocation tag follows the optional test-run tag, matching
+    /// [`ScalewayBackend::build_tags`].
     ///
     /// # Examples
     ///
     /// ```ignore
     /// assert_eq!(
-    ///     ScalewayBackend::volume_tags(None, None),
-    ///     vec![String::from("mriya"), String::from("cache")]
+    ///     ScalewayBackend::volume_tags(Some("run-1"), Some("mriya-alloc-1")),
+    ///     ["mriya", "cache", "mriya-test-run-run-1", "mriya-alloc-1"]
     /// );
     /// ```
     pub(in crate::scaleway) fn volume_tags(

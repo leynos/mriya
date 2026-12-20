@@ -5,8 +5,6 @@
 //! resources in a usable detached state. These types carry that outcome back
 //! to the orchestrators without tying them to a provider.
 
-use std::fmt;
-
 use crate::ownership::ResourceRef;
 
 /// A resource that cleanup could not verify removed or preserved.
@@ -26,12 +24,6 @@ impl ResidualResource {
             resource,
             cause: cause.into(),
         }
-    }
-}
-
-impl fmt::Display for ResidualResource {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{} ({})", self.resource, self.cause)
     }
 }
 
@@ -93,77 +85,6 @@ impl CleanupFailure {
 
     /// Adds a failure that is not attached to one resource.
     pub fn add_cause(&mut self, cause: impl Into<String>) { self.causes.push(cause.into()); }
-
-    /// Renders the residual resources as `kind id@zone (cause)`.
-    fn render_residual(residual: &[ResidualResource]) -> String {
-        residual
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; ")
-    }
-}
-
-impl fmt::Display for CleanupFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let residual = Self::render_residual(&self.residual);
-        let causes = self.causes.join("; ");
-        match (residual.is_empty(), causes.is_empty()) {
-            (true, true) => formatter.write_str("cleanup failed without a reported cause"),
-            (false, true) => write!(formatter, "cleanup could not verify: {residual}"),
-            (true, false) => write!(formatter, "cleanup failed: {causes}"),
-            (false, false) => write!(formatter, "cleanup could not verify: {residual}; {causes}"),
-        }
-    }
 }
 
 impl std::error::Error for CleanupFailure {}
-
-#[cfg(test)]
-mod tests {
-    //! Unit tests for residual rendering.
-
-    use rstest::rstest;
-
-    use super::*;
-
-    #[rstest]
-    fn residual_renders_kind_id_and_zone_with_cause() {
-        let mut failure = CleanupFailure::new();
-        failure.add(ResourceRef::server("srv-1", "fr-par-1"), "403 denied");
-        failure.add(
-            ResourceRef::instance_volume("vol-1", "fr-par-1"),
-            "still in_use",
-        );
-        assert_eq!(
-            failure.to_string(),
-            "cleanup could not verify: server srv-1@fr-par-1 (403 denied); \
-             instance-volume vol-1@fr-par-1 (still in_use)"
-        );
-    }
-
-    #[rstest]
-    fn causes_render_without_residual_resources() {
-        let mut failure = CleanupFailure::new();
-        failure.add_cause("list servers failed");
-        assert_eq!(failure.to_string(), "cleanup failed: list servers failed");
-        assert!(!failure.is_empty());
-    }
-
-    #[rstest]
-    fn display_covers_an_empty_failure_and_one_with_both_parts() {
-        assert_eq!(
-            CleanupFailure::new().to_string(),
-            "cleanup failed without a reported cause"
-        );
-
-        let mut failure = CleanupFailure::new();
-        failure.add(ResourceRef::server("srv-1", "fr-par-1"), "403 denied");
-        failure.add_cause("list volumes failed");
-        assert_eq!(
-            failure.to_string(),
-            "cleanup could not verify: server srv-1@fr-par-1 (403 denied); \
-             list volumes failed"
-        );
-    }
-}

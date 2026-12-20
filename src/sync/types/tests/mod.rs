@@ -207,7 +207,7 @@ enum ReadStep {
 /// pending and is returned by the next read, as `Read` requires. An empty chunk
 /// is skipped rather than reported as a zero-byte read, which would mean end of
 /// file. Running past the end of the script is an error rather than a panic: a
-/// read the script did not expect surfaces as the forwarder's own `Spawn`
+/// read the script did not expect surfaces as the forwarder's own `Forwarding`
 /// error, which the assertion reports.
 struct ScriptedReader {
     steps: VecDeque<ReadStep>,
@@ -275,7 +275,7 @@ fn capture_steps(steps: impl IntoIterator<Item = ReadStep>) -> Result<String, Sy
 ///
 /// The read after end of file fails, so a forwarder that treats `0` as "keep
 /// reading" cannot spin: it returns the scripted failure as
-/// [`SyncError::Spawn`], and this assertion fails promptly instead of the suite
+/// [`SyncError::Forwarding`], and this assertion fails promptly instead of the suite
 /// hanging at the join.
 #[rstest]
 fn zero_byte_read_ends_the_forwarder() {

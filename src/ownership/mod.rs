@@ -37,7 +37,6 @@ pub use pending::PendingCreate;
 pub use policy::{
     VolumeRole,
     classify_unrecorded_ip,
-    classify_unrecorded_root_without_id,
     classify_unrecorded_volume,
     is_proven_allocation_root,
 };

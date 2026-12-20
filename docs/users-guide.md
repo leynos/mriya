@@ -549,7 +549,7 @@ disposition decides what happens to it:
 - A failure after formatting starts may leave a filesystem on the volume, so
   the run marks it format-pending and cleanup promotes it to **retained**,
   detaches it, and preserves it. That retains a billable volume even though
-  preparation did not complete; remove it by hand if you do not want it.
+  preparation did not complete; remove it manually if it is no longer needed.
 - A formatted volume is marked **retained** before cleanup runs, so cleanup
   detaches it and preserves it. The helper instance is destroyed, but the
   formatted cache volume is kept.
@@ -1029,8 +1029,13 @@ confirmed the resource is gone.
 Before deleting a server, cleanup powers it off and detaches every volume the
 ledger does not own, because the provider deletes attached volumes with the
 server. A preserved volume that cannot be detached is reported as residual, and
-the server is left in place rather than risking the data. Repeated cleanup is
-safe: a resource already confirmed absent counts as success.
+the server is left in place rather than risking the data. When an attach
+request times out or the provider answers with a 5xx response, Mriya may not
+know whether the cache reached the server. The run records that uncertainty in
+its journal; cleanup then refuses to delete the server unless it observes the
+cache attached and verifies its detachment, so an uncertain attachment cannot
+take the cache with the server. Repeated cleanup is safe: a resource already
+confirmed absent counts as success.
 
 A confirmed absence is never an error. An authentication or authorization
 denial always is: cleanup cannot prove the state, and reporting a leak as clean
@@ -1091,6 +1096,11 @@ mriya recover --force
 
 `--force` only affects journals whose owner could not be identified; a journal
 whose recorded process is still alive is skipped regardless.
+
+A claim written by an older build that did not hold the exclusive claim lock
+and recorded no owner cannot be proven abandoned. Recovery refuses to take it
+over and names the claim file; confirm that no older recovery is running,
+remove that claim file, and retry.
 
 #### Cancellation
 

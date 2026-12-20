@@ -71,4 +71,10 @@ pub struct LedgerSnapshot {
     /// journal written before this field existed carries `None`, and cleanup
     /// falls back to reconciliation by the run's allocation tag.
     pub reported_root_id: Option<String>,
+    /// Cache volume whose attachment request may still commit, if any.
+    ///
+    /// Cleanup and recovery must not delete the server while this is set and
+    /// the volume is not observed attached; once the volume is observed
+    /// attached and detached, the uncertainty is resolved.
+    pub attachment_uncertain: Option<String>,
 }

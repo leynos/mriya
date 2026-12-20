@@ -126,6 +126,16 @@ impl ResourceLedger {
 
     /// Changes the disposition recorded for an already-recorded resource.
     ///
+    /// # Parameters
+    ///
+    /// - `kind`: resource kind of the already-recorded entry.
+    /// - `id`: provider identifier of the already-recorded entry.
+    /// - `disposition`: the new disposition to record.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal record the new disposition.
+    ///
     /// # Errors
     ///
     /// Returns [`LedgerError::NotRecorded`] when no entry names `kind` and

@@ -160,8 +160,8 @@ where
         source: Option<SyncError>,
     },
     /// Raised when ownership-aware cleanup cannot verify its postconditions.
-    #[error("cleanup failed: {0}")]
-    Cleanup(CleanupFailure),
+    #[error("{0}")]
+    Cleanup(#[source] CleanupFailure),
     /// Raised when the ownership ledger cannot record a change.
     #[error("ownership ledger error: {0}")]
     Ledger(String),

@@ -101,11 +101,12 @@ fn a_cancelled_run_stops_a_background_descendant_of_a_reaped_leader() {
     );
 
     let (cancel, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
-    let runner = StreamingCommandRunner::new(cancellation.scope());
+    let scope = cancellation.scope();
+    let runner = StreamingCommandRunner::new(scope);
     let started = Instant::now();
     let canceller = std::thread::spawn(move || {
         let limit = Instant::now() + Duration::from_secs(5);
-        let seen = loop {
+        let marker_seen = loop {
             if marker.exists() {
                 break true;
             }
@@ -114,17 +115,31 @@ fn a_cancelled_run_stops_a_background_descendant_of_a_reaped_leader() {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
+        let reaped = marker_seen
+            && loop {
+                if crate::sync::registry::scope_has_reaped_child(scope) {
+                    break true;
+                }
+                if Instant::now() >= limit {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
         cancel.cancel(Signal::Interrupt);
-        seen
+        (marker_seen, reaped)
     });
 
     let result = runner.run("sh", &[OsString::from("-c"), OsString::from(script)]);
     let elapsed = started.elapsed();
-    let marker_seen = canceller
+    let (marker_seen, leader_reaped) = canceller
         .join()
         .expect("the canceller thread should finish");
 
     assert!(marker_seen, "the descendant must start before cancellation");
+    assert!(
+        leader_reaped,
+        "the registry must reap the leader before cancellation"
+    );
     assert!(
         elapsed < Duration::from_secs(5),
         "cancellation must bound the drain, took {elapsed:?}"

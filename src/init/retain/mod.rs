@@ -237,16 +237,18 @@ where
             Ok(location) => Ok(ConfigLocation::new(location.into_string())),
             Err(error) => Err(error.to_string()),
         };
+        let recovery =
+            journal.map(|reference| InitRecovery::KeptAfterRetention { journal: reference });
         InitError::Cancelled {
             message: Box::new(InitCancellation::RetainedDuringCleanup {
                 signal,
                 volume_id: volume.id.clone(),
                 written: written_result,
+                recovery: recovery.clone(),
             }),
             signal,
             cleanup: None,
-            recovery: journal
-                .map(|reference| InitRecovery::KeptAfterRetention { journal: reference }),
+            recovery,
         }
     }
 

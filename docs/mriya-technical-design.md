@@ -276,12 +276,14 @@ provisioning) that will guide subsequent optimizations.
   the create path except two guarded rollbacks: the user-data failure, which
   runs while nothing persistent is attached, and the recovered identifier from
   an unreadable create, which records the server first and verifies its absence.
-- A cache volume is recorded as retained before its attach PATCH, so a crash
-  between attach and success leaves cleanup detaching and preserving it. An
+- A cache volume is recorded as retained before its attach PATCH, and the
+  ledger durably marks the attachment uncertain before the PATCH is sent. An
   attachment failure is classified by HTTP status: a 4xx response is a
-  definitive rejection, while a transport error or a 5xx status proves neither
-  that the PATCH applied nor that it did not, so the server is retained for
-  cleanup to detach the cache before deleting anything.
+  definitive rejection and clears the marker, while a transport error or a 5xx
+  status proves neither that the PATCH applied nor that it did not, so the
+  marker, cache record, and server are retained for cleanup. Cleanup refuses to
+  delete a server while an uncertain cache is not observed in its attachments,
+  and clears the marker only after a verified detach.
 - Declare `volume_type` on both entries of attach and detach PATCH bodies, from
   each volume's storage family: the provider requires it for Block Storage and
   rejects it for local volumes. A server accepts only volumes from its own
@@ -1690,8 +1692,9 @@ comparison in `merge.rs`): equal command, revision, and architecture; CPU
 results never ranked against GPU ones; and a difference in cache class or
 storage capability printed as a capability difference rather than averaged into
 a cost. A backend adapter may claim a measured advantage only after passing the
-protocol's conformance checklist, which for Scaleway depends on creations
-153–155.
+protocol's conformance checklist, which for Scaleway depends on issues
+[#153](https://github.com/leynos/mriya/issues/153), [#154](https://github.com/leynos/mriya/issues/154),
+and [#155](https://github.com/leynos/mriya/issues/155).
 
 ## Toolchain and Performance Optimization
 

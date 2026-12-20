@@ -189,6 +189,29 @@ pub enum SyncError {
         /// Operating system error string.
         message: String,
     },
+    /// Raised when a started command's output could not be forwarded.
+    ///
+    /// Kept separate from [`SyncError::Spawn`] because the command has
+    /// already started: a caller deciding whether a remote action may have
+    /// run must not treat this failure as proof it never began.
+    #[error("failed to forward output from {program}: {message}")]
+    Forwarding {
+        /// Command whose output could not be forwarded.
+        program: String,
+        /// Operating system or forwarder error string.
+        message: String,
+    },
+    /// Raised when waiting for a started command failed.
+    ///
+    /// Kept separate from [`SyncError::Spawn`] for the same reason as
+    /// [`SyncError::Forwarding`]: the command has already started.
+    #[error("failed to wait for {program}: {message}")]
+    Wait {
+        /// Command whose completion could not be observed.
+        program: String,
+        /// Operating system error string.
+        message: String,
+    },
     /// Raised when a command was killed because the attempt deadline passed.
     ///
     /// This is distinct from a command failure: the command may have been

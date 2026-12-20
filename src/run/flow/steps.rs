@@ -164,19 +164,20 @@ where
     /// Readiness is the first step here so a new phase cannot be added ahead of
     /// the gate that makes the connection usable.
     async fn run_phases(&self, work: RunWork<'_>) -> Result<ObservedRun, StepFailure<B::Error>> {
-        let networking =
-            match until_cancelled(self.wait_for_ready(work.instance), work.cancellation).await {
-                None => return Err(StepFailure::Cancelled),
-                Some(Err(error)) => return Err(StepFailure::Error(error)),
-                Some(Ok(networking)) => networking,
-            };
+        let networking = until_cancelled(self.wait_for_ready(work.instance), work.cancellation)
+            .await
+            .transpose()
+            .map_err(|error| StepFailure::Error(error).classify(work.cancellation))?
+            .ok_or(StepFailure::Cancelled)?;
         let phase = RunPhase {
             networking: &networking,
             request: work.request,
             source: work.source,
             remote_command: work.remote_command,
         };
-        self.prepare_and_run(&phase, work.cancellation).await
+        self.prepare_and_run(&phase, work.cancellation)
+            .await
+            .map_err(|failure| failure.classify(work.cancellation))
     }
 
     /// Runs ownership-aware cleanup as one provisioned teardown step.
@@ -291,12 +292,14 @@ where
     pub(super) outcome: CleanupOutcome,
 }
 
-/// Composes a step failure with the cleanup outcome, honouring cancellation.
+/// Composes a step failure with the cleanup outcome.
 ///
-/// A step error that raced a signal is an interruption, not a defect: the
-/// step's child was killed, so the run must report the signal status rather
-/// than a generic failure. The error is still preserved as the cancellation's
-/// primary when cleanup failed, and as a note when cleanup verified.
+/// The step failure was classified before teardown started, so a signal that
+/// arrives during cleanup cannot turn an earlier step error into a
+/// cancellation. A failure classified as cancelled while the signal was
+/// active is reported as an interruption, with the error preserved as the
+/// cancellation's primary when cleanup failed and as a note when cleanup
+/// verified.
 pub(super) fn compose_step_failure<BackendError>(
     inputs: StepFailureInputs<'_, BackendError>,
 ) -> RunError<BackendError>
@@ -320,7 +323,7 @@ where
             cancellation,
             outcome,
         ),
-        StepFailure::Error(primary) if cancellation.is_cancelled() => finish_cancelled(
+        StepFailure::CancelledWithPrimary(primary) => finish_cancelled(
             ledger,
             CancelledContext {
                 primary: Some(primary),

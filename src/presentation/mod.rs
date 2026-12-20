@@ -5,5 +5,6 @@
 //! operator reads, so CLI binary names, configuration keys, environment
 //! variables, and recovery commands never appear in the domain roots.
 
+pub mod cleanup;
 pub mod init;
 pub mod run;

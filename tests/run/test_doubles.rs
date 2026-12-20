@@ -14,6 +14,7 @@ use mriya::{
     BootVolumeAllocation,
     BootVolumePlan,
     BootVolumeType,
+    CancelHandle,
     CleanupFailure,
     CleanupReport,
     CompatibilityDefault,
@@ -23,6 +24,7 @@ use mriya::{
     ResourceKind,
     ResourceLedger,
     RootVolume,
+    Signal,
     VolumeBackend,
     VolumeHandle,
     VolumeRequest,
@@ -84,6 +86,9 @@ struct State {
     destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
     record_boot_volume: bool,
+    /// Cancellation handle fired when cleanup starts, modelling a signal
+    /// arriving after work failed but during teardown.
+    cleanup_signal: Option<CancelHandle>,
 }
 
 impl ScriptedBackend {
@@ -93,54 +98,34 @@ impl ScriptedBackend {
         }
     }
 
-    /// Delays the TCP readiness wait, modelling a slow pre-gate.
-    pub fn delay_wait(&self, delay: Duration) {
+    /// Locks the tracked state, recovering poison as the production ledger
+    /// does so a failed test cannot hide its own recorded evidence.
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .wait_delay = Some(delay);
     }
 
-    pub fn fail_on_destroy(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .failures
-            .set(FailureMode::Destroy);
-    }
+    /// Delays the TCP readiness wait, modelling a slow pre-gate.
+    pub fn delay_wait(&self, delay: Duration) { self.lock().wait_delay = Some(delay); }
+
+    pub fn fail_on_destroy(&self) { self.lock().failures.set(FailureMode::Destroy); }
 
     /// Makes `create` record a boot allocation, so a test can prove the report
     /// carries a populated record rather than only its absence.
-    pub fn record_boot_volume(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .record_boot_volume = true;
-    }
+    pub fn record_boot_volume(&self) { self.lock().record_boot_volume = true; }
 
-    pub fn preflight_calls(&self) -> u32 {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .preflight_calls
-    }
+    pub fn preflight_calls(&self) -> u32 { self.lock().preflight_calls }
 
     /// Makes the scripted backend fail a cache detach.
-    pub fn fail_on_detach(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .failures
-            .set(FailureMode::Detach);
-    }
+    pub fn fail_on_detach(&self) { self.lock().failures.set(FailureMode::Detach); }
 
     /// Makes the backend's TCP readiness wait fail.
-    pub fn fail_on_wait(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .failures
-            .set(FailureMode::Wait);
+    pub fn fail_on_wait(&self) { self.lock().failures.set(FailureMode::Wait); }
+
+    /// Sends `Signal::Interrupt` through `handle` when cleanup starts.
+    pub fn signal_during_cleanup(&self, handle: CancelHandle) {
+        self.lock().cleanup_signal = Some(handle);
     }
 
     /// Returns the identifiers of the handles passed to `destroy`.
@@ -149,40 +134,18 @@ impl ScriptedBackend {
     ///
     /// A snapshot of every handle the teardown path consumed, including
     /// attempts whose provider call failed.
-    pub fn destroyed_ids(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .destroyed_ids
-            .clone()
-    }
+    pub fn destroyed_ids(&self) -> Vec<String> { self.lock().destroyed_ids.clone() }
 
     /// Returns the teardown events in call order.
-    pub fn events(&self) -> Vec<&'static str> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .events
-            .clone()
-    }
+    pub fn events(&self) -> Vec<&'static str> { self.lock().events.clone() }
 
-    pub fn destroy_calls(&self) -> u32 {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .destroy_calls
-    }
+    pub fn destroy_calls(&self) -> u32 { self.lock().destroy_calls }
 
     /// Returns how many destroys returned success.
     ///
     /// The attempt counter increments before a scripted failure, so only this
     /// value distinguishes a completed teardown from one that failed.
-    pub fn successful_destroy_calls(&self) -> u32 {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .successful_destroy_calls
-    }
+    pub fn successful_destroy_calls(&self) -> u32 { self.lock().successful_destroy_calls }
 }
 
 /// Error variants surfaced by [`ScriptedBackend`], modelling scripted failure
@@ -289,25 +252,29 @@ impl Backend for ScriptedBackend {
         &'a self,
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
-        let fail_on_detach = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .failures
-            .contains(FailureMode::Detach);
+        let (fail_on_detach, cleanup_signal) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                state.failures.contains(FailureMode::Detach),
+                state.cleanup_signal.clone(),
+            )
+        };
         let entries = ledger.entries();
         // Cleanup is ownership-aware: the ledger is the only record of what
         // was allocated. A double that invents an identifier would pass a run
         // whose create recorded nothing, hiding a broken ledger path.
-        let Some(server) = entries
-            .iter()
-            .find(|entry| entry.resource.kind() == ResourceKind::Server)
-        else {
+        let Some(server) = entries.iter().find(|entry| {
+            entry.resource.kind() == ResourceKind::Server && entry.resource.id() == "scripted-id"
+        }) else {
             let mut failure = CleanupFailure::new();
             failure.add_cause("cleanup found no server in the run's ledger");
             return Box::pin(async { Err(failure) });
         };
         let destroyed_id = server.resource.id().to_owned();
+        let destroyed_resource = server.resource.clone();
         let removed = entries
             .iter()
             .filter(|entry| entry.is_deletable())
@@ -319,6 +286,9 @@ impl Backend for ScriptedBackend {
             .map(|entry| entry.resource.clone())
             .collect();
         Box::pin(async move {
+            if let Some(handle) = cleanup_signal {
+                handle.cancel(Signal::Interrupt);
+            }
             if fail_on_detach {
                 self.state
                     .lock()
@@ -340,7 +310,7 @@ impl Backend for ScriptedBackend {
                 }),
                 Err(error) => {
                     let mut failure = CleanupFailure::new();
-                    failure.add_cause(error.to_string());
+                    failure.add(destroyed_resource, error.to_string());
                     Err(failure)
                 }
             }

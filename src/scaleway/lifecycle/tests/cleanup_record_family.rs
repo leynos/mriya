@@ -22,7 +22,7 @@ use crate::{
         ScalewayBackendError,
         lifecycle::{
             models::ServerModel,
-            records::{classify_unrecorded, record_server_creation},
+            records::{classify_unrecorded, record_server_creation, record_unrecorded},
         },
     },
 };
@@ -175,8 +175,9 @@ fn untyped_additional_server() -> ServerModel {
     ))
 }
 
-/// Runs `classify_unrecorded` against a stub scripting `replies`, mapping a
-/// classification failure onto a provider error so the reason stays visible.
+/// Runs the classifier and explicit record command against a stub scripting
+/// `replies`, mapping a failure onto a provider error so the reason stays
+/// visible.
 async fn classify_with(
     backend: ScalewayBackend,
     ledger: &ResourceLedger,
@@ -186,6 +187,7 @@ async fn classify_with(
     with_stub(backend, replies, async |stubbed| {
         classify_unrecorded(stubbed, server, ledger)
             .await
+            .and_then(|records| record_unrecorded(ledger, records))
             .map_err(|error| ScalewayBackendError::Provider {
                 message: error.to_string(),
             })
@@ -236,6 +238,59 @@ async fn an_untyped_additional_volume_is_recorded_through_the_api_that_owns_it(
     assert!(
         ledger.find(ResourceKind::InstanceVolume, "data").is_none(),
         "an additional SBS volume must not be recorded as an Instance volume"
+    );
+    Ok(())
+}
+
+/// Scenario: the classifier alone handles an untyped additional attachment.
+///
+/// Invariant: the provider read resolves the family and returns a plan without
+/// writing the ledger; only the explicit record command persists it.
+#[rstest]
+#[tokio::test]
+async fn classifying_an_untyped_additional_volume_plans_without_recording(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = ledger();
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![Reply::new(
+            200,
+            concat!(
+                r#"{"id":"data","status":"available","zone":"zone","#,
+                r#""project_id":"proj","tags":[]}"#,
+            ),
+        )],
+        async |stubbed| {
+            let records = classify_unrecorded(stubbed, &untyped_additional_server(), &ledger)
+                .await
+                .map_err(|error| ScalewayBackendError::Provider {
+                    message: error.to_string(),
+                })?;
+            assert!(
+                records
+                    .entries()
+                    .iter()
+                    .any(|(resource, disposition)| resource.id() == "data"
+                        && *disposition == Disposition::Borrowed),
+                "the plan must name the untyped attachment: {:?}",
+                records.entries()
+            );
+            assert!(
+                ledger.find(ResourceKind::BlockVolume, "data").is_none(),
+                "classification must not write the ledger"
+            );
+            Ok(())
+        },
+    )
+    .await?;
+
+    result.expect("classification reads the family");
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /block/v1/zones/zone/volumes/data")),
+        "the plan must resolve the family through Block Storage: {requests:?}"
     );
     Ok(())
 }

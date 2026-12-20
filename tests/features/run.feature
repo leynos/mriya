@@ -21,6 +21,8 @@ Feature: Remote execution via mriya run
     And the scripted runner returns exit code "0"
     When I orchestrate a remote run for "echo ok"
     Then teardown failure is reported
+    And the instance destroy was attempted exactly once
+    And the failed server is reported as residual
 
   Scenario: Mount cache volume before syncing when volume ID is configured
     Given a ready backend and sync pipeline
@@ -153,7 +155,8 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then the run error is an SSH readiness failure
     And the run error includes a cleanup failure note
-    And the instance is destroyed exactly once
+    And the instance destroy was attempted exactly once
+    And the failed server is reported as residual
 
   Scenario: Surface a cache mount transport failure and clean up
     Given a ready backend and sync pipeline
@@ -201,7 +204,8 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then teardown failure is reported
     And the preserved remote exit code is "7"
-    And the instance is destroyed exactly once
+    And the instance destroy was attempted exactly once
+    And the failed server is reported as residual
 
   Scenario: Report a missing remote status when teardown fails
     Given a ready backend and sync pipeline
@@ -210,6 +214,31 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then teardown failure is reported
     And the teardown error reports a missing remote exit status
+    And the instance destroy was attempted exactly once
+    And the failed server is reported as residual
+
+  Scenario: Route Cargo caches for a sync workload
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command succeeds
+    And the scripted runner returns exit code "0"
+    When I orchestrate a remote run for "sync"
+    Then the run result exit code is "0"
+    And the cache volume is mounted before files are synced
+    And the remote command routes Cargo caches to the volume
+    And the instance is cleaned up
+    And the instance is destroyed exactly once
+
+  Scenario: Route Cargo caches for an umount workload
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command succeeds
+    And the scripted runner returns exit code "0"
+    When I orchestrate a remote run for "umount"
+    Then the run result exit code is "0"
+    And the cache volume is mounted before files are synced
+    And the remote command routes Cargo caches to the volume
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Retain the instance when a sync failure is followed by a failed detach

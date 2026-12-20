@@ -1,6 +1,6 @@
 //! Contract: the domain modules hold no adapter-facing text or paths.
 //!
-//! The domain outcome model and the run/init/cancel/ownership modules must
+//! The domain outcome model and the run/init/cancel/ownership/cleanup modules must
 //! not name the CLI binary, the cache-volume environment variable or
 //! configuration key, the process-exit call, or a path type. Those belong to
 //! the adapters, which render domain types and own the file system. The scan
@@ -8,7 +8,7 @@
 //! whose names mark them as tests.
 
 /// Modules the contract covers.
-const DOMAIN_ROOTS: [&str; 4] = ["init", "run", "cancel", "ownership"];
+const DOMAIN_ROOTS: [&str; 5] = ["init", "run", "cancel", "ownership", "cleanup"];
 
 /// Tokens that must not appear outside a test module.
 const FORBIDDEN: [(&str, &str); 6] = [
@@ -46,20 +46,41 @@ struct Scan {
 
 /// Reports every production line under `src/<module>` naming a forbidden
 /// token.
+///
+/// A module can be a directory (`src/init/...`) or a single file
+/// (`src/cleanup.rs`), so both forms are scanned.
 fn scan_module(root: &camino::Utf8Path, module: &str) -> Vec<String> {
+    let src = root.join("src");
     let mut scan = Scan {
-        pending: vec![root.join("src").join(module)],
+        pending: Vec::new(),
         offences: Vec::new(),
     };
-    while let Some(current) = scan.pending.pop() {
-        let Some(dir) = open_dir(&current) else {
-            continue;
-        };
-        for entry in dir.read_dir(".").into_iter().flatten().flatten() {
-            scan.entry(&current, &dir, &entry);
+    let module_dir = src.join(module);
+    if open_dir(&module_dir).is_some() {
+        scan.pending.push(module_dir);
+        while let Some(current) = scan.pending.pop() {
+            let Some(dir) = open_dir(&current) else {
+                continue;
+            };
+            for entry in dir.read_dir(".").into_iter().flatten().flatten() {
+                scan.entry(&current, &dir, &entry);
+            }
         }
     }
+    let module_file = src.join(format!("{module}.rs"));
+    if let Some(offences) = scan_source_file(&module_file) {
+        scan.offences.extend(offences);
+    }
     scan.offences
+}
+
+/// Returns the offences in one source file, or `None` when it cannot be read.
+fn scan_source_file(path: &camino::Utf8Path) -> Option<Vec<String>> {
+    let parent = path.parent()?;
+    let name = path.file_name()?;
+    let dir = open_dir(parent)?;
+    let source = dir.read_to_string(name).ok()?;
+    Some(scan_source(path, &source))
 }
 
 /// Opens `path` as a directory, or reports that it cannot be a module.

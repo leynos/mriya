@@ -44,13 +44,21 @@ async fn record_reconciled_server<R: ProviderReads>(
 }
 
 /// Returns the server's pending state when it still needs reconciliation.
+///
+/// A server already in memory is not proof its recovered batch is durable.
+/// When the outcome is still unknown, reconciliation runs again so an
+/// unwritable journal keeps blocking teardown on every retry rather than
+/// treating the memory-only record as settled.
 fn server_reconciliation_state(ledger: &ResourceLedger) -> Option<bool> {
     let pending = matches!(ledger.pending_create(), Some(PendingCreate::Server));
-    if !ledger.entries_of(ResourceKind::Server).is_empty() {
+    if !pending && !ledger.has_unknown_outcome() {
+        return None;
+    }
+    if !ledger.entries_of(ResourceKind::Server).is_empty() && !ledger.has_unknown_outcome() {
         settle_pending_create(ledger, pending);
         return None;
     }
-    (pending || ledger.has_unknown_outcome()).then_some(pending)
+    Some(pending)
 }
 
 /// Reports whether a volume still needs reconciliation.

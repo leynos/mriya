@@ -156,6 +156,58 @@ async fn a_recovered_server_that_cannot_be_recorded_is_not_torn_down(
     Ok(())
 }
 
+/// Scenario: cleanup is retried with the same ledger after a recovered batch
+/// failed to persist.
+///
+/// Invariant: the retry re-reconciles instead of trusting the memory-only
+/// server record, reports the recovered server as residual, and still sends
+/// no DELETE while the journal remains unwritable.
+#[rstest]
+#[tokio::test]
+async fn a_recovered_server_retry_stays_blocked_while_unwritable() -> Result<()> {
+    let ledger =
+        ResourceLedger::with_sink(AllocationScope::new("zone", "proj"), Arc::new(FailingSink));
+    assert!(
+        ledger.mark_outcome_unknown().is_err(),
+        "the failing sink must refuse the unknown-outcome write"
+    );
+    let tag = ledger.tag();
+    let replies = || {
+        vec![
+            Reply::new(
+                200,
+                format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
+            ),
+            Reply::new(200, NO_SERVERS),
+            Reply::new(200, ROOT_VOLUME),
+            Reply::new(204, ""),
+            Reply::new(404, "gone"),
+            Reply::new(200, NO_VOLUMES),
+            Reply::new(200, NO_VOLUMES),
+        ]
+    };
+
+    for attempt in 0..2 {
+        let (result, requests) = cleanup_with(backend_fixture(), &ledger, replies()).await?;
+        let failure = result.expect_err("an unwritable recovery is residue");
+
+        assert!(
+            failure.residual.iter().any(|residual| {
+                residual.resource.id() == "srv-1" && residual.cause.contains("was not recorded")
+            }),
+            "attempt {attempt}: {failure:?}"
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.starts_with("DELETE /instance/v1/zones/zone/servers/")),
+            "attempt {attempt}: the recovered server must not be deleted: {requests:?}"
+        );
+        assert!(ledger.has_unknown_outcome());
+    }
+    Ok(())
+}
+
 #[rstest]
 #[tokio::test]
 async fn a_pending_server_with_no_tag_match_is_unresolved(

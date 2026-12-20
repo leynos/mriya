@@ -1,11 +1,13 @@
 //! Tests for reconciliation of ambiguous creates by allocation tag.
 
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 use rstest::rstest;
 
 use super::{
     backend_fixture,
-    http_stub::{Reply, with_stub},
+    http_stub::{Reply, StubApi, with_stub},
 };
 use crate::{
     ownership::{AllocationScope, AllocationTag},
@@ -171,5 +173,73 @@ async fn reconciliation_finds_or_rejects_tagged_resources(
             "{result:?}"
         ),
     }
+    Ok(())
+}
+
+/// A listing whose later page arrives after the deadline returns unresolved.
+#[rstest]
+#[tokio::test]
+async fn a_delayed_page_cannot_return_a_match_after_the_deadline(
+    mut backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    backend_fixture.wait_timeout = Duration::from_millis(50);
+    backend_fixture.poll_interval = Duration::from_millis(5);
+    let scope = AllocationScope::new("zone", "proj");
+    let tag = AllocationTag::generate();
+    let replies = vec![
+        ok(tagged_page(
+            TaggedKind::Server,
+            &[("unrelated", "other-tag")],
+        )),
+        ok(tagged_page(TaggedKind::Server, &[("srv-1", tag.as_str())]))
+            .delayed(Duration::from_millis(300)),
+    ];
+    let stub = StubApi::start(replies).await?;
+    backend_fixture.instance_api_base.clone_from(&stub.base_url);
+
+    let started = Instant::now();
+    let result = backend_fixture.reconcile_server(&tag, &scope).await?;
+    let elapsed = started.elapsed();
+
+    assert!(
+        result.is_none(),
+        "a match arriving after the deadline must stay unresolved"
+    );
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "reconciliation must stop at the deadline, took {elapsed:?}"
+    );
+    drop(stub);
+    Ok(())
+}
+
+/// A volume match on the second provider type arriving late stays unresolved.
+#[rstest]
+#[tokio::test]
+async fn a_late_volume_match_after_the_deadline_is_unresolved(
+    mut backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    backend_fixture.wait_timeout = Duration::from_millis(50);
+    backend_fixture.poll_interval = Duration::from_millis(5);
+    let scope = AllocationScope::new("zone", "proj");
+    let tag = AllocationTag::generate();
+    let replies = vec![
+        ok(empty_page(TaggedKind::Volume)),
+        ok(tagged_page(TaggedKind::Volume, &[("vol-1", tag.as_str())]))
+            .delayed(Duration::from_millis(300)),
+    ];
+    let stub = StubApi::start(replies).await?;
+    backend_fixture.instance_api_base.clone_from(&stub.base_url);
+
+    let started = Instant::now();
+    let result = backend_fixture.reconcile_volume(&tag, &scope).await?;
+    let elapsed = started.elapsed();
+
+    assert!(result.is_none(), "a late volume match must stay unresolved");
+    assert!(
+        elapsed < Duration::from_millis(250),
+        "reconciliation must cover both volume types within the deadline, took {elapsed:?}"
+    );
+    drop(stub);
     Ok(())
 }

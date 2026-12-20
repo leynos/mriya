@@ -1,11 +1,27 @@
 //! Tests for journal clearance and the in-flight marker transitions.
 
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc,
+        Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+    time::Duration,
+};
 
 use rstest::rstest;
 
 use super::{RecordingSink, scope};
-use crate::ownership::{AllocationScope, ClearOutcome, PendingCreate, ResourceLedger};
+use crate::ownership::{
+    AllocationScope,
+    ClearOutcome,
+    LedgerPersistError,
+    LedgerSink,
+    LedgerSnapshot,
+    PendingCreate,
+    ResourceLedger,
+};
 
 #[rstest]
 fn clearing_the_journal_reports_whether_the_file_was_removed(scope: AllocationScope) {
@@ -158,4 +174,81 @@ fn the_format_marker_round_trips_the_volume_through_the_snapshot(scope: Allocati
         None,
         "clearing the marker must clear the persisted identifier"
     );
+}
+
+/// A sink whose `clear` pauses until the test releases it.
+#[derive(Debug)]
+struct BlockingClearSink {
+    entered: Sender<()>,
+    release: Mutex<Receiver<()>>,
+    clears: Mutex<u32>,
+}
+
+impl LedgerSink for BlockingClearSink {
+    fn persist(&self, _snapshot: &LedgerSnapshot) -> Result<(), LedgerPersistError> { Ok(()) }
+
+    fn clear(&self) -> Result<(), LedgerPersistError> {
+        self.entered.send(()).expect("the test waits for clear");
+        self.release
+            .lock()
+            .expect("release receiver")
+            .recv()
+            .expect("the test releases clear");
+        *self.clears.lock().expect("clears") += 1;
+        Ok(())
+    }
+}
+
+/// A concurrent `mark_outcome_unknown` must not persist after a clear has
+/// already inspected the flag; the clear holds the ledger lock until its sink
+/// call finishes, so the mark observes the cleared journal.
+#[rstest]
+fn clear_journal_holds_the_lock_while_clearing_the_sink(scope: AllocationScope) {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let sink = Arc::new(BlockingClearSink {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        clears: Mutex::new(0),
+    });
+    let ledger = ResourceLedger::with_sink(scope, sink.clone());
+
+    let (cleared_tx, cleared_rx) = mpsc::channel();
+    let clear_ledger = ledger.clone();
+    let clear_thread = thread::spawn(move || {
+        cleared_tx
+            .send(clear_ledger.clear_journal())
+            .expect("the test observes the clear");
+    });
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("clear reaches the sink");
+
+    let (marked_tx, marked_rx) = mpsc::channel();
+    let mark_ledger = ledger.clone();
+    let mark_thread = thread::spawn(move || {
+        marked_tx
+            .send(mark_ledger.mark_outcome_unknown())
+            .expect("the test observes the mark");
+    });
+    assert!(
+        marked_rx.recv_timeout(Duration::from_millis(100)).is_err(),
+        "mark_outcome_unknown must wait for the in-progress clear"
+    );
+
+    release_tx.send(()).expect("the test releases clear");
+    assert_eq!(
+        cleared_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("clear completes"),
+        Ok(ClearOutcome::Cleared)
+    );
+    marked_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("mark completes after clear")
+        .expect("the sink accepts the mark");
+    clear_thread.join().expect("clear thread joins");
+    mark_thread.join().expect("mark thread joins");
+    assert!(ledger.has_unknown_outcome());
+    assert_eq!(*sink.clears.lock().expect("clears"), 1);
 }

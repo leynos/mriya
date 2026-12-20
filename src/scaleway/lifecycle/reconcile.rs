@@ -5,9 +5,9 @@
 //! so reconciliation lists by tag, verifies the tag and scope locally, and
 //! treats two different matches as ambiguous rather than guessing.
 
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{
     api::ListQuery,
@@ -72,18 +72,19 @@ impl ScalewayBackend {
     ) -> Result<Option<ServerModel>, ScalewayBackendError> {
         let deadline = Instant::now() + self.wait_timeout;
         loop {
-            // Never start a listing once the window has closed. A listing that
-            // began before expiry may still return its match below.
+            // Never start a listing once the window has closed. A listing is
+            // bounded by the remaining deadline, so a late match is unresolved.
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            let matches = self
-                .list_servers(ListQuery {
-                    zone: &scope.zone,
-                    project_id: &scope.project_id,
-                    tag: Some(tag.as_str()),
-                })
-                .await?;
+            let listing = self.list_servers(ListQuery {
+                zone: &scope.zone,
+                project_id: &scope.project_id,
+                tag: Some(tag.as_str()),
+            });
+            let Some(matches) = list_before_deadline(deadline, listing).await? else {
+                return Ok(None);
+            };
             match matches.as_slice() {
                 [] => {}
                 [server] => return Ok(Some(server.clone())),
@@ -119,18 +120,19 @@ impl ScalewayBackend {
     ) -> Result<Option<VolumeModel>, ScalewayBackendError> {
         let deadline = Instant::now() + self.wait_timeout;
         loop {
-            // Never start a listing once the window has closed. A listing that
-            // began before expiry may still return its match below.
+            // Never start a listing once the window has closed. A listing is
+            // bounded by the remaining deadline, so a late match is unresolved.
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            let matches = self
-                .list_instance_volumes(ListQuery {
-                    zone: &scope.zone,
-                    project_id: &scope.project_id,
-                    tag: Some(tag.as_str()),
-                })
-                .await?;
+            let listing = self.list_instance_volumes(ListQuery {
+                zone: &scope.zone,
+                project_id: &scope.project_id,
+                tag: Some(tag.as_str()),
+            });
+            let Some(matches) = list_before_deadline(deadline, listing).await? else {
+                return Ok(None);
+            };
             match matches.as_slice() {
                 [] => {}
                 [volume] => return Ok(Some(volume.clone())),
@@ -152,6 +154,23 @@ impl ScalewayBackend {
             sleep(delay).await;
         }
     }
+}
+
+/// Runs a full paginated listing under the reconciliation deadline.
+///
+/// The deadline covers every page and, for volumes, both provider volume
+/// types. Expiry returns `Ok(None)`, which the caller treats as an unresolved
+/// allocation rather than a late match.
+async fn list_before_deadline<T, F>(
+    deadline: Instant,
+    listing: F,
+) -> Result<Option<Vec<T>>, ScalewayBackendError>
+where
+    F: Future<Output = Result<Vec<T>, ScalewayBackendError>>,
+{
+    timeout_at(deadline, listing)
+        .await
+        .map_or_else(|_| Ok(None), |result| result.map(Some))
 }
 
 /// Returns how long to wait before the next poll.

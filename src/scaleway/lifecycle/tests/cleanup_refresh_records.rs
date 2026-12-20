@@ -17,30 +17,20 @@ use super::{
     http_stub::Reply,
 };
 use crate::{
-    ownership::{
-        AllocationScope,
-        AllocationTag,
-        Disposition,
-        ResourceKind,
-        ResourceLedger,
-        ResourceRef,
-    },
+    ownership::{AllocationScope, Disposition, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::ScalewayBackend,
 };
-
-/// Allocation tag the server-only ledger uses; the server fixtures carry it.
-const LEDGER_TAG: &str = "mriya-alloc-refresh";
 
 /// A server whose response omits the attachment map entirely.
 const SERVER_WITHOUT_MAP: &str = concat!(
     r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":["mriya-alloc-refresh"],"allowed_actions":[]}}"#,
+    r#""tags":[],"allowed_actions":[]}}"#,
 );
 
 /// The same server refreshed, now reporting an unrecorded boot volume.
 const SERVER_WITH_UNRECORDED_ROOT: &str = concat!(
     r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":["mriya-alloc-refresh"],"allowed_actions":[],"volumes":{"#,
+    r#""tags":[],"allowed_actions":[],"volumes":{"#,
     r#""0":{"id":"vol-new","volume_type":"l_ssd","zone":"zone"}}}}"#,
 );
 
@@ -50,22 +40,23 @@ const NEW_ROOT_VOLUME: &str = r#"{"volume":{"id":"vol-new","volume_type":"l_ssd"
 /// The refreshed boot volume whose response omits `volume_type`.
 const SERVER_WITH_UNTYPED_ROOT: &str = concat!(
     r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":["mriya-alloc-refresh"],"allowed_actions":[],"volumes":{"#,
+    r#""tags":[],"allowed_actions":[],"volumes":{"#,
     r#""0":{"id":"vol-new","zone":"zone"}}}}"#,
 );
 
-/// A ledger owning only the server, as a crash before the root record leaves.
+/// A ledger owning only the server, as when the root family was unresolved at
+/// create time, so the create response recorded the server and its root
+/// identifier without a volume entry.
 ///
-/// Its tag matches the server fixtures, so the refresh's unrecorded root is
-/// reconciled by the allocation tag when the root entry was lost.
+/// The recorded root identifier proves the refresh's unrecorded slot-zero
+/// volume is this run's allocation.
 fn server_only_ledger() -> ResourceLedger {
-    let ledger = ResourceLedger::with_tag(
-        AllocationScope::new("zone", "proj"),
-        AllocationTag::parse(LEDGER_TAG).expect("the fixture tag is valid"),
-        None,
-    );
+    let ledger = ResourceLedger::in_memory(AllocationScope::new("zone", "proj"));
     ledger
         .record(ResourceRef::server("srv-1", "zone"), Disposition::Owned)
+        .expect("the in-memory ledger persists");
+    ledger
+        .record_creation_durable(Vec::new(), Some("vol-new"))
         .expect("the in-memory ledger persists");
     ledger
 }

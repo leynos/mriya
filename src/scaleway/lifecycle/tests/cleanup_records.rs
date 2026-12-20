@@ -23,8 +23,10 @@ use crate::{
         lifecycle::{
             models::{ServerModel, VolumeModel},
             records::{
+                ClassifyError,
                 classify_unrecorded,
                 record_server_creation,
+                record_unrecorded,
                 unrecorded::disposition_of,
                 volume_ref,
             },
@@ -47,6 +49,19 @@ fn volume(json: &str) -> VolumeModel {
     serde_json::from_str(json).expect("the volume fixture should decode")
 }
 
+/// Plans the unrecorded resources and persists the plan.
+///
+/// The classifier is read-only, so tests that assert recorded state use this
+/// composition of the classification read and the explicit record command.
+pub(super) async fn classify_and_record(
+    backend: &ScalewayBackend,
+    server: &ServerModel,
+    ledger: &ResourceLedger,
+) -> Result<(), ClassifyError> {
+    let records = classify_unrecorded(backend, server, ledger).await?;
+    record_unrecorded(ledger, records)
+}
+
 /// A server whose root is at index `"0"` and a user volume at index `"1"`.
 pub(super) fn server_with_two_volumes() -> ServerModel {
     server(concat!(
@@ -67,7 +82,7 @@ async fn a_recorded_disposition_is_not_downgraded(backend_fixture: ScalewayBacke
         )
         .expect("the in-memory ledger persists");
 
-    classify_unrecorded(&backend_fixture, &server_with_two_volumes(), &ledger)
+    classify_and_record(&backend_fixture, &server_with_two_volumes(), &ledger)
         .await
         .expect("the journal accepts records");
 
@@ -91,7 +106,7 @@ async fn unrecorded_dynamic_ips_are_owned_and_static_ips_borrowed(
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    classify_unrecorded(&backend_fixture, &server, &ledger)
+    classify_and_record(&backend_fixture, &server, &ledger)
         .await
         .expect("the journal accepts records");
 

@@ -185,7 +185,7 @@ fn sweep_reaped_leader(entry: &mut RegisteredChild) -> String {
     #[cfg(unix)]
     let stop_note = process_kill_group(entry.pgid, group_is_ours);
     #[cfg(not(unix))]
-    let stop_note = process_kill_group(entry.pgid);
+    let stop_note = process_kill_group(None);
     if !stop_note.is_empty() && entry.stop_note.is_none() {
         entry.stop_note = Some(stop_note.clone());
     }
@@ -193,17 +193,8 @@ fn sweep_reaped_leader(entry: &mut RegisteredChild) -> String {
 }
 
 /// Reports whether `pgid` still belongs to this run.
-fn group_is_ours(pgid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        group::group_ownership(pgid) == group::GroupOwnership::Ours
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pgid;
-        false
-    }
-}
+#[cfg(unix)]
+fn group_is_ours(pgid: u32) -> bool { group::group_ownership(pgid) == group::GroupOwnership::Ours }
 
 /// Terminates the registered child `id`, if it is still registered.
 ///
@@ -227,6 +218,19 @@ pub(super) fn terminate_registered_child(id: u64) -> String {
 /// must not keep the caller inside the drain forever.
 pub(super) fn scope_cancelled(scope: Option<u64>) -> bool {
     lock_registry().cancelled_scopes.contains(&scope)
+}
+
+/// Reports whether `scope` has a registered child whose leader is reaped.
+///
+/// Tests use this to synchronize cancellation with the reaped-leader branch:
+/// the marker a descendant writes proves it started, while this query proves
+/// the registry has observed the leader exit.
+#[cfg(test)]
+pub(super) fn scope_has_reaped_child(scope: Option<u64>) -> bool {
+    lock_registry()
+        .children
+        .iter()
+        .any(|entry| entry.scope == scope && entry.reaped)
 }
 
 /// Returns the process group a freshly spawned `child` leads.

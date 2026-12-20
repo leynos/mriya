@@ -346,8 +346,7 @@ fn provisioning_timeout(run_context_result: &RunContextResult) -> Result<(), Ste
 
 #[then("the run error includes a cleanup failure note")]
 fn cleanup_failure_note_present(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    assert_failure_contains(run_context, "cleanup failed")
+    cleanup_failure_reported(run_context_result)
 }
 
 #[then("the run error mentions sync failure")]
@@ -364,6 +363,27 @@ fn provisioning_failure_reported(run_context_result: &RunContextResult) -> Resul
 
 #[then("teardown failure is reported")]
 fn teardown_failure_reported(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    cleanup_failure_reported(run_context_result)
+}
+
+/// Requires the run failure to report that cleanup failed or could not verify.
+///
+/// Cleanup with residual resources renders `cleanup could not verify`, while a
+/// failure with only causes renders `cleanup failed`; either satisfies the
+/// scenarios that assert teardown was reported.
+fn cleanup_failure_reported(run_context_result: &RunContextResult) -> Result<(), StepError> {
     let run_context = context(run_context_result)?;
-    assert_failure_contains(run_context, "cleanup failed")
+    let Some(RunResult::Failure(failure)) = &run_context.outcome else {
+        return Err(StepError::Assertion(String::from("expected a run failure")));
+    };
+    let reports_cleanup = failure.message.contains("cleanup failed")
+        || failure.message.contains("cleanup could not verify");
+    if reports_cleanup {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "the run failure must report cleanup: {}",
+            failure.message
+        )))
+    }
 }

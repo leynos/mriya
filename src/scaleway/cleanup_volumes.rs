@@ -162,8 +162,17 @@ async fn delete_and_verify_volume<P: CleanupProvider>(
     match protection.effective_volume_id() {
         Ok(Some(configured)) if configured.trim() == resource.id().trim() => {
             // The operator configured this volume while cleanup ran, so
-            // cleanup must detach and preserve it instead of deleting it.
-            let _promotion = ledger.promote(resource.kind(), resource.id(), Disposition::Retained);
+            // cleanup must detach and preserve it instead of deleting it. If
+            // the promotion cannot be persisted, report the volume as residual
+            // rather than silently treating a memory-only change as durable.
+            if let Err(error) =
+                ledger.promote(resource.kind(), resource.id(), Disposition::Retained)
+            {
+                acc.add(
+                    resource.clone(),
+                    format!("the retained volume could not be recorded: {error}"),
+                );
+            }
             return;
         }
         Ok(_) => {}

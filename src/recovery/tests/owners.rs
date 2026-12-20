@@ -27,8 +27,17 @@ fn a_persisted_journal_records_its_owner(journal_dir: JournalDir, scope: Allocat
         .store
         .load(journal.path())
         .expect("the journal must load");
-    let current =
-        crate::recovery::ProcessIdentity::current().expect("the identity is readable on this host");
+    let current = match crate::recovery::ProcessIdentity::current() {
+        Ok(current) => current,
+        Err(crate::recovery::IdentityReadError::ProcUnavailable { .. }) => {
+            assert!(
+                record.owner.is_none(),
+                "a host without /proc must record no owner"
+            );
+            return;
+        }
+        Err(error) => panic!("the identity read must succeed or report no /proc: {error}"),
+    };
     match record.owner {
         Some(owner) => {
             assert_eq!(owner, current);
@@ -89,6 +98,7 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
         format_pending: false,
         format_pending_volume: None,
         reported_root_id: None,
+        attachment_uncertain: None,
         // A process id the kernel has no start time for cannot be alive.
         owner: Some(crate::recovery::ProcessIdentity {
             pid: u32::MAX,

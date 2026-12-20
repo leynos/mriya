@@ -66,6 +66,13 @@ pub enum InitRecovery {
         /// Journal reference the note names, when it names one.
         journal: Option<JournalRef>,
     },
+    /// The journal may still record the volume as owned but is kept because
+    /// unresolved helpers need it, and recovery preserves a format-marked
+    /// volume before replaying the journal.
+    JournalKeptStillRecordsOwned {
+        /// Journal reference the note names, when it names one.
+        journal: Option<JournalRef>,
+    },
     /// The journal is kept because helper cleanup did not finish, so it is the
     /// only durable record of the helpers that still need replaying.
     JournalKeptForUnresolvedHelpers {

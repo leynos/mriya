@@ -4,9 +4,9 @@
 //! separate from the locking, so the rules for a malformed or ownerless body
 //! can be read on their own.
 
-use std::io;
+use std::io::{self, Read as _, Seek as _, SeekFrom};
 
-use cap_std::fs_utf8::Dir;
+use cap_std::fs_utf8::{Dir, File};
 use serde::{Deserialize, Serialize};
 
 use super::super::ProcessIdentity;
@@ -17,6 +17,9 @@ pub(super) enum ClaimBody {
     Owner(ClaimOwner),
     /// The body is empty or unparsable, so it cannot prove an exit.
     Malformed,
+    /// The body could not be read at all, so its age proves nothing about
+    /// whether its holder exited.
+    Unreadable,
     /// The file is not there any more.
     Missing,
 }
@@ -24,20 +27,26 @@ pub(super) enum ClaimBody {
 /// Reads and classifies the body of an existing claim file.
 pub(super) fn read_claim_body(dir: &Dir, name: &str) -> ClaimBody {
     match dir.read_to_string(name) {
-        Ok(contents) => serde_json::from_str::<ClaimOwner>(&contents)
-            .map_or(ClaimBody::Malformed, ClaimBody::Owner),
+        Ok(contents) => parse_claim_owner(&contents).map_or(ClaimBody::Malformed, ClaimBody::Owner),
         Err(error) if error.kind() == io::ErrorKind::NotFound => ClaimBody::Missing,
-        Err(_) => ClaimBody::Malformed,
+        Err(_) => ClaimBody::Unreadable,
     }
 }
 
-/// Reads the owner record from an existing claim file, if it parses.
-pub(super) fn read_claim(dir: &Dir, name: &str) -> Option<ClaimOwner> {
-    match read_claim_body(dir, name) {
-        ClaimBody::Owner(owner) => Some(owner),
-        ClaimBody::Malformed | ClaimBody::Missing => None,
-    }
+/// Reads the owner record from the locked claim handle this process created.
+///
+/// The handle is reused rather than reopening the path: on Windows an
+/// exclusive lock can block a second handle, and the writer left the cursor at
+/// the end after writing, so the handle is rewound first.
+pub(super) fn read_locked_claim(file: &mut File) -> Option<ClaimOwner> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut contents = String::new();
+    file.read_to_string(&mut contents).ok()?;
+    parse_claim_owner(&contents)
 }
+
+/// Parses one claim body using the rules shared by every reader.
+fn parse_claim_owner(contents: &str) -> Option<ClaimOwner> { serde_json::from_str(contents).ok() }
 
 /// Serialized owner of a claim file.
 #[derive(Deserialize, Serialize)]
@@ -54,8 +63,8 @@ pub(super) struct ClaimOwner {
     /// Whether the claimant held the exclusive claim lock for its replay.
     ///
     /// Claims written before this field are treated as unheld, so they are
-    /// reclaimed by owner liveness or the staleness window instead of by the
-    /// lock alone.
+    /// reclaimed by owner liveness instead of by the lock alone; an ownerless
+    /// claim from that era is refused.
     #[serde(default)]
     pub(super) locked: bool,
 }

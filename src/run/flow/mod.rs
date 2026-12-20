@@ -1,11 +1,8 @@
 //! The run lifecycle: phases, cancellation checks, and outcome composition.
 //!
-//! Every exit — success, a failed step, and cancellation — runs the same
-//! ownership-aware cleanup exactly once through the shared provisioned scope,
-//! then composes one structured result. The scope borrows the instance for the
-//! work and consumes it for teardown; the cleanup itself works from the run's
-//! resource ledger, so it removes every owned resource rather than only the
-//! instance handle.
+//! Every exit runs the same ownership-aware cleanup once through the shared
+//! provisioned scope; cleanup works from the resource ledger, so it removes
+//! every owned resource rather than only the instance handle.
 
 use std::{
     convert::Infallible,
@@ -342,12 +339,11 @@ where
         let state = Mutex::new(RunScopeState::default());
         let report = Mutex::new(None);
         let work = async |instance: &InstanceHandle| -> Result<ObservedRun, StepFailure<B::Error>> {
-            let networking =
-                match until_cancelled(self.wait_for_ready(instance), cancellation).await {
-                    None => return Err(StepFailure::Cancelled),
-                    Some(Err(error)) => return Err(StepFailure::Error(error)),
-                    Some(Ok(networking)) => networking,
-                };
+            let networking = until_cancelled(self.wait_for_ready(instance), cancellation)
+                .await
+                .transpose()
+                .map_err(|error| StepFailure::Error(error).classify(cancellation))?
+                .ok_or(StepFailure::Cancelled)?;
             lock_state(&state).networking = Some(networking.clone());
             let phase = RunPhase {
                 networking: &networking,
@@ -355,7 +351,9 @@ where
                 source,
                 remote_command,
             };
-            self.prepare_and_run(&phase, cancellation).await
+            self.prepare_and_run(&phase, cancellation)
+                .await
+                .map_err(|failure| failure.classify(cancellation))
         };
         let teardown = async |_instance: TeardownHandle,
                               _cause: TeardownCause|

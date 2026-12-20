@@ -49,6 +49,20 @@ pub enum JournalError {
         /// Human-readable failure description.
         message: String,
     },
+    /// Raised when a claim written by an older build cannot be proven abandoned.
+    ///
+    /// Older builds wrote a token without holding an OS file lock. Without an
+    /// owner identity there is no way to prove the holder stopped, so this
+    /// build refuses to take over the claim until the operator confirms no
+    /// recovery is running and removes the claim file.
+    #[error(
+        "claim {path} was written by an older build that did not lock it, so it cannot be \
+         proven abandoned; ensure no recovery is running, remove that claim file, and retry"
+    )]
+    UnfencedLegacyClaim {
+        /// Path of the claim file that cannot be proven abandoned.
+        path: Utf8PathBuf,
+    },
     /// Raised when the current process identity cannot be read.
     #[error("could not read the current process identity: {0}")]
     Identity(#[from] IdentityReadError),
@@ -121,7 +135,7 @@ mod store;
 
 pub use claim::JournalClaim;
 #[cfg(test)]
-pub(crate) use claim::{CLAIM_STALENESS_WINDOW, MALFORMED_CLAIM_GRACE};
+pub(crate) use claim::MALFORMED_CLAIM_GRACE;
 pub use identity::{AmbientIdentity, IdentityReadError, IdentitySource, Liveness, ProcessIdentity};
 pub use journal_dto::{
     JournalAllocationTag,

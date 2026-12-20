@@ -41,6 +41,7 @@ fn populated_snapshot() -> LedgerSnapshot {
         format_pending: true,
         format_pending_volume: Some(String::from("vol-1")),
         reported_root_id: Some(String::from("vol-root")),
+        attachment_uncertain: Some(String::from("vol-cache")),
     }
 }
 
@@ -92,6 +93,7 @@ fn a_legacy_journal_without_optional_fields_decodes() {
     assert_eq!(record.pending_create, None);
     assert!(!record.format_pending);
     assert_eq!(record.format_pending_volume, None);
+    assert_eq!(record.attachment_uncertain, None);
     assert_eq!(record.owner, None);
 
     let snapshot = record.into_snapshot();

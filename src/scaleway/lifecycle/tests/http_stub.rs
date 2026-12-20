@@ -44,6 +44,11 @@ pub(super) struct Reply {
     /// Zero for every ordinary reply. A positive value is how a case proves
     /// the backend keeps bytes from a body read that fails part-way.
     pub(super) withheld: usize,
+    /// How long the stub waits before writing the response.
+    ///
+    /// Zero for every ordinary reply. A delay lets a reconciliation test hold
+    /// a page or match past the caller's deadline.
+    pub(super) delay: std::time::Duration,
 }
 
 impl Reply {
@@ -53,7 +58,14 @@ impl Reply {
             status,
             body: body.into(),
             withheld: 0,
+            delay: std::time::Duration::ZERO,
         }
+    }
+
+    /// Waits `delay` before writing this response.
+    pub(super) fn delayed(mut self, delay: std::time::Duration) -> Self {
+        self.delay = delay;
+        self
     }
 
     /// This reply delivered as a body that promises `count` bytes it never
@@ -90,6 +102,7 @@ impl StubApi {
                 let request = read_request(&mut stream).await?;
                 report_request(observer.as_ref(), &request);
                 requests.push(request);
+                delay_before_reply(reply.delay).await;
                 let response = format!(
                     "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     reply.status,
@@ -117,6 +130,13 @@ impl StubApi {
             .await
             .context("lifecycle did not consume the HTTP script")?
             .context("HTTP script task failed")?
+    }
+}
+
+/// Waits `delay` before writing a scripted response, when one was requested.
+async fn delay_before_reply(delay: Duration) {
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
     }
 }
 

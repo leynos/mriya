@@ -167,3 +167,19 @@ fn scenario_missing_remote_status_on_teardown_failure(run_context_result: RunCon
 fn scenario_sync_failure_with_failed_detach(run_context_result: RunContextResult) {
     drop(run_context_result);
 }
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Route Cargo caches for a sync workload"
+)]
+fn scenario_route_cargo_caches_for_sync(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Route Cargo caches for an umount workload"
+)]
+fn scenario_route_cargo_caches_for_umount(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}

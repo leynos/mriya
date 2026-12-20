@@ -53,10 +53,32 @@ pub(super) enum StepFailure<BackendError>
 where
     BackendError: std::error::Error + 'static,
 {
-    /// A step failed; cleanup still runs.
+    /// A step failed before any signal arrived; cleanup still runs.
     Error(RunError<BackendError>),
     /// A signal interrupted a step or arrived between steps.
     Cancelled,
+    /// A step failed while cancellation was already active.
+    ///
+    /// Classified when the step fails, before teardown starts, so a signal
+    /// that arrives only during cleanup cannot reclassify an earlier failure
+    /// as a cancellation.
+    CancelledWithPrimary(RunError<BackendError>),
+}
+
+impl<BackendError> StepFailure<BackendError>
+where
+    BackendError: std::error::Error + 'static,
+{
+    /// Records whether cancellation was active when this failure occurred.
+    ///
+    /// Call this before teardown starts: a signal arriving during cleanup
+    /// must not change how a failure from the finished step is reported.
+    pub(super) fn classify(self, cancellation: &Cancellation) -> Self {
+        match self {
+            Self::Error(error) if cancellation.is_cancelled() => Self::CancelledWithPrimary(error),
+            other => other,
+        }
+    }
 }
 
 /// How ownership-aware cleanup ended.

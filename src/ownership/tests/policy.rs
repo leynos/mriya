@@ -10,7 +10,6 @@ use super::super::{
     Disposition,
     VolumeRole,
     classify_unrecorded_ip,
-    classify_unrecorded_root_without_id,
     classify_unrecorded_volume,
     is_proven_allocation_root,
 };
@@ -54,7 +53,6 @@ fn a_borrowed_classification_is_never_deletable() {
         classify_unrecorded_volume(VolumeRole::Additional, true),
         classify_unrecorded_volume(VolumeRole::AllocationRoot, false),
         classify_unrecorded_ip(false, true),
-        classify_unrecorded_root_without_id(VolumeRole::AllocationRoot, false),
     ] {
         assert_eq!(disposition, Disposition::Borrowed);
         assert!(!disposition.is_deletable());
@@ -76,17 +74,4 @@ fn an_unrecorded_root_requires_create_time_evidence(
         classify_unrecorded_volume(VolumeRole::AllocationRoot, proven),
         expected
     );
-}
-
-/// A root whose journal entry was lost is reconciled against the server's tag.
-#[rstest]
-#[case::tagged(VolumeRole::AllocationRoot, true, Disposition::Owned)]
-#[case::untagged(VolumeRole::AllocationRoot, false, Disposition::Borrowed)]
-#[case::additional(VolumeRole::Additional, true, Disposition::Borrowed)]
-fn a_lost_root_follows_the_server_allocation_tag(
-    #[case] role: VolumeRole,
-    #[case] tagged: bool,
-    #[case] expected: Disposition,
-) {
-    assert_eq!(classify_unrecorded_root_without_id(role, tagged), expected);
 }

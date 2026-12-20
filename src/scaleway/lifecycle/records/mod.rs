@@ -11,7 +11,12 @@ pub(in crate::scaleway) mod unrecorded;
 
 pub(in crate::scaleway) use persist::{CreatedRoot, persist_created_server};
 use thiserror::Error;
-pub(in crate::scaleway) use unrecorded::{ClassifyError, classify_unrecorded, is_confirmed_owned};
+pub(in crate::scaleway) use unrecorded::{
+    ClassifyError,
+    classify_unrecorded,
+    is_confirmed_owned,
+    record_unrecorded,
+};
 
 use super::{
     create::{CreatedServer, CreatedVolume, reported_volume_type},

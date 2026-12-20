@@ -11,6 +11,26 @@ use rstest::rstest;
 use super::age_lock;
 use super::{JournalDir, journal_dir, journal_in, lock_path, write_file};
 
+#[cfg(unix)]
+mod unreadable;
+
+/// Identity source that reports `/proc` unavailable, so claims record no
+/// owner regardless of the host running the test.
+struct UnavailableProcIdentity;
+
+impl crate::recovery::IdentitySource for UnavailableProcIdentity {
+    fn current(
+        &self,
+    ) -> Result<crate::recovery::ProcessIdentity, crate::recovery::IdentityReadError> {
+        Err(crate::recovery::IdentityReadError::ProcUnavailable {
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the test host presents no proc filesystem",
+            ),
+        })
+    }
+}
+
 /// An empty body is a claimant that has not written its owner yet, not proof
 /// that the holder exited.
 ///
@@ -115,22 +135,18 @@ fn a_live_claim_is_never_displaced(journal_dir: JournalDir) -> Result<(), String
 #[rstest]
 fn a_locked_claim_excludes_a_second_claimant(journal_dir: JournalDir) -> Result<(), String> {
     let journal = journal_in(&journal_dir)?;
+    // An identity that reports no `/proc` makes the first claim ownerless, as
+    // a host without `/proc` writes it; the lock it holds is what must exclude
+    // the second claimant, not the body.
     let held = journal_dir
         .store
-        .claim(journal.path(), &crate::recovery::AmbientIdentity)
+        .claim(journal.path(), &UnavailableProcIdentity)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| String::from("the first claim must be taken"))?;
-    // Overwrite the body with an ownerless, locked one, as a host without
-    // `/proc` would write it. The lock the first claim holds is what must
-    // exclude the second, not the body.
-    write_file(
-        &lock_path(&journal)?,
-        r#"{"token":"first-claimant","locked":true}"#,
-    );
 
     let second = journal_dir
         .store
-        .claim(journal.path(), &crate::recovery::AmbientIdentity)
+        .claim(journal.path(), &UnavailableProcIdentity)
         .map_err(|error| error.to_string())?;
 
     if second.is_some() {
@@ -165,55 +181,56 @@ fn a_dead_locked_claim_is_reclaimed_without_waiting(journal_dir: JournalDir) -> 
     Ok(())
 }
 
-/// A fresh ownerless claim from a build that did not lock the file is left
-/// alone until the staleness window passes, so a live unlocked holder keeps
-/// its journal.
+/// An ownerless claim from a build that did not lock the file cannot be proven
+/// abandoned: no owner identifies its holder, so takeover is refused and the
+/// claim file survives for the operator to inspect.
 #[rstest]
-fn a_fresh_ownerless_unlocked_claim_is_not_reclaimed(
-    journal_dir: JournalDir,
-) -> Result<(), String> {
+fn a_fresh_ownerless_unlocked_claim_is_refused(journal_dir: JournalDir) -> Result<(), String> {
     let journal = journal_in(&journal_dir)?;
+    let lock = lock_path(&journal)?;
     // No `locked` flag: a claim written before the lock existed.
-    write_file(&lock_path(&journal)?, r#"{"token":"legacy"}"#);
+    write_file(&lock, r#"{"token":"legacy"}"#);
 
-    let claim = journal_dir
+    let result = journal_dir
         .store
-        .claim(journal.path(), &crate::recovery::AmbientIdentity)
-        .map_err(|error| error.to_string())?;
+        .claim(journal.path(), &crate::recovery::AmbientIdentity);
 
-    if claim.is_some() {
+    match result {
+        Err(crate::recovery::JournalError::UnfencedLegacyClaim { path }) if path == lock => {}
+        other => {
+            return Err(format!(
+                "an ownerless unlocked claim must be refused with its path: {other:?}"
+            ));
+        }
+    }
+    if !lock.exists() {
         return Err(String::from(
-            "a fresh ownerless unlocked claim must not be reclaimed",
+            "a refused legacy claim must stay in place for the operator",
         ));
     }
     Ok(())
 }
 
-/// Once the staleness window passes, that same unlocked claim is reclaimed, so
-/// a killed recovery on a host without `/proc` does not block its journal for
-/// ever.
+/// Age alone never proves an ownerless unlocked claim abandoned: even an old
+/// one is refused rather than taken over while an old holder may resume.
 #[cfg(unix)]
 #[rstest]
-fn an_old_ownerless_unlocked_claim_is_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+fn an_old_ownerless_unlocked_claim_is_refused(journal_dir: JournalDir) -> Result<(), String> {
     let journal = journal_in(&journal_dir)?;
     let lock = lock_path(&journal)?;
     write_file(&lock, r#"{"token":"legacy"}"#);
-    age_lock(
-        &lock,
-        crate::recovery::CLAIM_STALENESS_WINDOW + std::time::Duration::from_secs(1),
-    )?;
+    age_lock(&lock, std::time::Duration::from_secs(600))?;
 
-    let claim = journal_dir
+    let result = journal_dir
         .store
-        .claim(journal.path(), &crate::recovery::AmbientIdentity)
-        .map_err(|error| error.to_string())?;
+        .claim(journal.path(), &crate::recovery::AmbientIdentity);
 
-    if claim.is_none() {
-        return Err(String::from(
-            "an ownerless claim older than the staleness window must be reclaimed",
-        ));
+    match result {
+        Err(crate::recovery::JournalError::UnfencedLegacyClaim { path }) if path == lock => Ok(()),
+        other => Err(format!(
+            "an old ownerless unlocked claim must be refused, not reclaimed: {other:?}"
+        )),
     }
-    Ok(())
 }
 
 /// Two live recoveries never replay one journal: the claim is exclusive, so a
@@ -283,7 +300,9 @@ fn two_concurrent_reclaimers_never_both_hold_the_claim(
     for _ in 0..16 {
         let journal = journal_in(&journal_dir)?;
         let lock = lock_path(&journal)?;
-        write_file(&lock, r#"{"owner":{"pid":4294967295,"start_time":0}}"#);
+        // A locked, ownerless body with no live holder is reclaimable on every
+        // host, including ones without `/proc`.
+        write_file(&lock, r#"{"token":"dead","locked":true}"#);
         let barrier = Arc::new(Barrier::new(2));
         let mut workers = Vec::with_capacity(2);
         for _ in 0..2 {
@@ -331,11 +350,20 @@ fn a_held_windows_claim_rejects_another_handle(journal_dir: JournalDir) -> Resul
         .map_err(|error| error.to_string())?
         .ok_or_else(|| String::from("the first claim must be taken"))?;
     let lock = lock_path(&journal)?;
-    let probe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock.as_std_path())
-        .map_err(|error| format!("the claim file must open: {error}"))?;
+    let parent = lock
+        .parent()
+        .ok_or_else(|| String::from("the claim path has a parent"))?;
+    let name = lock
+        .file_name()
+        .ok_or_else(|| String::from("the claim path has a name"))?;
+    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+        .map_err(|error| format!("the claim directory must open: {error}"))?;
+    let mut options = cap_std::fs_utf8::OpenOptions::new();
+    options.read(true).write(true);
+    let probe = dir
+        .open_with(name, &options)
+        .map_err(|error| format!("the claim file must open: {error}"))?
+        .into_std();
     match probe.try_lock() {
         Err(std::fs::TryLockError::WouldBlock) => {}
         Ok(()) => return Err(String::from("a held claim must reject another handle")),
@@ -344,12 +372,7 @@ fn a_held_windows_claim_rejects_another_handle(journal_dir: JournalDir) -> Resul
         }
     }
     drop(claim);
-    let after = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock.as_std_path())
-        .map_err(|error| format!("the claim file must reopen: {error}"))?;
-    match after.try_lock() {
+    match probe.try_lock() {
         Ok(()) => Ok(()),
         Err(std::fs::TryLockError::WouldBlock) => {
             Err(String::from("the dropped claim must release its lock"))

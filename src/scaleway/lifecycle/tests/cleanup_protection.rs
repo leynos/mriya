@@ -6,12 +6,15 @@
 //! Every case asserts the captured requests: "no DELETE" is measured on the
 //! provider boundary rather than inferred from the outcome.
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use rstest::rstest;
 
 use super::{
     backend_fixture,
     cleanup_flow::{CACHE_VOLUME, ledger_with},
+    fixtures::FailingSink,
     http_stub::{Reply, StubApi},
 };
 use crate::{
@@ -22,7 +25,7 @@ use crate::{
         VolumeConfigLock,
         test_support::store_selecting,
     },
-    ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
+    ownership::{AllocationScope, Disposition, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::{ScalewayBackend, cleanup::cleanup_ledger_with, cleanup_volumes::VolumeProtection},
 };
 
@@ -132,6 +135,56 @@ async fn a_configured_owned_volume_is_preserved_without_a_delete(
             .map(|entry| entry.disposition),
         Some(Disposition::Retained),
         "cleanup must promote the volume it protects"
+    );
+    Ok(())
+}
+
+/// A promotion that cannot be persisted reports the retained volume as
+/// residual, without a delete.
+#[rstest]
+#[tokio::test]
+async fn a_failed_promotion_records_a_residual_without_a_delete(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let temp = tempfile::TempDir::new()?;
+    let root = camino::Utf8Path::from_path(temp.path())
+        .ok_or_else(|| anyhow::anyhow!("the temporary path must be UTF-8"))?;
+    let protection = ScriptedProtection::new(root, Ok(Some(String::from("vol-cache"))));
+    let ledger =
+        ResourceLedger::with_sink(AllocationScope::new("zone", "proj"), Arc::new(FailingSink));
+    ledger.record_tolerant(
+        ResourceRef::instance_volume("vol-cache", "zone"),
+        Disposition::Owned,
+    );
+    let replies = vec![
+        Reply::new(200, DETACHED_VOLUME),
+        Reply::new(200, CACHE_VOLUME),
+    ];
+
+    let (result, requests) =
+        protected_cleanup(backend_fixture, &ledger, replies, &protection).await?;
+    let failure = result.expect_err("an unrecorded promotion must be reported");
+
+    assert!(
+        !deletes_volume(&requests, "vol-cache"),
+        "a volume whose promotion failed must never receive a DELETE: {requests:?}"
+    );
+    assert!(
+        failure
+            .residual
+            .iter()
+            .any(|residual| residual.resource.id() == "vol-cache"
+                && residual
+                    .cause
+                    .contains("retained volume could not be recorded")),
+        "{failure:?}"
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-cache")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Retained),
+        "memory still preserves the volume even though the journal write failed"
     );
     Ok(())
 }
