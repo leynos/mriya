@@ -149,55 +149,113 @@ async fn delete_and_verify_volume<P: CleanupProvider>(
         ledger,
         protection,
     } = target;
-    let guard = match protection.lock() {
-        Ok(guard) => guard,
-        Err(error) => {
+    let Some(guard) = lock_volume_config(protection, resource, acc) else {
+        return;
+    };
+    if !configured_volume_allows_delete(protection, ledger, resource, acc) {
+        return;
+    }
+    let deleted = delete_volume(provider, resource).await;
+    drop(guard);
+    if !delete_succeeded(deleted, resource, acc) {
+        return;
+    }
+    verify_volume_absent(provider, resource, acc).await;
+}
+
+/// Takes the configuration guard, recording a residual on failure.
+fn lock_volume_config(
+    protection: &impl VolumeProtection,
+    resource: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) -> Option<VolumeConfigLock> {
+    protection
+        .lock()
+        .map_err(|error| {
             acc.add(
                 resource.clone(),
                 format!("configuration lock unavailable: {error}"),
             );
-            return;
-        }
-    };
+        })
+        .ok()
+}
+
+/// Reports whether configuration permits deleting the volume.
+///
+/// A configured volume is promoted to retained instead; a failed promotion is
+/// reported as residual rather than treated as durable.
+fn configured_volume_allows_delete(
+    protection: &impl VolumeProtection,
+    ledger: &ResourceLedger,
+    resource: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) -> bool {
     match protection.effective_volume_id() {
         Ok(Some(configured)) if configured.trim() == resource.id().trim() => {
-            // The operator configured this volume while cleanup ran, so
-            // cleanup must detach and preserve it instead of deleting it. If
-            // the promotion cannot be persisted, report the volume as residual
-            // rather than silently treating a memory-only change as durable.
-            if let Err(error) =
-                ledger.promote(resource.kind(), resource.id(), Disposition::Retained)
-            {
-                acc.add(
-                    resource.clone(),
-                    format!("the retained volume could not be recorded: {error}"),
-                );
-            }
-            return;
+            promote_configured_volume(ledger, resource, acc);
+            false
         }
-        Ok(_) => {}
+        Ok(_) => true,
         Err(error) => {
             acc.add(
                 resource.clone(),
                 format!("the configured volume could not be checked: {error}"),
             );
-            return;
+            false
         }
     }
+}
 
-    let deleted = match resource.kind() {
+/// Promotes a configured volume to retained, recording a failed write.
+fn promote_configured_volume(
+    ledger: &ResourceLedger,
+    resource: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) {
+    // The operator configured this volume while cleanup ran, so cleanup must
+    // detach and preserve it instead of deleting it. If the promotion cannot
+    // be persisted, report the volume as residual rather than silently
+    // treating a memory-only change as durable.
+    if let Err(error) = ledger.promote(resource.kind(), resource.id(), Disposition::Retained) {
+        acc.add(
+            resource.clone(),
+            format!("the retained volume could not be recorded: {error}"),
+        );
+    }
+}
+
+/// Deletes one volume through the API that owns its storage family.
+async fn delete_volume<P: CleanupProvider>(
+    provider: &P,
+    resource: &ResourceRef,
+) -> Result<(), ScalewayBackendError> {
+    match resource.kind() {
         ResourceKind::BlockVolume => provider.delete_block_volume(resource).await,
         _ => provider.delete_instance_volume(resource).await,
-    };
-    drop(guard);
-
-    if let Err(error) = deleted
-        && !matches!(error, ScalewayBackendError::NotFound { .. })
-    {
-        acc.add(resource.clone(), format!("delete failed: {error}"));
-        return;
     }
+}
 
+/// Reports whether the delete succeeded, recording a failure otherwise.
+fn delete_succeeded(
+    deleted: Result<(), ScalewayBackendError>,
+    resource: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) -> bool {
+    match deleted {
+        Ok(()) | Err(ScalewayBackendError::NotFound { .. }) => true,
+        Err(error) => {
+            acc.add(resource.clone(), format!("delete failed: {error}"));
+            false
+        }
+    }
+}
+
+/// Verifies a deleted volume is absent and records the outcome.
+async fn verify_volume_absent<P: CleanupProvider>(
+    provider: &P,
+    resource: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) {
     match volume_state(provider, resource, &acc.project_id).await {
         Ok(VolumeState::Absent) => acc.removed(resource.clone()),
         Ok(_) => acc.add(resource.clone(), "volume is still present after deletion"),

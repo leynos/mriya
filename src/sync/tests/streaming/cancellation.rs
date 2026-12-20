@@ -37,15 +37,7 @@ fn a_cancelled_streaming_run_detaches_a_descendant_holding_the_pipe() {
     let started = Instant::now();
     let canceller = std::thread::spawn(move || {
         let limit = Instant::now() + Duration::from_secs(5);
-        let marker_seen = loop {
-            if started_marker.exists() {
-                break true;
-            }
-            if Instant::now() >= limit {
-                break false;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        let marker_seen = wait_until(limit, || started_marker.exists());
         // Cancel even when the marker never appears, so a broken script fails
         // the assertion instead of hanging the suite.
         cancel.cancel(Signal::Interrupt);
@@ -104,30 +96,7 @@ fn a_cancelled_run_stops_a_background_descendant_of_a_reaped_leader() {
     let scope = cancellation.scope();
     let runner = StreamingCommandRunner::new(scope);
     let started = Instant::now();
-    let canceller = std::thread::spawn(move || {
-        let limit = Instant::now() + Duration::from_secs(5);
-        let marker_seen = loop {
-            if marker.exists() {
-                break true;
-            }
-            if Instant::now() >= limit {
-                break false;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        let reaped = marker_seen
-            && loop {
-                if crate::sync::registry::scope_has_reaped_child(scope) {
-                    break true;
-                }
-                if Instant::now() >= limit {
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            };
-        cancel.cancel(Signal::Interrupt);
-        (marker_seen, reaped)
-    });
+    let canceller = spawn_reaped_leader_canceller(cancel, marker, scope);
 
     let result = runner.run("sh", &[OsString::from("-c"), OsString::from(script)]);
     let elapsed = started.elapsed();
@@ -167,6 +136,38 @@ fn a_cancelled_run_stops_a_background_descendant_of_a_reaped_leader() {
         .status()
         .expect("the probe shell should run");
     assert!(probe.success(), "the probe shell must exit cleanly");
+}
+
+/// Spawns a canceller that waits for the marker and the reaped leader.
+#[cfg(target_os = "linux")]
+fn spawn_reaped_leader_canceller(
+    cancel: CancelHandle,
+    marker: std::path::PathBuf,
+    scope: Option<u64>,
+) -> std::thread::JoinHandle<(bool, bool)> {
+    std::thread::spawn(move || {
+        let limit = Instant::now() + Duration::from_secs(5);
+        let marker_seen = wait_until(limit, || marker.exists());
+        let reaped = marker_seen
+            && wait_until(limit, || {
+                crate::sync::registry::scope_has_reaped_child(scope)
+            });
+        cancel.cancel(Signal::Interrupt);
+        (marker_seen, reaped)
+    })
+}
+
+/// Waits until `condition` holds or `limit` passes, reporting the result.
+fn wait_until(limit: Instant, mut condition: impl FnMut() -> bool) -> bool {
+    loop {
+        if condition() {
+            return true;
+        }
+        if Instant::now() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Reports whether any process still names a path under `sandbox`.
