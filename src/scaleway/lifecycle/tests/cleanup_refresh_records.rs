@@ -37,13 +37,6 @@ const SERVER_WITH_UNRECORDED_ROOT: &str = concat!(
 /// The unrecorded boot volume, reported detached by the Instances API.
 const NEW_ROOT_VOLUME: &str = r#"{"volume":{"id":"vol-new","volume_type":"l_ssd","zone":"zone"}}"#;
 
-/// The refreshed boot volume whose response omits `volume_type`.
-const SERVER_WITH_UNTYPED_ROOT: &str = concat!(
-    r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":[],"allowed_actions":[],"volumes":{"#,
-    r#""0":{"id":"vol-new","zone":"zone"}}}}"#,
-);
-
 /// A ledger owning only the server, as when the root family was unresolved at
 /// create time, so the create response recorded the server and its root
 /// identifier without a volume entry.
@@ -73,6 +66,11 @@ async fn a_refresh_only_boot_volume_is_recorded_before_detachment(
 ) -> Result<()> {
     let ledger = server_only_ledger();
     let replies = vec![
+        // The reported root resolves through both presence reads before the
+        // server teardown begins.
+        Reply::new(200, NEW_ROOT_VOLUME),
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_VOLUMES),
         Reply::new(200, SERVER_WITHOUT_MAP),
         Reply::new(200, SERVER_WITH_UNRECORDED_ROOT),
         Reply::new(200, SERVER_WITH_UNRECORDED_ROOT),
@@ -115,38 +113,36 @@ async fn a_refresh_only_boot_volume_is_recorded_before_detachment(
     Ok(())
 }
 
-/// Scenario: the refresh-only boot volume's family cannot be resolved.
+/// Scenario: the reported refresh-only root's family cannot be resolved.
 ///
-/// Invariant: classification fails before the detach set is built, so the pass
-/// stops with the server still present rather than detaching and then deleting
-/// a volume no record names.
+/// Invariant: the root is resolved before any server teardown, so the failed
+/// presence read keeps the allocation unknown and stops the pass before any
+/// detach or delete can act on a volume no record names.
 #[rstest]
 #[tokio::test]
 async fn an_unresolved_refresh_only_root_stops_before_deletion(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let ledger = server_only_ledger();
-    let replies = vec![
-        Reply::new(200, SERVER_WITHOUT_MAP),
-        Reply::new(200, SERVER_WITH_UNTYPED_ROOT),
-        Reply::new(403, "denied"),
-    ];
+    let replies = vec![Reply::new(403, "denied")];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
-    let failure = result.expect_err("an unrecorded boot volume cannot be left behind");
+    let failure = result.expect_err("an unresolved reported root cannot be left behind");
 
     assert!(
-        failure.residual.iter().any(|residual| {
-            residual.resource.id() == "srv-1"
-                && residual
-                    .cause
-                    .contains("could not be recorded before detach")
+        failure.causes.iter().any(|cause| {
+            cause.contains("reported root volume vol-new")
+                && cause.contains("could not be resolved")
         }),
         "{failure:?}"
     );
     assert!(
+        ledger.has_unknown_outcome(),
+        "the unresolved root must keep the journal unknown"
+    );
+    assert!(
         !requests.iter().any(|request| request.starts_with("PATCH ")),
-        "nothing is detached before the volume is recorded: {requests:?}"
+        "nothing is detached before the root resolves: {requests:?}"
     );
     assert!(
         !requests

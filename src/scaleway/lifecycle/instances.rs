@@ -107,11 +107,8 @@ impl ScalewayBackend {
         &self,
         query: ListQuery<'_>,
     ) -> Result<Vec<ServerModel>, ScalewayBackendError> {
-        let page_items = self
-            .list_server_pages(query, None)
-            .await?
-            .unwrap_or_default();
-        Ok(filter_servers(page_items, query))
+        let servers = self.list_servers_unfiltered(query).await?;
+        Ok(filter_servers(servers, query))
     }
 
     /// Lists servers within `deadline`, returning `None` when it expires.

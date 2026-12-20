@@ -2,60 +2,66 @@
 //!
 //! A create response records the identifier of the root volume it reported as
 //! create-time evidence. Cleanup may run with that identifier recorded but no
-//! per-family volume entry: the family lookup failed during create, or the
-//! entry was lost. When the server is gone or no longer reports that volume,
-//! nothing else in cleanup verifies it. This step resolves its storage family
-//! and records it as owned so the volume pass deletes or verifies it; when the
-//! family cannot be resolved the allocation stays unresolved.
+//! verified per-family volume entry: the family lookup failed during create,
+//! or the entry was lost. This step runs before any owned server is deleted,
+//! asks both APIs through identity- and scope-checked presence reads, and
+//! either records the proven family as owned or confirms the root absent. A
+//! failed or contradictory lookup keeps the allocation unresolved and blocks
+//! server deletion so cleanup cannot settle an unverified root.
 
 use super::CleanupProvider;
 use crate::{
     ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef, StorageFamily},
     scaleway::{
         cleanup_support::CleanupAccumulator,
-        lifecycle::records::{recorded_volume, resolve_storage_family},
+        lifecycle::{records::recorded_volume, resolve_family_or_absence},
     },
 };
 
-/// Resolves a recorded create-time root not already represented in the ledger.
+/// Resolves a recorded create-time root before any server is deleted.
 ///
-/// A ledger entry already exists for the root when classification observed the
-/// matching attachment or when create recorded its family; in that case the
-/// normal server and volume passes already own its fate. Otherwise the Block
-/// Storage API decides which family owns the identifier and the root is
-/// recorded as owned for the volume pass. A failed lookup keeps the allocation
-/// unresolved and reports the cause rather than guessing an API.
+/// Returns `true` when the root is already recorded, proven present and
+/// recorded durably as owned, confirmed absent by both APIs, or not recorded
+/// at all. Returns `false` when either presence read failed, the overlapping
+/// representations contradict each other, or the durable record failed; in
+/// that case the allocation is marked unknown and the caller must leave owned
+/// servers undeleted.
 pub(super) async fn verify_reported_root<P: CleanupProvider>(
     provider: &P,
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
-) {
+) -> bool {
     let Some(root_id) = ledger.reported_root_id() else {
-        return;
+        return true;
     };
     if recorded_volume(ledger, &root_id).is_some() {
-        return;
+        return true;
     }
-    let zone = ledger.scope().zone;
-    let family = match resolve_storage_family(provider, &zone, &root_id).await {
-        Ok(family) => family,
-        Err(error) => {
-            ledger.mark_outcome_unknown_tolerant();
-            acc.add_cause(format!(
-                "reported root volume {root_id} storage family could not be resolved: {error}"
-            ));
-            return;
-        }
-    };
+    let scope = ledger.scope();
+    let family =
+        match resolve_family_or_absence(provider, &root_id, &scope.zone, &scope.project_id).await {
+            Ok(Some(family)) => family,
+            Ok(None) => return true,
+            Err(error) => {
+                ledger.mark_outcome_unknown_tolerant();
+                acc.add_cause(format!(
+                    "reported root volume {root_id} storage family could not be resolved: {error}"
+                ));
+                return false;
+            }
+        };
     let kind = match family {
         StorageFamily::Block => ResourceKind::BlockVolume,
         StorageFamily::Instance => ResourceKind::InstanceVolume,
     };
-    let resource = ResourceRef::new(kind, root_id.as_str(), &zone).with_storage_family(family);
+    let resource =
+        ResourceRef::new(kind, root_id.as_str(), scope.zone.as_str()).with_storage_family(family);
     if let Err(error) = ledger.record_durable(resource, Disposition::Owned) {
         ledger.mark_outcome_unknown_tolerant();
         acc.add_cause(format!(
             "reported root volume {root_id} could not be recorded: {error}"
         ));
+        return false;
     }
+    true
 }

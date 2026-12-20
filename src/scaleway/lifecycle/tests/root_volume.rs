@@ -94,9 +94,13 @@ async fn an_untyped_root_resolves_an_sbs_volume_from_the_block_api(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let server = untyped_server(None)?;
+    let instance_row = Reply::new(
+        200,
+        r#"{"volume":{"id":"vol-untyped","volume_type":"sbs_volume","zone":"zone"}}"#,
+    );
     let (result, requests) = with_stub(
         backend_fixture,
-        vec![untyped_block_reply(), untyped_block_reply()],
+        vec![instance_row, untyped_block_reply(), untyped_block_reply()],
         async |backend| {
             backend
                 .verify_root_volume(&server, "zone", &sbs_plan())
@@ -108,7 +112,11 @@ async fn an_untyped_root_resolves_an_sbs_volume_from_the_block_api(
     let allocation = result?;
     assert_eq!(allocation.root.id, "vol-untyped");
     assert_eq!(allocation.root.volume_type, BootVolumeType::Sbs);
-    assert_eq!(requests.len(), 2, "resolve then read the same block volume");
+    assert_eq!(
+        requests.len(),
+        3,
+        "resolve both API representations, then read the block size"
+    );
     Ok(())
 }
 
@@ -123,19 +131,32 @@ async fn an_untyped_root_resolves_an_instance_volume_from_a_block_404(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let server = untyped_server(Some(20_000_000_000))?;
+    let instance_row = Reply::new(
+        200,
+        r#"{"volume":{"id":"vol-untyped","volume_type":"l_ssd","zone":"zone"}}"#,
+    );
     let missing = Reply::new(404, String::from(r#"{"message":"no such volume"}"#));
-    let (result, requests) = with_stub(backend_fixture, vec![missing], async |backend| {
-        backend
-            .verify_root_volume(&server, "zone", &local_plan())
-            .await
-    })
+    let empty = Reply::new(200, r#"{"volumes":[]}"#);
+    let (result, requests) = with_stub(
+        backend_fixture,
+        vec![instance_row, missing, empty],
+        async |backend| {
+            backend
+                .verify_root_volume(&server, "zone", &local_plan())
+                .await
+        },
+    )
     .await?;
 
     let allocation = result?;
     assert_eq!(allocation.root.id, "vol-untyped");
     assert_eq!(allocation.root.volume_type, BootVolumeType::Local);
     assert_eq!(allocation.root.size_bytes, 20_000_000_000);
-    assert_eq!(requests.len(), 1, "only the family lookup runs");
+    assert_eq!(
+        requests.len(),
+        3,
+        "confirm both API representations before accepting the Instances row"
+    );
     Ok(())
 }
 

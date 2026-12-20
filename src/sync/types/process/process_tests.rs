@@ -35,9 +35,14 @@ fn a_post_start_wait_failure_is_a_wait_failure() {
     .expect_err("the injected wait failure must surface");
 
     match error {
-        SyncError::Wait { program, message } => {
+        SyncError::Wait {
+            program,
+            message,
+            stop_note,
+        } => {
             assert_eq!(program, "sh");
             assert!(message.contains("wait failed"), "{message}");
+            assert!(stop_note.is_empty(), "{stop_note:?}");
         }
         other => panic!("a post-start failure must be SyncError::Wait: {other:?}"),
     }

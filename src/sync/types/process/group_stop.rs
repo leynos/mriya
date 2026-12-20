@@ -21,6 +21,13 @@ pub(in crate::sync) const GROUP_UNREAPED_WARNING: &str = concat!(
     "reused; a descendant may remain alive)"
 );
 
+/// Note reported when ownership of the leader could not be established, so
+/// neither its process group nor its direct process ID was signalled.
+pub(in crate::sync) const LEADER_IDENTITY_LOST_WARNING: &str = concat!(
+    " (the leader's identity could not be verified, so neither its process ",
+    "group nor its process ID was signalled; a descendant may remain alive)"
+);
+
 /// Stops a bounded child and every descendant that stayed in its group.
 ///
 /// The caller must invoke this only while `child` is unreaped. A live or zombie

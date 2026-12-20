@@ -10,6 +10,7 @@ mod boot_capture;
 mod boot_plan;
 mod cache_attach;
 mod cache_family;
+pub(in crate::scaleway) use cache_family::resolve_family_or_absence;
 mod create;
 mod create_models;
 mod create_request;

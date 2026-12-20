@@ -205,12 +205,19 @@ pub enum SyncError {
     ///
     /// Kept separate from [`SyncError::Spawn`] for the same reason as
     /// [`SyncError::Forwarding`]: the command has already started.
-    #[error("failed to wait for {program}: {message}")]
+    #[error("failed to wait for {program}: {message}{stop_note}")]
     Wait {
         /// Command whose completion could not be observed.
         program: String,
-        /// Operating system error string.
+        /// Original operating system error string.
         message: String,
+        /// Why the process could not be signalled after the wait failure.
+        ///
+        /// Empty when the failure did not affect signalling. A non-empty note
+        /// means ownership of the leader could not be established, so neither
+        /// its process group nor its process ID was signalled and a descendant
+        /// may remain alive.
+        stop_note: String,
     },
     /// Raised when a command was killed because the attempt deadline passed.
     ///

@@ -141,7 +141,7 @@ fn an_abandoned_claim_is_reclaimed(
         .parent()
         .ok_or_else(|| String::from("the journal has a parent"))?
         .join(format!(
-            ".{name}.lock",
+            ".{name}.claim",
             name = journal
                 .path()
                 .file_name()

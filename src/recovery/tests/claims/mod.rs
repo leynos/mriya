@@ -19,6 +19,7 @@ const AGED: std::time::Duration = std::time::Duration::from_secs(600);
 mod unreadable;
 
 mod legacy;
+mod legacy_paused;
 
 /// Identity source that reports `/proc` unavailable, so claims record no
 /// owner regardless of the host running the test.

@@ -61,6 +61,7 @@ impl FormatFailure {
             Self::Wait => runner.push_error(SyncError::Wait {
                 program: String::from("ssh"),
                 message: String::from("wait failed"),
+                stop_note: String::new(),
             }),
             Self::Transport => runner.push_error(SyncError::CommandFailure {
                 program: String::from("ssh"),

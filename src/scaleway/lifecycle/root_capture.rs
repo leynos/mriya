@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::super::{BootVolumeMismatchDetails, ScalewayBackend, ScalewayBackendError};
 use crate::{
     boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeType, RootVolume},
-    ownership::StorageFamily,
+    ownership::{AllocationScope, StorageFamily},
     scaleway::lifecycle::create::CreatedServer,
 };
 
@@ -49,14 +49,15 @@ impl ScalewayBackend {
     /// carries no bootable volume, an
     /// [`ScalewayBackendError::BootVolumeInvalid`] when the selected entry
     /// cannot be decoded, reports no size, or reports a type this backend
-    /// cannot model and the Block Storage API cannot decide its family, or
-    /// [`ScalewayBackendError::BlockVolumeReadFailed`] when the Block Storage
-    /// read fails.
+    /// cannot model and the identity-checked presence reads cannot decide its
+    /// family, or [`ScalewayBackendError::BlockVolumeReadFailed`] when the
+    /// Block Storage read fails.
     ///
     /// A root entry whose reported type is missing or unrecognized is not
-    /// treated as an Instances API volume by default: the Block Storage API is
-    /// asked, because the identifier namespaces differ and cleanup must call
-    /// the API that actually owns the volume.
+    /// treated as an Instances API volume by default: both APIs are asked
+    /// through identity- and scope-checked presence reads, because the
+    /// identifier namespaces differ and cleanup must call the API that
+    /// actually owns the volume.
     ///
     /// For example, a local 10 GB root yields that identifier, `l_ssd`, and
     /// `10_000_000_000` bytes.
@@ -83,19 +84,23 @@ impl ScalewayBackend {
 
         // A missing or unrecognized type must not default to the Instances
         // API: doing so would later act on an identifier the API does not own.
-        // The Block Storage API decides instead, and a lookup that cannot
-        // decide leaves the create unresolved.
+        // Both identity-checked presence reads decide instead, and a lookup
+        // that cannot decide leaves the create unresolved.
         let volume_type = match super::create::reported_volume_type(&volume) {
             Some(volume_type) => volume_type,
-            None => match super::records::resolve_storage_family(self, zone, &volume.id)
-                .await
-                .map_err(|error| ScalewayBackendError::BootVolumeInvalid {
-                    message: format!(
-                        "instance {instance_id} root volume {} reports unknown type {:?} \
+            None => match super::records::resolve_storage_family(
+                self,
+                &AllocationScope::new(zone, self.config.default_project_id.as_str()),
+                &volume.id,
+            )
+            .await
+            .map_err(|error| ScalewayBackendError::BootVolumeInvalid {
+                message: format!(
+                    "instance {instance_id} root volume {} reports unknown type {:?} \
                          and its storage family could not be resolved: {error}",
-                        volume.id, volume.volume_type
-                    ),
-                })? {
+                    volume.id, volume.volume_type
+                ),
+            })? {
                 StorageFamily::Block => BootVolumeType::Sbs,
                 StorageFamily::Instance => BootVolumeType::Local,
             },

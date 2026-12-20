@@ -38,6 +38,42 @@ pub(in crate::scaleway) async fn resolve_cache_family<R: ProviderReads>(
     zone: &str,
     project_id: &str,
 ) -> Result<StorageFamily, ScalewayBackendError> {
+    resolve_family_or_absence(reads, volume_id, zone, project_id)
+        .await?
+        .map_or_else(
+            || {
+                Err(ScalewayBackendError::VolumeNotFound {
+                    volume_id: volume_id.to_owned(),
+                    zone: zone.to_owned(),
+                })
+            },
+            Ok,
+        )
+}
+
+/// Resolves the family that owns `volume_id`, or confirms its absence.
+///
+/// Both identity- and scope-checked presence reads must succeed before the
+/// result is accepted. `Ok(None)` means both APIs confirmed the volume absent
+/// through their listings; any failed read or contradicting representation is
+/// returned as an error so the caller leaves the allocation unresolved rather
+/// than guessing a family from one API's response.
+///
+/// # Errors
+///
+/// Returns the provider failure that prevented either presence read, or a
+/// provider error when overlapping API representations cannot prove one family.
+///
+/// For example, an Instances API volume yields
+/// `Ok(Some(StorageFamily::Instance))`, a Block Storage identifier yields
+/// `Ok(Some(StorageFamily::Block))`, and two confirmed absences yield
+/// `Ok(None)`.
+pub(in crate::scaleway) async fn resolve_family_or_absence<R: ProviderReads>(
+    reads: &R,
+    volume_id: &str,
+    zone: &str,
+    project_id: &str,
+) -> Result<Option<StorageFamily>, ScalewayBackendError> {
     let instance_presence = reads
         .instance_volume_presence(&ResourceRef::instance_volume(volume_id, zone), project_id)
         .await?;
@@ -45,14 +81,9 @@ pub(in crate::scaleway) async fn resolve_cache_family<R: ProviderReads>(
         .block_volume_presence(&ResourceRef::block_volume(volume_id, zone), project_id)
         .await?;
     match (instance_presence, block_presence) {
-        (Presence::Present(_), Presence::ConfirmedAbsent) => Ok(StorageFamily::Instance),
-        (Presence::ConfirmedAbsent, Presence::Present(_)) => Ok(StorageFamily::Block),
-        (Presence::ConfirmedAbsent, Presence::ConfirmedAbsent) => {
-            Err(ScalewayBackendError::VolumeNotFound {
-                volume_id: volume_id.to_owned(),
-                zone: zone.to_owned(),
-            })
-        }
+        (Presence::Present(_), Presence::ConfirmedAbsent) => Ok(Some(StorageFamily::Instance)),
+        (Presence::ConfirmedAbsent, Presence::Present(_)) => Ok(Some(StorageFamily::Block)),
+        (Presence::ConfirmedAbsent, Presence::ConfirmedAbsent) => Ok(None),
         // The Instances API lists SBS volumes too, so a row reporting an
         // `sbs_volume` type agrees with the Block Storage read rather than
         // contradicting it. Any other type reported by both APIs leaves
@@ -60,7 +91,7 @@ pub(in crate::scaleway) async fn resolve_cache_family<R: ProviderReads>(
         (Presence::Present(instance_volume), Presence::Present(_))
             if instance_volume.storage_family() == StorageFamily::Block =>
         {
-            Ok(StorageFamily::Block)
+            Ok(Some(StorageFamily::Block))
         }
         (Presence::Present(_), Presence::Present(_)) => Err(ScalewayBackendError::Provider {
             message: format!(

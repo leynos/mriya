@@ -21,6 +21,7 @@ use thiserror::Error;
 use super::{recorded_volume, volume_kind, volume_model_family};
 use crate::{
     ownership::{
+        AllocationScope,
         Disposition,
         LedgerPersistError,
         ResourceKind,
@@ -218,7 +219,8 @@ async fn plan_unrecorded_volume<R: ProviderReads>(
         role,
         is_proven_allocation_root(role, ledger.reported_root_id().as_deref(), &volume.id),
     );
-    let family = volume_family(reads, zone, volume).await?;
+    let scope = ledger.scope();
+    let family = volume_family(reads, &scope, volume).await?;
     let resource =
         ResourceRef::new(volume_kind(family), volume.id.as_str(), zone).with_storage_family(family);
     records.push(resource, disposition);
@@ -232,10 +234,10 @@ async fn plan_unrecorded_volume<R: ProviderReads>(
 /// Returns [`ClassifyError::Family`] when the family cannot be decided.
 async fn volume_family<R: ProviderReads>(
     reads: &R,
-    zone: &str,
+    scope: &AllocationScope,
     volume: &VolumeModel,
 ) -> Result<StorageFamily, ClassifyError> {
-    volume_model_family(reads, zone, volume)
+    volume_model_family(reads, scope, volume)
         .await
         .map_err(|reason| ClassifyError::Family {
             volume_id: volume.id.clone(),

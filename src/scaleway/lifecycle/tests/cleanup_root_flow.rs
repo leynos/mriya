@@ -79,6 +79,14 @@ async fn a_replacement_root_is_preserved_and_the_reported_root_is_verified_gone(
 ) -> Result<()> {
     let ledger = server_ledger_with_root_evidence("original-root");
     let replies = vec![
+        // Before deleting the server, the reported root resolves through both
+        // APIs as an Instances volume.
+        Reply::new(
+            200,
+            r#"{"volume":{"id":"original-root","volume_type":"l_ssd","zone":"zone"}}"#,
+        ),
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_VOLUMES),
         Reply::new(200, SERVER_WITH_REPLACEMENT),
         Reply::new(200, SERVER_WITH_REPLACEMENT),
         Reply::new(200, SERVER_WITH_REPLACEMENT),
@@ -87,8 +95,6 @@ async fn a_replacement_root_is_preserved_and_the_reported_root_is_verified_gone(
         Reply::new(204, ""),
         Reply::new(404, "gone"),
         Reply::new(200, NO_SERVERS),
-        // The reported root is not a Block Storage volume.
-        Reply::new(404, "gone"),
         Reply::new(404, "gone"),
         Reply::new(200, NO_VOLUMES),
         Reply::new(200, NO_VOLUMES),
@@ -140,12 +146,14 @@ async fn a_failed_root_family_lookup_stays_unknown_until_a_later_cleanup_verifie
 ) -> Result<()> {
     let ledger = server_ledger_with_root_evidence("original-root");
     let first_replies = vec![
-        Reply::new(404, "gone"),
-        Reply::new(200, NO_SERVERS),
+        Reply::new(
+            200,
+            r#"{"volume":{"id":"original-root","volume_type":"l_ssd","zone":"zone"}}"#,
+        ),
         Reply::new(403, "denied"),
     ];
 
-    let (first, _first_requests) = cleanup_with(backend_fixture, &ledger, first_replies).await?;
+    let (first, first_requests) = cleanup_with(backend_fixture, &ledger, first_replies).await?;
     let failure = first.expect_err("an undecidable root keeps cleanup failing");
     assert!(
         failure.causes.iter().any(|cause| {
@@ -158,33 +166,44 @@ async fn a_failed_root_family_lookup_stays_unknown_until_a_later_cleanup_verifie
         ledger.has_unknown_outcome(),
         "an unverified reported root must keep the journal unknown"
     );
+    assert!(
+        !first_requests
+            .iter()
+            .any(|request| request.starts_with("DELETE ")),
+        "the server must not be deleted while the reported root is unresolved: {first_requests:?}"
+    );
 
     let mut second_backend = super::backend_fixture();
     second_backend.wait_timeout = Duration::ZERO;
     let second_replies = vec![
+        // Both identity-checked presence reads confirm the root absent.
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_VOLUMES),
+        Reply::new(200, NO_VOLUMES),
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_VOLUMES),
+        // The server itself is also confirmed absent.
         Reply::new(404, "gone"),
         Reply::new(200, NO_SERVERS),
-        // A definite 404 puts the root in the Instances API.
-        Reply::new(404, "gone"),
-        Reply::new(404, "gone"),
-        Reply::new(200, NO_VOLUMES),
-        Reply::new(200, NO_VOLUMES),
     ];
 
     let (second, _second_requests) = cleanup_with(second_backend, &ledger, second_replies).await?;
-    let report = second.expect("the later cleanup verifies the reported root gone");
+    let report = second.expect("the later cleanup verifies the reported root absent");
 
     assert!(
         report
             .removed
-            .contains(&ResourceRef::instance_volume("original-root", "zone")),
-        "the reported root must be verified absent: {report:?}"
+            .contains(&ResourceRef::server("srv-1", "zone")),
+        "the absent server must be removed: {report:?}"
     );
-    assert_eq!(
+    assert!(
         ledger
             .find(ResourceKind::InstanceVolume, "original-root")
-            .map(|entry| entry.disposition),
-        Some(Disposition::Owned)
+            .is_none()
+            && ledger
+                .find(ResourceKind::BlockVolume, "original-root")
+                .is_none(),
+        "a root confirmed absent by both APIs needs no family guess"
     );
     Ok(())
 }

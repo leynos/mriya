@@ -275,10 +275,14 @@ provisioning) that will guide subsequent optimizations.
   reconciliation or a later re-read is a later observation: it may record its
   server and addresses, but not a slot-zero volume or a replacement root
   identifier. The original `reported_root_id` is preserved against later
-  observations. Cleanup resolves and verifies that reported root even when the
-  server no longer reports it, and keeps the allocation unknown when its family
-  cannot be resolved. A post-POST failure then returns the original error, and
-  the run's single top-level exit cleans up from the ledger through the shared
+  observations. Before deleting any owned server, cleanup resolves and verifies
+  that reported root through identity- and scope-checked presence reads of both
+  volume APIs even when the server no longer reports it. A Block Storage GET
+  404 is never treated as proof of the Instances family; two confirmed absences
+  settle without a family guess, overlapping representations must agree, and
+  either failed read keeps the allocation unknown and leaves the server
+  undeleted. A post-POST failure then returns the original error, and the run's
+  single top-level exit cleans up from the ledger through the shared
   provisioned scope; nothing deletes a server from inside the create path
   except two guarded rollbacks: the user-data failure, which runs while nothing
   persistent is attached, and the recovered identifier from an unreadable

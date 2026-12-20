@@ -139,6 +139,9 @@ fn block_volume_json(volume: &FakeVolume) -> Value {
 
 /// Returns one Block Storage volume.
 pub(super) fn get_block_volume(state: &FakeState, id: &str) -> Response {
+    if state.knobs.hide_block_get {
+        return Response::error(404, "no such block volume");
+    }
     state.block_volumes.get(id).map_or_else(
         || Response::error(404, "no such block volume"),
         |volume| Response::json(200, &block_volume_json(volume)),

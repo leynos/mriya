@@ -103,9 +103,9 @@ impl ScalewayBackend {
         // explicit provider query; persistence itself performs no provider
         // request. The in-flight marker is dropped only once the create's
         // resources are durable.
-        let zone = ledger.scope().zone;
-        let root = created_root(self, &zone, &server).await;
-        persist_created_server(&server, &zone, root, ledger)
+        let scope = ledger.scope();
+        let root = created_root(self, &scope, &server).await;
+        persist_created_server(&server, &scope.zone, root, ledger)
             .map_err(|error| record_failure(error, request, ledger))?;
         settle_create(ledger);
 

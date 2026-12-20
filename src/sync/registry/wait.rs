@@ -11,11 +11,26 @@ use std::{
     thread,
 };
 
-use super::{CHILD_WAIT_INTERVAL, lock_registry, terminate};
+use super::{
+    CHILD_WAIT_INTERVAL,
+    LeaderRelease,
+    RegisteredChild,
+    lock_registry,
+    mark_identity_lost,
+};
+
+/// A failed wait together with any survivor warning from refusing to signal.
+#[derive(Debug)]
+pub(in crate::sync) struct WaitFailure {
+    /// Original error that ended the wait.
+    pub(in crate::sync) error: io::Error,
+    /// Warning stored when the leader's identity could not be established.
+    pub(in crate::sync) stop_note: String,
+}
 
 /// Waits until the registered child exits, allowing cancellation to kill it
 /// meanwhile.
-pub(crate) fn wait_for_registered_child(id: u64) -> io::Result<ExitStatus> {
+pub(crate) fn wait_for_registered_child(id: u64) -> Result<ExitStatus, WaitFailure> {
     loop {
         if let Some(status) = poll_registered_child(id)? {
             return Ok(status);
@@ -35,56 +50,108 @@ pub(crate) fn is_transient_wait_error(error: &io::Error) -> bool {
     )
 }
 
-/// Polls the registered child once, escalating a termination that has stalled.
+/// Polls the registered child once.
 ///
 /// The entry is kept after the child exits, so cancellation can still reach a
 /// descendant that holds the output pipes; the runner removes it once those
 /// pipes are drained. A transient wait failure is retried. Any other failure
-/// means the child's state is unknown, so the child is stopped through the same
-/// guarded path used by cancellation and the error is returned: the entry is
-/// never dropped while an unreaped child could still be running.
-pub(crate) fn poll_registered_child(id: u64) -> io::Result<Option<ExitStatus>> {
+/// means ownership of the leader can no longer be established, so signalling
+/// is refused with a survivor warning and the original wait error is returned.
+/// The entry is never dropped while an unreaped child could still be running.
+pub(crate) fn poll_registered_child(id: u64) -> Result<Option<ExitStatus>, WaitFailure> {
+    poll_registered_child_with(id, observe_exit)
+}
+
+/// [`poll_registered_child`] with its wait operation supplied for tests.
+///
+/// The injected wait lets tests exercise an externally reaped leader and an
+/// `ECHILD` failure deterministically without relying on a real reaper race.
+pub(in crate::sync) fn poll_registered_child_with(
+    id: u64,
+    mut observe: impl FnMut(&mut Child) -> io::Result<Option<ObservedExit>>,
+) -> Result<Option<ExitStatus>, WaitFailure> {
     loop {
-        let mut registry = lock_registry();
-        let Some(registered) = registry.children.iter_mut().find(|entry| entry.id == id) else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "streaming child disappeared from the registry",
-            ));
-        };
-        if registered.reaped {
-            return Ok(registered.exit_status);
-        }
-        match observe_exit(&mut registered.child) {
-            Ok(Some(observed)) => {
-                registered.exited = true;
-                registered.exit_status = Some(observed.status);
-                if observed.reaped {
-                    registered.reaped = true;
-                }
-                return Ok(Some(observed.status));
-            }
-            Ok(None) => return Ok(None),
-            Err(error) if is_transient_wait_error(&error) => {
-                drop(registry);
-                thread::sleep(CHILD_WAIT_INTERVAL);
-            }
-            Err(error) => {
-                // The leader is still unreaped, so its group ID has not been
-                // reused; terminating through the crate is safe here.
-                let _stop_note = terminate(registered);
-                return Err(error);
-            }
+        match poll_once(id, &mut observe)? {
+            WaitPoll::Exited(status) => return Ok(Some(status)),
+            WaitPoll::Pending => return Ok(None),
+            WaitPoll::Retry => thread::sleep(CHILD_WAIT_INTERVAL),
         }
     }
 }
 
+/// Outcome of one registration poll.
+enum WaitPoll {
+    /// The leader exited with this status.
+    Exited(ExitStatus),
+    /// The leader has not exited yet.
+    Pending,
+    /// A transient wait error interrupted the poll, so it should be retried.
+    Retry,
+}
+
+/// Polls `id` once while holding the registry lock for the observation only.
+fn poll_once(
+    id: u64,
+    observe: &mut impl FnMut(&mut Child) -> io::Result<Option<ObservedExit>>,
+) -> Result<WaitPoll, WaitFailure> {
+    let mut registry = lock_registry();
+    let Some(registered) = registry.children.iter_mut().find(|entry| entry.id == id) else {
+        return Err(WaitFailure {
+            error: io::Error::new(
+                io::ErrorKind::NotFound,
+                "streaming child disappeared from the registry",
+            ),
+            stop_note: String::new(),
+        });
+    };
+    if registered.release.is_released() {
+        return released_outcome(registered);
+    }
+    match observe(&mut registered.child) {
+        Ok(Some(observed)) => Ok(WaitPoll::Exited(record_observed(registered, &observed))),
+        Ok(None) => Ok(WaitPoll::Pending),
+        Err(error) if is_transient_wait_error(&error) => Ok(WaitPoll::Retry),
+        Err(error) => {
+            // The wait failure does not prove the leader is still the process
+            // that was registered: another reaper may have released its PID
+            // or automatic reaping may be in effect. Refuse to signal and
+            // preserve the original wait error.
+            let stop_note = mark_identity_lost(registered);
+            Err(WaitFailure { error, stop_note })
+        }
+    }
+}
+
+/// Reports the outcome for a registration whose leader identity was released.
+fn released_outcome(registered: &RegisteredChild) -> Result<WaitPoll, WaitFailure> {
+    if let Some(status) = registered.exit_status {
+        return Ok(WaitPoll::Exited(status));
+    }
+    Err(WaitFailure {
+        error: io::Error::other(
+            "the leader's completion was not observed before its registration was reaped",
+        ),
+        stop_note: registered.stop_note.clone().unwrap_or_default(),
+    })
+}
+
+/// Records an observed exit and returns its status.
+const fn record_observed(registered: &mut RegisteredChild, observed: &ObservedExit) -> ExitStatus {
+    registered.exited = true;
+    registered.exit_status = Some(observed.status);
+    if observed.reaped {
+        registered.release = LeaderRelease::Reaped;
+    }
+    observed.status
+}
+
 /// An exit observation and whether observing it also reaped the child.
-struct ObservedExit {
+#[derive(Debug)]
+pub(in crate::sync) struct ObservedExit {
     /// Exit status the provider reported.
-    status: ExitStatus,
+    pub(in crate::sync) status: ExitStatus,
     /// Whether the child was reaped by the observation.
-    reaped: bool,
+    pub(in crate::sync) reaped: bool,
 }
 
 /// Observes whether `child` has exited without releasing its process-group ID

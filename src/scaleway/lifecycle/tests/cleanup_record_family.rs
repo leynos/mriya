@@ -58,6 +58,17 @@ fn block_root() -> Reply {
     )
 }
 
+/// The Instances API row that agrees the untyped `id` is an SBS volume.
+fn instance_sbs(id: &str) -> Reply {
+    Reply::new(
+        200,
+        format!(r#"{{"volume":{{"id":"{id}","volume_type":"sbs_volume","zone":"zone"}}}}"#),
+    )
+}
+
+/// An empty Block Storage listing page.
+fn no_block_volumes() -> Reply { Reply::new(200, r#"{"volumes":[]}"#) }
+
 /// Scenario: the Instances API omits `volume_type` for an SBS root.
 ///
 /// Invariant: the root is recorded through the Block Storage API the provider
@@ -73,16 +84,19 @@ async fn an_untyped_root_is_recorded_through_the_api_that_owns_it(
         backend_fixture,
         &ledger,
         &untyped_root_server(),
-        vec![block_root()],
+        vec![instance_sbs("root"), block_root()],
     )
     .await?;
 
     result.expect("the SBS root is recorded");
     assert!(
         requests
-            .first()
-            .is_some_and(|request| request.starts_with("GET /block/v1/zones/zone/volumes/root")),
-        "an untyped root must be resolved through the Block Storage API: {requests:?}"
+            .iter()
+            .any(|request| request.starts_with("GET /instance/v1/zones/zone/volumes/root"))
+            && requests
+                .iter()
+                .any(|request| request.starts_with("GET /block/v1/zones/zone/volumes/root")),
+        "an untyped root must resolve both API representations: {requests:?}"
     );
     assert_eq!(
         ledger
@@ -113,7 +127,14 @@ async fn an_untyped_root_unknown_to_block_storage_is_an_instance_volume(
         backend_fixture,
         &ledger,
         &untyped_root_server(),
-        vec![Reply::new(404, "no such block volume")],
+        vec![
+            Reply::new(
+                200,
+                r#"{"volume":{"id":"root","volume_type":"l_ssd","zone":"zone"}}"#,
+            ),
+            Reply::new(404, "no such block volume"),
+            no_block_volumes(),
+        ],
     )
     .await?;
 
@@ -178,13 +199,16 @@ async fn a_replacement_root_is_borrowed_even_though_it_occupies_slot_zero(
         backend_fixture,
         &ledger,
         &server,
-        vec![Reply::new(
-            200,
-            concat!(
-                r#"{"id":"replacement","status":"available","zone":"zone","#,
-                r#""project_id":"proj","tags":[]}"#,
+        vec![
+            instance_sbs("replacement"),
+            Reply::new(
+                200,
+                concat!(
+                    r#"{"id":"replacement","status":"available","zone":"zone","#,
+                    r#""project_id":"proj","tags":[]}"#,
+                ),
             ),
-        )],
+        ],
     )
     .await?;
 
@@ -192,8 +216,11 @@ async fn a_replacement_root_is_borrowed_even_though_it_occupies_slot_zero(
     assert!(
         requests
             .iter()
-            .any(|request| request.starts_with("GET /block/v1/zones/zone/volumes/replacement")),
-        "the replacement's family must be resolved: {requests:?}"
+            .any(|request| request.starts_with("GET /instance/v1/zones/zone/volumes/replacement"))
+            && requests
+                .iter()
+                .any(|request| request.starts_with("GET /block/v1/zones/zone/volumes/replacement")),
+        "the replacement's family must be resolved through both APIs: {requests:?}"
     );
     assert_eq!(
         ledger
@@ -250,13 +277,16 @@ async fn an_untyped_additional_volume_is_recorded_through_the_api_that_owns_it(
         backend_fixture,
         &ledger,
         &untyped_additional_server(),
-        vec![Reply::new(
-            200,
-            concat!(
-                r#"{"id":"data","status":"available","zone":"zone","#,
-                r#""project_id":"proj","tags":[]}"#,
+        vec![
+            instance_sbs("data"),
+            Reply::new(
+                200,
+                concat!(
+                    r#"{"id":"data","status":"available","zone":"zone","#,
+                    r#""project_id":"proj","tags":[]}"#,
+                ),
             ),
-        )],
+        ],
     )
     .await?;
 
@@ -293,13 +323,16 @@ async fn classifying_an_untyped_additional_volume_plans_without_recording(
     let ledger = ledger();
     let (result, requests) = with_stub(
         backend_fixture,
-        vec![Reply::new(
-            200,
-            concat!(
-                r#"{"id":"data","status":"available","zone":"zone","#,
-                r#""project_id":"proj","tags":[]}"#,
+        vec![
+            instance_sbs("data"),
+            Reply::new(
+                200,
+                concat!(
+                    r#"{"id":"data","status":"available","zone":"zone","#,
+                    r#""project_id":"proj","tags":[]}"#,
+                ),
             ),
-        )],
+        ],
         async |stubbed| {
             let records = classify_unrecorded(stubbed, &untyped_additional_server(), &ledger)
                 .await

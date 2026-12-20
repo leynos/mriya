@@ -737,9 +737,15 @@ distinct boundary, and each publishes only what its parent needs:
   delivery and reaping is deferred until the output streams have drained. If a
   leader was already reaped, the group signal is refused because its PGID may
   have been reused, and the stop note carries `GROUP_UNREAPED_WARNING` while
-  the direct child is still stopped. `src/sync/types/process/forwarding.rs`
-  owns the stdout/stderr forwarders and their bounded joins. Keeping them apart
-  lets each file stay inside the module line limit and keeps the unsafe-free
+  the direct child is still stopped. Immediately before any signal the registry
+  re-checks the leader's identity with a non-reaping `waitid`; if another
+  reaper released it, if `waitid` reports `ECHILD`, or if the wait loop fails
+  with a non-transient error, neither the group nor the direct child is
+  signalled, the original wait error is preserved, and the note carries
+  `LEADER_IDENTITY_LOST_WARNING`. Library code never changes process-wide
+  `SIGCHLD` behaviour. `src/sync/types/process/forwarding.rs` owns the
+  stdout/stderr forwarders and their bounded joins. Keeping them apart lets
+  each file stay inside the module line limit and keeps the unsafe-free
   process-group invariant next to the code that relies on it.
 
   Every process-group signal goes through the `crates/mriya-process-group`
@@ -855,12 +861,16 @@ distinct boundary, and each publishes only what its parent needs:
   owner's process id and kernel start time, so a reused id does not make an
   abandoned journal look live. Creation, confirmation from the locked handle,
   and serialized removal live in `src/recovery/claim/` (`mod.rs`, `confirm.rs`,
-  and `lock.rs`). Claim creation writes and syncs a private staging file, locks
-  it, and publishes the claim path atomically with a hard link, all under a
-  per-directory `.claims.lock`. An ownerless claim from an older unlocked build
-  cannot be proven abandoned, so takeover is refused rather than decided by
-  file age; an empty, malformed, or unreadable claim is likewise refused with
-  `JournalError::MalformedClaim`, never reclaimed by age.
+  and `lock.rs`). Current claims live at `.<journal>.claim`; a migration fence
+  at the older `.<journal>.lock` path is valid JSON with no owner, so older
+  reclaimers leave it in place and cannot rename or remove the current claim.
+  Any non-fence legacy file, including an exited-owner claim, is refused with
+  `JournalError::UnfencedLegacyClaim`: an older reclaimer may have read that
+  owner and paused before replacing it. Claim creation writes and syncs a
+  private staging file, locks it, and publishes the claim path atomically with
+  a hard link, all under a per-directory `.claims.lock`. An empty, malformed,
+  or unreadable claim is refused with `JournalError::MalformedClaim`, never
+  reclaimed by age; an ownerless `.claim` is refused as unfenced.
 
 - `src/cli_state/` is split by reason to change. `src/cli_state/ledger/` owns
   the storage-facing setup both workflows use: it opens the journal-backed
@@ -1057,11 +1067,14 @@ distinct boundary, and each publishes only what its parent needs:
   classifier `classify_unrecorded`, which plans unrecorded volumes and IPs
   through the provider-neutral policy in `src/ownership/policy.rs`, from the
   explicit `record_unrecorded` command that persists the plan through the
-  ledger. Cleanup's `src/scaleway/cleanup/root_evidence.rs` resolves and
-  records a reported root whose family or entry is missing, failing cleanup and
-  keeping the outcome unknown when the family lookup cannot decide. The
-  Scaleway adapter translates provider responses, while `src/ownership/` owns
-  the ledger and classification policy.
+  ledger. Cleanup's `src/scaleway/cleanup/root_evidence.rs` runs before any
+  owned server is deleted and resolves a reported root whose family or entry is
+  missing through identity- and scope-checked presence reads of both volume
+  APIs. A Block Storage GET 404 alone never proves the Instances family;
+  overlapping representations are handled conservatively, two confirmed
+  absences need no family guess, and either failed read keeps the outcome
+  unknown and blocks server deletion. The Scaleway adapter translates provider
+  responses, while `src/ownership/` owns the ledger and classification policy.
 
 - `src/scaleway/lifecycle/cache_family.rs` resolves and checks a configured
   cache volume's storage family before anything is recorded or attached,

@@ -1101,14 +1101,17 @@ mriya recover --force
 `--force` only affects journals whose owner could not be identified; a journal
 whose recorded process is still alive is skipped regardless.
 
-A claim written by an older build that did not hold the exclusive claim lock
-and recorded no owner cannot be proven abandoned. Recovery refuses to take it
-over and names the claim file; confirm that no older recovery is running,
-remove that claim file, and retry. A claim whose body is empty or malformed, or
-cannot be read, is likewise never reclaimed by age: its writer may still be
-starting or an older recovery may still be using it. Recovery stops and names
-the claim file; confirm that no recovery is running for that journal, remove
-that claim file, and retry.
+Current recoveries keep their exclusive claim at `.<journal>.claim` and publish
+a migration fence at the older `.<journal>.lock` path. The fence is valid JSON
+with no owner, so an older build leaves it alone instead of displacing the
+current claim. Any other file at the legacy path — including one recording an
+exited owner — is refused with the claim path named; an older reclaimer may
+already have read that owner and paused before replacing the file. Confirm that
+no older recovery is running, remove that legacy claim file, and retry. A claim
+whose body is empty or malformed, or cannot be read, is likewise never
+reclaimed by age: its writer may still be starting or an older recovery may
+still be using it. Recovery stops and names the claim file; confirm that no
+recovery is running for that journal, remove that claim file, and retry.
 
 #### Cancellation
 

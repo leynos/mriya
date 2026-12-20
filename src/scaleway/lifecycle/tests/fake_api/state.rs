@@ -34,6 +34,9 @@ pub(crate) struct Knobs {
     pub(crate) page_size: usize,
     /// Return a server whose identifier differs from the stored server.
     pub(crate) wrong_list_id: bool,
+    /// Answer the Block Storage volume GET with 404 while listings still
+    /// include the stored volume.
+    pub(crate) hide_block_get: bool,
 }
 
 /// One server held by the fake.

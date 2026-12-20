@@ -200,9 +200,24 @@ fn a_missing_state_directory_is_reported() {
     assert!(matches!(err, JournalError::NoStateDir));
 }
 
-/// Returns the lock-file path a claim on `journal` uses.
+/// Returns the claim-file path a new claim on `journal` uses.
 pub(super) fn lock_path(
     journal: &crate::recovery::RecoveryJournal,
+) -> Result<camino::Utf8PathBuf, String> {
+    claim_path(journal, "claim")
+}
+
+/// Returns the legacy claim path, which now holds the migration fence.
+pub(super) fn legacy_lock_path(
+    journal: &crate::recovery::RecoveryJournal,
+) -> Result<camino::Utf8PathBuf, String> {
+    claim_path(journal, "lock")
+}
+
+/// Returns a sibling of `journal` with the `.name.<suffix>` name.
+fn claim_path(
+    journal: &crate::recovery::RecoveryJournal,
+    suffix: &str,
 ) -> Result<camino::Utf8PathBuf, String> {
     let parent = journal
         .path()
@@ -212,7 +227,7 @@ pub(super) fn lock_path(
         .path()
         .file_name()
         .ok_or_else(|| String::from("the journal has a name"))?;
-    Ok(parent.join(format!(".{name}.lock")))
+    Ok(parent.join(format!(".{name}.{suffix}")))
 }
 
 /// Creates the journal directory and a journal handle for a new tag.

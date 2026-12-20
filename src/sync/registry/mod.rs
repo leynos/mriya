@@ -25,9 +25,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(unix)]
-use super::types::GROUP_UNREAPED_WARNING;
-use super::types::process_kill_tree;
+use super::types::LEADER_IDENTITY_LOST_WARNING;
 
 /// How often a waiting runner checks whether its child has exited.
 ///
@@ -39,6 +37,26 @@ const CHILD_WAIT_INTERVAL: Duration = Duration::from_millis(10);
 /// Type of a process-group identifier.
 #[cfg(unix)]
 type GroupId = u32;
+
+/// How far the registry has released a leader's process identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LeaderRelease {
+    /// The leader is unreaped by this registry, so its identity is reserved.
+    Held,
+    /// This registry observed or performed the reap, so the identity is gone.
+    Reaped,
+    /// Another reaper or the kernel released the leader without this registry
+    /// reaping it, so its identity may already have been reused.
+    Lost,
+}
+
+impl LeaderRelease {
+    /// Reports whether the leader's identity has been released.
+    const fn is_released(self) -> bool { !matches!(self, Self::Held) }
+
+    /// Reports whether the identity was lost without this registry reaping it.
+    const fn is_lost(self) -> bool { matches!(self, Self::Lost) }
+}
 
 /// A streaming child that cancellation may terminate.
 #[derive(Debug)]
@@ -62,11 +80,13 @@ struct RegisteredChild {
     /// so its process-group ID stays reserved until any group signal has been
     /// delivered. The runner reaps it once its pipes are drained.
     exited: bool,
-    /// Whether the child has been reaped.
+    /// Whether the leader is still held by this registry, reaped by it, or
+    /// lost to another reaper.
     ///
-    /// Once reaped, the leader's process-group ID may be reused, so
-    /// cancellation refuses to signal it.
-    reaped: bool,
+    /// Once released, the leader's PID and process-group ID may be reused, so
+    /// cancellation refuses to signal them. A lost identity additionally
+    /// records that the registry did not reap the leader itself.
+    release: LeaderRelease,
     /// Exit status observed by the waiter or by termination.
     exit_status: Option<ExitStatus>,
     /// Whether a termination path has already handled this child.
@@ -142,60 +162,19 @@ pub fn kill_active_children(scope: Option<u64>) {
     }
 }
 
-/// Stops `entry`'s child, and its whole process group when it leads one.
+/// Marks the leader's identity as lost and stores a survivor warning.
 ///
-/// The group signal goes through `mriya_process_group`, whose guard admits
-/// only an ordinary group ID; a refused or absent group still stops the direct
-/// child.
-///
-/// The leader may already have exited and remain an unreaped zombie: that
-/// keeps its process-group ID reserved while the signal is delivered, so the
-/// group cannot have been reused by an unrelated process. If the child has
-/// already been reaped, the group ID is no longer reserved; signalling it is
-/// refused and the note reports that a descendant may remain alive.
-///
-/// Returns the group signal's cleanup note, which is empty when the group was
-/// signalled successfully or nothing remained to signal. The caller folds a
-/// non-empty note into the error it reports, so a group that could not be
-/// stopped is not mistaken for a clean stop. A note stored by an earlier
-/// termination is returned unchanged, so it is not lost on a second sweep.
-fn terminate(entry: &mut RegisteredChild) -> String { terminate_with(entry, process_kill_tree) }
-
-/// [`terminate`] with the child-stopping operation supplied by the caller.
-///
-/// Tests inject a recording stopper so they can prove the group is never
-/// signalled after the leader has been reaped without reaching `/bin/kill`.
-fn terminate_with(
-    entry: &mut RegisteredChild,
-    stop: impl FnOnce(&mut Child, Option<u32>) -> String,
-) -> String {
-    if entry.terminated {
-        return entry.stop_note.clone().unwrap_or_default();
-    }
-    if entry.reaped {
-        entry.terminated = true;
-        #[cfg(unix)]
-        if entry.pgid.is_some() && entry.stop_note.is_none() {
-            entry.stop_note = Some(String::from(GROUP_UNREAPED_WARNING));
-        }
-        return entry.stop_note.clone().unwrap_or_default();
-    }
-    #[cfg(unix)]
-    let stop_note = stop(&mut entry.child, entry.pgid);
-    #[cfg(not(unix))]
-    let stop_note = stop(&mut entry.child, None);
-    entry.terminated = true;
+/// A lost leader cannot be signalled safely: its PID or process-group ID may
+/// already belong to another process. Returning the warning preserves the
+/// first note so a later sweep does not lose it.
+fn mark_identity_lost(entry: &mut RegisteredChild) -> String {
+    entry.release = LeaderRelease::Lost;
     entry.exited = true;
-    // `kill_tree` waits for the child, so its status is cached for the
-    // runner's later read.
-    if entry.exit_status.is_none() {
-        entry.exit_status = entry.child.try_wait().ok().flatten();
+    entry.terminated = true;
+    if entry.stop_note.is_none() {
+        entry.stop_note = Some(String::from(LEADER_IDENTITY_LOST_WARNING));
     }
-    entry.reaped = true;
-    if !stop_note.is_empty() {
-        entry.stop_note = Some(stop_note.clone());
-    }
-    stop_note
+    entry.stop_note.clone().unwrap_or_default()
 }
 
 /// Reaps a leader whose exit was observed and returns any stored stop note.
@@ -214,7 +193,7 @@ pub(super) fn complete_registered_child(id: u64) -> String {
 
 /// Reaps an observed leader once its output streams have drained.
 fn reap_exited_child(entry: &mut RegisteredChild) {
-    if entry.reaped {
+    if entry.release.is_released() {
         return;
     }
     if !entry.exited {
@@ -222,7 +201,7 @@ fn reap_exited_child(entry: &mut RegisteredChild) {
     }
     if let Ok(status) = entry.child.wait() {
         entry.exit_status = Some(status);
-        entry.reaped = true;
+        entry.release = LeaderRelease::Reaped;
     }
 }
 
@@ -305,7 +284,7 @@ pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -
         #[cfg(unix)]
         pgid,
         exited: false,
-        reaped: false,
+        release: LeaderRelease::Held,
         exit_status: None,
         terminated: false,
         stop_note: None,
@@ -316,10 +295,17 @@ pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -
 /// Removes the registration `id`, if it is still present.
 fn deregister_child(id: u64) { lock_registry().children.retain(|entry| entry.id != id); }
 
+mod identity;
+mod terminate;
 mod wait;
 
-pub(super) use wait::{poll_registered_child, wait_for_registered_child};
+use self::terminate::terminate;
+#[cfg(test)]
+pub(super) use self::wait::poll_registered_child_with;
+pub(super) use self::wait::{poll_registered_child, wait_for_registered_child};
 
+#[cfg(test)]
+mod identity_tests;
 #[cfg(test)]
 mod tests;
 

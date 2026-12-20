@@ -67,4 +67,12 @@ pub(super) struct ClaimOwner {
     /// claim from that era is refused.
     #[serde(default)]
     pub(super) locked: bool,
+    /// Whether this body is a migration fence at the legacy claim path.
+    ///
+    /// The fence is valid JSON with no owner so older unlocked reclaimers,
+    /// which rename or replace unrecognized or ownerless files only after
+    /// checking an exited owner, leave it in place. New builds recognize the
+    /// marker and keep their authoritative claim at the separate claim path.
+    #[serde(default)]
+    pub(super) fence: bool,
 }

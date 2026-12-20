@@ -49,15 +49,16 @@ pub enum JournalError {
         /// Human-readable failure description.
         message: String,
     },
-    /// Raised when a claim written by an older build cannot be proven abandoned.
+    /// Raised when a legacy claim or migration-boundary file excludes this
+    /// build.
     ///
-    /// Older builds wrote a token without holding an OS file lock. Without an
-    /// owner identity there is no way to prove the holder stopped, so this
-    /// build refuses to take over the claim until the operator confirms no
-    /// recovery is running and removes the claim file.
+    /// An older reclaimer can have read an exited-owner claim and paused before
+    /// replacing it, so this build refuses every non-fence file at the legacy
+    /// path and every ownerless `.claim` until the operator confirms no older
+    /// or current recovery is running and removes the named file.
     #[error(
-        "claim {path} was written by an older build that did not lock it, so it cannot be \
-         proven abandoned; ensure no recovery is running, remove that claim file, and retry"
+        "claim {path} is a legacy or unfenced claim that cannot be safely taken over; \
+         ensure no recovery is running, remove that claim file, and retry"
     )]
     UnfencedLegacyClaim {
         /// Path of the claim file that cannot be proven abandoned.

@@ -149,9 +149,9 @@ impl ScalewayBackend {
     ) -> ScalewayBackendError {
         let zone = recovery.request.zone.clone();
         let id = server.id.clone();
-        let scope_zone = recovery.ledger.scope().zone;
-        let root = created_root(self, &scope_zone, server).await;
-        if let Err(error) = persist_created_server(server, &scope_zone, root, recovery.ledger) {
+        let scope = recovery.ledger.scope();
+        let root = created_root(self, &scope, server).await;
+        if let Err(error) = persist_created_server(server, &scope.zone, root, recovery.ledger) {
             return recovered_unknown(
                 recovery.ledger,
                 &zone,

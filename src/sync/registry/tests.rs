@@ -7,7 +7,7 @@ use std::io;
 
 use rstest::rstest;
 
-use super::{wait::is_transient_wait_error, *};
+use super::{terminate::terminate_with, wait::is_transient_wait_error, *};
 
 /// Only an interrupted or not-yet-ready wait can be retried safely.
 #[rstest]
@@ -66,7 +66,7 @@ fn a_refused_group_note_is_returned_with_the_termination() {
         child,
         pgid: Some(0),
         exited: true,
-        reaped: true,
+        release: LeaderRelease::Reaped,
         exit_status: None,
         terminated: true,
         stop_note: Some(refused.clone()),
@@ -101,7 +101,7 @@ fn a_reaped_leaders_group_is_not_signalled() {
         child,
         pgid: Some(4_242),
         exited: true,
-        reaped: true,
+        release: LeaderRelease::Reaped,
         exit_status: None,
         terminated: false,
         stop_note: None,
@@ -175,7 +175,7 @@ fn a_polled_exit_keeps_the_leader_unreaped_until_its_group_is_stopped() {
             .iter()
             .find(|entry| entry.id == id)
             .expect("the test registration is present");
-        (entry.exited, entry.reaped)
+        (entry.exited, entry.release.is_released())
     };
     assert!(exited, "the exit must be recorded");
     assert!(
@@ -275,7 +275,7 @@ fn child_is_running(id: u64) -> bool {
         .children
         .iter()
         .find(|entry| entry.id == id)
-        .is_some_and(|entry| !entry.reaped)
+        .is_some_and(|entry| !entry.release.is_released())
 }
 
 /// A group-stop note stored by a signal sweep is returned by the runner's
@@ -301,7 +301,7 @@ fn a_stored_stop_note_is_returned_after_the_child_is_reaped() {
         child,
         pgid: Some(0),
         exited: true,
-        reaped: true,
+        release: LeaderRelease::Reaped,
         exit_status: None,
         terminated: true,
         stop_note: Some(note.clone()),

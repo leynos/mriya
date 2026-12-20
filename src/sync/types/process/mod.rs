@@ -44,6 +44,7 @@ pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
 #[cfg(unix)]
 pub(in crate::sync) use group_stop::GROUP_UNREAPED_WARNING;
+pub(in crate::sync) use group_stop::LEADER_IDENTITY_LOST_WARNING;
 #[cfg(not(unix))]
 pub(in crate::sync) use group_stop::kill_tree;
 #[cfg(unix)]
@@ -262,7 +263,10 @@ fn wait_for_child(
     deadline: Option<Instant>,
 ) -> Result<ExitStatus, SyncError> {
     deadline.map_or_else(
-        || wait_for_registered_child(id).map_err(|err| wait_error(program, &err)),
+        || {
+            wait_for_registered_child(id)
+                .map_err(|failure| wait_error_with_note(program, &failure.error, failure.stop_note))
+        },
         |limit| wait_bounded(id, limit, program),
     )
 }
@@ -275,7 +279,9 @@ fn wait_for_child(
 /// caller cannot report success from an attempt that outlived its allowance.
 fn wait_bounded(id: u64, deadline: Instant, program: &str) -> Result<ExitStatus, SyncError> {
     loop {
-        if let Some(status) = poll_registered_child(id).map_err(|err| wait_error(program, &err))? {
+        if let Some(status) = poll_registered_child(id)
+            .map_err(|failure| wait_error_with_note(program, &failure.error, failure.stop_note))?
+        {
             if completed_in_time(Instant::now(), deadline) {
                 return Ok(status);
             }
@@ -316,8 +322,15 @@ fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
 
 /// Builds the error a failed wait for a started child reports.
 fn wait_error(program: &str, err: &std::io::Error) -> SyncError {
+    wait_error_with_note(program, err, String::new())
+}
+
+/// Builds the error a failed wait reports, keeping the original wait failure
+/// and any survivor warning from the registry.
+fn wait_error_with_note(program: &str, err: &std::io::Error, stop_note: String) -> SyncError {
     SyncError::Wait {
         program: program.to_owned(),
         message: err.to_string(),
+        stop_note,
     }
 }

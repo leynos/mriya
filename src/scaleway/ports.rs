@@ -86,12 +86,6 @@ pub(in crate::scaleway) trait ProviderReads: Sync {
         project_id: &str,
     ) -> Result<Presence<VolumeModel>, ScalewayBackendError>;
 
-    /// Reads a Block Storage volume by reference.
-    async fn get_block_volume(
-        &self,
-        resource: &ResourceRef,
-    ) -> Result<BlockVolumeModel, ScalewayBackendError>;
-
     /// Waits for a Block Storage volume to leave `in_use`.
     async fn wait_for_block_volume_idle(
         &self,
@@ -209,13 +203,6 @@ impl ProviderReads for ScalewayBackend {
         project_id: &str,
     ) -> Result<Presence<VolumeModel>, ScalewayBackendError> {
         Self::instance_volume_presence(self, resource, project_id).await
-    }
-
-    async fn get_block_volume(
-        &self,
-        resource: &ResourceRef,
-    ) -> Result<BlockVolumeModel, ScalewayBackendError> {
-        Self::get_block_volume(self, resource).await
     }
 
     async fn wait_for_block_volume_idle(

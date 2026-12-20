@@ -87,10 +87,8 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     reconcile_missing_server(provider, ledger, &mut acc).await;
     reconcile_missing_volume(provider, ledger, &mut acc).await;
 
-    for server in owned_ids(ledger, ResourceKind::Server) {
-        clean_owned_server(provider, &server, ledger, &mut acc).await;
-    }
-    verify_root_after_teardown(provider, ledger, &mut acc).await;
+    let root_resolved = verify_reported_root(provider, ledger, &mut acc).await;
+    clean_owned_servers(provider, ledger, &mut acc, root_resolved).await;
 
     cleanup_volumes::clean_owned_volumes(provider, ledger, &mut acc, protection).await;
     clean_owned_ips(provider, ledger, &mut acc).await;
@@ -106,19 +104,22 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     Err(failure)
 }
 
-/// Resolves the create-reported root when earlier teardown reported no failure.
+/// Tears down owned servers, blocking them first when the root is unresolved.
 ///
-/// Settlement must not proceed while a create-reported root has no per-family
-/// record and its family or absence is unverified. A cleanup failure already
-/// keeps the journal, so this step only resolves the root when the preceding
-/// passes succeeded.
-async fn verify_root_after_teardown<P: CleanupProvider>(
+/// A resolved root lets each server be torn down independently. When the
+/// reported root could not be resolved, every owned server is blocked so no
+/// server deletion can settle an unverified root.
+async fn clean_owned_servers<P: CleanupProvider>(
     provider: &P,
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
+    root_resolved: bool,
 ) {
-    if acc.failure.is_empty() {
-        verify_reported_root(provider, ledger, acc).await;
+    for server in owned_ids(ledger, ResourceKind::Server) {
+        if !root_resolved {
+            acc.block(server.clone());
+        }
+        clean_owned_server(provider, &server, ledger, acc).await;
     }
 }
 

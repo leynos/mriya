@@ -27,7 +27,8 @@ pub(in crate::scaleway) enum CreatedRoot {
         /// Why the family lookup could not decide.
         reason: String,
     },
-    /// The response reported no root volume.
+    /// The response reported no root volume, or both volume APIs confirmed a
+    /// reported root absent through identity-checked presence reads.
     Absent,
     /// The server was observed after the create response was lost, so its
     /// current attachment map is not create-time root evidence.

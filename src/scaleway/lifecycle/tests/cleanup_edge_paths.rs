@@ -108,6 +108,11 @@ async fn a_detach_that_finds_the_server_gone_still_verifies_absence(
         .record_creation_durable(Vec::new(), Some("vol-root"))
         .expect("the in-memory ledger persists");
     let replies = vec![
+        // The reported root resolves as an Instances volume through both
+        // presence reads before any server teardown starts.
+        Reply::new(200, ROOT_VOLUME),
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_VOLUMES),
         Reply::new(200, SERVER_WITH_CACHE),
         Reply::new(200, SERVER_WITH_CACHE),
         // The detach's own read finds the server gone, so no PATCH is sent.

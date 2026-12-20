@@ -19,12 +19,14 @@ pub(in crate::scaleway) use unrecorded::{
 };
 
 use super::{
+    cache_family::{resolve_cache_family, resolve_family_or_absence},
     create::{CreatedServer, CreatedVolume, reported_volume_type},
     models::{ServerModel, VolumeModel},
 };
 use crate::{
     boot_volume::BootVolumeType,
     ownership::{
+        AllocationScope,
         Disposition,
         LedgerError,
         LedgerPersistError,
@@ -140,7 +142,7 @@ pub(in crate::scaleway) fn recorded_volume(
 /// the unresolved root.
 pub(in crate::scaleway) async fn created_root<R: ProviderReads>(
     reads: &R,
-    zone: &str,
+    scope: &AllocationScope,
     server: &CreatedServer,
 ) -> CreatedRoot {
     if !server.from_create_response {
@@ -152,11 +154,12 @@ pub(in crate::scaleway) async fn created_root<R: ProviderReads>(
     if volume.id.trim().is_empty() {
         return CreatedRoot::Absent;
     }
-    match root_storage_family(reads, zone, &volume).await {
-        Ok(family) => CreatedRoot::Resolved {
+    match root_storage_family(reads, scope, &volume).await {
+        Ok(Some(family)) => CreatedRoot::Resolved {
             volume_id: volume.id.clone(),
             family,
         },
+        Ok(None) => CreatedRoot::Absent,
         Err(reason) => CreatedRoot::Unresolved {
             volume_id: volume.id.clone(),
             reason,
@@ -178,20 +181,19 @@ pub(super) const fn volume_kind(family: StorageFamily) -> ResourceKind {
 
 /// Resolves the storage family of a create response's root volume.
 ///
-/// A reported type is authoritative. Without one the Block Storage API is
-/// asked: a volume it returns is a Block Storage volume, and a 404 means
-/// the identifier belongs to the Instances API. Any other failure is
-/// propagated so the caller can keep the allocation unresolved instead of
-/// guessing the API.
+/// A reported type is authoritative. Without one both identity-checked
+/// presence reads decide: `Ok(None)` means they confirmed the reported volume
+/// absent. A failed or contradictory presence read is propagated so the caller
+/// keeps the allocation unresolved instead of guessing the API.
 async fn root_storage_family<R: ProviderReads>(
     reads: &R,
-    zone: &str,
+    scope: &AllocationScope,
     volume: &CreatedVolume,
-) -> Result<StorageFamily, String> {
+) -> Result<Option<StorageFamily>, String> {
     match reported_volume_type(volume) {
-        Some(BootVolumeType::Sbs) => Ok(StorageFamily::Block),
-        Some(BootVolumeType::Local) => Ok(StorageFamily::Instance),
-        None => resolve_storage_family(reads, zone, &volume.id)
+        Some(BootVolumeType::Sbs) => Ok(Some(StorageFamily::Block)),
+        Some(BootVolumeType::Local) => Ok(Some(StorageFamily::Instance)),
+        None => resolve_family_or_absence(reads, &volume.id, &scope.zone, &scope.project_id)
             .await
             .map_err(|error| error.to_string()),
     }
@@ -199,41 +201,30 @@ async fn root_storage_family<R: ProviderReads>(
 
 /// Decides whether `volume_id` belongs to the Block Storage or Instances API.
 ///
-/// The Block Storage API owns a different identifier namespace, so a
-/// successful read names an SBS volume and a definite 404 names an Instances
-/// API volume. A transport failure or denial decides nothing and is returned
-/// to the caller.
+/// Both APIs are asked through identity- and scope-checked presence reads, so
+/// a Block Storage 404 alone never places the volume in the Instances API. A
+/// failure from either read decides nothing and is returned to the caller.
 ///
 /// # Errors
 ///
-/// Returns the provider failure when the Block Storage read cannot decide, and
-/// a provider error when the read returns a different identifier.
+/// Returns the provider failure when either presence read cannot decide, a
+/// provider error when overlapping representations cannot prove one family,
+/// and [`ScalewayBackendError::VolumeNotFound`] when both APIs confirmed the
+/// volume absent.
 ///
 /// # Examples
 ///
 /// ```ignore
-/// // A volume the Block Storage API knows is a Block volume; a 404 means the
-/// // identifier belongs to the Instances API.
-/// let family = backend.resolve_storage_family("fr-par-1", "vol-1").await?;
+/// let scope = AllocationScope::new("fr-par-1", "proj-1");
+/// let family = resolve_storage_family(&backend, &scope, "vol-1").await?;
 /// assert_eq!(family, StorageFamily::Block);
 /// ```
 pub(in crate::scaleway) async fn resolve_storage_family<R: ProviderReads>(
     reads: &R,
-    zone: &str,
+    scope: &AllocationScope,
     volume_id: &str,
 ) -> Result<StorageFamily, ScalewayBackendError> {
-    let resource = ResourceRef::block_volume(volume_id, zone);
-    match reads.get_block_volume(&resource).await {
-        Ok(volume) if volume.id == volume_id => Ok(StorageFamily::Block),
-        Ok(volume) => Err(ScalewayBackendError::Provider {
-            message: format!(
-                "block volume read returned {actual}, but {volume_id} was requested",
-                actual = volume.id
-            ),
-        }),
-        Err(ScalewayBackendError::NotFound { .. }) => Ok(StorageFamily::Instance),
-        Err(error) => Err(error),
-    }
+    resolve_cache_family(reads, volume_id, &scope.zone, &scope.project_id).await
 }
 
 /// Resolves a refreshed attachment's storage family before it is recorded.
@@ -254,11 +245,11 @@ pub(in crate::scaleway) async fn resolve_storage_family<R: ProviderReads>(
 /// cannot be decided.
 pub(in crate::scaleway) async fn volume_model_family<R: ProviderReads>(
     reads: &R,
-    zone: &str,
+    scope: &AllocationScope,
     volume: &VolumeModel,
 ) -> Result<StorageFamily, String> {
     if volume.volume_type.trim().is_empty() {
-        return resolve_storage_family(reads, zone, &volume.id)
+        return resolve_storage_family(reads, scope, &volume.id)
             .await
             .map_err(|error| error.to_string());
     }

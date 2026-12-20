@@ -4,36 +4,29 @@
 //! owner check and the replay is what stops two `mriya recover` processes from
 //! replaying the same journal at once.
 //!
-//! Creating or taking over a claim is itself serialized: every claimant holds
-//! an OS advisory lock on one stable `.claims.lock` file in the journal
-//! directory for the whole check-and-create step. Without that, a reclaimer
-//! that read an abandoned claim could rename or remove a *replacement* created
-//! by another process in the meantime, and a third process would then create a
-//! second claim while the first was still replaying.
+//! The authoritative claim lives at `.<journal>.claim`. A stable migration
+//! fence at the older `.<journal>.lock` path contains valid JSON with no
+//! recorded owner. Older reclaimers read that path, see no exited owner, and
+//! leave the fence in place, so they cannot rename or remove the current
+//! claim. The fence is published before the first new-format claim and is kept
+//! after the claim is released; removing an older claim file without checking
+//! for running older recoveries is never done implicitly.
 //!
-//! A recorded owner is taken over only when it provably exited. An empty or
-//! unparsable body is not proof: it may be a claimant that has created the
-//! file but not yet written its owner, including an older build that does not
-//! hold the `locked` flag and does not take `.claims.lock`. It is therefore
-//! never reclaimed on age alone; such a claim is reported with
-//! [`JournalError::MalformedClaim`] so the operator can confirm no recovery is
-//! running, remove the claim file, and retry. An unreadable body is refused the
-//! same way, because a failed read proves nothing about its writer.
+//! Creating or taking over the authoritative claim is serialized by an OS
+//! advisory lock on `.claims.lock` in the journal directory for the whole
+//! check-and-create step. A claim from the current build holds an exclusive OS
+//! lock on its `.claim` file for the whole replay, so a later claimant proves
+//! the holder gone by taking that lock itself, even on a host without `/proc`
+//! or after the process was killed.
 //!
-//! A claim file carrying a token but no owner — which is every claim on a host
-//! without `/proc` — is not judged by the body at all. The claimant holds an
-//! exclusive OS file lock on the claim file for the whole replay, so the
-//! kernel releases it when the process exits, however it exits. A later
-//! claimant proves the holder gone by taking that lock itself. A killed
-//! recovery therefore never blocks its journal permanently, and a live one
-//! can never lose its claim: only one process can hold the lock.
-//!
-//! An ownerless claim written by an older build did not hold that lock. Its
-//! holder cannot be proven gone without an owner identity, so this build
-//! refuses to take it over and returns [`JournalError::UnfencedLegacyClaim`].
-//! That compatibility boundary prevents an old writer from resuming while a
-//! new recovery replays the same journal; the operator confirms no recovery is
-//! running and removes the claim file before retrying.
+//! Any non-fence file at the legacy path is refused with
+//! [`JournalError::UnfencedLegacyClaim`], including an exited-owner claim: an
+//! older reclaimer may already have read that owner and paused before
+//! replacing the file, so replacing it would permit two replays. An empty,
+//! malformed, or unreadable file at either path is refused with
+//! [`JournalError::MalformedClaim`] because age cannot prove its writer
+//! exited. In each refusal the operator confirms no older or current recovery
+//! is running, removes the named file, and retries.
 
 use std::io::{self, Write};
 
@@ -55,14 +48,12 @@ use super::{IdentitySource, JournalError, JournalStore, Liveness, store::file_na
 impl JournalStore {
     /// Claims `path` for replay, or reports that another process holds it.
     ///
-    /// The claim file is opened, locked, and filled in one step, so its body is
-    /// never read from a file another claimant has already replaced.
-    ///
-    /// The claim is a lock file created exclusively beside the journal. It is
-    /// what makes the owner check and the replay atomic: without it two
-    /// `mriya recover` processes could both read an abandoned owner and then
-    /// replay the same journal, with the second acting on resources the first
-    /// already deleted.
+    /// The authoritative claim is published atomically beside the journal
+    /// under `.<journal>.claim`, behind a migration fence at the older
+    /// `.<journal>.lock` path. The claim is what makes the owner check and the
+    /// replay atomic: without it two `mriya recover` processes could both read
+    /// an abandoned owner and then replay the same journal, with the second
+    /// acting on resources the first already deleted.
     ///
     /// # Parameters
     ///
@@ -88,10 +79,11 @@ impl JournalStore {
     ///
     /// Returns [`JournalError::Io`] when the claim file cannot be created for
     /// a reason other than an existing claim, or when the serialization lock
-    /// cannot be taken. Returns [`JournalError::UnfencedLegacyClaim`] when an
-    /// ownerless claim written by an older build cannot be proven abandoned.
-    /// Returns [`JournalError::MalformedClaim`] when an existing claim body is
-    /// empty, malformed, or unreadable and cannot be proven abandoned.
+    /// or fence cannot be written. Returns
+    /// [`JournalError::UnfencedLegacyClaim`] when the migration fence finds a
+    /// non-fence legacy claim at the older path. Returns
+    /// [`JournalError::MalformedClaim`] when an existing claim body is empty,
+    /// malformed, or unreadable and cannot be proven abandoned.
     pub fn claim(
         &self,
         path: &Utf8Path,
@@ -102,48 +94,43 @@ impl JournalStore {
             .filter(|parent| !parent.as_str().is_empty())
             .unwrap_or_else(|| Utf8Path::new("."));
         let name = file_name(path)?;
-        let lock_name = format!(".{name}.lock");
+        let legacy_name = format!(".{name}.lock");
+        let claim_name = format!(".{name}.claim");
         Dir::create_ambient_dir_all(parent, ambient_authority())
             .map_err(|err| JournalError::io(parent, &err))?;
         let dir = Dir::open_ambient_dir(parent, ambient_authority())
             .map_err(|err| JournalError::io(parent, &err))?;
-        let lock_path = parent.join(&lock_name);
+        let legacy_path = parent.join(&legacy_name);
+        let claim_path = parent.join(&claim_name);
         // Held for the whole create-or-take-over step, so no other claimant can
         // interleave between reading a claim's body and acting on it.
         let _serialization = ClaimSerialization::acquire(&dir, parent)?;
-        match create_claim(&dir, &lock_name, identity) {
+        ensure_legacy_fence(&dir, &legacy_name, &legacy_path)?;
+        match create_claim(&dir, &claim_name, identity) {
             Ok((token, file, file_lock)) => {
-                Ok(confirmed_claim(&lock_path, &token, file, file_lock))
+                Ok(confirmed_claim(&claim_path, &token, file, file_lock))
             }
             Err(CreateClaimError::AlreadyExists) => {
-                Self::reclaim_abandoned(&dir, &lock_name, &lock_path, identity)
+                Self::reclaim_abandoned(&dir, &claim_name, &claim_path, identity)
             }
-            Err(CreateClaimError::Io(error)) => Err(JournalError::io(&lock_path, &error)),
+            Err(CreateClaimError::Io(error)) => Err(JournalError::io(&claim_path, &error)),
             Err(CreateClaimError::Identity(error)) => Err(JournalError::Identity(error)),
         }
     }
 
-    /// Takes over a claim its holder no longer holds.
+    /// Takes over an authoritative `.claim` its holder no longer holds.
     ///
-    /// The caller holds the serialization lock, so no other claimant can
-    /// create a replacement between the check and the removal. The stale file
-    /// is removed and a new claim created in its place; the new claim is then
-    /// verified against the token this process wrote, so a claimant that loses
-    /// the file after creating it does not believe it holds the journal.
+    /// The caller holds the serialization lock and has already verified the
+    /// migration fence, so no other new claimant can create a replacement
+    /// between the check and the removal. The stale `.claim` is removed and a
+    /// new claim created in its place; the new claim is then verified against
+    /// the token this process wrote.
     ///
-    /// A claim is reclaimable when either:
-    ///
-    /// - this process can take the exclusive OS lock the holder takes for the whole replay. A live
-    ///   holder keeps that lock until it drops the claim or dies, so taking it proves the holder
-    ///   gone; or
-    /// - the recorded owner provably exited.
-    ///
-    /// A recorded owner that is alive or unidentified is never taken over. An
-    /// empty, malformed, or unreadable body may be a writer that has not yet
-    /// written its owner, including an older build that does not hold the claim
-    /// lock, so it is refused with [`JournalError::MalformedClaim`] rather than
-    /// reclaimed on age. An ownerless body from a build that did not hold the
-    /// lock cannot be proven abandoned either, so takeover is refused with
+    /// A claim is reclaimable when this process can take the exclusive OS lock
+    /// the holder keeps for the whole replay, or when its recorded owner
+    /// provably exited. A recorded owner that is alive or unidentified is never
+    /// taken over. Empty, malformed, or unreadable bodies are refused with
+    /// [`JournalError::MalformedClaim`], and ownerless bodies with
     /// [`JournalError::UnfencedLegacyClaim`].
     fn reclaim_abandoned(
         dir: &Dir,
@@ -179,10 +166,12 @@ impl JournalStore {
 
 mod body;
 mod confirm;
+mod fence;
 mod lock;
 
 use body::{ClaimBody, ClaimOwner, read_claim_body};
 use confirm::confirmed_claim;
+use fence::ensure_legacy_fence;
 use lock::{ClaimFileLock, ClaimLock, ClaimSerialization, claim_lock_state, lock_claim_file};
 
 /// What taking over a claim established about its holder.
@@ -204,10 +193,12 @@ enum ReclaimDecision {
 /// lock this process can take means no live claimant holds the journal. A
 /// holder that still has the lock is never taken over.
 ///
-/// A claim written before the lock was held records no lock flag, so taking the
-/// free lock proves nothing about its holder. Such a claim is reclaimed only
-/// when its recorded owner exited. When no owner was recorded at all, nothing
-/// proves the holder gone, so the decision is [`ReclaimDecision::UnfencedLegacy`].
+/// A `.claim` body written without a held lock records no lock flag, so taking
+/// the free lock proves nothing about its holder. Such a claim is reclaimed
+/// only when its recorded owner exited. When no owner was recorded at all,
+/// nothing proves the holder gone, so the decision is
+/// [`ReclaimDecision::UnfencedLegacy`]. The legacy `.lock` path never reaches
+/// this decision: its migration fence is checked before any claim operation.
 /// An empty, malformed, or unreadable body is never reclaimed: it may be a
 /// writer, including an older unlocked build, that has not yet written its
 /// owner. Refusing names the file so the operator can act.
@@ -273,10 +264,10 @@ enum CreateClaimError {
 /// Creates the claim file, locks it, and records this process as its owner.
 ///
 /// The complete body is written and synced to a private staging name before
-/// the claim path is published with a hard link, so another claimant never
-/// observes a new claim with an empty or partial body. The claim path appears
-/// atomically only once the body exists, which also keeps an older unlocked
-/// reclaimer from taking over a new claimant during creation.
+/// the `.claim` path is published with a hard link, so another claimant never
+/// observes a new claim with an empty or partial body. The separate
+/// `.claim` path and the legacy-path fence keep older reclaimers from seeing
+/// or displacing the new claim during creation.
 ///
 /// Returns the unique token written to the file, which the caller verifies
 /// after creation. The token distinguishes two claimants even if a host records
@@ -298,6 +289,7 @@ fn create_claim(
         },
         token: Some(Uuid::new_v4().to_string()),
         locked: true,
+        fence: false,
     };
     let token = owner.token.clone().unwrap_or_default();
     let rendered = serde_json::to_string(&owner).map_err(|error| {
