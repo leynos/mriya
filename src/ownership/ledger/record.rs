@@ -92,7 +92,9 @@ impl ResourceLedger {
     /// the root the provider created with this run's server from a different
     /// volume later occupying the same attachment slot. Recording both in one
     /// snapshot means a crash cannot leave the allocation recorded without the
-    /// evidence that identifies its root.
+    /// evidence that identifies its root. Once recorded, that evidence is
+    /// never replaced: a later observation that omits the attachment map or
+    /// reports another volume in slot `"0"` cannot rewrite it.
     ///
     /// # Parameters
     ///
@@ -117,7 +119,11 @@ impl ResourceLedger {
         for (resource, disposition) in entries {
             state.upsert(resource, disposition);
         }
-        state.reported_root_id = reported_root_id.map(str::to_owned);
+        if state.reported_root_id.is_none()
+            && let Some(root_id) = reported_root_id
+        {
+            state.reported_root_id = Some(root_id.to_owned());
+        }
         let snapshot = state.snapshot();
         self.persist(&snapshot).map_err(|err| LedgerError::Persist {
             message: err.message,

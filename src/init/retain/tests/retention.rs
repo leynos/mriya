@@ -1,6 +1,10 @@
 //! Scripted retention outcomes for the init success path.
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    task::{Context as TaskContext, Poll, Waker},
+    time::Duration,
+};
 
 use camino::Utf8PathBuf;
 use rstest::rstest;
@@ -189,7 +193,6 @@ impl RetentionRun {
     /// Runs one scripted retention case end to end.
     async fn start(case: RetentionCase) -> Self {
         let backend = FakeBackend::new(case.cleanup_mode());
-        let observer = backend.clone();
         let writer = FakeWriter::new(case.writer_fails());
         let orchestrator = orchestrator(backend.clone(), writer.clone());
         let request = request();
@@ -207,16 +210,7 @@ impl RetentionRun {
             ledger: &ledger,
             cancellation: &cancellation,
         };
-        let result = run_finish(
-            orchestrator,
-            &context,
-            FinishRun {
-                case,
-                handle,
-                observer,
-            },
-        )
-        .await;
+        let result = run_finish(orchestrator, &context, FinishRun { case, handle }).await;
         Self {
             case,
             backend,
@@ -305,8 +299,6 @@ struct FinishRun {
     case: RetentionCase,
     /// Cancellation handle the interrupted case signals.
     handle: Option<CancelHandle>,
-    /// Backend the canceller polls before sending its signal.
-    observer: FakeBackend,
 }
 
 /// Drives `finish_success`, sending an interrupt for a cancelled cleanup.
@@ -316,31 +308,27 @@ async fn run_finish(
     run: FinishRun,
 ) -> Result<InitOutcome, InitError<FakeError>> {
     // An interrupted cleanup stops only on a signal that raises the count
-    // above the baseline captured when `repeated()` was called. The first
-    // signal was already published, so wait until cleanup is in progress,
-    // then send the second; the synchronous baseline capture makes the
-    // ordering independent of the first poll.
-    let FinishRun {
-        case,
-        handle,
-        observer,
-    } = run;
-    let canceller = handle
-        .filter(|_| matches!(case.cleanup_mode(), CleanupMode::Pending))
-        .map(|signal_handle| {
-            tokio::spawn(async move {
-                while observer.cleanup_calls() == 0 {
-                    tokio::task::yield_now().await;
-                }
-                signal_handle.cancel(Signal::Terminate);
-            })
-        });
+    // above the baseline captured when `repeated()` is first polled. Poll the
+    // finish future once before signalling: the pending cleanup keeps that
+    // poll pending, and the select inside cleanup has then polled `repeated`
+    // and captured its baseline. This is deterministic and needs neither a
+    // sleep nor a backend call counter.
+    let FinishRun { case, handle } = run;
     let volume_handle = volume();
-    let result = orchestrator.finish_success(context, &volume_handle).await;
-    if let Some(task) = canceller {
-        task.await.expect("the canceller task should finish");
+    let mut finish = Box::pin(orchestrator.finish_success(context, &volume_handle));
+    if matches!(case.cleanup_mode(), CleanupMode::Pending) {
+        let mut task = TaskContext::from_waker(Waker::noop());
+        assert!(
+            matches!(finish.as_mut().poll(&mut task), Poll::Pending),
+            "pending cleanup must stay pending after its first poll"
+        );
+        handle
+            .expect("the interrupted case has a cancellation handle")
+            .cancel(Signal::Terminate);
     }
-    result
+    tokio::time::timeout(Duration::from_secs(5), finish)
+        .await
+        .expect("the retention run must finish within the bound")
 }
 
 #[rstest]

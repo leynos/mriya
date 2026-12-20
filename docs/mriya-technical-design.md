@@ -270,12 +270,19 @@ provisioning) that will guide subsequent optimizations.
   capture asks.
 - Record the server, its root volume, and its routed address in the run's
   ownership ledger as soon as the create response names them, before user-data,
-  attachment, or power-on can fail. A post-POST failure then returns the
-  original error, and the run's single top-level exit cleans up from the ledger
-  through the shared provisioned scope; nothing deletes a server from inside
-  the create path except two guarded rollbacks: the user-data failure, which
-  runs while nothing persistent is attached, and the recovered identifier from
-  an unreadable create, which records the server first and verifies its absence.
+  attachment, or power-on can fail. Only a body decoded from the create
+  response supplies create-time root evidence. A server recovered by tag
+  reconciliation or a later re-read is a later observation: it may record its
+  server and addresses, but not a slot-zero volume or a replacement root
+  identifier. The original `reported_root_id` is preserved against later
+  observations. Cleanup resolves and verifies that reported root even when the
+  server no longer reports it, and keeps the allocation unknown when its family
+  cannot be resolved. A post-POST failure then returns the original error, and
+  the run's single top-level exit cleans up from the ledger through the shared
+  provisioned scope; nothing deletes a server from inside the create path
+  except two guarded rollbacks: the user-data failure, which runs while nothing
+  persistent is attached, and the recovered identifier from an unreadable
+  create, which records the server first and verifies its absence.
 - A cache volume is recorded as retained before its attach PATCH, and the
   ledger durably marks the attachment uncertain before the PATCH is sent. An
   attachment failure is classified by HTTP status: a 4xx response is a
@@ -555,11 +562,14 @@ sequenceDiagram
   journal-backed ledger, and cleanup deletes only what the ledger marks owned,
   confirming each absence with an identity-checked listing. Servers, both
   volume families, and routed public addresses are covered; retained and
-  borrowed volumes are confirmed present and detached. A create whose response
-  is lost is reconciled by its allocation tag, and a journal left by a crash or
-  an interrupted cleanup is replayed by `mriya recover`. The live inventory
-  scenarios compare provider listings around a run but have no recorded
-  executed result.
+  borrowed volumes are confirmed present and detached. A root volume is owned
+  only when the create response reported that identifier; a volume merely
+  occupying slot `"0"` in a later listing is borrowed and preserved, and a
+  replacement recorded by tag reconciliation is never claimed. A create whose
+  response is lost is reconciled by its allocation tag, and a journal left by a
+  crash or an interrupted cleanup is replayed by `mriya recover`. The live
+  inventory scenarios compare provider listings around a run but have no
+  recorded executed result.
 - **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
   shared by run and init. `RunError::Mount { message, source }` reports a mount
   invocation failure, and `RunError::Teardown { completed, source }` carries

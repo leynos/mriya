@@ -129,6 +129,7 @@ impl ServerModel {
     /// An absent map has no root volume. A caller that must distinguish "no
     /// root" from "the provider did not report attachments" uses
     /// [`Self::attached_volumes`] instead.
+    #[cfg(test)]
     #[must_use]
     pub(in crate::scaleway) fn root_volume(&self) -> Option<&VolumeModel> {
         self.volumes.as_ref()?.get("0")

@@ -18,10 +18,9 @@ use crate::{ownership::AllocationScope, test_helpers::mock_env};
 
 /// Sets the lock file's modification time to `age` before now.
 ///
-/// The reclaimer judges a malformed body by its mtime, so a test must be able
-/// to age the file without waiting for the grace period to pass. Setting times
-/// needs a platform call the processing crate does not otherwise expose, and
-/// this suite only runs on Unix hosts.
+/// Lets a test age a claim file so a refusal is shown not to depend on its
+/// age. Setting times needs a platform call the processing crate does not
+/// otherwise expose, and this suite only runs on Unix hosts.
 #[cfg(unix)]
 pub(super) fn age_lock(lock: &camino::Utf8Path, age: std::time::Duration) -> Result<(), String> {
     use std::time::{SystemTime, UNIX_EPOCH};

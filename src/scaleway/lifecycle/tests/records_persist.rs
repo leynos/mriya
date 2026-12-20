@@ -108,3 +108,25 @@ fn an_absent_root_records_only_the_server() {
     );
     assert!(ledger.find(ResourceKind::BlockVolume, "vol-root").is_none());
 }
+
+#[test]
+fn an_unverified_root_records_only_the_server_without_root_evidence() {
+    let ledger = ledger();
+    let server = server();
+
+    persist_created_server(&server, "fr-par-1", CreatedRoot::Unverified, &ledger)
+        .expect("the in-memory journal accepts the record");
+
+    assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
+    assert_eq!(
+        ledger.reported_root_id(),
+        None,
+        "a later observation must not invent create-time root evidence"
+    );
+    assert!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-root")
+            .is_none()
+    );
+    assert!(ledger.find(ResourceKind::BlockVolume, "vol-root").is_none());
+}

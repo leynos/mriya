@@ -14,8 +14,8 @@ use super::{
     cleanup_records::{classify_and_record, ledger, server, server_with_two_volumes},
 };
 use crate::{
-    ownership::{Disposition, ResourceKind},
-    scaleway::ScalewayBackend,
+    ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef},
+    scaleway::{ScalewayBackend, lifecycle::records::record_server_creation},
 };
 
 /// A server carrying `tag` with the same two attachment slots.
@@ -130,4 +130,63 @@ async fn a_lost_root_on_an_untagged_server_is_borrowed(backend_fixture: Scaleway
         Some(Disposition::Borrowed),
         "without create-time root evidence, slot zero proves nothing"
     );
+}
+
+/// A ledger owning the server and recording `root` as create-time evidence.
+fn ledger_owning_server_with_reported_root(root: &str) -> ResourceLedger {
+    let ledger = ledger();
+    ledger
+        .record_creation_durable(
+            vec![(ResourceRef::server("srv-1", "zone"), Disposition::Owned)],
+            Some(root),
+        )
+        .expect("the in-memory ledger persists");
+    ledger
+}
+
+/// Scenario: a later tag reconciliation lists the server without its
+/// attachment map or with a different volume in slot zero.
+///
+/// Invariant: the create-time root identifier survives and no unproven volume
+/// is recorded as owned.
+#[rstest]
+#[case::omitted_map(r#"{"id":"srv-1","zone":"zone","project":"proj"}"#)]
+#[case::replacement_root(
+    r#"{"id":"srv-1","zone":"zone","project":"proj","volumes":{"0":{"id":"replacement","volume_type":"l_ssd","zone":"zone"}}}"#
+)]
+fn a_reconciled_listing_preserves_create_time_root_evidence(#[case] json: &str) {
+    let ledger = ledger_owning_server_with_reported_root("original-root");
+    let server = server(json);
+
+    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
+
+    assert_eq!(
+        ledger.reported_root_id().as_deref(),
+        Some("original-root"),
+        "a later listing must not replace or clear create-time root evidence"
+    );
+    assert!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "replacement")
+            .is_none(),
+        "a replacement attachment is not recorded by server reconciliation"
+    );
+}
+
+/// Scenario: a later create record supplies another root or none.
+///
+/// Invariant: the first create-time evidence is retained; only the absence of
+/// any evidence can be filled.
+#[test]
+fn a_later_creation_record_does_not_replace_recorded_root_evidence() {
+    let ledger = ledger_with_reported_root("original-root");
+
+    ledger
+        .record_creation_durable(Vec::new(), Some("replacement"))
+        .expect("the in-memory ledger persists");
+    ledger
+        .record_creation_durable(Vec::new(), None)
+        .expect("the in-memory ledger persists");
+
+    assert_eq!(ledger.reported_root_id().as_deref(), Some("original-root"));
 }

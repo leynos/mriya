@@ -130,40 +130,37 @@ async fn unrecorded_dynamic_ips_are_owned_and_static_ips_borrowed(
     );
 }
 
-#[rstest]
-#[tokio::test]
-async fn a_server_creation_records_its_server_root_and_addresses(backend_fixture: ScalewayBackend) {
+#[test]
+fn a_tag_reconciled_server_records_its_addresses_but_not_its_slot_zero_volume() {
     let ledger = ledger();
     let server = server(concat!(
         r#"{"id":"srv-1","zone":"zone","project":"proj","#,
-        r#""volumes":{"0":{"id":"root","volume_type":"sbs_volume","zone":"zone"}},"#,
+        r#""volumes":{"0":{"id":"replacement","volume_type":"sbs_volume","zone":"zone"}},"#,
         r#""public_ips":[{"id":"ip-1","address":"10.0.0.1","dynamic":true}]}"#,
     ));
 
-    record_server_creation(&backend_fixture, &server, &ledger)
-        .await
-        .expect("the in-memory ledger persists");
+    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
 
     assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
-    assert_eq!(
+    assert!(
         ledger
-            .find(ResourceKind::BlockVolume, "root")
-            .map(|entry| entry.disposition),
-        Some(Disposition::Owned)
+            .find(ResourceKind::BlockVolume, "replacement")
+            .is_none()
+            && ledger
+                .find(ResourceKind::InstanceVolume, "replacement")
+                .is_none(),
+        "a later listing's slot-zero volume must not be recorded as owned"
     );
     assert!(ledger.find(ResourceKind::PublicIp, "ip-1").is_some());
     assert_eq!(
-        ledger.reported_root_id().as_deref(),
-        Some("root"),
-        "the reconciled root must be recorded as create-time evidence"
+        ledger.reported_root_id(),
+        None,
+        "a tag-reconciled server has no create-time root evidence"
     );
 }
 
-#[rstest]
-#[tokio::test]
-async fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed(
-    backend_fixture: ScalewayBackend,
-) {
+#[test]
+fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed() {
     let ledger = ledger();
     let server = server(concat!(
         r#"{"id":"srv-1","zone":"zone","project":"proj","public_ips":["#,
@@ -171,9 +168,7 @@ async fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed(
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    record_server_creation(&backend_fixture, &server, &ledger)
-        .await
-        .expect("the in-memory ledger persists");
+    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
 
     assert_eq!(
         ledger
@@ -189,9 +184,8 @@ async fn a_server_creation_marks_dynamic_ips_owned_and_static_ips_borrowed(
     );
 }
 
-#[rstest]
-#[tokio::test]
-async fn a_server_creation_does_not_downgrade_a_recorded_address(backend_fixture: ScalewayBackend) {
+#[test]
+fn a_server_creation_does_not_downgrade_a_recorded_address() {
     let ledger = ledger();
     ledger
         .record(
@@ -204,9 +198,7 @@ async fn a_server_creation_does_not_downgrade_a_recorded_address(backend_fixture
         r#"{"id":"ip-static","address":"10.0.0.2","dynamic":false}]}"#,
     ));
 
-    record_server_creation(&backend_fixture, &server, &ledger)
-        .await
-        .expect("the in-memory ledger persists");
+    record_server_creation(&server, &ledger).expect("the in-memory ledger persists");
 
     assert_eq!(
         ledger

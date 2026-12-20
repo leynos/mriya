@@ -64,6 +64,14 @@ pub(in crate::scaleway) struct CreatedServer {
     /// selects one, so an unfamiliar non-root entry cannot fail the response.
     #[serde(default)]
     pub(in crate::scaleway) volumes: Option<HashMap<String, serde_json::Value>>,
+    /// Whether this server was decoded directly from the create response.
+    ///
+    /// A re-read through the ordinary instance endpoint is a later observation:
+    /// its attachment map is not create-time evidence for which volume was the
+    /// allocation root. The field is skipped by serde so a plain decode stays
+    /// conservative and only the create-response decoder opts in.
+    #[serde(skip)]
+    pub(in crate::scaleway) from_create_response: bool,
 }
 
 /// The public address object the provider nests under `public_ip`.

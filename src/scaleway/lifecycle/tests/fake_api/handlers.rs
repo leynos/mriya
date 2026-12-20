@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{
     Request,
     Response,
-    state::{FakeIp, FakeServer, FakeState, FakeVolume, page_items},
+    state::{FakeIp, FakeServer, FakeState, FakeVolume, PendingAttachment, page_items},
     storage::server_json,
 };
 
@@ -239,8 +239,26 @@ pub(super) fn patch_server(state: &mut FakeState, id: &str, request: &Request) -
         Ok(replacement) => replacement,
         Err(response) => return response,
     };
+    if state.knobs.defer_volume_attach {
+        state.pending_attachment = Some(PendingAttachment {
+            server_id: id.to_owned(),
+            volumes: replacement,
+        });
+        return Response::error(503, "attachment outcome unknown");
+    }
     apply_replacement(state, id, replacement);
     Response::json(200, &json!({}))
+}
+
+/// Applies a previously deferred volume PATCH, as if the provider committed
+/// the request after the client saw an ambiguous failure.
+pub(super) fn commit_pending_attachment(state: &mut FakeState) {
+    let Some(PendingAttachment { server_id, volumes }) = state.pending_attachment.take() else {
+        return;
+    };
+    if state.servers.contains_key(&server_id) {
+        apply_replacement(state, &server_id, volumes);
+    }
 }
 
 /// Validates a volume-map update and builds the replacement map.

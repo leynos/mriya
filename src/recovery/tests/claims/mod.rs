@@ -11,8 +11,14 @@ use rstest::rstest;
 use super::age_lock;
 use super::{JournalDir, journal_dir, journal_in, lock_path, write_file};
 
+/// An age old enough that a time-based reclaimer would previously act.
+#[cfg(unix)]
+const AGED: std::time::Duration = std::time::Duration::from_secs(600);
+
 #[cfg(unix)]
 mod unreadable;
+
+mod legacy;
 
 /// Identity source that reports `/proc` unavailable, so claims record no
 /// owner regardless of the host running the test.
@@ -32,66 +38,78 @@ impl crate::recovery::IdentitySource for UnavailableProcIdentity {
 }
 
 /// An empty body is a claimant that has not written its owner yet, not proof
-/// that the holder exited.
-///
-/// The empty body is fresh, so it is inside the grace period and must be left
-/// alone; renaming it would displace a live claim once the writer confirms its
-/// token.
+/// that the holder exited: it is refused with the claim path and left intact.
 #[rstest]
-fn a_fresh_empty_claim_body_is_not_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+fn a_fresh_empty_claim_body_is_refused(journal_dir: JournalDir) -> Result<(), String> {
     let journal = journal_in(&journal_dir)?;
-    write_file(&lock_path(&journal)?, "");
-    let claim = journal_dir
+    let lock = lock_path(&journal)?;
+    write_file(&lock, "");
+    match journal_dir
         .store
         .claim(journal.path(), &crate::recovery::AmbientIdentity)
-        .map_err(|error| error.to_string())?;
-    if claim.is_some() {
-        return Err(String::from(
-            "an empty lock body must not count as proof that its owner exited",
-        ));
+    {
+        Err(crate::recovery::JournalError::MalformedClaim { path }) if path == lock => {}
+        other => {
+            return Err(format!(
+                "an empty claim body must be refused with its path: {other:?}"
+            ));
+        }
+    }
+    if !lock.exists() {
+        return Err(String::from("a refused empty claim must stay in place"));
     }
     Ok(())
 }
 
-/// A malformed body older than the grace period is reclaimed, so a claim left
-/// by a crash during the write does not block recovery for ever.
+/// A malformed body is refused whatever its age: age cannot prove that a
+/// writer, including a paused older build, has exited.
 #[cfg(unix)]
 #[rstest]
-fn an_old_malformed_claim_is_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+fn an_old_malformed_claim_is_refused(journal_dir: JournalDir) -> Result<(), String> {
     let journal = journal_in(&journal_dir)?;
     let lock = lock_path(&journal)?;
     write_file(&lock, "{not json");
-    age_lock(
-        &lock,
-        crate::recovery::MALFORMED_CLAIM_GRACE + std::time::Duration::from_secs(1),
-    )?;
+    age_lock(&lock, AGED)?;
 
-    let claim = journal_dir
+    match journal_dir
         .store
         .claim(journal.path(), &crate::recovery::AmbientIdentity)
-        .map_err(|error| error.to_string())?;
-    if claim.is_none() {
+    {
+        Err(crate::recovery::JournalError::MalformedClaim { path }) if path == lock => {}
+        other => {
+            return Err(format!(
+                "an old malformed body must be refused, not reclaimed: {other:?}"
+            ));
+        }
+    }
+    if !lock.exists() {
         return Err(String::from(
-            "a malformed body older than the grace period must be reclaimed",
+            "an old malformed claim must stay in place for the operator",
         ));
     }
     Ok(())
 }
 
-/// A fresh malformed body is left alone: it can only be a write in progress.
+/// A fresh malformed body is refused for the same reason.
 #[rstest]
-fn a_fresh_malformed_claim_is_not_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+fn a_fresh_malformed_claim_is_refused(journal_dir: JournalDir) -> Result<(), String> {
     let journal = journal_in(&journal_dir)?;
-    write_file(&lock_path(&journal)?, "{not json");
+    let lock = lock_path(&journal)?;
+    write_file(&lock, "{not json");
 
-    let claim = journal_dir
+    match journal_dir
         .store
         .claim(journal.path(), &crate::recovery::AmbientIdentity)
-        .map_err(|error| error.to_string())?;
-    if claim.is_some() {
-        return Err(String::from(
-            "a malformed body inside the grace period must not be reclaimed",
-        ));
+    {
+        Err(crate::recovery::JournalError::MalformedClaim { path }) if path == lock => {}
+        other => {
+            return Err(format!(
+                "a malformed body must be refused with its path: {other:?}"
+            ));
+        }
+    }
+    if !lock.exists() {
+        return Err(String::from("a refused malformed claim must stay in place"));
     }
     Ok(())
 }
@@ -179,58 +197,6 @@ fn a_dead_locked_claim_is_reclaimed_without_waiting(journal_dir: JournalDir) -> 
         ));
     }
     Ok(())
-}
-
-/// An ownerless claim from a build that did not lock the file cannot be proven
-/// abandoned: no owner identifies its holder, so takeover is refused and the
-/// claim file survives for the operator to inspect.
-#[rstest]
-fn a_fresh_ownerless_unlocked_claim_is_refused(journal_dir: JournalDir) -> Result<(), String> {
-    let journal = journal_in(&journal_dir)?;
-    let lock = lock_path(&journal)?;
-    // No `locked` flag: a claim written before the lock existed.
-    write_file(&lock, r#"{"token":"legacy"}"#);
-
-    let result = journal_dir
-        .store
-        .claim(journal.path(), &crate::recovery::AmbientIdentity);
-
-    match result {
-        Err(crate::recovery::JournalError::UnfencedLegacyClaim { path }) if path == lock => {}
-        other => {
-            return Err(format!(
-                "an ownerless unlocked claim must be refused with its path: {other:?}"
-            ));
-        }
-    }
-    if !lock.exists() {
-        return Err(String::from(
-            "a refused legacy claim must stay in place for the operator",
-        ));
-    }
-    Ok(())
-}
-
-/// Age alone never proves an ownerless unlocked claim abandoned: even an old
-/// one is refused rather than taken over while an old holder may resume.
-#[cfg(unix)]
-#[rstest]
-fn an_old_ownerless_unlocked_claim_is_refused(journal_dir: JournalDir) -> Result<(), String> {
-    let journal = journal_in(&journal_dir)?;
-    let lock = lock_path(&journal)?;
-    write_file(&lock, r#"{"token":"legacy"}"#);
-    age_lock(&lock, std::time::Duration::from_secs(600))?;
-
-    let result = journal_dir
-        .store
-        .claim(journal.path(), &crate::recovery::AmbientIdentity);
-
-    match result {
-        Err(crate::recovery::JournalError::UnfencedLegacyClaim { path }) if path == lock => Ok(()),
-        other => Err(format!(
-            "an old ownerless unlocked claim must be refused, not reclaimed: {other:?}"
-        )),
-    }
 }
 
 /// Two live recoveries never replay one journal: the claim is exclusive, so a

@@ -13,12 +13,12 @@
 //!
 //! A recorded owner is taken over only when it provably exited. An empty or
 //! unparsable body is not proof: it may be a claimant that has created the
-//! file but not yet written its owner. Such a body is reclaimed only once the
-//! file's modification time is older than [`MALFORMED_CLAIM_GRACE`], so a
-//! permanently malformed claim left by a crash does not block recovery for
-//! ever while a live writer is still given its whole write window. A body that
-//! cannot be read at all is never reclaimed on age alone: the failure does not
-//! prove the contents were never written.
+//! file but not yet written its owner, including an older build that does not
+//! hold the `locked` flag and does not take `.claims.lock`. It is therefore
+//! never reclaimed on age alone; such a claim is reported with
+//! [`JournalError::MalformedClaim`] so the operator can confirm no recovery is
+//! running, remove the claim file, and retry. An unreadable body is refused the
+//! same way, because a failed read proves nothing about its writer.
 //!
 //! A claim file carrying a token but no owner — which is every claim on a host
 //! without `/proc` — is not judged by the body at all. The claimant holds an
@@ -35,10 +35,7 @@
 //! new recovery replays the same journal; the operator confirms no recovery is
 //! running and removes the claim file before retrying.
 
-use std::{
-    io::{self, Write},
-    time::Duration,
-};
+use std::io::{self, Write};
 
 use camino::{Utf8Path, Utf8PathBuf};
 #[cfg(unix)]
@@ -55,14 +52,6 @@ use super::{IdentitySource, JournalError, JournalStore, Liveness, store::file_na
 ///
 /// The file is never removed: unlinking a locked file would let another
 /// process create a different inode and serialize against nobody.
-/// How old an unparsable claim file must be before a reclaimer may take it.
-///
-/// Sixty seconds is far longer than the create-then-write window a claimant
-/// needs, so a body this old was abandoned by a crashed writer rather than
-/// caught mid-write, yet a stale claim still becomes reclaimable without an
-/// operator's help.
-pub(crate) const MALFORMED_CLAIM_GRACE: Duration = Duration::from_secs(60);
-
 impl JournalStore {
     /// Claims `path` for replay, or reports that another process holds it.
     ///
@@ -101,6 +90,8 @@ impl JournalStore {
     /// a reason other than an existing claim, or when the serialization lock
     /// cannot be taken. Returns [`JournalError::UnfencedLegacyClaim`] when an
     /// ownerless claim written by an older build cannot be proven abandoned.
+    /// Returns [`JournalError::MalformedClaim`] when an existing claim body is
+    /// empty, malformed, or unreadable and cannot be proven abandoned.
     pub fn claim(
         &self,
         path: &Utf8Path,
@@ -145,13 +136,14 @@ impl JournalStore {
     /// - this process can take the exclusive OS lock the holder takes for the whole replay. A live
     ///   holder keeps that lock until it drops the claim or dies, so taking it proves the holder
     ///   gone; or
-    /// - the recorded owner provably exited; or
-    /// - the body is malformed and older than [`MALFORMED_CLAIM_GRACE`], so a writer that died
-    ///   mid-write is reclaimed while a live writer keeps its whole write window.
+    /// - the recorded owner provably exited.
     ///
     /// A recorded owner that is alive or unidentified is never taken over. An
-    /// ownerless body from a build that did not hold the lock cannot be proven
-    /// abandoned, so takeover is refused with
+    /// empty, malformed, or unreadable body may be a writer that has not yet
+    /// written its owner, including an older build that does not hold the claim
+    /// lock, so it is refused with [`JournalError::MalformedClaim`] rather than
+    /// reclaimed on age. An ownerless body from a build that did not hold the
+    /// lock cannot be proven abandoned either, so takeover is refused with
     /// [`JournalError::UnfencedLegacyClaim`].
     fn reclaim_abandoned(
         dir: &Dir,
@@ -163,6 +155,11 @@ impl JournalStore {
             ReclaimDecision::Held => return Ok(None),
             ReclaimDecision::UnfencedLegacy => {
                 return Err(JournalError::UnfencedLegacyClaim {
+                    path: lock_path.to_path_buf(),
+                });
+            }
+            ReclaimDecision::Malformed => {
+                return Err(JournalError::MalformedClaim {
                     path: lock_path.to_path_buf(),
                 });
             }
@@ -186,14 +183,7 @@ mod lock;
 
 use body::{ClaimBody, ClaimOwner, read_claim_body};
 use confirm::confirmed_claim;
-use lock::{
-    ClaimFileLock,
-    ClaimLock,
-    ClaimSerialization,
-    claim_lock_state,
-    lock_claim_file,
-    stale_beyond,
-};
+use lock::{ClaimFileLock, ClaimLock, ClaimSerialization, claim_lock_state, lock_claim_file};
 
 /// What taking over a claim established about its holder.
 enum ReclaimDecision {
@@ -203,6 +193,8 @@ enum ReclaimDecision {
     Held,
     /// An ownerless claim from an unlocked build cannot be proven abandoned.
     UnfencedLegacy,
+    /// The body is empty, malformed, or unreadable, so its writer may still be live.
+    Malformed,
 }
 
 /// Decides whether a claim's holder is proven gone.
@@ -216,9 +208,9 @@ enum ReclaimDecision {
 /// free lock proves nothing about its holder. Such a claim is reclaimed only
 /// when its recorded owner exited. When no owner was recorded at all, nothing
 /// proves the holder gone, so the decision is [`ReclaimDecision::UnfencedLegacy`].
-/// A malformed body is judged by the shorter [`MALFORMED_CLAIM_GRACE`]: it can
-/// only be a writer caught mid-write. An unreadable body is always held,
-/// because a read failure cannot prove what was written or when.
+/// An empty, malformed, or unreadable body is never reclaimed: it may be a
+/// writer, including an older unlocked build, that has not yet written its
+/// owner. Refusing names the file so the operator can act.
 fn reclaim_decision(dir: &Dir, lock_name: &str) -> ReclaimDecision {
     // A held lock is a live claimant, and an unreadable one is not proof that
     // its holder is gone. Only a free lock, or a missing file the body check
@@ -228,8 +220,8 @@ fn reclaim_decision(dir: &Dir, lock_name: &str) -> ReclaimDecision {
     }
     match read_claim_body(dir, lock_name) {
         ClaimBody::Owner(claim) => owner_reclaim_decision(&claim),
-        ClaimBody::Malformed => malformed_reclaim_decision(dir, lock_name),
-        ClaimBody::Unreadable | ClaimBody::Missing => ReclaimDecision::Held,
+        ClaimBody::Malformed | ClaimBody::Unreadable => ReclaimDecision::Malformed,
+        ClaimBody::Missing => ReclaimDecision::Held,
     }
 }
 
@@ -250,15 +242,6 @@ fn owner_reclaim_decision(claim: &ClaimOwner) -> ReclaimDecision {
         Some(owner) if owner.liveness() == Liveness::Exited => ReclaimDecision::Takeover,
         Some(_) => ReclaimDecision::Held,
         None => ReclaimDecision::UnfencedLegacy,
-    }
-}
-
-/// Decides takeover for a malformed body by how long it has been stale.
-fn malformed_reclaim_decision(dir: &Dir, lock_name: &str) -> ReclaimDecision {
-    if stale_beyond(dir, lock_name, MALFORMED_CLAIM_GRACE) {
-        ReclaimDecision::Takeover
-    } else {
-        ReclaimDecision::Held
     }
 }
 
@@ -289,6 +272,12 @@ enum CreateClaimError {
 
 /// Creates the claim file, locks it, and records this process as its owner.
 ///
+/// The complete body is written and synced to a private staging name before
+/// the claim path is published with a hard link, so another claimant never
+/// observes a new claim with an empty or partial body. The claim path appears
+/// atomically only once the body exists, which also keeps an older unlocked
+/// reclaimer from taking over a new claimant during creation.
+///
 /// Returns the unique token written to the file, which the caller verifies
 /// after creation. The token distinguishes two claimants even if a host records
 /// no owner.
@@ -301,22 +290,6 @@ fn create_claim(
     name: &str,
     identity: &dyn IdentitySource,
 ) -> Result<(String, File, ClaimFileLock), CreateClaimError> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    // The capability checks the directory at open time; the owned handle is
-    // kept so the exclusive lock stays held for the whole replay. A lock taken
-    // on a dropped clone would be released by that close, which is why the
-    // handle that holds the lock is the one stored on the claim.
-    let mut file = match dir.open_with(name, &options) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            return Err(CreateClaimError::AlreadyExists);
-        }
-        Err(error) => return Err(CreateClaimError::Io(error)),
-    };
-    let file_lock = lock_claim_file(&file).map_err(CreateClaimError::Io)?;
     let owner = ClaimOwner {
         owner: match identity.current() {
             Ok(owner) => Some(owner),
@@ -332,14 +305,46 @@ fn create_claim(
             "the claim owner must serialize: {error}"
         )))
     })?;
-    file.write_all(rendered.as_bytes())
+    let staging = format!(".{name}.{}.new", Uuid::new_v4().simple());
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = dir
+        .open_with(&staging, &options)
         .map_err(CreateClaimError::Io)?;
-    file.sync_all().map_err(|error| {
-        CreateClaimError::Io(io::Error::other(format!(
-            "the claim owner could not be synced: {error}"
-        )))
-    })?;
-    Ok((token, file, file_lock))
+    // The capability checks the directory at open time; the owned handle is
+    // kept so the exclusive lock stays held for the whole replay. The lock is
+    // taken on the staged inode before the claim path is published.
+    let file_lock = match lock_claim_file(&file) {
+        Ok(lock) => lock,
+        Err(error) => {
+            drop(dir.remove_file(&staging));
+            return Err(CreateClaimError::Io(error));
+        }
+    };
+    if let Err(error) = write_claim_body(&mut file, &rendered) {
+        drop(dir.remove_file(&staging));
+        return Err(CreateClaimError::Io(error));
+    }
+    let published = dir.hard_link(&staging, dir, name);
+    // The claim path now shares the inode and lock; the staging name is only
+    // needed to publish it. Removing it cannot affect the published claim.
+    drop(dir.remove_file(&staging));
+    match published {
+        Ok(()) => Ok((token, file, file_lock)),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(CreateClaimError::AlreadyExists)
+        }
+        Err(error) => Err(CreateClaimError::Io(error)),
+    }
+}
+
+/// Writes and syncs the claim body before its path is published.
+fn write_claim_body(file: &mut File, rendered: &str) -> io::Result<()> {
+    file.write_all(rendered.as_bytes())?;
+    file.sync_all()
+        .map_err(|error| io::Error::other(format!("the claim owner could not be synced: {error}")))
 }
 
 /// An exclusive claim on one journal, released when dropped.

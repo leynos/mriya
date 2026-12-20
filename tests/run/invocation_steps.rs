@@ -69,18 +69,25 @@ fn mount_command_cannot_start(
     Ok(Ok(run_context))
 }
 
+/// The cloud-init readiness command the run polls over SSH.
+const CLOUD_INIT_COMMAND: &str = "sudo test -f /var/lib/cloud/instance/boot-finished";
+
 /// Classification of a recorded runner invocation by its role in a run.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InvocationRole {
     /// The authenticated SSH readiness probe.
     Probe,
+    /// The cloud-init completion poll.
+    CloudInit,
+    /// The cache-volume mount command.
     Mount,
+    /// The file-sync transfer.
     Rsync,
     /// An SSH call running the scenario's requested command.
     RemoteCommand,
     /// The best-effort cache release that precedes ownership-aware cleanup.
     CacheRelease,
-    /// Any other SSH call, such as a cloud-init readiness poll.
+    /// Any other SSH call.
     OtherSsh,
 }
 
@@ -94,10 +101,13 @@ pub(super) fn last_arg(invocation: &CommandInvocation) -> Option<String> {
 
 /// Classifies one invocation given the command the scenario requested.
 ///
-/// Auxiliary SSH commands are identified by their own structure first, before
-/// the requested workload is matched. A workload such as `sync` or `umount`
-/// otherwise shares a substring with the cache-release payload and would be
-/// confused with it.
+/// The requested workload is matched first through its wrapping structure:
+/// every remote workload is either `cd <path> && <command>` or the cache
+/// routing preamble followed by that same wrapper. Matching the wrapper and
+/// the exact requested command, rather than looking for a keyword inside it,
+/// keeps a workload such as `echo boot-finished` or `umount /dev/vdb` from
+/// being confused with an auxiliary SSH call. Auxiliary calls are then
+/// recognized by their own complete payload structure.
 pub(super) fn classify_invocation(
     invocation: &CommandInvocation,
     ssh_bin: &str,
@@ -112,19 +122,60 @@ pub(super) fn classify_invocation(
     if payload == "true" {
         return InvocationRole::Probe;
     }
-    if payload.contains("boot-finished") {
-        return InvocationRole::OtherSsh;
+    if payload == CLOUD_INIT_COMMAND {
+        return InvocationRole::CloudInit;
     }
-    if payload.contains("mount /dev/vdb") {
-        return InvocationRole::Mount;
-    }
-    if payload.starts_with("sync; if mountpoint -q ") {
-        return InvocationRole::CacheRelease;
-    }
-    if payload.ends_with(&format!("&& {command}")) {
+    if is_wrapped_remote_command(&payload, command) {
         return InvocationRole::RemoteCommand;
     }
+    if is_mount_command(&payload) {
+        return InvocationRole::Mount;
+    }
+    if is_cache_release_command(&payload) {
+        return InvocationRole::CacheRelease;
+    }
     InvocationRole::OtherSsh
+}
+
+/// Reports whether `payload` is the wrapper around the requested command.
+///
+/// The wrapper is either a bare `cd <path> && <command>` or the cache
+/// routing preamble followed by the same `cd` wrapper. Neither prefix can be
+/// produced by an auxiliary call, so matching the prefix and exact command
+/// suffix identifies the workload without inspecting its text.
+fn is_wrapped_remote_command(payload: &str, command: &str) -> bool {
+    payload.ends_with(&format!("&& {command}"))
+        && (payload.starts_with("cd ") || payload.starts_with("if mountpoint -q "))
+}
+
+/// Reports whether `payload` is the cache-mount command.
+///
+/// The production mount command starts with a mountpoint check whose
+/// alternate branch creates the mount directory and mounts `/dev/vdb`, then
+/// ends by exiting with the recorded status. Requiring those complete
+/// structural parts avoids matching a workload that merely mentions
+/// `mount /dev/vdb`.
+fn is_mount_command(payload: &str) -> bool {
+    payload.starts_with("if mountpoint -q ")
+        && payload.contains("; then status=0; else sudo mkdir -p ")
+        && payload.contains(" && sudo mount /dev/vdb ")
+        && payload.ends_with("exit \"$status\"")
+}
+
+/// Reports whether `payload` is the cache-release command.
+///
+/// The complete payload is `sync; if mountpoint -q <path>; then sudo umount
+/// <path>; fi`, so the structural prefix, the unmount clause, and the closing
+/// `fi` must all be present.
+fn is_cache_release_command(payload: &str) -> bool {
+    payload.starts_with("sync; if mountpoint -q ")
+        && payload.contains("; then sudo umount ")
+        && payload.ends_with("; fi")
+}
+
+/// Reports whether this SSH invocation is a cloud-init readiness poll.
+fn is_cloud_init_check(invocation: &CommandInvocation, ssh_bin: &str, command: &str) -> bool {
+    classify_invocation(invocation, ssh_bin, command) == InvocationRole::CloudInit
 }
 
 /// Classifies every recorded invocation for the scenario's requested command.
@@ -225,11 +276,6 @@ fn no_sync_or_remote_work(run_context_result: &RunContextResult) -> Result<(), S
     Ok(())
 }
 
-/// Reports whether this SSH invocation is a cloud-init readiness poll.
-fn is_cloud_init_check(invocation: &CommandInvocation) -> bool {
-    last_arg(invocation).is_some_and(|payload| payload.contains("boot-finished"))
-}
-
 #[then("cloud-init readiness is checked before executing the remote command")]
 fn cloud_init_checked_before_remote_command(
     run_context_result: &RunContextResult,
@@ -250,8 +296,6 @@ fn cloud_init_checked_before_remote_command(
         )));
     }
 
-    let cloud_init_index = ssh_invocations.iter().position(is_cloud_init_check);
-
     // The workload is the last call that is neither a readiness poll nor the
     // cache release. Classifying it by its payload, rather than by position
     // alone, fails a run that ends on a poll or a mount instead of the command
@@ -261,6 +305,9 @@ fn cloud_init_checked_before_remote_command(
             "the scenario never requested a remote command",
         )));
     };
+    let cloud_init_index = ssh_invocations
+        .iter()
+        .position(|invocation| is_cloud_init_check(invocation, ssh_bin, command));
     let Some((last_index, last_role)) = ssh_invocations
         .iter()
         .enumerate()

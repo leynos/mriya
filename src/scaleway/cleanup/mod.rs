@@ -12,9 +12,11 @@
 //! failure is a failure, never a silent pass.
 
 mod reconcile;
+mod root_evidence;
 mod server;
 
 use reconcile::{reconcile_missing_server, reconcile_missing_volume};
+use root_evidence::verify_reported_root;
 use server::clean_owned_server;
 
 use crate::{
@@ -88,6 +90,7 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     for server in owned_ids(ledger, ResourceKind::Server) {
         clean_owned_server(provider, &server, ledger, &mut acc).await;
     }
+    verify_root_after_teardown(provider, ledger, &mut acc).await;
 
     cleanup_volumes::clean_owned_volumes(provider, ledger, &mut acc, protection).await;
     clean_owned_ips(provider, ledger, &mut acc).await;
@@ -101,6 +104,22 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
         return Ok(report);
     }
     Err(failure)
+}
+
+/// Resolves the create-reported root when earlier teardown reported no failure.
+///
+/// Settlement must not proceed while a create-reported root has no per-family
+/// record and its family or absence is unverified. A cleanup failure already
+/// keeps the journal, so this step only resolves the root when the preceding
+/// passes succeeded.
+async fn verify_root_after_teardown<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) {
+    if acc.failure.is_empty() {
+        verify_reported_root(provider, ledger, acc).await;
+    }
 }
 
 /// Releases every owned public IP and verifies its absence.

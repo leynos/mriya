@@ -63,6 +63,21 @@ pub enum JournalError {
         /// Path of the claim file that cannot be proven abandoned.
         path: Utf8PathBuf,
     },
+    /// Raised when a claim body is empty, malformed, or unreadable.
+    ///
+    /// The body may be a writer, including an older build that does not hold
+    /// the claim lock, that has not finished writing its owner, or a file the
+    /// reader could not inspect. Age cannot prove the holder gone, so this
+    /// build refuses to reclaim the claim until the operator confirms no
+    /// recovery is running and removes it.
+    #[error(
+        "claim {path} has an empty, malformed, or unreadable body, so it cannot be proven \
+         abandoned; ensure no recovery is running, remove that claim file, and retry"
+    )]
+    MalformedClaim {
+        /// Path of the claim file that cannot be proven abandoned.
+        path: Utf8PathBuf,
+    },
     /// Raised when the current process identity cannot be read.
     #[error("could not read the current process identity: {0}")]
     Identity(#[from] IdentityReadError),
@@ -134,8 +149,6 @@ mod journal_file;
 mod store;
 
 pub use claim::JournalClaim;
-#[cfg(test)]
-pub(crate) use claim::MALFORMED_CLAIM_GRACE;
 pub use identity::{AmbientIdentity, IdentityReadError, IdentitySource, Liveness, ProcessIdentity};
 pub use journal_dto::{
     JournalAllocationTag,

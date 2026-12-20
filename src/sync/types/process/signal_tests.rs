@@ -182,6 +182,64 @@ fn stopping_a_tree_signals_the_group_of_the_child() {
     );
 }
 
+/// An exited leader stays unreaped while the injected signaller runs, so a
+/// replacement cannot take over its process-group ID before delivery.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "cygwin",
+        target_os = "horizon",
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "wasi"
+    ))
+))]
+#[test]
+fn an_exited_leader_stays_unreaped_while_the_signaller_runs() {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg("exit 3")
+        .process_group(0)
+        .spawn()
+        .expect("the probe child should start");
+    let group_id = child.id();
+    let child_pid = Pid::from_child(&child);
+    let deadline = std::time::Instant::now() + STOP_BUDGET;
+    loop {
+        let observed = waitid(
+            WaitId::Pid(child_pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        )
+        .expect("waitid on the probe child must succeed");
+        if observed.is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the probe child must exit within the budget"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let note = stop_tree(&mut child, Some(group_id), |group: SignallableGroup| {
+        assert_eq!(group.get(), group_id, "the child's own group is signalled");
+        let observed = waitid(
+            WaitId::Pid(child_pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        )
+        .expect("the zombie leader must remain waitable during delivery");
+        assert!(
+            observed.is_some(),
+            "the exited leader must stay unreaped until the signal returns"
+        );
+        Ok(())
+    });
+
+    assert!(note.is_empty(), "{note:?}");
+}
+
 proptest! {
     /// Whatever the ID, the signaller only ever sees an admitted one.
     #[test]

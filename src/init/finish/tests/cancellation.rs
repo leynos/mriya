@@ -41,20 +41,23 @@ async fn an_interrupted_success_cleanup_names_the_retained_volume() {
     record_volume(&ledger, false);
     let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
     // The first signal starts the cancellation; `repeated` captures its count
-    // when cleanup begins and waits for the next one.
+    // on first poll and waits for the next one.
     handle.cancel(Signal::Interrupt);
     let context = context(&request, &ledger, &cancellation);
     let volume = volume();
 
-    let future = orchestrator.finish_success(&context, &volume);
-    tokio::pin!(future);
-    tokio::select! {
-        result = &mut future => panic!("cleanup must wait for the second signal: {result:?}"),
-        () = tokio::task::yield_now() => {}
-    }
+    let mut future = Box::pin(orchestrator.finish_success(&context, &volume));
+    // Poll once before signalling so the repeated-signal future has captured
+    // its baseline. A pending cleanup cannot complete on that poll.
+    let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        future.as_mut().poll(&mut task).is_pending(),
+        "pending cleanup must wait before the second signal"
+    );
     handle.cancel(Signal::Terminate);
-    let error = future
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), future)
         .await
+        .expect("an interrupted cleanup must finish promptly")
         .expect_err("an interrupted cleanup must not report success");
 
     let rendered = error.to_string();

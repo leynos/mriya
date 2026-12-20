@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use tokio::time::Instant;
+
 use super::{
     api::{
         LIST_PAGE_SIZE,
@@ -10,6 +12,7 @@ use super::{
         checked_json,
         checked_response,
         collect_pages,
+        collect_pages_before,
         request_error,
     },
     models::{Presence, ServerList, ServerModel, ServerResponse, VolumeModel},
@@ -109,12 +112,27 @@ impl ScalewayBackend {
             self.fetch_server_page(query, page)
         })
         .await?;
-        Ok(page_items
-            .into_iter()
-            .filter(|server| server.is_in_zone(query.zone))
-            .filter(|server| server.is_in_project(query.project_id))
-            .filter(|server| query.tag.is_none_or(|wanted| server.has_tag(wanted)))
-            .collect())
+        Ok(filter_servers(page_items, query))
+    }
+
+    /// Lists servers within `deadline`, returning `None` when it expires.
+    ///
+    /// The deadline is enforced through pagination, so a page that becomes
+    /// ready at or after expiry cannot be accepted and cannot start another
+    /// page or another caller's poll.
+    pub(in crate::scaleway) async fn list_servers_before(
+        &self,
+        query: ListQuery<'_>,
+        deadline: Instant,
+    ) -> Result<Option<Vec<ServerModel>>, ScalewayBackendError> {
+        let Some(page_items) = collect_pages_before(Operation("list servers"), deadline, |page| {
+            self.fetch_server_page(query, page)
+        })
+        .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(filter_servers(page_items, query)))
     }
 
     /// Fetches one page of [`ScalewayBackend::list_servers`].
@@ -232,6 +250,16 @@ impl ScalewayBackend {
         .await?;
         Ok(())
     }
+}
+
+/// Applies the local zone, project, and tag filters to a server listing.
+fn filter_servers(page_items: Vec<ServerModel>, query: ListQuery<'_>) -> Vec<ServerModel> {
+    page_items
+        .into_iter()
+        .filter(|server| server.is_in_zone(query.zone))
+        .filter(|server| server.is_in_project(query.project_id))
+        .filter(|server| query.tag.is_none_or(|wanted| server.has_tag(wanted)))
+        .collect()
 }
 
 /// Identity of a fetched resource, checked against the request that named it.

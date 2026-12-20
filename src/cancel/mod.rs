@@ -111,36 +111,28 @@ impl Cancellation {
         wait_for_signal(receiver.clone()).await
     }
 
-    /// Resolves when a signal arrives after this call and at least two
-    /// signals have been received, or never resolves when no channel is
-    /// attached.
+    /// Resolves when a signal arrives after this future is first polled, or
+    /// never resolves when no channel is attached.
     ///
-    /// The signal count is captured synchronously when this method is called,
-    /// before the returned future is first polled, so a signal that arrives
-    /// between cleanup starting and its first poll is not folded into the
-    /// baseline. Cleanup starts after the first signal by definition, so a
-    /// total count of two cannot mean "stop": two signals received before
-    /// cleanup began are still one cancellation. Both the count exceeding the
-    /// captured baseline and the total reaching two are required, so the first
-    /// signal after a clean start does not interrupt cleanup.
-    pub fn repeated(&self) -> impl Future<Output = ()> + Send + 'static {
-        let baseline = self
-            .receiver
-            .as_ref()
-            .map_or(0, |receiver| receiver.borrow().count);
-        let receiver = self.receiver.clone();
-        async move {
-            let Some(mut waiting) = receiver else {
-                pending::<()>().await;
-                return;
-            };
-            if waiting
-                .wait_for(move |state| state.count > baseline && state.count >= 2)
-                .await
-                .is_err()
-            {
-                pending::<()>().await;
-            }
+    /// The signal count is captured inside the async body, when the future is
+    /// first polled, rather than when it is created. Signals received before
+    /// cleanup begins are therefore folded into the baseline: cleanup starts
+    /// after the first signal by definition, so two signals received before
+    /// cleanup is polled are still one cancellation. Any later increase in the
+    /// count aborts the cleanup that has started.
+    pub async fn repeated(&self) {
+        let Some(receiver) = self.receiver.as_ref() else {
+            pending::<()>().await;
+            return;
+        };
+        let mut waiting = receiver.clone();
+        let baseline = waiting.borrow().count;
+        if waiting
+            .wait_for(|state| state.count > baseline)
+            .await
+            .is_err()
+        {
+            pending::<()>().await;
         }
     }
 }

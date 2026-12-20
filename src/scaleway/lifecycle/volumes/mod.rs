@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     backend::InstanceHandle,
-    ownership::{ResourceLedger, ResourceRef},
+    ownership::{ResourceKind, ResourceLedger, ResourceRef, StorageFamily},
     scaleway::{
         ScalewayBackend,
         ScalewayBackendError,
@@ -80,17 +80,10 @@ impl ScalewayBackend {
         &self,
         query: ListQuery<'_>,
     ) -> Result<Vec<VolumeModel>, ScalewayBackendError> {
-        let mut volumes = self
+        let volumes = self
             .list_instance_volumes_for_types(query, INSTANCE_VOLUME_TYPES)
             .await?;
-        volumes.retain(|volume| {
-            let in_zone = volume.zone.trim().is_empty() || volume.zone == query.zone;
-            let has_tag = query
-                .tag
-                .is_none_or(|wanted| volume.tags.iter().any(|t| t == wanted));
-            in_zone && has_tag
-        });
-        Ok(volumes)
+        Ok(filter_instance_volumes(volumes, query))
     }
 
     /// Lists volumes of each requested provider type and merges the results.
@@ -119,7 +112,7 @@ impl ScalewayBackend {
     ///
     /// Each provider volume type is listed separately; a volume the provider
     /// reports under more than one type must not be recorded twice.
-    fn merge_volumes(volumes: &mut Vec<VolumeModel>, page_items: Vec<VolumeModel>) {
+    pub(super) fn merge_volumes(volumes: &mut Vec<VolumeModel>, page_items: Vec<VolumeModel>) {
         let mut seen: std::collections::HashSet<String> =
             volumes.iter().map(|volume| volume.id.clone()).collect();
         for volume in page_items {
@@ -305,8 +298,9 @@ fn unconfirmed_volume_ids(
 ///
 /// The Instances API replaces the whole map, so every confirmed-owned entry
 /// must be resent in full, including the root at index `"0"` and the family
-/// its ledger record belongs to. The ledger family wins over the refreshed
-/// response because the provider can omit `volume_type` for an SBS volume;
+/// its ledger record belongs to. The ledger's recorded family and kind win
+/// over the refreshed response because the provider can omit `volume_type`
+/// for an SBS volume, and older journals can omit the optional family field:
 /// classifying that omission as a local volume would omit the required type
 /// and make the provider reject the detach.
 fn confirmed_attachment_map(
@@ -319,9 +313,10 @@ fn confirmed_attachment_map(
         if !is_confirmed_owned(ledger, volume, zone) {
             continue;
         }
-        let family = recorded_volume(ledger, &volume.id)
-            .and_then(|entry| entry.resource.storage_family())
-            .unwrap_or_else(|| volume.storage_family());
+        let family = recorded_volume(ledger, &volume.id).map_or_else(
+            || volume.storage_family(),
+            |entry| recorded_family(&entry.resource),
+        );
         volumes.insert(
             index.clone(),
             VolumeAttachment::new(volume.id.clone(), index == "0", family),
@@ -330,8 +325,37 @@ fn confirmed_attachment_map(
     volumes
 }
 
+/// Returns the storage family an owned volume record belongs to.
+///
+/// The optional family field is preferred; when an older record omitted it,
+/// the recorded resource kind still names the API that owns the volume.
+fn recorded_family(resource: &ResourceRef) -> StorageFamily {
+    resource
+        .storage_family()
+        .unwrap_or_else(|| match resource.kind() {
+            ResourceKind::BlockVolume => StorageFamily::Block,
+            _ => StorageFamily::Instance,
+        })
+}
+
 #[cfg(test)]
 mod attachment_tests;
+pub(super) mod deadline;
+
+/// Applies the local zone and tag filters to a volume listing.
+fn filter_instance_volumes(
+    mut volumes: Vec<VolumeModel>,
+    query: ListQuery<'_>,
+) -> Vec<VolumeModel> {
+    volumes.retain(|volume| {
+        let in_zone = volume.zone.trim().is_empty() || volume.zone == query.zone;
+        let has_tag = query
+            .tag
+            .is_none_or(|wanted| volume.tags.iter().any(|t| t == wanted));
+        in_zone && has_tag
+    });
+    volumes
+}
 
 /// Rejects a volume whose reported zone or project contradicts the record.
 ///

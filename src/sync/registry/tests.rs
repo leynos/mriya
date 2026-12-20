@@ -65,7 +65,10 @@ fn a_refused_group_note_is_returned_with_the_termination() {
         scope: None,
         child,
         pgid: Some(0),
+        exited: true,
         reaped: true,
+        exit_status: None,
+        terminated: true,
         stop_note: Some(refused.clone()),
     });
 
@@ -80,86 +83,128 @@ fn a_refused_group_note_is_returned_with_the_termination() {
     deregister_child(id);
 }
 
-/// A surviving group of a reaped leader is signalled only after the process
-/// table proves the group ID is still the run's.
+/// A group is never signalled once its leader has been reaped: the group ID
+/// may have been reused by an unrelated process by then.
 #[cfg(unix)]
 #[test]
-fn a_reaped_leaders_group_is_signalled_only_while_proven_ours() {
-    use std::cell::Cell;
+fn a_reaped_leaders_group_is_not_signalled() {
+    use std::process::Command;
 
-    use mriya_process_group::SignallableGroup;
+    let mut child = Command::new("true")
+        .spawn()
+        .expect("the probe child should start");
+    child.wait().expect("the probe child must be reaped");
+    let id = NEXT_CHILD_ID.fetch_add(1, Ordering::Relaxed);
+    lock_registry().children.push(RegisteredChild {
+        id,
+        scope: None,
+        child,
+        pgid: Some(4_242),
+        exited: true,
+        reaped: true,
+        exit_status: None,
+        terminated: false,
+        stop_note: None,
+    });
 
-    use crate::sync::types::stop_surviving_group;
+    let mut signalled = None;
+    let note = {
+        let mut registry = lock_registry();
+        let entry = registry
+            .children
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .expect("the test registration is present");
+        terminate_with(entry, |_child, pgid| {
+            signalled = pgid;
+            String::from("a stopped closure must not be called")
+        })
+    };
 
-    // Proven ours: the group is signalled exactly once with its own ID.
-    let proven_signalled = Cell::new(None);
-    let proven_note = stop_surviving_group(
-        Some(4_242),
-        |_pgid| true,
-        |group: SignallableGroup| {
-            proven_signalled.set(Some(group.get()));
-            Ok(())
-        },
-    );
     assert_eq!(
-        proven_signalled.get(),
-        Some(4_242),
-        "the proven group is stopped"
-    );
-    assert!(proven_note.is_empty(), "{proven_note:?}");
-
-    // Not proven ours: the signaller must never be reached, and the note must
-    // report the possible survivor.
-    let unproven_signalled = Cell::new(None);
-    let unproven_note = stop_surviving_group(
-        Some(4_242),
-        |_pgid| false,
-        |group: SignallableGroup| {
-            unproven_signalled.set(Some(group.get()));
-            Ok(())
-        },
-    );
-    assert_eq!(
-        unproven_signalled.get(),
-        None,
-        "a group that is not proven ours must never be signalled"
+        signalled, None,
+        "a reaped leader's group must not be stopped"
     );
     assert!(
-        unproven_note.contains("may have been reused")
-            && unproven_note.contains("descendant may remain alive"),
-        "{unproven_note:?}"
+        note.contains("may have been reused") && note.contains("descendant may remain alive"),
+        "{note:?}"
+    );
+    assert_eq!(
+        terminate_registered_child(id),
+        note,
+        "a second sweep must keep the survivor warning without signalling"
+    );
+    deregister_child(id);
+}
+
+/// An exited leader stays unreaped until its group has been stopped, so its
+/// process-group ID stays reserved through signal delivery.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "cygwin",
+        target_os = "horizon",
+        target_os = "openbsd",
+        target_os = "redox",
+        target_os = "wasi"
+    ))
+))]
+#[test]
+fn a_polled_exit_keeps_the_leader_unreaped_until_its_group_is_stopped() {
+    use std::{os::unix::process::CommandExt as _, process::Command};
+
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+    let scope = Some(u64::MAX - 13);
+    let child = Command::new("sh")
+        .arg("-c")
+        .arg("exit 7")
+        .process_group(0)
+        .spawn()
+        .expect("the probe child should start");
+    let pid = Pid::from_child(&child);
+    let (id, _) = register_child(scope, child, true);
+
+    let status = wait_for_registered_child(id).expect("the child exit is observed");
+    assert_eq!(status.code(), Some(7), "the observed exit status is kept");
+
+    let (exited, reaped) = {
+        let registry = lock_registry();
+        let entry = registry
+            .children
+            .iter()
+            .find(|entry| entry.id == id)
+            .expect("the test registration is present");
+        (entry.exited, entry.reaped)
+    };
+    assert!(exited, "the exit must be recorded");
+    assert!(
+        !reaped,
+        "an exited leader must remain unreaped until its group is stopped"
+    );
+    let still_waitable = waitid(
+        WaitId::Pid(pid),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+    )
+    .expect("waitid on the zombie must succeed");
+    assert!(
+        still_waitable.is_some(),
+        "the unreaped leader must still reserve its PID and PGID"
     );
 
-    // The proof is checked again immediately before the signal, so a group ID
-    // reused between the initial scan and the signal is refused.
-    let checks = Cell::new(0_u32);
-    let revalidated_signalled = Cell::new(None);
-    let revalidated_note = stop_surviving_group(
-        Some(4_242),
-        |_pgid| {
-            let next = checks.get() + 1;
-            checks.set(next);
-            next == 1
-        },
-        |group: SignallableGroup| {
-            revalidated_signalled.set(Some(group.get()));
-            Ok(())
-        },
-    );
-    assert_eq!(
-        checks.get(),
-        2,
-        "the proof must be rechecked before signalling"
-    );
-    assert_eq!(
-        revalidated_signalled.get(),
-        None,
-        "a group that stopped being ours must not be signalled"
-    );
+    let note = complete_registered_child(id);
+    assert!(note.is_empty(), "{note:?}");
     assert!(
-        revalidated_note.contains("may have been reused"),
-        "{revalidated_note:?}"
+        matches!(
+            waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            ),
+            Err(_) | Ok(None)
+        ),
+        "completion must reap the leader and release its group ID"
     );
+    deregister_child(id);
 }
 
 /// A child registered under a scope that was never swept is not
@@ -255,7 +300,10 @@ fn a_stored_stop_note_is_returned_after_the_child_is_reaped() {
         scope: None,
         child,
         pgid: Some(0),
+        exited: true,
         reaped: true,
+        exit_status: None,
+        terminated: true,
         stop_note: Some(note.clone()),
     });
 

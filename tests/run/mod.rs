@@ -6,6 +6,7 @@ mod cache_steps;
 mod default_readiness;
 mod env_identity;
 mod errors;
+mod invocation_classifier_tests;
 mod invocation_steps;
 mod mount_observation;
 

@@ -18,6 +18,9 @@ pub(crate) struct Knobs {
     pub(crate) deny_server_delete: bool,
     /// Answer the volume attachment PATCH with 403.
     pub(crate) deny_volume_attach: bool,
+    /// Answer a volume PATCH with 503 and retain it as pending so a test can
+    /// commit it after later reads.
+    pub(crate) defer_volume_attach: bool,
     /// Answer the power-on action with 400.
     pub(crate) fail_power_on: bool,
     /// Create servers without a root volume.
@@ -65,6 +68,15 @@ pub(crate) struct FakeVolume {
     pub(crate) attached_to: Option<String>,
 }
 
+/// A volume PATCH that failed ambiguously and may still commit.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingAttachment {
+    /// Server the PATCH targeted.
+    pub(crate) server_id: String,
+    /// Replacement volume map the PATCH requested.
+    pub(crate) volumes: BTreeMap<String, FakeVolume>,
+}
+
 /// One public IP held by the fake.
 #[derive(Clone, Debug)]
 pub(crate) struct FakeIp {
@@ -87,6 +99,8 @@ pub(crate) struct FakeState {
     pub(crate) block_volumes: BTreeMap<String, FakeVolume>,
     /// Public IPs by identifier.
     pub(crate) ips: BTreeMap<String, FakeIp>,
+    /// A volume PATCH that was answered ambiguously and may still commit.
+    pub(crate) pending_attachment: Option<PendingAttachment>,
     /// Request lines observed, as `METHOD /path`.
     pub(crate) requests: Vec<String>,
     /// Identifier counter.

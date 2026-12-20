@@ -10,6 +10,8 @@
 
 use std::{fmt, future::Future};
 
+use tokio::time::Instant;
+
 /// A provider operation name, used to label diagnostics.
 ///
 /// The name is static by construction, so an error can carry it without
@@ -57,8 +59,48 @@ pub(in crate::scaleway) const MAX_LIST_PAGES: u32 = 100;
 /// not terminate within [`MAX_LIST_PAGES`].
 pub(in crate::scaleway) async fn collect_pages<T, F, Fut>(
     operation: Operation,
-    mut fetch: F,
+    fetch: F,
 ) -> Result<Vec<T>, ScalewayBackendError>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Result<Vec<T>, ScalewayBackendError>>,
+{
+    // No deadline means the helper cannot return `None`; a provider error or
+    // termination failure still propagates exactly as before.
+    Ok(collect_pages_until(operation, None, fetch)
+        .await?
+        .unwrap_or_default())
+}
+
+/// Collects pages until an empty page or `deadline`, rejecting late results.
+///
+/// The deadline is enforced inside the pagination loop rather than by wrapping
+/// the whole listing in `timeout_at`: Tokio polls a timeout's inner future
+/// before its timer, so a page ready at or after expiry could otherwise be
+/// accepted and start another page in the same poll. The loop checks the
+/// deadline before every page fetch, after every await (including a ready
+/// result), and therefore before the next page starts.
+///
+/// Returns `Ok(None)` when the deadline closed before a complete listing was
+/// observed; a timely listing error still propagates unchanged.
+pub(in crate::scaleway) async fn collect_pages_before<T, F, Fut>(
+    operation: Operation,
+    deadline: Instant,
+    fetch: F,
+) -> Result<Option<Vec<T>>, ScalewayBackendError>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Result<Vec<T>, ScalewayBackendError>>,
+{
+    collect_pages_until(operation, Some(deadline), fetch).await
+}
+
+/// The shared pagination loop, optionally bounded by `deadline`.
+async fn collect_pages_until<T, F, Fut>(
+    operation: Operation,
+    deadline: Option<Instant>,
+    mut fetch: F,
+) -> Result<Option<Vec<T>>, ScalewayBackendError>
 where
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Result<Vec<T>, ScalewayBackendError>>,
@@ -66,9 +108,25 @@ where
     let mut page = 1;
     let mut items = Vec::new();
     loop {
-        let batch = fetch(page).await?;
+        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+            return Ok(None);
+        }
+        let batch = match deadline {
+            Some(limit) => match tokio::time::timeout_at(limit, fetch(page)).await {
+                Ok(result) => {
+                    // `Timeout` polls the inner future first; a result that
+                    // became ready at or after expiry is still late.
+                    if Instant::now() >= limit {
+                        return Ok(None);
+                    }
+                    result?
+                }
+                Err(_) => return Ok(None),
+            },
+            None => fetch(page).await?,
+        };
         if batch.is_empty() {
-            return Ok(items);
+            return Ok(Some(items));
         }
         items.extend(batch);
         page += 1;

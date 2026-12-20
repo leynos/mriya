@@ -157,11 +157,6 @@ async fn a_repeated_cancellation_interrupts_cleanup_and_keeps_the_journal() {
     let config = FakeVolumeId::none();
     let (handle, cancellation) = CancelHandle::channel(no_termination);
     handle.cancel(Signal::Interrupt);
-    let repeated = handle.clone();
-    tokio::spawn(async move {
-        tokio::task::yield_now().await;
-        repeated.cancel(Signal::Terminate);
-    });
     let recovery: Recovery<'_, FakeCleanup, FakeVolumeId> = Recovery {
         store: &store,
         backend: &backend,
@@ -172,9 +167,18 @@ async fn a_repeated_cancellation_interrupts_cleanup_and_keeps_the_journal() {
     };
     let mut output = Vec::new();
 
-    let step = recovery
-        .replay_path(&path, &cancellation, &mut output)
-        .await;
+    let mut replay = Box::pin(recovery.replay_path(&path, &cancellation, &mut output));
+    // Poll once before signalling so `repeated()` has captured its baseline;
+    // the pending cleanup cannot complete on that poll.
+    let mut task = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        replay.as_mut().poll(&mut task).is_pending(),
+        "pending cleanup must wait before the second signal"
+    );
+    handle.cancel(Signal::Terminate);
+    let step = tokio::time::timeout(std::time::Duration::from_secs(5), replay)
+        .await
+        .expect("an interrupted replay must finish promptly");
 
     match step {
         ReplayStep::Interrupted(signal) => assert_eq!(signal, Signal::Terminate),

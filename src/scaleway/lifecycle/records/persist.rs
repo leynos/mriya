@@ -29,6 +29,9 @@ pub(in crate::scaleway) enum CreatedRoot {
     },
     /// The response reported no root volume.
     Absent,
+    /// The server was observed after the create response was lost, so its
+    /// current attachment map is not create-time root evidence.
+    Unverified,
 }
 
 /// Persists everything a create response reports, with the root already resolved.
@@ -74,7 +77,7 @@ pub(in crate::scaleway) fn persist_created_server(
             reported_root_id = Some(volume_id.clone());
             root_failure = Some((volume_id, reason));
         }
-        CreatedRoot::Absent => {}
+        CreatedRoot::Absent | CreatedRoot::Unverified => {}
     }
     if let Some(ip) = server.public_ip.as_ref()
         && let Some(id) = ip.id.as_deref()

@@ -143,6 +143,9 @@ pub(in crate::scaleway) async fn created_root<R: ProviderReads>(
     zone: &str,
     server: &CreatedServer,
 ) -> CreatedRoot {
+    if !server.from_create_response {
+        return CreatedRoot::Unverified;
+    }
     let Ok(Some((_index, volume))) = server.boot_volume() else {
         return CreatedRoot::Absent;
     };
@@ -262,38 +265,19 @@ pub(in crate::scaleway) async fn volume_model_family<R: ProviderReads>(
     Ok(volume.storage_family())
 }
 
-/// Builds the entries a server refresh's creation records.
+/// Builds the entries a tag-reconciled server records.
 ///
-/// The server and every public IP are always entries. The root volume is
-/// an entry only once its family is known; when it cannot be placed, the
-/// whole batch is refused so nothing is recorded under a guessed family.
-/// A static IP is recorded as `Borrowed`; known entries keep their
-/// disposition.
-///
-/// # Errors
-///
-/// Returns [`ClassifyError::Family`] when the server's root volume cannot
-/// be placed under either API.
-async fn creation_entries<R: ProviderReads>(
-    reads: &R,
+/// The server and every public IP are entries; existing entries keep their
+/// disposition. The server's attachment map is deliberately not used for
+/// ownership: a tag proves the server was allocated for this run, but it cannot
+/// prove the volume now in slot `"0"` is the create-time root. The root is left
+/// to classification against the recorded create-time evidence.
+fn reconciled_entries(
     server: &ServerModel,
     ledger: &ResourceLedger,
-) -> Result<Vec<(ResourceRef, Disposition)>, ClassifyError> {
+) -> Vec<(ResourceRef, Disposition)> {
     let zone = ledger.scope().zone;
     let mut entries = vec![(ResourceRef::server(&server.id, &zone), Disposition::Owned)];
-    if let Some(root) = server.root_volume() {
-        let family = volume_model_family(reads, &zone, root)
-            .await
-            .map_err(|reason| ClassifyError::Family {
-                volume_id: root.id.clone(),
-                reason,
-            })?;
-        entries.push((
-            ResourceRef::new(volume_kind(family), root.id.as_str(), &zone)
-                .with_storage_family(family),
-            Disposition::Owned,
-        ));
-    }
     for ip in server.ip_allocations() {
         if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
             continue;
@@ -303,35 +287,28 @@ async fn creation_entries<R: ProviderReads>(
             classify_unrecorded_ip(ip.dynamic, true),
         ));
     }
-    Ok(entries)
+    entries
 }
 
-/// Records everything a server was created with as owned.
+/// Records a server discovered by tag reconciliation and its public addresses.
 ///
-/// The whole allocation is upserted and persisted in one snapshot, so a
-/// journal write failure still leaves every identifier in memory while
-/// reporting that none of the batch reached the journal.
-///
-/// A root volume whose response omits `volume_type` is resolved against the
-/// Block Storage API before it is recorded, so an SBS root is not recorded
-/// as an Instances API volume the Instances API does not own. An unresolved
-/// root is reported and nothing is recorded: guessing a family would later
-/// act on an identifier through the wrong API.
+/// Only the server and its addresses are recorded. The attachment map from a
+/// later listing is not create-time root evidence: recording the volume in
+/// slot `"0"` as owned would delete a replacement, and replacing an existing
+/// root identifier would lose the original evidence. The server's existing
+/// disposition and recorded root identifier are preserved; the root volume is
+/// classified from that evidence during cleanup.
 ///
 /// # Errors
 ///
-/// Returns [`ClassifyError::Family`] when a root volume's family cannot be
-/// resolved before recording, and [`ClassifyError::Persist`] when the
-/// single journal write fails; every entry upserted stays in memory for
-/// this process.
-pub(in crate::scaleway) async fn record_server_creation<R: ProviderReads>(
-    reads: &R,
+/// Returns [`ClassifyError::Persist`] when the single journal write fails;
+/// every entry upserted stays in memory for this process.
+pub(in crate::scaleway) fn record_server_creation(
     server: &ServerModel,
     ledger: &ResourceLedger,
 ) -> Result<(), ClassifyError> {
-    let entries = creation_entries(reads, server, ledger).await?;
-    let reported_root_id = server.root_volume().map(|root| root.id.as_str());
+    let entries = reconciled_entries(server, ledger);
     ledger
-        .record_creation_durable(entries, reported_root_id)
+        .record_creation_durable(entries, None)
         .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))
 }

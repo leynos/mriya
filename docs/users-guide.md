@@ -241,9 +241,11 @@ The persistent cache volume's `MRIYA_INIT_VOLUME_SIZE_GB` / `volume_size_gb`
 setting is a *different* setting and still uses binary gibibytes (1024^3
 bytes). Keep the two apart: the boot disk belongs to one instance and is not
 retained across runs, while `default_volume_id` names a retained cache volume.
-Instance teardown is ownership-aware after every run: a root volume the
-provider reports is recorded as owned and its absence verified, whichever
-storage family it belongs to. See
+Instance teardown is ownership-aware after every run: the root volume the
+create response reports is recorded as owned and its absence verified,
+whichever storage family it belongs to. A later server listing never supplies
+that ownership evidence: a different volume that later occupies slot `"0"` is
+preserved rather than deleted. See
 [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
 
 ### Compatibility default
@@ -1014,11 +1016,13 @@ resource for its own reasons is not observable here. A teardown that resolves
 successfully is only as strong as the backend's contract that the provider
 confirmed the resource is gone.
 
-- **Owned** resources — the server, its root volume, a cache volume `init`
-  created, and the routed public address — are deleted through the API that
-  owns each one. Each absence is confirmed by a successful, identity-checked
-  listing; a 404 answered to a delete is evidence, not proof, so the listing
-  decides.
+- **Owned** resources — the server, the root volume its create response
+  reported, a cache volume `init` created, and the routed public address — are
+  deleted through the API that owns each one. Each absence is confirmed by a
+  successful, identity-checked listing; a 404 answered to a delete is evidence,
+  not proof, so the listing decides. A volume later found in slot `"0"` without
+  matching create-time evidence is borrowed: it is detached and preserved, not
+  deleted.
 - **Retained** volumes — the cache volume when `run` uses one, and the new
   volume after `init` has formatted it — are confirmed present and detached.
   They are never deleted by cleanup.
@@ -1100,7 +1104,11 @@ whose recorded process is still alive is skipped regardless.
 A claim written by an older build that did not hold the exclusive claim lock
 and recorded no owner cannot be proven abandoned. Recovery refuses to take it
 over and names the claim file; confirm that no older recovery is running,
-remove that claim file, and retry.
+remove that claim file, and retry. A claim whose body is empty or malformed, or
+cannot be read, is likewise never reclaimed by age: its writer may still be
+starting or an older recovery may still be using it. Recovery stops and names
+the claim file; confirm that no recovery is running for that journal, remove
+that claim file, and retry.
 
 #### Cancellation
 

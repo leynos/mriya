@@ -4,14 +4,14 @@ use rstest::rstest;
 
 use super::{super::age_lock, JournalDir, journal_dir, journal_in, lock_path};
 
-/// An aged claim whose body cannot be read is not reclaimed.
+/// An aged claim whose body cannot be read is refused with its path.
 ///
 /// Invalid UTF-8 makes `read_to_string` fail, which is a read error rather
 /// than malformed JSON. Age proves nothing about a body the reader could not
-/// inspect, so takeover must be refused.
+/// inspect, so takeover must be refused and the file left for the operator.
 #[cfg(unix)]
 #[rstest]
-fn an_old_unreadable_claim_is_not_reclaimed(journal_dir: JournalDir) -> Result<(), String> {
+fn an_old_unreadable_claim_is_refused(journal_dir: JournalDir) -> Result<(), String> {
     let journal = journal_in(&journal_dir)?;
     let lock = lock_path(&journal)?;
     let parent = lock
@@ -24,19 +24,18 @@ fn an_old_unreadable_claim_is_not_reclaimed(journal_dir: JournalDir) -> Result<(
         .map_err(|error| format!("the claim directory must open: {error}"))?;
     dir.write(name, [0xff_u8, 0xfe])
         .map_err(|error| format!("the unreadable claim must be written: {error}"))?;
-    age_lock(
-        &lock,
-        crate::recovery::MALFORMED_CLAIM_GRACE + std::time::Duration::from_secs(1),
-    )?;
+    age_lock(&lock, std::time::Duration::from_secs(600))?;
 
-    let claim = journal_dir
+    match journal_dir
         .store
         .claim(journal.path(), &crate::recovery::AmbientIdentity)
-        .map_err(|error| error.to_string())?;
-    if claim.is_some() {
-        return Err(String::from(
-            "an aged claim whose body could not be read must not be reclaimed",
-        ));
+    {
+        Err(crate::recovery::JournalError::MalformedClaim { path }) if path == lock => {}
+        other => {
+            return Err(format!(
+                "an unreadable claim body must be refused with its path: {other:?}"
+            ));
+        }
     }
     if !lock.exists() {
         return Err(String::from(

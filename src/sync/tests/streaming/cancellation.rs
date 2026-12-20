@@ -72,15 +72,15 @@ fn a_cancelled_streaming_run_detaches_a_descendant_holding_the_pipe() {
 ///
 /// The outer shell exits at once and leaves a background shell in its process
 /// group. That background shell holds the inherited output pipes and runs
-/// `sleep`, so the registered leader is reaped while a descendant still holds
-/// the pipes. Cancellation must still reach the descendant: the registry
-/// signals the reaped leader's group once the process table proves the group
-/// ID is still this run's. The descendant writes the marker and then waits, so
-/// the marker proves it started and its absence from the process table proves
-/// it was stopped.
+/// `sleep`, so the registered leader exits while a descendant still holds the
+/// pipes. Cancellation must still reach the descendant: the registry keeps the
+/// exited leader unreaped so its process-group ID stays reserved, then signals
+/// the group before reaping it. The descendant writes the marker and then
+/// waits, so the marker proves it started and its absence from the process
+/// table proves it was stopped.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_cancelled_run_stops_a_background_descendant_of_a_reaped_leader() {
+fn a_cancelled_run_stops_a_background_descendant_of_an_exited_leader() {
     use std::process::Command;
 
     let sandbox = TempDir::new().expect("the sandbox should be created");
@@ -100,14 +100,14 @@ fn a_cancelled_run_stops_a_background_descendant_of_a_reaped_leader() {
 
     let result = runner.run("sh", &[OsString::from("-c"), OsString::from(script)]);
     let elapsed = started.elapsed();
-    let (marker_seen, leader_reaped) = canceller
+    let (marker_seen, leader_exited) = canceller
         .join()
         .expect("the canceller thread should finish");
 
     assert!(marker_seen, "the descendant must start before cancellation");
     assert!(
-        leader_reaped,
-        "the registry must reap the leader before cancellation"
+        leader_exited,
+        "the registry must observe the leader exit before cancellation"
     );
     assert!(
         elapsed < Duration::from_secs(5),
@@ -138,7 +138,7 @@ fn a_cancelled_run_stops_a_background_descendant_of_a_reaped_leader() {
     assert!(probe.success(), "the probe shell must exit cleanly");
 }
 
-/// Spawns a canceller that waits for the marker and the reaped leader.
+/// Spawns a canceller that waits for the marker and the exited leader.
 #[cfg(target_os = "linux")]
 fn spawn_reaped_leader_canceller(
     cancel: CancelHandle,
@@ -148,12 +148,12 @@ fn spawn_reaped_leader_canceller(
     std::thread::spawn(move || {
         let limit = Instant::now() + Duration::from_secs(5);
         let marker_seen = wait_until(limit, || marker.exists());
-        let reaped = marker_seen
+        let exited = marker_seen
             && wait_until(limit, || {
-                crate::sync::registry::scope_has_reaped_child(scope)
+                crate::sync::registry::scope_has_exited_child(scope)
             });
         cancel.cancel(Signal::Interrupt);
-        (marker_seen, reaped)
+        (marker_seen, exited)
     })
 }
 

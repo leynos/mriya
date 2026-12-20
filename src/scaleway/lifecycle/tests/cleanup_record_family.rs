@@ -22,13 +22,22 @@ use crate::{
         ScalewayBackendError,
         lifecycle::{
             models::ServerModel,
-            records::{classify_unrecorded, record_server_creation, record_unrecorded},
+            records::{classify_unrecorded, record_unrecorded},
         },
     },
 };
 
 /// A fresh in-memory ledger scoped to `zone`/`proj`.
 fn ledger() -> ResourceLedger { ResourceLedger::in_memory(AllocationScope::new("zone", "proj")) }
+
+/// A ledger whose create response reported `root` as the allocation root.
+fn ledger_with_reported_root(root: &str) -> ResourceLedger {
+    let ledger = ledger();
+    ledger
+        .record_creation_durable(Vec::new(), Some(root))
+        .expect("the in-memory ledger records create evidence");
+    ledger
+}
 
 /// An SBS server whose root reports no `volume_type`.
 fn untyped_root_server() -> ServerModel {
@@ -49,24 +58,6 @@ fn block_root() -> Reply {
     )
 }
 
-/// Runs `record_server_creation` against a stub scripting `replies`, mapping a
-/// recording failure onto a provider error so the reason stays visible.
-async fn record_with(
-    backend: ScalewayBackend,
-    ledger: &ResourceLedger,
-    server: &ServerModel,
-    replies: Vec<Reply>,
-) -> Result<(Result<(), ScalewayBackendError>, Vec<String>)> {
-    with_stub(backend, replies, async |stubbed| {
-        record_server_creation(stubbed, server, ledger)
-            .await
-            .map_err(|error| ScalewayBackendError::Provider {
-                message: error.to_string(),
-            })
-    })
-    .await
-}
-
 /// Scenario: the Instances API omits `volume_type` for an SBS root.
 ///
 /// Invariant: the root is recorded through the Block Storage API the provider
@@ -76,11 +67,15 @@ async fn record_with(
 async fn an_untyped_root_is_recorded_through_the_api_that_owns_it(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let ledger = ledger();
-    let server = untyped_root_server();
+    let ledger = ledger_with_reported_root("root");
 
-    let (result, requests) =
-        record_with(backend_fixture, &ledger, &server, vec![block_root()]).await?;
+    let (result, requests) = classify_with(
+        backend_fixture,
+        &ledger,
+        &untyped_root_server(),
+        vec![block_root()],
+    )
+    .await?;
 
     result.expect("the SBS root is recorded");
     assert!(
@@ -112,13 +107,12 @@ async fn an_untyped_root_is_recorded_through_the_api_that_owns_it(
 async fn an_untyped_root_unknown_to_block_storage_is_an_instance_volume(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let ledger = ledger();
-    let server = untyped_root_server();
+    let ledger = ledger_with_reported_root("root");
 
-    let (result, _requests) = record_with(
+    let (result, _requests) = classify_with(
         backend_fixture,
         &ledger,
-        &server,
+        &untyped_root_server(),
         vec![Reply::new(404, "no such block volume")],
     )
     .await?;
@@ -142,13 +136,12 @@ async fn an_untyped_root_unknown_to_block_storage_is_an_instance_volume(
 async fn an_unresolved_root_family_is_reported_rather_than_guessed(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let ledger = ledger();
-    let server = untyped_root_server();
+    let ledger = ledger_with_reported_root("root");
 
-    let (result, _requests) = record_with(
+    let (result, _requests) = classify_with(
         backend_fixture,
         &ledger,
-        &server,
+        &untyped_root_server(),
         vec![Reply::new(403, "denied")],
     )
     .await?;
@@ -162,6 +155,52 @@ async fn an_unresolved_root_family_is_reported_rather_than_guessed(
         ledger.find(ResourceKind::InstanceVolume, "root").is_none()
             && ledger.find(ResourceKind::BlockVolume, "root").is_none(),
         "an unresolved root must record no volume"
+    );
+    Ok(())
+}
+
+/// Scenario: a replacement volume occupies slot `"0"` after create.
+///
+/// Invariant: the replacement's family is resolved, but it is not owned merely
+/// because it sits at the root index; create-time evidence names another id.
+#[rstest]
+#[tokio::test]
+async fn a_replacement_root_is_borrowed_even_though_it_occupies_slot_zero(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = ledger_with_reported_root("original-root");
+    let server = server(concat!(
+        r#"{"id":"srv-1","zone":"zone","project":"proj","volumes":{"#,
+        r#""0":{"id":"replacement","zone":"zone"}}}"#,
+    ));
+
+    let (result, requests) = classify_with(
+        backend_fixture,
+        &ledger,
+        &server,
+        vec![Reply::new(
+            200,
+            concat!(
+                r#"{"id":"replacement","status":"available","zone":"zone","#,
+                r#""project_id":"proj","tags":[]}"#,
+            ),
+        )],
+    )
+    .await?;
+
+    result.expect("the replacement is classified");
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("GET /block/v1/zones/zone/volumes/replacement")),
+        "the replacement's family must be resolved: {requests:?}"
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::BlockVolume, "replacement")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Borrowed),
+        "slot zero alone must not mark a replacement owned"
     );
     Ok(())
 }

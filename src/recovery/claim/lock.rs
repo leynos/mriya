@@ -5,8 +5,6 @@
 //! kernel releases both when the process dies, so a crashed recovery never
 //! blocks its journal for ever.
 
-use std::time::{Duration, SystemTime};
-
 use camino::Utf8Path;
 #[cfg(unix)]
 use cap_std::fs_utf8::OpenOptionsExt as _;
@@ -118,24 +116,6 @@ fn lock_exclusively(file: &File) -> std::io::Result<std::fs::File> {
         std::io::Error::other(format!("the claim could not be locked: {error}"))
     })?;
     Ok(owned)
-}
-
-/// Reports whether the claim file's modification time is older than `window`.
-///
-/// An unreadable metadata entry or a modification time in the future is not
-/// stale: the reclaimer cannot prove when the body was written.
-pub(super) fn stale_beyond(dir: &Dir, name: &str, window: Duration) -> bool {
-    // `cap_std` reports time with its own type; convert it so the age is
-    // compared against the standard clock rather than a second time type.
-    let modified = dir
-        .metadata(name)
-        .and_then(|metadata| metadata.modified())
-        .map(cap_std::time::SystemTime::into_std);
-    modified.is_ok_and(|written| {
-        SystemTime::now()
-            .duration_since(written)
-            .is_ok_and(|age| age >= window)
-    })
 }
 
 /// Serializes claim creation and takeover across processes.

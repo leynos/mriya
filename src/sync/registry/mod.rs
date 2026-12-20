@@ -15,7 +15,7 @@
 //! helpers here.
 
 use std::{
-    process::Child,
+    process::{Child, ExitStatus},
     sync::{
         Mutex,
         MutexGuard,
@@ -25,7 +25,9 @@ use std::{
     time::Duration,
 };
 
-use super::types::{process_kill_group, process_kill_tree};
+#[cfg(unix)]
+use super::types::GROUP_UNREAPED_WARNING;
+use super::types::process_kill_tree;
 
 /// How often a waiting runner checks whether its child has exited.
 ///
@@ -54,11 +56,21 @@ struct RegisteredChild {
     /// Unix targets signal a process group, so the field exists only there.
     #[cfg(unix)]
     pgid: Option<GroupId>,
-    /// Whether this child has been reaped.
+    /// Whether the leader's exit has been observed.
     ///
-    /// A reaped leader's group ID may be reused, so cancellation never signals
-    /// it again; the runner removes the entry once its pipes are drained.
+    /// On Unix the leader is left as an unreaped zombie after this observation,
+    /// so its process-group ID stays reserved until any group signal has been
+    /// delivered. The runner reaps it once its pipes are drained.
+    exited: bool,
+    /// Whether the child has been reaped.
+    ///
+    /// Once reaped, the leader's process-group ID may be reused, so
+    /// cancellation refuses to signal it.
     reaped: bool,
+    /// Exit status observed by the waiter or by termination.
+    exit_status: Option<ExitStatus>,
+    /// Whether a termination path has already handled this child.
+    terminated: bool,
     /// Group-stop note from the first termination of this child.
     ///
     /// A signal path has no caller to report to, so it stores the note here.
@@ -125,13 +137,8 @@ pub fn kill_active_children(scope: Option<u64>) {
     {
         // A signal path has no caller to report a group-signal note to, so the
         // termination stores it on the registration; the runner folds it into
-        // the result it returns. A reaped leader still needs its group swept,
-        // because a descendant it left behind holds the output pipes.
-        if entry.reaped {
-            drop(sweep_reaped_leader(entry));
-        } else {
-            drop(terminate(entry));
-        }
+        // the result it returns.
+        drop(terminate(entry));
     }
 }
 
@@ -141,32 +148,49 @@ pub fn kill_active_children(scope: Option<u64>) {
 /// only an ordinary group ID; a refused or absent group still stops the direct
 /// child.
 ///
-/// A child that is already reaped may still have left a descendant in its
-/// group, holding the output pipes. Cancellation must reach that descendant,
-/// but a reaped leader no longer reserves the group ID, so the group is
-/// signalled only while the process table proves the ID is still this run's
-/// (see [`group_ownership`]). A group that was reused, found empty, or could
-/// not be proven is never signalled, and the note reports the possible
-/// survivor instead.
+/// The leader may already have exited and remain an unreaped zombie: that
+/// keeps its process-group ID reserved while the signal is delivered, so the
+/// group cannot have been reused by an unrelated process. If the child has
+/// already been reaped, the group ID is no longer reserved; signalling it is
+/// refused and the note reports that a descendant may remain alive.
 ///
 /// Returns the group signal's cleanup note, which is empty when the group was
 /// signalled successfully or nothing remained to signal. The caller folds a
 /// non-empty note into the error it reports, so a group that could not be
 /// stopped is not mistaken for a clean stop. A note stored by an earlier
 /// termination is returned unchanged, so it is not lost on a second sweep.
-fn terminate(entry: &mut RegisteredChild) -> String {
+fn terminate(entry: &mut RegisteredChild) -> String { terminate_with(entry, process_kill_tree) }
+
+/// [`terminate`] with the child-stopping operation supplied by the caller.
+///
+/// Tests inject a recording stopper so they can prove the group is never
+/// signalled after the leader has been reaped without reaching `/bin/kill`.
+fn terminate_with(
+    entry: &mut RegisteredChild,
+    stop: impl FnOnce(&mut Child, Option<u32>) -> String,
+) -> String {
+    if entry.terminated {
+        return entry.stop_note.clone().unwrap_or_default();
+    }
     if entry.reaped {
-        // A reaped leader is not signalled by an ordinary termination. The
-        // cancellation sweep calls `sweep_reaped_leader` instead, so a runner
-        // that merely reads its stored note never signals a group.
+        entry.terminated = true;
+        #[cfg(unix)]
+        if entry.pgid.is_some() && entry.stop_note.is_none() {
+            entry.stop_note = Some(String::from(GROUP_UNREAPED_WARNING));
+        }
         return entry.stop_note.clone().unwrap_or_default();
     }
     #[cfg(unix)]
-    let stop_note = process_kill_tree(&mut entry.child, entry.pgid);
+    let stop_note = stop(&mut entry.child, entry.pgid);
     #[cfg(not(unix))]
-    let stop_note = process_kill_tree(&mut entry.child, None);
-    // `kill_tree` reaps the child, so its status is cached for the runner's
-    // next `try_wait`.
+    let stop_note = stop(&mut entry.child, None);
+    entry.terminated = true;
+    entry.exited = true;
+    // `kill_tree` waits for the child, so its status is cached for the
+    // runner's later read.
+    if entry.exit_status.is_none() {
+        entry.exit_status = entry.child.try_wait().ok().flatten();
+    }
     entry.reaped = true;
     if !stop_note.is_empty() {
         entry.stop_note = Some(stop_note.clone());
@@ -174,27 +198,33 @@ fn terminate(entry: &mut RegisteredChild) -> String {
     stop_note
 }
 
-/// Stops a reaped leader's surviving descendants during a cancellation sweep.
+/// Reaps a leader whose exit was observed and returns any stored stop note.
 ///
-/// A launcher that exited can leave a descendant in its group holding the
-/// output pipes. The leader is reaped, so its group ID may have been reused;
-/// the group is signalled only once the process table proves it is still this
-/// run's. The resulting note is stored, so the runner's later read reports a
-/// possible survivor without signalling again.
-fn sweep_reaped_leader(entry: &mut RegisteredChild) -> String {
-    #[cfg(unix)]
-    let stop_note = process_kill_group(entry.pgid, group_is_ours);
-    #[cfg(not(unix))]
-    let stop_note = process_kill_group(None);
-    if !stop_note.is_empty() && entry.stop_note.is_none() {
-        entry.stop_note = Some(stop_note.clone());
-    }
-    stop_note
+/// The runner calls this after its output pipes have drained. Reaping
+/// releases the process-group ID, so it happens only once cancellation no
+/// longer needs the leader to reserve it.
+pub(super) fn complete_registered_child(id: u64) -> String {
+    let mut registry = lock_registry();
+    let Some(entry) = registry.children.iter_mut().find(|entry| entry.id == id) else {
+        return String::new();
+    };
+    reap_exited_child(entry);
+    entry.stop_note.clone().unwrap_or_default()
 }
 
-/// Reports whether `pgid` still belongs to this run.
-#[cfg(unix)]
-fn group_is_ours(pgid: u32) -> bool { group::group_ownership(pgid) == group::GroupOwnership::Ours }
+/// Reaps an observed leader once its output streams have drained.
+fn reap_exited_child(entry: &mut RegisteredChild) {
+    if entry.reaped {
+        return;
+    }
+    if !entry.exited {
+        return;
+    }
+    if let Ok(status) = entry.child.wait() {
+        entry.exit_status = Some(status);
+        entry.reaped = true;
+    }
+}
 
 /// Terminates the registered child `id`, if it is still registered.
 ///
@@ -220,17 +250,18 @@ pub(super) fn scope_cancelled(scope: Option<u64>) -> bool {
     lock_registry().cancelled_scopes.contains(&scope)
 }
 
-/// Reports whether `scope` has a registered child whose leader is reaped.
+/// Reports whether `scope` has a registered child whose leader exit has been
+/// observed.
 ///
-/// Tests use this to synchronize cancellation with the reaped-leader branch:
+/// Tests use this to synchronize cancellation with the exited-leader branch:
 /// the marker a descendant writes proves it started, while this query proves
 /// the registry has observed the leader exit.
 #[cfg(test)]
-pub(super) fn scope_has_reaped_child(scope: Option<u64>) -> bool {
+pub(super) fn scope_has_exited_child(scope: Option<u64>) -> bool {
     lock_registry()
         .children
         .iter()
-        .any(|entry| entry.scope == scope && entry.reaped)
+        .any(|entry| entry.scope == scope && entry.exited)
 }
 
 /// Returns the process group a freshly spawned `child` leads.
@@ -273,7 +304,10 @@ pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -
         child,
         #[cfg(unix)]
         pgid,
+        exited: false,
         reaped: false,
+        exit_status: None,
+        terminated: false,
         stop_note: None,
     });
     (id, cancelled)
@@ -282,8 +316,6 @@ pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -
 /// Removes the registration `id`, if it is still present.
 fn deregister_child(id: u64) { lock_registry().children.retain(|entry| entry.id != id); }
 
-#[cfg(unix)]
-mod group;
 mod wait;
 
 pub(super) use wait::{poll_registered_child, wait_for_registered_child};

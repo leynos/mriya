@@ -40,6 +40,8 @@ enum FormatFailure {
     Transport,
     /// Output forwarding failed after the remote command started.
     Forwarding,
+    /// Waiting for the started command failed.
+    Wait,
     /// The remote command started and exited non-zero.
     NonZeroExit,
 }
@@ -55,6 +57,10 @@ impl FormatFailure {
             Self::Forwarding => runner.push_error(SyncError::Forwarding {
                 program: String::from("ssh"),
                 message: String::from("output pipe closed"),
+            }),
+            Self::Wait => runner.push_error(SyncError::Wait {
+                program: String::from("ssh"),
+                message: String::from("wait failed"),
             }),
             Self::Transport => runner.push_error(SyncError::CommandFailure {
                 program: String::from("ssh"),
@@ -126,6 +132,7 @@ async fn run_failure(case: FormatFailure) -> (ResourceLedger, StepFailure<FakeEr
 #[rstest]
 #[case::transport(FormatFailure::Transport, true)]
 #[case::forwarding(FormatFailure::Forwarding, true)]
+#[case::wait(FormatFailure::Wait, true)]
 #[case::non_zero_exit(FormatFailure::NonZeroExit, true)]
 #[case::spawn(FormatFailure::Spawn, false)]
 #[tokio::test]

@@ -70,33 +70,44 @@ async fn an_unresolved_server_is_found_by_tag_and_cleaned(
             format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
         ),
         Reply::new(200, NO_SERVERS),
+        // Presence read, teardown refresh, detach read, detach patch, and
+        // post-patch verification.
         Reply::new(200, server_response(tag.as_str())),
         Reply::new(200, server_response(tag.as_str())),
-        // The detach read and its post-patch verification.
         Reply::new(200, server_response(tag.as_str())),
-        Reply::new(200, server_response(tag.as_str())),
+        Reply::new(200, "{}"),
+        Reply::new(
+            200,
+            format!(
+                concat!(
+                    r#"{{"server":{{"id":"srv-1","zone":"zone","project":"proj","#,
+                    r#""state":"stopped","tags":["{tag}"],"allowed_actions":[],"volumes":{{}}}}}}"#,
+                ),
+                tag = tag.as_str(),
+            ),
+        ),
         Reply::new(204, ""),
         Reply::new(404, "gone"),
         Reply::new(200, NO_SERVERS),
         Reply::new(200, ROOT_VOLUME),
-        Reply::new(204, ""),
-        Reply::new(404, "gone"),
-        Reply::new(200, NO_VOLUMES),
-        Reply::new(200, NO_VOLUMES),
     ];
 
-    let (result, _requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
-    let report = result.expect("the reconciled server and its root are removed");
+    let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
+    let report = result.expect("the reconciled server is removed and its root preserved");
 
+    let server = ResourceRef::server("srv-1", "zone");
+    assert!(report.removed.contains(&server));
     assert!(
         report
-            .removed
-            .contains(&ResourceRef::server("srv-1", "zone"))
+            .preserved
+            .contains(&ResourceRef::instance_volume("vol-root", "zone")),
+        "a tag alone cannot prove the slot-zero volume was created by this run"
     );
     assert!(
-        report
-            .removed
-            .contains(&ResourceRef::instance_volume("vol-root", "zone"))
+        !requests
+            .iter()
+            .any(|request| request.starts_with("DELETE ") && request.contains("/volumes/vol-root")),
+        "the unproven root must not be deleted: {requests:?}"
     );
     Ok(())
 }
@@ -126,12 +137,6 @@ async fn a_recovered_server_that_cannot_be_recorded_is_not_torn_down(
             format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
         ),
         Reply::new(200, NO_SERVERS),
-        // The recovered root is in memory and its cleanup proceeds normally.
-        Reply::new(200, ROOT_VOLUME),
-        Reply::new(204, ""),
-        Reply::new(404, "gone"),
-        Reply::new(200, NO_VOLUMES),
-        Reply::new(200, NO_VOLUMES),
     ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
@@ -179,11 +184,6 @@ async fn a_recovered_server_retry_stays_blocked_while_unwritable() -> Result<()>
                 format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
             ),
             Reply::new(200, NO_SERVERS),
-            Reply::new(200, ROOT_VOLUME),
-            Reply::new(204, ""),
-            Reply::new(404, "gone"),
-            Reply::new(200, NO_VOLUMES),
-            Reply::new(200, NO_VOLUMES),
         ]
     };
 

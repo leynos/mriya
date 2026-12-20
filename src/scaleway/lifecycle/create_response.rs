@@ -53,7 +53,10 @@ pub(in crate::scaleway) enum DecodedCreate {
 /// `Unreadable` without one.
 pub(in crate::scaleway) fn decode_created_server(body: &[u8]) -> DecodedCreate {
     match serde_json::from_slice::<CreateServerResponse>(body) {
-        Ok(parsed) => DecodedCreate::Server(parsed.server),
+        Ok(mut parsed) => {
+            parsed.server.from_create_response = true;
+            DecodedCreate::Server(parsed.server)
+        }
         Err(error) => DecodedCreate::Unreadable {
             id: created_server_id(body),
             message: error.to_string(),
@@ -92,6 +95,7 @@ fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
         allowed_actions: Vec::new(),
         public_ip: None,
         volumes: None,
+        from_create_response: true,
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return fallback;
@@ -115,6 +119,7 @@ fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
         volumes: server
             .get("volumes")
             .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
+        from_create_response: true,
     }
 }
 

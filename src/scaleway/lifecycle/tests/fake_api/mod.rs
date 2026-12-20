@@ -30,6 +30,7 @@ mod state;
 mod storage;
 
 use handlers::{
+    commit_pending_attachment,
     create_server,
     delete_server,
     get_server,
@@ -98,6 +99,12 @@ impl FakeApi {
     pub(super) fn configure(&self, change: impl FnOnce(&mut Knobs)) {
         change(&mut self.lock().knobs);
     }
+
+    /// Commits a deferred volume PATCH as if the provider applied it late.
+    pub(super) fn commit_pending_attachment(&self) { commit_pending_attachment(&mut self.lock()); }
+
+    /// Reports whether a deferred volume PATCH is awaiting commit.
+    pub(super) fn has_pending_attachment(&self) -> bool { self.lock().pending_attachment.is_some() }
 
     /// Returns the recorded server identifiers.
     pub(super) fn server_ids(&self) -> Vec<String> { self.lock().servers.keys().cloned().collect() }

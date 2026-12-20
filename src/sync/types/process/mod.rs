@@ -7,7 +7,7 @@
 
 use std::{
     ffi::OsString,
-    process::{Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -19,6 +19,7 @@ use crate::sync::{
     SyncError,
     registry::{
         Registration,
+        complete_registered_child,
         poll_registered_child,
         register_child,
         terminate_registered_child,
@@ -33,18 +34,22 @@ mod result;
 #[cfg(test)]
 pub(super) use result::collect_output;
 pub(super) use result::{RunResultParts, compose_run_result};
+#[cfg(test)]
+mod process_tests;
 #[cfg(all(test, unix))]
 mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
-#[cfg(not(unix))]
-pub(in crate::sync) use group_stop::{kill_group_of_reaped_leader, kill_tree};
 #[cfg(unix)]
-pub(in crate::sync) use group_stop::{kill_group_of_reaped_leader, kill_tree};
+pub(in crate::sync) use group_stop::GROUP_UNREAPED_WARNING;
+#[cfg(not(unix))]
+pub(in crate::sync) use group_stop::kill_tree;
+#[cfg(unix)]
+pub(in crate::sync) use group_stop::kill_tree;
 #[cfg(all(test, unix))]
-pub(in crate::sync) use group_stop::{stop_surviving_group, stop_tree};
+pub(in crate::sync) use group_stop::stop_tree;
 
 /// Real command runner that shells out to the host operating system.
 #[derive(Clone, Debug, Default)]
@@ -52,13 +57,13 @@ pub struct ProcessCommandRunner;
 
 impl CommandRunner for ProcessCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        let output = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
-            .output()
-            .map_err(|err| SyncError::Spawn {
-                program: program.to_owned(),
-                message: err.to_string(),
-            })?;
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = run_captured(program, &mut command, wait_for_output)?;
 
         Ok(CommandOutput {
             code: output.status.code(),
@@ -133,12 +138,12 @@ pub(super) fn run_streaming(
             stderr: stderr_handle,
         },
     );
-    // A cancellation sweep during the wait reaps the child from the signal
+    // A cancellation sweep during the wait handles the child from the signal
     // path, which has no caller, and stores the group-stop note on the
-    // registration. Read it here so that note reaches the result too: a
-    // surviving descendant must not vanish because a successful drain left no
-    // replacement warning.
-    let cancelled_stop_note = terminate_registered_child(id);
+    // registration. The leader is preserved unreaped until this point so a
+    // sweep can still signal its group safely; complete reaps it now and
+    // returns the stored note.
+    let cancelled_stop_note = complete_registered_child(id);
     compose_run_result(
         program,
         RunResultParts {
@@ -225,6 +230,31 @@ fn isolate_process_group(command: &mut Command, deadline: Option<Instant>) -> bo
     }
 }
 
+/// Runs a captured command, classifying only a start failure as
+/// [`SyncError::Spawn`].
+///
+/// `Command::output()` can fail while reading the child's streams or waiting
+/// for it after the child has already started. Only [`Command::spawn`]
+/// proves that no process ran, so the wait step is supplied separately and
+/// its failure is reported with [`SyncError::Wait`]. The wait parameter is a
+/// seam so tests can exercise a post-start failure without relying on an
+/// operating-system wait error.
+fn run_captured(
+    program: &str,
+    command: &mut Command,
+    wait: impl FnOnce(&str, Child) -> Result<Output, SyncError>,
+) -> Result<Output, SyncError> {
+    let child = command.spawn().map_err(|err| spawn_error(program, &err))?;
+    wait(program, child)
+}
+
+/// Waits for a started child and captures its output streams.
+fn wait_for_output(program: &str, child: Child) -> Result<Output, SyncError> {
+    child
+        .wait_with_output()
+        .map_err(|err| wait_error(program, &err))
+}
+
 /// Waits for the registered child, bounded by `deadline` when present.
 fn wait_for_child(
     program: &str,
@@ -249,8 +279,8 @@ fn wait_bounded(id: u64, deadline: Instant, program: &str) -> Result<ExitStatus,
             if completed_in_time(Instant::now(), deadline) {
                 return Ok(status);
             }
-            // The child has been reaped, so its group ID may have been
-            // reused; do not signal it.
+            // The child was observed to exit only after the deadline; leave
+            // the group alone and report the exceeded budget.
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
                 stop_note: String::new(),

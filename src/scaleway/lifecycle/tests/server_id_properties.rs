@@ -121,6 +121,7 @@ proptest! {
             allowed_actions: Vec::new(),
             public_ip: None,
             volumes: Some(volumes),
+            from_create_response: false,
         };
 
         let selected = server

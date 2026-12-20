@@ -4,7 +4,9 @@
 //! domain [`mriya::cancel::Signal`], while platforms without them report that
 //! signal handling is unavailable so the CLI can warn and continue.
 
-use mriya::{CancelHandle, cancel::Signal};
+use mriya::CancelHandle;
+#[cfg(unix)]
+use mriya::cancel::Signal;
 
 /// Installs SIGINT and SIGTERM handlers that cancel `handle`.
 ///

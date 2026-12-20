@@ -32,13 +32,12 @@ fn settle_pending_create(ledger: &ResourceLedger, pending: bool) {
 ///
 /// The pending marker is settled only once every recovered resource is
 /// durable; an error leaves the marker in place so a later recovery retries.
-async fn record_reconciled_server<R: ProviderReads>(
-    reads: &R,
+fn record_reconciled_server(
     server: &ServerModel,
     ledger: &ResourceLedger,
     pending: bool,
 ) -> Result<(), ClassifyError> {
-    record_server_creation(reads, server, ledger).await?;
+    record_server_creation(server, ledger)?;
     settle_pending_create(ledger, pending);
     Ok(())
 }
@@ -123,7 +122,7 @@ pub(super) async fn reconcile_missing_server<R: ProviderReads>(
     };
     match find_or_reconcile_server(reads, ledger, pending).await {
         Ok(Some(server)) => {
-            if let Err(error) = record_reconciled_server(reads, &server, ledger, pending).await {
+            if let Err(error) = record_reconciled_server(&server, ledger, pending) {
                 // The recovered server and its attachments are in memory
                 // only. Keep the journal unresolved, report the server as
                 // residual, and block its teardown: deleting it would

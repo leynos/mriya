@@ -83,9 +83,9 @@ fn repeated_ignores_signals_received_before_it_starts() {
     );
 }
 
-/// The baseline is captured when `repeated()` is called, not on first poll.
+/// Signals published between creation and first poll become the baseline.
 #[test]
-fn repeated_captures_its_baseline_when_called() {
+fn signals_between_creation_and_first_poll_become_the_baseline() {
     use std::task::{Context, Poll, Waker};
 
     let (handle, cancellation) = CancelHandle::channel(no_termination);
@@ -95,30 +95,34 @@ fn repeated_captures_its_baseline_when_called() {
     handle.cancel(Signal::Interrupt);
     handle.cancel(Signal::Terminate);
     assert!(
+        repeated.as_mut().poll(&mut context).is_pending(),
+        "signals before the first poll must be folded into the baseline"
+    );
+
+    handle.cancel(Signal::Interrupt);
+    assert!(
         matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
-        "two signals after the baseline was captured must resolve on the first poll"
+        "a signal after the baseline was captured must resolve the wait"
     );
 }
 
-/// One signal after a clean start is not a repeated signal.
+/// An increase after the baseline resolves even with no prior signal.
 #[test]
-fn a_single_signal_after_the_start_does_not_interrupt_cleanup() {
+fn a_signal_after_the_first_poll_resolves_the_wait() {
     use std::task::{Context, Poll, Waker};
 
     let (handle, cancellation) = CancelHandle::channel(no_termination);
     let mut repeated = std::pin::pin!(cancellation.repeated());
     let mut context = Context::from_waker(Waker::noop());
 
-    handle.cancel(Signal::Interrupt);
     assert!(
         repeated.as_mut().poll(&mut context).is_pending(),
-        "the first signal must not resolve the repeated-signal wait"
+        "no signal has arrived yet"
     );
-
-    handle.cancel(Signal::Terminate);
+    handle.cancel(Signal::Interrupt);
     assert!(
         matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
-        "a second signal after the baseline must resolve the wait"
+        "the count increase must resolve the wait"
     );
 }
 

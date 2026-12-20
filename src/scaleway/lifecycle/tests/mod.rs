@@ -75,6 +75,7 @@ mod cleanup_records;
 mod unrecorded_plan;
 
 mod cleanup_root_evidence;
+mod cleanup_root_flow;
 
 mod records_persist;
 
@@ -98,6 +99,7 @@ mod create_flow_probe;
 mod create_flow_recovery;
 
 mod create_flow_settlement;
+mod create_reconcile_root;
 
 mod create_flow_user_data;
 
@@ -132,6 +134,8 @@ mod inventory;
 
 mod inventory_reads;
 
+mod late_cache_attach;
+
 mod lifecycle_edges;
 
 mod models_access;
@@ -145,6 +149,8 @@ mod products;
 mod properties;
 
 mod reconcile;
+
+mod reconcile_deadline;
 
 mod root_volume;
 
