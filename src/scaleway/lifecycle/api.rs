@@ -96,7 +96,7 @@ where
 }
 
 /// The shared pagination loop, optionally bounded by `deadline`.
-async fn collect_pages_until<T, F, Fut>(
+pub(in crate::scaleway) async fn collect_pages_until<T, F, Fut>(
     operation: Operation,
     deadline: Option<Instant>,
     mut fetch: F,
@@ -108,22 +108,8 @@ where
     let mut page = 1;
     let mut items = Vec::new();
     loop {
-        if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        let Some(batch) = fetch_page_before(page, deadline, &mut fetch).await? else {
             return Ok(None);
-        }
-        let batch = match deadline {
-            Some(limit) => match tokio::time::timeout_at(limit, fetch(page)).await {
-                Ok(result) => {
-                    // `Timeout` polls the inner future first; a result that
-                    // became ready at or after expiry is still late.
-                    if Instant::now() >= limit {
-                        return Ok(None);
-                    }
-                    result?
-                }
-                Err(_) => return Ok(None),
-            },
-            None => fetch(page).await?,
         };
         if batch.is_empty() {
             return Ok(Some(items));
@@ -136,6 +122,36 @@ where
             });
         }
     }
+}
+
+/// Fetches one page, returning `None` when `deadline` has expired.
+///
+/// `timeout_at` polls the inner future first, so a result that became ready at
+/// or after expiry is rejected by the post-await check instead of being
+/// accepted.
+async fn fetch_page_before<T, F, Fut>(
+    page: u32,
+    deadline: Option<Instant>,
+    fetch: &mut F,
+) -> Result<Option<Vec<T>>, ScalewayBackendError>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Result<Vec<T>, ScalewayBackendError>>,
+{
+    let Some(limit) = deadline else {
+        return fetch(page).await.map(Some);
+    };
+    if Instant::now() >= limit {
+        return Ok(None);
+    }
+    let result = tokio::time::timeout_at(limit, fetch(page)).await.ok();
+    if Instant::now() >= limit {
+        return Ok(None);
+    }
+    let Some(batch) = result else {
+        return Ok(None);
+    };
+    batch.map(Some)
 }
 
 use reqwest::{RequestBuilder, Response, StatusCode};

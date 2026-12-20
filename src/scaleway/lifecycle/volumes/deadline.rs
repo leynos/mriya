@@ -26,14 +26,11 @@ impl ScalewayBackend {
         query: ListQuery<'_>,
         deadline: Instant,
     ) -> Result<Option<Vec<VolumeModel>>, ScalewayBackendError> {
-        let Some(volumes) = collect_volume_types_before(deadline, |volume_type, page| {
+        collect_volume_types_before(deadline, |volume_type, page| {
             self.fetch_instance_volume_page(query, page, volume_type)
         })
-        .await?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(super::filter_instance_volumes(volumes, query)))
+        .await
+        .map(|listed| listed.map(|volumes| super::filter_instance_volumes(volumes, query)))
     }
 }
 

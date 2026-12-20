@@ -11,8 +11,7 @@ use super::{
         Operation,
         checked_json,
         checked_response,
-        collect_pages,
-        collect_pages_before,
+        collect_pages_until,
         request_error,
     },
     models::{Presence, ServerList, ServerModel, ServerResponse, VolumeModel},
@@ -108,10 +107,10 @@ impl ScalewayBackend {
         &self,
         query: ListQuery<'_>,
     ) -> Result<Vec<ServerModel>, ScalewayBackendError> {
-        let page_items = collect_pages(Operation("list servers"), |page| {
-            self.fetch_server_page(query, page)
-        })
-        .await?;
+        let page_items = self
+            .list_server_pages(query, None)
+            .await?
+            .unwrap_or_default();
         Ok(filter_servers(page_items, query))
     }
 
@@ -125,14 +124,25 @@ impl ScalewayBackend {
         query: ListQuery<'_>,
         deadline: Instant,
     ) -> Result<Option<Vec<ServerModel>>, ScalewayBackendError> {
-        let Some(page_items) = collect_pages_before(Operation("list servers"), deadline, |page| {
+        Ok(self
+            .list_server_pages(query, Some(deadline))
+            .await?
+            .map(|page_items| filter_servers(page_items, query)))
+    }
+
+    /// Fetches every server page, optionally bounded by `deadline`.
+    ///
+    /// Without a deadline the listing cannot be cut short, so it yields `Some`
+    /// unless a page fetch fails.
+    async fn list_server_pages(
+        &self,
+        query: ListQuery<'_>,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Vec<ServerModel>>, ScalewayBackendError> {
+        collect_pages_until(Operation("list servers"), deadline, |page| {
             self.fetch_server_page(query, page)
         })
-        .await?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(filter_servers(page_items, query)))
+        .await
     }
 
     /// Fetches one page of [`ScalewayBackend::list_servers`].
@@ -226,10 +236,10 @@ impl ScalewayBackend {
         &self,
         query: ListQuery<'_>,
     ) -> Result<Vec<ServerModel>, ScalewayBackendError> {
-        collect_pages(Operation("list servers"), |page| {
-            self.fetch_server_page(query, page)
-        })
-        .await
+        Ok(self
+            .list_server_pages(query, None)
+            .await?
+            .unwrap_or_default())
     }
 
     /// Deletes a server and leaves verification to the caller.
