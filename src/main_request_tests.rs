@@ -274,24 +274,73 @@ fn expiry_sets_a_run_id_and_advances_by_the_requested_minutes() {
     // Start from an unstamped request so a no-op implementation cannot pass.
     request.run_id = None;
     request.expires_at_unix_seconds = None;
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("the clock is after the epoch")
-        .as_secs();
+    let before = 1_700_000_000_u64;
 
-    crate::commands::apply_expiry_at(&mut request, 60, before);
+    crate::commands::apply_expiry_at(&mut request, 60, before, String::from("run-fixed"));
 
-    assert!(
-        request
-            .run_id
-            .as_deref()
-            .is_some_and(|run_id| !run_id.is_empty())
+    assert_eq!(
+        request.run_id.as_deref(),
+        Some("run-fixed"),
+        "the supplied run identifier must be stored verbatim"
     );
     assert_eq!(
         request.expires_at_unix_seconds,
         Some(before + 3_600),
         "sixty minutes must add exactly 3,600 seconds"
     );
+}
+
+/// A clock reporting a fixed Unix second.
+struct FixedExpiryClock(u64);
+
+impl mriya::provenance::Clock for FixedExpiryClock {
+    fn now_rfc3339(&self) -> String { String::from("2026-01-01T00:00:00Z") }
+
+    fn now_unix_seconds(&self) -> Result<u64, mriya::provenance::ClockError> { Ok(self.0) }
+}
+
+/// A clock that cannot be read.
+struct FailingExpiryClock;
+
+impl mriya::provenance::Clock for FailingExpiryClock {
+    fn now_rfc3339(&self) -> String { String::from("2026-01-01T00:00:00Z") }
+
+    fn now_unix_seconds(&self) -> Result<u64, mriya::provenance::ClockError> {
+        Err(mriya::provenance::ClockError::new("clock failure"))
+    }
+}
+
+#[test]
+fn expiry_reads_the_injected_clock_and_run_identifier() {
+    let mut request = request_from_args(&default_config(), &["mriya", "run", "--", "echo"]);
+    request.run_id = None;
+    request.expires_at_unix_seconds = None;
+
+    crate::commands::apply_expiry(
+        &mut request,
+        15,
+        &FixedExpiryClock(1_700_000_000),
+        String::from("run-injected"),
+    )
+    .expect("the fixed clock should be readable");
+
+    assert_eq!(request.run_id.as_deref(), Some("run-injected"));
+    assert_eq!(request.expires_at_unix_seconds, Some(1_700_000_900));
+}
+
+#[test]
+fn expiry_refuses_a_clock_failure_rather_than_leaving_the_run_unbounded() {
+    let mut request = request_from_args(&default_config(), &["mriya", "run", "--", "echo"]);
+
+    let err = crate::commands::apply_expiry(
+        &mut request,
+        15,
+        &FailingExpiryClock,
+        String::from("run-injected"),
+    )
+    .expect_err("a failing clock must be reported");
+
+    assert!(err.to_string().contains("clock"), "{err}");
 }
 
 #[test]

@@ -6,3 +6,4 @@ mod manifest_steps;
 mod scenarios;
 mod test_doubles;
 mod test_helpers;
+mod wrapper_steps;

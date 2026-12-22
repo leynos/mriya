@@ -42,6 +42,7 @@ pub(crate) use remote_command::{
     ArmCommand,
     CommandResult,
     WrapperChannel,
+    arm_targets_command,
     build_arm_command,
     mount_cache_command,
     unbounded_channel,

@@ -261,16 +261,15 @@ where
             Self::CacheMount { .. } => {
                 String::from("cache volume mount failed: the SSH call did not complete")
             }
+            // Every failure that `with_teardown_note` can reach keeps its
+            // controlled text only: the manifest note already records that
+            // teardown failed, so the appended provider diagnostic is dropped
+            // rather than copied into the saved outcome.
             Self::BootstrapTimeout { message }
             | Self::WrapperFailed { message }
-            | Self::InvalidCompare { message } => message.clone(),
-            // A stop's own text is controlled, but `with_teardown_note` may
-            // have appended a backend diagnostic to it. The manifest note
-            // already records that teardown failed, so the provider text is
-            // dropped here rather than copied into the saved outcome.
-            Self::Interrupted { message } | Self::Expired { message } => {
-                without_teardown_note(message)
-            }
+            | Self::InvalidCompare { message }
+            | Self::Interrupted { message }
+            | Self::Expired { message } => without_teardown_note(message),
             Self::Provisioning { source, .. } => {
                 format!("cloud-init provisioning failed: {}", sync_problem(source))
             }

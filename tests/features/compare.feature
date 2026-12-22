@@ -93,3 +93,61 @@ Feature: Paired comparison on one VM
     Then the comparison exit code is "1"
     And the manifest status is "expired"
     And no instance was created or destroyed
+
+  Scenario: Fail the deadline wrapper during an invocation
+    Given a comparison backend and two staged working-tree arms
+    And the comparison runner records every invocation
+    And the comparison request has a future deadline
+    And the comparison runner fails the wrapper at invocation "1"
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison failed
+    And the comparison error mentions "the guest deadline wrapper could not run the workload"
+    And the manifest status is "failed"
+    And the comparison stopped after "1" workload invocations
+    And one instance was created and one destroyed
+
+  Scenario: Expire the deadline wrapper during an invocation
+    Given a comparison backend and two staged working-tree arms
+    And the comparison runner records every invocation
+    And the comparison request has a future deadline
+    And the comparison runner expires the wrapper at invocation "1"
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison failed
+    And the manifest status is "expired"
+    And the comparison stopped after "1" workload invocations
+    And one instance was created and one destroyed
+
+  Scenario: Route build caches per arm
+    Given a comparison backend and two staged working-tree arms
+    And the comparison runner records every invocation
+    And build caches are routed per arm
+    When I run a five-pair comparison for "echo ok"
+    Then one instance was created and one destroyed
+    And the arm target directories were prepared
+    And each arm exports its own build target directory
+    And the comparison exit code is "0"
+
+  Scenario: Do not prepare arm targets when routing is disabled
+    Given a comparison backend and two staged working-tree arms
+    And the comparison runner records every invocation
+    When I run a five-pair comparison for "echo ok"
+    Then one instance was created and one destroyed
+    And no arm target preparation command ran
+    And the comparison exit code is "0"
+
+  Scenario: Expire at the request expiry on the injected clock
+    Given a comparison backend and two staged working-tree arms
+    And the comparison request expires at the injected clock
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison exit code is "1"
+    And the manifest status is "expired"
+    And no instance was created or destroyed
+
+  Scenario: Fail closed when the comparison clock cannot be read
+    Given a comparison backend and two staged working-tree arms
+    And the comparison request has a future deadline
+    And the comparison clock cannot be read
+    When I run a five-pair comparison for "echo ok"
+    Then the comparison exit code is "1"
+    And the manifest status is "expired"
+    And no instance was created or destroyed

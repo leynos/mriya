@@ -11,6 +11,7 @@ mod build;
 
 pub(crate) use build::{
     ArmCommand,
+    arm_targets_command,
     build_arm_command,
     build_remote_command_with_env,
     mount_cache_command,

@@ -65,10 +65,11 @@ fn recorded_run(
     let orchestrator = orchestrator_for(&run_context)?;
     let request = run_context.request.clone();
     let source = run_context.source.clone();
-    let mut manifest = RunManifest::new(
+    let mut manifest = RunManifest::new_at(
         "run-1",
         ManifestMode::Run,
         RequestRecord::from_request(&request, |kind| kind.label().to_owned()),
+        String::from("2026-01-01T00:00:00Z"),
     );
     let command_vector = command
         .split_whitespace()

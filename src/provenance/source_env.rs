@@ -10,8 +10,6 @@
 //!
 //! The values describe the staged copy, not a later edit to the working tree.
 
-use shell_escape::unix::escape;
-
 use super::{SourceIdentity, SourceInput};
 
 /// Source facts exported into a remote command's shell.
@@ -68,31 +66,10 @@ impl SourceEnvironment {
             tree_digest: identity.tree_digest.clone(),
         }
     }
-
-    /// Renders the three exports for a remote shell command.
-    ///
-    /// Every value is shell-escaped. All three variables are always exported,
-    /// so a build script can test for emptiness rather than for a missing
-    /// variable.
-    #[must_use]
-    pub fn exports(&self) -> String {
-        let commit = self.commit.as_deref().unwrap_or_default();
-        let dirty = match self.dirty {
-            Some(true) => "true",
-            Some(false) => "false",
-            None => "unknown",
-        };
-        format!(
-            "export MRIYA_SOURCE_COMMIT={commit}; export MRIYA_SOURCE_DIRTY={dirty}; \
-             export MRIYA_SOURCE_DIGEST={digest}; ",
-            commit = escape(commit.into()),
-            digest = escape(self.tree_digest.as_str().into()),
-        )
-    }
 }
 #[cfg(test)]
 mod tests {
-    //! Export rendering.
+    //! Source environment derivation from a staged identity.
 
     use super::{SourceEnvironment, SourceIdentity, SourceInput};
 
@@ -114,39 +91,6 @@ mod tests {
             }),
             git_unavailable_reason: None,
         }
-    }
-
-    #[test]
-    fn all_three_values_are_exported() {
-        let environment = SourceEnvironment::from_identity(&identity(
-            SourceInput::WorkingTree {
-                path: String::from("."),
-            },
-            Some("abc123"),
-            Some(true),
-        ));
-
-        let exports = environment.exports();
-
-        assert!(exports.contains("MRIYA_SOURCE_COMMIT=abc123"));
-        assert!(exports.contains("MRIYA_SOURCE_DIRTY=true"));
-        assert!(exports.contains("sha256:abc"), "{exports}");
-    }
-
-    #[test]
-    fn an_unreadable_working_tree_reports_unknown_dirty_state() {
-        let environment = SourceEnvironment::from_identity(&identity(
-            SourceInput::WorkingTree {
-                path: String::from("."),
-            },
-            None,
-            None,
-        ));
-
-        let exports = environment.exports();
-
-        assert!(exports.contains("MRIYA_SOURCE_COMMIT=''"));
-        assert!(exports.contains("MRIYA_SOURCE_DIRTY=unknown"));
     }
 
     #[test]

@@ -12,11 +12,29 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use tempfile::{Builder, TempDir};
 
-use super::{digest_tree, git::GitProbe, probe_git_identity, utf8_path};
-use crate::{
-    provenance::{ProvenanceError, SourceIdentity, SourceInput, TreeDigest},
-    sync::{CommandRunner, SyncDestination, Syncer},
-};
+use super::{GitProbe, digest_tree, utf8_path};
+use crate::provenance::{ProvenanceError, SourceIdentity, SourceInput, TreeDigest};
+
+/// The narrow transport surface staging needs.
+///
+/// Staging reads Git facts and copies the working tree into a private local
+/// directory. Keeping those two operations behind this trait lets the
+/// provenance module depend on the seam rather than the concrete rsync
+/// adapter.
+pub trait SourceSyncer {
+    /// Reads the Git identity of `source`.
+    ///
+    /// A source outside a repository returns a probe with an unavailable
+    /// reason instead of failing.
+    fn probe_git(&self, source: &Utf8Path) -> GitProbe;
+
+    /// Copies `source` into the local staging `destination` directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport failure that stopped the copy.
+    fn copy_tree(&self, source: &Utf8Path, destination: &Utf8Path) -> Result<(), ProvenanceError>;
+}
 
 /// A staged source and the identity recorded for it.
 #[derive(Debug)]
@@ -70,9 +88,9 @@ impl StagedSource {
 /// assert!(staged.identity().tree_digest.starts_with("sha256:"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn stage_working_tree<R: CommandRunner>(
+pub fn stage_working_tree(
     source: &Utf8Path,
-    syncer: &Syncer<R>,
+    syncer: &impl SourceSyncer,
 ) -> Result<StagedSource, ProvenanceError> {
     if !source.is_dir() {
         return Err(ProvenanceError::MissingSource {
@@ -80,11 +98,11 @@ pub fn stage_working_tree<R: CommandRunner>(
         });
     }
 
-    let before = probe_git_identity(syncer.runner(), source);
+    let before = syncer.probe_git(source);
     let directory = staging_directory()?;
     let root = create_staged_root(&directory)?;
-    syncer.sync(source, &SyncDestination::Local { path: root.clone() })?;
-    let after = probe_git_identity(syncer.runner(), source);
+    syncer.copy_tree(source, &root)?;
+    let after = syncer.probe_git(source);
     if before.identity != after.identity {
         return Err(ProvenanceError::SourceChanged {
             path: source.to_path_buf(),

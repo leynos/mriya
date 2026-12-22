@@ -13,7 +13,7 @@ use mriya::{
     RunManifest,
     RunOrchestrator,
     RunRecorder,
-    provenance::stage_working_tree,
+    provenance::{Clock, ClockError, stage_working_tree},
     sync::{ProcessCommandRunner, SyncConfig, Syncer},
 };
 use rstest::fixture;
@@ -22,6 +22,35 @@ use thiserror::Error;
 
 use super::test_doubles::{CountingBackend, RecordingRunner};
 use crate::test_constants::DEFAULT_INSTANCE_TYPE;
+
+/// Fixed Unix second the comparison scenarios read from their clock.
+pub const COMPARE_NOW_UNIX: u64 = 1_700_000_000;
+
+/// A clock that always reports [`COMPARE_NOW_UNIX`].
+struct CompareClock;
+
+impl Clock for CompareClock {
+    fn now_rfc3339(&self) -> String { String::from("2023-11-14T22:13:20Z") }
+
+    fn now_unix_seconds(&self) -> Result<u64, ClockError> { Ok(COMPARE_NOW_UNIX) }
+}
+
+/// The fixed clock every comparison scenario uses unless it asks otherwise.
+static COMPARE_CLOCK: CompareClock = CompareClock;
+
+/// A clock that cannot be read, proving a comparison fails closed.
+pub struct UnreadableClock;
+
+impl Clock for UnreadableClock {
+    fn now_rfc3339(&self) -> String { String::from("2023-11-14T22:13:20Z") }
+
+    fn now_unix_seconds(&self) -> Result<u64, ClockError> {
+        Err(ClockError::new("clock unreadable"))
+    }
+}
+
+/// The clock that cannot be read, for the fail-closed scenario.
+pub static UNREADABLE_CLOCK: UnreadableClock = UnreadableClock;
 
 /// One working tree a comparison arm stages from.
 #[derive(Clone, Debug)]
@@ -42,7 +71,7 @@ pub enum CompareOutcome {
 }
 
 /// Mutable state one comparison scenario accumulates.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CompareContext {
     /// Backend that counts lifecycle calls.
     pub backend: CountingBackend,
@@ -68,6 +97,29 @@ pub struct CompareContext {
     pub cancel_on_directory: bool,
     /// Cancel after this many workload invocations, when set.
     pub cancel_after_workload: Option<usize>,
+    /// Wall-clock source the orchestrator reads for expiry decisions.
+    pub clock: &'static dyn Clock,
+}
+
+impl std::fmt::Debug for CompareContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CompareContext")
+            .field("backend", &self.backend)
+            .field("runner", &self.runner)
+            .field("sync_config", &self.sync_config)
+            .field("request", &self.request)
+            .field("command", &self.command)
+            .field("pairs", &self.pairs)
+            .field("sources", &self.sources)
+            .field("outcome", &self.outcome)
+            .field("manifest", &self.manifest)
+            .field("cancel_before_run", &self.cancel_before_run)
+            .field("cancel_on_directory", &self.cancel_on_directory)
+            .field("cancel_after_workload", &self.cancel_after_workload)
+            .field("clock", &"<injected>")
+            .finish()
+    }
 }
 
 /// Result type the fixture returns.
@@ -107,6 +159,7 @@ pub fn compare_context_result() -> CompareContextResult {
         cancel_before_run: false,
         cancel_on_directory: false,
         cancel_after_workload: None,
+        clock: &COMPARE_CLOCK,
     })
 }
 
@@ -211,7 +264,8 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
 
     let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
         .map_err(|err| CompareTestError::Message(format!("could not build the syncer: {err}")))?;
-    let mut orchestrator = RunOrchestrator::new(context.backend.clone(), syncer);
+    let mut orchestrator =
+        RunOrchestrator::new(context.backend.clone(), syncer).with_clock(context.clock);
     let cancellation = mriya::Cancellation::new();
     if context.cancel_before_run {
         cancellation.cancel();
@@ -226,10 +280,11 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
             .cancel_after_workload(at, cancellation.clone());
         orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
     }
-    let mut manifest = RunManifest::new(
+    let mut manifest = RunManifest::new_at(
         "compare-1",
         ManifestMode::Compare,
         RequestRecord::from_request(&context.request, |kind| kind.label().to_owned()),
+        String::from("2026-01-01T00:00:00Z"),
     );
     manifest.sources = arms
         .iter()

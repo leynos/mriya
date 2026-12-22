@@ -24,14 +24,15 @@ use super::{
         StopReport,
         announce,
         authenticated_outcome,
+        earliest_deadline,
         record_invocation,
         record_stop_without_instance,
-        request_deadline,
         validate_arm_destinations,
         validate_arms,
         validate_deadlines,
     },
     compare_teardown::ComparisonTarget,
+    deadline::request_deadline,
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -134,8 +135,13 @@ where
         spec: &PairedRequest<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<(), RunError<B::Error>> {
-        let validation = validate_arms(spec.arms, spec.pairs)
-            .and_then(|()| validate_arm_destinations(self.syncer.config(), spec.request, spec.arms))
+        let names = spec
+            .arms
+            .iter()
+            .map(|arm| arm.name.as_str())
+            .collect::<Vec<_>>();
+        let validation = validate_arms(&names, spec.pairs)
+            .and_then(|()| validate_arm_destinations(self.syncer.config(), spec.request, &names))
             .and_then(|()| {
                 validate_deadlines(
                     self.syncer.command_deadline(),
@@ -189,10 +195,15 @@ where
         let networking = match self.wait_for_readiness(&handle).await {
             Ok(networking) => networking,
             Err(err) => {
+                // A readiness wait stopped at the declared lifetime is an
+                // expiry even when its diagnostic is a bootstrap timeout.
+                let stopped = self.stop_now(request).map_or(err, |stop| {
+                    stop.into_error(stop.message("during readiness"))
+                });
                 return Err(self
                     .fail_after_teardown(
                         ComparisonTarget::new(&handle, request.volume_id.as_deref()),
-                        err,
+                        stopped,
                         Some(&mut *recorder),
                     )
                     .await);
@@ -339,26 +350,29 @@ where
     /// Returns the absolute deadline the comparison is bound by, if any.
     ///
     /// The gate owns cancellation and the configured deadline; the request's
-    /// expiry is the fallback for a caller that built the orchestrator without
-    /// a gate. Both the schedule and each arm transfer use this one value, so
-    /// a transfer can never be admitted under a later bound than the one the
-    /// schedule stops at.
+    /// expiry also bounds the comparison. The earlier of the two is returned,
+    /// so neither can let a workload or transfer outlive the other. Both the
+    /// schedule and each arm transfer use this one value, so a transfer can
+    /// never be admitted under a later bound than the one the schedule stops
+    /// at.
     pub(super) fn comparison_deadline(&self, request: &InstanceRequest) -> Option<Instant> {
-        self.gate
-            .deadline()
-            .or_else(|| request_deadline(request).ok().flatten())
+        earliest_deadline(
+            self.gate.deadline(),
+            request_deadline(request, self.clock).ok().flatten(),
+        )
     }
 
     /// Returns why the comparison should stop now, if it should.
     ///
     /// The orchestrator's gate owns cancellation and the configured deadline;
-    /// the request's expiry is a fallback for a caller that built the
-    /// orchestrator without a gate, so the schedule is bounded either way.
+    /// the request's expiry is also checked, so the schedule is bounded by
+    /// whichever of the two is earlier. An unreadable clock fails closed as
+    /// expired rather than removing the bound.
     pub(super) fn stop_now(&self, request: &InstanceRequest) -> Option<RunStop> {
         if let Some(stop) = self.gate.stop() {
             return Some(stop);
         }
-        match request_deadline(request) {
+        match request_deadline(request, self.clock) {
             Ok(Some(deadline)) if Instant::now() >= deadline => Some(RunStop::Expired),
             // A clock that cannot be read fails closed: the alternative is a
             // comparison with no observed bound at all.

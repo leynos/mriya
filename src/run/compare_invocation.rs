@@ -50,9 +50,7 @@ where
                                 Some(&mut *recorder),
                             )
                             .await;
-                        return Err(RunError::WrapperFailed {
-                            message: format!("{reason}: {message}"),
-                        });
+                        return Err(RunError::WrapperFailed { message });
                     }
                     crate::sync::WrapperOutcome::DeadlineExceeded => {
                         let message = self

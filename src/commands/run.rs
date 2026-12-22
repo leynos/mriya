@@ -136,23 +136,27 @@ fn manifest_for(
         .run_id
         .clone()
         .unwrap_or_else(mriya::provenance::run_id);
-    let mut manifest = RunManifest::new(
+    let mut manifest = RunManifest::new_at(
         run_id,
         ManifestMode::Run,
         RequestRecord::from_request(request, |kind| backend.volume_type_name(kind)),
+        mriya::provenance::now_rfc3339(),
     );
-    RunRecorder::new(&mut manifest, command).record_request(request, syncer.config(), |kind| {
-        backend.volume_type_name(kind)
-    });
+    let cache = syncer.config().cache_settings(request.volume_id.clone());
+    RunRecorder::new(&mut manifest, command)
+        .record_request(request, &cache, |kind| backend.volume_type_name(kind));
     manifest
 }
 
 /// Records a failure that happened before an instance was requested.
 fn record_cli_failure(manifest: &mut RunManifest, err: &CliError) {
-    manifest.set_outcome(
-        mriya::provenance::RunStatus::Failed,
-        None,
-        Some(err.to_string()),
+    manifest.set_outcome_at(
+        mriya::provenance::OutcomeRecord::new(
+            mriya::provenance::RunStatus::Failed,
+            None,
+            Some(err.to_string()),
+        ),
+        mriya::provenance::now_rfc3339(),
     );
 }
 
@@ -272,10 +276,13 @@ fn staging_failure(
     manifest: &mut RunManifest,
     err: &mriya::ProvenanceError,
 ) -> CliError {
-    manifest.set_outcome(
-        staging_status(err),
-        None,
-        Some(String::from(STAGING_FAILED_MESSAGE)),
+    manifest.set_outcome_at(
+        mriya::provenance::OutcomeRecord::new(
+            staging_status(err),
+            None,
+            Some(String::from(STAGING_FAILED_MESSAGE)),
+        ),
+        mriya::provenance::now_rfc3339(),
     );
     match write_manifest(manifest_path, manifest) {
         Ok(()) => CliError::Provenance(err.to_string()),
@@ -374,7 +381,12 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("a temporary directory");
         let raw_path = dir.path().join("manifest.json");
         let path = camino::Utf8PathBuf::from_path_buf(raw_path).expect("a UTF-8 path");
-        let mut manifest = RunManifest::new("run-1", ManifestMode::Run, request());
+        let mut manifest = RunManifest::new_at(
+            "run-1",
+            ManifestMode::Run,
+            request(),
+            String::from("2026-01-01T00:00:00Z"),
+        );
         let err = ProvenanceError::MissingSource {
             path: camino::Utf8PathBuf::from("/missing"),
         };

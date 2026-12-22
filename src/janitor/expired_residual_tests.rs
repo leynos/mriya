@@ -83,13 +83,97 @@ fn a_residual_root_is_deleted_by_the_sweep_that_discovered_it() {
     let summary = janitor.sweep().expect("the reclaimed sweep should succeed");
 
     assert_eq!(summary.deleted_servers, 1);
-    assert!(
-        runner.invocations().iter().any(|call| call
-            .args
-            .iter()
-            .any(|arg| arg.to_string_lossy() == "vol-root")),
-        "the residual root must be deleted by its observed identifier"
+    let delete_call = runner
+        .invocations()
+        .into_iter()
+        .find(|call| {
+            call.args
+                .iter()
+                .any(|arg| arg.to_string_lossy() == "delete")
+                && call
+                    .args
+                    .iter()
+                    .any(|arg| arg.to_string_lossy() == "vol-root")
+        })
+        .expect("the residual root must be deleted by its observed identifier");
+    let prefix = delete_call
+        .args
+        .iter()
+        .take(2)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        prefix,
+        vec!["instance", "volume"],
+        "a local root is deleted through the instance volume API"
     );
+}
+
+#[test]
+fn a_block_storage_root_is_tagged_and_deleted_through_the_block_volume_api() {
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000);
+    let runner = ScriptedRunner::new();
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-expired",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-expires-100"],
+        )]),
+        "",
+    );
+    runner.push_output(
+        Some(0),
+        String::from(
+            r#"{"id":"srv-expired","Volumes":[{"id":"vol-block-root","boot":true,"volume_type":"sbs_volume"}]}"#,
+        ),
+        "",
+    );
+    runner.push_success();
+    // Tag the root before the server delete.
+    runner.push_success();
+    runner.push_success();
+    runner.push_output(Some(0), json_servers(&[]), "");
+    // Local listing empty, block listing carries the residual root.
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(
+        Some(0),
+        json_volumes(&[("vol-block-root", "fr-par-1", &[])]),
+        "",
+    );
+    runner.push_success();
+    runner.push_output(Some(0), json_volumes(&[]), "");
+    runner.push_output(Some(0), json_volumes(&[]), "");
+
+    let janitor = Janitor::new(cfg, runner.clone());
+    janitor
+        .sweep()
+        .expect("the block-root sweep should succeed");
+
+    let volume_call_prefix = |action: &str| {
+        runner
+            .invocations()
+            .into_iter()
+            .find(|call| {
+                let args = &call.args;
+                args.iter().any(|arg| arg.to_string_lossy() == action)
+                    && args
+                        .iter()
+                        .any(|arg| arg.to_string_lossy() == "vol-block-root")
+            })
+            .map(|call| {
+                call.args
+                    .iter()
+                    .take(2)
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            })
+            .expect("the scripted volume invocation")
+    };
+    assert_eq!(volume_call_prefix("update"), vec!["block", "volume"]);
+    assert_eq!(volume_call_prefix("delete"), vec!["block", "volume"]);
 }
 
 #[test]

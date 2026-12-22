@@ -4,7 +4,6 @@
 //! creation and the two exact transfers read as one preparation sequence.
 
 use camino::Utf8PathBuf;
-use shell_escape::unix::escape;
 
 use super::{
     PairedArm,
@@ -256,40 +255,21 @@ where
 
     /// Creates the per-arm Cargo target directories when cache routing is on.
     ///
-    /// The directories live under a root-owned mount, so they are created with
-    /// `sudo` and the failure is tolerated the same way the shared cache
-    /// subdirectories are.
+    /// The guest command belongs to the sync adapter; this method only
+    /// decides to run it and forwards the environment the run uses.
     fn prepare_arm_targets(
         &self,
         resources: &PairedResources<'_>,
     ) -> Result<(), crate::sync::SyncError> {
         let config: &SyncConfig = self.syncer.config();
-        if !config.route_build_caches {
-            return Ok(());
-        }
-        let mount = escape(config.volume_mount_path.as_str().into());
-        let user = escape(config.ssh_user.as_str().into());
-        let targets = resources
+        let names = resources
             .arms
             .iter()
-            .map(|arm| {
-                let path = Utf8PathBuf::from(&config.volume_mount_path)
-                    .join("target")
-                    .join(&arm.name);
-                escape(path.as_str().into()).into_owned()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let command = format!(
-            concat!(
-                "if mountpoint -q {mount} 2>/dev/null; then ",
-                "sudo mkdir -p {targets} 2>/dev/null && ",
-                "sudo chown {user} {targets} 2>/dev/null || true; fi"
-            ),
-            mount = mount,
-            targets = targets,
-            user = user
-        );
+            .map(|arm| arm.name.as_str())
+            .collect::<Vec<_>>();
+        let Some(command) = crate::sync::arm_targets_command(config, &names) else {
+            return Ok(());
+        };
         self.syncer
             .run_remote_raw_with_env(resources.networking, &command, self.env.as_ref())
             .map(|_| ())

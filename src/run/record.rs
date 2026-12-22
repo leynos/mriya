@@ -11,6 +11,7 @@ use crate::{
     boot_volume::BootVolumeType,
     provenance::{
         CacheRecord,
+        CacheSettings,
         Clock,
         CloudInitRecord,
         HostRecord,
@@ -21,7 +22,6 @@ use crate::{
         TeardownRecord,
         sha256_bytes,
     },
-    sync::SyncConfig,
 };
 
 /// The timing and result of one invocation.
@@ -69,7 +69,12 @@ impl<'a> RunRecorder<'a> {
     ///     run_id: None,
     ///     expires_at_unix_seconds: None,
     /// };
-    /// let mut manifest = RunManifest::new("run-1", ManifestMode::Run, request);
+    /// let mut manifest = RunManifest::new_at(
+    ///     "run-1",
+    ///     ManifestMode::Run,
+    ///     request,
+    ///     String::from("2026-01-01T00:00:00Z"),
+    /// );
     /// let recorder = RunRecorder::new(&mut manifest, vec![String::from("echo")]);
     /// assert_eq!(recorder.manifest().run_id, "run-1");
     /// ```
@@ -98,7 +103,7 @@ impl<'a> RunRecorder<'a> {
     pub fn record_request(
         &mut self,
         request: &InstanceRequest,
-        sync: &SyncConfig,
+        cache: &CacheSettings,
         volume_type_name: impl Fn(BootVolumeType) -> String,
     ) {
         // The same constructor the CLI uses before staging, so a manifest
@@ -106,10 +111,10 @@ impl<'a> RunRecorder<'a> {
         // cannot disagree about the submitted request.
         self.manifest.request = RequestRecord::from_request(request, volume_type_name);
         self.manifest.cache = Some(CacheRecord {
-            volume_id: request.volume_id.clone(),
-            mount_path: sync.volume_mount_path.clone(),
-            route_build_caches: sync.route_build_caches,
-            create_cache_directories: sync.create_cache_directories,
+            volume_id: cache.volume_id.clone(),
+            mount_path: cache.mount_path.clone(),
+            route_build_caches: cache.route_build_caches,
+            create_cache_directories: cache.create_cache_directories,
         });
         self.manifest.cloud_init = Some(request.cloud_init_user_data.as_deref().map_or(
             CloudInitRecord {

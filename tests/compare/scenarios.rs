@@ -88,3 +88,51 @@ fn scenario_cancel_between(compare_context_result: CompareContextResult) {
 fn scenario_expire_before_provisioning(compare_context_result: CompareContextResult) {
     drop(compare_context_result);
 }
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Fail the deadline wrapper during an invocation"
+)]
+fn scenario_wrapper_failed(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Expire the deadline wrapper during an invocation"
+)]
+fn scenario_wrapper_expired(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Route build caches per arm"
+)]
+fn scenario_route_build_caches(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Expire at the request expiry on the injected clock"
+)]
+fn scenario_expire_at_clock(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Fail closed when the comparison clock cannot be read"
+)]
+fn scenario_unreadable_clock(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}
+
+#[scenario(
+    path = "tests/features/compare.feature",
+    name = "Do not prepare arm targets when routing is disabled"
+)]
+fn scenario_no_arm_targets(compare_context_result: CompareContextResult) {
+    drop(compare_context_result);
+}

@@ -6,6 +6,7 @@ use super::{temp_dir, utf8};
 use crate::provenance::{
     ManifestMode,
     ManifestWriter,
+    OutcomeRecord,
     RequestRecord,
     RunManifest,
     RunStatus,
@@ -32,7 +33,12 @@ fn request() -> RequestRecord {
 
 /// Builds a manifest with one source and no provider sections.
 fn manifest() -> RunManifest {
-    let mut manifest = RunManifest::new("run-1", ManifestMode::Run, request());
+    let mut manifest = RunManifest::new_at(
+        "run-1",
+        ManifestMode::Run,
+        request(),
+        String::from("2026-01-01T00:00:00Z"),
+    );
     manifest.sources.push(SourceIdentity {
         arm: None,
         input: SourceInput::WorkingTree {
@@ -55,7 +61,10 @@ fn a_manifest_round_trips_through_the_writer() {
     let path = utf8(&dir).join("manifest.json");
     let writer = ManifestWriter::new(path.clone());
     let mut original = manifest();
-    original.set_outcome(RunStatus::Completed, Some(0), None);
+    original.set_outcome_at(
+        OutcomeRecord::new(RunStatus::Completed, Some(0), None),
+        String::from("2026-01-01T00:00:05Z"),
+    );
 
     writer.write(&original).expect("the manifest should write");
     let text = super::read_absolute(&path);
@@ -117,7 +126,10 @@ fn rewriting_replaces_the_document_without_leaving_temporary_files() {
 
     writer.write(&manifest()).expect("the first write");
     let mut finished = manifest();
-    finished.set_outcome(RunStatus::Failed, None, Some(String::from("boom")));
+    finished.set_outcome_at(
+        OutcomeRecord::new(RunStatus::Failed, None, Some(String::from("boom"))),
+        String::from("2026-01-01T00:00:06Z"),
+    );
     writer.write(&finished).expect("the second write");
 
     let entries = super::entry_count(dir.path());
@@ -188,11 +200,17 @@ fn finishing_a_manifest_records_a_completion_time() {
     let mut manifest = manifest();
 
     assert!(manifest.finished_at.is_none());
-    manifest.set_outcome(RunStatus::Expired, None, Some(String::from("deadline")));
+    manifest.set_outcome_at(
+        OutcomeRecord::new(RunStatus::Expired, None, Some(String::from("deadline"))),
+        String::from("2026-01-01T00:00:07Z"),
+    );
 
     assert_eq!(manifest.outcome.status, RunStatus::Expired);
     assert_eq!(manifest.outcome.message.as_deref(), Some("deadline"));
-    assert!(manifest.finished_at.is_some());
+    assert_eq!(
+        manifest.finished_at.as_deref(),
+        Some("2026-01-01T00:00:07Z")
+    );
 }
 
 #[test]

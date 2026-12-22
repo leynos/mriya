@@ -36,6 +36,23 @@ impl AccessReadiness {
     pub const fn remaining_after(self, elapsed: Duration) -> Self {
         Self::new(self.budget.saturating_sub(elapsed))
     }
+
+    /// Returns this budget capped at `remaining`.
+    ///
+    /// A run whose declared lifetime is shorter than the readiness budget must
+    /// still reach cleanup when that lifetime expires, so the wait is capped at
+    /// the time left before the run gate's deadline.
+    #[must_use]
+    pub const fn capped_to(self, remaining: Duration) -> Self {
+        let is_shorter = remaining.as_secs() < self.budget.as_secs()
+            || (remaining.as_secs() == self.budget.as_secs()
+                && remaining.subsec_nanos() < self.budget.subsec_nanos());
+        if is_shorter {
+            Self::new(remaining)
+        } else {
+            self
+        }
+    }
 }
 
 impl Default for AccessReadiness {
@@ -115,6 +132,22 @@ mod tests {
         assert_eq!(
             readiness.remaining_after(Duration::from_secs(400)).budget(),
             Duration::ZERO
+        );
+    }
+
+    /// A shorter remaining run lifetime caps the readiness wait.
+    #[test]
+    fn a_shorter_run_lifetime_caps_the_readiness_budget() {
+        let readiness = AccessReadiness::new(Duration::from_secs(300));
+
+        assert_eq!(
+            readiness.capped_to(Duration::from_secs(60)).budget(),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            readiness.capped_to(Duration::from_secs(600)).budget(),
+            Duration::from_secs(300),
+            "a longer remaining lifetime leaves the readiness budget intact"
         );
     }
 }

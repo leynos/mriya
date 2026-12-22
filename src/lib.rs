@@ -75,6 +75,7 @@ pub use janitor::{
 };
 pub use provenance::{
     CacheRecord,
+    CacheSettings,
     CloudInitRecord,
     GitIdentity,
     HostRecord,
@@ -103,6 +104,7 @@ pub use run::{
     PairedArmSchedule,
     PairedOutcome,
     PairedRequest,
+    RequestDeadlineError,
     RunError,
     RunGate,
     RunInputs,
@@ -110,6 +112,7 @@ pub use run::{
     RunRecorder,
     RunStop,
     ScheduledInvocation,
+    request_deadline,
 };
 pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 pub use sync::{

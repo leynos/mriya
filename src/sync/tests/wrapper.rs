@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rstest::rstest;
+
 use crate::sync::{
     WRAPPER_TIMEOUT_EXIT_STATUS,
     WrapperChannel,
@@ -46,51 +48,24 @@ fn run_wrapped(command: &str, budget: Duration) -> (Option<i32>, String, Wrapper
     run_channel(&wrapper_channel(command, deadline))
 }
 
-/// A workload that exits with a status of its own keeps that status.
-#[test]
-fn a_failing_workload_keeps_its_own_status() {
-    let (status, stderr, outcome) = run_wrapped("exit 3", Duration::from_secs(30));
-
-    assert_eq!(status, Some(3));
-    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
-    assert!(!stderr.contains("lifetime exceeded"), "{stderr}");
-}
-
-/// A workload that chooses the wrapper's dead status is not misreported.
-#[test]
-fn a_workload_exit_of_124_is_not_a_deadline_stop() {
-    let (status, _stderr, outcome) = run_wrapped("exit 124", Duration::from_secs(30));
-
-    assert_eq!(status, Some(124));
-    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
-}
-
-/// A workload that exits with the wrapper's sentinel status is its own failure.
-#[test]
-fn a_workload_exit_of_the_sentinel_status_is_not_a_deadline_stop() {
-    let (status, _stderr, outcome) = run_wrapped(
-        &format!("exit {WRAPPER_TIMEOUT_EXIT_STATUS}"),
-        Duration::from_secs(30),
-    );
-
-    assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
-    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
-}
-
-/// A workload that exits with the wrapper's failure status is its own result.
+/// A workload's own exit status is reported verbatim and never misclassified.
 ///
-/// The status alone cannot identify the wrapper's exit path, so an ordinary
-/// workload keeps it; only the marker line reports a wrapper failure.
-#[test]
-fn a_workload_exit_of_the_failure_status_is_not_a_wrapper_failure() {
-    let (status, stderr, outcome) = run_wrapped(
-        &format!("exit {WRAPPER_FAILURE_EXIT_STATUS}"),
-        Duration::from_secs(30),
-    );
+/// The status alone cannot identify the wrapper's exit path, so ordinary
+/// workloads keep 0, an arbitrary failure, `timeout`'s 124, the wrapper's
+/// sentinel and the wrapper's failure status alike. Only a whole nonce marker
+/// line reports a wrapper outcome.
+#[rstest]
+#[case::zero(0)]
+#[case::failing(3)]
+#[case::timeout_status(124)]
+#[case::sentinel_status(WRAPPER_TIMEOUT_EXIT_STATUS)]
+#[case::failure_status(WRAPPER_FAILURE_EXIT_STATUS)]
+fn a_workload_exit_status_is_reported_verbatim(#[case] code: i32) {
+    let (status, stderr, outcome) = run_wrapped(&format!("exit {code}"), Duration::from_secs(30));
 
-    assert_eq!(status, Some(WRAPPER_FAILURE_EXIT_STATUS));
-    assert!(!stderr.contains("mriya: "), "{stderr}");
+    assert_eq!(status, Some(code));
     assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
+    assert!(!stderr.contains("mriya: "), "{stderr}");
 }
 
 /// A workload cannot spoof the deadline marker, because it does not know the
@@ -127,28 +102,73 @@ fn an_overrunning_workload_reports_the_wrapper_sentinel() {
     assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
 }
 
+/// Returns a command whose TERM-ignoring descendant records its own start and
+/// writes `survivor` after one second, with both paths shell-quoted.
+fn descendant_command(started: &std::path::Path, survivor: &std::path::Path) -> String {
+    let escaped_started = shell_escape::unix::escape(
+        started
+            .to_str()
+            .expect("the started marker path is UTF-8")
+            .into(),
+    );
+    let escaped_survivor = shell_escape::unix::escape(
+        survivor
+            .to_str()
+            .expect("the survivor marker path is UTF-8")
+            .into(),
+    );
+    format!(
+        concat!(
+            "sh -c 'trap \"\" TERM; echo started > \"$1\"; sleep 1; ",
+            "echo survived > \"$2\"' sh {started} {survivor} & wait"
+        ),
+        started = escaped_started,
+        survivor = escaped_survivor
+    )
+}
+
 /// A TERM-ignoring descendant is still stopped at the deadline.
 ///
-/// The descendant writes a marker only after the budget has passed. If the
-/// wrapper stopped just the workload shell, the descendant would outlive it
-/// and the marker would appear.
+/// The descendant records that it started before the budget expires and
+/// writes `survivor` only after the budget has passed. The no-timeout control
+/// proves the same command can write both markers, so the timeout case fails
+/// only if the descendant actually survived the deadline.
 #[test]
 fn the_deadline_stops_a_term_ignoring_descendant() {
     let marker_dir = tempfile::TempDir::new().expect("a temporary directory");
-    let marker = marker_dir.path().join("survivor");
-    let command = format!(
-        "sh -c 'trap \"\" TERM; sleep 1; echo survived > {}' & wait",
-        marker.display()
-    );
+    let started = marker_dir.path().join("started");
+    let survivor = marker_dir.path().join("survivor");
+    let command = descendant_command(&started, &survivor);
 
-    let (status, _stderr, outcome) = run_wrapped(&command, Duration::from_millis(300));
+    let (status, _, outcome) = run_wrapped(&command, Duration::from_millis(500));
 
     assert_eq!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
     assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
+    assert!(
+        started.exists(),
+        "the descendant must start before the deadline to exercise cleanup"
+    );
     std::thread::sleep(Duration::from_millis(1500));
     assert!(
-        !marker.exists(),
+        !survivor.exists(),
         "a descendant that ignored TERM survived the deadline"
+    );
+
+    let control_dir = tempfile::TempDir::new().expect("a temporary directory");
+    let control_started = control_dir.path().join("started");
+    let control_survivor = control_dir.path().join("survivor");
+    let control = descendant_command(&control_started, &control_survivor);
+    let (control_status, _, control_outcome) = run_wrapped(&control, Duration::from_secs(30));
+
+    assert_eq!(
+        control_status,
+        Some(0),
+        "the control descendant should finish normally"
+    );
+    assert_eq!(control_outcome, WrapperOutcome::WorkloadFinished);
+    assert!(
+        control_started.exists() && control_survivor.exists(),
+        "without a deadline the descendant must write both markers"
     );
 }
 
@@ -169,15 +189,6 @@ fn a_missing_timeout_binary_is_a_wrapper_failure() {
 
     assert_eq!(outcome, WrapperOutcome::WrapperFailed);
     assert_ne!(status, Some(WRAPPER_TIMEOUT_EXIT_STATUS));
-}
-
-/// A successful workload reports zero.
-#[test]
-fn a_successful_workload_reports_zero() {
-    let (status, _stderr, outcome) = run_wrapped("true", Duration::from_secs(30));
-
-    assert_eq!(status, Some(0));
-    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
 }
 
 /// An unbounded command has no markers and must never be a wrapper failure.

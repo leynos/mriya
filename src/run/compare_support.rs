@@ -3,10 +3,7 @@
 //! The ordering and schedule live in their own modules; these are the small
 //! pure or recording helpers the orchestration calls.
 
-use std::{
-    io::Write as _,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
+use std::{io::Write as _, time::Instant};
 
 use super::{PairedArm, PairedOutcome, RunError, RunRecorder, RunStop, ScheduledInvocation};
 use crate::{
@@ -142,7 +139,7 @@ pub(super) fn record_stop_without_instance(
 }
 
 /// Rejects a comparison that does not have exactly two distinct named arms.
-pub(super) fn validate_arms<E>(arms: &[PairedArm], pairs: u32) -> Result<(), RunError<E>>
+pub(super) fn validate_arms<E>(arm_names: &[&str], pairs: u32) -> Result<(), RunError<E>>
 where
     E: std::error::Error + 'static,
 {
@@ -151,28 +148,25 @@ where
             message: format!("at least five alternating pairs are required, got {pairs}"),
         });
     }
-    if arms.len() != 2 {
+    if arm_names.len() != 2 {
         return Err(RunError::InvalidCompare {
-            message: format!("exactly two arms are required, got {}", arms.len()),
+            message: format!("exactly two arms are required, got {}", arm_names.len()),
         });
     }
-    let mut names = Vec::with_capacity(2);
-    for arm in arms {
-        if !is_safe_arm_name(&arm.name) {
+    for name in arm_names {
+        if !is_safe_arm_name(name) {
             return Err(RunError::InvalidCompare {
                 message: format!(
-                    "arm name `{}` must contain only ASCII letters, digits, '-' or '_'",
-                    arm.name
+                    "arm name `{name}` must contain only ASCII letters, digits, '-' or '_'"
                 ),
             });
         }
-        names.push(arm.name.as_str());
     }
-    if names.first() == names.get(1) {
+    if arm_names.first() == arm_names.get(1) {
         return Err(RunError::InvalidCompare {
             message: format!(
                 "arm names must be unique, got `{}` twice",
-                names.first().copied().unwrap_or_default()
+                arm_names.first().copied().unwrap_or_default()
             ),
         });
     }
@@ -194,7 +188,7 @@ fn is_safe_arm_name(name: &str) -> bool {
 pub(super) fn validate_arm_destinations<E>(
     config: &crate::sync::SyncConfig,
     request: &InstanceRequest,
-    arms: &[PairedArm],
+    arm_names: &[&str],
 ) -> Result<(), RunError<E>>
 where
     E: std::error::Error + 'static,
@@ -204,8 +198,8 @@ where
     }
     let mount = camino::Utf8Path::new(&config.volume_mount_path);
     let remote = camino::Utf8Path::new(&config.remote_path);
-    for arm in arms {
-        let destination = remote.join(&arm.name);
+    for arm in arm_names {
+        let destination = remote.join(arm);
         if paths_overlap(mount, &destination) {
             return Err(RunError::InvalidCompare {
                 message: format!(
@@ -213,7 +207,7 @@ where
                         "arm `{arm}` would transfer to {destination}, which overlaps the cache ",
                         "mount {mount}; choose a remote path outside the mount"
                     ),
-                    arm = arm.name,
+                    arm = arm,
                     destination = destination,
                     mount = mount
                 ),
@@ -252,29 +246,17 @@ where
     Ok(())
 }
 
-/// Converts the request's absolute expiry into a monotonic deadline.
+/// Returns the earlier of the gate and request deadlines, when either exists.
 ///
-/// # Errors
-///
-/// Returns the clock failure's text when the system clock predates the Unix
-/// epoch. A caller must treat that as expired rather than as no bound.
-pub(super) fn request_deadline(request: &InstanceRequest) -> Result<Option<Instant>, String> {
-    let Some(expires_at) = request.expires_at_unix_seconds else {
-        return Ok(None);
-    };
-    let expires = Duration::from_secs(expires_at);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|err| format!("the system clock is unavailable: {err}"))?;
-    if expires <= now {
-        // A declaration that is already past must read as expired, not be
-        // rounded up into a fresh one-second budget.
-        return Ok(Instant::now().checked_sub(Duration::from_secs(1)));
-    }
-    let remaining = expires
-        .checked_sub(now)
-        .ok_or_else(|| String::from("the declared lifetime cannot be represented as a duration"))?;
-    Ok(Instant::now().checked_add(remaining))
+/// The gate carries the configured or signalled bound while the request
+/// carries the operator's declared expiry. An invocation must honour both, so
+/// taking the earlier bound prevents a later gate deadline from letting a
+/// workload run past the request expiry (or vice versa).
+pub(super) fn earliest_deadline(
+    gate_deadline: Option<Instant>,
+    request_deadline: Option<Instant>,
+) -> Option<Instant> {
+    gate_deadline.into_iter().chain(request_deadline).min()
 }
 
 /// Prints an attributable header for one invocation.
@@ -289,79 +271,5 @@ pub(super) fn announce(invocation: ScheduledInvocation, arm: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Destination-overlap rules for paired arms.
-
-    use camino::Utf8Path;
-    use rstest::rstest;
-
-    use super::{authenticated_outcome, paths_overlap};
-    use crate::sync::{RemoteCommandOutput, WrapperChannel, WrapperOutcome};
-
-    /// Builds a remote result and the channel that produced it.
-    fn classify(code: Option<i32>, stderr: &str, wrapper: WrapperOutcome) -> WrapperOutcome {
-        let output = RemoteCommandOutput {
-            exit_code: code,
-            stdout: String::new(),
-            stderr: stderr.to_owned(),
-            wrapper,
-        };
-        let channel = WrapperChannel {
-            command: String::new(),
-            deadline_marker: String::from("deadline-nonce"),
-            failure_marker: String::from("failure-nonce"),
-        };
-        authenticated_outcome(&output, &channel)
-    }
-
-    #[rstest]
-    #[case::deadline_marker(
-        Some(251),
-        "deadline-nonce",
-        WrapperOutcome::WorkloadFinished,
-        WrapperOutcome::DeadlineExceeded
-    )]
-    #[case::failure_marker(
-        Some(252),
-        "failure-nonce",
-        WrapperOutcome::WorkloadFinished,
-        WrapperOutcome::WrapperFailed
-    )]
-    #[case::workload_sentinel_without_marker(
-        Some(251),
-        "",
-        WrapperOutcome::WorkloadFinished,
-        WrapperOutcome::WorkloadFinished
-    )]
-    #[case::syncer_wrapper_wins(
-        Some(251),
-        "",
-        WrapperOutcome::DeadlineExceeded,
-        WrapperOutcome::DeadlineExceeded
-    )]
-    fn classification_uses_the_authenticated_wrapper(
-        #[case] code: Option<i32>,
-        #[case] stderr: &str,
-        #[case] wrapper: WrapperOutcome,
-        #[case] expected: WrapperOutcome,
-    ) {
-        assert_eq!(classify(code, stderr, wrapper), expected);
-    }
-
-    #[rstest]
-    #[case::same("/mriya", "/mriya", true)]
-    #[case::arm_below_mount("/mriya", "/mriya/cargo", true)]
-    #[case::mount_below_arm("/mriya/cargo", "/mriya", true)]
-    #[case::sibling("/mriya", "/work", false)]
-    #[case::shared_prefix("/mriya", "/mriya-other", false)]
-    fn overlap_is_component_wise(
-        #[case] first: &str,
-        #[case] second: &str,
-        #[case] expected: bool,
-    ) {
-        assert_eq!(
-            paths_overlap(Utf8Path::new(first), Utf8Path::new(second)),
-            expected
-        );
-    }
-}
+#[path = "compare_support_tests.rs"]
+mod tests;

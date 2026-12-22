@@ -38,7 +38,7 @@ pub(crate) fn build_remote_command_with_env(
     remote_command: &str,
 ) -> String {
     let escaped_path = escape(cd_operand(config.remote_path.as_str()).into());
-    let environment_preamble = environment.map_or_else(String::new, SourceEnvironment::exports);
+    let environment_preamble = environment.map_or_else(String::new, source_exports);
     let cache_preamble = cache_routing_preamble(config, None);
     format!("{environment_preamble}{cache_preamble}cd {escaped_path} && {remote_command}")
 }
@@ -80,13 +80,65 @@ pub(crate) struct ArmCommand<'a> {
 pub(crate) fn build_arm_command(config: &SyncConfig, command: ArmCommand<'_>) -> String {
     let escaped_dir = escape(cd_operand(command.arm_dir.as_str()).into());
     let cache_preamble = cache_routing_preamble(config, Some(command.target_dir.as_str()));
-    let environment_preamble = command
-        .environment
-        .map_or_else(String::new, SourceEnvironment::exports);
+    let environment_preamble = command.environment.map_or_else(String::new, source_exports);
     format!(
         "{environment_preamble}{cache_preamble}cd {escaped_dir} && {remote}",
         remote = command.remote_command
     )
+}
+
+/// Renders the three `MRIYA_SOURCE_*` exports for a remote shell command.
+///
+/// Every value is shell-escaped. All three variables are always exported, so
+/// a build script can test for emptiness rather than for a missing variable.
+/// The domain type carries the facts; the shell syntax belongs here in the
+/// sync adapter.
+pub(crate) fn source_exports(environment: &SourceEnvironment) -> String {
+    let commit = environment.commit.as_deref().unwrap_or_default();
+    let dirty = match environment.dirty {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown",
+    };
+    format!(
+        "export MRIYA_SOURCE_COMMIT={commit}; export MRIYA_SOURCE_DIRTY={dirty}; \
+         export MRIYA_SOURCE_DIGEST={digest}; ",
+        commit = escape(commit.into()),
+        digest = escape(environment.tree_digest.as_str().into()),
+    )
+}
+
+/// Builds the command that creates the per-arm Cargo target directories.
+///
+/// Returns `None` when cache routing is disabled. The directories live under a
+/// root-owned mount, so the command uses `sudo` and tolerates failure the same
+/// way the shared cache subdirectories do.
+pub(crate) fn arm_targets_command(config: &SyncConfig, arm_names: &[&str]) -> Option<String> {
+    if !config.route_build_caches {
+        return None;
+    }
+    let mount = escape(config.volume_mount_path.as_str().into());
+    let user = escape(config.ssh_user.as_str().into());
+    let targets = arm_names
+        .iter()
+        .map(|name| {
+            let path = Utf8Path::new(&config.volume_mount_path)
+                .join("target")
+                .join(name);
+            escape(path.as_str().into()).into_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(format!(
+        concat!(
+            "if mountpoint -q {mount} 2>/dev/null; then ",
+            "sudo mkdir -p {targets} 2>/dev/null && ",
+            "sudo chown {user} {targets} 2>/dev/null || true; fi"
+        ),
+        mount = mount,
+        targets = targets,
+        user = user
+    ))
 }
 
 /// Builds a shell prefix that exports build cache locations under the
@@ -207,4 +259,62 @@ pub fn create_cache_directories_command(mount_path: &str) -> String {
         })
         .collect();
     format!("sudo mkdir -p {} 2>/dev/null || true", paths.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Rendering the staged source's `MRIYA_SOURCE_*` exports.
+
+    use super::source_exports;
+    use crate::provenance::SourceEnvironment;
+
+    fn environment(commit: Option<&str>, dirty: Option<bool>, digest: &str) -> SourceEnvironment {
+        SourceEnvironment {
+            commit: commit.map(str::to_owned),
+            dirty,
+            tree_digest: digest.to_owned(),
+        }
+    }
+
+    #[test]
+    fn all_three_values_are_exported_with_shell_escaping() {
+        let exports = source_exports(&environment(Some("abc'123"), Some(true), "sha256:abc"));
+
+        assert!(
+            exports.contains("export MRIYA_SOURCE_COMMIT='abc'\\''123'"),
+            "{exports}"
+        );
+        assert!(
+            exports.contains("export MRIYA_SOURCE_DIRTY=true"),
+            "{exports}"
+        );
+        assert!(
+            exports.contains("export MRIYA_SOURCE_DIGEST='sha256:abc'"),
+            "{exports}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_working_tree_exports_an_empty_commit_and_unknown_dirty() {
+        let exports = source_exports(&environment(None, None, "sha256:abc"));
+
+        assert!(
+            exports.contains("export MRIYA_SOURCE_COMMIT=''"),
+            "{exports}"
+        );
+        assert!(
+            exports.contains("export MRIYA_SOURCE_DIRTY=unknown"),
+            "{exports}"
+        );
+    }
+
+    #[test]
+    fn a_clean_working_tree_exports_false_dirty_state() {
+        let exports = source_exports(&environment(Some("abc123"), Some(false), "sha256:abc"));
+
+        assert!(
+            exports.contains("export MRIYA_SOURCE_DIRTY=false"),
+            "{exports}"
+        );
+    }
 }

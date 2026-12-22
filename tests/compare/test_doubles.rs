@@ -24,7 +24,7 @@ use mriya::{
     VolumeHandle,
     VolumeRequest,
     backend::BackendFuture,
-    sync::{CommandOutput, CommandRunner, SyncError},
+    sync::{CommandOutput, CommandRunner, SyncError, WrapperOutcome},
     test_support::CommandInvocation,
 };
 use thiserror::Error;
@@ -179,6 +179,8 @@ pub struct RecordingRunner {
     fail_sync: Rc<RefCell<bool>>,
     /// Cancel after this many workload invocations, when set.
     cancel_after_workload: Rc<RefCell<Option<(usize, mriya::Cancellation)>>>,
+    /// Scripted wrapper outcome at one workload invocation.
+    wrapper_outcome_at: Rc<RefCell<Option<(usize, WrapperOutcome)>>>,
 }
 
 impl RecordingRunner {
@@ -206,6 +208,16 @@ impl RecordingRunner {
     /// Cancels `cancellation` after the `at`-th workload invocation.
     pub fn cancel_after_workload(&self, at: usize, cancellation: mriya::Cancellation) {
         *self.cancel_after_workload.borrow_mut() = Some((at, cancellation));
+    }
+
+    /// Makes the `at`-th workload invocation report `outcome` through its
+    /// wrapper markers, refusing the start while an outcome is already armed.
+    pub fn wrapper_outcome_at(&self, at: usize, outcome: WrapperOutcome) {
+        assert!(
+            self.wrapper_outcome_at.borrow().is_none(),
+            "a wrapper outcome is already scripted"
+        );
+        *self.wrapper_outcome_at.borrow_mut() = Some((at, outcome));
     }
 
     /// Returns every invocation recorded so far.
@@ -289,12 +301,61 @@ impl RecordingRunner {
             flag.cancel();
         }
 
+        if let Some(output) = self.scripted_wrapper_outcome(position, args) {
+            return Some(output);
+        }
+
         let scripted = *self.fail_workload_at.borrow();
         let (at, code) = scripted?;
         (position == at).then(|| CommandOutput {
             code: Some(code),
             stdout: String::new(),
             stderr: String::new(),
+        })
+    }
+
+    /// Returns the marker line embedded in `payload` for `prefix`.
+    ///
+    /// The wrapper embeds its freshly generated nonce markers in the command
+    /// it sends, so the double reads back the same marker the call will
+    /// authenticate.
+    fn marker_in_payload(payload: &str, prefix: &str) -> String {
+        let start = payload.find(prefix).unwrap_or(payload.len()) + prefix.len();
+        let tail = payload.get(start.min(payload.len())..).unwrap_or_default();
+        let end = tail
+            .find(|character: char| {
+                character == '\'' || character == '\n' || character.is_whitespace()
+            })
+            .unwrap_or(tail.len());
+        format!("{prefix}{}", tail.get(..end).unwrap_or_default())
+    }
+
+    /// Returns the wrapper scripted for `position`, when one applies.
+    fn scripted_wrapper_outcome(
+        &self,
+        position: usize,
+        args: &[OsString],
+    ) -> Option<CommandOutput> {
+        let (at, outcome) = (*self.wrapper_outcome_at.borrow())?;
+        if position != at {
+            return None;
+        }
+        let payload = args.last()?.to_string_lossy().into_owned();
+        let (code, marker) = match outcome {
+            WrapperOutcome::DeadlineExceeded => (
+                Some(251),
+                Self::marker_in_payload(&payload, "mriya: command lifetime exceeded "),
+            ),
+            WrapperOutcome::WrapperFailed => (
+                Some(252),
+                Self::marker_in_payload(&payload, "mriya: deadline wrapper failed "),
+            ),
+            WrapperOutcome::WorkloadFinished => return None,
+        };
+        Some(CommandOutput {
+            code,
+            stdout: String::new(),
+            stderr: marker,
         })
     }
 }

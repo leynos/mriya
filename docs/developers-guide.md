@@ -564,10 +564,13 @@ boundary exists, rather than restating that map.
   rather than from configuration, which is what lets one sweep remove a server
   and a volume that report different zones.
 
-- Run orchestration is driven by `RunInputs`: `RunOrchestrator::execute` and
-  `execute_observed` take `&RunInputs`, and `RunInputs.staged` selects exact
-  (checksum) transfer for a staged tree. An unstaged working tree keeps the
-  ordinary `.gitignore` filter, so an ignored file is never sent.
+- Run orchestration is driven by `RunInputs` (`src/run/execution.rs`):
+  `execute_inputs`, `execute_observed_inputs` and `execute_recorded` take
+  `&RunInputs`, while `execute` and `execute_observed` take the request, source
+  and remote command separately and wrap them in `RunInputs`.
+  `RunInputs.staged` selects exact (checksum) transfer for a staged tree. An
+  unstaged working tree keeps the ordinary `.gitignore` filter, so an ignored
+  file is never sent.
 
 - `src/init/request.rs` holds `InitRequest`, the value that describes a
   volume preparation, and `VolumeIdSource`, the required statement of where the
@@ -754,6 +757,43 @@ boundary exists, rather than restating that map.
   instance when that detach cannot be confirmed, while a completed workload is
   destroyed without a detach. A teardown failure after completed work carries
   the workload in `RunError::Teardown`, so the remote status remains visible.
+
+- The guest wrapper protocol lives in `src/sync/remote_command/mod.rs`:
+  `WrapperChannel` builds a bounded command and carries the two per-call nonce
+  markers, and `classify` maps the exit status and captured stderr to
+  `WrapperOutcome`. A marker counts only as an exact whole line matching the
+  nonce this call generated; a workload that echoes its arguments cannot
+  impersonate a stop. The failure marker wins at any status, the deadline
+  marker only at `WRAPPER_TIMEOUT_EXIT_STATUS` (251), and the wrapper reports
+  252 when it could not run the workload. The rule for a new bounded call is to
+  classify through `WrapperChannel`, never by matching a status or marker text
+  itself. The reason is that exit statuses are workload-chosen, so only the
+  nonce is trustworthy. See the [repository layout](repository-layout.md) for
+  the modules that own the builders and the runner.
+
+- The stop gate and the clock are seams. `Cancellation` is a shared flag the
+  orchestrator reads through `RunGate` (`src/run/gate.rs`); `RunGate::stop`
+  reports `Expired` or `Interrupted` once and every phase checks it between
+  steps, so a stop cannot be mistaken for a failure or be lost between steps.
+  Manifest timestamps and expiry decisions come from the injected `Clock` trait
+  (`src/provenance/clock.rs`); new timestamped records and deadline conversions
+  take a `&dyn Clock` rather than reading the system clock, so tests can fix
+  time and expiry classification stays deterministic. A clock that cannot be
+  read fails closed as expired rather than removing the bound. The request's
+  absolute expiry is converted to a monotonic deadline in one place,
+  `request_deadline` (`src/run/deadline.rs`), which the CLI and the comparison
+  both call.
+
+- `ManifestWriter` (`src/provenance/writer.rs`) is the only boundary that
+  writes a manifest: it writes the document to a private temporary file
+  (`0600`) and renames it into place, syncing the directory. Callers own the
+  path and the manifest value but never write the file directly, so a crash
+  cannot leave a partial or world-readable provenance record. The writer is
+  also the single place that creates run identifiers.
+
+- The developer guide defers per-file ownership to the
+  [repository layout](repository-layout.md); the rules above say what a change
+  must preserve.
 
 - `mriya init` keeps its `mkfs.ext4` failure messages beside the format step,
   because `write_error` prints only the outermost `Display` and no cause chain,

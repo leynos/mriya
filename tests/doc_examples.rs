@@ -203,7 +203,20 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Checks the bounded-lifetime example sets the root-level key to 60.
+/// The documented Scaleway defaults, so a one-key fragment can be merged.
+fn scaleway_defaults() -> serde_json::Value {
+    serde_json::json!({
+        "secret_key": "secret",
+        "default_project_id": "project",
+        "default_zone": "fr-par-1",
+        "default_instance_type": "DEV1-S",
+        "default_image": "Ubuntu 24.04 Noble Numbat",
+        "default_architecture": "x86_64",
+        "max_lifetime_minutes": 120,
+    })
+}
+
+/// Checks the bounded-lifetime example through the real configuration loader.
 ///
 /// Kept out of the main test so the shared checklist stays under the line
 /// limit and the two `layer` bindings are not mistaken for one another.
@@ -214,14 +227,21 @@ fn check_lifetime_example(examples: &[Example]) -> anyhow::Result<()> {
         "the lifetime example should be TOML, got {:?}",
         lifetime.language
     );
-    let settings: serde_json::Value = ortho_config::toml::from_str(&lifetime.body)
+    let layer: serde_json::Value = ortho_config::toml::from_str(&lifetime.body)
         .context("the lifetime example should parse as TOML")?;
+    let mut composer = MergeComposer::new();
+    composer.push_defaults(scaleway_defaults());
+    composer.push_file(layer, None);
+    let config = ScalewayConfig::merge_from_layers(composer.layers())
+        .context("the lifetime fragment should merge over the Scaleway defaults")?;
     ensure!(
-        settings
-            .get("max_lifetime_minutes")
-            .and_then(serde_json::Value::as_u64)
-            == Some(60),
-        "the example should set the root-level max_lifetime_minutes to 60: {settings:?}"
+        config.max_lifetime_minutes == 60,
+        "the example should set the root-level max_lifetime_minutes to 60, got {}",
+        config.max_lifetime_minutes
+    );
+    ensure!(
+        config.validate().is_ok(),
+        "the documented lifetime should validate"
     );
     Ok(())
 }

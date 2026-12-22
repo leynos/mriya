@@ -98,8 +98,10 @@ needs. The rest of this section records the resulting ownership.
 
 - `src/run/gate.rs` owns `Cancellation`, `RunGate`, and `RunStop`, the
   declared-lifetime and signal gate checked between lifecycle steps.
-  `src/run/record.rs` writes run facts into the manifest, and
-  `src/run/schedule.rs` is the pure alternating arm schedule.
+  `src/run/deadline.rs` converts a request's absolute expiry into a monotonic
+  deadline through the injected clock. `src/run/record.rs` writes run facts
+  into the manifest, and `src/run/schedule.rs` is the pure alternating arm
+  schedule.
 
 - `src/run/lifecycle.rs` owns the provisioned lifetime — allocation, work, and
   teardown — including the split deadlines a benchmark needs.
@@ -110,7 +112,7 @@ needs. The rest of this section records the resulting ownership.
   `src/run/builder.rs` orchestrator construction, and `src/run/observation.rs`
   the observer seam.
 
-- `src/run/error.rs` holds `RunError`, the shared failure vocabulary.
+- `src/run/error/mod.rs` holds `RunError`, the shared failure vocabulary.
   `src/run/mount/` owns cache mounting: `mod.rs` mounts and observes the phase,
   and `classification.rs` translates the sync adapter's typed outcome.
   `src/run/execution.rs` and the phase helpers never match a raw SSH status.
@@ -133,8 +135,9 @@ needs. The rest of this section records the resulting ownership.
 
 - `src/sync/remote_command/mod.rs` owns the bounded wrapper channel and the
   classification of its output. `src/sync/remote_command/build.rs` builds the
-  remote command strings and the cache-routing preamble, including the rewrite
-  of a remote status 255 to 1.
+  remote command strings, the cache-routing preamble, the per-arm target
+  creation command and the `MRIYA_SOURCE_*` exports, including the rewrite of a
+  remote status 255 to 1.
 
 - `src/sync/types/mod.rs` owns the destination and output values and defines
   the `CommandRunner` port. `SyncDestination` names a remote user, host, port
@@ -142,9 +145,9 @@ needs. The rest of this section records the resulting ownership.
   `CommandOutput` carry an optional exit code, stdout, and stderr.
 
 - `src/sync/types/deadline.rs` owns spawning, bounding, and stopping one
-  child. `src/sync/types/streaming.rs` owns the stdout/stderr forwarders and
-  their bounded joins, `src/sync/types/waiter.rs` owns the waiter thread that
-  observes completion and carries out a requested stop, and
+  child. `src/sync/types/streaming/mod.rs` owns the stdout/stderr forwarders
+  and their bounded joins, `src/sync/types/waiter.rs` owns the waiter thread
+  that observes completion and carries out a requested stop, and
   `src/sync/types/deadline_policy.rs` owns the stream policy and deadline
   arithmetic. Keeping them apart lets each file stay inside the module line
   limit and keeps the process-group invariant next to the code that relies on
@@ -166,8 +169,10 @@ needs. The rest of this section records the resulting ownership.
 freezes a working tree, `ref_stage.rs` materializes a committed ref,
 `digest.rs` computes the canonical tree digest, and `walk.rs` performs the
 canonical walk that feeds it. `path.rs` keeps tree paths losslessly, `git.rs`
-reads Git identity, `source_env.rs` defines the variables exported into the
-remote shell, and `request_record.rs` records the submitted request.
+reads Git identity, `source_env.rs` holds the source facts the sync adapter
+renders into the remote shell, `request_record.rs` records the submitted
+request, and `cache.rs` holds the cache facts recorded for it. `clock.rs`
+defines the injectable wall clock that timestamps and expiry decisions read.
 `manifest.rs` defines the versioned schema, and `writer.rs` writes it
 atomically with owner-only permissions. `error.rs` holds the module's error
 type, and `tests/` holds its fixtures and test modules.

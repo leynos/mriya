@@ -14,6 +14,7 @@ mod compare_invocation;
 mod compare_prepare;
 mod compare_support;
 mod compare_teardown;
+mod deadline;
 mod error;
 mod execution;
 mod gate;
@@ -32,6 +33,7 @@ mod teardown_note;
 mod types;
 
 pub use compare::{PairedArm, PairedOutcome, PairedRequest};
+pub use deadline::{RequestDeadlineError, request_deadline};
 pub use error::RunError;
 pub use gate::{Cancellation, RunGate, RunStop};
 pub use host::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};

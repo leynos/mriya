@@ -354,3 +354,23 @@ fn classify_transfer(rsync_bin: &str, output: &CommandOutput) -> Result<(), Sync
         stderr: output.stderr.clone(),
     })
 }
+
+impl<R: CommandRunner> crate::provenance::SourceSyncer for Syncer<R> {
+    fn probe_git(&self, source: &Utf8Path) -> crate::provenance::GitProbe {
+        crate::provenance::probe_git_identity(self.runner(), source)
+    }
+
+    fn copy_tree(
+        &self,
+        source: &Utf8Path,
+        destination: &Utf8Path,
+    ) -> Result<(), crate::provenance::ProvenanceError> {
+        self.sync(
+            source,
+            &SyncDestination::Local {
+                path: destination.to_path_buf(),
+            },
+        )
+        .map_err(crate::provenance::ProvenanceError::Sync)
+    }
+}

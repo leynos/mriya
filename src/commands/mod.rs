@@ -4,7 +4,7 @@
 //! manifest-writing helpers shared by `run` and `compare` live here so the two
 //! commands cannot drift apart.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use camino::Utf8PathBuf;
 use mriya::{
@@ -39,8 +39,9 @@ pub(crate) fn build_syncer(
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     // Every run and comparison carries an expiry, but a library-style request
     // without one still gets a generous bound rather than an unbounded child.
-    let deadline =
-        request_deadline(request)?.unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
+    let deadline = mriya::request_deadline(request, &mriya::provenance::SYSTEM_CLOCK)
+        .map_err(|err| CliError::Config(err.to_string()))?
+        .unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
     // Interactive SSH may read the terminal for a passphrase, so it must stay
     // in the foreground process group. Batch mode keeps full descendant
     // cleanup under the deadline.
@@ -81,37 +82,6 @@ pub(crate) const fn staging_status(error: &mriya::provenance::ProvenanceError) -
         }) => RunStatus::Expired,
         _ => RunStatus::Failed,
     }
-}
-
-/// Converts the request's absolute expiry into a monotonic deadline.
-///
-/// A request without an expiry, such as an `init` helper instance, is not
-/// bounded here. A system clock that cannot be read is a visible error rather
-/// than an absent bound: silently returning `None` would remove the lifetime
-/// the operator asked for.
-///
-/// # Errors
-///
-/// Returns [`CliError::Config`] when the system clock predates the Unix epoch.
-pub(crate) fn request_deadline(request: &InstanceRequest) -> Result<Option<Instant>, CliError> {
-    let Some(expires_at) = request.expires_at_unix_seconds else {
-        return Ok(None);
-    };
-    let expires = Duration::from_secs(expires_at);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|err| CliError::Config(format!("the system clock is unavailable: {err}")))?;
-    if expires <= now {
-        // A declaration that is already past must read as expired, not be
-        // rounded up into a fresh one-second budget.
-        return Ok(Instant::now().checked_sub(Duration::from_secs(1)));
-    }
-    let remaining = expires.checked_sub(now).ok_or_else(|| {
-        CliError::Config(String::from(
-            "the declared lifetime cannot be represented as a duration",
-        ))
-    })?;
-    Ok(Instant::now().checked_add(remaining))
 }
 
 /// Builds the Scaleway backend and its default instance request, then
@@ -159,7 +129,12 @@ pub(crate) fn build_backend_and_request_with(
         .map_err(|err| CliError::Backend(err.to_string()))?;
     apply_instance_overrides_with(&mut request, overrides, env)?;
     let minutes = max_lifetime_minutes(scaleway_config, overrides.max_lifetime_minutes)?;
-    apply_expiry(&mut request, minutes)?;
+    apply_expiry(
+        &mut request,
+        minutes,
+        &mriya::provenance::SYSTEM_CLOCK,
+        mriya::provenance::run_id(),
+    )?;
     Ok((backend, request))
 }
 
@@ -188,16 +163,22 @@ pub(crate) fn max_lifetime_minutes(
 /// The identifier is created before provisioning so the create request can
 /// carry it. The request's expiry is the deadline the local command gate
 /// enforces; `ScalewayBackend` adds a fixed grace period when it writes the
-/// provider tag, so a sweep cannot race the process's own teardown.
+/// provider tag, so a sweep cannot race the process's own teardown. The clock
+/// and identifier are supplied so a test fixes both values exactly.
+///
 /// # Errors
 ///
-/// Returns [`CliError::Config`] when the system clock predates the Unix epoch.
-pub(crate) fn apply_expiry(request: &mut InstanceRequest, minutes: u32) -> Result<(), CliError> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|err| CliError::Config(format!("the system clock is unavailable: {err}")))?
-        .as_secs();
-    apply_expiry_at(request, minutes, now);
+/// Returns [`CliError::Config`] when the clock cannot be read.
+pub(crate) fn apply_expiry(
+    request: &mut InstanceRequest,
+    minutes: u32,
+    clock: &dyn mriya::provenance::Clock,
+    run_id: String,
+) -> Result<(), CliError> {
+    let now = clock
+        .now_unix_seconds()
+        .map_err(|err| CliError::Config(err.to_string()))?;
+    apply_expiry_at(request, minutes, now, run_id);
     Ok(())
 }
 
@@ -205,9 +186,14 @@ pub(crate) fn apply_expiry(request: &mut InstanceRequest, minutes: u32) -> Resul
 ///
 /// `expires_at_unix_seconds` is the deadline the local process enforces; the
 /// provider tag carries that value plus the adapter's grace period.
-pub(crate) fn apply_expiry_at(request: &mut InstanceRequest, minutes: u32, now_unix: u64) {
+pub(crate) fn apply_expiry_at(
+    request: &mut InstanceRequest,
+    minutes: u32,
+    now_unix: u64,
+    run_id: String,
+) {
     let expires = now_unix.saturating_add(u64::from(minutes).saturating_mul(60));
-    request.run_id = Some(mriya::provenance::run_id());
+    request.run_id = Some(run_id);
     request.expires_at_unix_seconds = Some(expires);
 }
 

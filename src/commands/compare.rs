@@ -64,15 +64,44 @@ fn validated_arms(args: &CompareCommand) -> Result<(u32, Vec<CompareArmSpec>), C
 /// The manifest is written before the error is returned, so a rejected
 /// comparison leaves the failure record the plan promises.
 fn finish_failed_manifest(path: &str, manifest: &mut RunManifest, err: CliError) -> CliError {
-    manifest.set_outcome(
-        mriya::provenance::RunStatus::Failed,
-        None,
-        Some(err.to_string()),
+    manifest.set_outcome_at(
+        mriya::provenance::OutcomeRecord::new(
+            mriya::provenance::RunStatus::Failed,
+            None,
+            Some(err.to_string()),
+        ),
+        mriya::provenance::now_rfc3339(),
     );
     match write_manifest(path, manifest) {
         Ok(()) => err,
         Err(manifest_err) => CliError::Manifest(format!(
             "{err}; additionally, the manifest could not be written: {manifest_err}"
+        )),
+    }
+}
+
+/// Records a staging failure and returns the error to report.
+///
+/// Reading the status from the staging error keeps the manifest outcome and
+/// the returned error in agreement.
+fn finish_staging_failure(
+    path: &str,
+    manifest: &mut RunManifest,
+    err: &mriya::provenance::ProvenanceError,
+) -> CliError {
+    manifest.set_outcome_at(
+        mriya::provenance::OutcomeRecord::new(
+            staging_status(err),
+            None,
+            Some(String::from(STAGING_FAILED_MESSAGE)),
+        ),
+        mriya::provenance::now_rfc3339(),
+    );
+    let cli_err = CliError::Provenance(err.to_string());
+    match write_manifest(path, manifest) {
+        Ok(()) => cli_err,
+        Err(manifest_err) => CliError::Manifest(format!(
+            "{cli_err}; additionally, the manifest could not be written: {manifest_err}"
         )),
     }
 }
@@ -84,17 +113,19 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
     let syncer = build_syncer(&request)?;
     // The manifest exists before the command, arm set and source are
     // validated, so every one of those failures still leaves a record.
-    let mut manifest = RunManifest::new(
+    let mut manifest = RunManifest::new_at(
         request
             .run_id
             .clone()
             .unwrap_or_else(mriya::provenance::run_id),
         ManifestMode::Compare,
         RequestRecord::from_request(&request, |kind| backend.volume_type_name(kind)),
+        mriya::provenance::now_rfc3339(),
     );
+    let cache = syncer.config().cache_settings(request.volume_id.clone());
     RunRecorder::new(&mut manifest, args.command.clone()).record_request(
         &request,
-        syncer.config(),
+        &cache,
         |kind| backend.volume_type_name(kind),
     );
     let (pairs, arm_specs) = match validated_arms(&args) {
@@ -105,17 +136,7 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
     let remote_command = render_remote_command(&args.command);
     let staged = match stage_compare_arms(&arm_specs, &syncer, &repository, &mut manifest) {
         Ok(staged) => staged,
-        Err(err) => {
-            let status = staging_status(&err);
-            manifest.set_outcome(status, None, Some(String::from(STAGING_FAILED_MESSAGE)));
-            let cli_err = CliError::Provenance(err.to_string());
-            return match write_manifest(&args.manifest, &manifest) {
-                Ok(()) => Err(cli_err),
-                Err(manifest_err) => Err(CliError::Manifest(format!(
-                    "{cli_err}; additionally, the manifest could not be written: {manifest_err}"
-                ))),
-            };
-        }
+        Err(err) => return Err(finish_staging_failure(&args.manifest, &mut manifest, &err)),
     };
 
     let cancellation = Cancellation::new();
@@ -228,7 +249,12 @@ mod tests {
             run_id: Some(String::from("run-1")),
             expires_at_unix_seconds: None,
         };
-        RunManifest::new("run-1", ManifestMode::Compare, request)
+        RunManifest::new_at(
+            "run-1",
+            ManifestMode::Compare,
+            request,
+            String::from("2026-01-01T00:00:00Z"),
+        )
     }
 
     /// Queues the nine runner calls one working-tree stage makes.

@@ -20,10 +20,12 @@ use crate::{backend::InstanceNetworking, provenance::HostRecord};
 /// the same facts. Every line is best-effort: a missing file or tool prints an
 /// empty value rather than failing the probe.
 pub const HOST_PROBE_COMMAND: &str = concat!(
-    "printf 'cpu_model=%s\\n' \"$(awk -F: '/^(model name|Hardware)/ {sub(/^[ \\t]+/, \"\", $2); ",
-    "print $2; exit}' /proc/cpuinfo 2>/dev/null || ",
-    "lscpu 2>/dev/null | awk -F: '/^(Model name|Hardware|Vendor ID)/ ",
-    "{sub(/^[ \\t]+/, \"\", $2); print $2; exit}')\"\n",
+    "__mriya_cpu=$(awk -F: '/^(model name|Hardware)/ {sub(/^[ \\t]+/, \"\", $2); ",
+    "print $2; exit}' /proc/cpuinfo 2>/dev/null); ",
+    "[ -n \"$__mriya_cpu\" ] || __mriya_cpu=$(lscpu 2>/dev/null | ",
+    "awk -F: '/^(Model name|Hardware|Vendor ID)/ ",
+    "{sub(/^[ \\t]+/, \"\", $2); print $2; exit}'); ",
+    "printf 'cpu_model=%s\\n' \"$__mriya_cpu\"\n",
     "printf 'cpu_count=%s\\n' \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"\n",
     "printf 'kernel=%s\\n' \"$(uname -r 2>/dev/null)\"\n",
     "printf 'architecture=%s\\n' \"$(uname -m 2>/dev/null)\"\n",
@@ -102,6 +104,13 @@ fn describe_probe_error(err: &crate::sync::SyncError) -> String {
         // part of the run's identity. Keep the OS message and drop the path.
         crate::sync::SyncError::Spawn { message, .. } => {
             format!("the SSH client could not be started: {message}")
+        }
+        // A deadline stop also names the configured `ssh_bin` path, so the
+        // diagnostic keeps the lifetime and stop context without it.
+        crate::sync::SyncError::DeadlineExceeded { stop_note, .. } => {
+            format!(
+                "the SSH client was stopped because the attempt reached its declared lifetime{stop_note}"
+            )
         }
         other => other.to_string(),
     }
@@ -184,7 +193,7 @@ mod tests {
 
     use std::net::{IpAddr, Ipv4Addr};
 
-    use super::{HOST_PROBE_COMMAND, parse_host_probe, probe_host};
+    use super::{HOST_PROBE_COMMAND, describe_probe_error, parse_host_probe, probe_host};
     use crate::{
         backend::InstanceNetworking,
         sync::{SyncConfig, Syncer},
@@ -242,10 +251,61 @@ mod tests {
         ));
 
         assert_eq!(facts.cpu_model.as_deref(), Some("unknown"));
-        assert!(HOST_PROBE_COMMAND.contains("model name|Hardware"));
+    }
+
+    /// Runs the shipped probe lookup against a fixture `cpuinfo` file and an
+    /// `lscpu` shim that prints `lscpu_output`.
+    #[cfg(unix)]
+    fn run_cpu_lookup(cpuinfo: &str, lscpu_output: &str) -> String {
+        use std::io::Write as _;
+
+        use cap_std::{ambient_authority, fs::PermissionsExt as _, fs_utf8::Dir};
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = Dir::open_ambient_dir(
+            camino::Utf8Path::from_path(dir.path()).expect("the fixture path is UTF-8"),
+            ambient_authority(),
+        )
+        .expect("the fixture directory");
+        let cpuinfo_path = dir.path().join("cpuinfo");
+        let mut file = root.create("cpuinfo").expect("the cpuinfo file");
+        file.write_all(cpuinfo.as_bytes())
+            .expect("the cpuinfo contents");
+        root.create_dir("bin").expect("the shim directory");
+        let mut shim = root.create("bin/lscpu").expect("the lscpu shim");
+        shim.write_all(format!("#!/bin/sh\nprintf '%s\\n' '{lscpu_output}'\n").as_bytes())
+            .expect("the shim contents");
+        root.set_permissions("bin/lscpu", cap_std::fs::Permissions::from_mode(0o755))
+            .expect("the shim mode");
+
+        let script =
+            HOST_PROBE_COMMAND.replace("/proc/cpuinfo", &cpuinfo_path.display().to_string());
+        let mut paths = vec![dir.path().join("bin")];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .env("PATH", std::env::join_paths(paths).expect("the PATH"))
+            .output()
+            .expect("the probe shell should start");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_cpu_model_lookup_prefers_cpuinfo_and_falls_back_when_empty() {
+        let from_cpuinfo =
+            run_cpu_lookup("model name\t: Primary CPU\n", "Model name: Fallback CPU");
         assert!(
-            HOST_PROBE_COMMAND.contains("lscpu"),
-            "an arm64 guest without a /proc/cpuinfo model line needs the lscpu fallback"
+            from_cpuinfo.contains("cpu_model=Primary CPU"),
+            "{from_cpuinfo}"
+        );
+        let from_lscpu = run_cpu_lookup("processor\t: 0\n", "Model name: Fallback CPU");
+        assert!(
+            from_lscpu.contains("cpu_model=Fallback CPU"),
+            "{from_lscpu}"
         );
     }
 
@@ -287,6 +347,25 @@ mod tests {
                 .args
                 .last()
                 .is_some_and(|arg| arg.to_string_lossy() == HOST_PROBE_COMMAND)
+        );
+    }
+
+    #[test]
+    fn a_probe_stopped_at_its_deadline_keeps_the_ssh_path_out_of_the_diagnostic() {
+        let err = crate::sync::SyncError::DeadlineExceeded {
+            program: String::from("/opt/private/ssh"),
+            stop_note: String::new(),
+        };
+
+        let described = describe_probe_error(&err);
+
+        assert!(
+            !described.contains("/opt/private/ssh"),
+            "the configured SSH path must stay out of the manifest: {described}"
+        );
+        assert!(
+            described.contains("declared lifetime"),
+            "the diagnostic should name the lifetime stop: {described}"
         );
     }
 

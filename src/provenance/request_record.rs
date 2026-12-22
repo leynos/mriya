@@ -30,7 +30,11 @@ pub struct RequestRecord {
     pub cloud_init_requested: bool,
     /// Run identifier used for provider tagging.
     pub run_id: Option<String>,
-    /// Unix timestamp after which the instance should be swept.
+    /// Local Unix deadline at which the process stops the run.
+    ///
+    /// This is recorded unchanged from the request. The provider's sweep tag
+    /// is derived from it with a ten-minute (600 second) grace period, so
+    /// Scaleway sweeps the instance only after that grace has also elapsed.
     pub expires_at_unix_seconds: Option<u64>,
 }
 

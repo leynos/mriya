@@ -129,7 +129,11 @@ where
         inputs: &RunInputs<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        recorder.record_request(inputs.request, self.syncer.config(), |kind| {
+        let cache = self
+            .syncer
+            .config()
+            .cache_settings(inputs.request.volume_id.clone());
+        recorder.record_request(inputs.request, &cache, |kind| {
             self.backend.volume_type_name(kind)
         });
         if let Some(stop) = self.gate.stop() {
@@ -162,7 +166,7 @@ where
                 recorder.finish(
                     crate::provenance::OutcomeRecord::new(
                         status,
-                        None,
+                        err.exit_code(),
                         Some(err.manifest_message()),
                     ),
                     self.clock,

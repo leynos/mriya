@@ -14,6 +14,8 @@
 //! deliberately excluded. The command vector is recorded verbatim, so a secret
 //! must not be passed as a command argument.
 
+mod cache;
+mod clock;
 mod digest;
 mod error;
 mod git;
@@ -29,7 +31,9 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
+pub use cache::{CacheRecord, CacheSettings};
 use camino::Utf8Path;
+pub use clock::{Clock, ClockError, SYSTEM_CLOCK, SystemClock};
 pub use digest::{
     EntryKind,
     PinnedInput,
@@ -42,8 +46,6 @@ pub use digest::{
 pub use error::ProvenanceError;
 pub use git::{GitIdentity, GitProbe, probe_git_identity};
 pub use manifest::{
-    CacheRecord,
-    Clock,
     CloudInitRecord,
     HostRecord,
     InstanceRecord,
@@ -53,17 +55,15 @@ pub use manifest::{
     RUN_MANIFEST_SCHEMA,
     RunManifest,
     RunStatus,
-    SYSTEM_CLOCK,
     SourceIdentity,
     SourceInput,
-    SystemClock,
     TeardownRecord,
 };
 pub use ref_stage::stage_ref;
 pub use request_record::RequestRecord;
 pub use source_env::SourceEnvironment;
-pub use staging::{StagedSource, stage_working_tree};
-pub use writer::{ManifestWriter, now_rfc3339, run_id};
+pub use staging::{SourceSyncer, StagedSource, stage_working_tree};
+pub use writer::{ManifestWriter, RandomRunIds, RunIdSource, SYSTEM_RUN_IDS, now_rfc3339, run_id};
 
 /// Converts a standard-library path to a UTF-8 path.
 ///

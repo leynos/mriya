@@ -100,6 +100,16 @@ where
         &self,
         handle: &InstanceHandle,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
+        // A declared run lifetime shorter than the readiness budget must not
+        // let readiness run past it: capping the wait lets teardown start when
+        // the lifetime expires rather than after the bootstrap budget.
+        let capped_readiness = self
+            .gate
+            .deadline()
+            .map_or(self.access_readiness, |deadline| {
+                self.access_readiness
+                    .capped_to(deadline.saturating_duration_since(Instant::now()))
+            });
         let readiness = self
             .observe_async(
                 PhaseKind::Bootstrap,
@@ -108,7 +118,7 @@ where
                         backend: &self.backend,
                         syncer: &self.syncer,
                         handle,
-                        readiness: self.access_readiness,
+                        readiness: capped_readiness,
                     },
                     self.env.as_ref(),
                 ),

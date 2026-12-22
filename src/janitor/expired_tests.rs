@@ -64,6 +64,18 @@ fn assert_stopped_then_detached_before_delete(runner: &ScriptedRunner) {
             .any(|arg| arg.to_string_lossy() == "volume-id=vol-cache")),
         "the cache, not the root, must be detached"
     );
+    let tag_call = invocations.get(tag).expect("the root tag call");
+    let tag_prefix = tag_call
+        .args
+        .iter()
+        .take(2)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tag_prefix,
+        vec!["instance", "volume"],
+        "an l_ssd root must be tagged through the instance volume API"
+    );
     let delete_call = invocations.get(delete).expect("the delete call");
     for expected in [
         "with-ip=true",

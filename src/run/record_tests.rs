@@ -26,20 +26,12 @@ mod tests {
             RunStatus,
             sha256_bytes,
         },
-        sync::SyncConfig,
     };
 
-    fn sync_config() -> SyncConfig {
-        SyncConfig {
-            rsync_bin: String::from("rsync"),
-            ssh_bin: String::from("ssh"),
-            ssh_user: String::from("ubuntu"),
-            remote_path: String::from("/remote/project"),
-            ssh_batch_mode: true,
-            ssh_strict_host_key_checking: false,
-            ssh_known_hosts_file: String::from("/dev/null"),
-            ssh_identity_file: None,
-            volume_mount_path: String::from("/mriya"),
+    fn cache_settings() -> crate::provenance::CacheSettings {
+        crate::provenance::CacheSettings {
+            volume_id: Some(String::from("vol-cache")),
+            mount_path: String::from("/mriya"),
             route_build_caches: true,
             create_cache_directories: true,
         }
@@ -67,6 +59,10 @@ mod tests {
 
     impl crate::provenance::Clock for FixedClock {
         fn now_rfc3339(&self) -> String { self.0.to_owned() }
+
+        fn now_unix_seconds(&self) -> Result<u64, crate::provenance::ClockError> {
+            Ok(1_767_225_600)
+        }
     }
 
     static FIXED_CLOCK: FixedClock = FixedClock("2026-01-01T00:00:00Z");
@@ -81,10 +77,11 @@ mod tests {
 
     #[rstest::fixture]
     fn manifest() -> RunManifest {
-        RunManifest::new(
+        RunManifest::new_at(
             "run-1",
             ManifestMode::Run,
             RequestRecord::from_request(&request(), provider_name),
+            String::from("2026-01-01T00:00:00Z"),
         )
     }
 
@@ -96,7 +93,7 @@ mod tests {
         let request = request();
         {
             let mut recorder = RunRecorder::new(&mut manifest, vec![String::from("echo")]);
-            recorder.record_request(&request, &sync_config(), provider_name);
+            recorder.record_request(&request, &cache_settings(), provider_name);
         }
 
         assert_eq!(manifest.request.instance_type, "DEV1-S");

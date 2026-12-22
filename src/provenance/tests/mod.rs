@@ -14,6 +14,7 @@ mod manifest;
 mod ref_errors;
 mod ref_paths;
 mod staging;
+mod staging_seam;
 
 /// Creates a temporary directory usable as a source tree.
 pub(super) fn temp_dir() -> TempDir { TempDir::new().expect("a temporary directory") }

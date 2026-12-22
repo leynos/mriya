@@ -14,30 +14,10 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::request_record::RequestRecord;
-use super::{GitIdentity, PinnedInput, writer::now_rfc3339};
+use super::{GitIdentity, PinnedInput, cache::CacheRecord};
 
 /// Schema version of the manifest this crate writes.
 pub const RUN_MANIFEST_SCHEMA: u32 = 1;
-
-/// Supplies the wall-clock timestamps a manifest records.
-///
-/// Recording through a supplied clock lets a test assert the exact value a
-/// manifest carries, rather than only that a timestamp is present.
-pub trait Clock {
-    /// Returns the current time in RFC 3339.
-    fn now_rfc3339(&self) -> String;
-}
-
-/// The real system clock.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now_rfc3339(&self) -> String { now_rfc3339() }
-}
-
-/// The process-wide system clock, usable where a `'static` source is needed.
-pub static SYSTEM_CLOCK: SystemClock = SystemClock;
 
 /// The kind of run a manifest describes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -160,21 +140,6 @@ pub struct HostRecord {
     pub memory_bytes: Option<u64>,
     /// Why the probe failed, when it produced no usable facts.
     pub probe_error: Option<String>,
-}
-
-/// Cache configuration the run requested.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CacheRecord {
-    /// Retained cache volume the run requested.
-    pub volume_id: Option<String>,
-    /// Mount path used when the volume is attached.
-    pub mount_path: String,
-    /// Whether the run requested that build caches be routed into the volume.
-    pub route_build_caches: bool,
-    /// Whether the run requested that cache subdirectories be created after
-    /// mounting.
-    pub create_cache_directories: bool,
 }
 
 /// Cloud-init provenance without the payload itself.
@@ -303,7 +268,11 @@ pub struct RunManifest {
 }
 
 impl RunManifest {
-    /// Creates a manifest that has not yet recorded an outcome.
+    /// Creates a manifest with a supplied creation timestamp.
+    ///
+    /// The timestamp is supplied rather than read from the wall clock, so the
+    /// document type never depends on ambient time. Production callers pass a
+    /// clock reading; tests pass a fixed value they can assert exactly.
     ///
     /// # Examples
     ///
@@ -322,17 +291,15 @@ impl RunManifest {
     ///     run_id: None,
     ///     expires_at_unix_seconds: None,
     /// };
-    /// let manifest = RunManifest::new("run-1", ManifestMode::Run, request);
+    /// let manifest = RunManifest::new_at(
+    ///     "run-1",
+    ///     ManifestMode::Run,
+    ///     request,
+    ///     String::from("2026-01-01T00:00:00Z"),
+    /// );
     /// assert_eq!(manifest.outcome.status, RunStatus::Incomplete);
+    /// assert_eq!(manifest.created_at, "2026-01-01T00:00:00Z");
     /// ```
-    #[must_use]
-    pub fn new(run_id: impl Into<String>, mode: ManifestMode, request: RequestRecord) -> Self {
-        Self::new_at(run_id, mode, request, now_rfc3339())
-    }
-
-    /// Creates a manifest with a supplied creation timestamp.
-    ///
-    /// Tests use this to assert the exact value the document carries.
     #[must_use]
     pub fn new_at(
         run_id: impl Into<String>,
@@ -375,20 +342,43 @@ impl RunManifest {
     /// Records the instant the staged source finished transferring.
     pub fn set_synced_at(&mut self, at: String) { self.synced_at = Some(at); }
 
-    /// Records the final outcome and completion timestamp.
-    pub fn set_outcome(
-        &mut self,
-        status: RunStatus,
-        exit_code: Option<i32>,
-        message: Option<String>,
-    ) {
-        self.set_outcome_at(
-            OutcomeRecord::new(status, exit_code, message),
-            now_rfc3339(),
-        );
-    }
-
     /// Records the final outcome at a supplied completion timestamp.
+    ///
+    /// Like [`RunManifest::new_at`], the timestamp is supplied so the document
+    /// never reads ambient time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mriya::provenance::{OutcomeRecord, RunStatus};
+    /// # use mriya::provenance::{ManifestMode, RequestRecord, RunManifest};
+    /// # let request = RequestRecord {
+    /// #     image_label: String::from("ubuntu"),
+    /// #     instance_type: String::from("DEV1-S"),
+    /// #     zone: String::from("fr-par-1"),
+    /// #     architecture: String::from("x86_64"),
+    /// #     cache_volume_id: None,
+    /// #     boot_volume_type: None,
+    /// #     boot_volume_size_gb: None,
+    /// #     cloud_init_requested: false,
+    /// #     run_id: None,
+    /// #     expires_at_unix_seconds: None,
+    /// # };
+    /// let mut manifest = RunManifest::new_at(
+    ///     "run-1",
+    ///     ManifestMode::Run,
+    ///     request,
+    ///     String::from("2026-01-01T00:00:00Z"),
+    /// );
+    /// manifest.set_outcome_at(
+    ///     OutcomeRecord::new(RunStatus::Completed, Some(0), None),
+    ///     String::from("2026-01-01T00:00:05Z"),
+    /// );
+    /// assert_eq!(
+    ///     manifest.finished_at.as_deref(),
+    ///     Some("2026-01-01T00:00:05Z")
+    /// );
+    /// ```
     pub fn set_outcome_at(&mut self, outcome: OutcomeRecord, finished_at: String) {
         self.outcome = outcome;
         self.finished_at = Some(finished_at);

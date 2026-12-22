@@ -164,7 +164,39 @@ pub fn now_rfc3339() -> String {
 /// assert_ne!(first, second);
 /// ```
 #[must_use]
-pub fn run_id() -> String { Uuid::new_v4().simple().to_string() }
+pub fn run_id() -> String { SYSTEM_RUN_IDS.next_run_id() }
+
+/// Supplies fresh identifiers for runs.
+///
+/// The identifier appears in the manifest and in the provider tag the janitor
+/// matches, so it is created once before provisioning. Keeping generation
+/// behind this source lets a test supply its own identifier rather than
+/// asserting only that a random one is present.
+pub trait RunIdSource {
+    /// Returns a fresh identifier for one run.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mriya::provenance::{RunIdSource, SYSTEM_RUN_IDS};
+    ///
+    /// let first = SYSTEM_RUN_IDS.next_run_id();
+    /// let second = SYSTEM_RUN_IDS.next_run_id();
+    /// assert_ne!(first, second);
+    /// ```
+    fn next_run_id(&self) -> String;
+}
+
+/// Generates run identifiers from random UUID v4 values.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RandomRunIds;
+
+impl RunIdSource for RandomRunIds {
+    fn next_run_id(&self) -> String { Uuid::new_v4().simple().to_string() }
+}
+
+/// The process-wide random run identifier source.
+pub static SYSTEM_RUN_IDS: RandomRunIds = RandomRunIds;
 
 /// Flushes the directory entry after a rename, ignoring platforms without it.
 #[cfg(unix)]
