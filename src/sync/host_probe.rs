@@ -254,12 +254,17 @@ mod tests {
     }
 
     /// Runs the shipped probe lookup against a fixture `cpuinfo` file and an
-    /// `lscpu` shim that prints `lscpu_output`.
+    /// `lscpu` stand-in that prints `lscpu_output`.
+    ///
+    /// The stand-in is an inline `printf` rather than an executable script in
+    /// the temporary directory: a hosted runner can mount that directory
+    /// `noexec`, and shells then skip the script and fall through to a real
+    /// `lscpu` on `PATH`, hiding what the fallback parsed.
     #[cfg(unix)]
     fn run_cpu_lookup(cpuinfo: &str, lscpu_output: &str) -> String {
         use std::io::Write as _;
 
-        use cap_std::{ambient_authority, fs::PermissionsExt as _, fs_utf8::Dir};
+        use cap_std::{ambient_authority, fs_utf8::Dir};
 
         let dir = tempfile::tempdir().expect("a temporary directory");
         let root = Dir::open_ambient_dir(
@@ -271,23 +276,16 @@ mod tests {
         let mut file = root.create("cpuinfo").expect("the cpuinfo file");
         file.write_all(cpuinfo.as_bytes())
             .expect("the cpuinfo contents");
-        root.create_dir("bin").expect("the shim directory");
-        let mut shim = root.create("bin/lscpu").expect("the lscpu shim");
-        shim.write_all(format!("#!/bin/sh\nprintf '%s\\n' '{lscpu_output}'\n").as_bytes())
-            .expect("the shim contents");
-        root.set_permissions("bin/lscpu", cap_std::fs::Permissions::from_mode(0o755))
-            .expect("the shim mode");
-
-        let script =
-            HOST_PROBE_COMMAND.replace("/proc/cpuinfo", &cpuinfo_path.display().to_string());
-        let mut paths = vec![dir.path().join("bin")];
-        if let Some(existing) = std::env::var_os("PATH") {
-            paths.extend(std::env::split_paths(&existing));
-        }
+        let stand_in = format!(
+            "printf '%s\\n' {}",
+            shell_escape::unix::escape(lscpu_output.into())
+        );
+        let script = HOST_PROBE_COMMAND
+            .replace("/proc/cpuinfo", &cpuinfo_path.display().to_string())
+            .replace("lscpu 2>/dev/null", &stand_in);
         let output = std::process::Command::new("sh")
             .arg("-c")
             .arg(script)
-            .env("PATH", std::env::join_paths(paths).expect("the PATH"))
             .output()
             .expect("the probe shell should start");
         String::from_utf8_lossy(&output.stdout).into_owned()

@@ -12,7 +12,8 @@ use mriya::Cancellation;
 pub(crate) enum StopSignal {
     /// `Ctrl-C` (`SIGINT`).
     Interrupt,
-    /// `SIGTERM`.
+    /// `SIGTERM`. Only installed on Unix, where the signal stream exists.
+    #[cfg(unix)]
     Terminate,
 }
 
@@ -21,6 +22,7 @@ impl StopSignal {
     const fn exit_code(self) -> i32 {
         match self {
             Self::Interrupt => 130,
+            #[cfg(unix)]
             Self::Terminate => 143,
         }
     }
@@ -167,7 +169,12 @@ mod tests {
 
     #[test]
     fn the_second_signal_selects_the_signal_exit_code() {
-        for (signal, code) in [(StopSignal::Interrupt, 130), (StopSignal::Terminate, 143)] {
+        let cases = [
+            (StopSignal::Interrupt, 130),
+            #[cfg(unix)]
+            (StopSignal::Terminate, 143),
+        ];
+        for (signal, code) in cases {
             let cancellation = Cancellation::new();
             let mut sequence = StopSequence::default();
             assert_eq!(
