@@ -63,6 +63,32 @@ pub(super) fn queue_no_volumes(runner: &ScriptedRunner) {
     queue_volumes(runner, &[]);
 }
 
+/// Queues the sweep that records `volume_id` as a residual root.
+///
+/// The sweep stops and detaches the server, tags and deletes it, then deletes
+/// the recorded root and re-lists to check residuals. `run` adds the owning
+/// run tag to the expired server; `survivors` is the local volume listing the
+/// recheck sees, so an empty slice models a clean sweep and one entry models
+/// a root that survived its delete.
+pub(super) fn queue_residual_root_sweep(
+    runner: &ScriptedRunner,
+    run: Option<&str>,
+    volume_id: &str,
+    survivors: &[(&str, &str, &[&str])],
+) {
+    queue_expired_server(runner, run);
+    queue_detail(runner);
+    queue_successes(runner, 2);
+    // Tag the root before the server delete.
+    queue_successes(runner, 2);
+    queue_empty_servers(runner);
+    queue_volumes(runner, &[(volume_id, "fr-par-1", &[])]);
+    queue_volumes(runner, &[]);
+    queue_successes(runner, 1);
+    queue_volumes(runner, survivors);
+    queue_volumes(runner, &[]);
+}
+
 pub(super) fn expired_server_detail() -> String {
     // The CLI returns the server without the API envelope, with volumes as a
     // list rather than a keyed map.

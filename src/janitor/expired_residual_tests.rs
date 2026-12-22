@@ -9,108 +9,43 @@ use super::{
     Janitor,
     JanitorConfig,
     JanitorError,
-    expired_tests_support::expired_server_detail,
+    SweepSummary,
+    expired_tests_support::{
+        expired_server_detail,
+        queue_empty_servers,
+        queue_residual_root_sweep,
+    },
 };
 use crate::test_support::{ScriptedRunner, json_servers, json_volumes};
 
-#[test]
-fn expired_sweep_fails_when_a_root_volume_survives() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
-    let runner = ScriptedRunner::new();
-
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_success();
-    runner.push_success();
-    // Tag the root before the server delete.
-    runner.push_success();
-    runner.push_success();
-    runner.push_output(Some(0), json_servers(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[("vol-root", "fr-par-1", &[])]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    // The sweep deletes the recorded root, but this scripted re-list still
-    // reports it, so the residual is not clean.
-    runner.push_success();
-    runner.push_output(Some(0), json_volumes(&[("vol-root", "fr-par-1", &[])]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-
-    let janitor = Janitor::new(cfg, runner);
-    let err = janitor.sweep().expect_err("a residual root must fail");
-
-    assert!(matches!(err, JanitorError::NotClean { .. }), "{err:?}");
-    assert!(err.to_string().contains("vol-root"), "{err}");
-}
-
-#[test]
-fn a_residual_root_is_deleted_by_the_sweep_that_discovered_it() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
-    let runner = ScriptedRunner::new();
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_success();
-    runner.push_success();
-    // Tag the root before the server delete.
-    runner.push_success();
-    runner.push_success();
-    runner.push_output(Some(0), json_servers(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[("vol-root", "fr-par-1", &[])]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_success();
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-
-    let janitor = Janitor::new(cfg, runner.clone());
-    let summary = janitor.sweep().expect("the reclaimed sweep should succeed");
-
-    assert_eq!(summary.deleted_servers, 1);
-    let delete_call = runner
+/// Returns the first two arguments of the scripted call for `action` on
+/// `volume_id`, proving which provider API issued the request.
+fn volume_call_prefix(runner: &ScriptedRunner, action: &str, volume_id: &str) -> Vec<String> {
+    runner
         .invocations()
         .into_iter()
         .find(|call| {
+            let args = &call.args;
+            args.iter().any(|arg| arg.to_string_lossy() == action)
+                && args.iter().any(|arg| arg.to_string_lossy() == volume_id)
+        })
+        .map(|call| {
             call.args
                 .iter()
-                .any(|arg| arg.to_string_lossy() == "delete")
-                && call
-                    .args
-                    .iter()
-                    .any(|arg| arg.to_string_lossy() == "vol-root")
+                .take(2)
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
         })
-        .expect("the residual root must be deleted by its observed identifier");
-    let prefix = delete_call
-        .args
-        .iter()
-        .take(2)
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        prefix,
-        vec!["instance", "volume"],
-        "a local root is deleted through the instance volume API"
-    );
+        .expect("the scripted volume invocation")
 }
 
-#[test]
-fn a_block_storage_root_is_tagged_and_deleted_through_the_block_volume_api() {
+/// Runs a sweep whose expired server has a root at `volume_id` of
+/// `volume_type`, with `survivors` left in the local listing after the delete.
+fn sweep_with_root(
+    volume_id: &str,
+    volume_type: &str,
+    survivors: &[(&str, &str, &[&str])],
+) -> (ScriptedRunner, Result<SweepSummary, JanitorError>) {
     let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
         .expect("config")
         .with_now_unix_seconds(1_000);
@@ -126,8 +61,8 @@ fn a_block_storage_root_is_tagged_and_deleted_through_the_block_volume_api() {
     );
     runner.push_output(
         Some(0),
-        String::from(
-            r#"{"id":"srv-expired","Volumes":[{"id":"vol-block-root","boot":true,"volume_type":"sbs_volume"}]}"#,
+        format!(
+            r#"{{"id":"srv-expired","Volumes":[{{"id":"{volume_id}","boot":true,"volume_type":"{volume_type}"}}]}}"#
         ),
         "",
     );
@@ -135,77 +70,86 @@ fn a_block_storage_root_is_tagged_and_deleted_through_the_block_volume_api() {
     // Tag the root before the server delete.
     runner.push_success();
     runner.push_success();
-    runner.push_output(Some(0), json_servers(&[]), "");
-    // Local listing empty, block listing carries the residual root.
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(
-        Some(0),
-        json_volumes(&[("vol-block-root", "fr-par-1", &[])]),
-        "",
-    );
+    queue_empty_servers(&runner);
+    // Local listing carries the root when it is a local volume; the Block
+    // Storage listing carries it otherwise.
+    if volume_type == "l_ssd" {
+        runner.push_output(Some(0), json_volumes(&[(volume_id, "fr-par-1", &[])]), "");
+        runner.push_output(Some(0), json_volumes(&[]), "");
+    } else {
+        runner.push_output(Some(0), json_volumes(&[]), "");
+        runner.push_output(Some(0), json_volumes(&[(volume_id, "fr-par-1", &[])]), "");
+    }
     runner.push_success();
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
+    if volume_type == "l_ssd" {
+        runner.push_output(Some(0), json_volumes(survivors), "");
+        runner.push_output(Some(0), json_volumes(&[]), "");
+    } else {
+        runner.push_output(Some(0), json_volumes(&[]), "");
+        runner.push_output(Some(0), json_volumes(survivors), "");
+    }
+    let result = Janitor::new(cfg, runner.clone()).sweep();
+    (runner, result)
+}
 
-    let janitor = Janitor::new(cfg, runner.clone());
-    janitor
+/// Sweeps a server whose root survives the delete and returns the error.
+fn residual_sweep_error(run: Option<&str>) -> JanitorError {
+    let runner = ScriptedRunner::new();
+    queue_residual_root_sweep(&runner, run, "vol-root", &[("vol-root", "fr-par-1", &[])]);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000);
+    Janitor::new(cfg, runner)
         .sweep()
-        .expect("the block-root sweep should succeed");
+        .expect_err("a residual root must fail")
+}
 
-    let volume_call_prefix = |action: &str| {
-        runner
-            .invocations()
-            .into_iter()
-            .find(|call| {
-                let args = &call.args;
-                args.iter().any(|arg| arg.to_string_lossy() == action)
-                    && args
-                        .iter()
-                        .any(|arg| arg.to_string_lossy() == "vol-block-root")
-            })
-            .map(|call| {
-                call.args
-                    .iter()
-                    .take(2)
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-            })
-            .expect("the scripted volume invocation")
-    };
-    assert_eq!(volume_call_prefix("update"), vec!["block", "volume"]);
-    assert_eq!(volume_call_prefix("delete"), vec!["block", "volume"]);
+#[test]
+fn expired_sweep_fails_when_a_root_volume_survives() {
+    let err = residual_sweep_error(None);
+
+    assert!(matches!(err, JanitorError::NotClean { .. }), "{err:?}");
+    assert!(err.to_string().contains("vol-root"), "{err}");
+}
+
+#[test]
+fn a_residual_root_is_deleted_by_the_sweep_that_discovered_it() {
+    let runner = ScriptedRunner::new();
+    queue_residual_root_sweep(&runner, None, "vol-root", &[]);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_now_unix_seconds(1_000);
+
+    let summary = Janitor::new(cfg, runner.clone())
+        .sweep()
+        .expect("the reclaimed sweep should succeed");
+
+    assert_eq!(summary.deleted_servers, 1);
+    assert_eq!(
+        volume_call_prefix(&runner, "delete", "vol-root"),
+        vec!["instance", "volume"],
+        "a local root is deleted through the instance volume API"
+    );
+}
+
+#[test]
+fn a_block_storage_root_is_tagged_and_deleted_through_the_block_volume_api() {
+    let (runner, result) = sweep_with_root("vol-block-root", "sbs_volume", &[]);
+    result.expect("the block-root sweep should succeed");
+
+    assert_eq!(
+        volume_call_prefix(&runner, "update", "vol-block-root"),
+        vec!["block", "volume"]
+    );
+    assert_eq!(
+        volume_call_prefix(&runner, "delete", "vol-block-root"),
+        vec!["block", "volume"]
+    );
 }
 
 #[test]
 fn a_residual_root_names_the_run_that_owned_it() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
-    let runner = ScriptedRunner::new();
-    runner.push_output(
-        Some(0),
-        json_servers(&[(
-            "srv-expired",
-            "fr-par-1",
-            &["mriya", "ephemeral", "mriya-expires-100", "mriya-run-run-9"],
-        )]),
-        "",
-    );
-    runner.push_output(Some(0), expired_server_detail(), "");
-    runner.push_success();
-    runner.push_success();
-    // Tag the root before the server delete.
-    runner.push_success();
-    runner.push_success();
-    runner.push_output(Some(0), json_servers(&[]), "");
-    runner.push_output(Some(0), json_volumes(&[("vol-root", "fr-par-1", &[])]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-    runner.push_success();
-    runner.push_output(Some(0), json_volumes(&[("vol-root", "fr-par-1", &[])]), "");
-    runner.push_output(Some(0), json_volumes(&[]), "");
-
-    let janitor = Janitor::new(cfg, runner);
-    let err = janitor.sweep().expect_err("a residual root must fail");
+    let err = residual_sweep_error(Some("run-9"));
 
     assert!(
         err.to_string().contains("(run run-9)"),
