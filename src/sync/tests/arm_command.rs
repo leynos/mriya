@@ -9,8 +9,12 @@ use super::{
 };
 use crate::provenance::SourceEnvironment;
 
-/// Builds the arm command for `arm` with the given routing flag.
-fn arm_command(config: &SyncConfig, arm: &str) -> String {
+/// Builds an arm command for `arm` exporting `environment`.
+fn arm_command_with_environment(
+    config: &SyncConfig,
+    arm: &str,
+    environment: Option<&SourceEnvironment>,
+) -> String {
     let arm_dir = Utf8Path::new(&config.remote_path).join(arm);
     let target_dir = Utf8Path::new(&config.volume_mount_path)
         .join("target")
@@ -20,10 +24,15 @@ fn arm_command(config: &SyncConfig, arm: &str) -> String {
         ArmCommand {
             arm_dir: &arm_dir,
             target_dir: &target_dir,
-            environment: None,
+            environment,
             remote_command: "cargo test",
         },
     )
+}
+
+/// Builds the arm command for `arm` with the given routing flag.
+fn arm_command(config: &SyncConfig, arm: &str) -> String {
+    arm_command_with_environment(config, arm, None)
 }
 
 #[rstest]
@@ -129,27 +138,6 @@ fn arm_targets_command_is_absent_when_routing_is_disabled(base_config: SyncConfi
         arm_targets_command(&config, &["baseline", "candidate"]),
         None
     );
-}
-
-/// Builds the arm command for `arm` exporting `environment`.
-fn arm_command_with_environment(
-    config: &SyncConfig,
-    arm: &str,
-    environment: Option<&SourceEnvironment>,
-) -> String {
-    let arm_dir = Utf8Path::new(&config.remote_path).join(arm);
-    let target_dir = Utf8Path::new(&config.volume_mount_path)
-        .join("target")
-        .join(arm);
-    build_arm_command(
-        config,
-        ArmCommand {
-            arm_dir: &arm_dir,
-            target_dir: &target_dir,
-            environment,
-            remote_command: "cargo test",
-        },
-    )
 }
 
 #[rstest]

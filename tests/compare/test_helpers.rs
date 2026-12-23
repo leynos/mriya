@@ -257,23 +257,11 @@ pub fn staged_arms(
         .collect()
 }
 
-/// Runs the comparison described by `context`.
-pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestError> {
-    let arms = staged_arms(&context.sources, &context.sync_config)?;
-    context.runner.mark_workload(&context.command);
-
-    let resolved_deadline = mriya::request_deadline(&context.request, context.clock);
-    let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
-        .map_err(|err| CompareTestError::Message(format!("could not build the syncer: {err}")))?;
-    let bounded_syncer = match &resolved_deadline {
-        Ok(Some(deadline)) => syncer.with_command_deadline(*deadline),
-        _ => syncer,
-    };
-    let mut orchestrator =
-        RunOrchestrator::new(context.backend.clone(), bounded_syncer).with_clock(context.clock);
-    if let Ok(deadline) = resolved_deadline {
-        orchestrator = orchestrator.with_request_deadline(deadline);
-    }
+/// Installs the scenario's cancellation gate on the orchestrator.
+fn with_cancellation(
+    context: &CompareContext,
+    mut orchestrator: RunOrchestrator<CountingBackend, RecordingRunner>,
+) -> RunOrchestrator<CountingBackend, RecordingRunner> {
     let cancellation = mriya::Cancellation::new();
     if context.cancel_before_run {
         cancellation.cancel();
@@ -288,6 +276,30 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
             .cancel_after_workload(at, cancellation.clone());
         orchestrator = orchestrator.with_gate(mriya::RunGate::new(None, Some(cancellation)));
     }
+    orchestrator
+}
+
+/// Builds the orchestrator with the resolved deadline and cancellation gate.
+fn comparison_orchestrator(
+    context: &CompareContext,
+) -> Result<RunOrchestrator<CountingBackend, RecordingRunner>, CompareTestError> {
+    let resolved_deadline = mriya::request_deadline(&context.request, context.clock);
+    let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
+        .map_err(|err| CompareTestError::Message(format!("could not build the syncer: {err}")))?;
+    let bounded_syncer = match &resolved_deadline {
+        Ok(Some(deadline)) => syncer.with_command_deadline(*deadline),
+        _ => syncer,
+    };
+    let mut orchestrator =
+        RunOrchestrator::new(context.backend.clone(), bounded_syncer).with_clock(context.clock);
+    if let Ok(deadline) = resolved_deadline {
+        orchestrator = orchestrator.with_request_deadline(deadline);
+    }
+    Ok(with_cancellation(context, orchestrator))
+}
+
+/// Builds the manifest recording every arm's source identity.
+fn comparison_manifest(context: &CompareContext, arms: &[PairedArm]) -> RunManifest {
     let mut manifest = RunManifest::new_at(
         "compare-1",
         ManifestMode::Compare,
@@ -302,7 +314,15 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
             identity
         })
         .collect();
+    manifest
+}
 
+/// Runs the comparison described by `context`.
+pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestError> {
+    let arms = staged_arms(&context.sources, &context.sync_config)?;
+    context.runner.mark_workload(&context.command);
+    let orchestrator = comparison_orchestrator(context)?;
+    let mut manifest = comparison_manifest(context, &arms);
     let runtime = tokio::runtime::Runtime::new()
         .map_err(|err| CompareTestError::Message(format!("could not start the runtime: {err}")))?;
     let command_vector = context

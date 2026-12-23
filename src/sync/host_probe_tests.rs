@@ -183,15 +183,8 @@ fn a_successful_probe_is_captured_quietly() {
     );
 }
 
-#[test]
-fn a_probe_stopped_at_its_deadline_keeps_the_ssh_path_out_of_the_diagnostic() {
-    let err = crate::sync::SyncError::DeadlineExceeded {
-        program: String::from("/opt/private/ssh"),
-        stop_note: String::new(),
-    };
-
-    let described = describe_probe_error(&err);
-
+/// Asserts a probe diagnostic names the lifetime stop without the SSH path.
+fn assert_redacted_lifetime_diagnostic(described: &str) {
     assert!(
         !described.contains("/opt/private/ssh"),
         "the configured SSH path must stay out of the manifest: {described}"
@@ -203,21 +196,22 @@ fn a_probe_stopped_at_its_deadline_keeps_the_ssh_path_out_of_the_diagnostic() {
 }
 
 #[test]
+fn a_probe_stopped_at_its_deadline_keeps_the_ssh_path_out_of_the_diagnostic() {
+    let err = crate::sync::SyncError::DeadlineExceeded {
+        program: String::from("/opt/private/ssh"),
+        stop_note: String::new(),
+    };
+
+    assert_redacted_lifetime_diagnostic(&describe_probe_error(&err));
+}
+
+#[test]
 fn a_probe_refused_for_deadline_support_redacts_the_ssh_path() {
     let err = crate::sync::SyncError::DeadlineUnsupported {
         program: String::from("/opt/private/ssh"),
     };
 
-    let described = describe_probe_error(&err);
-
-    assert!(
-        !described.contains("/opt/private/ssh"),
-        "the configured SSH path must stay out of the manifest: {described}"
-    );
-    assert!(
-        described.contains("declared lifetime"),
-        "the diagnostic should name the deadline refusal: {described}"
-    );
+    assert_redacted_lifetime_diagnostic(&describe_probe_error(&err));
 }
 
 #[test]
