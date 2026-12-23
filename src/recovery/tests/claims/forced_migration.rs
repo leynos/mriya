@@ -70,13 +70,13 @@ fn a_forced_ownerless_journal_is_migrated_before_its_fence_is_verified(
             ));
         }
     }
-    if !legacy_build_accepts(journal.path())? {
-        drop(held);
-        Ok(())
-    } else {
+    if legacy_build_accepts(journal.path())? {
         Err(String::from(
             "the older build must reject the forced ownerless journal after migration",
         ))
+    } else {
+        drop(held);
+        Ok(())
     }
 }
 
