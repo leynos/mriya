@@ -9,7 +9,6 @@
 
 use std::{
     sync::{Arc, Mutex},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -23,54 +22,78 @@ use super::{
     wait_for_exit,
 };
 
-/// Runs [`wait_for_exit`] against a notice delivered after the deadline.
+/// A completion published in time is accepted when first observed after the
+/// deadline.
 ///
-/// The slot is optionally pre-populated with the exit instant, modelling
-/// publication before the late delivery. The notice always arrives from a
-/// separate thread after the slot is read, so delivery is genuinely later
-/// than publication.
-fn wait_with_late_delivery(published: Option<Instant>, deadline: Instant) -> ExitWait {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let exit_at = Instant::now();
-    let completion: CompletionSlot = Arc::new(Mutex::new(published.map(|_| exit_at)));
-    thread::sleep(Duration::from_millis(10));
-    let delivery = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(30));
-        sender
-            .send(ExitSignal::Exited(exit_at))
-            .expect("the receiver outlives the delivery");
-    });
+/// The waiter publishes the completion instant before it sends its exit
+/// notice. A caller that only reaches the slot after the deadline must still
+/// accept the exit recorded before it, with no reliance on sleeps or
+/// scheduling: the recorded instant is placed in the past and the slot is
+/// populated before the call.
+#[test]
+fn a_published_timely_exit_is_accepted_when_first_observed_after_the_deadline() {
+    let (_sender, receiver) = std::sync::mpsc::channel::<ExitSignal>();
+    let now = Instant::now();
+    let exit_at = now
+        .checked_sub(Duration::from_secs(2))
+        .expect("the test instant is newer than two seconds");
+    let deadline = now
+        .checked_sub(Duration::from_secs(1))
+        .expect("the test instant is newer than one second");
+    let completion: CompletionSlot = Arc::new(Mutex::new(Some(exit_at)));
 
     let outcome = wait_for_exit(&receiver, &completion, deadline);
-    delivery.join().expect("the delivery thread should finish");
-    outcome
+
+    assert!(
+        matches!(outcome, ExitWait::Exited(at) if at == exit_at),
+        "{outcome:?}"
+    );
 }
 
-/// A completion recorded in time is accepted even when delivery is late.
+/// A timely notice with an empty slot accepts the exit.
 ///
-/// The waiter publishes the completion instant in the shared slot before it
-/// sends the exit notice. When the slot already holds a timely completion but
-/// the notice arrives after the deadline, the caller accepts the exit.
+/// The slot is deliberately left empty, so only the channel notice can
+/// establish the exit. Both instants lie in the future relative to the call,
+/// so the wait has no timing dependence.
 #[test]
-fn a_published_timely_exit_is_accepted_when_delivery_is_late() {
-    let deadline = Instant::now() + Duration::from_millis(30);
+fn a_timely_delivered_notice_accepts_the_exit_without_slot_publication() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let exit_at = Instant::now();
+    let deadline = exit_at + Duration::from_secs(10);
+    sender
+        .send(ExitSignal::Exited(exit_at))
+        .expect("the receiver outlives the send");
+    let completion: CompletionSlot = Arc::new(Mutex::new(None));
 
-    let outcome = wait_with_late_delivery(Some(Instant::now()), deadline);
+    let outcome = wait_for_exit(&receiver, &completion, deadline);
 
-    assert!(matches!(outcome, ExitWait::Exited(_)), "{outcome:?}");
+    assert!(
+        matches!(outcome, ExitWait::Exited(at) if at == exit_at),
+        "{outcome:?}"
+    );
 }
 
-/// A notice delivered only after expiry expires the wait.
+/// A notice first observed after expiry expires the wait.
 ///
-/// The slot stays empty and no notice exists before the deadline, so the
-/// deadline decides the outcome even though the notice later says the child
-/// exited before the deadline. Delivery arriving after expiry cannot revive
-/// an unreported completion.
+/// The slot stays empty and the deadline is already in the past, so an exit
+/// notice waiting in the channel cannot revive a completion the caller did
+/// not observe in time.
 #[test]
 fn a_notice_delivered_after_expiry_expires_the_wait() {
-    let deadline = Instant::now() + Duration::from_millis(1);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let now = Instant::now();
+    let exit_at = now
+        .checked_sub(Duration::from_secs(2))
+        .expect("the test instant is newer than two seconds");
+    let deadline = now
+        .checked_sub(Duration::from_secs(1))
+        .expect("the test instant is newer than one second");
+    sender
+        .send(ExitSignal::Exited(exit_at))
+        .expect("the receiver outlives the send");
+    let completion: CompletionSlot = Arc::new(Mutex::new(None));
 
-    let outcome = wait_with_late_delivery(None, deadline);
+    let outcome = wait_for_exit(&receiver, &completion, deadline);
 
     assert!(matches!(outcome, ExitWait::DeadlineReached), "{outcome:?}");
 }
