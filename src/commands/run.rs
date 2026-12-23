@@ -252,6 +252,14 @@ struct RecordedRun<'a> {
     clock: &'a dyn mriya::provenance::Clock,
 }
 
+/// Returns a syncer that exports a staged source's identity to remote commands.
+fn with_staged_source<R: mriya::sync::CommandRunner>(
+    syncer: mriya::sync::Syncer<R>,
+    identity: &mriya::provenance::SourceIdentity,
+) -> mriya::sync::Syncer<R> {
+    syncer.with_source_environment(SourceEnvironment::from_identity(identity))
+}
+
 /// Runs one command while recording its provenance manifest.
 async fn run_recorded(setup: RunSetup<'_>, manifest_run: RecordedRun<'_>) -> Result<i32, CliError> {
     let RunSetup {
@@ -274,8 +282,7 @@ async fn run_recorded(setup: RunSetup<'_>, manifest_run: RecordedRun<'_>) -> Res
     };
     let staged_root = staged.root().to_path_buf();
     manifest.sources.push(staged.identity().clone());
-    let recorded_syncer =
-        syncer.with_source_environment(SourceEnvironment::from_identity(staged.identity()));
+    let recorded_syncer = with_staged_source(syncer, staged.identity());
 
     let orchestrator = RunOrchestrator::new(backend, recorded_syncer)
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())))

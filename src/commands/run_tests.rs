@@ -1,13 +1,25 @@
 //! Reconciliation of a run's result with its manifest write.
 
+use std::net::{IpAddr, Ipv4Addr};
+
 use mriya::{
     InstanceRequest,
     RunError,
     RunManifest,
     ScalewayBackend,
     ScalewayConfig,
-    provenance::{ManifestMode, ProvenanceError, RequestRecord, RunStatus},
+    backend::InstanceNetworking,
+    provenance::{
+        GitIdentity,
+        ManifestMode,
+        ProvenanceError,
+        RequestRecord,
+        RunStatus,
+        SourceIdentity,
+        SourceInput,
+    },
     sync::{DeadlineCommandRunner, RemoteCommandOutput, SyncConfig, Syncer},
+    test_support::ScriptedRunner,
 };
 use rstest::rstest;
 
@@ -17,6 +29,7 @@ use super::{
     manifest_for,
     record_cli_failure,
     staging_failure,
+    with_staged_source,
 };
 use crate::CliError;
 
@@ -226,4 +239,62 @@ fn a_run_manifest_uses_the_injected_clock_for_creation_and_finish() {
 
     assert_eq!(manifest.created_at, FIXED_TIMESTAMP);
     assert_eq!(manifest.finished_at.as_deref(), Some(FIXED_TIMESTAMP));
+}
+
+#[test]
+fn with_staged_source_exports_the_source_identity() {
+    let sync_config = SyncConfig {
+        rsync_bin: String::from("rsync"),
+        ssh_bin: String::from("ssh"),
+        ssh_user: String::from("ubuntu"),
+        remote_path: String::from("/remote/path"),
+        ssh_batch_mode: true,
+        ssh_strict_host_key_checking: false,
+        ssh_known_hosts_file: String::from("/dev/null"),
+        ssh_identity_file: None,
+        volume_mount_path: String::from("/mriya"),
+        route_build_caches: false,
+        create_cache_directories: false,
+    };
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(sync_config, runner.clone()).expect("the syncer should build");
+    let identity = SourceIdentity {
+        arm: None,
+        input: SourceInput::WorkingTree {
+            path: String::from("/workspace"),
+        },
+        commit: Some(String::from("abc123")),
+        tree_digest: String::from("sha256:deadbeef"),
+        file_count: 3,
+        total_bytes: 12,
+        pinned_inputs: Vec::new(),
+        git: Some(GitIdentity {
+            commit: String::from("abc123"),
+            dirty: true,
+            dirty_paths: Vec::new(),
+            dirty_count: 0,
+            repository_root: String::from("."),
+        }),
+        git_unavailable_reason: None,
+    };
+    let staged_syncer = with_staged_source(syncer, &identity);
+    let networking = InstanceNetworking {
+        public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ssh_port: 22,
+    };
+
+    staged_syncer
+        .run_remote(&networking, "echo ok")
+        .expect("the remote command should succeed");
+
+    let invocation = runner.invocations().into_iter().next().expect("one call");
+    let command = invocation.command_string();
+    for expected in [
+        "export MRIYA_SOURCE_COMMIT=abc123;",
+        "export MRIYA_SOURCE_DIRTY=true;",
+        "export MRIYA_SOURCE_DIGEST='sha256:deadbeef';",
+    ] {
+        assert!(command.contains(expected), "missing {expected}: {command}");
+    }
 }
