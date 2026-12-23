@@ -535,11 +535,17 @@ distinct boundary, and each publishes only what its parent needs:
   failed part-way. When an unreadable body yields a usable identifier, both
   emit one uncertain allocation and record the recovered server, plus any root
   volume and public address the response reports, durably through
-  `record_created_server` before rollback. The delete is followed by an
-  identity-checked `server_presence` read: a confirmed absence returns
-  `UnreadableCreateResponse` with the decoding failure as its source, while a
-  recording or verification that cannot settle the outcome marks the ledger
-  unknown and returns `AllocationOutcomeUnknown`.
+  `persist_created_server` before rollback. Only the create response itself
+  supplies create-time root evidence: if it reported no usable root volume, a
+  refreshed teardown attachment map, including an empty map or a replacement
+  volume in slot zero, is not treated as that evidence. `recovered_root.rs`
+  reads the server through the identity- and scope-checked teardown endpoint
+  only to confirm its route and then keeps the allocation unresolved: the
+  server stays recorded and no DELETE is sent. A proven create-time root is
+  deleted and followed by an identity-checked `server_presence` read: a
+  confirmed absence returns `UnreadableCreateResponse` with the decoding
+  failure as its source, while a recording or verification that cannot settle
+  the outcome marks the ledger unknown and returns `AllocationOutcomeUnknown`.
 
 - `null_as_default` in `src/scaleway/lifecycle/mod.rs` is the shared serde
   helper that reads a missing or null field as its default. It is used only for
@@ -1096,7 +1102,8 @@ distinct boundary, and each publishes only what its parent needs:
   allocation unknown so cleanup and journal replay cannot settle while its
   removal is unverified. A server observed through a later listing or
   reconciliation path is `CreatedRoot::Unverified`, so it records no root
-  volume and no create-time root identifier. `record_creation_durable` fills
+  volume and no create-time root identifier; its current attachment map is
+  never treated as create-time root evidence. `record_creation_durable` fills
   `reported_root_id` only when none is recorded, preserving the original
   create-time evidence against later observations or replacements.
   `unrecorded.rs` separates the read-only classifier `classify_unrecorded`,

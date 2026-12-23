@@ -5,9 +5,9 @@
 //! its server is recorded and rolled back; one that names nothing is
 //! reconciled by allocation tag, and a failed lookup stays unknown.
 
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rstest::rstest;
 
 use super::{
@@ -15,7 +15,6 @@ use super::{
     create_flow::{
         REQUEST_ZONE,
         catalogue_reply,
-        delete_reply,
         empty_image_page,
         image_page,
         request,
@@ -24,11 +23,6 @@ use super::{
         run_create_with_ledger,
         truncated_create_response,
     },
-    create_flow_probe::{
-        ObservedCreate,
-        run_create_with_ledger_observed,
-        server_recorded_at_delete,
-    },
     http_stub::{Reply, request_url, server_read_with_root, with_stub},
     instances::local_plan,
     one_listing_reconcile_window,
@@ -36,7 +30,7 @@ use super::{
 };
 use crate::{
     bench::lifecycle::{LifecycleEvent, RecordingSink},
-    ownership::PendingCreate,
+    ownership::{PendingCreate, ResourceKind},
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -109,52 +103,60 @@ pub(super) fn server_error_naming_type() -> Reply {
 /// Scenario: the HTTP body read fails after the identifier arrived.
 ///
 /// Invariant: the bytes received before the failure still name the server, so
-/// it is recorded durably, the DELETE targets it, and the verified absence is
-/// reported. A whole-body read would discard those bytes and lose the only
+/// it is recorded durably from those bytes. The truncated body carried no
+/// usable root volume, so a later teardown read is not create-time evidence:
+/// the server stays recorded and the allocation remains unresolved with no
+/// DELETE. A whole-body read would discard those bytes and lose the only
 /// record of a billing server.
 #[rstest]
 #[tokio::test]
-async fn an_interrupted_body_still_cleans_up_the_named_server(
+async fn an_interrupted_body_keeps_the_named_server_unresolved(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let ledger = request_ledger();
-    let (observer, recorded_at_delete) = server_recorded_at_delete(&ledger, "srv-truncated");
-    let mut replies = vec![
+    let replies = vec![
         catalogue_reply(),
         image_page(),
         empty_image_page(),
         truncated_create_response().interrupted(16),
-        server_read_with_root("srv-truncated", REQUEST_ZONE, "vol-truncated-root"),
-        delete_reply(204),
+        server_read_with_root("srv-truncated", REQUEST_ZONE, "vol-replacement-root"),
     ];
-    replies.extend(verified_absent());
 
-    let (result, requests, events) = run_create_with_ledger_observed(
-        backend_fixture,
-        replies,
-        ObservedCreate {
-            ledger: ledger.clone(),
-            sink,
-            observer,
-        },
-    )
-    .await?;
+    let (result, requests, events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
     let error = result.expect_err("an interrupted body must fail the create");
-    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
-        panic!("expected an unreadable-response failure, got {error:?}");
+    let ScalewayBackendError::AllocationOutcomeUnknown { detail, .. } = &error else {
+        panic!("expected an unknown allocation outcome, got {error:?}");
     };
-    assert_eq!(details.server_id, "srv-truncated");
+    assert!(detail.contains("srv-truncated"), "{detail}");
     assert!(
-        recorded_at_delete.load(Ordering::SeqCst),
-        "the recovered server must be recorded when the DELETE arrives"
+        ledger.find(ResourceKind::Server, "srv-truncated").is_some(),
+        "the recovered server must remain recorded for recovery"
     );
+    assert!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-replacement-root")
+            .is_none(),
+        "the refreshed root must not be recorded as the created root"
+    );
+    assert!(ledger.reported_root_id().is_none());
 
-    assert_eq!(requests.len(), 8);
-    let delete = requests.get(5).context("cleanup delete missing")?;
     assert_eq!(
-        request_url(delete)?.path(),
+        requests.len(),
+        5,
+        "only the teardown read follows the create"
+    );
+    let teardown = requests.get(4).expect("teardown read missing");
+    assert_eq!(
+        request_url(teardown)?.path(),
         "/instance/v1/zones/fr-par-2/servers/srv-truncated"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|captured| captured.starts_with("DELETE ")),
+        "an unproven root must not delete the server: {requests:?}"
     );
 
     let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {

@@ -175,9 +175,14 @@ async fn a_verified_teardown_reports_both_events(backend_fixture: ScalewayBacken
 }
 
 /// A 2xx create response whose body cannot be decoded but still names its
-/// server.
+/// server and create-time root.
 fn unreadable_with_id() -> Reply {
-    Reply::new(201, String::from(r#"{"server":{"id":"srv-9","state":42}}"#))
+    Reply::new(
+        201,
+        String::from(
+            r#"{"server":{"id":"srv-9","state":42,"volumes":{"0":{"id":"vol-srv-9-root","volume_type":"l_ssd","boot":true}}}}"#,
+        ),
+    )
 }
 
 /// A successful delete reply.
@@ -206,11 +211,7 @@ async fn recoverable_create(
         20_000_000_000,
         CompatibilityDefault::default(),
     );
-    let mut replies = vec![
-        unreadable_with_id(),
-        super::http_stub::server_read_with_root("srv-9", "zone", "vol-srv-9-root"),
-        delete,
-    ];
+    let mut replies = vec![unreadable_with_id(), delete];
     replies.extend(verification);
 
     let (result, _) = with_stub(backend, replies, async |stubbed| {

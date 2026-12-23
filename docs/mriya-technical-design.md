@@ -291,7 +291,10 @@ provisioning) that will guide subsequent optimizations.
   provisioned scope; nothing deletes a server from inside the create path
   except two guarded rollbacks: the user-data failure, which runs while nothing
   persistent is attached, and the recovered identifier from an unreadable
-  create, which records the server first and verifies its absence.
+  create, which records the server first and verifies its absence only when the
+  create response itself reported its root volume. An unreadable create with no
+  usable create-time root keeps the server recorded and the allocation
+  unresolved instead of deleting the only route to it.
 - A cache volume is recorded as retained before its attach PATCH, and the
   ledger durably marks the attachment uncertain before the PATCH is sent. An
   attachment failure is classified by HTTP status: a 4xx response is a
@@ -529,8 +532,13 @@ sequenceDiagram
 - **Allocation identity survives a parse failure:** a successful create whose
   response cannot be decoded records the recovered server, plus any root volume
   and public address the response reports, durably in the ownership ledger
-  before rollback. It then deletes the server and confirms its absence with an
-  identity-checked read. A confirmed absence returns
+  before rollback. Only the create response itself supplies create-time root
+  evidence. When it reported no usable root volume, a refreshed teardown
+  attachment map, whether empty or naming a replacement volume in slot zero,
+  does not prove the original root: the server remains recorded and the
+  allocation stays unresolved, with no delete, so the route to the root is not
+  lost. A proven create-time root lets rollback delete the server and confirm
+  its absence with an identity-checked read. A confirmed absence returns
   `ScalewayBackendError::UnreadableCreateResponse`, carrying the recovered
   server identifier and zone as fields; a recording or verification that cannot
   settle the outcome marks the ledger unknown and returns

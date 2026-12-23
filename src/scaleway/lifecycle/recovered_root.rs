@@ -1,97 +1,70 @@
-//! Root discovery for a create response that could not be read.
+//! Root classification for a create response that could not be read.
 //!
-//! When a 2xx create body is truncated, or its attachment map is malformed,
-//! the body may still name the server while carrying no usable root volume.
-//! Deleting that server would lose the only route to its root if the provider
-//! keeps the volume after the server is removed. This module re-reads the
-//! server's attachment map through the teardown endpoint before any rollback
-//! and returns the root classification the caller must record.
-
-use std::collections::HashMap;
+//! Only the create response itself supplies create-time root evidence. When a
+//! 2xx create body is truncated, or its attachment map is omitted or
+//! malformed, the body may still name the server while carrying no usable root
+//! volume. Deleting that server would lose the only route to its root if the
+//! provider keeps the volume after the server is removed. A refreshed teardown
+//! map shows the server's current attachments, not what the provider allocated
+//! at create time: a replacement volume in slot zero must never be recorded as
+//! the owned root. This module therefore re-reads the server to confirm it is
+//! present and reports that the create-time root remains unproven, so the
+//! caller leaves the allocation unresolved and the server route intact.
 
 use crate::{
     ownership::{AllocationScope, ResourceRef},
     scaleway::{
         lifecycle::{
             CreatedServer,
-            models::VolumeModel,
             records::{CreatedRoot, created_root},
         },
         ports::ProviderReads,
     },
 };
 
-/// Returns whether `server` needs a teardown read to discover its root.
+/// Classifies the root of a recovered create response, or reports that its
+/// identity is unproven.
 ///
-/// A parsed create response with no root entry and no attachment map at all,
-/// or with a non-empty map whose root slot is missing or malformed, cannot
-/// prove what the root volume is. An explicitly empty map is the provider
-/// reporting no attachments and needs no second read.
-fn needs_root_discovery(server: &CreatedServer) -> bool {
-    server.reported_root_volume().is_none()
-        && server
-            .volumes
-            .as_ref()
-            .is_none_or(|volumes| !volumes.is_empty())
-}
-
-/// Classifies the root of a recovered create response, re-reading the server
-/// when the create body carried no usable root evidence.
+/// A create response that reported a root volume is classified directly, so a
+/// readable create-time root keeps its identifier and family. Without that
+/// create-time evidence, the server is read through the identity- and
+/// scope-checked teardown endpoint only to confirm its route, and the result
+/// is an error whether the refreshed map is empty or names another volume. The
+/// caller then keeps the server and leaves the allocation unresolved instead
+/// of deleting a server whose original root cannot be recorded.
 ///
-/// A readable create response's root is classified directly, unchanged. When
-/// the map is missing or malformed, the server is read through the
-/// identity- and scope-checked teardown endpoint, and the reported attachment
-/// map is treated as the server's current root evidence. A read failure or an
-/// omitted map is an error, so the caller leaves the server route in place
-/// instead of deleting it.
+/// # Errors
+///
+/// Returns a diagnostic when the create response did not report a root volume,
+/// including when the teardown read cannot confirm the server or its refreshed
+/// attachment map is empty or names a volume that cannot be proven to be the
+/// create-time root.
 pub(in crate::scaleway) async fn recover_root<R: ProviderReads>(
     reads: &R,
     scope: &AllocationScope,
     server: &CreatedServer,
 ) -> Result<CreatedRoot, String> {
-    if !needs_root_discovery(server) {
+    if server.reported_root_volume().is_some() {
         return Ok(created_root(reads, scope, server).await);
     }
     let resource = ResourceRef::server(&server.id, &scope.zone);
     let (observed, volumes) = reads
         .get_server_for_teardown(&resource, &scope.project_id)
         .await
-        .map_err(|error| error.to_string())?;
-    let discovered = discovered_server(server, observed, volumes);
-    Ok(created_root(reads, scope, &discovered).await)
-}
-
-/// Builds the create-response shape from a teardown read's attachment map.
-///
-/// The recovered server keeps the create body's identifier and carries the
-/// teardown read's attachment map as raw volume entries. `from_create_response`
-/// stays set because the read was made to replace the unreadable create
-/// response with the server's actual root.
-fn discovered_server(
-    original: &CreatedServer,
-    observed: super::models::ServerModel,
-    volumes: HashMap<String, VolumeModel>,
-) -> CreatedServer {
-    let raw_volumes = volumes
-        .into_iter()
-        .map(|(index, volume)| {
-            let raw = serde_json::json!({
-                "id": volume.id,
-                "volume_type": volume.volume_type,
-                "zone": volume.zone,
-                "boot": index == "0",
-            });
-            (index, raw)
-        })
-        .collect();
-    CreatedServer {
-        id: original.id.clone(),
-        zone: observed.zone,
-        project: observed.project,
-        state: observed.state,
-        allowed_actions: observed.allowed_actions,
-        public_ip: None,
-        volumes: Some(raw_volumes),
-        from_create_response: true,
-    }
+        .map_err(|error| {
+            format!(
+                "the create-time root volume was not reported for server {id} and the \
+                 teardown read failed: {error}",
+                id = server.id
+            )
+        })?;
+    let observation = if volumes.is_empty() {
+        "the refreshed attachment map is empty"
+    } else {
+        "the refreshed attachment map cannot prove the create-time root"
+    };
+    Err(format!(
+        "the create-time root volume was not reported for server {id}: {observation}",
+        id = observed.id
+    ))
 }

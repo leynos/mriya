@@ -11,7 +11,7 @@ use super::{
     backend_fixture,
     base_request,
     create_flow_recovery::{empty_server_page, verified_absent},
-    http_stub::{Reply, only_request, request_body, server_read_with_root, with_stub},
+    http_stub::{Reply, only_request, request_body, with_stub},
     instances::{created_instance, local_plan},
     one_listing_reconcile_window,
 };
@@ -138,11 +138,11 @@ async fn create_instance_stopped_decodes_an_sbs_create_response(
 }
 
 /// Scenario: the provider creates a server but answers with a body this client
-/// cannot decode.
+/// cannot decode, while the body still carries the create-time root.
 ///
-/// Invariant: the identifier is read from the body, recorded, deleted, and its
-/// absence verified, because an unreadable response does not un-create a
-/// billing server.
+/// Invariant: the identifier and create-time root are read from the body,
+/// recorded, deleted, and its absence verified, because an unreadable sibling
+/// field does not un-create a billing server whose root is known.
 #[rstest]
 #[tokio::test]
 async fn an_unreadable_create_response_deletes_the_server(
@@ -151,14 +151,12 @@ async fn an_unreadable_create_response_deletes_the_server(
 ) -> Result<()> {
     let unreadable = Reply::new(
         201,
-        String::from(r#"{"server":{"id":"srv-orphan","state":42}}"#),
+        String::from(
+            r#"{"server":{"id":"srv-orphan","state":42,"volumes":{"0":{"id":"vol-orphan-root","volume_type":"l_ssd","boot":true}}}}"#,
+        ),
     );
     let deleted = Reply::new(204, String::new());
-    let mut replies = vec![
-        unreadable,
-        server_read_with_root("srv-orphan", "zone", "vol-orphan-root"),
-        deleted,
-    ];
+    let mut replies = vec![unreadable, deleted];
     replies.extend(verified_absent());
     let ledger = super::test_ledger();
 
@@ -186,10 +184,10 @@ async fn an_unreadable_create_response_deletes_the_server(
     );
     assert_eq!(
         requests.len(),
-        5,
-        "root discovery, delete, and absence check follow the create"
+        4,
+        "delete and absence check follow the create"
     );
-    let cleanup = requests.get(2).context("cleanup request missing")?;
+    let cleanup = requests.get(1).context("cleanup request missing")?;
     assert!(cleanup.starts_with("DELETE "), "{cleanup}");
     assert!(
         cleanup.contains("srv-orphan"),
@@ -200,6 +198,16 @@ async fn an_unreadable_create_response_deletes_the_server(
             .find(crate::ownership::ResourceKind::Server, "srv-orphan")
             .is_some(),
         "the recovered server must be recorded before rollback"
+    );
+    assert_eq!(
+        ledger
+            .find(
+                crate::ownership::ResourceKind::InstanceVolume,
+                "vol-orphan-root"
+            )
+            .map(|entry| entry.disposition),
+        Some(crate::ownership::Disposition::Owned),
+        "the create-time root must be recorded as owned"
     );
     Ok(())
 }
