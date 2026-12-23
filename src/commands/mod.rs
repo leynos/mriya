@@ -76,11 +76,10 @@ pub(crate) const STAGING_FAILED_MESSAGE: &str = "source staging failed";
 /// expiry, not a failure, so it is recorded the same way a workload stopped
 /// for the same reason is.
 pub(crate) const fn staging_status(error: &mriya::provenance::ProvenanceError) -> RunStatus {
-    match error {
-        mriya::provenance::ProvenanceError::Sync(mriya::sync::SyncError::DeadlineExceeded {
-            ..
-        }) => RunStatus::Expired,
-        _ => RunStatus::Failed,
+    if error.is_expired() {
+        RunStatus::Expired
+    } else {
+        RunStatus::Failed
     }
 }
 

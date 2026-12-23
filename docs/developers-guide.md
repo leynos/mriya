@@ -674,17 +674,23 @@ boundary exists, rather than restating that map.
   in the [repository layout](repository-layout.md). The orchestrator starts one
   bootstrap budget before the backend readiness wait, caps that wait with it,
   and passes what remains to the gate, so the TCP and authentication steps
-  share it. A backend wait that outlives the budget becomes
-  `RunError::BootstrapTimeout` or `InitError::BootstrapTimeout` after teardown.
-  The gate resolves the configured identity once, computes one absolute
-  deadline from the remaining budget, and runs `true` as the configured user
-  until status 0. `next_attempt_deadline_at` and `attempt_pause_at` expose the
-  arithmetic to the property tests, and the async loop uses tokio's clock so
-  tests can pause it. The typed timeout payload reports the user, host,
-  identity, attempt count, elapsed time, last probe, and any runner cleanup
-  warning, and is translated into the domain `AccessReadinessFailure`. A probe
-  that cannot start keeps the attempts and elapsed time it had reached. The
-  modules emit no process output and add no logging framework.
+  share it. A run with a declared lifetime caps the same wait at the run's
+  deadline as well as the bootstrap budget: a single run uses the gate's
+  deadline and a paired comparison uses the earlier of the gate's deadline and
+  the request's expiry. A readiness wait stopped at that lifetime becomes
+  `RunError::Expired` after teardown, so the manifest records an expiry rather
+  than a bootstrap timeout. A backend wait that outlives the bootstrap budget
+  becomes `RunError::BootstrapTimeout` or `InitError::BootstrapTimeout` after
+  teardown. The gate resolves the configured identity once, computes one
+  absolute deadline from the remaining budget, and runs `true` as the
+  configured user until status 0. `next_attempt_deadline_at` and
+  `attempt_pause_at` expose the arithmetic to the property tests, and the async
+  loop uses tokio's clock so tests can pause it. The typed timeout payload
+  reports the user, host, identity, attempt count, elapsed time, last probe,
+  and any runner cleanup warning, and is translated into the domain
+  `AccessReadinessFailure`. A probe that cannot start keeps the attempts and
+  elapsed time it had reached. The modules emit no process output and add no
+  logging framework.
 
 - The bounded-runner machinery is split across several small modules, listed
   in the [repository layout](repository-layout.md). Keeping them apart lets
@@ -701,12 +707,24 @@ boundary exists, rather than restating that map.
   yields no group at all, and the waiter still stops the direct child through
   `Child::kill`, so the deadline holds.
 
-  Only the waiter thread signals the group. It polls the child, so it can tell
-  an unreaped leader from a reaped one: once the leader has been reaped, its
-  group ID may have been reused, and the group must not be signalled. The
-  caller asks for a stop through shared state and waits a bounded time for it.
+  Only the waiter thread signals the group. On Unix it observes the leader's
+  exit with `waitid` and `WNOWAIT`, leaving the exited leader as a zombie so
+  its process-group ID stays reserved until the waiter reaps it. The waiter
+  reaps only after the caller asks it to: when both output pipes close in time,
+  or when the deadline stops the isolated group first. A stop request that
+  arrives after the leader has been reaped therefore cannot signal the group,
+  because the thread that owns the child checks the request, stops the group,
+  and only then reaps. The caller asks for a stop or a reap through shared
+  state and waits a bounded time for the report.
 
-  Three suites pin the boundary, and none of them runs `/bin/kill` with a
+  The bounded pipe wait also differs from a plain join: a descendant can hold
+  an output pipe open after the leader exits, so the caller waits for both
+  forwarders only until the deadline, then asks the waiter to stop the isolated
+  group before reporting `DeadlineExceeded`. The cleanup note says when the
+  stop could not be confirmed, and the waiting caller gives up after a short
+  confirmation grace while the waiter keeps trying to reap the child.
+
+  Four suites pin the boundary, and none of them runs `/bin/kill` with a
   refused ID:
 
   - `crates/mriya-process-group/tests/ui.rs` is a `trybuild` suite. Its pass
@@ -723,14 +741,20 @@ boundary exists, rather than restating that map.
     names `src/sync/tests/streaming.rs`, whose `kill -0` liveness probe
     delivers no signal.
   - `src/sync/types/waiter_tests.rs` drives the stop sequence with a real
-    `sleep` child and a recording signaller, so a regression cannot signal
-    anything. The crate's own unit tests cover `SignallableGroup::new` and the
+    `sleep` child and a recording signaller, and covers the independent
+    publication and delivery of the completion instant, including delivery
+    after expiry. `src/sync/types/waiter_thread_tests.rs` requests a stop in
+    the gap between reaping the leader and reporting, and asserts no group was
+    signalled. The crate's own unit tests cover `SignallableGroup::new` and the
     `kill` arguments.
 
-  The real signal path is covered by the behavioural test
-  `deadline_runner_kills_the_descendant_it_detaches_from`, which only ever uses
-  the child's own group. Never test a refused ID through the real `/bin/kill`:
-  if the guard regressed, that test would itself run `kill -KILL -1`.
+  The real signal path is covered by the behavioural tests
+  `deadline_runner_kills_the_descendant_it_detaches_from`,
+  `deadline_runner_kills_a_descendant_after_the_leader_exits` and
+  `deadline_runner_stops_a_descendant_that_holds_the_pipe_after_the_leader_exits`,
+  which only ever use the child's own group. Never test a refused ID through
+  the real `/bin/kill`: if the guard regressed, that test would itself run
+  `kill -KILL -1`.
 
 - `src/provisioned/` owns the one post-handle teardown point shared by
   `run` and `init`. Work receives a borrow of the `InstanceHandle`; the
@@ -763,13 +787,16 @@ boundary exists, rather than restating that map.
   markers, and `classify` maps the exit status and captured stderr to
   `WrapperOutcome`. A marker counts only as an exact whole line matching the
   nonce this call generated; a workload that echoes its arguments cannot
-  impersonate a stop. The failure marker wins at any status, the deadline
-  marker only at `WRAPPER_TIMEOUT_EXIT_STATUS` (251), and the wrapper reports
-  252 when it could not run the workload. The rule for a new bounded call is to
-  classify through `WrapperChannel`, never by matching a status or marker text
-  itself. The reason is that exit statuses are workload-chosen, so only the
-  nonce is trustworthy. See the [repository layout](repository-layout.md) for
-  the modules that own the builders and the runner.
+  impersonate a stop. Each marker also needs its own sentinel: the failure
+  marker counts only at `WRAPPER_FAILURE_EXIT_STATUS` (252), and the deadline
+  marker only at `WRAPPER_TIMEOUT_EXIT_STATUS` (251), because the wrapper exits
+  with `252` when it could not run the workload and `251` when the timer
+  stopped it. A workload that prints the text but exits with another status
+  still runs normally. The rule for a new bounded call is to classify through
+  `WrapperChannel`, never by matching a status or marker text itself. The
+  reason is that exit statuses are workload-chosen, so only the nonce is
+  trustworthy. See the [repository layout](repository-layout.md) for the
+  modules that own the builders and the runner.
 
 - The stop gate and the clock are seams. `Cancellation` is a shared flag the
   orchestrator reads through `RunGate` (`src/run/gate.rs`); `RunGate::stop`

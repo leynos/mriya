@@ -196,6 +196,14 @@ impl<R: CommandRunner> Syncer<R> {
     #[must_use]
     pub const fn runner(&self) -> &R { &self.runner }
 
+    /// Reports whether this syncer's runner honours bounded calls.
+    ///
+    /// A bounded transfer refuses a runner whose bounded methods ignore the
+    /// deadline, so callers can reject such a configuration before starting
+    /// work. The process-backed runners report `true`.
+    #[must_use]
+    pub fn supports_deadlines(&self) -> bool { self.runner.supports_deadlines() }
+
     /// Runs git-aware rsync from `source` to the chosen destination.
     ///
     /// # Errors
@@ -249,19 +257,24 @@ impl<R: CommandRunner> Syncer<R> {
     /// A caller that has two transfers to make before one absolute bound, such
     /// as a paired comparison between arms, supplies the bound here so the
     /// transfer itself cannot outlive it. The runner's `run_captured_until`
-    /// applies the deadline; a runner that cannot bound its children still
-    /// accepts the call and treats the bound as best effort, exactly as the
-    /// trait documents.
+    /// applies the deadline; a runner that reports no deadline support is
+    /// refused before rsync starts, so the bound cannot be silently dropped.
     ///
     /// # Errors
     ///
-    /// Returns [`SyncError::DeadlineExceeded`] when the deadline stops rsync,
-    /// or [`SyncError::CommandFailure`] when rsync fails on its own.
+    /// Returns [`SyncError::DeadlineUnsupported`] when the runner ignores
+    /// deadlines, [`SyncError::DeadlineExceeded`] when the deadline stops
+    /// rsync, or [`SyncError::CommandFailure`] when rsync fails on its own.
     pub fn sync_staged_until(
         &self,
         transfer: StagedTransfer<'_>,
         env: &(impl Env + ?Sized),
     ) -> Result<(), SyncError> {
+        if !self.runner.supports_deadlines() {
+            return Err(SyncError::DeadlineUnsupported {
+                program: self.config.rsync_bin.clone(),
+            });
+        }
         self.sync_tree_until(
             RsyncTree::staged(transfer.source, transfer.destination),
             env,
@@ -371,6 +384,13 @@ impl<R: CommandRunner> crate::provenance::SourceSyncer for Syncer<R> {
                 path: destination.to_path_buf(),
             },
         )
-        .map_err(crate::provenance::ProvenanceError::Sync)
+        .map_err(|err| match err {
+            SyncError::DeadlineExceeded {
+                program, stop_note, ..
+            } => crate::provenance::ProvenanceError::StagingExpired { program, stop_note },
+            other => crate::provenance::ProvenanceError::StagingFailed {
+                message: other.to_string(),
+            },
+        })
     }
 }

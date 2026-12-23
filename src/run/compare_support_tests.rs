@@ -4,16 +4,18 @@ use camino::Utf8Path;
 use rstest::rstest;
 
 use super::{
+    ArmDestinations,
     authenticated_outcome,
     earliest_deadline,
     paths_overlap,
     validate_arm_destinations,
     validate_arms,
+    validate_deadline_capability,
     validate_deadlines,
 };
 use crate::{
     backend::InstanceRequest,
-    sync::{RemoteCommandOutput, SyncConfig, WrapperChannel, WrapperOutcome},
+    sync::{RemoteCommandOutput, WrapperChannel, WrapperOutcome},
 };
 
 /// Builds a remote result and the channel that produced it.
@@ -37,23 +39,6 @@ fn invalid_message(result: Result<(), crate::run::RunError<std::io::Error>>) -> 
     match result {
         Err(crate::run::RunError::InvalidCompare { message }) => message,
         other => panic!("expected an invalid comparison, got {other:?}"),
-    }
-}
-
-/// A sync configuration with the given remote path and mount.
-fn sync_config(remote_path: &str, mount_path: &str) -> SyncConfig {
-    SyncConfig {
-        rsync_bin: String::from("rsync"),
-        ssh_bin: String::from("ssh"),
-        ssh_user: String::from("ubuntu"),
-        remote_path: remote_path.to_owned(),
-        ssh_batch_mode: true,
-        ssh_strict_host_key_checking: false,
-        ssh_known_hosts_file: String::from("/dev/null"),
-        ssh_identity_file: None,
-        volume_mount_path: mount_path.to_owned(),
-        route_build_caches: false,
-        create_cache_directories: true,
     }
 }
 
@@ -153,10 +138,13 @@ fn arm_destinations_may_not_overlap_the_cache_mount(
     #[case] remote_path: &str,
     #[case] is_rejected: bool,
 ) {
-    let config = sync_config(remote_path, mount);
+    let destinations = ArmDestinations {
+        remote_path: Utf8Path::new(remote_path),
+        cache_mount: Utf8Path::new(mount),
+    };
 
     let result = validate_arm_destinations::<std::io::Error>(
-        &config,
+        destinations,
         &request(Some("vol-cache")),
         &["baseline", "candidate"],
     );
@@ -171,10 +159,13 @@ fn arm_destinations_may_not_overlap_the_cache_mount(
 
 #[test]
 fn arm_destinations_are_unchecked_without_a_cache_volume() {
-    let config = sync_config("/mriya", "/mriya");
+    let destinations = ArmDestinations {
+        remote_path: Utf8Path::new("/mriya"),
+        cache_mount: Utf8Path::new("/mriya"),
+    };
 
     let result: Result<(), crate::run::RunError<std::io::Error>> =
-        validate_arm_destinations(&config, &request(None), &["baseline", "candidate"]);
+        validate_arm_destinations(destinations, &request(None), &["baseline", "candidate"]);
 
     assert!(result.is_ok(), "{result:?}");
 }
@@ -252,6 +243,31 @@ fn a_syncer_deadline_is_checked_against_the_earlier_request_expiry(
     if is_rejected {
         let message = invalid_message(result);
         assert!(message.contains("later than the comparison"), "{message}");
+    } else {
+        assert!(result.is_ok(), "{result:?}");
+    }
+}
+
+/// A bounded comparison needs a runner that honours the deadline.
+#[rstest]
+#[case::bounded_with_deadline_runner(true, Some(10), false)]
+#[case::bounded_without_deadline_runner(false, Some(10), true)]
+#[case::unbounded_without_deadline_runner(false, None, false)]
+#[case::unbounded_with_deadline_runner(true, None, false)]
+fn deadline_capability_rejects_a_runner_that_ignores_the_bound(
+    #[case] supports_deadlines: bool,
+    #[case] deadline_seconds: Option<u64>,
+    #[case] is_rejected: bool,
+) {
+    let deadline = deadline_seconds
+        .map(|seconds| std::time::Instant::now() + std::time::Duration::from_secs(seconds));
+
+    let result: Result<(), crate::run::RunError<std::io::Error>> =
+        validate_deadline_capability(supports_deadlines, deadline);
+
+    if is_rejected {
+        let message = invalid_message(result);
+        assert!(message.contains("ignores deadlines"), "{message}");
     } else {
         assert!(result.is_ok(), "{result:?}");
     }

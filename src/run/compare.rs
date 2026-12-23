@@ -18,6 +18,7 @@ use super::{
     RunStop,
     compare_invocation::InvocationExecution,
     compare_support::{
+        ArmDestinations,
         InvocationOutcome,
         PairedInvocation,
         PairedResources,
@@ -29,6 +30,7 @@ use super::{
         record_stop_without_instance,
         validate_arm_destinations,
         validate_arms,
+        validate_deadline_capability,
         validate_deadlines,
     },
     compare_teardown::ComparisonTarget,
@@ -140,13 +142,27 @@ where
             .iter()
             .map(|arm| arm.name.as_str())
             .collect::<Vec<_>>();
+        let config = self.syncer.config();
         let validation = validate_arms(&names, spec.pairs)
-            .and_then(|()| validate_arm_destinations(self.syncer.config(), spec.request, &names))
+            .and_then(|()| {
+                validate_arm_destinations::<B::Error>(
+                    ArmDestinations {
+                        remote_path: camino::Utf8Path::new(&config.remote_path),
+                        cache_mount: camino::Utf8Path::new(&config.volume_mount_path),
+                    },
+                    spec.request,
+                    &names,
+                )
+            })
             .and_then(|()| {
                 validate_deadlines(
                     self.syncer.command_deadline(),
                     self.comparison_deadline(spec.request),
                 )
+            })
+            .and_then(|()| {
+                let deadline = self.comparison_deadline(spec.request);
+                validate_deadline_capability(self.syncer.supports_deadlines(), deadline)
             });
         if let Err(err) = validation {
             recorder.finish(
@@ -192,7 +208,8 @@ where
             return Err(stop.into_error(message));
         }
 
-        let networking = match self.wait_for_readiness(&handle).await {
+        let readiness_deadline = self.comparison_deadline(request);
+        let networking = match self.wait_for_readiness(&handle, readiness_deadline).await {
             Ok(networking) => networking,
             Err(err) => {
                 // A readiness wait stopped at the declared lifetime is an

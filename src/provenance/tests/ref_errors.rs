@@ -54,7 +54,7 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567\n";
 /// A staging step stopped at the attempt's declared lifetime must stay typed.
 ///
 /// The recorded outcome is an expiry rather than a failure, which only holds
-/// while `ProvenanceError::Sync(DeadlineExceeded)` survives ref staging. An
+/// while a deadline stop maps to the domain `StagingExpired` variant. An
 /// archive error would classify the same stop as `failed`.
 #[test]
 fn a_deadline_stopped_archive_step_keeps_its_typed_expiry() {
@@ -71,13 +71,10 @@ fn a_deadline_stopped_archive_step_keeps_its_typed_expiry() {
 
     let result = stage_ref(&repo_path, "HEAD", &runner);
 
-    assert!(
-        matches!(
-            result,
-            Err(ProvenanceError::Sync(SyncError::DeadlineExceeded { .. }))
-        ),
-        "a stopped archive step must stay an expiry, got: {result:?}"
-    );
+    match result {
+        Err(err @ ProvenanceError::StagingExpired { .. }) => assert!(err.is_expired()),
+        other => panic!("a stopped archive step must stay an expiry, got: {other:?}"),
+    }
 }
 
 /// An ordinary archive failure is still classified as a failure.

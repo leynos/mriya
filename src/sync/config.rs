@@ -242,6 +242,18 @@ pub enum SyncError {
         /// child was killed but descendants in its group may have survived.
         stop_note: String,
     },
+    /// Raised when a bounded transfer asks a runner that ignores deadlines.
+    ///
+    /// The bounded transfer cannot guarantee its deadline with such a runner,
+    /// so it refuses before starting the command rather than letting the
+    /// transfer outlive the comparison's declared lifetime.
+    #[error(
+        "{program} cannot be bounded by a deadline: the command runner does not support deadlines"
+    )]
+    DeadlineUnsupported {
+        /// Program whose bounded transfer was refused.
+        program: String,
+    },
     /// Raised when `rsync` completes with a non-zero exit code.
     #[error("{program} exited with status {status_text}: {stderr}")]
     CommandFailure {

@@ -379,7 +379,9 @@ fn run_archive_tool<R: CommandRunner>(
         .map_err(|err| match err {
             // A step stopped at the declared lifetime is an expiry, so the
             // typed error must survive for the recorded outcome.
-            SyncError::DeadlineExceeded { .. } => ProvenanceError::Sync(err),
+            SyncError::DeadlineExceeded {
+                program, stop_note, ..
+            } => ProvenanceError::StagingExpired { program, stop_note },
             other => ProvenanceError::Archive {
                 repository: step.repository.to_path_buf(),
                 commit: step.commit.to_owned(),

@@ -181,11 +181,20 @@ pub struct RecordingRunner {
     cancel_after_workload: Rc<RefCell<Option<(usize, mriya::Cancellation)>>>,
     /// Scripted wrapper outcome at one workload invocation.
     wrapper_outcome_at: Rc<RefCell<Option<(usize, WrapperOutcome)>>>,
+    /// Whether the bounded runner methods honour deadlines.
+    supports_deadlines: Rc<RefCell<bool>>,
 }
 
 impl RecordingRunner {
     /// Creates a runner with no scripted failures.
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        let runner = Self::default();
+        *runner.supports_deadlines.borrow_mut() = true;
+        runner
+    }
+
+    /// Makes the runner's bounded methods ignore their deadlines.
+    pub fn ignore_deadlines(&self) { *self.supports_deadlines.borrow_mut() = false; }
 
     /// Marks SSH payloads containing `marker` as workload invocations.
     pub fn mark_workload(&self, marker: &str) {
@@ -260,6 +269,8 @@ impl CommandRunner for RecordingRunner {
             stderr: String::new(),
         })
     }
+
+    fn supports_deadlines(&self) -> bool { *self.supports_deadlines.borrow() }
 }
 
 impl RecordingRunner {

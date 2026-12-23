@@ -146,12 +146,17 @@ needs. The rest of this section records the resulting ownership.
 
 - `src/sync/types/deadline.rs` owns spawning, bounding, and stopping one
   child. `src/sync/types/streaming/mod.rs` owns the stdout/stderr forwarders
-  and their bounded joins, `src/sync/types/waiter.rs` owns the waiter thread
-  that observes completion and carries out a requested stop, and
+  and their bounded joins, `src/sync/types/waiter.rs` owns the bounded wait for
+  the child and its pipes, `src/sync/types/waiter_state.rs` owns the shared
+  stop/reap requests and exit-observation types, and
+  `src/sync/types/waiter_thread.rs` owns the child-owning waiter thread that
+  observes exit without reaping and carries out a requested stop or reap.
   `src/sync/types/deadline_policy.rs` owns the stream policy and deadline
   arithmetic. Keeping them apart lets each file stay inside the module line
   limit and keeps the process-group invariant next to the code that relies on
-  it. `src/sync/types/waiter_tests.rs` drives the stop sequence.
+  it. `src/sync/types/waiter_tests.rs` and
+  `src/sync/types/waiter_thread_tests.rs` drive the stop sequence and the
+  post-reap interleaving.
 
 - `src/sync/readiness/` splits the authenticated gate by reason to change:
   `policy.rs` owns the timing defaults, `diagnostics.rs` the timeout and

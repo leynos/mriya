@@ -78,63 +78,99 @@ pub(crate) fn install_signal_stop(cancellation: &Cancellation) {
     let shared_flag = cancellation.clone();
     tokio::spawn(async move {
         #[cfg(unix)]
-        {
+        let mut listener = {
             use tokio::signal::unix::{SignalKind, signal};
 
-            let (Ok(mut interrupt), Ok(mut terminate)) = (
+            let (Ok(interrupt), Ok(terminate)) = (
                 signal(SignalKind::interrupt()),
                 signal(SignalKind::terminate()),
             ) else {
                 report_registration_failure();
                 return;
             };
-            stop_until_second_signal(&mut interrupt, &mut terminate, &shared_flag).await;
-        }
+            UnixStopSignals {
+                interrupt,
+                terminate,
+            }
+        };
+        // One listener serves both waits, so a `Ctrl-C` between them stays
+        // queued instead of being lost by a fresh registration.
         #[cfg(not(unix))]
-        {
-            if tokio::signal::ctrl_c().await.is_err() {
+        let mut listener = {
+            let Ok(listener) = tokio::signal::windows::ctrl_c() else {
                 report_registration_failure();
                 return;
-            }
-            let mut sequence = StopSequence::default();
-            if let StopAction::Exit(code) = sequence.on_signal(&shared_flag, StopSignal::Interrupt)
-            {
-                std::process::exit(code);
-            }
-            let _ = tokio::signal::ctrl_c().await;
-            std::process::exit(130);
-        }
+            };
+            WindowsStopSignals { listener }
+        };
+        let code = stop_until_exit(&mut listener, &shared_flag).await;
+        std::process::exit(code);
     });
 }
 
-/// Cancels on the first stop signal and exits on the second.
-///
-/// The two streams stay alive across both waits, so a signal that arrives
-/// between them is not lost.
+/// A source that keeps delivering stop signals across waits.
+trait StopSignals {
+    /// Waits for the next stop signal, or `None` when the source closes.
+    fn next_signal(&mut self) -> impl std::future::Future<Output = Option<StopSignal>> + Send;
+}
+
+/// The Unix signal streams for `Ctrl-C` and `SIGTERM`.
 #[cfg(unix)]
-async fn stop_until_second_signal(
-    interrupt: &mut tokio::signal::unix::Signal,
-    terminate: &mut tokio::signal::unix::Signal,
-    cancellation: &Cancellation,
-) {
-    let mut sequence = StopSequence::default();
-    loop {
-        let signal = next_signal(interrupt, terminate).await;
-        if let StopAction::Exit(code) = sequence.on_signal(cancellation, signal) {
-            std::process::exit(code);
+struct UnixStopSignals {
+    /// The `SIGINT` stream.
+    interrupt: tokio::signal::unix::Signal,
+    /// The `SIGTERM` stream.
+    terminate: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl StopSignals for UnixStopSignals {
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "the trait implementation must keep the future `Send`"
+    )]
+    fn next_signal(&mut self) -> impl std::future::Future<Output = Option<StopSignal>> + Send {
+        async move {
+            tokio::select! {
+                _ = self.interrupt.recv() => Some(StopSignal::Interrupt),
+                _ = self.terminate.recv() => Some(StopSignal::Terminate),
+            }
         }
     }
 }
 
-/// Waits for either stop signal on Unix.
-#[cfg(unix)]
-async fn next_signal(
-    interrupt: &mut tokio::signal::unix::Signal,
-    terminate: &mut tokio::signal::unix::Signal,
-) -> StopSignal {
-    tokio::select! {
-        _ = interrupt.recv() => StopSignal::Interrupt,
-        _ = terminate.recv() => StopSignal::Terminate,
+/// The Windows `Ctrl-C` listener held open for the life of the run.
+#[cfg(not(unix))]
+struct WindowsStopSignals {
+    /// The one `Ctrl-C` listener created for this run.
+    listener: tokio::signal::windows::CtrlC,
+}
+
+#[cfg(not(unix))]
+impl StopSignals for WindowsStopSignals {
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "the trait implementation must keep the future `Send`"
+    )]
+    fn next_signal(&mut self) -> impl std::future::Future<Output = Option<StopSignal>> + Send {
+        async move { self.listener.recv().await.map(|()| StopSignal::Interrupt) }
+    }
+}
+
+/// Cancels on the first stop signal and returns the exit code for the second.
+///
+/// The source stays alive across both waits, so a signal that arrives between
+/// them is not lost. A closed source ends the wait with the interrupt code:
+/// the run is already cancelled and no further signal can be delivered.
+async fn stop_until_exit<S: StopSignals>(signals: &mut S, cancellation: &Cancellation) -> i32 {
+    let mut sequence = StopSequence::default();
+    loop {
+        let Some(signal) = signals.next_signal().await else {
+            return StopSignal::Interrupt.exit_code();
+        };
+        if let StopAction::Exit(code) = sequence.on_signal(cancellation, signal) {
+            return code;
+        }
     }
 }
 
@@ -154,7 +190,7 @@ mod tests {
 
     use mriya::Cancellation;
 
-    use super::{StopAction, StopSequence, StopSignal};
+    use super::{StopAction, StopSequence, StopSignal, StopSignals, stop_until_exit};
 
     #[test]
     fn the_first_signal_cancels_the_run() {
@@ -187,5 +223,75 @@ mod tests {
                 StopAction::Exit(code)
             );
         }
+    }
+
+    /// A source that delivers a fixed list of signals and then closes.
+    struct ScriptedSignals {
+        /// Signals still to deliver.
+        remaining: std::collections::VecDeque<StopSignal>,
+        /// Identifies this source, so a test can prove one source served both
+        /// waits rather than a fresh listener replacing it.
+        id: usize,
+        /// IDs of the sources that delivered each observed signal.
+        observed_from: Vec<usize>,
+    }
+
+    impl ScriptedSignals {
+        /// Builds a source delivering `signals` in order.
+        fn new(signals: impl IntoIterator<Item = StopSignal>) -> Self {
+            Self {
+                remaining: signals.into_iter().collect(),
+                id: 7,
+                observed_from: Vec::new(),
+            }
+        }
+    }
+
+    impl StopSignals for ScriptedSignals {
+        #[expect(
+            clippy::manual_async_fn,
+            reason = "the trait implementation must keep the future `Send`"
+        )]
+        fn next_signal(&mut self) -> impl std::future::Future<Output = Option<StopSignal>> + Send {
+            async move {
+                let signal = self.remaining.pop_front();
+                self.observed_from
+                    .extend(signal.is_some().then_some(self.id));
+                signal
+            }
+        }
+    }
+
+    /// One listener serves both waits, so a signal between them is delivered.
+    ///
+    /// The second signal is queued before the caller polls again, as Ctrl-C
+    /// arriving between the cancellation and the second wait would be. A loop
+    /// that built a separate listener for the second wait would miss it.
+    #[tokio::test]
+    async fn a_signal_between_the_two_waits_keeps_one_listener() {
+        let cancellation = Cancellation::new();
+        let mut source = ScriptedSignals::new([StopSignal::Interrupt, StopSignal::Interrupt]);
+
+        let code = stop_until_exit(&mut source, &cancellation).await;
+
+        assert_eq!(code, 130);
+        assert!(cancellation.is_cancelled());
+        assert_eq!(
+            source.observed_from,
+            vec![source.id, source.id],
+            "both signals must come from the one listener"
+        );
+    }
+
+    /// A closed signal source ends the wait after cancellation with 130.
+    #[tokio::test]
+    async fn a_closed_source_after_cancellation_exits_with_the_interrupt_code() {
+        let cancellation = Cancellation::new();
+        let mut source = ScriptedSignals::new([StopSignal::Interrupt]);
+
+        let code = stop_until_exit(&mut source, &cancellation).await;
+
+        assert_eq!(code, 130);
+        assert!(cancellation.is_cancelled());
     }
 }

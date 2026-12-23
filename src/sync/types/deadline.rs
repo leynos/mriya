@@ -22,7 +22,7 @@ use super::{
         join_streams,
         with_forwarder_cleanup,
     },
-    waiter::wait_bounded,
+    waiter::{BoundedCommand, wait_bounded},
 };
 use crate::sync::SyncError;
 
@@ -157,6 +157,8 @@ impl CommandRunner for DeadlineCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         self.run_policy(program, args, RunRequest::capturing_until(deadline))
     }
+
+    fn supports_deadlines(&self) -> bool { true }
 }
 /// Runs a child, forwarding its streams, and waits for it.
 ///
@@ -225,14 +227,21 @@ pub(super) fn run_streaming(
         .take()
         .map(|stderr| forward_stream(stderr, true, program, forward));
 
-    let status = if let Some(limit) = deadline {
-        wait_bounded(child, limit, program, group)
-    } else {
-        child.wait().map_err(|err| spawn_error(program, &err))
-    };
+    if let Some(limit) = deadline {
+        return wait_bounded(
+            child,
+            BoundedCommand {
+                limit,
+                program,
+                group,
+                stdout: stdout_handle,
+                stderr: stderr_handle,
+            },
+        );
+    }
 
-    let (stdout, stderr) = join_streams(program, deadline, stdout_handle, stderr_handle);
-
+    let status = child.wait().map_err(|err| spawn_error(program, &err));
+    let (stdout, stderr) = join_streams(program, None, stdout_handle, stderr_handle);
     // Merge both forwarders' cleanup notes even when the child itself failed:
     // a detached stream may still have a descendant holding the other pipe.
     match status {

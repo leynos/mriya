@@ -118,4 +118,6 @@ impl CommandRunner for StreamingCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         Self::execute(program, args, self.options(Some(deadline), false, &[]))
     }
+
+    fn supports_deadlines(&self) -> bool { true }
 }

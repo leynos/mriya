@@ -9,6 +9,7 @@ mod errors;
 mod invocation_steps;
 mod manifest_steps;
 mod mount_observation;
+mod readiness_deadline;
 mod reporting;
 mod rsync_operands;
 mod scenarios;

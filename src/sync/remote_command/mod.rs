@@ -69,18 +69,15 @@ impl WrapperChannel {
         // enough because a workload can choose any status it likes. A marker
         // must occupy a whole line, because a workload can echo its ancestor's
         // arguments (which contain the nonce) without ever reaching the
-        // wrapper's own exit path. A failure marker wins at any status; the
-        // deadline marker only counts when the wrapper reported its timeout
-        // status, so a workload that prints the text still runs normally.
+        // wrapper's own exit path. Each marker also needs the status the
+        // wrapper reports on that path, so a workload that exits with the
+        // other sentinel and prints the text still runs normally.
         let carries =
             |marker: &str| !marker.is_empty() && stderr.lines().any(|line| line == marker);
-        if carries(&self.failure_marker) {
+        if code == Some(WRAPPER_FAILURE_EXIT_STATUS) && carries(&self.failure_marker) {
             return crate::sync::WrapperOutcome::WrapperFailed;
         }
-        if code != Some(WRAPPER_TIMEOUT_EXIT_STATUS) {
-            return crate::sync::WrapperOutcome::WorkloadFinished;
-        }
-        if carries(&self.deadline_marker) {
+        if code == Some(WRAPPER_TIMEOUT_EXIT_STATUS) && carries(&self.deadline_marker) {
             return crate::sync::WrapperOutcome::DeadlineExceeded;
         }
         crate::sync::WrapperOutcome::WorkloadFinished

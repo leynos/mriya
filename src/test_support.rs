@@ -207,6 +207,8 @@ impl crate::sync::CommandRunner for ScriptedRunner {
         self.deadlines.borrow_mut().push(deadline);
         self.respond(program, args)
     }
+
+    fn supports_deadlines(&self) -> bool { true }
 }
 
 /// Renders `(id, zone, tags)` triples as comma-separated JSON objects.

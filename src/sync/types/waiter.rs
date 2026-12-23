@@ -1,318 +1,314 @@
-//! Bounded waiting for one child process.
+//! Bounded waiting for one child process and its output streams.
 //!
-//! A waiter thread owns the child and polls it, so the completion time is
-//! recorded independently of the caller's polling. Only that thread can tell
-//! an unreaped child from a reaped one, and signalling a process group whose
-//! leader has been reaped could reach an unrelated group that reused the ID.
-//! The caller therefore asks the waiter to stop the child instead of
-//! signalling from outside.
+//! A waiter thread owns the child, so the completion time is recorded
+//! independently of the caller's polling. On Unix the waiter observes the
+//! leader's exit without reaping it, which keeps the leader's process-group ID
+//! reserved until the output pipes close or the caller asks for the group to
+//! be stopped. Only the waiter thread may signal the group, because only it
+//! knows the child is still unreaped and the group ID cannot belong to an
+//! unrelated group.
 
 use std::{
     io,
-    process::{Child, ExitStatus},
-    sync::{
-        Arc,
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError},
-    },
+    process::ExitStatus,
+    sync::{Arc, mpsc::Receiver},
     thread,
     time::{Duration, Instant},
 };
 
-use mriya_process_group::{SignallableGroup, send_group_kill};
+use mriya_process_group::SignallableGroup;
 
-use super::streaming::DEADLINE_POLL_INTERVAL;
-use crate::sync::SyncError;
+pub(super) use super::waiter_state::{
+    CompletionSlot,
+    ExitSignal,
+    ExitWait,
+    StopRequest,
+    WaiterReport,
+    wait_for_exit,
+};
+use super::{
+    streaming::{
+        DEADLINE_POLL_INTERVAL,
+        FORWARDER_CLEANUP_GRACE,
+        Forwarded,
+        collect_output,
+        forwarder_note,
+        join_streams,
+        with_forwarder_cleanup,
+    },
+    waiter_thread::spawn_waiter,
+};
+use crate::sync::{CommandOutput, SyncError};
+
+/// How long the caller waits for the waiter to report a reaped child.
+const REAP_CONFIRMATION_GRACE: Duration = Duration::from_secs(5);
 
 /// How long the caller waits for the waiter to confirm a stop request.
 ///
 /// The bound keeps a child stuck in uninterruptible I/O from holding the call
 /// open: the waiter keeps trying to reap it after the caller has returned.
-const STOP_CONFIRMATION_GRACE: Duration = Duration::from_millis(100);
+pub(super) const STOP_CONFIRMATION_GRACE: Duration = Duration::from_millis(100);
 
 /// The cleanup note reported when no stop confirmation arrived in time.
 ///
 /// The waiter may not have observed the request yet, so the diagnostic must
 /// not present the stop as done; it says the stop was requested and that the
 /// waiter is still working on it.
-const UNCONFIRMED_STOP_NOTE: &str =
+pub(super) const UNCONFIRMED_STOP_NOTE: &str =
     " (the stop was requested but not confirmed; the command waiter keeps trying)";
 
-/// The caller's request for the waiter to stop the child.
-#[derive(Debug, Default)]
-struct StopRequest {
-    /// Set once the deadline has passed.
-    stop: AtomicBool,
-}
-
-impl StopRequest {
-    /// Asks the waiter to stop the child at its next observation.
-    fn request(&self) { self.stop.store(true, Ordering::SeqCst); }
-
-    /// Reports whether a stop has been requested.
-    fn is_requested(&self) -> bool { self.stop.load(Ordering::SeqCst) }
-}
-
-/// What the waiter thread reports once the child has ended.
-struct WaiterReport {
-    /// The exit status, or why waiting failed.
-    outcome: io::Result<ExitStatus>,
-    /// Instant the waiter observed the child's completion.
-    completed_at: Instant,
-    /// The cleanup note a requested stop produced, when there was one.
-    stop_note: Option<String>,
-}
-
-/// The child and bound one waiter observation applies to.
-#[derive(Clone, Copy)]
-struct WaitTarget<'a> {
-    /// Shared flag the caller raises to request a stop.
-    stop: &'a StopRequest,
-    /// Absolute time by which the child must finish.
-    deadline: Instant,
+/// One bounded child and the deadline and streams it must honour.
+pub(super) struct BoundedCommand<'a> {
+    /// Absolute time by which the whole call must finish.
+    pub(super) limit: Instant,
     /// Command name used in errors.
-    program: &'a str,
+    pub(super) program: &'a str,
+    /// Admitted process group for the child, when one exists.
+    pub(super) group: Option<SignallableGroup>,
+    /// Stdout forwarder, when the stream was piped.
+    pub(super) stdout: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
+    /// Stderr forwarder, when the stream was piped.
+    pub(super) stderr: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
 }
 
-/// Waits for `child`, stopping it once `deadline` passes.
+/// Runs `child` to completion, joining its output streams without outliving
+/// the command's deadline.
 ///
-/// The child is handed to a waiter thread, so its completion time is recorded
-/// independently of this polling thread. On expiry the caller returns without
-/// blocking on a process stuck in uninterruptible I/O; the waiter carries out
-/// the stop and reaps the child afterwards.
+/// The leader's exit is observed without reaping on Unix, so the waiter can
+/// still stop the isolated group if a descendant holds an output pipe past the
+/// deadline. Once both pipes close in time, the waiter reaps the child and the
+/// captured output is returned.
 pub(super) fn wait_bounded(
-    child: Child,
-    deadline: Instant,
-    program: &str,
-    group: Option<SignallableGroup>,
-) -> Result<ExitStatus, SyncError> {
-    let stop = Arc::new(StopRequest::default());
-    let (receiver, completion) = spawn_waiter(child, group, Arc::clone(&stop));
-    let target = WaitTarget {
-        stop: &stop,
-        deadline,
+    child: std::process::Child,
+    command: BoundedCommand<'_>,
+) -> Result<CommandOutput, SyncError> {
+    let BoundedCommand {
+        limit,
         program,
+        group,
+        stdout,
+        stderr,
+    } = command;
+    let stop = Arc::new(StopRequest::default());
+    let reap = Arc::new(StopRequest::default());
+    let (exit_receiver, report_receiver, completion) =
+        spawn_waiter(child, group, Arc::clone(&stop), Arc::clone(&reap));
+    let control = WaiterControl {
+        stop: &stop,
+        reap: &reap,
+        report: &report_receiver,
     };
-    loop {
-        if Instant::now() >= deadline {
-            return drain_or_expire(&receiver, &completion, &target);
+
+    let exited_at = match wait_for_exit(&exit_receiver, &completion, limit) {
+        ExitWait::Exited(at) => at,
+        ExitWait::DeadlineReached => {
+            return expire(&control, program, Pipes { stdout, stderr });
         }
-        match next_waiter_event(&receiver, &target) {
-            Some(WaiterEvent::Finished(status)) => return Ok(status),
-            Some(WaiterEvent::FinishedLate) => {
-                return Err(deadline_error(program, String::new()));
-            }
-            Some(WaiterEvent::Lost(error)) => return Err(error),
-            None => {}
+        ExitWait::Failed(err) => {
+            let (joined_out, joined_err) = join_streams(program, Some(limit), stdout, stderr);
+            return Err(with_forwarder_cleanup(
+                spawn_error(program, &err),
+                [forwarder_note(&joined_out), forwarder_note(&joined_err)],
+            ));
         }
-    }
-}
+    };
 
-/// One observation from the waiter thread, or a poll tick with none.
-enum WaiterEvent {
-    /// The child finished before the deadline.
-    Finished(ExitStatus),
-    /// The child finished, but only after the deadline.
-    FinishedLate,
-    /// Waiting failed before a status was available.
-    Lost(SyncError),
-}
-
-/// The instant the waiter observed the child's completion.
-type CompletionSlot = Arc<Mutex<Option<Instant>>>;
-
-/// Spawns the thread that owns `child` and reports when it ended.
-///
-/// The waiter polls rather than blocking in `wait`, so it can honour a stop
-/// request. Only this thread decides to signal the group, because only it can
-/// observe that the child is still unreaped. The completion instant is
-/// published in shared state before the channel send, so the caller can tell
-/// a timely completion from a late one even when delivery is delayed.
-fn spawn_waiter(
-    mut child: Child,
-    group: Option<SignallableGroup>,
-    stop: Arc<StopRequest>,
-) -> (Receiver<WaiterReport>, CompletionSlot) {
-    let (sender, receiver) = mpsc::channel();
-    let completion = Arc::new(Mutex::new(None));
-    let published = Arc::clone(&completion);
-    thread::spawn(move || {
-        let report = loop {
-            if stop.is_requested() {
-                break stopped_report(&mut child, group);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break completed_report(Ok(status)),
-                Ok(None) => thread::sleep(DEADLINE_POLL_INTERVAL),
-                Err(err) => break completed_report(Err(err)),
-            }
-        };
-        publish_completion(&published, report.completed_at);
-        // The caller stops listening after a deadline, so a closed channel is
-        // expected rather than an error.
-        drop(sender.send(report));
-    });
-    (receiver, completion)
-}
-
-/// Reports a completion the waiter observed without a stop request.
-fn completed_report(outcome: io::Result<ExitStatus>) -> WaiterReport {
-    WaiterReport {
-        outcome,
-        completed_at: Instant::now(),
-        stop_note: None,
-    }
-}
-
-/// Stops an unreaped child and reports its completion and cleanup note.
-fn stopped_report(child: &mut Child, group: Option<SignallableGroup>) -> WaiterReport {
-    let stop_note = stop_child(child, group);
-    let outcome = child.wait();
-    WaiterReport {
-        outcome,
-        completed_at: Instant::now(),
-        stop_note: Some(stop_note),
-    }
-}
-
-/// Publishes the completion instant before the channel send.
-fn publish_completion(slot: &Mutex<Option<Instant>>, at: Instant) {
-    if let Ok(mut guard) = slot.lock() {
-        *guard = Some(at);
-    }
-}
-
-/// Stops an unreaped child and its group, returning a diagnostic note.
-///
-/// The group signal reaches every descendant that stayed in the group. The
-/// direct child is killed even without a group, so an interactive session that
-/// kept the foreground group still ends at its deadline.
-fn stop_child(child: &mut Child, group: Option<SignallableGroup>) -> String {
-    stop_child_with(child, group, send_group_kill)
-}
-
-/// [`stop_child`] with the group signaller supplied by the caller.
-///
-/// Tests drive this with a real child and a recording signaller, so the stop
-/// sequence is checked without ever running `/bin/kill`.
-fn stop_child_with(
-    child: &mut Child,
-    group: Option<SignallableGroup>,
-    signal: impl FnOnce(SignallableGroup) -> io::Result<()>,
-) -> String {
-    let note = group.map_or_else(String::new, |admitted| match signal(admitted) {
-        Ok(()) => String::new(),
-        Err(err) => format!(" (could not stop the process group: {err})"),
-    });
-    child.kill().ok();
-    note
-}
-
-/// Waits one poll interval for the waiter, classifying what it reported.
-fn next_waiter_event(
-    receiver: &Receiver<WaiterReport>,
-    target: &WaitTarget<'_>,
-) -> Option<WaiterEvent> {
-    let wait = target
-        .deadline
-        .saturating_duration_since(Instant::now())
-        .min(DEADLINE_POLL_INTERVAL);
-    match receiver.recv_timeout(wait) {
-        Ok(report) => Some(classify(report, target)),
-        Err(RecvTimeoutError::Timeout) => None,
-        Err(RecvTimeoutError::Disconnected) => Some(WaiterEvent::Lost(spawn_error(
-            target.program,
-            &io::Error::other("the command waiter ended without a status"),
-        ))),
-    }
-}
-
-/// Classifies one report against the deadline.
-fn classify(report: WaiterReport, target: &WaitTarget<'_>) -> WaiterEvent {
-    match (report.outcome, report.completed_at) {
-        (Ok(status), at) if at < target.deadline => WaiterEvent::Finished(status),
-        (Ok(_), _) => WaiterEvent::FinishedLate,
-        (Err(err), _) => WaiterEvent::Lost(spawn_error(target.program, &err)),
-    }
-}
-
-/// Drains a timed completion, or requests a stop and reports the expiry.
-///
-/// The caller may be descheduled while the waiter records a completion that
-/// happened before the deadline. When the shared state says the child
-/// completed in time, the result is awaited even if the channel delivery
-/// itself is late. A completion recorded after the deadline proves the child
-/// has already been reaped, so it is reported without signalling anything.
-fn drain_or_expire(
-    receiver: &Receiver<WaiterReport>,
-    completion: &CompletionSlot,
-    target: &WaitTarget<'_>,
-) -> Result<ExitStatus, SyncError> {
-    match recorded_completion(completion) {
-        Some(at) if at < target.deadline => await_recorded(receiver, target),
-        Some(_) => Err(deadline_error(target.program, String::new())),
-        None => request_stop_and_expire(receiver, target),
-    }
-}
-
-/// Reads the completion instant the waiter published, if any.
-fn recorded_completion(completion: &CompletionSlot) -> Option<Instant> {
-    completion.lock().ok().and_then(|slot| *slot)
-}
-
-/// Awaits the report for a completion the slot recorded before the deadline.
-fn await_recorded(
-    receiver: &Receiver<WaiterReport>,
-    target: &WaitTarget<'_>,
-) -> Result<ExitStatus, SyncError> {
-    receiver.recv().map_or_else(
-        |_| Err(deadline_error(target.program, String::new())),
-        |report| report_outcome(report, target),
+    wait_for_pipes(
+        &control,
+        PendingChild {
+            program,
+            limit,
+            exited_at,
+        },
+        Pipes { stdout, stderr },
     )
 }
 
-/// Asks the waiter to stop the child and reports the expiry.
-///
-/// The wait for confirmation is bounded: a child stuck in uninterruptible I/O
-/// cannot be reaped, and the caller must still return at its deadline. The
-/// waiter keeps trying after the caller has gone, so a request the waiter has
-/// not answered inside the grace is reported as unconfirmed rather than done.
-/// A report that still records a completion before the deadline is accepted:
-/// the waiter may have reaped the child just as the caller read the shared
-/// state.
-fn request_stop_and_expire(
-    receiver: &Receiver<WaiterReport>,
-    target: &WaitTarget<'_>,
-) -> Result<ExitStatus, SyncError> {
-    target.stop.request();
-    match receiver.recv_timeout(STOP_CONFIRMATION_GRACE) {
-        Ok(report) if report.completed_at < target.deadline => report_outcome(report, target),
-        Ok(report) => Err(deadline_error(
-            target.program,
-            report.stop_note.unwrap_or_default(),
-        )),
-        Err(_) => Err(deadline_error(
-            target.program,
-            String::from(UNCONFIRMED_STOP_NOTE),
-        )),
+/// The waiter's stop, reap, and report channels.
+struct WaiterControl<'a> {
+    /// Request to stop the group and reap the child.
+    stop: &'a StopRequest,
+    /// Request to reap a child whose exit was observed unreaped.
+    reap: &'a StopRequest,
+    /// Report sent by the waiter once the child has been reaped.
+    report: &'a Receiver<WaiterReport>,
+}
+
+/// A bounded call's output forwarders.
+struct Pipes {
+    /// Stdout forwarder, when the stream was piped.
+    stdout: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
+    /// Stderr forwarder, when the stream was piped.
+    stderr: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
+}
+
+/// The joined outcome of both output streams.
+struct Finished {
+    /// Stdout capture or failure.
+    stdout: Result<String, SyncError>,
+    /// Stderr capture or failure.
+    stderr: Result<String, SyncError>,
+}
+
+/// The bound and observed facts one pipe wait needs.
+#[derive(Clone, Copy)]
+struct PendingChild<'a> {
+    /// Command name used in errors.
+    program: &'a str,
+    /// Absolute time by which the whole call must finish.
+    limit: Instant,
+    /// Instant the waiter observed the leader exit.
+    exited_at: Instant,
+}
+
+/// Waits until both pipes close before the limit, or stops the group.
+fn wait_for_pipes(
+    control: &WaiterControl<'_>,
+    pending: PendingChild<'_>,
+    pipes: Pipes,
+) -> Result<CommandOutput, SyncError> {
+    let Pipes { stdout, stderr } = pipes;
+    if !wait_until_pipes_close(stdout.as_ref(), stderr.as_ref(), pending.limit) {
+        return expire(control, pending.program, Pipes { stdout, stderr });
+    }
+    let (stdout_result, stderr_result) =
+        settle_finished(pending.program, pending.limit, stdout, stderr);
+    let overran = matches!(stdout_result, Err(SyncError::DeadlineExceeded { .. }))
+        || matches!(stderr_result, Err(SyncError::DeadlineExceeded { .. }));
+    if overran {
+        let finished = Finished {
+            stdout: stdout_result,
+            stderr: stderr_result,
+        };
+        return expire_after_overrun(control, pending, &finished);
+    }
+    let status = reap_child(control.reap, control.report, pending.program)?;
+    if pending.exited_at >= pending.limit {
+        return Err(SyncError::DeadlineExceeded {
+            program: pending.program.to_owned(),
+            stop_note: String::new(),
+        });
+    }
+    collect_output(status.code(), stdout_result, stderr_result)
+}
+
+/// Waits, bounded by `limit`, until both forwarder threads have finished.
+fn wait_until_pipes_close(
+    stdout: Option<&thread::JoinHandle<Result<Forwarded, SyncError>>>,
+    stderr: Option<&thread::JoinHandle<Result<Forwarded, SyncError>>>,
+    limit: Instant,
+) -> bool {
+    loop {
+        if is_finished(stdout) && is_finished(stderr) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= limit {
+            return false;
+        }
+        thread::sleep((limit - now).min(DEADLINE_POLL_INTERVAL));
     }
 }
 
-/// Returns the status a report carries, or the error that replaced it.
-fn report_outcome(report: WaiterReport, target: &WaitTarget<'_>) -> Result<ExitStatus, SyncError> {
-    match report.outcome {
-        Ok(status) => Ok(status),
-        Err(err) => Err(spawn_error(target.program, &err)),
-    }
+/// Reports whether a forwarder handle has finished, or none exists.
+fn is_finished(handle: Option<&thread::JoinHandle<Result<Forwarded, SyncError>>>) -> bool {
+    handle.is_none_or(thread::JoinHandle::is_finished)
 }
 
-/// Builds the error a call reports when it outlives its deadline.
-fn deadline_error(program: &str, stop_note: String) -> SyncError {
-    SyncError::DeadlineExceeded {
-        program: program.to_owned(),
+/// Joins forwarders that have already finished and turns late ones into
+/// deadline errors.
+fn settle_finished(
+    program: &str,
+    limit: Instant,
+    stdout: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
+    stderr: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
+) -> (Result<String, SyncError>, Result<String, SyncError>) {
+    let finish = |handle: Option<thread::JoinHandle<Result<Forwarded, SyncError>>>,
+                  stream_name: &str| {
+        let Some(join_handle) = handle else {
+            return Ok(String::new());
+        };
+        let joined = join_handle.join().map_err(|_| SyncError::Spawn {
+            program: program.to_owned(),
+            message: format!("{stream_name} forwarder panicked"),
+        })?;
+        let forwarded = joined?;
+        if forwarded.finished_at < limit {
+            Ok(forwarded.text)
+        } else {
+            Err(SyncError::DeadlineExceeded {
+                program: program.to_owned(),
+                stop_note: String::new(),
+            })
+        }
+    };
+    (finish(stdout, "stdout"), finish(stderr, "stderr"))
+}
+
+/// Stops the group after the pipes overran, then reports the expiry.
+fn expire_after_overrun(
+    control: &WaiterControl<'_>,
+    pending: PendingChild<'_>,
+    finished: &Finished,
+) -> Result<CommandOutput, SyncError> {
+    let stop_note = request_stop(control.stop, control.report);
+    let err = SyncError::DeadlineExceeded {
+        program: pending.program.to_owned(),
         stop_note,
+    };
+    Err(with_forwarder_cleanup(
+        err,
+        [
+            forwarder_note(&finished.stdout),
+            forwarder_note(&finished.stderr),
+        ],
+    ))
+}
+
+/// Asks the waiter to stop and reap, then joins streams bounded by the grace.
+fn expire(
+    control: &WaiterControl<'_>,
+    program: &str,
+    pipes: Pipes,
+) -> Result<CommandOutput, SyncError> {
+    let stop_note = request_stop(control.stop, control.report);
+    let join_limit = Instant::now() + FORWARDER_CLEANUP_GRACE;
+    let (joined_out, joined_err) =
+        join_streams(program, Some(join_limit), pipes.stdout, pipes.stderr);
+    Err(with_forwarder_cleanup(
+        SyncError::DeadlineExceeded {
+            program: program.to_owned(),
+            stop_note,
+        },
+        [forwarder_note(&joined_out), forwarder_note(&joined_err)],
+    ))
+}
+
+/// Requests a stop and returns the cleanup note the waiter reported.
+fn request_stop(stop: &StopRequest, report_receiver: &Receiver<WaiterReport>) -> String {
+    stop.request();
+    match report_receiver.recv_timeout(STOP_CONFIRMATION_GRACE) {
+        Ok(report) => report.stop_note.unwrap_or_default(),
+        Err(_) => String::from(UNCONFIRMED_STOP_NOTE),
     }
+}
+
+/// Requests a reap after the pipes closed in time and returns the status.
+fn reap_child(
+    reap: &StopRequest,
+    report_receiver: &Receiver<WaiterReport>,
+    program: &str,
+) -> Result<ExitStatus, SyncError> {
+    reap.request();
+    let report = report_receiver
+        .recv_timeout(REAP_CONFIRMATION_GRACE)
+        .map_err(|_| {
+            spawn_error(
+                program,
+                &io::Error::other("the command waiter did not report the reaped child"),
+            )
+        })?;
+    report.outcome.map_err(|err| spawn_error(program, &err))
 }
 
 /// Builds the error a failed spawn or wait reports.
@@ -322,6 +318,9 @@ fn spawn_error(program: &str, err: &io::Error) -> SyncError {
         message: err.to_string(),
     }
 }
+
+#[cfg(test)]
+pub(super) use super::waiter_thread::stop_child_with;
 
 #[cfg(test)]
 #[path = "waiter_tests.rs"]

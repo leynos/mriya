@@ -198,7 +198,7 @@ where
         if let Some(stop) = self.gate.stop() {
             return Err(stop.into_error(stop.message("after provisioning")));
         }
-        let networking = match self.wait_for_readiness(handle).await {
+        let networking = match self.wait_for_readiness(handle, self.gate.deadline()).await {
             Ok(networking) => networking,
             Err(readiness) => {
                 // A readiness wait that outlived the declared lifetime is an

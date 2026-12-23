@@ -1,9 +1,11 @@
-//! Completion delivery and the stop sequence of the bounded waiter.
+//! Exit-notice publication, delivery and the stop sequence of the bounded
+//! waiter.
 //!
-//! The drain tests drive the shared completion slot directly, so delivery
-//! timing is specified without a real process. The stop tests drive a real
-//! sleeping child with a recording signaller, so no test here reaches
-//! `/bin/kill`; a regression in the stop sequence cannot signal anything.
+//! The exit tests drive the shared completion slot and the channel directly,
+//! so publication and delivery are controlled independently without a real
+//! process. The stop tests drive a real sleeping child with a recording
+//! signaller, so no test here reaches `/bin/kill`; a regression in the stop
+//! sequence cannot signal anything.
 
 use std::{
     sync::{Arc, Mutex},
@@ -11,85 +13,145 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rstest::rstest;
+use super::{
+    CompletionSlot,
+    ExitSignal,
+    ExitWait,
+    StopRequest,
+    WaiterReport,
+    request_stop,
+    wait_for_exit,
+};
 
-use super::{StopRequest, WaitTarget, WaiterReport, drain_or_expire};
-use crate::sync::SyncError;
-
-/// A completion recorded in time is returned even when delivery is late.
+/// A completion recorded in time is accepted even when delivery is late.
 ///
-/// The exit status and its completion instant are obtained before the timed
-/// path, so nothing races process start-up against the stop-confirmation
-/// grace. The deadline then falls between that completion and the read: the
-/// report is delivered after the deadline, but the slot either already
-/// records the timely completion or the waiter supplies one inside the grace.
-/// Either way the result is accepted; only an expired completion requests a
-/// stop.
-#[rstest]
-#[case::delivery_delayed(true)]
-#[case::slot_read_too_early(false)]
-fn a_timely_completion_is_accepted_however_delivery_is_observed(#[case] publishes_early: bool) {
-    let status = std::process::Command::new("true")
-        .status()
-        .expect("true should run");
-    let finished_at = Instant::now();
-    let deadline = finished_at + Duration::from_millis(1);
+/// The waiter publishes the completion instant in the shared slot before it
+/// sends the exit notice. When the slot already holds a timely completion but
+/// the notice arrives after the deadline, the caller accepts the exit. The
+/// notice is sent by a separate thread only after the slot is read, so
+/// delivery is genuinely later than publication.
+#[test]
+fn a_published_timely_exit_is_accepted_when_delivery_is_late() {
     let (sender, receiver) = std::sync::mpsc::channel();
-    sender
-        .send(WaiterReport {
-            outcome: Ok(status),
-            completed_at: finished_at,
-            stop_note: None,
-        })
-        .expect("the receiver outlives the send");
-    // Read the slot only after the deadline has passed, so the timely report
-    // really does arrive late.
+    let exit_at = Instant::now();
+    let deadline = exit_at + Duration::from_millis(1);
+    let completion: CompletionSlot = Arc::new(Mutex::new(Some(exit_at)));
     thread::sleep(Duration::from_millis(10));
-    let completion = Arc::new(Mutex::new(publishes_early.then_some(finished_at)));
-    let stop = StopRequest::default();
-    let target = WaitTarget {
-        stop: &stop,
-        deadline,
-        program: "test",
-    };
+    let delivery = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(30));
+        sender
+            .send(ExitSignal::Exited(exit_at))
+            .expect("the receiver outlives the delivery");
+    });
 
-    let result = drain_or_expire(&receiver, &completion, &target);
+    let outcome = wait_for_exit(&receiver, &completion, deadline);
 
-    assert!(result.is_ok(), "{result:?}");
-    assert_eq!(
-        stop.is_requested(),
-        !publishes_early,
-        "only the expiry path may request a stop"
-    );
+    assert!(matches!(outcome, ExitWait::Exited(_)), "{outcome:?}");
+    delivery.join().expect("the delivery thread should finish");
 }
 
-/// A completion recorded after the deadline still expires.
+/// A notice delivered before the deadline accepts the exit without publication.
 ///
-/// The slot proves the waiter has already reaped the child, so the expiry
-/// must not request a stop: its group ID may have been reused.
+/// The slot is deliberately left empty, so only the channel notice can
+/// establish the exit. The notice arrives inside the deadline and the waiter's
+/// own instant is used.
 #[test]
-fn a_late_completion_expires() {
+fn a_timely_delivered_notice_accepts_the_exit_without_slot_publication() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let exit_at = Instant::now();
+    let deadline = exit_at + Duration::from_secs(10);
+    sender
+        .send(ExitSignal::Exited(exit_at))
+        .expect("the receiver outlives the send");
+    let completion: CompletionSlot = Arc::new(Mutex::new(None));
+
+    let outcome = wait_for_exit(&receiver, &completion, deadline);
+
+    assert!(matches!(outcome, ExitWait::Exited(_)), "{outcome:?}");
+}
+
+/// A notice delivered only after expiry expires the wait.
+///
+/// The slot stays empty and no notice exists before the deadline, so the
+/// deadline decides the outcome even though the notice later says the child
+/// exited before the deadline. Delivery arriving after expiry cannot revive
+/// an unreported completion.
+#[test]
+fn a_notice_delivered_after_expiry_expires_the_wait() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let exit_at = Instant::now();
+    let deadline = exit_at + Duration::from_millis(1);
+    let completion: CompletionSlot = Arc::new(Mutex::new(None));
+    let delivery = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(30));
+        sender
+            .send(ExitSignal::Exited(exit_at))
+            .expect("the receiver outlives the delivery");
+    });
+
+    let outcome = wait_for_exit(&receiver, &completion, deadline);
+
+    assert!(matches!(outcome, ExitWait::DeadlineReached), "{outcome:?}");
+    delivery.join().expect("the delivery thread should finish");
+}
+
+/// A completion published after the deadline expires the wait.
+///
+/// The slot warns the exit was recorded late, so expiry must win without a
+/// stop being requested from the caller's path.
+#[test]
+fn a_late_published_exit_expires_the_wait() {
     let (_sender, receiver) = std::sync::mpsc::channel();
-    let completion = Arc::new(Mutex::new(Some(Instant::now())));
+    let deadline = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("a past instant");
+    let completion: CompletionSlot = Arc::new(Mutex::new(Some(Instant::now())));
+
+    let outcome = wait_for_exit(&receiver, &completion, deadline);
+
+    assert!(matches!(outcome, ExitWait::DeadlineReached), "{outcome:?}");
+}
+
+/// A closed channel without a notice reports a failed wait, not a hang.
+#[test]
+fn a_closed_channel_without_publication_reports_failure() {
+    let (sender, receiver) = std::sync::mpsc::channel::<ExitSignal>();
+    drop(sender);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let completion: CompletionSlot = Arc::new(Mutex::new(None));
+
+    let outcome = wait_for_exit(&receiver, &completion, deadline);
+
+    assert!(matches!(outcome, ExitWait::Failed(_)), "{outcome:?}");
+}
+
+/// A stop request returns the waiter's cleanup note when one arrives.
+#[test]
+fn a_stop_request_returns_the_reported_cleanup_note() {
     let stop = StopRequest::default();
-    let target = WaitTarget {
-        stop: &stop,
-        deadline: Instant::now()
-            .checked_sub(Duration::from_secs(1))
-            .expect("a past instant"),
-        program: "test",
-    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender
+        .send(WaiterReport::new(
+            Err(std::io::Error::other("unused")),
+            Some(String::from(" (could not stop the process group: denied)")),
+        ))
+        .expect("the receiver outlives the send");
 
-    let result = drain_or_expire(&receiver, &completion, &target);
+    let note = request_stop(&stop, &receiver);
 
-    assert!(
-        matches!(result, Err(SyncError::DeadlineExceeded { .. })),
-        "{result:?}"
-    );
-    assert!(
-        !stop.is_requested(),
-        "a reaped child must never have its group signalled"
-    );
+    assert!(stop.is_requested());
+    assert_eq!(note, " (could not stop the process group: denied)");
+}
+
+/// An unanswered stop request is reported as unconfirmed.
+#[test]
+fn an_unanswered_stop_request_is_reported_unconfirmed() {
+    let stop = StopRequest::default();
+    let (_sender, receiver) = std::sync::mpsc::channel();
+
+    let note = request_stop(&stop, &receiver);
+
+    assert!(note.contains("not confirmed"), "{note:?}");
 }
 
 #[cfg(unix)]

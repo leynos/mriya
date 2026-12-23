@@ -256,6 +256,53 @@ fn a_bounded_transfer_supplies_its_deadline(base_config: SyncConfig) {
     assert_eq!(syncer.runner().deadlines(), vec![deadline]);
 }
 
+/// A runner that leaves `supports_deadlines` at its default ignores bounds.
+///
+/// Implementing only `run` is the documented contract for a runner without
+/// deadline support, so the bounded transfer must refuse it before starting
+/// any command.
+struct DefaultDeadlineRunner;
+
+impl CommandRunner for DefaultDeadlineRunner {
+    fn run(&self, _program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        Ok(CommandOutput {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        })
+    }
+}
+
+/// A bounded transfer refuses a runner whose bounded methods ignore the bound.
+#[rstest]
+fn a_bounded_transfer_refuses_a_runner_that_ignores_deadlines(base_config: SyncConfig) {
+    let syncer = Syncer::new(base_config, DefaultDeadlineRunner).expect("config should validate");
+    assert!(
+        !syncer.supports_deadlines(),
+        "the default runner reports no deadline support"
+    );
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+    let err = syncer
+        .sync_staged_until(
+            StagedTransfer {
+                source: Utf8Path::new("/"),
+                destination: &destination,
+                deadline,
+            },
+            &mockable::DefaultEnv,
+        )
+        .expect_err("a runner that ignores deadlines must be refused");
+
+    assert!(
+        matches!(err, SyncError::DeadlineUnsupported { ref program } if program == "rsync"),
+        "the refusal must name the bounded program: {err:?}"
+    );
+}
+
 /// A bounded transfer stopped at its deadline is reported as such.
 #[rstest]
 fn a_bounded_transfer_stopped_at_its_deadline_reports_expiry(base_config: SyncConfig) {

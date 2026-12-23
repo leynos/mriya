@@ -210,6 +210,9 @@ fn every_sync_error_has_a_manifest_safe_description() {
             program: String::from("ssh"),
             stop_note: String::new(),
         },
+        SyncError::DeadlineUnsupported {
+            program: String::from("rsync"),
+        },
         SyncError::CommandFailure {
             program: String::from("rsync"),
             status: Some(12),

@@ -28,6 +28,9 @@ pub(crate) fn sync_problem(err: &SyncError) -> String {
         SyncError::MissingSource { path } => format!("sync source missing: {path}"),
         SyncError::Spawn { program, .. } => format!("{program} could not start"),
         SyncError::DeadlineExceeded { .. } => String::from("stopped at the declared lifetime"),
+        SyncError::DeadlineUnsupported { program } => {
+            format!("{program} cannot be bounded by a deadline")
+        }
         SyncError::CommandFailure {
             program,
             status_text,

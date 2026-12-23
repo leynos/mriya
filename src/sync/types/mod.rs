@@ -10,6 +10,8 @@ mod deadline;
 mod deadline_policy;
 mod streaming;
 mod waiter;
+mod waiter_state;
+mod waiter_thread;
 
 pub use deadline::DeadlineCommandRunner;
 pub use streaming::StreamingCommandRunner;
@@ -163,6 +165,15 @@ pub trait CommandRunner {
         self.run(program, args)
     }
 
+    /// Reports whether the bounded methods really stop a child at its deadline.
+    ///
+    /// The default is `false`, because the default [`CommandRunner::run_until`]
+    /// ignores the deadline. A runner that overrides `run_until` and
+    /// `run_captured_until` to stop its children reports `true`, which lets a
+    /// bounded transfer refuse a runner that would otherwise let the transfer
+    /// run past the comparison's lifetime.
+    fn supports_deadlines(&self) -> bool { false }
+
     /// Runs `program` quietly, stopping it if it outlives `deadline`.
     ///
     /// The default delegates to [`CommandRunner::run_captured`]. A runner that
@@ -239,4 +250,6 @@ impl CommandRunner for ProcessCommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         self.run_until(program, args, deadline)
     }
+
+    fn supports_deadlines(&self) -> bool { true }
 }

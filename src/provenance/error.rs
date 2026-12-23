@@ -7,8 +7,6 @@
 use camino::Utf8PathBuf;
 use thiserror::Error;
 
-use crate::sync::SyncError;
-
 /// A provenance failure that stopped staging, digesting or writing the
 /// manifest.
 #[derive(Debug, Error)]
@@ -117,7 +115,33 @@ pub enum ProvenanceError {
         /// Source path that changed.
         path: Utf8PathBuf,
     },
-    /// Staging a working tree through the syncer failed.
-    #[error("could not stage the working tree: {0}")]
-    Sync(#[from] SyncError),
+    /// Staging a working tree could not be completed.
+    #[error("could not stage the working tree: {message}")]
+    StagingFailed {
+        /// Diagnostic from the transport, kept for the CLI error surface.
+        message: String,
+    },
+    /// Staging a working tree was stopped at the declared lifetime.
+    ///
+    /// Kept as its own variant rather than a generic failure so the recorded
+    /// outcome can classify the stop as an expiry without inspecting the sync
+    /// adapter's error type.
+    #[error(
+        "could not stage the working tree: {program} was stopped because the attempt reached its declared lifetime{stop_note}"
+    )]
+    StagingExpired {
+        /// Command stopped at the deadline.
+        program: String,
+        /// Why the process group could not be signalled, when it could not.
+        stop_note: String,
+    },
+}
+
+impl ProvenanceError {
+    /// Reports whether staging stopped at the attempt's declared lifetime.
+    ///
+    /// A stop at the lifetime is recorded as an expiry, matching how a
+    /// workload stopped for the same reason is recorded.
+    #[must_use]
+    pub const fn is_expired(&self) -> bool { matches!(self, Self::StagingExpired { .. }) }
 }

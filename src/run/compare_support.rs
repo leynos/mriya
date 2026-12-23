@@ -181,12 +181,23 @@ fn is_safe_arm_name(name: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
+/// The destination paths an arm transfer must avoid.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ArmDestinations<'a> {
+    /// Remote path each arm directory sits under.
+    pub(super) remote_path: &'a camino::Utf8Path,
+    /// Mounted cache path the arm directories must not overlap.
+    pub(super) cache_mount: &'a camino::Utf8Path,
+}
+
 /// Rejects an arm destination that overlaps the mounted cache volume.
 ///
 /// An exact transfer deletes remote entries the arm does not contain, so an
-/// arm directory inside the cache mount would prune the retained cache.
+/// arm directory inside the cache mount would prune the retained cache. The
+/// caller passes the destination values, so validation does not depend on the
+/// sync adapter's configuration type.
 pub(super) fn validate_arm_destinations<E>(
-    config: &crate::sync::SyncConfig,
+    destinations: ArmDestinations<'_>,
     request: &InstanceRequest,
     arm_names: &[&str],
 ) -> Result<(), RunError<E>>
@@ -196,11 +207,13 @@ where
     if request.volume_id.is_none() {
         return Ok(());
     }
-    let mount = camino::Utf8Path::new(&config.volume_mount_path);
-    let remote = camino::Utf8Path::new(&config.remote_path);
+    let ArmDestinations {
+        remote_path,
+        cache_mount,
+    } = destinations;
     for arm in arm_names {
-        let destination = remote.join(arm);
-        if paths_overlap(mount, &destination) {
+        let destination = remote_path.join(arm);
+        if paths_overlap(cache_mount, &destination) {
             return Err(RunError::InvalidCompare {
                 message: format!(
                     concat!(
@@ -209,7 +222,7 @@ where
                     ),
                     arm = arm,
                     destination = destination,
-                    mount = mount
+                    mount = cache_mount
                 ),
             });
         }
@@ -246,18 +259,29 @@ where
     Ok(())
 }
 
-/// Returns the earlier of the gate and request deadlines, when either exists.
+/// Rejects a bounded comparison whose command runner ignores deadlines.
 ///
-/// The gate carries the configured or signalled bound while the request
-/// carries the operator's declared expiry. An invocation must honour both, so
-/// taking the earlier bound prevents a later gate deadline from letting a
-/// workload run past the request expiry (or vice versa).
-pub(super) fn earliest_deadline(
-    gate_deadline: Option<Instant>,
-    request_deadline: Option<Instant>,
-) -> Option<Instant> {
-    gate_deadline.into_iter().chain(request_deadline).min()
+/// A comparison with a declared lifetime must stop its arm transfers at that
+/// lifetime. A runner whose bounded methods ignore the deadline cannot honour
+/// that guarantee, so the comparison is refused before any instance exists.
+pub(super) fn validate_deadline_capability<E>(
+    supports_deadlines: bool,
+    comparison_deadline: Option<Instant>,
+) -> Result<(), RunError<E>>
+where
+    E: std::error::Error + 'static,
+{
+    if comparison_deadline.is_some() && !supports_deadlines {
+        return Err(RunError::InvalidCompare {
+            message: String::from(
+                "the comparison has a declared lifetime but the configured command runner ignores deadlines",
+            ),
+        });
+    }
+    Ok(())
 }
+
+pub(super) use super::deadline::earliest_deadline;
 
 /// Prints an attributable header for one invocation.
 pub(super) fn announce(invocation: ScheduledInvocation, arm: &str) {

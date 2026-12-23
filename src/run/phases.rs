@@ -95,21 +95,15 @@ where
     ///
     /// For example, a host whose port accepts connections before its key is
     /// installed proceeds past the backend wait and then retries authentication
-    /// until the readiness policy's deadline.
+    /// until the readiness policy's deadline. When `deadline` is supplied, the
+    /// whole readiness wait is capped at the time left before it, so a run
+    /// with a shorter declared lifetime reaches teardown at that lifetime
+    /// rather than after the bootstrap budget.
     pub(super) async fn wait_for_readiness(
         &self,
         handle: &InstanceHandle,
+        deadline: Option<Instant>,
     ) -> Result<InstanceNetworking, RunError<B::Error>> {
-        // A declared run lifetime shorter than the readiness budget must not
-        // let readiness run past it: capping the wait lets teardown start when
-        // the lifetime expires rather than after the bootstrap budget.
-        let capped_readiness = self
-            .gate
-            .deadline()
-            .map_or(self.access_readiness, |deadline| {
-                self.access_readiness
-                    .capped_to(deadline.saturating_duration_since(Instant::now()))
-            });
         let readiness = self
             .observe_async(
                 PhaseKind::Bootstrap,
@@ -118,7 +112,8 @@ where
                         backend: &self.backend,
                         syncer: &self.syncer,
                         handle,
-                        readiness: capped_readiness,
+                        readiness: self.access_readiness,
+                        deadline,
                     },
                     self.env.as_ref(),
                 ),

@@ -25,6 +25,19 @@ pub enum RequestDeadlineError {
     Unrepresentable,
 }
 
+/// Returns the earlier of the gate and request deadlines, when either exists.
+///
+/// The gate carries the configured or signalled bound while the request
+/// carries the operator's declared expiry. An invocation must honour both, so
+/// taking the earlier bound prevents a later gate deadline from letting a
+/// workload run past the request expiry (or vice versa).
+pub(super) fn earliest_deadline(
+    gate_deadline: Option<Instant>,
+    request_deadline: Option<Instant>,
+) -> Option<Instant> {
+    gate_deadline.into_iter().chain(request_deadline).min()
+}
+
 /// Converts the request's absolute expiry into a monotonic deadline.
 ///
 /// A request without an expiry, such as an `init` helper instance, is not

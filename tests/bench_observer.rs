@@ -141,6 +141,8 @@ impl CommandRunner for ScriptedRunner {
             stderr: String::new(),
         })
     }
+
+    fn supports_deadlines(&self) -> bool { true }
 }
 
 /// A temporary workspace and the configuration a run needs.

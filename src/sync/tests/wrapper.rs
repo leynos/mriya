@@ -276,3 +276,97 @@ fn a_marker_after_an_unterminated_stderr_line_is_recognized() {
     );
     assert_eq!(outcome, WrapperOutcome::DeadlineExceeded);
 }
+
+/// A marker line with the other path's status is still a workload result.
+///
+/// A marker is trusted only when the exit status matches its own wrapper
+/// path: failure is 252 and a deadline stop is 251. A workload exiting with
+/// the opposite sentinel and a stray matching line must not be reclassified as
+/// a wrapper failure or a deadline stop.
+#[derive(Clone, Copy)]
+enum MarkerLines {
+    /// The deadline marker occupies a line.
+    Deadline,
+    /// The failure marker occupies a line.
+    Failure,
+}
+
+#[rstest]
+#[case::failure_marker_without_its_status(
+    MarkerLines::Failure,
+    Some(0),
+    WrapperOutcome::WorkloadFinished
+)]
+#[case::failure_marker_with_timeout_status(
+    MarkerLines::Failure,
+    Some(WRAPPER_TIMEOUT_EXIT_STATUS),
+    WrapperOutcome::WorkloadFinished
+)]
+#[case::deadline_marker_without_its_status(
+    MarkerLines::Deadline,
+    Some(0),
+    WrapperOutcome::WorkloadFinished
+)]
+#[case::deadline_marker_with_failure_status(
+    MarkerLines::Deadline,
+    Some(WRAPPER_FAILURE_EXIT_STATUS),
+    WrapperOutcome::WorkloadFinished
+)]
+#[case::failure_marker_with_its_status(
+    MarkerLines::Failure,
+    Some(WRAPPER_FAILURE_EXIT_STATUS),
+    WrapperOutcome::WrapperFailed
+)]
+#[case::deadline_marker_with_its_status(
+    MarkerLines::Deadline,
+    Some(WRAPPER_TIMEOUT_EXIT_STATUS),
+    WrapperOutcome::DeadlineExceeded
+)]
+fn a_marker_counts_only_with_its_own_sentinel_status(
+    #[case] lines: MarkerLines,
+    #[case] code: Option<i32>,
+    #[case] expected: WrapperOutcome,
+) {
+    let deadline_marker = String::from("mriya: command lifetime exceeded nonce");
+    let failure_marker = String::from("mriya: deadline wrapper failed nonce");
+    let channel = WrapperChannel {
+        command: String::new(),
+        deadline_marker: deadline_marker.clone(),
+        failure_marker: failure_marker.clone(),
+    };
+    let mut stderr = String::new();
+    match lines {
+        MarkerLines::Deadline => stderr.push_str(&deadline_marker),
+        MarkerLines::Failure => stderr.push_str(&failure_marker),
+    }
+    stderr.push('\n');
+
+    let outcome = channel.classify(crate::sync::CommandResult {
+        code,
+        stderr: &stderr,
+    });
+
+    assert_eq!(outcome, expected);
+}
+
+/// A marker with the right status but no matching line stays a workload.
+///
+/// The status alone cannot authenticate the wrapper; a workload that picks
+/// either sentinel without the nonce line must keep its status.
+#[rstest]
+#[case::deadline_status_without_marker(WRAPPER_TIMEOUT_EXIT_STATUS)]
+#[case::failure_status_without_marker(WRAPPER_FAILURE_EXIT_STATUS)]
+fn a_sentinel_status_without_its_marker_line_is_a_workload_result(#[case] code: i32) {
+    let channel = WrapperChannel {
+        command: String::new(),
+        deadline_marker: String::from("mriya: command lifetime exceeded nonce"),
+        failure_marker: String::from("mriya: deadline wrapper failed nonce"),
+    };
+
+    let outcome = channel.classify(crate::sync::CommandResult {
+        code: Some(code),
+        stderr: "",
+    });
+
+    assert_eq!(outcome, WrapperOutcome::WorkloadFinished);
+}
