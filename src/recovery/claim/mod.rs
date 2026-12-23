@@ -11,11 +11,13 @@
 //! one. An older reclaimer that already read an exited-owner claim before the
 //! fence was published can still resume and rename the fence, so the fence is
 //! not the only migration boundary: before granting a claim this build also
-//! rewrites an abandoned version-1 journal to the migrated schema version,
-//! which older builds reject when they try to load it. The fence is published
-//! before the first new-format claim and is kept after the claim is released;
-//! removing an older claim file without checking for running older recoveries
-//! is never done implicitly.
+//! rewrites a replayable version-1 journal to the migrated schema version,
+//! which older builds reject when they try to load it. A replayable journal is
+//! one whose owner provably exited, or one an operator's `--force` admits to
+//! replay with no owner or an unidentified owner; a live owner is never
+//! migrated. The fence is published before the first new-format claim and is
+//! kept after the claim is released; removing an older claim file without
+//! checking for running older recoveries is never done implicitly.
 //!
 //! Creating or taking over the authoritative claim is serialized by an OS
 //! advisory lock on `.claims.lock` in the journal directory for the whole
@@ -91,6 +93,40 @@ impl JournalStore {
         path: &Utf8Path,
         identity: &dyn IdentitySource,
     ) -> Result<Option<JournalClaim>, JournalError> {
+        self.claim_for_replay(path, identity, false)
+    }
+
+    /// Claims `path` for replay with the operator's force policy.
+    ///
+    /// This is [`Self::claim`] for the recovery engine, which passes `force`
+    /// so a version-1 journal admitted to replay by `--force` is migrated to
+    /// the schema version older builds reject before the claim is granted.
+    /// Without that migration an older build could remove the fence after
+    /// verification, create its own claim, and replay the ownerless journal
+    /// concurrently. A live owner is never migrated, even when `force` is set.
+    ///
+    /// # Parameters
+    ///
+    /// - `path`: journal file to claim.
+    /// - `identity`: source of the process identity recorded in the claim body.
+    /// - `force`: whether the caller's replay policy admits an ownerless or unidentified-owner
+    ///   journal.
+    ///
+    /// # Returns
+    ///
+    /// Same as [`Self::claim`].
+    ///
+    /// # Errors
+    ///
+    /// Same failures as [`Self::claim`], plus any I/O or serialization failure
+    /// while migrating a forced ownerless or unidentified-owner version-1
+    /// journal.
+    pub fn claim_for_replay(
+        &self,
+        path: &Utf8Path,
+        identity: &dyn IdentitySource,
+        force: bool,
+    ) -> Result<Option<JournalClaim>, JournalError> {
         let parent = path
             .parent()
             .filter(|parent| !parent.as_str().is_empty())
@@ -125,11 +161,13 @@ impl JournalStore {
             }
         }
         // Older reclaimers that read the previous claim before this process
-        // arrived can still resume and rename the fence. Migrating an
-        // abandoned journal's schema version before granting the claim makes
+        // arrived can still resume and rename the fence. Migrating a
+        // replayable journal's schema version before granting the claim makes
         // every older build reject it at load, so a stale older reclaimer
-        // cannot replay concurrently with this claim.
-        migrate_journal_version(&dir, name, path)?;
+        // cannot replay concurrently with this claim. Forced replay of an
+        // ownerless or unidentified-owner journal is migrated for the same
+        // reason: the older build accepts `--force` too.
+        migrate_journal_version(&dir, name, path, force)?;
         ensure_legacy_fence(&dir, &legacy_name, &legacy_path)?;
         match create_claim(&dir, &claim_name, identity) {
             Ok((token, file, file_lock)) => {

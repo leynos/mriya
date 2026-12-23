@@ -31,6 +31,25 @@ use crate::{
 
 /// Writes a version-1 journal whose recorded owner has exited.
 fn write_abandoned_journal(journal: &RecoveryJournal) -> Result<(), String> {
+    write_version_one_journal(
+        journal,
+        Some(ProcessIdentity {
+            pid: u32::MAX,
+            start_time: 0,
+        }),
+    )
+}
+
+/// Writes a version-1 journal with no recorded owner.
+pub(super) fn write_ownerless_journal(journal: &RecoveryJournal) -> Result<(), String> {
+    write_version_one_journal(journal, None)
+}
+
+/// Writes a version-1 journal recording `owner`, if any.
+fn write_version_one_journal(
+    journal: &RecoveryJournal,
+    owner: Option<ProcessIdentity>,
+) -> Result<(), String> {
     let tag = AllocationTag::generate();
     let record = JournalRecord {
         version: 1,
@@ -43,10 +62,7 @@ fn write_abandoned_journal(journal: &RecoveryJournal) -> Result<(), String> {
         format_pending_volume: None,
         reported_root_id: None,
         attachment_uncertain: None,
-        owner: Some(ProcessIdentity {
-            pid: u32::MAX,
-            start_time: 0,
-        }),
+        owner,
     };
     let rendered =
         serde_json::to_string(&record).map_err(|error| format!("the journal encodes: {error}"))?;
@@ -55,7 +71,7 @@ fn write_abandoned_journal(journal: &RecoveryJournal) -> Result<(), String> {
 }
 
 /// Reads the journal's schema version from disk.
-fn journal_version(journal: &camino::Utf8Path) -> Result<u32, String> {
+pub(super) fn journal_version(journal: &camino::Utf8Path) -> Result<u32, String> {
     let contents = read_required(journal, "the journal must be readable")?;
     let value: serde_json::Value =
         serde_json::from_str(&contents).map_err(|error| format!("the journal is JSON: {error}"))?;
@@ -67,7 +83,7 @@ fn journal_version(journal: &camino::Utf8Path) -> Result<u32, String> {
 }
 
 /// Reports whether an older build, which accepts only version 1, can load it.
-fn legacy_build_accepts(journal: &camino::Utf8Path) -> Result<bool, String> {
+pub(super) fn legacy_build_accepts(journal: &camino::Utf8Path) -> Result<bool, String> {
     Ok(journal_version(journal)? == 1)
 }
 
@@ -314,7 +330,7 @@ fn rename_in(dir: &cap_std::fs_utf8::Dir, from: &str, to: &str) -> Result<(), St
 
 /// Verifies the new recovery published a migrated claim and fence.
 #[cfg(unix)]
-fn verify_migrated_claim(
+pub(super) fn verify_migrated_claim(
     journal: &crate::recovery::RecoveryJournal,
     claim: &camino::Utf8Path,
     legacy: &camino::Utf8Path,

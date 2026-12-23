@@ -585,11 +585,13 @@ sequenceDiagram
   replacement recorded by tag reconciliation is never claimed. A create whose
   response is lost is reconciled by its allocation tag, and a journal left by a
   crash or an interrupted cleanup is replayed by `mriya recover`. A current
-  recovery publishes a migration fence at the legacy claim path and migrates an
-  abandoned version-1 journal to version 2 before granting its claim, so an
-  older reclaimer cannot load or replay the journal alongside it. The live
-  inventory scenarios compare provider listings around a run but have no
-  recorded executed result.
+  recovery publishes a migration fence at the legacy claim path and migrates a
+  replayable version-1 journal to version 2 before granting its claim, so an
+  older reclaimer cannot load or replay the journal alongside it. Replayable
+  covers an exited owner and a forced ownerless or unidentified-owner journal,
+  since the older build also accepts `--force`; a live owner is never migrated.
+  The live inventory scenarios compare provider listings around a run but have
+  no recorded executed result.
 - **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
   shared by run and init. `RunError::Mount { message, source }` reports a mount
   invocation failure, and `RunError::Teardown { completed, source }` carries

@@ -166,7 +166,7 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         // The claim is acquired before the owner check: it excludes a second
         // recover process for the whole check-and-replay window, which a plain
         // re-read cannot do.
-        let claim = match self.store.claim(path, self.identity) {
+        let claim = match self.store.claim_for_replay(path, self.identity, self.force) {
             Ok(Some(claim)) => claim,
             Ok(None) => {
                 writeln!(stdout, "skipping {path}: another recovery holds its claim").ok();

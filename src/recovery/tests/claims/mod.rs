@@ -18,6 +18,8 @@ const AGED: std::time::Duration = std::time::Duration::from_secs(600);
 #[cfg(unix)]
 mod unreadable;
 
+#[cfg(unix)]
+mod forced_migration;
 mod legacy;
 #[cfg(unix)]
 mod legacy_paused;

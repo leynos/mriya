@@ -1,10 +1,13 @@
 //! Journal schema migration at the claim boundary.
 //!
 //! Older recovery builds accept only the original journal schema version. A new
-//! recovery that claims an abandoned journal first rewrites it to the migrated
+//! recovery that claims a replayable journal first rewrites it to the migrated
 //! version, so an older reclaimer that resumes with a stale claim read, or an
 //! older recovery that starts after the migration fence is removed, cannot load
-//! the journal and replay it alongside the new claim.
+//! the journal and replay it alongside the new claim. Forced replay of an
+//! ownerless or unidentified-owner journal is migrated too, because the older
+//! build also accepts `--force` and would otherwise replay it after removing
+//! the fence. A live owner is never migrated.
 
 use camino::Utf8Path;
 use cap_std::fs_utf8::Dir;
@@ -17,17 +20,18 @@ use crate::recovery::{
     MIGRATED_JOURNAL_VERSION,
 };
 
-/// Marks an abandoned version-1 journal as claimed by a new-format recovery.
+/// Marks a replayable version-1 journal as claimed by a new-format recovery.
 ///
-/// The journal is rewritten only when its recorded owner provably exited. A
-/// live or unidentified owner may still be writing the file, so migrating it
-/// could overwrite a newer snapshot; those journals are left untouched for the
-/// owner-permission check that follows the claim. A missing, unparsable, or
-/// already-migrated journal also needs no change.
+/// The journal is rewritten when its recorded owner provably exited, and when
+/// the operator's `force` flag admits an ownerless or unidentified-owner
+/// journal to replay. A live owner is never migrated, because it may still be
+/// writing the file and replay is refused for it even with `force`. A missing,
+/// unparsable, or already-migrated journal also needs no change.
 pub(super) fn migrate_journal_version(
     dir: &Dir,
     journal_name: &str,
     journal_path: &Utf8Path,
+    force: bool,
 ) -> Result<(), JournalError> {
     let contents = match dir.read_to_string(journal_name) {
         Ok(contents) => contents,
@@ -43,10 +47,7 @@ pub(super) fn migrate_journal_version(
     if record.version != JOURNAL_VERSION {
         return Ok(());
     }
-    let owner_exited = record
-        .owner
-        .is_some_and(|owner| owner.liveness() == Liveness::Exited);
-    if !owner_exited {
+    if !should_migrate(record.owner.map(|owner| owner.liveness()), force) {
         return Ok(());
     }
     record.version = MIGRATED_JOURNAL_VERSION;
@@ -55,4 +56,50 @@ pub(super) fn migrate_journal_version(
         message: error.to_string(),
     })?;
     super::super::atomic::write_atomic(journal_path, &rendered)
+}
+
+/// Reports whether a version-1 journal may be migrated under this policy.
+///
+/// An exited owner is dead, so migration is always safe. A live owner may
+/// still be writing the journal and is never migrated, even with `force`. An
+/// ownerless or unidentified journal is migrated exactly when `force` admits
+/// it to replay, so the older build cannot replay it after the fence is
+/// removed.
+const fn should_migrate(liveness: Option<Liveness>, force: bool) -> bool {
+    match liveness {
+        Some(Liveness::Exited) => true,
+        Some(Liveness::Unidentified) | None => force,
+        Some(Liveness::Alive) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Migration policy for each owner liveness class.
+
+    use rstest::rstest;
+
+    use super::should_migrate;
+    use crate::recovery::Liveness;
+
+    #[rstest]
+    #[case::exited(Some(Liveness::Exited), false, true)]
+    #[case::exited_with_force(Some(Liveness::Exited), true, true)]
+    #[case::alive(Some(Liveness::Alive), false, false)]
+    #[case::alive_with_force(Some(Liveness::Alive), true, false)]
+    #[case::unidentified(Some(Liveness::Unidentified), false, false)]
+    #[case::unidentified_with_force(Some(Liveness::Unidentified), true, true)]
+    #[case::ownerless(None, false, false)]
+    #[case::ownerless_with_force(None, true, true)]
+    fn migration_follows_owner_liveness_and_force(
+        #[case] liveness: Option<Liveness>,
+        #[case] force: bool,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            should_migrate(liveness, force),
+            expected,
+            "unexpected migration decision for {liveness:?} with force={force}"
+        );
+    }
 }

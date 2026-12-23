@@ -895,10 +895,14 @@ distinct boundary, and each publishes only what its parent needs:
   `JournalError::UnfencedLegacyClaim`: an older reclaimer may have read that
   owner and paused before replacing it. The fence alone cannot stop an older
   reclaimer that read an exited owner and paused before the fence existed, so
-  before granting a claim this build migrates an abandoned version-1 journal to
-  the migrated schema version 2. Older recovery builds reject any version other
-  than 1 at load, so a paused or newly started older reclaimer cannot load or
-  replay the migrated journal alongside the new claim. New builds read both
+  before granting a claim this build migrates a replayable version-1 journal to
+  the migrated schema version 2. Replayable means the recorded owner provably
+  exited, or the operator's `--force` admits an ownerless or unidentified-owner
+  journal to replay; a live owner is never migrated. Older recovery builds
+  reject any version other than 1 at load, so a paused or newly started older
+  reclaimer cannot load or replay the migrated journal alongside the new claim,
+  including when the older build removes the fence after the new claim verified
+  it and replays the ownerless journal with `--force`. New builds read both
   versions and preserve the migrated version across replay rewrites. Claim
   creation writes and syncs a private staging file, locks it, and publishes the
   claim path atomically with a hard link, all under a per-directory
