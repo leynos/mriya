@@ -19,7 +19,7 @@ use super::{
         server_recorded_at_delete,
     },
     create_flow_recovery::verified_absent,
-    http_stub::{Reply, request_url, with_stub},
+    http_stub::{Reply, request_url, server_read_with_root, with_stub},
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceRequest},
@@ -262,6 +262,7 @@ async fn a_truncated_response_still_cleans_up_the_named_server(
         image_page(),
         empty_image_page(),
         truncated_create_response(),
+        server_read_with_root("srv-truncated", REQUEST_ZONE, "vol-truncated-root"),
         delete_reply(204),
     ];
     replies.extend(verified_absent());
@@ -292,8 +293,8 @@ async fn a_truncated_response_still_cleans_up_the_named_server(
         "the recovered server must be recorded when the DELETE arrives"
     );
 
-    assert_eq!(requests.len(), 7);
-    let delete = requests.get(4).context("cleanup delete missing")?;
+    assert_eq!(requests.len(), 8);
+    let delete = requests.get(5).context("cleanup delete missing")?;
     assert_eq!(
         request_url(delete)?.path(),
         "/instance/v1/zones/fr-par-2/servers/srv-truncated"

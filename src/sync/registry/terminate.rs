@@ -14,7 +14,7 @@ use mriya_process_group::PinnedLeader;
 #[cfg(unix)]
 use super::super::types::GROUP_UNREAPED_WARNING;
 use super::{
-    super::types::process_kill_tree,
+    super::types::{StopOutcome, process_kill_tree},
     LeaderRelease,
     RegisteredChild,
     identity::{LeaderCheck, check_leader_identity},
@@ -43,7 +43,7 @@ pub(super) fn terminate(entry: &mut RegisteredChild) -> String {
 /// the leader identity is not pinned, without reaching `/bin/kill`.
 pub(super) fn terminate_with(
     entry: &mut RegisteredChild,
-    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> String,
+    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> StopOutcome,
 ) -> String {
     terminate_checked(entry, check_leader_identity, stop)
 }
@@ -60,7 +60,7 @@ pub(super) fn terminate_with(
 pub(super) fn terminate_checked(
     entry: &mut RegisteredChild,
     check: impl FnOnce(&mut Child) -> LeaderCheck,
-    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> String,
+    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> StopOutcome,
 ) -> String {
     if entry.terminated {
         return entry.stop_note.clone().unwrap_or_default();
@@ -102,24 +102,31 @@ fn finish_released(entry: &mut RegisteredChild) -> String {
 }
 
 /// Signals the child after an established identity and records the outcome.
+///
+/// A stop that did not reap the leader leaves the registration live: the
+/// child may still be running, so the release and termination flags stay
+/// unreleased and a later sweep retries the stop. A warning from either
+/// attempt stays stored, so a later successful sweep cannot lose it.
 fn apply_stop(
     entry: &mut RegisteredChild,
-    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> String,
+    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> StopOutcome,
 ) -> String {
     #[cfg(unix)]
-    let stop_note = stop(&mut entry.child, entry.pgid, entry.pin.as_ref());
+    let outcome = stop(&mut entry.child, entry.pgid, entry.pin.as_ref());
     #[cfg(not(unix))]
-    let stop_note = stop(&mut entry.child, None, entry.pin.as_ref());
-    entry.terminated = true;
-    entry.exited = true;
-    // `kill_tree` waits for the child when it can signal it, so its status is
-    // cached for the runner's later read.
-    if entry.exit_status.is_none() {
-        entry.exit_status = entry.child.try_wait().ok().flatten();
+    let outcome = stop(&mut entry.child, None, entry.pin.as_ref());
+    if outcome.reaped {
+        entry.terminated = true;
+        entry.exited = true;
+        // `kill_tree` waits for the child when it can signal it, so its status
+        // is cached for the runner's later read.
+        if entry.exit_status.is_none() {
+            entry.exit_status = entry.child.try_wait().ok().flatten();
+        }
+        entry.release = LeaderRelease::Reaped;
     }
-    entry.release = LeaderRelease::Reaped;
-    if !stop_note.is_empty() {
-        entry.stop_note = Some(stop_note.clone());
+    if !outcome.note.is_empty() && entry.stop_note.is_none() {
+        entry.stop_note = Some(outcome.note);
     }
-    stop_note
+    entry.stop_note.clone().unwrap_or_default()
 }

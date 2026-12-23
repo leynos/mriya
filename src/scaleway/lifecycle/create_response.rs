@@ -16,7 +16,8 @@ use crate::{
     scaleway::lifecycle::{
         create::{CreateServerResponse, CreatedServer},
         models::Presence,
-        records::{created_root, persist_created_server, record_created_root},
+        records::{persist_created_server, record_created_root},
+        recovered_root::recover_root,
         server_id::{created_server_id, is_usable_server_id},
     },
 };
@@ -147,35 +148,20 @@ impl ScalewayBackend {
         server: &CreatedServer,
         message: &str,
     ) -> ScalewayBackendError {
-        let zone = recovery.request.zone.clone();
-        let id = server.id.clone();
-        let scope = recovery.ledger.scope();
-        if let Err(error) = persist_created_server(server, &scope.zone, recovery.ledger) {
-            return recovered_unknown(
-                recovery.ledger,
-                &zone,
-                format!("{message}; the recovered server {id} could not be recorded: {error}"),
-            );
-        }
-        let root = created_root(self, &scope, server).await;
-        if let Err(error) = record_created_root(root, &scope.zone, recovery.ledger) {
-            return recovered_unknown(
-                recovery.ledger,
-                &zone,
-                format!("{message}; the recovered server {id} root could not be recorded: {error}"),
-            );
-        }
+        let (zone, id) = match self.record_recovered_root(recovery, server, message).await {
+            Ok(recorded) => recorded,
+            Err(error) => return error,
+        };
 
         let resource = ResourceRef::server(&id, &zone);
-        match self.delete_server(&resource).await {
-            Ok(()) | Err(ScalewayBackendError::NotFound { .. }) => {}
-            Err(error) => {
-                return recovered_unknown(
-                    recovery.ledger,
-                    &zone,
-                    format!("{message}; the rollback delete failed: {error}"),
-                );
-            }
+        if let Err(error) = self.delete_server(&resource).await
+            && !matches!(error, ScalewayBackendError::NotFound { .. })
+        {
+            return recovered_unknown(
+                recovery.ledger,
+                &zone,
+                format!("{message}; the rollback delete failed: {error}"),
+            );
         }
 
         match self
@@ -204,6 +190,47 @@ impl ScalewayBackend {
                 format!("{message}; the rollback delete could not be verified: {error}"),
             ),
         }
+    }
+
+    /// Records a recovered server, discovers and records its root, and
+    /// returns the zone and identifier to roll back.
+    async fn record_recovered_root(
+        &self,
+        recovery: &CreateRecovery<'_>,
+        server: &CreatedServer,
+        message: &str,
+    ) -> Result<(String, String), ScalewayBackendError> {
+        let zone = recovery.request.zone.clone();
+        let id = server.id.clone();
+        let scope = recovery.ledger.scope();
+        if let Err(error) = persist_created_server(server, &scope.zone, recovery.ledger) {
+            return Err(recovered_unknown(
+                recovery.ledger,
+                &zone,
+                format!("{message}; the recovered server {id} could not be recorded: {error}"),
+            ));
+        }
+        let root = match recover_root(self, &scope, server).await {
+            Ok(root) => root,
+            Err(error) => {
+                return Err(recovered_unknown(
+                    recovery.ledger,
+                    &zone,
+                    format!(
+                        "{message}; the recovered server {id} root could not be discovered: \
+                         {error}"
+                    ),
+                ));
+            }
+        };
+        if let Err(error) = record_created_root(root, &scope.zone, recovery.ledger) {
+            return Err(recovered_unknown(
+                recovery.ledger,
+                &zone,
+                format!("{message}; the recovered server {id} root could not be recorded: {error}"),
+            ));
+        }
+        Ok((zone, id))
     }
 
     /// Recovers a server identifier from the bytes received before a read

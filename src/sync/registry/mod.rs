@@ -326,6 +326,8 @@ pub(super) use self::wait::{poll_registered_child, wait_for_registered_child};
 mod identity_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod pin_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod stop_failure_tests;
 #[cfg(test)]
 mod tests;
 

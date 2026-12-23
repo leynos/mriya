@@ -11,6 +11,7 @@ mod claims;
 mod format_marker;
 mod journal;
 mod journal_failures;
+mod journal_properties;
 mod journal_recovery;
 mod owners;
 mod schema;

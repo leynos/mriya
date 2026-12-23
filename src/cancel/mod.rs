@@ -111,15 +111,18 @@ impl Cancellation {
         wait_for_signal(receiver.clone()).await
     }
 
-    /// Resolves when a signal arrives after this future is first polled, or
-    /// never resolves when no channel is attached.
+    /// Resolves when a signal arrives after this future is first polled and at
+    /// least two signals have arrived in total, or never resolves when no
+    /// channel is attached.
     ///
     /// The signal count is captured inside the async body, when the future is
     /// first polled, rather than when it is created. Signals received before
     /// cleanup begins are therefore folded into the baseline: cleanup starts
     /// after the first signal by definition, so two signals received before
-    /// cleanup is polled are still one cancellation. Any later increase in the
-    /// count aborts the cleanup that has started.
+    /// cleanup is polled are still one cancellation. A later increase in the
+    /// count aborts the cleanup that has started only once
+    /// [`CancelState::is_repeated`] confirms at least two signals in total, so
+    /// the first signal after the baseline does not resolve the wait.
     pub async fn repeated(&self) {
         let Some(receiver) = self.receiver.as_ref() else {
             pending::<()>().await;
@@ -128,7 +131,7 @@ impl Cancellation {
         let mut waiting = receiver.clone();
         let baseline = waiting.borrow().count;
         if waiting
-            .wait_for(|state| state.count > baseline)
+            .wait_for(|state| state.count > baseline && state.is_repeated())
             .await
             .is_err()
         {

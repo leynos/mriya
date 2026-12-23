@@ -11,7 +11,7 @@ use super::{
     backend_fixture,
     base_request,
     create_flow_recovery::{empty_server_page, verified_absent},
-    http_stub::{Reply, only_request, request_body, with_stub},
+    http_stub::{Reply, only_request, request_body, server_read_with_root, with_stub},
     instances::{created_instance, local_plan},
     one_listing_reconcile_window,
 };
@@ -154,7 +154,11 @@ async fn an_unreadable_create_response_deletes_the_server(
         String::from(r#"{"server":{"id":"srv-orphan","state":42}}"#),
     );
     let deleted = Reply::new(204, String::new());
-    let mut replies = vec![unreadable, deleted];
+    let mut replies = vec![
+        unreadable,
+        server_read_with_root("srv-orphan", "zone", "vol-orphan-root"),
+        deleted,
+    ];
     replies.extend(verified_absent());
     let ledger = super::test_ledger();
 
@@ -182,10 +186,10 @@ async fn an_unreadable_create_response_deletes_the_server(
     );
     assert_eq!(
         requests.len(),
-        4,
-        "delete and absence check follow the create"
+        5,
+        "root discovery, delete, and absence check follow the create"
     );
-    let cleanup = requests.get(1).context("cleanup request missing")?;
+    let cleanup = requests.get(2).context("cleanup request missing")?;
     assert!(cleanup.starts_with("DELETE "), "{cleanup}");
     assert!(
         cleanup.contains("srv-orphan"),

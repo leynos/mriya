@@ -42,6 +42,20 @@ pub(in crate::sync) const GROUP_PIN_UNSUPPORTED_WARNING: &str = concat!(
     "identity; a descendant may remain alive)"
 );
 
+/// The outcome of one process-tree stop attempt.
+///
+/// A failed direct kill must not be mistaken for a completed stop: the note
+/// reports the survivor warning, and `reaped` is true only when the leader
+/// child was actually collected. An unreaped leader stays registered so a
+/// later sweep can retry the stop and keep its warning.
+#[derive(Debug, Eq, PartialEq)]
+pub(in crate::sync) struct StopOutcome {
+    /// Survivor warning for the caller; empty when the stop was clean.
+    pub(in crate::sync) note: String,
+    /// Whether the leader child was actually reaped by this attempt.
+    pub(in crate::sync) reaped: bool,
+}
+
 /// Stops a bounded child and every descendant that stayed in its group.
 ///
 /// A pinned leader is signalled through its pidfd: the group flag resolves the
@@ -54,7 +68,7 @@ pub(in crate::sync) fn kill_tree(
     child: &mut Child,
     group: Option<u32>,
     pin: Option<&PinnedLeader>,
-) -> String {
+) -> StopOutcome {
     let Some(pinned) = pin else {
         return stop_unpinned(child);
     };
@@ -67,9 +81,12 @@ pub(in crate::sync) fn kill_tree(
     child: &mut Child,
     _group: Option<u32>,
     _pin: Option<&PinnedLeader>,
-) -> String {
-    let _reaped = child.try_wait();
-    String::from(LEADER_IDENTITY_LOST_WARNING)
+) -> StopOutcome {
+    let reaped = child.try_wait().ok().flatten().is_some();
+    StopOutcome {
+        note: String::from(LEADER_IDENTITY_LOST_WARNING),
+        reaped,
+    }
 }
 
 /// [`kill_tree`] with the group signaller supplied by the caller.
@@ -84,7 +101,7 @@ pub(in crate::sync) fn stop_tree(
     group: Option<u32>,
     pin: Option<&PinnedLeader>,
     signal: impl FnOnce(SignallableGroup) -> io::Result<()>,
-) -> String {
+) -> StopOutcome {
     let Some(pinned) = pin else {
         return stop_unpinned_with_group(child, group);
     };
@@ -103,24 +120,30 @@ fn stop_pinned_tree(
     group: Option<u32>,
     pin: &PinnedLeader,
     group_signal: impl FnOnce(Option<u32>, &PinnedLeader) -> String,
-) -> String {
+) -> StopOutcome {
     let group_note = group_signal(group, pin);
-    let direct_note = stop_pinned_leader(child, pin);
-    combine_notes(group_note, direct_note)
+    let direct = stop_pinned_leader(child, pin);
+    StopOutcome {
+        note: combine_notes(group_note, direct.note),
+        reaped: direct.reaped,
+    }
 }
 
 /// Refuses to signal an unpinned leader and reports a survivor warning.
 #[cfg(unix)]
-fn stop_unpinned(child: &mut Child) -> String {
+fn stop_unpinned(child: &mut Child) -> StopOutcome {
     // Reaping an already-exited child is safe; never block on a live child or
     // signal an identity that is no longer reserved.
-    let _reaped = child.try_wait();
-    String::from(LEADER_IDENTITY_LOST_WARNING)
+    let reaped = child.try_wait().ok().flatten().is_some();
+    StopOutcome {
+        note: String::from(LEADER_IDENTITY_LOST_WARNING),
+        reaped,
+    }
 }
 
 /// Refuses an unpinned leader while still reporting an invalid group ID.
 #[cfg(all(test, unix))]
-fn stop_unpinned_with_group(child: &mut Child, group: Option<u32>) -> String {
+fn stop_unpinned_with_group(child: &mut Child, group: Option<u32>) -> StopOutcome {
     let group_note = group
         .and_then(|requested| {
             SignallableGroup::new(requested)
@@ -128,7 +151,11 @@ fn stop_unpinned_with_group(child: &mut Child, group: Option<u32>) -> String {
                 .then_some(requested)
         })
         .map_or_else(String::new, refusal_note);
-    combine_notes(group_note, stop_unpinned(child))
+    let direct = stop_unpinned(child);
+    StopOutcome {
+        note: combine_notes(group_note, direct.note),
+        reaped: direct.reaped,
+    }
 }
 
 /// Validates `group`, then hands an admitted group to the injected signaller.
@@ -168,16 +195,27 @@ fn stop_pinned_group(group: Option<u32>, pin: &PinnedLeader) -> String {
 }
 
 /// Stops the pinned leader itself and reaps it when it is gone.
+///
+/// A successful direct kill keeps the normal blocking reap. A failed direct
+/// kill is a failed stop: the child may still be running, so the attempt only
+/// performs a non-blocking `try_wait` and never holds a caller's lock while
+/// waiting for it.
 #[cfg(unix)]
-fn stop_pinned_leader(child: &mut Child, pin: &PinnedLeader) -> String {
+fn stop_pinned_leader(child: &mut Child, pin: &PinnedLeader) -> StopOutcome {
     match pin.kill_leader() {
         Ok(()) => {
-            child.wait().ok();
-            String::new()
+            let reaped = child.wait().is_ok() || child.try_wait().ok().flatten().is_some();
+            StopOutcome {
+                note: String::new(),
+                reaped,
+            }
         }
         Err(err) => {
-            let _reaped = child.try_wait();
-            format!(" (could not stop the process ID: {err})")
+            let reaped = child.try_wait().ok().flatten().is_some();
+            StopOutcome {
+                note: format!(" (could not stop the process ID: {err})"),
+                reaped,
+            }
         }
     }
 }

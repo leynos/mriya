@@ -11,6 +11,8 @@ use std::io;
 use super::*;
 #[cfg(unix)]
 use super::{identity::LeaderCheck, terminate::terminate_checked};
+#[cfg(unix)]
+use crate::sync::types::StopOutcome;
 
 /// An `ECHILD` wait failure means another reaper may have released the
 /// leader's PID, so neither its process group nor its direct child is
@@ -63,7 +65,10 @@ fn an_echild_wait_failure_refuses_signalling_and_keeps_the_error() {
             |_| panic!("a lost leader must not be identity-checked again"),
             |_child, _pgid, _pin| {
                 signalled = true;
-                String::from("a lost leader must not be signalled")
+                StopOutcome {
+                    note: String::from("a lost leader must not be signalled"),
+                    reaped: false,
+                }
             },
         );
         assert!(
@@ -128,7 +133,10 @@ fn reaping_during_cancellation_refuses_group_and_child_signals() {
             },
             |_child, _pgid, _pin| {
                 signalled = true;
-                String::from("a reaped leader must not be signalled")
+                StopOutcome {
+                    note: String::from("a reaped leader must not be signalled"),
+                    reaped: false,
+                }
             },
         );
         assert!(

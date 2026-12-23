@@ -10,6 +10,14 @@ use crate::cleanup::{CleanupFailure, ResidualResource};
 
 /// Renders one residual resource as `kind id@zone (cause)`.
 ///
+/// # Parameters
+///
+/// - `residual`: the resource that remains and the cause it could not be removed or verified.
+///
+/// # Returns
+///
+/// The resource rendered as its kind, identifier, zone, and cause.
+///
 /// # Examples
 ///
 /// ```
@@ -31,6 +39,15 @@ pub fn render_residual_resource(residual: &ResidualResource) -> String {
 }
 
 /// Renders a cleanup failure into the operator-facing sentence.
+///
+/// # Parameters
+///
+/// - `failure`: the residual resources and causes accumulated during cleanup.
+///
+/// # Returns
+///
+/// The operator-facing sentence listing every residual resource and cause, or
+/// reporting that none was recorded.
 ///
 /// # Examples
 ///
@@ -96,8 +113,10 @@ mod tests {
         );
         assert_eq!(
             failure.to_string(),
-            "cleanup could not verify: server srv-1@fr-par-1 (403 denied); \
-             instance-volume vol-1@fr-par-1 (still in_use)"
+            concat!(
+                "cleanup could not verify: server srv-1@fr-par-1 (403 denied); ",
+                "instance-volume vol-1@fr-par-1 (still in_use)"
+            )
         );
     }
 
@@ -121,8 +140,10 @@ mod tests {
         failure.add_cause("list volumes failed");
         assert_eq!(
             failure.to_string(),
-            "cleanup could not verify: server srv-1@fr-par-1 (403 denied); \
-             list volumes failed"
+            concat!(
+                "cleanup could not verify: server srv-1@fr-par-1 (403 denied); ",
+                "list volumes failed"
+            )
         );
     }
 }

@@ -206,7 +206,11 @@ async fn recoverable_create(
         20_000_000_000,
         CompatibilityDefault::default(),
     );
-    let mut replies = vec![unreadable_with_id(), delete];
+    let mut replies = vec![
+        unreadable_with_id(),
+        super::http_stub::server_read_with_root("srv-9", "zone", "vol-srv-9-root"),
+        delete,
+    ];
     replies.extend(verification);
 
     let (result, _) = with_stub(backend, replies, async |stubbed| {

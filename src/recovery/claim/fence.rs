@@ -71,6 +71,25 @@ pub(super) fn check_legacy_boundary(
     legacy_file(dir, legacy_name, legacy_path).map(|_| ())
 }
 
+/// Requires the migration fence to still stand at the legacy claim path.
+///
+/// A held authoritative claim relies on the fence to stop older reclaimers
+/// from publishing a legacy claim beside it. An older reclaimer that paused
+/// before the fence was published can later rename the fence away, so replay
+/// verifies the fence again before any provider cleanup starts.
+pub(super) fn require_legacy_fence(
+    dir: &Dir,
+    legacy_name: &str,
+    legacy_path: &Utf8Path,
+) -> Result<(), JournalError> {
+    match legacy_file(dir, legacy_name, legacy_path)? {
+        LegacyFile::Fence => Ok(()),
+        LegacyFile::Absent => Err(JournalError::MissingLegacyFence {
+            path: legacy_path.to_path_buf(),
+        }),
+    }
+}
+
 /// Ensures a migration fence exists at the legacy claim path.
 ///
 /// A fence already present is accepted. Otherwise the fence is published and

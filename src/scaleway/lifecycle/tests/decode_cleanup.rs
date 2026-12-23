@@ -12,7 +12,7 @@ use super::{
     backend_fixture,
     create_flow_recovery::verified_absent,
     decode::request,
-    http_stub::{Reply, with_stub},
+    http_stub::{Reply, server_read_with_root, with_stub},
 };
 use crate::{
     ownership::ResourceKind,
@@ -52,7 +52,10 @@ async fn cleanup_records_then_deletes_the_recoverable_server(
             String::new()
         },
     );
-    let mut replies = vec![delete];
+    let mut replies = vec![
+        server_read_with_root("srv-9", "zone", "vol-srv-9-root"),
+        delete,
+    ];
     if !expect_unknown {
         replies.extend(verified_absent());
     }
@@ -81,13 +84,20 @@ async fn cleanup_records_then_deletes_the_recoverable_server(
         ledger.find(ResourceKind::Server, "srv-9").is_some(),
         "the recovered server must be recorded before rollback"
     );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-srv-9-root")
+            .map(|entry| entry.disposition),
+        Some(crate::ownership::Disposition::Owned),
+        "the discovered root must be recorded as owned"
+    );
 
     if expect_unknown {
         assert!(
             matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
             "{error:?}"
         );
-        assert_eq!(requests.len(), 1, "no verification follows a failed delete");
+        assert_eq!(requests.len(), 2, "no verification follows a failed delete");
         assert!(ledger.has_unknown_outcome());
     } else {
         let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
@@ -101,15 +111,19 @@ async fn cleanup_records_then_deletes_the_recoverable_server(
             "a verified rollback has no teardown failure: {:?}",
             details.teardown_failure
         );
-        assert_eq!(requests.len(), 3, "delete and identity-checked absence run");
-        let captured = requests.first().context("delete request missing")?;
+        assert_eq!(
+            requests.len(),
+            4,
+            "discovery, delete, and identity-checked absence run"
+        );
+        let captured = requests.get(1).context("delete request missing")?;
         assert!(
             captured.starts_with("DELETE /instance/v1/zones/zone/servers/srv-9 "),
             "{captured}"
         );
         assert!(
             requests
-                .get(2)
+                .get(3)
                 .is_some_and(|listed| listed.starts_with("GET ")),
             "{requests:?}"
         );

@@ -29,7 +29,7 @@ use super::{
         run_create_with_ledger_observed,
         server_recorded_at_delete,
     },
-    http_stub::{Reply, request_url, with_stub},
+    http_stub::{Reply, request_url, server_read_with_root, with_stub},
     instances::local_plan,
     one_listing_reconcile_window,
     resolved_boot,
@@ -125,6 +125,7 @@ async fn an_interrupted_body_still_cleans_up_the_named_server(
         image_page(),
         empty_image_page(),
         truncated_create_response().interrupted(16),
+        server_read_with_root("srv-truncated", REQUEST_ZONE, "vol-truncated-root"),
         delete_reply(204),
     ];
     replies.extend(verified_absent());
@@ -149,8 +150,8 @@ async fn an_interrupted_body_still_cleans_up_the_named_server(
         "the recovered server must be recorded when the DELETE arrives"
     );
 
-    assert_eq!(requests.len(), 7);
-    let delete = requests.get(4).context("cleanup delete missing")?;
+    assert_eq!(requests.len(), 8);
+    let delete = requests.get(5).context("cleanup delete missing")?;
     assert_eq!(
         request_url(delete)?.path(),
         "/instance/v1/zones/fr-par-2/servers/srv-truncated"

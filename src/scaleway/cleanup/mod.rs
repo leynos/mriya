@@ -16,12 +16,12 @@ mod root_evidence;
 mod server;
 
 use reconcile::{reconcile_missing_server, reconcile_missing_volume};
-use root_evidence::verify_reported_root;
+use root_evidence::{ReportedRoot, settle_reported_root};
 use server::clean_owned_server;
 
 use crate::{
     cleanup::{CleanupFailure, CleanupReport},
-    ownership::{ResourceKind, ResourceLedger, ResourceRef},
+    ownership::{Disposition, ResourceKind, ResourceLedger, ResourceRef, StorageFamily},
     scaleway::{
         ScalewayBackendError,
         cleanup_support::{CleanupAccumulator, VolumeState, owned_ids},
@@ -87,7 +87,7 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     reconcile_missing_server(provider, ledger, &mut acc).await;
     reconcile_missing_volume(provider, ledger, &mut acc).await;
 
-    let root_resolved = verify_reported_root(provider, ledger, &mut acc).await;
+    let root_resolved = resolve_reported_root(provider, ledger, &mut acc).await;
     clean_owned_servers(provider, ledger, &mut acc, root_resolved).await;
 
     cleanup_volumes::clean_owned_volumes(provider, ledger, &mut acc, protection).await;
@@ -102,6 +102,65 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
         return Ok(report);
     }
     Err(failure)
+}
+
+/// Applies the reported-root outcome to the ledger and accumulator.
+///
+/// An owned root is written durably before any server is deleted; a failed
+/// write or an unresolved lookup marks the allocation unknown, records the
+/// cause, and keeps owned servers undeleted.
+async fn resolve_reported_root<P: CleanupProvider>(
+    provider: &P,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) -> bool {
+    apply_reported_root(ledger, acc, settle_reported_root(provider, ledger).await)
+}
+
+/// Applies one reported-root outcome to the ledger and accumulator.
+///
+/// Returns whether owned servers may be deleted: only a settled, absent, or
+/// durably recorded root allows it.
+fn apply_reported_root(
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+    outcome: ReportedRoot,
+) -> bool {
+    match outcome {
+        ReportedRoot::Settled | ReportedRoot::Absent => true,
+        ReportedRoot::Owned { volume_id, family } => {
+            record_owned_root(ledger, acc, &volume_id, family)
+        }
+        ReportedRoot::Unresolved { cause } => {
+            ledger.mark_outcome_unknown_tolerant();
+            acc.add_cause(cause);
+            false
+        }
+    }
+}
+
+/// Records a resolved reported root as owned, blocking servers on failure.
+fn record_owned_root(
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+    volume_id: &str,
+    family: StorageFamily,
+) -> bool {
+    let scope = ledger.scope();
+    let kind = match family {
+        StorageFamily::Block => ResourceKind::BlockVolume,
+        StorageFamily::Instance => ResourceKind::InstanceVolume,
+    };
+    let resource =
+        ResourceRef::new(kind, volume_id, scope.zone.as_str()).with_storage_family(family);
+    if let Err(error) = ledger.record_durable(resource, Disposition::Owned) {
+        ledger.mark_outcome_unknown_tolerant();
+        acc.add_cause(format!(
+            "reported root volume {volume_id} could not be recorded: {error}"
+        ));
+        return false;
+    }
+    true
 }
 
 /// Tears down owned servers, blocking them first when the root is unresolved.

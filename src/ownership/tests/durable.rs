@@ -167,3 +167,66 @@ fn mark_outcome_unknown_tolerant_collects_the_persist_failure(scope: AllocationS
     assert_eq!(ledger.warnings(), vec![String::from("disk full")]);
     assert!(ledger.has_unknown_outcome());
 }
+
+#[rstest]
+fn durable_volume_ignores_a_memory_only_entry(scope: AllocationScope) {
+    let sink = Arc::new(RecordingSink::default());
+    let ledger = ResourceLedger::with_sink(scope, sink.clone());
+    *sink.fail.lock().expect("fail flag") = true;
+
+    assert!(
+        ledger
+            .record_durable(
+                ResourceRef::instance_volume("root", "fr-par-1"),
+                Disposition::Owned,
+            )
+            .is_err(),
+        "the failing sink must refuse the write"
+    );
+
+    assert!(ledger.find(ResourceKind::InstanceVolume, "root").is_some());
+    assert!(
+        ledger.durable_volume("root").is_none(),
+        "a memory-only entry is not durable evidence"
+    );
+    assert!(
+        ledger.durable_reported_root_id().is_none(),
+        "no root identifier was durably recorded"
+    );
+}
+
+#[rstest]
+fn durable_volume_and_root_identifier_follow_successful_writes(scope: AllocationScope) {
+    let sink = Arc::new(RecordingSink::default());
+    let ledger = ResourceLedger::with_sink(scope, sink.clone());
+
+    ledger
+        .record_creation_durable(
+            vec![(
+                ResourceRef::instance_volume("root", "fr-par-1"),
+                Disposition::Owned,
+            )],
+            Some("root"),
+        )
+        .expect("the working sink accepts the root record");
+
+    assert_eq!(
+        ledger
+            .durable_volume("root")
+            .map(|entry| entry.resource.id().to_owned()),
+        Some(String::from("root"))
+    );
+    assert_eq!(ledger.durable_reported_root_id().as_deref(), Some("root"));
+
+    *sink.fail.lock().expect("fail flag") = true;
+    assert!(
+        ledger
+            .promote(ResourceKind::InstanceVolume, "root", Disposition::Retained)
+            .is_err(),
+        "the failing sink refuses the promotion"
+    );
+    assert!(
+        ledger.durable_volume("root").is_some(),
+        "a failed write leaves the previous durable entry intact"
+    );
+}

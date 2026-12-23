@@ -27,6 +27,7 @@ mod products;
 mod reconcile;
 mod reconcile_create;
 pub(in crate::scaleway) mod records;
+mod recovered_root;
 mod root_capture;
 mod server_id;
 mod user_data;

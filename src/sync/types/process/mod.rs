@@ -46,7 +46,7 @@ pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
 pub(in crate::sync) use group_stop::GROUP_UNREAPED_WARNING;
 #[cfg(all(test, unix))]
 pub(in crate::sync) use group_stop::stop_tree;
-pub(in crate::sync) use group_stop::{LEADER_IDENTITY_LOST_WARNING, kill_tree};
+pub(in crate::sync) use group_stop::{LEADER_IDENTITY_LOST_WARNING, StopOutcome, kill_tree};
 
 /// Real command runner that shells out to the host operating system.
 #[derive(Clone, Debug, Default)]

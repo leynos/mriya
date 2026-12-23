@@ -106,9 +106,10 @@ fn signals_between_creation_and_first_poll_become_the_baseline() {
     );
 }
 
-/// An increase after the baseline resolves even with no prior signal.
+/// A count increase after the baseline resolves only once a second signal has
+/// arrived in total.
 #[test]
-fn a_signal_after_the_first_poll_resolves_the_wait() {
+fn a_signal_after_the_first_poll_waits_for_a_second_signal() {
     use std::task::{Context, Poll, Waker};
 
     let (handle, cancellation) = CancelHandle::channel(no_termination);
@@ -121,8 +122,13 @@ fn a_signal_after_the_first_poll_resolves_the_wait() {
     );
     handle.cancel(Signal::Interrupt);
     assert!(
+        repeated.as_mut().poll(&mut context).is_pending(),
+        "the first signal must not resolve the wait"
+    );
+    handle.cancel(Signal::Terminate);
+    assert!(
         matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
-        "the count increase must resolve the wait"
+        "a second signal must resolve the wait"
     );
 }
 

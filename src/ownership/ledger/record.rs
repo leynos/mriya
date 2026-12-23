@@ -79,10 +79,10 @@ impl ResourceLedger {
         for (resource, disposition) in entries {
             state.upsert(resource, disposition);
         }
-        let snapshot = state.snapshot();
-        self.persist(&snapshot).map_err(|err| LedgerError::Persist {
-            message: err.message,
-        })
+        self.persist_state(&mut state)
+            .map_err(|err| LedgerError::Persist {
+                message: err.message,
+            })
     }
 
     /// Records every entry of `entries` together with the create-reported root
@@ -124,10 +124,10 @@ impl ResourceLedger {
         {
             state.reported_root_id = Some(root_id.to_owned());
         }
-        let snapshot = state.snapshot();
-        self.persist(&snapshot).map_err(|err| LedgerError::Persist {
-            message: err.message,
-        })
+        self.persist_state(&mut state)
+            .map_err(|err| LedgerError::Persist {
+                message: err.message,
+            })
     }
 
     /// Changes the disposition recorded for an already-recorded resource.
@@ -166,9 +166,9 @@ impl ResourceLedger {
             });
         };
         entry.disposition = disposition;
-        let snapshot = state.snapshot();
-        self.persist(&snapshot).map_err(|err| LedgerError::Persist {
-            message: err.message,
-        })
+        self.persist_state(&mut state)
+            .map_err(|err| LedgerError::Persist {
+                message: err.message,
+            })
     }
 }

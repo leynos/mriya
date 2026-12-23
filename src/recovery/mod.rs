@@ -63,6 +63,21 @@ pub enum JournalError {
         /// Human-readable failure description.
         message: String,
     },
+    /// Raised when the migration fence at the legacy claim path is missing
+    /// while a current claim is held.
+    ///
+    /// An older reclaimer that paused before the fence was published can
+    /// rename it away, letting another older claimant publish a legacy claim
+    /// beside the current one. Replay refuses to continue until the operator
+    /// confirms no other recovery is running.
+    #[error(
+        "the migration fence {path} is missing while a current claim is held; \
+         ensure no recovery is running and retry"
+    )]
+    MissingLegacyFence {
+        /// Path where the migration fence was expected.
+        path: Utf8PathBuf,
+    },
     /// Raised when a legacy claim or migration-boundary file excludes this
     /// build.
     ///

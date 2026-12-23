@@ -13,14 +13,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{
     journal::{LedgerEntry, LedgerSnapshot},
-    recovery::JournalRef,
     sink::{LedgerPersistError, LedgerSink},
-    types::{AllocationScope, AllocationTag, Disposition, ResourceKind, ResourceRef},
+    types::{AllocationScope, AllocationTag, Disposition, ResourceRef},
 };
 
+mod durability;
 mod pending;
+mod queries;
 mod record;
 mod tolerant;
+
+use durability::DurableState;
 
 use super::pending::PendingCreate;
 
@@ -57,6 +60,8 @@ pub(super) struct LedgerState {
     reported_root_id: Option<String>,
     /// Cache volume whose attachment outcome is still uncertain.
     attachment_uncertain: Option<String>,
+    /// Parts of the last snapshot the sink accepted.
+    durable: DurableState,
 }
 
 impl LedgerState {
@@ -144,6 +149,7 @@ impl ResourceLedger {
                 format_pending_volume: None,
                 reported_root_id: None,
                 attachment_uncertain: None,
+                durable: DurableState::default(),
             })),
             sink,
         }
@@ -157,17 +163,6 @@ impl ResourceLedger {
     #[must_use]
     pub fn scope(&self) -> AllocationScope { self.lock().scope.clone() }
 
-    /// Returns the opaque journal reference backing this ledger, when it has
-    /// one.
-    ///
-    /// The reference is domain text rather than a path. The journal adapter
-    /// owns the mapping from a reference to a file, so a caller that reports
-    /// the journal never depends on a file-system type.
-    #[must_use]
-    pub fn journal_path(&self) -> Option<JournalRef> {
-        self.sink.as_ref().and_then(|sink| sink.location())
-    }
-
     /// Writes the current (possibly empty) snapshot before any provider
     /// request is made.
     ///
@@ -178,8 +173,8 @@ impl ResourceLedger {
     pub fn persist_initial(&self) -> Result<(), LedgerPersistError> {
         // The lock is held across the write so a concurrent mutation cannot
         // publish a newer snapshot that this initial write then overwrites.
-        let state = self.lock();
-        self.persist(&state.snapshot())
+        let mut state = self.lock();
+        self.persist_state(&mut state)
     }
 
     /// Records `resource` with `disposition`, replacing an earlier entry for
@@ -209,8 +204,7 @@ impl ResourceLedger {
         // covers one small file write; correctness beats that contention.
         let mut state = self.lock();
         state.upsert(resource, disposition);
-        let snapshot = state.snapshot();
-        self.persist(&snapshot)
+        self.persist_state(&mut state)
     }
 
     /// Replaces the recorded entries with `entries`.
@@ -231,8 +225,7 @@ impl ResourceLedger {
     pub fn replace_entries(&self, entries: Vec<LedgerEntry>) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
         state.entries = entries;
-        let snapshot = state.snapshot();
-        self.persist(&snapshot)
+        self.persist_state(&mut state)
     }
 
     /// Restores a recovered snapshot in one state update.
@@ -260,57 +253,8 @@ impl ResourceLedger {
         state.format_pending_volume = restored.format_pending_volume;
         state.reported_root_id = restored.reported_root_id;
         state.attachment_uncertain = restored.attachment_uncertain;
-        let snapshot = state.snapshot();
-        self.persist(&snapshot)
+        self.persist_state(&mut state)
     }
-
-    /// Returns a copy of every recorded entry.
-    #[must_use]
-    pub fn entries(&self) -> Vec<LedgerEntry> { self.lock().entries.clone() }
-
-    /// Returns the entry for `kind` and `id`, when one exists.
-    #[must_use]
-    pub fn find(&self, kind: ResourceKind, id: &str) -> Option<LedgerEntry> {
-        self.lock()
-            .entries
-            .iter()
-            .find(|entry| entry.resource.matches(kind, id))
-            .cloned()
-    }
-
-    /// Returns every entry of `kind`.
-    #[must_use]
-    pub fn entries_of(&self, kind: ResourceKind) -> Vec<LedgerEntry> {
-        self.lock()
-            .entries
-            .iter()
-            .filter(|entry| entry.resource.kind() == kind)
-            .cloned()
-            .collect()
-    }
-
-    /// Returns every entry with `disposition`.
-    #[must_use]
-    pub fn entries_with(&self, disposition: Disposition) -> Vec<LedgerEntry> {
-        self.lock()
-            .entries
-            .iter()
-            .filter(|entry| entry.disposition == disposition)
-            .cloned()
-            .collect()
-    }
-
-    /// Returns the non-fatal persistence failures collected so far.
-    ///
-    /// Only the deliberately tolerant mutators (`record_tolerant`,
-    /// `replace_entries_tolerant`, `restore_snapshot_tolerant`, and
-    /// `mark_outcome_unknown_tolerant`) collect warnings; the durable mutators
-    /// return [`LedgerPersistError`] instead. Either way the in-memory record
-    /// is already updated, so cleanup in this process still sees the resource.
-    /// [`ResourceLedger::promote`] reports the same condition as an error
-    /// instead, because a caller that must not continue relies on it.
-    #[must_use]
-    pub fn warnings(&self) -> Vec<String> { self.lock().warnings.clone() }
 
     /// Removes the durable journal after verified cleanup.
     ///
@@ -361,8 +305,7 @@ impl ResourceLedger {
     pub fn mark_outcome_unknown(&self) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
         state.outcome_unknown = true;
-        let snapshot = state.snapshot();
-        self.persist(&snapshot)
+        self.persist_state(&mut state)
     }
 
     /// Clears the unknown-outcome flag after a verified reconciliation.
@@ -374,20 +317,12 @@ impl ResourceLedger {
     pub fn resolve_outcome(&self) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
         state.outcome_unknown = false;
-        let snapshot = state.snapshot();
-        self.persist(&snapshot)
+        self.persist_state(&mut state)
     }
 
     /// Reports whether an allocation outcome is unknown.
     #[must_use]
     pub fn has_unknown_outcome(&self) -> bool { self.lock().outcome_unknown }
-
-    /// Persists `snapshot` through the sink, if one is configured.
-    fn persist(&self, snapshot: &LedgerSnapshot) -> Result<(), LedgerPersistError> {
-        self.sink
-            .as_ref()
-            .map_or(Ok(()), |sink| sink.persist(snapshot))
-    }
 
     /// Locks the ledger, recovering the contents if a panic poisoned the lock.
     ///

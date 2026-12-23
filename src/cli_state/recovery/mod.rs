@@ -176,6 +176,12 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
                 return ReplayStep::Kept(format!("the claim could not be taken: {error}"));
             }
         };
+        if let Err(error) = claim.verify_legacy_fence() {
+            drop(claim);
+            return ReplayStep::Kept(format!(
+                "the migration fence could not be verified before replay: {error}"
+            ));
+        }
         let step = match self.store.load(path) {
             Ok(record) => match replay_permission(record.owner, self.force) {
                 ReplayPermission::Live => {

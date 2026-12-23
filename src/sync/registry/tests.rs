@@ -8,6 +8,8 @@ use std::io;
 use rstest::rstest;
 
 use super::{terminate::terminate_with, wait::is_transient_wait_error, *};
+#[cfg(unix)]
+use crate::sync::types::StopOutcome;
 
 /// Only an interrupted or not-yet-ready wait can be retried safely.
 #[rstest]
@@ -45,7 +47,8 @@ fn a_refused_group_note_is_returned_with_the_termination() {
     let refused = stop_tree(&mut child, Some(0), None, |group: SignallableGroup| {
         signalled.set(Some(group.get()));
         Ok(())
-    });
+    })
+    .note;
 
     assert_eq!(
         signalled.get(),
@@ -119,7 +122,10 @@ fn a_reaped_leaders_group_is_not_signalled() {
             .expect("the test registration is present");
         terminate_with(entry, |_child, pgid, _pin| {
             signalled = pgid;
-            String::from("a stopped closure must not be called")
+            StopOutcome {
+                note: String::from("a stopped closure must not be called"),
+                reaped: false,
+            }
         })
     };
 

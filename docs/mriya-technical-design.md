@@ -1715,8 +1715,11 @@ results never ranked against GPU ones; and a difference in cache class or
 storage capability printed as a capability difference rather than averaged into
 a cost. A backend adapter may claim a measured advantage only after passing the
 protocol's conformance checklist, which for Scaleway depends on issues
-[#153](https://github.com/leynos/mriya/issues/153), [#154](https://github.com/leynos/mriya/issues/154),
-and [#155](https://github.com/leynos/mriya/issues/155).
+[#153][issue-153], [#154][issue-154], and [#155][issue-155].
+
+[issue-153]: https://github.com/leynos/mriya/issues/153
+[issue-154]: https://github.com/leynos/mriya/issues/154
+[issue-155]: https://github.com/leynos/mriya/issues/155
 
 ## Toolchain and Performance Optimization
 

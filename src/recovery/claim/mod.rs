@@ -199,7 +199,7 @@ mod migrate;
 use body::{ClaimBody, ClaimOwner, read_claim_body};
 use confirm::confirmed_claim;
 use create::{CreateClaimError, create_claim};
-use fence::{check_legacy_boundary, ensure_legacy_fence};
+use fence::{check_legacy_boundary, ensure_legacy_fence, require_legacy_fence};
 use lock::{ClaimFileLock, ClaimLock, ClaimSerialization, claim_lock_state};
 use migrate::migrate_journal_version;
 
@@ -314,4 +314,44 @@ pub struct JournalClaim {
     /// Unix it is empty because `lock` holds the `flock`. It is dropped before
     /// `lock` so both handles close before the claim file is removed.
     file_lock: Option<ClaimFileLock>,
+}
+
+impl JournalClaim {
+    /// Verifies the legacy-path migration fence still stands while this claim
+    /// is held.
+    ///
+    /// Older reclaimers that paused before the fence was published can still
+    /// rename it away, which would let another older claimant publish a legacy
+    /// claim beside this one. Replay calls this before starting cleanup so a
+    /// missing or replaced fence refuses to continue.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JournalError::MissingLegacyFence`] when the fence path is
+    /// absent, [`JournalError::UnfencedLegacyClaim`] when it holds anything
+    /// other than the fence, [`JournalError::MalformedClaim`] when its body is
+    /// unreadable, and [`JournalError::Io`] when the claim directory cannot be
+    /// opened.
+    pub fn verify_legacy_fence(&self) -> Result<(), JournalError> {
+        let parent = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_str().is_empty())
+            .unwrap_or_else(|| Utf8Path::new("."));
+        let claim_name = file_name(&self.path)?;
+        let legacy_name = legacy_name_from_claim(claim_name).ok_or_else(|| JournalError::Io {
+            path: self.path.clone(),
+            message: String::from("the claim path does not carry the expected suffix"),
+        })?;
+        let dir = Dir::open_ambient_dir(parent, ambient_authority())
+            .map_err(|error| JournalError::io(parent, &error))?;
+        let legacy_path = parent.join(&legacy_name);
+        require_legacy_fence(&dir, &legacy_name, &legacy_path)
+    }
+}
+
+/// Returns the legacy claim name corresponding to a `.claim` file name.
+fn legacy_name_from_claim(claim_name: &str) -> Option<String> {
+    let stem = claim_name.strip_suffix(".claim")?;
+    Some(format!("{stem}.lock"))
 }

@@ -17,7 +17,7 @@ use mriya_process_group::{PinnedLeader, SignallableGroup};
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::group_stop::{stop_group, stop_tree};
+use super::group_stop::{StopOutcome as ProcessStopOutcome, stop_group, stop_tree};
 
 /// The guard's verdict on `pgid`, as a plain ID.
 fn admitted(pgid: u32) -> Option<u32> { SignallableGroup::new(pgid).map(SignallableGroup::get) }
@@ -85,7 +85,7 @@ const STOP_BUDGET: Duration = Duration::from_secs(5);
 
 /// What one stop sequence did to a real, long-lived child.
 #[cfg(target_os = "linux")]
-struct StopOutcome {
+struct StopObservation {
     /// The child's own process-group ID.
     own_group: u32,
     /// The group the recording signaller was handed, if any.
@@ -112,7 +112,7 @@ struct StopOutcome {
 /// Returns why the stop could not be observed: the budget ran out, or the
 /// child could not be started or waited on.
 #[cfg(target_os = "linux")]
-fn stop_in_time(requested: fn(u32) -> u32) -> Result<StopOutcome, String> {
+fn stop_in_time(requested: fn(u32) -> u32) -> Result<StopObservation, String> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
         let outcome = Command::new("sleep")
@@ -123,16 +123,17 @@ fn stop_in_time(requested: fn(u32) -> u32) -> Result<StopOutcome, String> {
                 let own_group = child.id();
                 let pin = PinnedLeader::pin(&child);
                 let signalled = Cell::new(None);
-                let note = stop_tree(&mut child, Some(requested(own_group)), pin.as_ref(), |id| {
-                    signalled.set(Some(id.get()));
-                    Ok(())
-                });
+                let outcome =
+                    stop_tree(&mut child, Some(requested(own_group)), pin.as_ref(), |id| {
+                        signalled.set(Some(id.get()));
+                        Ok(())
+                    });
                 let reaped = child.try_wait()?.is_some();
-                Ok(StopOutcome {
+                Ok(StopObservation {
                     own_group,
                     signalled: signalled.get(),
-                    note,
-                    reaped,
+                    note: outcome.note,
+                    reaped: outcome.reaped && reaped,
                 })
             });
         sender.send(outcome).ok();
@@ -216,7 +217,7 @@ fn an_exited_leader_stays_unreaped_while_the_signaller_runs() {
     }
 
     let pin = PinnedLeader::pin(&child);
-    let note = stop_tree(
+    let outcome: ProcessStopOutcome = stop_tree(
         &mut child,
         Some(group_id),
         pin.as_ref(),
@@ -235,7 +236,7 @@ fn an_exited_leader_stays_unreaped_while_the_signaller_runs() {
         },
     );
 
-    assert!(note.is_empty(), "{note:?}");
+    assert!(outcome.note.is_empty(), "{:?}", outcome.note);
 }
 
 /// An unpinned leader is refused without signalling, and a survivor warning is
@@ -249,7 +250,7 @@ fn an_unpinned_leader_is_refused_with_a_survivor_warning() {
     let group_id = child.id();
     let signalled = Cell::new(false);
 
-    let note = stop_tree(
+    let outcome = stop_tree(
         &mut child,
         Some(group_id),
         None,
@@ -258,6 +259,7 @@ fn an_unpinned_leader_is_refused_with_a_survivor_warning() {
             Ok(())
         },
     );
+    let note = outcome.note;
 
     assert!(!signalled.get(), "an unpinned group must not be signalled");
     assert!(
@@ -282,10 +284,11 @@ fn an_unpinned_stale_group_id_is_not_signalled() {
         .expect("the probe child should start");
     let signalled = Cell::new(false);
 
-    let note = stop_tree(&mut child, Some(4_242), None, |_group: SignallableGroup| {
+    let outcome = stop_tree(&mut child, Some(4_242), None, |_group: SignallableGroup| {
         signalled.set(true);
         Ok(())
     });
+    let note = outcome.note;
 
     assert!(
         !signalled.get(),
@@ -315,7 +318,7 @@ fn fallback_platforms_refuse_unpinned_group_signals() {
     );
     let signalled = Cell::new(false);
 
-    let note = stop_tree(
+    let outcome = stop_tree(
         &mut child,
         Some(group_id),
         None,
@@ -324,6 +327,7 @@ fn fallback_platforms_refuse_unpinned_group_signals() {
             Ok(())
         },
     );
+    let note = outcome.note;
 
     assert!(!signalled.get(), "a fallback platform must not signal");
     assert!(

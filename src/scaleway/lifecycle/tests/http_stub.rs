@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    sync::oneshot,
     task::JoinHandle,
 };
 
@@ -49,6 +50,15 @@ pub(super) struct Reply {
     /// Zero for every ordinary reply. A delay lets a reconciliation test hold
     /// a page or match past the caller's deadline.
     pub(super) delay: std::time::Duration,
+    /// Signals the test once the stub has received the request and is about
+    /// to wait before replying.
+    ///
+    /// Zero for every ordinary reply. A gated reply lets a test advance a
+    /// paused clock across the caller's deadline while the response is still
+    /// held back.
+    pub(super) hold_signal: Option<oneshot::Sender<()>>,
+    /// Held until the test releases it before writing the response.
+    pub(super) release: Option<oneshot::Receiver<()>>,
 }
 
 impl Reply {
@@ -59,12 +69,25 @@ impl Reply {
             body: body.into(),
             withheld: 0,
             delay: std::time::Duration::ZERO,
+            hold_signal: None,
+            release: None,
         }
     }
 
     /// Waits `delay` before writing this response.
     pub(super) fn delayed(mut self, delay: std::time::Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    /// Signals `held` once the request arrived, then waits for `release`.
+    pub(super) fn gated(
+        mut self,
+        held: oneshot::Sender<()>,
+        release: oneshot::Receiver<()>,
+    ) -> Self {
+        self.hold_signal = Some(held);
+        self.release = Some(release);
         self
     }
 
@@ -102,6 +125,7 @@ impl StubApi {
                 let request = read_request(&mut stream).await?;
                 report_request(observer.as_ref(), &request);
                 requests.push(request);
+                hold_reply(reply.hold_signal, reply.release).await;
                 delay_before_reply(reply.delay).await;
                 let response = format!(
                     "HTTP/1.1 {} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -133,11 +157,43 @@ impl StubApi {
     }
 }
 
+/// Signals that a gated request arrived and waits for its release.
+async fn hold_reply(
+    hold_signal: Option<oneshot::Sender<()>>,
+    release: Option<oneshot::Receiver<()>>,
+) {
+    if let Some(signal) = hold_signal {
+        let _sent = signal.send(());
+    }
+    if let Some(waiter) = release {
+        let _released = waiter.await;
+    }
+}
+
 /// Waits `delay` before writing a scripted response, when one was requested.
 async fn delay_before_reply(delay: Duration) {
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
     }
+}
+
+/// A teardown read reply reporting `root` at slot `"0"` for `id` in `zone`.
+pub(super) fn server_read_with_root(id: &str, zone: &str, root: &str) -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
+            "server": {
+                "id": id,
+                "zone": zone,
+                "project": "proj",
+                "state": "stopped",
+                "volumes": {
+                    "0": {"id": root, "volume_type": "l_ssd", "zone": zone}
+                }
+            }
+        })
+        .to_string(),
+    )
 }
 
 /// Runs `call` against a loopback API scripting `replies` in order.

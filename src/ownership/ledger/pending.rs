@@ -223,8 +223,7 @@ impl ResourceLedger {
         state: &mut MutexGuard<'_, LedgerState>,
         restore: impl FnOnce(&mut LedgerState),
     ) -> Result<(), LedgerPersistError> {
-        let snapshot = state.snapshot();
-        match self.persist(&snapshot) {
+        match self.persist_state(state) {
             Ok(()) => Ok(()),
             Err(error) => {
                 restore(state);

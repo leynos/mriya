@@ -19,5 +19,9 @@ pub(in crate::sync) use process::GROUP_UNREAPED_WARNING;
 pub use process::ProcessCommandRunner;
 #[cfg(all(test, unix))]
 pub(in crate::sync) use process::stop_tree;
-pub(in crate::sync) use process::{LEADER_IDENTITY_LOST_WARNING, kill_tree as process_kill_tree};
+pub(in crate::sync) use process::{
+    LEADER_IDENTITY_LOST_WARNING,
+    StopOutcome,
+    kill_tree as process_kill_tree,
+};
 pub use runner::{DeadlineCommandRunner, StreamingCommandRunner};

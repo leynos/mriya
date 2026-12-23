@@ -244,6 +244,67 @@ fn two_paused_older_reclaimers_cannot_replay_beside_the_migrated_claim(
     Ok(())
 }
 
+/// Scenario: the authoritative claim is held and replay checks the migration
+/// fence, but an older reclaimer paused before fence publication removes the
+/// fence before cleanup starts.
+///
+/// Invariant: the claim's fence verification refuses the missing fence, a
+/// replaced fence is refused as an older claim, and the established fence is
+/// accepted.
+#[cfg(unix)]
+#[rstest]
+fn replay_refuses_a_fence_removed_or_replaced_after_the_claim(
+    journal_dir: JournalDir,
+) -> Result<(), String> {
+    use crate::recovery::{AmbientIdentity, JournalError};
+
+    let journal = journal_in(&journal_dir)?;
+    let legacy = legacy_lock_path(&journal)?;
+    let held = journal_dir
+        .store
+        .claim(journal.path(), &AmbientIdentity)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| String::from("the claim must be taken"))?;
+
+    held.verify_legacy_fence()
+        .map_err(|error| format!("the published fence must verify: {error}"))?;
+
+    let parent = legacy
+        .parent()
+        .ok_or_else(|| String::from("the legacy path has a parent"))?;
+    let legacy_name = legacy
+        .file_name()
+        .ok_or_else(|| String::from("the legacy path has a name"))?;
+    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(parent, cap_std::ambient_authority())
+        .map_err(|error| format!("the claim directory must open: {error}"))?;
+    dir.remove_file(legacy_name)
+        .map_err(|error| format!("the fence must be removable: {error}"))?;
+
+    match held.verify_legacy_fence() {
+        Err(JournalError::MissingLegacyFence { path }) if path == legacy => {}
+        other => {
+            return Err(format!(
+                "a missing fence must refuse replay before cleanup: {other:?}"
+            ));
+        }
+    }
+
+    write_file(
+        &legacy,
+        r#"{"owner":{"pid":4294967295,"start_time":0},"token":"resumed"}"#,
+    );
+    match held.verify_legacy_fence() {
+        Err(JournalError::UnfencedLegacyClaim { path }) if path == legacy => {}
+        other => {
+            return Err(format!(
+                "a replaced fence must refuse replay as an older claim: {other:?}"
+            ));
+        }
+    }
+    drop(held);
+    Ok(())
+}
+
 /// Renames `from` to `to` inside `dir`, reporting a failure with `context`.
 #[cfg(unix)]
 fn rename_in(dir: &cap_std::fs_utf8::Dir, from: &str, to: &str) -> Result<(), String> {

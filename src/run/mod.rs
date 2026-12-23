@@ -13,7 +13,6 @@ use std::{fmt::Display, sync::Arc, time::Duration};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
-use shell_escape::unix::escape;
 
 mod cancel_error;
 mod cloud_init_wait;
@@ -27,7 +26,6 @@ mod support;
 
 pub use cancel_error::RunCancellation;
 pub use error::{RunCleanupFailure, RunError, RunOutcome, RunWarning};
-use support::remote_status_detail;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -37,7 +35,7 @@ use crate::{
     ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
-    sync::{BoundedRemoteCommand, CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
     volume::VolumeBackend,
 };
 
@@ -45,8 +43,6 @@ use crate::{
 const CLOUD_INIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Total time to wait for cloud-init to finish (ten minutes).
 const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
-/// Longest the cache release may take before its SSH child is terminated.
-const CACHE_RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Why the step sequence stopped short of a completed remote command.
 pub(super) enum StepFailure<BackendError>
@@ -363,24 +359,8 @@ where
         };
 
         let mount_path = &self.syncer.config().volume_mount_path;
-        let escaped = escape(mount_path.as_str().into());
-        let command = format!("sync; if mountpoint -q {escaped}; then sudo umount {escaped}; fi");
-        // A stalled unmount must not stop cleanup: the volume is detached
-        // next, and the warning already explains the failure.
-        let deadline = std::time::Instant::now() + CACHE_RELEASE_TIMEOUT;
-        let call = BoundedRemoteCommand {
-            command: &command,
-            deadline,
-        };
-        match self
-            .syncer
-            .run_remote_raw_until_with_env(ready, &call, self.env.as_ref())
-        {
-            Ok(output) if output.exit_code == Some(0) => Vec::new(),
-            Ok(output) => vec![RunWarning::CacheRelease {
-                mount_path: mount_path.clone(),
-                detail: remote_status_detail(&output),
-            }],
+        match self.syncer.release_cache(ready, self.env.as_ref()) {
+            Ok(()) => Vec::new(),
             Err(error) => vec![RunWarning::CacheRelease {
                 mount_path: mount_path.clone(),
                 detail: error.to_string(),
