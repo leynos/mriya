@@ -54,7 +54,8 @@ struct WaiterParts<F, H> {
     group: Option<SignallableGroup>,
     /// Request to stop the group and reap the child.
     stop: Arc<StopRequest>,
-    /// Request to reap a child whose exit was observed unreaped.
+    /// Request to reap a child whose exit was observed unreaped on Unix.
+    #[cfg(unix)]
     reap: Arc<StopRequest>,
     /// Group signaller.
     signal: F,
@@ -85,10 +86,13 @@ pub(super) fn spawn_waiter(
     stop: Arc<StopRequest>,
     reap: Arc<StopRequest>,
 ) -> (Receiver<ExitSignal>, Receiver<WaiterReport>, CompletionSlot) {
+    #[cfg(not(unix))]
+    drop(reap);
     spawn_waiter_with(WaiterParts {
         child,
         group,
         stop,
+        #[cfg(unix)]
         reap,
         signal: send_group_kill,
         after_reap: || {},
@@ -122,7 +126,6 @@ where
         mut child,
         group,
         stop,
-        reap: _,
         signal,
         after_reap,
     } = parts;
