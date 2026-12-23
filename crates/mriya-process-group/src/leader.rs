@@ -100,19 +100,7 @@ impl PinnedLeader {
     ///
     /// Returns the operating-system error from `pidfd_send_signal` except
     /// `ESRCH`, or [`io::ErrorKind::Unsupported`] on platforms without pidfds.
-    pub fn kill_group(&self) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            send_signal(&self.fd, libc::PIDFD_SIGNAL_PROCESS_GROUP)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the pinned process group cannot be signalled on this platform",
-            ))
-        }
-    }
+    pub fn kill_group(&self) -> io::Result<()> { self.signal(Self::group_signal_flags()) }
 
     /// Sends `SIGKILL` to the pinned leader itself.
     ///
@@ -123,18 +111,27 @@ impl PinnedLeader {
     ///
     /// Returns the operating-system error from `pidfd_send_signal` except
     /// `ESRCH`, or [`io::ErrorKind::Unsupported`] on platforms without pidfds.
-    pub fn kill_leader(&self) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            send_signal(&self.fd, 0)
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the pinned leader cannot be signalled on this platform",
-            ))
-        }
+    pub fn kill_leader(&self) -> io::Result<()> { self.signal(0) }
+
+    /// Flag that makes `pidfd_send_signal` resolve the pinned leader's group.
+    #[cfg(target_os = "linux")]
+    const fn group_signal_flags() -> u32 { libc::PIDFD_SIGNAL_PROCESS_GROUP }
+
+    /// Fallback flag value for platforms without pidfds.
+    #[cfg(not(target_os = "linux"))]
+    const fn group_signal_flags() -> u32 { 0 }
+
+    /// Sends `SIGKILL` through the signalling pidfd with `flags`.
+    #[cfg(target_os = "linux")]
+    fn signal(&self, flags: u32) -> io::Result<()> { send_signal(&self.fd, flags) }
+
+    /// Refuses to signal because no pidfd is available on this platform.
+    #[cfg(not(target_os = "linux"))]
+    fn signal(&self, _flags: u32) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a pinned leader cannot be signalled on this platform",
+        ))
     }
 }
 
