@@ -2,10 +2,11 @@
 //!
 //! A leader's PID and process-group ID may be reused once another reaper or
 //! automatic child reaping collects it. Linux registrations pin the original
-//! leader with a pidfd and signal through that pin, so group and direct-child
-//! signals keep referring to the original leader even if the leader is reaped
-//! before delivery. Without a pin, signalling is refused and the note reports
-//! that a descendant may remain alive.
+//! leader with a pidfd bound to the spawn-time identity and signal through
+//! that pin, so group and direct-child signals keep referring to the original
+//! leader even if the leader is reaped before delivery. Without a pin,
+//! signalling is refused and the note reports that a descendant may remain
+//! alive.
 
 use std::process::Child;
 
@@ -17,16 +18,15 @@ use super::{
     super::types::{StopOutcome, process_kill_tree},
     LeaderRelease,
     RegisteredChild,
-    identity::{LeaderCheck, check_leader_identity},
     mark_identity_lost,
 };
 
 /// Stops `entry`'s child, and its whole process group when it leads one.
 ///
 /// A pinned leader is signalled through its pidfd, which keeps the original
-/// process and process group reserved through delivery even when the identity
-/// check reports it lost. If the leader has no pin, signalling is refused and
-/// the note carries a survivor warning.
+/// process and process group reserved through delivery even when another
+/// reaper has released the leader's numeric identity. If the leader has no
+/// pin, signalling is refused and the note carries a survivor warning.
 ///
 /// Returns the group signal's cleanup note, which is empty when the group was
 /// signalled successfully or nothing remained to signal. The caller folds a
@@ -45,49 +45,27 @@ pub(super) fn terminate_with(
     entry: &mut RegisteredChild,
     stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> StopOutcome,
 ) -> String {
-    terminate_checked(entry, check_leader_identity, stop)
-}
-
-/// Stops `entry` only when its leader identity is pinned for delivery.
-///
-/// On Linux a pidfd pinned at registration keeps the original leader and its
-/// process group reserved even if another reaper has already collected the
-/// leader, so that path signals safely through the pin after checking the
-/// identity. Without a pin there is no guarantee that a successful check is
-/// still true when the signal is delivered, so both the group and direct-child
-/// signals are refused and a survivor warning is stored. Existing release or
-/// wait-failure states are preserved as their own warnings.
-pub(super) fn terminate_checked(
-    entry: &mut RegisteredChild,
-    check: impl FnOnce(&mut Child) -> LeaderCheck,
-    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> StopOutcome,
-) -> String {
     if entry.terminated {
         return entry.stop_note.clone().unwrap_or_default();
     }
     if entry.pin.is_none() {
-        return refuse_unpinned(entry, check);
+        return refuse_unpinned(entry);
     }
-    let _verified = check(&mut entry.child);
     apply_stop(entry, stop)
 }
 
 /// Refuses a signal when no pinned identity reserves the leader.
 ///
-/// A released or lost identity keeps its more specific warning; a leader that
-/// still looks present passes `check` but is still refused because the check
-/// cannot reserve it through signal delivery.
-fn refuse_unpinned(
-    entry: &mut RegisteredChild,
-    check: impl FnOnce(&mut Child) -> LeaderCheck,
-) -> String {
+/// A released or lost identity keeps its more specific warning; a held leader
+/// without a pin cannot be reserved through signal delivery, so it is refused
+/// and marked lost with a survivor warning.
+fn refuse_unpinned(entry: &mut RegisteredChild) -> String {
     if entry.release.is_lost() {
         return mark_identity_lost(entry);
     }
     if entry.release.is_released() {
         return finish_released(entry);
     }
-    let _verified = check(&mut entry.child);
     mark_identity_lost(entry)
 }
 

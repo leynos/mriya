@@ -4,6 +4,8 @@
 //! compute instances and a Scaleway implementation that powers the MVP
 //! lifecycle (create → wait for SSH readiness → destroy).
 
+#![cfg_attr(target_os = "linux", feature(linux_pidfd))]
+
 pub mod backend;
 pub mod bench;
 pub mod boot_volume;

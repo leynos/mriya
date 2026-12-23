@@ -11,6 +11,8 @@ use std::{
     thread,
 };
 
+use mriya_process_group::PinnedLeader;
+
 use super::{
     CHILD_WAIT_INTERVAL,
     LeaderRelease,
@@ -70,7 +72,7 @@ pub(crate) fn poll_registered_child(id: u64) -> Result<Option<ExitStatus>, WaitF
 /// `ECHILD` failure deterministically without relying on a real reaper race.
 pub(in crate::sync) fn poll_registered_child_with(
     id: u64,
-    mut observe: impl FnMut(&mut Child) -> io::Result<Option<ObservedExit>>,
+    mut observe: impl FnMut(&mut Child, Option<&PinnedLeader>) -> io::Result<Option<ObservedExit>>,
 ) -> Result<Option<ExitStatus>, WaitFailure> {
     loop {
         match poll_once(id, &mut observe)? {
@@ -94,7 +96,7 @@ enum WaitPoll {
 /// Polls `id` once while holding the registry lock for the observation only.
 fn poll_once(
     id: u64,
-    observe: &mut impl FnMut(&mut Child) -> io::Result<Option<ObservedExit>>,
+    observe: &mut impl FnMut(&mut Child, Option<&PinnedLeader>) -> io::Result<Option<ObservedExit>>,
 ) -> Result<WaitPoll, WaitFailure> {
     let mut registry = lock_registry();
     let Some(registered) = registry.children.iter_mut().find(|entry| entry.id == id) else {
@@ -109,7 +111,8 @@ fn poll_once(
     if registered.release.is_released() {
         return released_outcome(registered);
     }
-    match observe(&mut registered.child) {
+    let pin = registered.pin.as_ref();
+    match observe(&mut registered.child, pin) {
         Ok(Some(observed)) => Ok(WaitPoll::Exited(record_observed(registered, &observed))),
         Ok(None) => Ok(WaitPoll::Pending),
         Err(error) if is_transient_wait_error(&error) => Ok(WaitPoll::Retry),
@@ -174,11 +177,24 @@ pub(in crate::sync) struct ObservedExit {
         target_os = "wasi"
     ))
 ))]
-fn observe_exit(child: &mut Child) -> io::Result<Option<ObservedExit>> {
+fn observe_exit(child: &mut Child, pin: Option<&PinnedLeader>) -> io::Result<Option<ObservedExit>> {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    let Some(status) = waitid(WaitId::Pid(Pid::from_child(child)), options)? else {
+    #[cfg(target_os = "linux")]
+    let observed = {
+        let id = pin.map_or_else(
+            || WaitId::Pid(Pid::from_child(child)),
+            |pinned| WaitId::PidFd(pinned.as_fd()),
+        );
+        waitid(id, options)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let observed = {
+        let _ = pin;
+        waitid(WaitId::Pid(Pid::from_child(child)), options)?
+    };
+    let Some(status) = observed else {
         return Ok(None);
     };
     Ok(Some(ObservedExit {
@@ -227,7 +243,10 @@ fn waitid_exit_status(status: rustix::process::WaitIdStatus) -> ExitStatus {
         target_os = "wasi"
     ))
 )))]
-fn observe_exit(child: &mut Child) -> io::Result<Option<ObservedExit>> {
+fn observe_exit(
+    child: &mut Child,
+    _pin: Option<&PinnedLeader>,
+) -> io::Result<Option<ObservedExit>> {
     Ok(child.try_wait()?.map(|status| ObservedExit {
         status,
         reaped: true,

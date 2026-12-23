@@ -144,6 +144,7 @@ fn run_streaming_with_stop(
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    request_spawn_pidfd(&mut command);
     let isolated = isolate_process_group(&mut command, deadline);
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
 
@@ -244,6 +245,24 @@ fn ensure_before_deadline(program: &str, deadline: Option<Instant>) -> Result<()
     }
     Ok(())
 }
+
+/// Requests a pidfd bound to the child at spawn on Linux.
+///
+/// Binding at spawn is what makes the pin race-free: a pidfd opened from a
+/// numeric PID after spawn can name a replacement if the original child was
+/// reaped and its PID reused first. Standard library spawn requests a pidfd
+/// only when it can create one without that race; if none is available, the
+/// registration refuses to signal and reports a survivor warning.
+#[cfg(target_os = "linux")]
+fn request_spawn_pidfd(command: &mut Command) {
+    use std::os::linux::process::CommandExt as _;
+
+    command.create_pidfd(true);
+}
+
+/// Does nothing where pidfds do not exist; pinning is refused there.
+#[cfg(not(target_os = "linux"))]
+fn request_spawn_pidfd(_command: &mut Command) {}
 
 /// Moves `command` into its own process group when it must be stoppable.
 ///

@@ -166,12 +166,14 @@ fn a_polled_exit_keeps_the_leader_unreaped_until_its_group_is_stopped() {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 
     let scope = Some(u64::MAX - 13);
-    let child = Command::new("sh")
-        .arg("-c")
-        .arg("exit 7")
-        .process_group(0)
-        .spawn()
-        .expect("the probe child should start");
+    let mut command = Command::new("sh");
+    command.args(["-c", "exit 7"]).process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::linux::process::CommandExt as _;
+        command.create_pidfd(true);
+    }
+    let child = command.spawn().expect("the probe child should start");
     let pid = Pid::from_child(&child);
     let (id, _) = register_child(scope, child, true);
 
@@ -222,11 +224,15 @@ fn a_polled_exit_keeps_the_leader_unreaped_until_its_group_is_stopped() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_child_registered_under_an_uncancelled_scope_starts_uncancelled() {
-    use std::{os::unix::process::CommandExt as _, process::Command};
+    use std::{
+        os::{linux::process::CommandExt as _, unix::process::CommandExt as _},
+        process::Command,
+    };
 
     let child = Command::new("sleep")
         .arg("120")
         .process_group(0)
+        .create_pidfd(true)
         .spawn()
         .expect("the sleep child should start");
     // A scope no sweep has named: `u64::MAX - 7` is never allocated.
@@ -248,7 +254,10 @@ fn a_child_registered_under_an_uncancelled_scope_starts_uncancelled() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_child_registered_after_its_scope_was_cancelled_is_terminated() {
-    use std::{os::unix::process::CommandExt as _, process::Command};
+    use std::{
+        os::{linux::process::CommandExt as _, unix::process::CommandExt as _},
+        process::Command,
+    };
 
     let scope = Some(u64::MAX - 11);
     kill_active_children(scope);
@@ -256,6 +265,7 @@ fn a_child_registered_after_its_scope_was_cancelled_is_terminated() {
     let child = Command::new("sleep")
         .arg("120")
         .process_group(0)
+        .create_pidfd(true)
         .spawn()
         .expect("the sleep child should start");
     let (id, already_cancelled) = register_child(scope, child, true);

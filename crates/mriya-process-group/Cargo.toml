@@ -14,11 +14,14 @@ publish = false
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# A pidfd names the original leader without resolving its numeric PID or PGID
-# again. The wrapper exposes `pidfd_send_signal` flags, including
-# `PIDFD_SIGNAL_PROCESS_GROUP`, through safe Rust.
+# A spawn-time pidfd names the original leader without resolving its numeric
+# PID or PGID again, and the wrapper exposes `pidfd_send_signal` flags,
+# including `PIDFD_SIGNAL_PROCESS_GROUP`, through safe Rust.
 mio-pidfd = "0.4"
 libc = "0.2"
+# Reads `/proc/self/fdinfo` without unsafe or ambient `std::fs` access to
+# verify that the signalling pidfd matches the spawn-time pidfd's inode.
+cap-std = { version = "4.0.2", features = ["fs_utf8"] }
 
 [dev-dependencies]
 rstest = "0.29"

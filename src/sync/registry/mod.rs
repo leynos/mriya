@@ -78,10 +78,11 @@ struct RegisteredChild {
     pgid: Option<GroupId>,
     /// Linux pidfd pinning the original leader, when one could be established.
     ///
-    /// The pin keeps group and direct-child signals directed at the original
-    /// leader even if another reaper or automatic child reaping collects it.
-    /// `None` on platforms without pidfds or when the pin could not be
-    /// verified; signalling is then refused with a survivor warning.
+    /// The pin is matched to the child's spawn-time pidfd, so it keeps group
+    /// and direct-child signals directed at the original leader even if
+    /// another reaper or automatic child reaping collects it. `None` on
+    /// platforms without pidfds or when the identity could not be established;
+    /// signalling is then refused with a survivor warning.
     pin: Option<PinnedLeader>,
     /// Whether the leader's exit has been observed.
     ///
@@ -291,9 +292,9 @@ pub(super) fn should_isolate_group() -> bool {
 /// Returns the registration id and whether cancellation had already been
 /// requested for `scope`. The caller kills and reaps the child in that case
 /// instead of entering the normal wait.
-pub(super) fn register_child(scope: Option<u64>, mut child: Child, isolated: bool) -> (u64, bool) {
+pub(super) fn register_child(scope: Option<u64>, child: Child, isolated: bool) -> (u64, bool) {
     let id = NEXT_CHILD_ID.fetch_add(1, Ordering::Relaxed);
-    let pin = identity::pin_leader(&mut child);
+    let pin = identity::pin_leader(&child);
     let mut registry = lock_registry();
     let cancelled = registry.cancelled_scopes.contains(&scope);
     #[cfg(unix)]
@@ -341,6 +342,8 @@ use self::{lifecycle::prune_retained_children, terminate::terminate};
 
 #[cfg(test)]
 mod identity_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod pid_reuse_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod pin_tests;
 #[cfg(all(test, target_os = "linux"))]

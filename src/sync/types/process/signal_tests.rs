@@ -115,27 +115,29 @@ struct StopObservation {
 fn stop_in_time(requested: fn(u32) -> u32) -> Result<StopObservation, String> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let outcome = Command::new("sleep")
-            .arg("120")
-            .process_group(0)
-            .spawn()
-            .and_then(|mut child| {
-                let own_group = child.id();
-                let pin = PinnedLeader::pin(&child);
-                let signalled = Cell::new(None);
-                let outcome =
-                    stop_tree(&mut child, Some(requested(own_group)), pin.as_ref(), |id| {
-                        signalled.set(Some(id.get()));
-                        Ok(())
-                    });
-                let reaped = child.try_wait()?.is_some();
-                Ok(StopObservation {
-                    own_group,
-                    signalled: signalled.get(),
-                    note: outcome.note,
-                    reaped: outcome.reaped && reaped,
-                })
+        let mut command = Command::new("sleep");
+        command.arg("120").process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::linux::process::CommandExt as _;
+            command.create_pidfd(true);
+        }
+        let outcome = command.spawn().and_then(|mut child| {
+            let own_group = child.id();
+            let pin = PinnedLeader::pin(&child);
+            let signalled = Cell::new(None);
+            let outcome = stop_tree(&mut child, Some(requested(own_group)), pin.as_ref(), |id| {
+                signalled.set(Some(id.get()));
+                Ok(())
             });
+            let reaped = child.try_wait()?.is_some();
+            Ok(StopObservation {
+                own_group,
+                signalled: signalled.get(),
+                note: outcome.note,
+                reaped: outcome.reaped && reaped,
+            })
+        });
         sender.send(outcome).ok();
     });
     match receiver.recv_timeout(STOP_BUDGET) {
@@ -191,12 +193,14 @@ fn stopping_a_tree_signals_the_group_of_the_child() {
 fn an_exited_leader_stays_unreaped_while_the_signaller_runs() {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
 
-    let mut child = Command::new("sh")
-        .arg("-c")
-        .arg("exit 3")
-        .process_group(0)
-        .spawn()
-        .expect("the probe child should start");
+    let mut command = Command::new("sh");
+    command.args(["-c", "exit 3"]).process_group(0);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::linux::process::CommandExt as _;
+        command.create_pidfd(true);
+    }
+    let mut child = command.spawn().expect("the probe child should start");
     let group_id = child.id();
     let child_pid = Pid::from_child(&child);
     let deadline = std::time::Instant::now() + STOP_BUDGET;

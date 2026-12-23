@@ -1,6 +1,9 @@
 //! Tests for a failed direct stop in the child registry.
 
-use std::{os::unix::process::CommandExt as _, process::Command};
+use std::{
+    os::{linux::process::CommandExt as _, unix::process::CommandExt as _},
+    process::Command,
+};
 
 use mriya_process_group::PinnedLeader;
 
@@ -14,6 +17,7 @@ fn a_failed_direct_stop_keeps_the_leader_registered() {
     let child = Command::new("sleep")
         .arg("120")
         .process_group(0)
+        .create_pidfd(true)
         .spawn()
         .expect("the sleep child should start");
     let pgid = child.id();

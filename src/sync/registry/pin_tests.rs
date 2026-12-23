@@ -7,7 +7,7 @@
 
 use std::io;
 
-use super::{identity::LeaderCheck, terminate::terminate_checked, *};
+use super::{terminate::terminate_with, *};
 
 /// A pinned wait failure still stops the original group through the pidfd,
 /// while the wait error reported to the caller is the original one.
@@ -15,7 +15,7 @@ use super::{identity::LeaderCheck, terminate::terminate_checked, *};
 #[test]
 fn a_pinned_wait_failure_stops_the_child_and_preserves_the_error() {
     use std::{
-        os::unix::process::CommandExt as _,
+        os::{linux::process::CommandExt as _, unix::process::CommandExt as _},
         process::Command,
         time::{Duration, Instant},
     };
@@ -23,6 +23,7 @@ fn a_pinned_wait_failure_stops_the_child_and_preserves_the_error() {
     let child = Command::new("sleep")
         .arg("120")
         .process_group(0)
+        .create_pidfd(true)
         .spawn()
         .expect("the sleep child should start");
     let pid = child.id();
@@ -35,7 +36,7 @@ fn a_pinned_wait_failure_stops_the_child_and_preserves_the_error() {
         "the registered child must carry a pinned identity"
     );
 
-    let failure = poll_registered_child_with(id, |_| {
+    let failure = poll_registered_child_with(id, |_, _| {
         Err(io::Error::from_raw_os_error(
             rustix::io::Errno::CHILD.raw_os_error(),
         ))
@@ -65,20 +66,20 @@ fn a_pinned_wait_failure_stops_the_child_and_preserves_the_error() {
     deregister_child(id);
 }
 
-/// Reaping the leader after its identity check succeeds but before signal
-/// delivery must still stop the pinned original group.
+/// Reaping the pinned leader after pin acquisition but before signal delivery
+/// must still stop the original group.
 ///
 /// The shell exits after starting a background `sleep`, so the leader is a
-/// zombie when the check succeeds. The check then reaps it before the stop
-/// runs. A numeric group lookup could now hit a reused group, but the pidfd
-/// group signal still resolves the original process group and kills the
+/// zombie when the pin is acquired. An external reaper collects it before the
+/// stop runs. A numeric group lookup could now hit a reused group, but the
+/// pidfd group signal still resolves the original process group and kills the
 /// descendant.
 #[cfg(target_os = "linux")]
 #[test]
-fn reaping_after_verification_still_stops_the_pinned_group() {
+fn reaping_after_pinning_still_stops_the_pinned_group() {
     let probe = spawn_pinned_probe();
     let (id, descendant) = install_pinned_probe(probe);
-    let note = terminate_after_verification(id);
+    let note = terminate_after_external_reap(id);
     assert!(note.is_empty(), "{note:?}");
     assert_descendant_stops(descendant);
     deregister_child(id);
@@ -100,7 +101,10 @@ struct PinnedProbe {
 /// Spawns a zombie leader whose background `sleep` stays in its group.
 #[cfg(target_os = "linux")]
 fn spawn_pinned_probe() -> PinnedProbe {
-    use std::{os::unix::process::CommandExt as _, process::Command};
+    use std::{
+        os::{linux::process::CommandExt as _, unix::process::CommandExt as _},
+        process::Command,
+    };
 
     use cap_std::{ambient_authority, fs::Dir};
     use shell_escape::unix::escape;
@@ -123,6 +127,7 @@ fn spawn_pinned_probe() -> PinnedProbe {
         .arg("-c")
         .arg(script)
         .process_group(0)
+        .create_pidfd(true)
         .spawn()
     {
         Ok(child) => child,
@@ -170,30 +175,18 @@ fn install_pinned_probe(probe: PinnedProbe) -> (u64, u32) {
     (id, probe.descendant)
 }
 
-/// Stops `id` after checking the zombie leader and reaping it first.
+/// Reaps the zombie leader externally, then stops `id` through its pin.
 #[cfg(target_os = "linux")]
-fn terminate_after_verification(id: u64) -> String {
+fn terminate_after_external_reap(id: u64) -> String {
     let mut registry = lock_registry();
     let Some(entry) = registry.children.iter_mut().find(|entry| entry.id == id) else {
         panic!("the test registration is present");
     };
-    let note = terminate_checked(
-        entry,
-        |probe_child| {
-            let verified = super::identity::check_leader_identity(probe_child);
-            assert_eq!(
-                verified,
-                LeaderCheck::Verified,
-                "the zombie leader is still verifiable before the reap"
-            );
-            assert!(
-                probe_child.wait().is_ok(),
-                "the external reaper collects the leader"
-            );
-            LeaderCheck::Verified
-        },
-        crate::sync::types::process_kill_tree,
+    assert!(
+        entry.child.wait().is_ok(),
+        "the external reaper collects the leader"
     );
+    let note = terminate_with(entry, crate::sync::types::process_kill_tree);
     assert!(
         entry.terminated,
         "the registration must be marked terminated"

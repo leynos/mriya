@@ -744,16 +744,22 @@ distinct boundary, and each publishes only what its parent needs:
   leader whose identity is lost or released is never signalled with a numeric
   PID or PGID, because another process may already own it.
 
-  Linux registrations pin the original leader with a pidfd at registration and
-  verify with a non-reaping `waitid` that the child was still unreaped. Group
-  and direct-child signals go through that pidfd, including
-  `PIDFD_SIGNAL_PROCESS_GROUP`, so an external reaper or automatic child
-  reaping that collects the leader after the identity check cannot redirect the
+  Linux spawns streaming children with a pidfd bound at creation
+  (`CommandExt::create_pidfd(true)`). Registration accepts a pin only when a
+  pidfd opened for the leader's numeric PID names the same process as that
+  spawn-time pidfd, proven by comparing their pidfs mount and inode. A child
+  reaped externally between spawn and registration cannot be pinned through a
+  replacement that reused its PID: the inode mismatch refuses the pin. No later
+  `waitid(P_PID)` check is used to authenticate a reused PID. Group and
+  direct-child signals go through the pinned pidfd, including
+  `PIDFD_SIGNAL_PROCESS_GROUP`, and exit observation uses the spawn-time pidfd
+  with non-reaping `waitid(WNOWAIT)`, so an external reaper or automatic child
+  reaping that collects the leader cannot redirect either observation or a
   signal to a replacement process or process group. A pinned leader is still
   stopped through its pidfd when a wait reports a non-transient error, while
-  the original wait error is preserved. Without a pin — on fallback platforms
-  or when registration could not establish one — both the group and
-  direct-child signals are refused and the stop note carries
+  the original wait error is preserved. Without a pin — on fallback platforms,
+  when the spawn-time pidfd is unavailable, or when the identities differ —
+  both the group and direct-child signals are refused and the stop note carries
   `LEADER_IDENTITY_LOST_WARNING`; a wait loop failure without a pin refuses
   signalling the same way and keeps the original wait error. A group signal
   whose kernel lacks the process-group pidfd flag reports
@@ -773,8 +779,11 @@ distinct boundary, and each publishes only what its parent needs:
   `i32::MAX` wraps around (`u32::MAX` also becomes `-1`). `kill_tree` refuses
   those IDs, records the refusal in the stop note, and still stops the direct
   child through its pinned pidfd, so the deadline holds. The crate also owns
-  `PinnedLeader`, the safe wrapper over `pidfd_open` and `pidfd_send_signal`
-  that exposes the process-group flag without unsafe code in the workspace.
+  `PinnedLeader`, the safe wrapper over a verified spawn-time pidfd and
+  `pidfd_send_signal` that exposes the process-group flag without unsafe code
+  in the workspace. It reads `/proc/self/fdinfo` through `cap_std` to compare
+  the spawn-time and candidate pidfds and refuses a pin whose identity cannot
+  be established.
 
   Three suites pin the boundary, and none of them runs `/bin/kill` with a
   refused ID:
@@ -799,11 +808,13 @@ distinct boundary, and each publishes only what its parent needs:
     suite proves the group is signalled once and the child reaped; an unpinned
     or stale group ID is refused without calling the injected signaller, and a
     fallback-platform test asserts that no pidfd pin exists and signalling is
-    refused with a survivor warning. `src/sync/registry/identity_tests.rs`
-    covers the deterministic reaping cases: a leader reaped after a successful
-    identity check but before signal delivery is still stopped through its
-    pidfd, and a pinned wait failure stops the child while preserving the
-    original wait error. The crate's own unit tests cover
+    refused with a survivor warning. `src/sync/registry/pin_tests.rs` and
+    `src/sync/registry/pid_reuse_tests.rs` cover the deterministic reaping
+    cases: a leader reaped externally after pin acquisition is still stopped
+    through its pidfd; an externally reaped original followed by a lookup that
+    resolves to a replacement child is refused, proving the replacement and its
+    process group are not signalled; and a pinned wait failure stops the child
+    while preserving the original wait error. The crate's own unit tests cover
     `SignallableGroup::new` and the `kill` arguments.
 
   The real signal path is covered by the behavioural test

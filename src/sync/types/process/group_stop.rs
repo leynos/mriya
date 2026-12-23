@@ -204,7 +204,17 @@ fn stop_pinned_group(group: Option<u32>, pin: &PinnedLeader) -> String {
 fn stop_pinned_leader(child: &mut Child, pin: &PinnedLeader) -> StopOutcome {
     match pin.kill_leader() {
         Ok(()) => {
-            let reaped = child.wait().is_ok() || child.try_wait().ok().flatten().is_some();
+            // An ECHILD wait means another reaper already collected the leader;
+            // through a pinned pidfd that still proves the identity is gone.
+            let reaped = match child.wait() {
+                Ok(_) => true,
+                Err(error)
+                    if error.raw_os_error() == Some(rustix::io::Errno::CHILD.raw_os_error()) =>
+                {
+                    true
+                }
+                Err(_) => child.try_wait().ok().flatten().is_some(),
+            };
             StopOutcome {
                 note: String::new(),
                 reaped,
