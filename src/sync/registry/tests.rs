@@ -74,6 +74,7 @@ fn a_refused_group_note_is_returned_with_the_termination() {
         exit_status: None,
         terminated: true,
         stop_note: Some(refused.clone()),
+        retained_after_runner: false,
     });
 
     let note = terminate_registered_child(id);
@@ -110,6 +111,7 @@ fn a_reaped_leaders_group_is_not_signalled() {
         exit_status: None,
         terminated: false,
         stop_note: None,
+        retained_after_runner: false,
     });
 
     let mut signalled = None;
@@ -314,6 +316,7 @@ fn a_stored_stop_note_is_returned_after_the_child_is_reaped() {
         exit_status: None,
         terminated: true,
         stop_note: Some(note.clone()),
+        retained_after_runner: false,
     });
 
     assert_eq!(

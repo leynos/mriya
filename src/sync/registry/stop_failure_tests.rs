@@ -30,6 +30,7 @@ fn a_failed_direct_stop_keeps_the_leader_registered() {
         exit_status: None,
         terminated: false,
         stop_note: None,
+        retained_after_runner: false,
     });
 
     let (note, terminated, release, exited, stop_note) = {

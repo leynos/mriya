@@ -165,6 +165,7 @@ fn install_pinned_probe(probe: PinnedProbe) -> (u64, u32) {
         exit_status: None,
         terminated: false,
         stop_note: None,
+        retained_after_runner: false,
     });
     (id, probe.descendant)
 }

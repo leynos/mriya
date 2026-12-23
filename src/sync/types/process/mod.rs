@@ -85,6 +85,23 @@ impl CommandRunner for ProcessCommandRunner {
 /// How often a deadline-bounded wait checks whether its child has exited.
 const DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+/// The stop operation a streaming run uses at its deadline and when its scope
+/// was already cancelled.
+type StopCallback<'a> = &'a dyn Fn(u64) -> String;
+
+/// What a streaming run executes.
+#[derive(Clone, Copy)]
+struct StreamingRequest<'a> {
+    /// Program to execute.
+    program: &'a str,
+    /// Arguments passed to the program.
+    args: &'a [OsString],
+    /// Optional deadline bounding the run.
+    deadline: Option<Instant>,
+    /// Operation scope whose cancellation may terminate the child.
+    scope: Option<u64>,
+}
+
 /// Runs a child, forwarding its streams, and waits for it.
 ///
 /// With a deadline, the child is killed once the deadline passes, so the wait
@@ -97,6 +114,30 @@ pub(super) fn run_streaming(
     deadline: Option<Instant>,
     scope: Option<u64>,
 ) -> Result<CommandOutput, SyncError> {
+    let request = StreamingRequest {
+        program,
+        args,
+        deadline,
+        scope,
+    };
+    run_streaming_with_stop(request, &terminate_registered_child)
+}
+
+/// [`run_streaming`] with the deadline stop supplied by the caller.
+///
+/// Tests inject a stop that fails without reaping the leader, so the
+/// registration-retention path after the runner returns is exercised
+/// deterministically without relying on a real failed signal.
+fn run_streaming_with_stop(
+    request: StreamingRequest<'_>,
+    stop: StopCallback<'_>,
+) -> Result<CommandOutput, SyncError> {
+    let StreamingRequest {
+        program,
+        args,
+        deadline,
+        scope,
+    } = request;
     ensure_before_deadline(program, deadline)?;
     let mut command = Command::new(program);
     command
@@ -122,10 +163,10 @@ pub(super) fn run_streaming(
     // the result because a refused group can leave a descendant running even
     // though the leader was reaped.
     if already_cancelled {
-        drop(terminate_registered_child(id));
+        drop(stop(id));
     }
 
-    let status = wait_for_child(program, id, deadline);
+    let status = wait_for_child(program, id, deadline, stop);
     let (stdout, stderr) = join_streams(
         program,
         deadline,
@@ -257,13 +298,14 @@ fn wait_for_child(
     program: &str,
     id: u64,
     deadline: Option<Instant>,
+    stop: StopCallback<'_>,
 ) -> Result<ExitStatus, SyncError> {
     deadline.map_or_else(
         || {
             wait_for_registered_child(id)
                 .map_err(|failure| wait_error_with_note(program, &failure.error, failure.stop_note))
         },
-        |limit| wait_bounded(id, limit, program),
+        |limit| wait_bounded(id, limit, program, stop),
     )
 }
 
@@ -273,7 +315,12 @@ fn wait_for_child(
 /// the deadline. An exit observed at or after the deadline is rejected: the
 /// budget applies to observing the result as well as to waiting for it, so a
 /// caller cannot report success from an attempt that outlived its allowance.
-fn wait_bounded(id: u64, deadline: Instant, program: &str) -> Result<ExitStatus, SyncError> {
+fn wait_bounded(
+    id: u64,
+    deadline: Instant,
+    program: &str,
+    stop: StopCallback<'_>,
+) -> Result<ExitStatus, SyncError> {
     loop {
         if let Some(status) = poll_registered_child(id)
             .map_err(|failure| wait_error_with_note(program, &failure.error, failure.stop_note))?
@@ -292,7 +339,7 @@ fn wait_bounded(id: u64, deadline: Instant, program: &str) -> Result<ExitStatus,
         if now >= deadline {
             // The stopped process group may have refused the signal or lost
             // its kill helper; carry that note with the deadline error.
-            let stop_note = terminate_registered_child(id);
+            let stop_note = stop(id);
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
                 stop_note,

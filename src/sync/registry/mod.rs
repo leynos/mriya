@@ -109,6 +109,13 @@ struct RegisteredChild {
     /// group-stop failure visible even when the termination came from an
     /// ordinary cancellation sweep rather than the spawn/registration race.
     stop_note: Option<String>,
+    /// Whether the runner has returned while the child remained unreaped.
+    ///
+    /// A failed stop at the deadline leaves the child running, so dropping the
+    /// runner's registration must not discard the entry: a later cancellation
+    /// sweep retries the stop. Such an entry is pruned once a retry releases
+    /// the leader.
+    retained_after_runner: bool,
 }
 
 /// Identifier source for registrations, unique within the process.
@@ -171,6 +178,7 @@ pub fn kill_active_children(scope: Option<u64>) {
         // the result it returns.
         drop(terminate(entry));
     }
+    prune_retained_children(&mut registry);
 }
 
 /// Marks the leader's identity as lost and stores a survivor warning.
@@ -229,11 +237,13 @@ fn reap_exited_child(entry: &mut RegisteredChild) {
 /// the note belongs to the run even when a signal path produced it.
 pub(super) fn terminate_registered_child(id: u64) -> String {
     let mut registry = lock_registry();
-    registry
+    let note = registry
         .children
         .iter_mut()
         .find(|entry| entry.id == id)
-        .map_or_else(String::new, terminate)
+        .map_or_else(String::new, terminate);
+    prune_retained_children(&mut registry);
+    note
 }
 
 /// Reports whether cancellation was requested for `scope`.
@@ -306,21 +316,28 @@ pub(super) fn register_child(scope: Option<u64>, mut child: Child, isolated: boo
         exit_status: None,
         terminated: false,
         stop_note: None,
+        retained_after_runner: false,
     });
     (id, cancelled)
 }
 
-/// Removes the registration `id`, if it is still present.
-fn deregister_child(id: u64) { lock_registry().children.retain(|entry| entry.id != id); }
-
 mod identity;
+mod lifecycle;
 mod terminate;
 mod wait;
 
-use self::terminate::terminate;
+pub(in crate::sync) use self::lifecycle::Registration;
+#[cfg(test)]
+pub(in crate::sync) use self::lifecycle::{
+    deregister_child,
+    registration_exists,
+    registration_is_retained_unreaped,
+    terminate_registered_child_with_failed_stop,
+};
 #[cfg(test)]
 pub(super) use self::wait::poll_registered_child_with;
 pub(super) use self::wait::{poll_registered_child, wait_for_registered_child};
+use self::{lifecycle::prune_retained_children, terminate::terminate};
 
 #[cfg(test)]
 mod identity_tests;
@@ -330,13 +347,3 @@ mod pin_tests;
 mod stop_failure_tests;
 #[cfg(test)]
 mod tests;
-
-/// Removes a registration when its runner leaves, however it leaves.
-pub(super) struct Registration {
-    /// Registration to remove.
-    pub(super) id: u64,
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) { deregister_child(self.id); }
-}

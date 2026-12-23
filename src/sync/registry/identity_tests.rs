@@ -113,6 +113,7 @@ fn reaping_during_cancellation_refuses_group_and_child_signals() {
         exit_status: None,
         terminated: false,
         stop_note: None,
+        retained_after_runner: false,
     });
 
     let mut signalled = false;
@@ -175,6 +176,7 @@ fn push_held_test_child(id: u64, child: std::process::Child) {
         exit_status: None,
         terminated: false,
         stop_note: None,
+        retained_after_runner: false,
     });
 }
 

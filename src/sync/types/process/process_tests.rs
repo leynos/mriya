@@ -62,3 +62,64 @@ fn a_captured_run_keeps_its_output_and_status() {
     assert_eq!(output.stdout, "out");
     assert_eq!(output.stderr, "err");
 }
+
+/// A failed deadline stop leaves the leader registered after the runner
+/// returns, so a later cancellation sweep can retry and reap it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_deadline_stop_keeps_the_leader_registered_after_the_runner_returns() {
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
+
+    use crate::sync::registry::{
+        registration_exists,
+        registration_is_retained_unreaped,
+        terminate_registered_child,
+        terminate_registered_child_with_failed_stop,
+    };
+
+    let observed_id = Cell::new(None);
+    let result = super::run_streaming_with_stop(
+        super::StreamingRequest {
+            program: "sleep",
+            args: &["30".into()],
+            deadline: Some(Instant::now() + Duration::from_millis(50)),
+            scope: None,
+        },
+        &|id| {
+            observed_id.set(Some(id));
+            terminate_registered_child_with_failed_stop(id, "failed deadline stop")
+        },
+    );
+    let error = result.expect_err("the deadline must fail the run");
+    let SyncError::DeadlineExceeded {
+        program, stop_note, ..
+    } = error
+    else {
+        panic!("expected a deadline failure, got {error:?}");
+    };
+    assert_eq!(program, "sleep");
+    assert!(
+        stop_note.contains("failed deadline stop"),
+        "the failed stop note must reach the caller: {stop_note:?}"
+    );
+    let id = observed_id
+        .get()
+        .expect("the deadline stop named the child");
+    assert!(
+        registration_is_retained_unreaped(id),
+        "the unreaped leader must stay registered after the runner returns"
+    );
+
+    let retried = terminate_registered_child(id);
+    assert!(
+        retried.contains("failed deadline stop"),
+        "the earlier warning must remain: {retried:?}"
+    );
+    assert!(
+        !registration_exists(id),
+        "a successful retry must release and prune the retained registration"
+    );
+}
