@@ -29,6 +29,7 @@ use super::{
 #[derive(Clone, Copy)]
 enum Observation {
     /// The leader exited but is not reaped yet; its process-group ID is safe.
+    #[cfg(unix)]
     ExitedUnreaped,
     /// The leader exited and was reaped by this observation.
     ExitedReaped(ExitStatus),
@@ -193,6 +194,7 @@ where
     H: Fn(),
 {
     match observation {
+        #[cfg(unix)]
         Observation::ExitedUnreaped => ExitOutcome::Unreaped(Instant::now()),
         Observation::ExitedReaped(status) => {
             (context.after_reap)();
