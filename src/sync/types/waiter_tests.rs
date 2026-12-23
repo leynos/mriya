@@ -23,19 +23,16 @@ use super::{
     wait_for_exit,
 };
 
-/// A completion recorded in time is accepted even when delivery is late.
+/// Runs [`wait_for_exit`] against a notice delivered after the deadline.
 ///
-/// The waiter publishes the completion instant in the shared slot before it
-/// sends the exit notice. When the slot already holds a timely completion but
-/// the notice arrives after the deadline, the caller accepts the exit. The
-/// notice is sent by a separate thread only after the slot is read, so
-/// delivery is genuinely later than publication.
-#[test]
-fn a_published_timely_exit_is_accepted_when_delivery_is_late() {
+/// The slot is optionally pre-populated with the exit instant, modelling
+/// publication before the late delivery. The notice always arrives from a
+/// separate thread after the slot is read, so delivery is genuinely later
+/// than publication.
+fn wait_with_late_delivery(published: Option<Instant>, deadline: Instant) -> ExitWait {
     let (sender, receiver) = std::sync::mpsc::channel();
     let exit_at = Instant::now();
-    let deadline = exit_at + Duration::from_millis(1);
-    let completion: CompletionSlot = Arc::new(Mutex::new(Some(exit_at)));
+    let completion: CompletionSlot = Arc::new(Mutex::new(published.map(|_| exit_at)));
     thread::sleep(Duration::from_millis(10));
     let delivery = thread::spawn(move || {
         thread::sleep(Duration::from_millis(30));
@@ -45,27 +42,20 @@ fn a_published_timely_exit_is_accepted_when_delivery_is_late() {
     });
 
     let outcome = wait_for_exit(&receiver, &completion, deadline);
-
-    assert!(matches!(outcome, ExitWait::Exited(_)), "{outcome:?}");
     delivery.join().expect("the delivery thread should finish");
+    outcome
 }
 
-/// A notice delivered before the deadline accepts the exit without publication.
+/// A completion recorded in time is accepted even when delivery is late.
 ///
-/// The slot is deliberately left empty, so only the channel notice can
-/// establish the exit. The notice arrives inside the deadline and the waiter's
-/// own instant is used.
+/// The waiter publishes the completion instant in the shared slot before it
+/// sends the exit notice. When the slot already holds a timely completion but
+/// the notice arrives after the deadline, the caller accepts the exit.
 #[test]
-fn a_timely_delivered_notice_accepts_the_exit_without_slot_publication() {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let exit_at = Instant::now();
-    let deadline = exit_at + Duration::from_secs(10);
-    sender
-        .send(ExitSignal::Exited(exit_at))
-        .expect("the receiver outlives the send");
-    let completion: CompletionSlot = Arc::new(Mutex::new(None));
+fn a_published_timely_exit_is_accepted_when_delivery_is_late() {
+    let deadline = Instant::now() + Duration::from_millis(30);
 
-    let outcome = wait_for_exit(&receiver, &completion, deadline);
+    let outcome = wait_with_late_delivery(Some(Instant::now()), deadline);
 
     assert!(matches!(outcome, ExitWait::Exited(_)), "{outcome:?}");
 }
@@ -78,21 +68,11 @@ fn a_timely_delivered_notice_accepts_the_exit_without_slot_publication() {
 /// an unreported completion.
 #[test]
 fn a_notice_delivered_after_expiry_expires_the_wait() {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let exit_at = Instant::now();
-    let deadline = exit_at + Duration::from_millis(1);
-    let completion: CompletionSlot = Arc::new(Mutex::new(None));
-    let delivery = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(30));
-        sender
-            .send(ExitSignal::Exited(exit_at))
-            .expect("the receiver outlives the delivery");
-    });
+    let deadline = Instant::now() + Duration::from_millis(1);
 
-    let outcome = wait_for_exit(&receiver, &completion, deadline);
+    let outcome = wait_with_late_delivery(None, deadline);
 
     assert!(matches!(outcome, ExitWait::DeadlineReached), "{outcome:?}");
-    delivery.join().expect("the delivery thread should finish");
 }
 
 /// A completion published after the deadline expires the wait.

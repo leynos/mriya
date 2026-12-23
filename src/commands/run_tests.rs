@@ -6,6 +6,7 @@ use mriya::{
     provenance::{ManifestMode, ProvenanceError, RequestRecord, RunStatus},
     sync::RemoteCommandOutput,
 };
+use rstest::rstest;
 
 use super::{finish_recorded_run, staging_failure};
 use crate::CliError;
@@ -80,30 +81,41 @@ fn both_failures_are_reported_together() {
     assert!(err.to_string().contains("disk full"), "{err}");
 }
 
-#[test]
-fn a_staging_failure_writes_a_failed_manifest() {
-    let dir = tempfile::TempDir::new().expect("a temporary directory");
-    let raw_path = dir.path().join("manifest.json");
-    let path = camino::Utf8PathBuf::from_path_buf(raw_path).expect("a UTF-8 path");
-    let mut manifest = RunManifest::new_at(
-        "run-1",
-        ManifestMode::Run,
-        request(),
-        String::from("2026-01-01T00:00:00Z"),
-    );
-    let err = ProvenanceError::MissingSource {
-        path: camino::Utf8PathBuf::from("/missing"),
-    };
-
-    let cli_err = staging_failure(path.as_str(), &mut manifest, &err);
-
-    assert!(matches!(cli_err, CliError::Provenance(_)), "{cli_err:?}");
-    assert_eq!(manifest.outcome.status, RunStatus::Failed);
-    assert!(path.exists(), "the failure record must be written");
+/// Which staging error the manifest status test supplies.
+enum StagingFailure {
+    /// A missing source records a failure.
+    MissingSource,
+    /// A deadline stop records an expiry.
+    Expired,
 }
 
-#[test]
-fn a_staging_expiry_writes_an_expired_manifest() {
+impl StagingFailure {
+    /// Builds this case's staging error.
+    fn error(&self) -> ProvenanceError {
+        match self {
+            Self::MissingSource => ProvenanceError::MissingSource {
+                path: camino::Utf8PathBuf::from("/missing"),
+            },
+            Self::Expired => ProvenanceError::StagingExpired {
+                program: String::from("rsync"),
+                stop_note: String::new(),
+            },
+        }
+    }
+
+    /// Returns the status the manifest must record.
+    const fn expected_status(&self) -> RunStatus {
+        match self {
+            Self::MissingSource => RunStatus::Failed,
+            Self::Expired => RunStatus::Expired,
+        }
+    }
+}
+
+#[rstest]
+#[case::missing_source(StagingFailure::MissingSource)]
+#[case::expired(StagingFailure::Expired)]
+fn a_staging_failure_writes_the_manifest_status(#[case] failure: StagingFailure) {
     let dir = tempfile::TempDir::new().expect("a temporary directory");
     let raw_path = dir.path().join("manifest.json");
     let path = camino::Utf8PathBuf::from_path_buf(raw_path).expect("a UTF-8 path");
@@ -113,18 +125,15 @@ fn a_staging_expiry_writes_an_expired_manifest() {
         request(),
         String::from("2026-01-01T00:00:00Z"),
     );
-    let err = ProvenanceError::StagingExpired {
-        program: String::from("rsync"),
-        stop_note: String::new(),
-    };
+    let err = failure.error();
 
     let cli_err = staging_failure(path.as_str(), &mut manifest, &err);
 
     assert!(matches!(cli_err, CliError::Provenance(_)), "{cli_err:?}");
     assert_eq!(
         manifest.outcome.status,
-        RunStatus::Expired,
-        "a staging stop at the lifetime is an expiry"
+        failure.expected_status(),
+        "the staging error must classify the recorded status"
     );
     assert!(path.exists(), "the failure record must be written");
 }
