@@ -5,7 +5,7 @@ use super::{
     Janitor,
     JanitorConfig,
     JanitorError,
-    expired_tests_support::expired_server_detail,
+    expired_tests_support::{FIXED_CLOCK, expired_server_detail},
     scw::decode_server_volumes,
 };
 use crate::test_support::{ScriptedRunner, json_servers, json_volumes};
@@ -95,13 +95,11 @@ fn assert_stopped_then_detached_before_delete(runner: &ScriptedRunner) {
 
 #[test]
 fn expired_sweep_detaches_the_cache_before_deleting_the_server() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN).expect("config");
     let runner = ScriptedRunner::new();
     script_successful_expired_sweep(&runner);
 
-    let janitor = Janitor::new(cfg, runner.clone());
+    let janitor = Janitor::new(cfg, runner.clone()).with_clock(&FIXED_CLOCK);
     let summary = janitor.sweep().expect("the sweep should succeed");
 
     assert_eq!(summary.matched_servers, 1);
@@ -115,7 +113,6 @@ fn expired_sweep_detaches_the_cache_before_deleting_the_server() {
 fn expired_sweep_skips_a_server_whose_root_volume_is_excluded() {
     let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
         .expect("config")
-        .with_now_unix_seconds(1_000)
         .with_excluded_volume("vol-root");
     let runner = ScriptedRunner::new();
 
@@ -142,7 +139,7 @@ fn expired_sweep_skips_a_server_whose_root_volume_is_excluded() {
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 
-    let janitor = Janitor::new(cfg, runner);
+    let janitor = Janitor::new(cfg, runner).with_clock(&FIXED_CLOCK);
     let err = janitor
         .sweep()
         .expect_err("the excluded root must fail the sweep");
@@ -155,9 +152,7 @@ fn expired_sweep_skips_a_server_whose_root_volume_is_excluded() {
 
 #[test]
 fn expired_sweep_skips_a_server_whose_cache_cannot_be_detached() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN).expect("config");
     let runner = ScriptedRunner::new();
 
     runner.push_output(
@@ -186,7 +181,7 @@ fn expired_sweep_skips_a_server_whose_cache_cannot_be_detached() {
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 
-    let janitor = Janitor::new(cfg, runner);
+    let janitor = Janitor::new(cfg, runner).with_clock(&FIXED_CLOCK);
     let err = janitor.sweep().expect_err("the sweep must fail");
 
     match err {
@@ -208,7 +203,6 @@ fn expired_sweep_skips_a_server_whose_cache_cannot_be_detached() {
 fn expired_sweep_dry_run_reports_without_deleting() {
     let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
         .expect("config")
-        .with_now_unix_seconds(1_000)
         .with_dry_run(true);
     let runner = ScriptedRunner::new();
 
@@ -225,7 +219,7 @@ fn expired_sweep_dry_run_reports_without_deleting() {
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 
-    let janitor = Janitor::new(cfg, runner.clone());
+    let janitor = Janitor::new(cfg, runner.clone()).with_clock(&FIXED_CLOCK);
     let summary = janitor.sweep().expect("the dry run should succeed");
 
     assert_eq!(summary.matched_servers, 1);
@@ -243,7 +237,6 @@ fn expired_sweep_dry_run_reports_without_deleting() {
 fn a_dry_run_reports_tagged_orphan_volumes_without_deleting() {
     let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
         .expect("config")
-        .with_now_unix_seconds(1_000)
         .with_dry_run(true);
     let runner = ScriptedRunner::new();
     runner.push_output(Some(0), json_servers(&[]), "");
@@ -258,7 +251,7 @@ fn a_dry_run_reports_tagged_orphan_volumes_without_deleting() {
     );
     runner.push_output(Some(0), json_volumes(&[]), "");
 
-    let janitor = Janitor::new(cfg, runner.clone());
+    let janitor = Janitor::new(cfg, runner.clone()).with_clock(&FIXED_CLOCK);
     let summary = janitor.sweep().expect("the dry run should succeed");
 
     assert_eq!(summary.matched_servers, 0);

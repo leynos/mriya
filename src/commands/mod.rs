@@ -31,24 +31,47 @@ pub(crate) use init::exec_init;
 pub(crate) use run::exec_run;
 pub(crate) use signals::install_signal_stop;
 
-/// Builds the syncer with the request's lifetime as a per-command bound.
-pub(crate) fn build_syncer(
+/// Resolves the request's declared lifetime through `clock`.
+///
+/// A request without an expiry yields `None` without reading the clock. A
+/// clock or representation failure is returned rather than dropped so the
+/// command stops before provisioning.
+///
+/// # Errors
+///
+/// Returns [`CliError::Config`] when the clock cannot be read or the declared
+/// lifetime cannot be represented as a monotonic deadline.
+pub(crate) fn resolve_request_deadline(
     request: &InstanceRequest,
+    clock: &dyn mriya::provenance::Clock,
+) -> Result<Option<Instant>, CliError> {
+    mriya::request_deadline(request, clock).map_err(|err| CliError::Config(err.to_string()))
+}
+
+/// Builds the syncer with a resolved request deadline as its command bound.
+///
+/// The caller resolves the request deadline once and passes the same value to
+/// the orchestrator, so the syncer and the comparison cannot disagree after a
+/// wall-clock second boundary. A request without a declared lifetime still
+/// gets a generous per-command bound rather than an unbounded child.
+///
+/// # Errors
+///
+/// Returns [`CliError::Config`] or [`CliError::Sync`] when loading or validating
+/// the sync configuration fails.
+pub(crate) fn build_syncer_with_deadline(
+    deadline: Option<Instant>,
 ) -> Result<Syncer<DeadlineCommandRunner>, CliError> {
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    // Every run and comparison carries an expiry, but a library-style request
-    // without one still gets a generous bound rather than an unbounded child.
-    let deadline = mriya::request_deadline(request, &mriya::provenance::SYSTEM_CLOCK)
-        .map_err(|err| CliError::Config(err.to_string()))?
-        .unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
+    let command_deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
     // Interactive SSH may read the terminal for a passphrase, so it must stay
     // in the foreground process group. Batch mode keeps full descendant
     // cleanup under the deadline.
-    let runner = DeadlineCommandRunner::new(deadline)
+    let runner = DeadlineCommandRunner::new(command_deadline)
         .with_process_group_isolation(sync_config.ssh_batch_mode);
     let syncer = Syncer::new(sync_config, runner).map_err(|err| CliError::Sync(err.to_string()))?;
-    Ok(syncer.with_command_deadline(deadline))
+    Ok(syncer.with_command_deadline(command_deadline))
 }
 
 /// Returns the current working directory as a UTF-8 path.
@@ -93,7 +116,12 @@ pub(crate) fn build_backend_and_request(
 ) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
     let scaleway_config =
         ScalewayConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    build_backend_and_request_with(&scaleway_config, overrides, &mockable::DefaultEnv)
+    build_backend_and_request_with(
+        &scaleway_config,
+        overrides,
+        &mockable::DefaultEnv,
+        &mriya::provenance::SYSTEM_CLOCK,
+    )
 }
 
 /// Builds the backend and its default instance request from configuration and
@@ -113,6 +141,7 @@ pub(crate) fn build_backend_and_request_with(
     scaleway_config: &ScalewayConfig,
     overrides: &RunOverrides,
     env: &impl mockable::Env,
+    clock: &dyn mriya::provenance::Clock,
 ) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
     // An explicit CLI cloud-init source replaces the configured one, so the
     // configured file must not be read (or fail) first.
@@ -128,12 +157,7 @@ pub(crate) fn build_backend_and_request_with(
         .map_err(|err| CliError::Backend(err.to_string()))?;
     apply_instance_overrides_with(&mut request, overrides, env)?;
     let minutes = max_lifetime_minutes(scaleway_config, overrides.max_lifetime_minutes)?;
-    apply_expiry(
-        &mut request,
-        minutes,
-        &mriya::provenance::SYSTEM_CLOCK,
-        mriya::provenance::run_id(),
-    )?;
+    apply_expiry(&mut request, minutes, clock, mriya::provenance::run_id())?;
     Ok((backend, request))
 }
 

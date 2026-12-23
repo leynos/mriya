@@ -19,7 +19,7 @@ use crate::provenance::{ProvenanceError, SourceIdentity, SourceInput, TreeDigest
 ///
 /// Staging reads Git facts and copies the working tree into a private local
 /// directory. Keeping those two operations behind this trait lets the
-/// provenance module depend on the seam rather than the concrete rsync
+/// provenance module depend on the seam rather than the concrete transport
 /// adapter.
 pub trait SourceSyncer {
     /// Reads the Git identity of `source`.

@@ -343,3 +343,24 @@ fn compare_indexes(left_index: &str, right_index: &str) -> std::cmp::Ordering {
 }
 
 mod volume;
+
+#[cfg(test)]
+mod tests {
+    //! Provider volume-type classification.
+
+    use rstest::rstest;
+
+    use super::{RootKind, root_kind};
+
+    #[rstest]
+    #[case::local_ssd(Some("l_ssd"), RootKind::Local)]
+    #[case::scratch(Some("scratch"), RootKind::Local)]
+    #[case::block_storage(Some("sbs_volume"), RootKind::Block)]
+    #[case::unreported(None, RootKind::Block)]
+    fn root_kind_maps_provider_volume_types(
+        #[case] volume_type: Option<&str>,
+        #[case] expected: RootKind,
+    ) {
+        assert_eq!(root_kind(volume_type), expected);
+    }
+}

@@ -10,6 +10,7 @@ use super::{
     JanitorConfig,
     JanitorError,
     expired_tests_support::{
+        FIXED_CLOCK,
         queue_detail,
         queue_empty_servers,
         queue_expired_server,
@@ -23,10 +24,8 @@ use crate::test_support::ScriptedRunner;
 
 /// Builds a janitor whose sweep time is fixed.
 fn janitor(runner: &ScriptedRunner) -> Janitor<ScriptedRunner> {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
-    Janitor::new(cfg, runner.clone())
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN).expect("config");
+    Janitor::new(cfg, runner.clone()).with_clock(&FIXED_CLOCK)
 }
 
 #[test]

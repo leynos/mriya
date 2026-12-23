@@ -8,6 +8,7 @@ Feature: Paired comparison on one VM
     And each arm was synced into its own directory
     And the workload order alternates A/B then B/A
     And the manifest records every invocation with round, arm and position
+    And each arm workload exports its staged source facts
     And the comparison exit code is "0"
 
   Scenario: Stop on the first failing invocation

@@ -20,9 +20,10 @@ use mriya::{
 use super::{
     STAGING_FAILED_MESSAGE,
     build_backend_and_request,
-    build_syncer,
+    build_syncer_with_deadline,
     current_directory,
     install_signal_stop,
+    resolve_request_deadline,
     staging_status,
     write_manifest,
 };
@@ -79,21 +80,30 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         }
     }
 
+    let clock = &mriya::provenance::SYSTEM_CLOCK;
     let (backend, request) = build_backend_and_request(&args.overrides)?;
-    let syncer = build_syncer(&request)?;
+    let request_deadline = resolve_request_deadline(&request, clock)?;
+    let syncer = build_syncer_with_deadline(request_deadline)?;
     // The manifest exists before the command and source are validated, so a
     // rejected command or an unknown working directory still leaves a failure
     // record rather than no record at all.
-    let mut manifest = args
-        .manifest
-        .as_deref()
-        .map(|_| manifest_for(&request, &backend, &syncer, args.command.clone()));
+    let mut manifest = args.manifest.as_deref().map(|_| {
+        manifest_for(
+            &request,
+            &backend,
+            &syncer,
+            ManifestInputs {
+                command: args.command.clone(),
+                clock,
+            },
+        )
+    });
     let validated = validate_command_args(&args.command).and_then(|()| current_directory());
     let (source, remote_command) = match (validated, args.manifest.as_deref()) {
         (Ok(source), _) => (source, render_remote_command(&args.command)),
         (Err(err), Some(path)) => {
             if let Some(active) = manifest.as_mut() {
-                record_cli_failure(active, &err);
+                record_cli_failure(active, &err, clock);
                 return Err(write_and_report(path, active, err));
             }
             return Err(err);
@@ -116,10 +126,27 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     };
     match (args.manifest.as_deref(), manifest) {
         (Some(manifest_path), Some(recorded)) => {
-            run_recorded(setup, &args, manifest_path, recorded).await
+            run_recorded(
+                setup,
+                RecordedRun {
+                    manifest_path,
+                    command: &args.command,
+                    manifest: recorded,
+                    clock,
+                },
+            )
+            .await
         }
         _ => run_unrecorded(setup).await,
     }
+}
+
+/// The command and clock a run manifest is created with.
+struct ManifestInputs<'a> {
+    /// The command the manifest records.
+    command: Vec<String>,
+    /// Clock supplying the creation timestamp.
+    clock: &'a dyn mriya::provenance::Clock,
 }
 
 /// Builds a manifest whose request facts are already recorded.
@@ -130,7 +157,7 @@ fn manifest_for(
     request: &mriya::InstanceRequest,
     backend: &mriya::ScalewayBackend,
     syncer: &mriya::sync::Syncer<mriya::sync::DeadlineCommandRunner>,
-    command: Vec<String>,
+    inputs: ManifestInputs<'_>,
 ) -> RunManifest {
     let run_id = request
         .run_id
@@ -140,23 +167,27 @@ fn manifest_for(
         run_id,
         ManifestMode::Run,
         RequestRecord::from_request(request, |kind| backend.volume_type_name(kind)),
-        mriya::provenance::now_rfc3339(),
+        inputs.clock.now_rfc3339(),
     );
     let cache = syncer.config().cache_settings(request.volume_id.clone());
-    RunRecorder::new(&mut manifest, command)
+    RunRecorder::new(&mut manifest, inputs.command)
         .record_request(request, &cache, |kind| backend.volume_type_name(kind));
     manifest
 }
 
 /// Records a failure that happened before an instance was requested.
-fn record_cli_failure(manifest: &mut RunManifest, err: &CliError) {
+fn record_cli_failure(
+    manifest: &mut RunManifest,
+    err: &CliError,
+    clock: &dyn mriya::provenance::Clock,
+) {
     manifest.set_outcome_at(
         mriya::provenance::OutcomeRecord::new(
             mriya::provenance::RunStatus::Failed,
             None,
             Some(err.to_string()),
         ),
-        mriya::provenance::now_rfc3339(),
+        clock.now_rfc3339(),
     );
 }
 
@@ -209,13 +240,20 @@ async fn run_unrecorded(setup: RunSetup<'_>) -> Result<i32, CliError> {
     output.exit_code.ok_or(CliError::MissingExitCode)
 }
 
+/// The manifest and clock a recorded run writes with.
+struct RecordedRun<'a> {
+    /// Path the manifest is written to.
+    manifest_path: &'a str,
+    /// The command the manifest records.
+    command: &'a [String],
+    /// The manifest to update.
+    manifest: RunManifest,
+    /// Clock for manifest timestamps.
+    clock: &'a dyn mriya::provenance::Clock,
+}
+
 /// Runs one command while recording its provenance manifest.
-async fn run_recorded(
-    setup: RunSetup<'_>,
-    args: &RunCommand,
-    manifest_path: &str,
-    mut manifest: RunManifest,
-) -> Result<i32, CliError> {
+async fn run_recorded(setup: RunSetup<'_>, manifest_run: RecordedRun<'_>) -> Result<i32, CliError> {
     let RunSetup {
         backend,
         syncer,
@@ -224,9 +262,15 @@ async fn run_recorded(
         source,
         remote_command,
     } = setup;
+    let RecordedRun {
+        manifest_path,
+        command,
+        mut manifest,
+        clock,
+    } = manifest_run;
     let staged = match stage_working_tree(source, &syncer) {
         Ok(staged) => staged,
-        Err(err) => return Err(staging_failure(manifest_path, &mut manifest, &err)),
+        Err(err) => return Err(staging_failure(manifest_path, &mut manifest, &err, clock)),
     };
     let staged_root = staged.root().to_path_buf();
     manifest.sources.push(staged.identity().clone());
@@ -243,7 +287,7 @@ async fn run_recorded(
         staged: true,
     };
     let result = {
-        let mut recorder = RunRecorder::new(&mut manifest, args.command.clone());
+        let mut recorder = RunRecorder::new(&mut manifest, command.to_vec());
         orchestrator.execute_recorded(&inputs, &mut recorder).await
     };
     drop(staged);
@@ -275,6 +319,7 @@ fn staging_failure(
     manifest_path: &str,
     manifest: &mut RunManifest,
     err: &mriya::ProvenanceError,
+    clock: &dyn mriya::provenance::Clock,
 ) -> CliError {
     manifest.set_outcome_at(
         mriya::provenance::OutcomeRecord::new(
@@ -282,7 +327,7 @@ fn staging_failure(
             None,
             Some(String::from(STAGING_FAILED_MESSAGE)),
         ),
-        mriya::provenance::now_rfc3339(),
+        clock.now_rfc3339(),
     );
     match write_manifest(manifest_path, manifest) {
         Ok(()) => CliError::Provenance(err.to_string()),

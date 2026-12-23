@@ -5,10 +5,20 @@
 
 use std::{io::Write as _, time::Instant};
 
-use super::{PairedArm, PairedOutcome, RunError, RunRecorder, RunStop, ScheduledInvocation};
+use super::{
+    PairedArm,
+    PairedOutcome,
+    RunError,
+    RunOrchestrator,
+    RunRecorder,
+    RunStop,
+    ScheduledInvocation,
+    deadline::{RequestDeadlineError, request_deadline},
+};
 use crate::{
-    backend::{InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     provenance::InvocationRecord,
+    sync::CommandRunner,
 };
 
 /// The inputs one paired comparison runs.
@@ -35,6 +45,8 @@ pub(super) struct PairedResources<'a> {
     pub(super) arms: &'a [PairedArm],
     /// The request whose lifetime bounds the comparison.
     pub(super) request: &'a InstanceRequest,
+    /// The effective comparison deadline resolved once at the start.
+    pub(super) deadline: Option<Instant>,
 }
 
 /// One scheduled invocation and the resources it uses.
@@ -247,16 +259,19 @@ pub(super) fn validate_deadlines<E>(
 where
     E: std::error::Error + 'static,
 {
-    if let (Some(syncer), Some(invocation)) = (syncer_deadline, invocation_deadline)
-        && syncer > invocation
-    {
-        return Err(RunError::InvalidCompare {
+    match (syncer_deadline, invocation_deadline) {
+        (None, Some(_)) => Err(RunError::InvalidCompare {
+            message: String::from(
+                "the comparison has a declared lifetime but the syncer has no command deadline",
+            ),
+        }),
+        (Some(syncer), Some(invocation)) if syncer > invocation => Err(RunError::InvalidCompare {
             message: String::from(
                 "the syncer command deadline is later than the comparison's declared lifetime",
             ),
-        });
+        }),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Rejects a bounded comparison whose command runner ignores deadlines.
@@ -292,6 +307,47 @@ pub(super) fn announce(invocation: ScheduledInvocation, arm: &str) {
         invocation.round, invocation.position
     )
     .ok();
+}
+
+impl<B, R> RunOrchestrator<B, R>
+where
+    B: Backend + crate::volume::VolumeBackend,
+    B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
+    R: CommandRunner,
+{
+    /// Returns the request expiry resolved for this comparison.
+    ///
+    /// A caller that resolved the expiry once, such as the CLI before it built
+    /// the syncer, supplies it through `with_request_deadline`; otherwise the
+    /// expiry is resolved once here from the orchestrator's clock. Reusing one
+    /// `Instant` keeps the syncer, validation, readiness, preparation, schedule
+    /// and stop checks on the same bound even if the wall-clock second changes
+    /// between steps.
+    pub(super) fn resolve_request_deadline(
+        &self,
+        request: &InstanceRequest,
+    ) -> Result<Option<Instant>, RequestDeadlineError> {
+        match self.resolved_request_deadline {
+            super::SuppliedRequestDeadline::ResolvedNone => Ok(None),
+            super::SuppliedRequestDeadline::Resolved(deadline) => Ok(Some(deadline)),
+            super::SuppliedRequestDeadline::Unresolved => request_deadline(request, self.clock),
+        }
+    }
+
+    /// Returns why the comparison should stop now, if it should.
+    ///
+    /// The gate owns cancellation and its configured deadline; `deadline` is
+    /// the earlier of that gate deadline and the request expiry resolved for
+    /// this comparison. Cancellation is reported before expiry so an operator's
+    /// interrupt is not hidden by a near-simultaneous lifetime.
+    pub(super) fn stop_now(&self, deadline: Option<Instant>) -> Option<RunStop> {
+        if let Some(stop) = self.gate.stop() {
+            return Some(stop);
+        }
+        deadline
+            .filter(|limit| Instant::now() >= *limit)
+            .map(|_| RunStop::Expired)
+    }
 }
 
 #[cfg(test)]

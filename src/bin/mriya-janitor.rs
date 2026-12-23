@@ -9,7 +9,10 @@
 use std::io::Write as _;
 
 use clap::Parser;
-use mriya::janitor::{DEFAULT_SCW_BIN, Janitor, JanitorConfig, TEST_RUN_ID_ENV};
+use mriya::{
+    janitor::{DEFAULT_SCW_BIN, Janitor, JanitorConfig, TEST_RUN_ID_ENV},
+    provenance::SYSTEM_CLOCK,
+};
 
 /// Command-line arguments for the janitor.
 #[derive(Debug, Parser)]
@@ -48,7 +51,8 @@ fn main() -> Result<(), String> {
         JanitorConfig::new(cli.project_id, test_run_id, cli.scw_bin)
             .map_err(|err| err.to_string())?
     };
-    let janitor = Janitor::with_process_runner(config.with_dry_run(cli.dry_run));
+    let janitor =
+        Janitor::with_process_runner(config.with_dry_run(cli.dry_run)).with_clock(&SYSTEM_CLOCK);
     let summary = janitor.sweep().map_err(|err| err.to_string())?;
     writeln!(std::io::stdout(), "{}", format_summary(&summary)).map_err(|err| err.to_string())?;
     Ok(())

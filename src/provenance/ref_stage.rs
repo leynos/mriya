@@ -15,13 +15,14 @@ use super::{
     ProvenanceError,
     SourceInput,
     StagedSource,
+    ToolError,
+    ToolRunner,
     digest_tree,
     git::{REPOSITORY_ENV, resolve_commit},
     path::decode_bytes,
     staging::{StagedTree, assemble, create_staged_root, staging_directory},
     utf8_path,
 };
-use crate::sync::{CommandRunner, SyncError};
 
 /// Materializes a committed ref into a private staged tree.
 ///
@@ -37,7 +38,7 @@ use crate::sync::{CommandRunner, SyncError};
 /// [`ProvenanceError::RefNotFound`] when the ref does not resolve,
 /// [`ProvenanceError::Submodules`] for a commit with `.gitmodules`, and
 /// propagates archive or digest failures.
-pub fn stage_ref<R: CommandRunner>(
+pub fn stage_ref<R: ToolRunner>(
     repository: &Utf8Path,
     reference: &str,
     runner: &R,
@@ -100,7 +101,7 @@ fn validate_reference(reference: &str) -> Result<(), ProvenanceError> {
 /// `git ls-tree --full-tree` reports root-relative paths while `git archive`
 /// archives the directory it runs in. Resolving the root first makes both
 /// commands use the same scope.
-fn repository_root<R: CommandRunner>(
+fn repository_root<R: ToolRunner>(
     runner: &R,
     repository: &Utf8Path,
 ) -> Result<Utf8PathBuf, ProvenanceError> {
@@ -152,7 +153,7 @@ fn strip_git_line_ending(text: &str) -> &str {
 /// A gitlink is the tree entry a submodule produces. `git archive` writes such
 /// an entry as an empty directory without the submodule's contents, so the
 /// staged digest could not describe what a build would see.
-fn reject_gitlinks<R: CommandRunner>(
+fn reject_gitlinks<R: ToolRunner>(
     runner: &R,
     repository: &Utf8Path,
     commit: &str,
@@ -296,7 +297,7 @@ fn verify_committed_paths(
 ///
 /// The archive is written to a private temporary file rather than piped,
 /// because the command runner captures text and a tar stream is not text.
-fn extract_archive<R: CommandRunner>(
+fn extract_archive<R: ToolRunner>(
     runner: &R,
     repository: &Utf8Path,
     commit: &str,
@@ -370,7 +371,7 @@ struct ArchiveStep<'a> {
 }
 
 /// Runs one archive step and reports a non-zero status as an archive failure.
-fn run_archive_tool<R: CommandRunner>(
+fn run_archive_tool<R: ToolRunner>(
     runner: &R,
     step: ArchiveStep<'_>,
 ) -> Result<(), ProvenanceError> {
@@ -379,10 +380,10 @@ fn run_archive_tool<R: CommandRunner>(
         .map_err(|err| match err {
             // A step stopped at the declared lifetime is an expiry, so the
             // typed error must survive for the recorded outcome.
-            SyncError::DeadlineExceeded {
-                program, stop_note, ..
-            } => ProvenanceError::StagingExpired { program, stop_note },
-            other => ProvenanceError::Archive {
+            ToolError::DeadlineExceeded { program, stop_note } => {
+                ProvenanceError::StagingExpired { program, stop_note }
+            }
+            other @ ToolError::Other(_) => ProvenanceError::Archive {
                 repository: step.repository.to_path_buf(),
                 commit: step.commit.to_owned(),
                 message: format!("{} could not start: {other}", step.operation),

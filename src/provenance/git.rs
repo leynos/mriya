@@ -11,8 +11,7 @@ use std::ffi::OsString;
 use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 
-use super::ProvenanceError;
-use crate::sync::CommandRunner;
+use super::{ProvenanceError, ToolRunner};
 
 /// Environment variables that can redirect Git away from the selected
 /// directory. They are removed from every Git child process.
@@ -76,7 +75,7 @@ impl GitProbe {
 /// assert!(probe.identity.is_some() || probe.unavailable_reason.is_some());
 /// ```
 #[must_use]
-pub fn probe_git_identity<R: CommandRunner>(runner: &R, source: &Utf8Path) -> GitProbe {
+pub fn probe_git_identity<R: ToolRunner>(runner: &R, source: &Utf8Path) -> GitProbe {
     match collect_identity(runner, source) {
         Ok(identity) => GitProbe {
             identity: Some(identity),
@@ -87,10 +86,7 @@ pub fn probe_git_identity<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Gi
 }
 
 /// Collects every Git fact the record needs, stopping at the first failure.
-fn collect_identity<R: CommandRunner>(
-    runner: &R,
-    source: &Utf8Path,
-) -> Result<GitIdentity, String> {
+fn collect_identity<R: ToolRunner>(runner: &R, source: &Utf8Path) -> Result<GitIdentity, String> {
     let commit = read_head(runner, source)?;
     let status = read_status(runner, source)?;
     confirm_head(runner, source, &commit)?;
@@ -106,7 +102,7 @@ fn collect_identity<R: CommandRunner>(
 }
 
 /// Reads the commit `HEAD` resolves to.
-fn read_head<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
+fn read_head<R: ToolRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
     let commit = run_git(
         runner,
         source,
@@ -125,7 +121,7 @@ fn read_head<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String, 
 ///
 /// The output carries a trailing slash for every non-root source, which is
 /// trimmed so `.` and `..` read naturally in the manifest.
-fn read_root<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
+fn read_root<R: ToolRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
     let root = run_git(runner, source, &["rev-parse", "--show-cdup"], "rev-parse")?;
     let trimmed = root.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -139,7 +135,7 @@ fn read_root<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String, 
 ///
 /// A status that could not be read is an error, never an empty status: an
 /// empty one would claim a clean tree the probe never established.
-fn read_status<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
+fn read_status<R: ToolRunner>(runner: &R, source: &Utf8Path) -> Result<String, String> {
     let status = run_git(
         runner,
         source,
@@ -164,11 +160,7 @@ fn read_status<R: CommandRunner>(runner: &R, source: &Utf8Path) -> Result<String
 ///
 /// A status read while another process changed the checkout describes the
 /// other commit. Reading HEAD again is what makes that mismatch observable.
-fn confirm_head<R: CommandRunner>(
-    runner: &R,
-    source: &Utf8Path,
-    commit: &str,
-) -> Result<(), String> {
+fn confirm_head<R: ToolRunner>(runner: &R, source: &Utf8Path, commit: &str) -> Result<(), String> {
     let confirmed = run_git(
         runner,
         source,
@@ -192,7 +184,7 @@ fn confirm_head<R: CommandRunner>(
 /// Returns a human-readable reason when the command cannot start or exits
 /// non-zero. The text names the operation so the manifest can explain which Git
 /// fact is missing.
-fn run_git<R: CommandRunner>(
+fn run_git<R: ToolRunner>(
     runner: &R,
     dir: &Utf8Path,
     args: &[&str],
@@ -263,7 +255,7 @@ fn parse_dirty_paths(status: &str) -> Vec<String> {
 ///
 /// Returns [`ProvenanceError::Git`] when Git cannot run, and
 /// [`ProvenanceError::RefNotFound`] when the reference does not name a commit.
-pub(super) fn resolve_commit<R: CommandRunner>(
+pub(super) fn resolve_commit<R: ToolRunner>(
     runner: &R,
     repository: &Utf8Path,
     reference: &str,

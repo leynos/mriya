@@ -1,7 +1,21 @@
 //! Shared fixtures for the expiry-sweep tests.
 
-/// Returns a server-detail payload with a local root and a Block Storage cache.
-use crate::test_support::ScriptedRunner;
+use crate::{
+    provenance::{Clock, ClockError},
+    test_support::ScriptedRunner,
+};
+
+/// A clock fixed at the expiry second the tests compare against.
+pub(super) struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now_rfc3339(&self) -> String { String::from("1970-01-01T00:16:40Z") }
+
+    fn now_unix_seconds(&self) -> Result<u64, ClockError> { Ok(1_000) }
+}
+
+/// The shared fixed clock for expiry-sweep tests.
+pub(super) static FIXED_CLOCK: FixedClock = FixedClock;
 
 /// Queues one server listing containing the expired server.
 pub(super) fn queue_expired_server(runner: &ScriptedRunner, run: Option<&str>) {

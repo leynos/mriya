@@ -7,7 +7,7 @@ use super::{
     DEFAULT_SCW_BIN,
     Janitor,
     JanitorConfig,
-    expired_tests_support::{queue_detail, queue_volumes},
+    expired_tests_support::{FIXED_CLOCK, queue_detail, queue_volumes},
 };
 use crate::test_support::ScriptedRunner;
 
@@ -15,9 +15,8 @@ use crate::test_support::ScriptedRunner;
 fn dry_run_janitor(runner: &ScriptedRunner) -> Janitor<ScriptedRunner> {
     let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
         .expect("config")
-        .with_now_unix_seconds(1_000)
         .with_dry_run(true);
-    Janitor::new(cfg, runner.clone())
+    Janitor::new(cfg, runner.clone()).with_clock(&FIXED_CLOCK)
 }
 
 #[test]
@@ -79,5 +78,40 @@ fn a_dry_run_fails_when_an_attachment_inventory_is_unreadable() {
     assert!(
         err.to_string().contains("could not read attached volumes"),
         "{err}"
+    );
+}
+
+/// A dry run compares expiry tags against its injected clock's second.
+#[test]
+fn a_dry_run_uses_the_injected_clock_second() {
+    let runner = ScriptedRunner::new();
+    runner.push_output(
+        Some(0),
+        crate::test_support::json_servers(&[
+            (
+                "srv-at-second",
+                "fr-par-1",
+                &["mriya", "ephemeral", "mriya-expires-1000"],
+            ),
+            (
+                "srv-after-second",
+                "fr-par-1",
+                &["mriya", "ephemeral", "mriya-expires-1001"],
+            ),
+        ]),
+        "",
+    );
+    queue_detail(&runner);
+    queue_detail(&runner);
+    queue_volumes(&runner, &[]);
+    queue_volumes(&runner, &[]);
+
+    let summary = dry_run_janitor(&runner)
+        .sweep()
+        .expect("the dry run should succeed");
+
+    assert_eq!(
+        summary.matched_servers, 1,
+        "only the server expiring at the clock's second is matched"
     );
 }

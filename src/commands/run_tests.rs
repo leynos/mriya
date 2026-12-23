@@ -1,14 +1,23 @@
 //! Reconciliation of a run's result with its manifest write.
 
 use mriya::{
+    InstanceRequest,
     RunError,
     RunManifest,
+    ScalewayBackend,
+    ScalewayConfig,
     provenance::{ManifestMode, ProvenanceError, RequestRecord, RunStatus},
-    sync::RemoteCommandOutput,
+    sync::{DeadlineCommandRunner, RemoteCommandOutput, SyncConfig, Syncer},
 };
 use rstest::rstest;
 
-use super::{finish_recorded_run, staging_failure};
+use super::{
+    ManifestInputs,
+    finish_recorded_run,
+    manifest_for,
+    record_cli_failure,
+    staging_failure,
+};
 use crate::CliError;
 
 /// A submitted-request section with the required fields.
@@ -112,6 +121,15 @@ impl StagingFailure {
     }
 }
 
+/// A clock reporting a fixed RFC 3339 timestamp.
+struct FixedClock;
+
+impl mriya::provenance::Clock for FixedClock {
+    fn now_rfc3339(&self) -> String { String::from(FIXED_TIMESTAMP) }
+
+    fn now_unix_seconds(&self) -> Result<u64, mriya::provenance::ClockError> { Ok(1_700_000_000) }
+}
+
 #[rstest]
 #[case::missing_source(StagingFailure::MissingSource)]
 #[case::expired(StagingFailure::Expired)]
@@ -127,7 +145,7 @@ fn a_staging_failure_writes_the_manifest_status(#[case] failure: StagingFailure)
     );
     let err = failure.error();
 
-    let cli_err = staging_failure(path.as_str(), &mut manifest, &err);
+    let cli_err = staging_failure(path.as_str(), &mut manifest, &err, &FixedClock);
 
     assert!(matches!(cli_err, CliError::Provenance(_)), "{cli_err:?}");
     assert_eq!(
@@ -136,4 +154,76 @@ fn a_staging_failure_writes_the_manifest_status(#[case] failure: StagingFailure)
         "the staging error must classify the recorded status"
     );
     assert!(path.exists(), "the failure record must be written");
+    assert_eq!(
+        manifest.finished_at.as_deref(),
+        Some(FIXED_TIMESTAMP),
+        "the failure timestamp must come from the injected clock"
+    );
+}
+
+/// The fixed timestamp [`FixedClock`] reports.
+const FIXED_TIMESTAMP: &str = "2026-02-03T04:05:06Z";
+
+#[test]
+fn a_run_manifest_uses_the_injected_clock_for_creation_and_finish() {
+    let scaleway = ScalewayConfig {
+        access_key: None,
+        secret_key: String::from("dummy-secret"),
+        default_organization_id: None,
+        default_project_id: String::from("11111111-2222-3333-4444-555555555555"),
+        default_zone: String::from("fr-par-1"),
+        default_instance_type: String::from("DEV1-S"),
+        default_image: String::from("Ubuntu 24.04 Noble Numbat"),
+        default_architecture: String::from("x86_64"),
+        default_volume_id: None,
+        boot_volume_type: None,
+        boot_volume_size_gb: None,
+        cloud_init_user_data: None,
+        cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
+    };
+    let backend = ScalewayBackend::new(scaleway).expect("the backend should build");
+    let sync_config = SyncConfig {
+        rsync_bin: String::from("rsync"),
+        ssh_bin: String::from("ssh"),
+        ssh_user: String::from("ubuntu"),
+        remote_path: String::from("/remote/path"),
+        ssh_batch_mode: true,
+        ssh_strict_host_key_checking: false,
+        ssh_known_hosts_file: String::from("/dev/null"),
+        ssh_identity_file: None,
+        volume_mount_path: String::from("/mriya"),
+        route_build_caches: false,
+        create_cache_directories: false,
+    };
+    let runner = DeadlineCommandRunner::new(
+        std::time::Instant::now() + std::time::Duration::from_secs(3_600),
+    );
+    let syncer = Syncer::new(sync_config, runner).expect("the syncer should build");
+    let request = InstanceRequest::builder()
+        .image_label("ubuntu")
+        .instance_type("DEV1-S")
+        .zone("fr-par-1")
+        .project_id("project")
+        .architecture("x86_64")
+        .build()
+        .expect("the request should build");
+
+    let mut manifest = manifest_for(
+        &request,
+        &backend,
+        &syncer,
+        ManifestInputs {
+            command: vec![String::from("echo"), String::from("ok")],
+            clock: &FixedClock,
+        },
+    );
+    record_cli_failure(
+        &mut manifest,
+        &CliError::Config(String::from("config")),
+        &FixedClock,
+    );
+
+    assert_eq!(manifest.created_at, FIXED_TIMESTAMP);
+    assert_eq!(manifest.finished_at.as_deref(), Some(FIXED_TIMESTAMP));
 }

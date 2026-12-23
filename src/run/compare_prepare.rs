@@ -148,7 +148,7 @@ where
         recorder: &mut RunRecorder<'_>,
         stage: &str,
     ) -> Result<(), RunError<B::Error>> {
-        let Some(stop) = self.stop_now(resources.request) else {
+        let Some(stop) = self.stop_now(resources.deadline) else {
             return Ok(());
         };
         let stop_message = stop.message(stage);
@@ -198,7 +198,7 @@ where
             // transfer that starts just before the limit cannot run on into
             // teardown after the declared lifetime has ended. A comparison
             // without a deadline transfers unbounded, as it always did.
-            let bound = self.comparison_deadline(resources.request);
+            let bound = resources.deadline;
             let synced = self.observe_sync(PhaseKind::Sync, || {
                 self.transfer_arm(arm, &destination, bound)
             });

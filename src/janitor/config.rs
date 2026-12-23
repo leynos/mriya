@@ -22,8 +22,6 @@ pub struct JanitorConfig {
     pub expired: bool,
     /// Whether to report what an expired sweep would do without deleting.
     pub dry_run: bool,
-    /// Injected clock for an expired sweep, so tests need no real time.
-    pub now_unix_seconds: Option<u64>,
 }
 
 impl JanitorConfig {
@@ -66,7 +64,6 @@ impl JanitorConfig {
             excluded_volume_id: None,
             expired: false,
             dry_run: false,
-            now_unix_seconds: None,
         })
     }
 
@@ -89,7 +86,6 @@ impl JanitorConfig {
             excluded_volume_id: None,
             expired: true,
             dry_run: false,
-            now_unix_seconds: None,
         })
     }
 
@@ -105,13 +101,6 @@ impl JanitorConfig {
     #[must_use]
     pub const fn with_dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = dry_run;
-        self
-    }
-
-    /// Fixes the clock an expired sweep compares against.
-    #[must_use]
-    pub const fn with_now_unix_seconds(mut self, now_unix_seconds: u64) -> Self {
-        self.now_unix_seconds = Some(now_unix_seconds);
         self
     }
 

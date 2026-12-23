@@ -5,9 +5,14 @@
 //! unique tag (`mriya-test-run-<id>`) and deletes them, failing if anything
 //! remains afterwards.
 
+use std::fmt;
+
 use thiserror::Error;
 
-use crate::sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError};
+use crate::{
+    provenance::{Clock, SYSTEM_CLOCK},
+    sync::{CommandOutput, CommandRunner, ProcessCommandRunner, SyncError},
+};
 
 mod config;
 mod expired;
@@ -147,26 +152,53 @@ struct TaggedOperations<T, R: CommandRunner> {
 }
 
 /// Deletes test-run-tagged Scaleway resources by shelling out to `scw`.
-#[derive(Clone, Debug)]
 pub struct Janitor<R: CommandRunner> {
     /// Project, test-run tag, and `scw` binary to use.
     config: JanitorConfig,
     /// Executes the `scw` commands; replaceable so tests can script outputs.
     runner: R,
+    /// Wall-clock source for expiry comparisons.
+    clock: &'static dyn Clock,
+}
+
+impl<R: CommandRunner + fmt::Debug> fmt::Debug for Janitor<R> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Janitor")
+            .field("config", &self.config)
+            .field("runner", &self.runner)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Janitor<ProcessCommandRunner> {
-    /// Creates a janitor wired to the real process runner.
+    /// Creates a janitor wired to the real process runner and system clock.
     #[must_use]
-    pub const fn with_process_runner(config: JanitorConfig) -> Self {
+    pub fn with_process_runner(config: JanitorConfig) -> Self {
         Self::new(config, ProcessCommandRunner)
     }
 }
 
 impl<R: CommandRunner> Janitor<R> {
     /// Creates a new janitor using the provided configuration and runner.
+    ///
+    /// The sweep uses the process-wide system clock. Use
+    /// [`Janitor::with_clock`] to supply a fixed clock in tests.
     #[must_use]
-    pub const fn new(config: JanitorConfig, runner: R) -> Self { Self { config, runner } }
+    pub fn new(config: JanitorConfig, runner: R) -> Self {
+        Self {
+            config,
+            runner,
+            clock: &SYSTEM_CLOCK,
+        }
+    }
+
+    /// Replaces the wall clock used by an expired sweep.
+    #[must_use]
+    pub const fn with_clock(mut self, clock: &'static dyn Clock) -> Self {
+        self.clock = clock;
+        self
+    }
 
     /// Performs a sweep and returns how many resources were deleted.
     ///

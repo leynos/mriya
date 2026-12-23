@@ -169,3 +169,48 @@ fn no_arm_targets_prepared(compare_context_result: &CompareContextResult) -> Res
         )))
     }
 }
+
+#[then("each arm workload exports its staged source facts")]
+fn each_arm_exports_source_facts(
+    compare_context_result: &CompareContextResult,
+) -> Result<(), StepError> {
+    let run = context(compare_context_result)?;
+    let manifest = run
+        .manifest
+        .as_ref()
+        .ok_or_else(|| StepError::Assertion(String::from("the manifest was not recorded")))?;
+    let payloads = workload_payloads(run);
+    if payloads.is_empty() {
+        return Err(StepError::Assertion(String::from(
+            "no workload payload was recorded",
+        )));
+    }
+    for payload in &payloads {
+        let some_arm = arm_of(payload, run.sync_config.remote_path.as_str()).ok_or_else(|| {
+            StepError::Assertion(format!(
+                "a workload invocation named no known arm: {payload}"
+            ))
+        })?;
+        let identity = manifest
+            .sources
+            .iter()
+            .find(|source| source.arm.as_deref() == Some(some_arm.as_str()))
+            .ok_or_else(|| {
+                StepError::Assertion(format!(
+                    "no manifest source was recorded for arm {some_arm}"
+                ))
+            })?;
+        let commit = identity.commit.as_deref().unwrap_or_default();
+        let has_commit = payload.contains(&format!("MRIYA_SOURCE_COMMIT={commit};"))
+            || payload.contains(&format!("MRIYA_SOURCE_COMMIT='{commit}';"));
+        let digest = identity.tree_digest.as_str();
+        let has_digest = payload.contains(&format!("MRIYA_SOURCE_DIGEST={digest};"))
+            || payload.contains(&format!("MRIYA_SOURCE_DIGEST='{digest}';"));
+        if !has_commit || !has_digest {
+            return Err(StepError::Assertion(format!(
+                "the {some_arm} workload did not export its source identity: {payload}"
+            )));
+        }
+    }
+    Ok(())
+}

@@ -34,7 +34,6 @@ use super::{
         validate_deadlines,
     },
     compare_teardown::ComparisonTarget,
-    deadline::request_deadline,
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -78,8 +77,19 @@ where
         spec: &PairedRequest<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        self.validate_paired(spec, recorder)?;
-        if let Some(stop) = self.stop_now(spec.request) {
+        let Ok(request_deadline) = self.resolve_request_deadline(spec.request) else {
+            return Ok(record_stop_without_instance(
+                recorder,
+                StopReport {
+                    stop: RunStop::Expired,
+                    stage: "before provisioning",
+                },
+                self.clock,
+            ));
+        };
+        let deadline = earliest_deadline(self.gate.deadline(), request_deadline);
+        self.validate_paired(spec, recorder, deadline)?;
+        if let Some(stop) = self.stop_now(deadline) {
             return Ok(record_stop_without_instance(
                 recorder,
                 StopReport {
@@ -90,7 +100,10 @@ where
             ));
         }
 
-        let (handle, networking) = match self.create_paired_instance(spec.request, recorder).await {
+        let (handle, networking) = match self
+            .create_paired_instance(spec.request, deadline, recorder)
+            .await
+        {
             Ok(created) => created,
             Err(err) => {
                 recorder.finish(
@@ -109,6 +122,7 @@ where
             networking: &networking,
             arms: spec.arms,
             request: spec.request,
+            deadline,
         };
         if let Err(err) = self
             .prepare_paired(spec.request, &resources, recorder)
@@ -136,6 +150,7 @@ where
         &self,
         spec: &PairedRequest<'_>,
         recorder: &mut RunRecorder<'_>,
+        deadline: Option<Instant>,
     ) -> Result<(), RunError<B::Error>> {
         let names = spec
             .arms
@@ -154,14 +169,8 @@ where
                     &names,
                 )
             })
+            .and_then(|()| validate_deadlines(self.syncer.command_deadline(), deadline))
             .and_then(|()| {
-                validate_deadlines(
-                    self.syncer.command_deadline(),
-                    self.comparison_deadline(spec.request),
-                )
-            })
-            .and_then(|()| {
-                let deadline = self.comparison_deadline(spec.request);
                 validate_deadline_capability(self.syncer.supports_deadlines(), deadline)
             });
         if let Err(err) = validation {
@@ -182,6 +191,7 @@ where
     async fn create_paired_instance(
         &self,
         request: &InstanceRequest,
+        deadline: Option<Instant>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<(InstanceHandle, InstanceNetworking), RunError<B::Error>> {
         let handle = self
@@ -197,7 +207,7 @@ where
 
         // A signal between the create response and readiness must stop the
         // comparison before it waits on a guest that may never be ready.
-        if let Some(stop) = self.stop_now(request) {
+        if let Some(stop) = self.stop_now(deadline) {
             let message = self
                 .destroy_with_note(
                     ComparisonTarget::new(&handle, request.volume_id.as_deref()),
@@ -208,13 +218,12 @@ where
             return Err(stop.into_error(message));
         }
 
-        let readiness_deadline = self.comparison_deadline(request);
-        let networking = match self.wait_for_readiness(&handle, readiness_deadline).await {
+        let networking = match self.wait_for_readiness(&handle, deadline).await {
             Ok(networking) => networking,
             Err(err) => {
                 // A readiness wait stopped at the declared lifetime is an
                 // expiry even when its diagnostic is a bootstrap timeout.
-                let stopped = self.stop_now(request).map_or(err, |stop| {
+                let stopped = self.stop_now(deadline).map_or(err, |stop| {
                     stop.into_error(stop.message("during readiness"))
                 });
                 return Err(self
@@ -227,7 +236,7 @@ where
             }
         };
         recorder.record_ready(self.clock);
-        if let Some(stop) = self.stop_now(request) {
+        if let Some(stop) = self.stop_now(deadline) {
             let message = self
                 .destroy_with_note(
                     ComparisonTarget::new(&handle, request.volume_id.as_deref()),
@@ -253,7 +262,7 @@ where
         recorder: &mut RunRecorder<'_>,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
         for scheduled in PairedArmSchedule::schedule(spec.pairs) {
-            if let Some(stop) = self.stop_now(spec.request) {
+            if let Some(stop) = self.stop_now(resources.deadline) {
                 return Ok(self
                     .record_stop_with_teardown(
                         resources,
@@ -265,12 +274,11 @@ where
                     )
                     .await);
             }
-            let deadline = self.comparison_deadline(spec.request);
             let invocation = PairedInvocation {
                 resources: *resources,
                 remote_command: spec.remote_command,
                 scheduled,
-                deadline,
+                deadline: resources.deadline,
             };
             match self.run_paired_invocation(&invocation, recorder).await {
                 Ok(Some(exit_code)) => {
@@ -295,7 +303,7 @@ where
         // The last invocation can succeed while a signal arrives during it;
         // the final boundary is what turns that into an interrupt rather than
         // a completed comparison.
-        if let Some(stop) = self.stop_now(spec.request) {
+        if let Some(stop) = self.stop_now(resources.deadline) {
             return Ok(self
                 .record_stop_with_teardown(
                     resources,
@@ -362,39 +370,5 @@ where
             InvocationExecution { result, wrapper },
         )
         .await
-    }
-
-    /// Returns the absolute deadline the comparison is bound by, if any.
-    ///
-    /// The gate owns cancellation and the configured deadline; the request's
-    /// expiry also bounds the comparison. The earlier of the two is returned,
-    /// so neither can let a workload or transfer outlive the other. Both the
-    /// schedule and each arm transfer use this one value, so a transfer can
-    /// never be admitted under a later bound than the one the schedule stops
-    /// at.
-    pub(super) fn comparison_deadline(&self, request: &InstanceRequest) -> Option<Instant> {
-        earliest_deadline(
-            self.gate.deadline(),
-            request_deadline(request, self.clock).ok().flatten(),
-        )
-    }
-
-    /// Returns why the comparison should stop now, if it should.
-    ///
-    /// The orchestrator's gate owns cancellation and the configured deadline;
-    /// the request's expiry is also checked, so the schedule is bounded by
-    /// whichever of the two is earlier. An unreadable clock fails closed as
-    /// expired rather than removing the bound.
-    pub(super) fn stop_now(&self, request: &InstanceRequest) -> Option<RunStop> {
-        if let Some(stop) = self.gate.stop() {
-            return Some(stop);
-        }
-        match request_deadline(request, self.clock) {
-            Ok(Some(deadline)) if Instant::now() >= deadline => Some(RunStop::Expired),
-            // A clock that cannot be read fails closed: the alternative is a
-            // comparison with no observed bound at all.
-            Err(_) => Some(RunStop::Expired),
-            Ok(_) => None,
-        }
     }
 }

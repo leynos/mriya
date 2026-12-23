@@ -7,6 +7,7 @@ use super::{
     super::{ArmCommand, SyncConfig, arm_targets_command, build_arm_command},
     fixtures::base_config,
 };
+use crate::provenance::SourceEnvironment;
 
 /// Builds the arm command for `arm` with the given routing flag.
 fn arm_command(config: &SyncConfig, arm: &str) -> String {
@@ -127,5 +128,84 @@ fn arm_targets_command_is_absent_when_routing_is_disabled(base_config: SyncConfi
     assert_eq!(
         arm_targets_command(&config, &["baseline", "candidate"]),
         None
+    );
+}
+
+/// Builds the arm command for `arm` exporting `environment`.
+fn arm_command_with_environment(
+    config: &SyncConfig,
+    arm: &str,
+    environment: Option<&SourceEnvironment>,
+) -> String {
+    let arm_dir = Utf8Path::new(&config.remote_path).join(arm);
+    let target_dir = Utf8Path::new(&config.volume_mount_path)
+        .join("target")
+        .join(arm);
+    build_arm_command(
+        config,
+        ArmCommand {
+            arm_dir: &arm_dir,
+            target_dir: &target_dir,
+            environment,
+            remote_command: "cargo test",
+        },
+    )
+}
+
+#[rstest]
+fn arm_command_exports_the_staged_source_facts(base_config: SyncConfig) {
+    let environment = SourceEnvironment {
+        commit: Some(String::from("abc123")),
+        dirty: Some(true),
+        tree_digest: String::from("sha256:deadbeef"),
+    };
+
+    let command = arm_command_with_environment(&base_config, "baseline", Some(&environment));
+
+    for expected in [
+        "export MRIYA_SOURCE_COMMIT=abc123;",
+        "export MRIYA_SOURCE_DIRTY=true;",
+        "export MRIYA_SOURCE_DIGEST='sha256:deadbeef';",
+    ] {
+        assert!(command.contains(expected), "missing {expected}: {command}");
+    }
+}
+
+#[rstest]
+fn each_arm_exports_its_own_source_identity(base_config: SyncConfig) {
+    let baseline = SourceEnvironment {
+        commit: Some(String::from("aaaa1111")),
+        dirty: Some(false),
+        tree_digest: String::from("sha256:baseline"),
+    };
+    let candidate = SourceEnvironment {
+        commit: Some(String::from("bbbb2222")),
+        dirty: Some(true),
+        tree_digest: String::from("sha256:candidate"),
+    };
+
+    let baseline_command = arm_command_with_environment(&base_config, "baseline", Some(&baseline));
+    let candidate_command =
+        arm_command_with_environment(&base_config, "candidate", Some(&candidate));
+
+    assert!(
+        baseline_command.contains("export MRIYA_SOURCE_COMMIT=aaaa1111;"),
+        "{baseline_command}"
+    );
+    assert!(
+        baseline_command.contains("MRIYA_SOURCE_DIGEST='sha256:baseline';"),
+        "{baseline_command}"
+    );
+    assert!(
+        candidate_command.contains("export MRIYA_SOURCE_COMMIT=bbbb2222;"),
+        "{candidate_command}"
+    );
+    assert!(
+        candidate_command.contains("MRIYA_SOURCE_DIGEST='sha256:candidate';"),
+        "{candidate_command}"
+    );
+    assert!(
+        !candidate_command.contains("aaaa1111"),
+        "{candidate_command}"
     );
 }

@@ -260,11 +260,25 @@ fn a_bounded_transfer_supplies_its_deadline(base_config: SyncConfig) {
 ///
 /// Implementing only `run` is the documented contract for a runner without
 /// deadline support, so the bounded transfer must refuse it before starting
-/// any command.
-struct DefaultDeadlineRunner;
+/// any command. Every invocation is counted so the refusal test can prove the
+/// runner was never reached.
+struct DefaultDeadlineRunner {
+    /// Number of commands this runner was asked to run.
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl DefaultDeadlineRunner {
+    /// Creates a runner with its own invocation counter.
+    fn new() -> Self {
+        Self {
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+}
 
 impl CommandRunner for DefaultDeadlineRunner {
     fn run(&self, _program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(CommandOutput {
             code: Some(0),
             stdout: String::new(),
@@ -276,7 +290,9 @@ impl CommandRunner for DefaultDeadlineRunner {
 /// A bounded transfer refuses a runner whose bounded methods ignore the bound.
 #[rstest]
 fn a_bounded_transfer_refuses_a_runner_that_ignores_deadlines(base_config: SyncConfig) {
-    let syncer = Syncer::new(base_config, DefaultDeadlineRunner).expect("config should validate");
+    let runner = DefaultDeadlineRunner::new();
+    let calls = std::sync::Arc::clone(&runner.calls);
+    let syncer = Syncer::new(base_config, runner).expect("config should validate");
     assert!(
         !syncer.supports_deadlines(),
         "the default runner reports no deadline support"
@@ -300,6 +316,11 @@ fn a_bounded_transfer_refuses_a_runner_that_ignores_deadlines(base_config: SyncC
     assert!(
         matches!(err, SyncError::DeadlineUnsupported { ref program } if program == "rsync"),
         "the refusal must name the bounded program: {err:?}"
+    );
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the unsupported runner must not be invoked"
     );
 }
 

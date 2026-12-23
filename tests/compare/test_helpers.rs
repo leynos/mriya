@@ -262,10 +262,18 @@ pub fn run_comparison(context: &mut CompareContext) -> Result<(), CompareTestErr
     let arms = staged_arms(&context.sources, &context.sync_config)?;
     context.runner.mark_workload(&context.command);
 
+    let resolved_deadline = mriya::request_deadline(&context.request, context.clock);
     let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
         .map_err(|err| CompareTestError::Message(format!("could not build the syncer: {err}")))?;
+    let bounded_syncer = match &resolved_deadline {
+        Ok(Some(deadline)) => syncer.with_command_deadline(*deadline),
+        _ => syncer,
+    };
     let mut orchestrator =
-        RunOrchestrator::new(context.backend.clone(), syncer).with_clock(context.clock);
+        RunOrchestrator::new(context.backend.clone(), bounded_syncer).with_clock(context.clock);
+    if let Ok(deadline) = resolved_deadline {
+        orchestrator = orchestrator.with_request_deadline(deadline);
+    }
     let cancellation = mriya::Cancellation::new();
     if context.cancel_before_run {
         cancellation.cancel();

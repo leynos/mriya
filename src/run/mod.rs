@@ -5,7 +5,11 @@
 //! using the system `ssh` client, and tears the instance down. Remote exit
 //! codes are preserved so callers observe the same status locally.
 
-use std::{fmt::Display, sync::Arc, time::Duration};
+use std::{
+    fmt::Display,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 mod builder;
 mod compare;
@@ -53,6 +57,23 @@ use crate::{
 const CLOUD_INIT_POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Total time to wait for cloud-init to finish (ten minutes).
 const CLOUD_INIT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Whether a caller already resolved the request expiry for a comparison.
+///
+/// The three states are distinct: an orchestrator built without a supplied
+/// expiry must resolve it from its own clock, whereas a caller that resolved
+/// the expiry as absent must not resolve it again when the wall-clock second
+/// changes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum SuppliedRequestDeadline {
+    /// Resolve the request expiry from the orchestrator's clock.
+    #[default]
+    Unresolved,
+    /// The request declares no expiry.
+    ResolvedNone,
+    /// The request expires at this instant.
+    Resolved(Instant),
+}
 
 /// Executes the remote run flow using the provided backend and syncer.
 pub struct RunOrchestrator<B, R: CommandRunner> {
@@ -103,6 +124,9 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// Production uses the system clock; a test can supply a fixed source so
     /// it asserts the value a manifest carries rather than only its presence.
     clock: &'static dyn crate::provenance::Clock,
+    /// Request expiry resolved once for a comparison, when the caller has
+    /// already resolved it.
+    resolved_request_deadline: SuppliedRequestDeadline,
 }
 
 impl<B, R> RunOrchestrator<B, R>

@@ -171,15 +171,15 @@ fn arm_destinations_are_unchecked_without_a_cache_volume() {
 }
 
 #[rstest]
-#[case::later_syncer_deadline(Some(20), Some(10), true)]
-#[case::equal_deadlines(Some(10), Some(10), false)]
-#[case::earlier_syncer_deadline(Some(5), Some(10), false)]
-#[case::no_syncer_deadline(None, Some(10), false)]
-#[case::no_invocation_deadline(Some(20), None, false)]
+#[case::later_syncer_deadline(Some(20), Some(10), Some("later than the comparison"))]
+#[case::equal_deadlines(Some(10), Some(10), None)]
+#[case::earlier_syncer_deadline(Some(5), Some(10), None)]
+#[case::no_syncer_deadline(None, Some(10), Some("no command deadline"))]
+#[case::no_invocation_deadline(Some(20), None, None)]
 fn deadline_validation_rejects_a_syncer_that_outlives_the_comparison(
     #[case] syncer_seconds: Option<u64>,
     #[case] invocation_seconds: Option<u64>,
-    #[case] is_rejected: bool,
+    #[case] expected_error: Option<&str>,
 ) {
     let now = std::time::Instant::now();
     let syncer = syncer_seconds.map(|seconds| now + std::time::Duration::from_secs(seconds));
@@ -189,9 +189,9 @@ fn deadline_validation_rejects_a_syncer_that_outlives_the_comparison(
     let result: Result<(), crate::run::RunError<std::io::Error>> =
         validate_deadlines(syncer, invocation);
 
-    if is_rejected {
+    if let Some(expected) = expected_error {
         let message = invalid_message(result);
-        assert!(message.contains("later than the comparison"), "{message}");
+        assert!(message.contains(expected), "{message}");
     } else {
         assert!(result.is_ok(), "{result:?}");
     }

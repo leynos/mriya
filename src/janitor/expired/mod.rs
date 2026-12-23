@@ -8,10 +8,7 @@
 //! volumes, deletes the server, and then re-lists both servers and root volumes
 //! so a residual resource fails the command.
 
-use std::{
-    collections::BTreeMap,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::BTreeMap;
 
 mod reclaim;
 
@@ -69,10 +66,12 @@ impl<R: CommandRunner> Janitor<R> {
     /// Reported caches are detached before the server is deleted, so their data
     /// survives.
     pub(super) fn sweep_expired(&self) -> Result<SweepSummary, JanitorError> {
-        let now = match self.config.now_unix_seconds {
-            Some(now) => now,
-            None => current_unix_seconds()?,
-        };
+        let now = self
+            .clock
+            .now_unix_seconds()
+            .map_err(|err| JanitorError::Clock {
+                message: err.to_string(),
+            })?;
         let servers = self.list_servers()?;
         let matched = servers
             .iter()
@@ -355,20 +354,4 @@ pub(super) fn ownership_tags(run: Option<&str>, now_unix_seconds: u64) -> Vec<St
         tags.push(format!("{RUN_TAG_PREFIX}{run_id}"));
     }
     tags
-}
-
-/// Returns the current Unix time in seconds.
-///
-/// # Errors
-///
-/// Returns [`JanitorError::Clock`] when the system clock predates the Unix
-/// epoch. A sweep must not guess its time: an earlier timestamp would leave
-/// expired resources behind.
-fn current_unix_seconds() -> Result<u64, JanitorError> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .map_err(|err| JanitorError::Clock {
-            message: err.to_string(),
-        })
 }

@@ -25,6 +25,7 @@ mod ref_stage;
 mod request_record;
 mod source_env;
 mod staging;
+mod tool;
 mod walk;
 mod writer;
 
@@ -63,6 +64,7 @@ pub use ref_stage::stage_ref;
 pub use request_record::RequestRecord;
 pub use source_env::SourceEnvironment;
 pub use staging::{SourceSyncer, StagedSource, stage_working_tree};
+pub use tool::{ToolError, ToolOutput, ToolRunner};
 pub use writer::{ManifestWriter, RandomRunIds, RunIdSource, SYSTEM_RUN_IDS, now_rfc3339, run_id};
 
 /// Converts a standard-library path to a UTF-8 path.

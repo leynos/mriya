@@ -13,6 +13,7 @@ mod mount_shell;
 mod raw_until;
 mod readiness;
 mod remote;
+mod remote_source;
 mod rsh;
 mod rsync;
 mod ssh;

@@ -30,7 +30,10 @@ fn a_readiness_wait_stops_at_the_run_deadline_and_tears_down() {
     context.backend.delay_wait(Duration::from_secs(5));
     let syncer = Syncer::new(context.sync_config.clone(), context.runner.clone())
         .expect("the sync configuration should validate");
-    let deadline = Instant::now() + Duration::from_millis(120);
+    // Build the runtime before arming the lifetime: runtime setup must not
+    // consume the budget and select the pre-provisioning stop path.
+    let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
+    let deadline = Instant::now() + Duration::from_millis(500);
     let orchestrator = RunOrchestrator::new(context.backend.clone(), syncer)
         .with_gate(RunGate::new(Some(deadline), None));
     let request = context.request.clone();
@@ -41,7 +44,6 @@ fn a_readiness_wait_stops_at_the_run_deadline_and_tears_down() {
         RequestRecord::from_request(&request, |kind| kind.label().to_owned()),
         String::from("2026-01-01T00:00:00Z"),
     );
-    let runtime = tokio::runtime::Runtime::new().expect("the async runtime should start");
     let started = Instant::now();
     let result = {
         let mut recorder = RunRecorder::new(
@@ -72,6 +74,18 @@ fn a_readiness_wait_stops_at_the_run_deadline_and_tears_down() {
         context.backend.events(),
         vec!["detach_volume", "destroy"],
         "the cache volume must be detached and the instance destroyed"
+    );
+    assert_eq!(
+        context.backend.wait_calls(),
+        1,
+        "the expiry must be reached during the readiness wait, not before provisioning"
+    );
+    assert!(
+        context
+            .backend
+            .wait_entry_at()
+            .is_some_and(|entered| entered < deadline),
+        "readiness must be entered while the declared lifetime is still in the future"
     );
     assert!(
         started.elapsed() < Duration::from_secs(2),

@@ -1,7 +1,7 @@
 //! Errors raised while recording provenance.
 //!
 //! Each variant names the path or tool that failed, because the operator's next
-//! action differs: a missing `rsync` is an installation problem, a rejected ref
+//! action differs: a missing transport tool is an installation problem, a rejected ref
 //! is a typo, and an unwritable manifest path is a filesystem problem.
 
 use camino::Utf8PathBuf;

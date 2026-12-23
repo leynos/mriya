@@ -11,6 +11,7 @@ use super::{
     JanitorError,
     SweepSummary,
     expired_tests_support::{
+        FIXED_CLOCK,
         expired_server_detail,
         queue_empty_servers,
         queue_residual_root_sweep,
@@ -46,9 +47,7 @@ fn sweep_with_root(
     volume_type: &str,
     survivors: &[(&str, &str, &[&str])],
 ) -> (ScriptedRunner, Result<SweepSummary, JanitorError>) {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN).expect("config");
     let runner = ScriptedRunner::new();
     runner.push_output(
         Some(0),
@@ -88,7 +87,9 @@ fn sweep_with_root(
         runner.push_output(Some(0), json_volumes(&[]), "");
         runner.push_output(Some(0), json_volumes(survivors), "");
     }
-    let result = Janitor::new(cfg, runner.clone()).sweep();
+    let result = Janitor::new(cfg, runner.clone())
+        .with_clock(&FIXED_CLOCK)
+        .sweep();
     (runner, result)
 }
 
@@ -96,10 +97,9 @@ fn sweep_with_root(
 fn residual_sweep_error(run: Option<&str>) -> JanitorError {
     let runner = ScriptedRunner::new();
     queue_residual_root_sweep(&runner, run, "vol-root", &[("vol-root", "fr-par-1", &[])]);
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN).expect("config");
     Janitor::new(cfg, runner)
+        .with_clock(&FIXED_CLOCK)
         .sweep()
         .expect_err("a residual root must fail")
 }
@@ -116,11 +116,10 @@ fn expired_sweep_fails_when_a_root_volume_survives() {
 fn a_residual_root_is_deleted_by_the_sweep_that_discovered_it() {
     let runner = ScriptedRunner::new();
     queue_residual_root_sweep(&runner, None, "vol-root", &[]);
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN).expect("config");
 
     let summary = Janitor::new(cfg, runner.clone())
+        .with_clock(&FIXED_CLOCK)
         .sweep()
         .expect("the reclaimed sweep should succeed");
 
@@ -161,7 +160,6 @@ fn a_residual_root_names_the_run_that_owned_it() {
 fn an_excluded_tagged_volume_is_never_reclaimed() {
     let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
         .expect("config")
-        .with_now_unix_seconds(1_000)
         .with_excluded_volume("vol-protected");
     let runner = ScriptedRunner::new();
     runner.push_output(Some(0), json_servers(&[]), "");
@@ -177,7 +175,7 @@ fn an_excluded_tagged_volume_is_never_reclaimed() {
     );
     runner.push_output(Some(0), json_volumes(&[]), "");
 
-    let janitor = Janitor::new(cfg, runner.clone());
+    let janitor = Janitor::new(cfg, runner.clone()).with_clock(&FIXED_CLOCK);
     let summary = janitor.sweep().expect("the excluded volume must not fail");
 
     assert_eq!(summary.matched_volumes, 0);
@@ -192,9 +190,7 @@ fn an_excluded_tagged_volume_is_never_reclaimed() {
 
 #[test]
 fn a_tagged_orphan_volume_is_reclaimed_by_a_later_sweep() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN).expect("config");
     let runner = ScriptedRunner::new();
     runner.push_output(Some(0), json_servers(&[]), "");
     runner.push_output(Some(0), json_servers(&[]), "");
@@ -212,7 +208,7 @@ fn a_tagged_orphan_volume_is_reclaimed_by_a_later_sweep() {
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 
-    let janitor = Janitor::new(cfg, runner.clone());
+    let janitor = Janitor::new(cfg, runner.clone()).with_clock(&FIXED_CLOCK);
     janitor
         .sweep()
         .expect("a later sweep should reclaim the tagged orphan");
@@ -228,9 +224,7 @@ fn a_tagged_orphan_volume_is_reclaimed_by_a_later_sweep() {
 
 #[test]
 fn a_skipped_server_never_has_its_root_volume_deleted() {
-    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN)
-        .expect("config")
-        .with_now_unix_seconds(1_000);
+    let cfg = JanitorConfig::expired("project", DEFAULT_SCW_BIN).expect("config");
     let runner = ScriptedRunner::new();
     runner.push_output(
         Some(0),
@@ -256,7 +250,7 @@ fn a_skipped_server_never_has_its_root_volume_deleted() {
     runner.push_output(Some(0), json_volumes(&[]), "");
     runner.push_output(Some(0), json_volumes(&[]), "");
 
-    let janitor = Janitor::new(cfg, runner.clone());
+    let janitor = Janitor::new(cfg, runner.clone()).with_clock(&FIXED_CLOCK);
     let err = janitor.sweep().expect_err("the stopped server must fail");
 
     assert!(matches!(err, JanitorError::NotClean { .. }), "{err:?}");

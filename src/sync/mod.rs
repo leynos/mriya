@@ -71,3 +71,34 @@ pub use util::{
 
 #[cfg(test)]
 mod tests;
+
+/// Maps the sync command runner onto the provenance tool port.
+///
+/// Provenance owns the Git and archive steps while the sync module owns the
+/// process-backed runner and its typed failures. This adapter is the only
+/// place the two meet.
+impl<R: CommandRunner> crate::provenance::ToolRunner for R {
+    fn run_captured_with_env(
+        &self,
+        program: &str,
+        args: &[std::ffi::OsString],
+        removed: &[&str],
+    ) -> Result<crate::provenance::ToolOutput, crate::provenance::ToolError> {
+        match CommandRunner::run_captured_with_env(self, program, args, removed) {
+            Ok(output) => Ok(crate::provenance::ToolOutput {
+                code: output.code,
+                stdout: output.stdout,
+                stderr: output.stderr,
+            }),
+            Err(SyncError::DeadlineExceeded {
+                program: command_program,
+                stop_note,
+                ..
+            }) => Err(crate::provenance::ToolError::DeadlineExceeded {
+                program: command_program,
+                stop_note,
+            }),
+            Err(err) => Err(crate::provenance::ToolError::Other(err.to_string())),
+        }
+    }
+}

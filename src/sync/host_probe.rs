@@ -24,7 +24,11 @@ pub const HOST_PROBE_COMMAND: &str = concat!(
     "print $2; exit}' /proc/cpuinfo 2>/dev/null); ",
     "[ -n \"$__mriya_cpu\" ] || __mriya_cpu=$(lscpu 2>/dev/null | ",
     "awk -F: '/^(Model name|Hardware|Vendor ID)/ ",
-    "{sub(/^[ \\t]+/, \"\", $2); print $2; exit}'); ",
+    "{key=$1; sub(/^[ \\t]+/, \"\", $2); ",
+    "if (key == \"Model name\" && !model) model=$2; ",
+    "else if (key == \"Hardware\" && !hardware) hardware=$2; ",
+    "else if (key == \"Vendor ID\" && !vendor) vendor=$2} ",
+    "END {print (model ? model : (hardware ? hardware : vendor))}'); ",
     "printf 'cpu_model=%s\\n' \"$__mriya_cpu\"\n",
     "printf 'cpu_count=%s\\n' \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"\n",
     "printf 'kernel=%s\\n' \"$(uname -r 2>/dev/null)\"\n",
@@ -112,6 +116,11 @@ fn describe_probe_error(err: &crate::sync::SyncError) -> String {
                 "the SSH client was stopped because the attempt reached its declared lifetime{stop_note}"
             )
         }
+        // The refusal variant carries the configured SSH path too; report the
+        // refusal without exposing a local path in the manifest.
+        crate::sync::SyncError::DeadlineUnsupported { .. } => String::from(
+            "the SSH client cannot honour a declared lifetime with the configured command runner",
+        ),
         other => other.to_string(),
     }
 }
@@ -188,199 +197,5 @@ fn describe_failure(output: &crate::sync::RemoteCommandOutput) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    //! Probe parsing and quiet execution.
-
-    use std::net::{IpAddr, Ipv4Addr};
-
-    use super::{HOST_PROBE_COMMAND, describe_probe_error, parse_host_probe, probe_host};
-    use crate::{
-        backend::InstanceNetworking,
-        sync::{SyncConfig, Syncer},
-        test_support::ScriptedRunner,
-    };
-
-    /// A validated sync configuration pointed at the scripted runner.
-    fn sync_config() -> SyncConfig {
-        SyncConfig {
-            rsync_bin: String::from("rsync"),
-            ssh_bin: String::from("ssh"),
-            ssh_user: String::from("ubuntu"),
-            remote_path: String::from("/remote/project"),
-            ssh_batch_mode: true,
-            ssh_strict_host_key_checking: false,
-            ssh_known_hosts_file: String::from("/dev/null"),
-            ssh_identity_file: None,
-            volume_mount_path: String::from("/mriya"),
-            route_build_caches: true,
-            create_cache_directories: true,
-        }
-    }
-
-    fn networking() -> InstanceNetworking {
-        InstanceNetworking {
-            public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            ssh_port: 22,
-        }
-    }
-
-    #[test]
-    fn every_reported_fact_is_parsed() {
-        let facts = parse_host_probe(concat!(
-            "cpu_model=AMD EPYC 7B12\n",
-            "cpu_count=8\n",
-            "kernel=6.8.0-45-generic\n",
-            "architecture=x86_64\n",
-            "memory_kb=16384000 kB\n"
-        ));
-
-        assert_eq!(facts.cpu_model.as_deref(), Some("AMD EPYC 7B12"));
-        assert_eq!(facts.cpu_count, Some(8));
-        assert_eq!(facts.kernel.as_deref(), Some("6.8.0-45-generic"));
-        assert_eq!(facts.architecture.as_deref(), Some("x86_64"));
-        assert_eq!(facts.memory_bytes, Some(16_384_000 * 1024));
-    }
-
-    #[test]
-    fn an_arm64_guest_without_a_model_line_records_an_explicit_unknown() {
-        let facts = parse_host_probe(concat!(
-            "cpu_count=8\n",
-            "kernel=6.8.0-45-generic\n",
-            "architecture=aarch64\n",
-            "memory_kb=16384000 kB\n"
-        ));
-
-        assert_eq!(facts.cpu_model.as_deref(), Some("unknown"));
-    }
-
-    /// Runs the shipped probe lookup against a fixture `cpuinfo` file and an
-    /// `lscpu` stand-in that prints `lscpu_output`.
-    ///
-    /// The stand-in is an inline `printf` rather than an executable script in
-    /// the temporary directory: a hosted runner can mount that directory
-    /// `noexec`, and shells then skip the script and fall through to a real
-    /// `lscpu` on `PATH`, hiding what the fallback parsed.
-    #[cfg(unix)]
-    fn run_cpu_lookup(cpuinfo: &str, lscpu_output: &str) -> String {
-        use std::io::Write as _;
-
-        use cap_std::{ambient_authority, fs_utf8::Dir};
-
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let root = Dir::open_ambient_dir(
-            camino::Utf8Path::from_path(dir.path()).expect("the fixture path is UTF-8"),
-            ambient_authority(),
-        )
-        .expect("the fixture directory");
-        let cpuinfo_path = dir.path().join("cpuinfo");
-        let mut file = root.create("cpuinfo").expect("the cpuinfo file");
-        file.write_all(cpuinfo.as_bytes())
-            .expect("the cpuinfo contents");
-        let stand_in = format!(
-            "printf '%s\\n' {}",
-            shell_escape::unix::escape(lscpu_output.into())
-        );
-        let script = HOST_PROBE_COMMAND
-            .replace("/proc/cpuinfo", &cpuinfo_path.display().to_string())
-            .replace("lscpu 2>/dev/null", &stand_in);
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(script)
-            .output()
-            .expect("the probe shell should start");
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_cpu_model_lookup_prefers_cpuinfo_and_falls_back_when_empty() {
-        let from_cpuinfo =
-            run_cpu_lookup("model name\t: Primary CPU\n", "Model name: Fallback CPU");
-        assert!(
-            from_cpuinfo.contains("cpu_model=Primary CPU"),
-            "{from_cpuinfo}"
-        );
-        let from_lscpu = run_cpu_lookup("processor\t: 0\n", "Model name: Fallback CPU");
-        assert!(
-            from_lscpu.contains("cpu_model=Fallback CPU"),
-            "{from_lscpu}"
-        );
-    }
-
-    #[test]
-    fn unparsable_and_unknown_values_are_ignored() {
-        let facts = parse_host_probe(concat!(
-            "cpu_count=not-a-number\n",
-            "memory_kb=\n",
-            "unexpected=value\n",
-            "kernel=6.8.0\n"
-        ));
-
-        assert_eq!(facts.cpu_count, None);
-        assert_eq!(facts.memory_bytes, None);
-        assert_eq!(facts.kernel.as_deref(), Some("6.8.0"));
-    }
-
-    #[test]
-    fn a_successful_probe_is_captured_quietly() {
-        let runner = ScriptedRunner::new();
-        runner.push_output(
-            Some(0),
-            "cpu_model=Test CPU\ncpu_count=4\nkernel=6.1\narchitecture=x86_64\nmemory_kb=1024\n",
-            "",
-        );
-        let syncer = Syncer::new(sync_config(), runner.clone()).expect("syncer");
-        let probe = probe_host(&syncer, &networking());
-
-        assert_eq!(probe.facts.cpu_model.as_deref(), Some("Test CPU"));
-        assert!(probe.error.is_none());
-        let invocation = runner
-            .invocations()
-            .into_iter()
-            .next()
-            .expect("the probe invocation");
-        assert_eq!(invocation.program, "ssh");
-        assert!(
-            invocation
-                .args
-                .last()
-                .is_some_and(|arg| arg.to_string_lossy() == HOST_PROBE_COMMAND)
-        );
-    }
-
-    #[test]
-    fn a_probe_stopped_at_its_deadline_keeps_the_ssh_path_out_of_the_diagnostic() {
-        let err = crate::sync::SyncError::DeadlineExceeded {
-            program: String::from("/opt/private/ssh"),
-            stop_note: String::new(),
-        };
-
-        let described = describe_probe_error(&err);
-
-        assert!(
-            !described.contains("/opt/private/ssh"),
-            "the configured SSH path must stay out of the manifest: {described}"
-        );
-        assert!(
-            described.contains("declared lifetime"),
-            "the diagnostic should name the lifetime stop: {described}"
-        );
-    }
-
-    #[test]
-    fn a_failed_probe_is_recorded_without_failing_the_run() {
-        let runner = ScriptedRunner::new();
-        runner.push_output(Some(1), "", "probe unavailable");
-        let syncer = Syncer::new(sync_config(), runner).expect("syncer");
-
-        let probe = probe_host(&syncer, &networking());
-
-        assert!(probe.facts.cpu_model.is_none());
-        let error = probe.error.expect("the probe failure");
-        assert!(error.contains("status 1"), "{error}");
-        assert!(
-            !error.contains("probe unavailable"),
-            "command output must stay out of the manifest: {error}"
-        );
-    }
-}
+#[path = "host_probe_tests.rs"]
+mod tests;

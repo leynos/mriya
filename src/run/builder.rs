@@ -2,7 +2,13 @@
 
 use std::fmt::Display;
 
-use super::{CLOUD_INIT_POLL_INTERVAL, CLOUD_INIT_WAIT_TIMEOUT, RunGate, RunOrchestrator};
+use super::{
+    CLOUD_INIT_POLL_INTERVAL,
+    CLOUD_INIT_WAIT_TIMEOUT,
+    RunGate,
+    RunOrchestrator,
+    SuppliedRequestDeadline,
+};
 use crate::{
     backend::Backend,
     bench::observe::NoopObserver,
@@ -47,7 +53,23 @@ where
             reporter: None,
             gate: RunGate::default(),
             clock: &crate::provenance::SYSTEM_CLOCK,
+            resolved_request_deadline: SuppliedRequestDeadline::Unresolved,
         }
+    }
+
+    /// Supplies the request expiry a comparison resolved before it began.
+    ///
+    /// The CLI resolves the request expiry once, so the deadline it gave the
+    /// syncer and the deadline the comparison threads through validation,
+    /// readiness, preparation and the schedule are the same `Instant` even if
+    /// the wall-clock second changes between construction and validation.
+    #[must_use]
+    pub const fn with_request_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
+        self.resolved_request_deadline = match deadline {
+            Some(instant) => SuppliedRequestDeadline::Resolved(instant),
+            None => SuppliedRequestDeadline::ResolvedNone,
+        };
+        self
     }
 
     /// Supplies the wall-clock source recorded timestamps come from.

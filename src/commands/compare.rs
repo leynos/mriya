@@ -16,14 +16,15 @@ use mriya::{
     RunRecorder,
     StderrReporter,
     Syncer,
-    provenance::stage_working_tree,
+    provenance::{Clock as _, stage_working_tree},
 };
 
 use super::{
     STAGING_FAILED_MESSAGE,
     build_backend_and_request,
-    build_syncer,
+    build_syncer_with_deadline,
     install_signal_stop,
+    resolve_request_deadline,
     staging_status,
     write_manifest,
 };
@@ -63,14 +64,19 @@ fn validated_arms(args: &CompareCommand) -> Result<(u32, Vec<CompareArmSpec>), C
 ///
 /// The manifest is written before the error is returned, so a rejected
 /// comparison leaves the failure record the plan promises.
-fn finish_failed_manifest(path: &str, manifest: &mut RunManifest, err: CliError) -> CliError {
+fn finish_failed_manifest(
+    path: &str,
+    manifest: &mut RunManifest,
+    err: CliError,
+    clock: &dyn mriya::provenance::Clock,
+) -> CliError {
     manifest.set_outcome_at(
         mriya::provenance::OutcomeRecord::new(
             mriya::provenance::RunStatus::Failed,
             None,
             Some(err.to_string()),
         ),
-        mriya::provenance::now_rfc3339(),
+        clock.now_rfc3339(),
     );
     match write_manifest(path, manifest) {
         Ok(()) => err,
@@ -88,6 +94,7 @@ fn finish_staging_failure(
     path: &str,
     manifest: &mut RunManifest,
     err: &mriya::provenance::ProvenanceError,
+    clock: &dyn mriya::provenance::Clock,
 ) -> CliError {
     manifest.set_outcome_at(
         mriya::provenance::OutcomeRecord::new(
@@ -95,7 +102,7 @@ fn finish_staging_failure(
             None,
             Some(String::from(STAGING_FAILED_MESSAGE)),
         ),
-        mriya::provenance::now_rfc3339(),
+        clock.now_rfc3339(),
     );
     let cli_err = CliError::Provenance(err.to_string());
     match write_manifest(path, manifest) {
@@ -109,8 +116,10 @@ fn finish_staging_failure(
 /// Stages both arms, runs the alternating schedule on one instance, and writes
 /// the comparison manifest.
 pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliError> {
+    let clock = &mriya::provenance::SYSTEM_CLOCK;
     let (backend, request) = build_backend_and_request(&args.overrides)?;
-    let syncer = build_syncer(&request)?;
+    let request_deadline = resolve_request_deadline(&request, clock)?;
+    let syncer = build_syncer_with_deadline(request_deadline)?;
     // The manifest exists before the command, arm set and source are
     // validated, so every one of those failures still leaves a record.
     let mut manifest = RunManifest::new_at(
@@ -120,7 +129,7 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
             .unwrap_or_else(mriya::provenance::run_id),
         ManifestMode::Compare,
         RequestRecord::from_request(&request, |kind| backend.volume_type_name(kind)),
-        mriya::provenance::now_rfc3339(),
+        clock.now_rfc3339(),
     );
     let cache = syncer.config().cache_settings(request.volume_id.clone());
     RunRecorder::new(&mut manifest, args.command.clone()).record_request(
@@ -128,23 +137,20 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
         &cache,
         |kind| backend.volume_type_name(kind),
     );
-    let (pairs, arm_specs) = match validated_arms(&args) {
-        Ok(validated) => validated,
-        Err(err) => return Err(finish_failed_manifest(&args.manifest, &mut manifest, err)),
-    };
+    let (pairs, arm_specs) = validated_arms(&args)
+        .map_err(|err| finish_failed_manifest(&args.manifest, &mut manifest, err, clock))?;
     let repository = Utf8PathBuf::from(&args.repo);
     let remote_command = render_remote_command(&args.command);
-    let staged = match stage_compare_arms(&arm_specs, &syncer, &repository, &mut manifest) {
-        Ok(staged) => staged,
-        Err(err) => return Err(finish_staging_failure(&args.manifest, &mut manifest, &err)),
-    };
+    let staged = stage_compare_arms(&arm_specs, &syncer, &repository, &mut manifest)
+        .map_err(|err| finish_staging_failure(&args.manifest, &mut manifest, &err, clock))?;
 
     let cancellation = Cancellation::new();
     install_signal_stop(&cancellation);
     let gate = RunGate::new(syncer.command_deadline(), Some(cancellation));
     let orchestrator = RunOrchestrator::new(backend, syncer)
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
-        .with_gate(gate);
+        .with_gate(gate)
+        .with_request_deadline(request_deadline);
     let result = {
         let mut recorder = RunRecorder::new(&mut manifest, args.command.clone());
         orchestrator
