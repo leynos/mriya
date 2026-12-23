@@ -38,6 +38,7 @@ enum Observation {
 /// How waiting for the leader's first exit ended.
 enum ExitOutcome {
     /// The leader exited and is still unreaped on Unix.
+    #[cfg(unix)]
     Unreaped(Instant),
     /// The leader exited and this observation already reaped it.
     Reaped(Instant, ExitStatus, Option<String>),
@@ -107,11 +108,21 @@ where
     F: Fn(SignallableGroup) -> io::Result<()> + Send + 'static,
     H: Fn() + Send + 'static,
 {
+    #[cfg(unix)]
     let WaiterParts {
         mut child,
         group,
         stop,
         reap,
+        signal,
+        after_reap,
+    } = parts;
+    #[cfg(not(unix))]
+    let WaiterParts {
+        mut child,
+        group,
+        stop,
+        reap: _,
         signal,
         after_reap,
     } = parts;
@@ -134,6 +145,7 @@ where
                 drop(exit_sender.send(ExitSignal::Exited(at)));
                 drop(report_sender.send(WaiterReport::new(Ok(status), stop_note)));
             }
+            #[cfg(unix)]
             ExitOutcome::Unreaped(at) => {
                 publish_completion(&published, at);
                 drop(exit_sender.send(ExitSignal::Exited(at)));
@@ -238,6 +250,7 @@ fn probe_exit(child: &mut Child) -> io::Result<Option<Observation>> {
 ///
 /// The stop path may signal the group because the leader is still unreaped and
 /// keeps its process-group ID reserved until this thread reaps it.
+#[cfg(unix)]
 fn await_reap_or_stop<F, H>(
     child: &mut Child,
     group: Option<SignallableGroup>,

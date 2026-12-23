@@ -271,6 +271,11 @@ impl<R: CommandRunner> Syncer<R> {
             (Some(configured), Some(requested)) => Some(configured.min(requested)),
             (configured, requested) => configured.or(requested),
         };
+        if deadline.is_some() && !self.runner.supports_deadlines() {
+            return Err(SyncError::DeadlineUnsupported {
+                program: self.config.ssh_bin.clone(),
+            });
+        }
         // Only the declared attempt lifetime wraps the guest command. A
         // per-call deadline bounds the local child through the runner, and a
         // readiness probe must stay the plain command it advertises.

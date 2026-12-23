@@ -198,9 +198,9 @@ impl<R: CommandRunner> Syncer<R> {
 
     /// Reports whether this syncer's runner honours bounded calls.
     ///
-    /// A bounded transfer refuses a runner whose bounded methods ignore the
-    /// deadline, so callers can reject such a configuration before starting
-    /// work. The process-backed runners report `true`.
+    /// A bounded transfer or SSH call refuses a runner whose bounded methods
+    /// ignore the deadline, so callers can reject such a configuration before
+    /// starting work. The process-backed runners report `true`.
     #[must_use]
     pub fn supports_deadlines(&self) -> bool { self.runner.supports_deadlines() }
 

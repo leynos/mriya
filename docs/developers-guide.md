@@ -622,13 +622,17 @@ boundary exists, rather than restating that map.
 
 - The `CommandRunner` port includes the `run_until(program, args, deadline)`
   default and its environment-aware variants. The default delegates to `run`
-  and ignores the deadline, so a runner that cannot bound its children still
-  satisfies the port; callers must treat the bound as best effort for runners
-  they do not own. `ProcessCommandRunner` and `StreamingCommandRunner` enforce
-  the deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound
-  and the caller's, so a benchmark campaign's overall limit is never extended
-  by a single call. The [repository layout](repository-layout.md) names the
-  module that defines each runner.
+  and ignores the deadline, and `supports_deadlines` reports `false` by default
+  so a runner that cannot bound its children still satisfies the port while
+  declaring that limit. A bounded transfer (`sync_staged_until`), a bounded SSH
+  call, or a comparison that declares a lifetime refuses a runner reporting
+  `false` with `SyncError::DeadlineUnsupported` or `RunError::InvalidCompare`
+  before starting work, rather than silently dropping the bound.
+  `ProcessCommandRunner`, `StreamingCommandRunner` and `DeadlineCommandRunner`
+  report `true`; `DeadlineCommandRunner` keeps the earlier of its own bound and
+  the caller's, so a benchmark campaign's overall limit is never extended by a
+  single call. The [repository layout](repository-layout.md) names the module
+  that defines each runner.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
