@@ -142,23 +142,6 @@ pub(super) fn expect_excluded_second_claim(
     Ok(())
 }
 
-/// Attempts the older reclaimer's exclusive create at `legacy_name`, which the
-/// fence must already block.
-#[cfg(unix)]
-pub(super) fn expect_fence_blocks_exclusive_create(
-    dir: &cap_std::fs_utf8::Dir,
-    legacy_name: &str,
-) -> Result<(), String> {
-    let mut options = cap_std::fs_utf8::OpenOptions::new();
-    options.write(true).create_new(true);
-    match dir.open_with(legacy_name, &options) {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        _ => Err(String::from(
-            "the older reclaimer's exclusive create must fail on the fence",
-        )),
-    }
-}
-
 /// A paused older writer that created an empty claim and resumes after the
 /// new reclaimer refused it keeps the file and can still write its body.
 ///

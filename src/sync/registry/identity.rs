@@ -1,13 +1,17 @@
-//! Fresh identity checks made immediately before a process-group stop.
+//! Fresh identity checks for leader registration and fallback refusal.
 //!
-//! The registry tracks whether it has reaped a leader, but another reaper or
-//! automatic child reaping can release the leader's process ID without that
-//! flag changing. Signalling then could reach an unrelated process that reused
-//! the PID or PGID. On Unix platforms that can wait without reaping, a fresh
-//! non-reaping observation proves the leader still reserves its identity, or
-//! reports that it no longer does so the signal is refused.
+//! Linux pidfds pin the original leader so group and direct-child signals
+//! remain directed at that process even when another reaper or automatic child
+//! reaping collects the leader. Registration opens a pidfd and immediately
+//! verifies with `waitid(WNOWAIT)` that the child was still unreaped, so a
+//! pidfd opened after an external reap cannot be mistaken for the original
+//! leader. Platforms without a non-reaping wait cannot establish that
+//! guarantee, so the check reports [`LeaderCheck::Lost`] and signalling is
+//! refused with a survivor warning.
 
 use std::process::Child;
+
+use mriya_process_group::PinnedLeader;
 
 /// Result of a fresh leader-identity check before signalling.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,12 +23,22 @@ pub(super) enum LeaderCheck {
     Lost,
 }
 
+/// Pins `child`'s leader identity and verifies the pin still names it.
+///
+/// The pidfd is opened first and `waitid(WNOWAIT)` is checked immediately
+/// afterwards: if another reaper collected the child before the open, the wait
+/// fails and the pin is discarded instead of trusting a PID that may have been
+/// reused. Returns `None` on platforms without pidfds or non-reaping waits.
+pub(super) fn pin_leader(child: &mut Child) -> Option<PinnedLeader> {
+    let pin = PinnedLeader::pin(child)?;
+    (check_leader_identity(child) == LeaderCheck::Verified).then_some(pin)
+}
+
 /// Verifies that `child` still reserves its process ID before a signal.
 ///
 /// Uses `waitid(WNOWAIT)`, which observes an exited child without reaping it.
 /// An `ECHILD` or any other failure means the identity cannot be established,
-/// so the caller refuses to signal. Platforms without a non-reaping wait keep
-/// relying on the registry's own reaped flag and observation state.
+/// so the caller refuses to signal when no pidfd pins the leader.
 #[cfg(all(
     unix,
     not(any(
@@ -55,8 +69,8 @@ pub(super) fn check_leader_identity(child: &mut Child) -> LeaderCheck {
 
 /// Verifies that `child` still reserves its process ID before a signal.
 ///
-/// Without a non-reaping wait there is no fresh identity check to make; the
-/// registry's reaped and observation flags remain the available guard.
+/// Without a non-reaping wait there is no fresh identity check to make, so the
+/// identity cannot be established and the caller refuses to signal.
 #[cfg(not(all(
     unix,
     not(any(
@@ -67,4 +81,4 @@ pub(super) fn check_leader_identity(child: &mut Child) -> LeaderCheck {
         target_os = "wasi"
     ))
 )))]
-pub(super) fn check_leader_identity(_child: &mut Child) -> LeaderCheck { LeaderCheck::Verified }
+pub(super) fn check_leader_identity(_child: &mut Child) -> LeaderCheck { LeaderCheck::Lost }

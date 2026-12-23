@@ -1,12 +1,15 @@
-//! Identity-checked termination of registered children.
+//! Identity-pinned termination of registered children.
 //!
-//! A leader's PID and process-group ID may already be reused once the leader
-//! has been reaped by another path. Termination therefore verifies the leader's
-//! identity immediately before signalling and refuses both group and direct
-//! child signals when that identity cannot be established. The registry keeps
-//! the survivor warning so the runner can report it.
+//! A leader's PID and process-group ID may be reused once another reaper or
+//! automatic child reaping collects it. Linux registrations pin the original
+//! leader with a pidfd and signal through that pin, so group and direct-child
+//! signals keep referring to the original leader even if the leader is reaped
+//! before delivery. Without a pin, signalling is refused and the note reports
+//! that a descendant may remain alive.
 
 use std::process::Child;
+
+use mriya_process_group::PinnedLeader;
 
 #[cfg(unix)]
 use super::super::types::GROUP_UNREAPED_WARNING;
@@ -20,15 +23,10 @@ use super::{
 
 /// Stops `entry`'s child, and its whole process group when it leads one.
 ///
-/// The group signal goes through `mriya_process_group`, whose guard admits
-/// only an ordinary group ID; a refused or absent group still stops the direct
-/// child.
-///
-/// The leader may already have exited and remain an unreaped zombie: that
-/// keeps its process-group ID reserved while the signal is delivered, so the
-/// group cannot have been reused by an unrelated process. If the child has
-/// already been reaped or its identity can no longer be verified, signalling
-/// is refused and the note reports that a descendant may remain alive.
+/// A pinned leader is signalled through its pidfd, which keeps the original
+/// process and process group reserved through delivery even when the identity
+/// check reports it lost. If the leader has no pin, signalling is refused and
+/// the note carries a survivor warning.
 ///
 /// Returns the group signal's cleanup note, which is empty when the group was
 /// signalled successfully or nothing remained to signal. The caller folds a
@@ -41,42 +39,59 @@ pub(super) fn terminate(entry: &mut RegisteredChild) -> String {
 
 /// [`terminate`] with the child-stopping operation supplied by the caller.
 ///
-/// Tests inject a recording stopper so they can prove the group is never
-/// signalled after the leader has been reaped without reaching `/bin/kill`.
+/// Tests inject a recording stopper so they can prove no signal is sent when
+/// the leader identity is not pinned, without reaching `/bin/kill`.
 pub(super) fn terminate_with(
     entry: &mut RegisteredChild,
-    stop: impl FnOnce(&mut Child, Option<u32>) -> String,
+    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> String,
 ) -> String {
     terminate_checked(entry, check_leader_identity, stop)
 }
 
-/// Stops `entry` only after `check` confirms the leader still owns its ID.
+/// Stops `entry` only when its leader identity is pinned for delivery.
 ///
-/// The check runs immediately before signalling because another reaper can
-/// release the leader's PID without updating the registry's reaped flag. A
-/// lost identity refuses both group and direct-child signals and stores a
-/// survivor warning.
+/// On Linux a pidfd pinned at registration keeps the original leader and its
+/// process group reserved even if another reaper has already collected the
+/// leader, so that path signals safely through the pin after checking the
+/// identity. Without a pin there is no guarantee that a successful check is
+/// still true when the signal is delivered, so both the group and direct-child
+/// signals are refused and a survivor warning is stored. Existing release or
+/// wait-failure states are preserved as their own warnings.
 pub(super) fn terminate_checked(
     entry: &mut RegisteredChild,
     check: impl FnOnce(&mut Child) -> LeaderCheck,
-    stop: impl FnOnce(&mut Child, Option<u32>) -> String,
+    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> String,
 ) -> String {
     if entry.terminated {
         return entry.stop_note.clone().unwrap_or_default();
     }
+    if entry.pin.is_none() {
+        return refuse_unpinned(entry, check);
+    }
+    let _verified = check(&mut entry.child);
+    apply_stop(entry, stop)
+}
+
+/// Refuses a signal when no pinned identity reserves the leader.
+///
+/// A released or lost identity keeps its more specific warning; a leader that
+/// still looks present passes `check` but is still refused because the check
+/// cannot reserve it through signal delivery.
+fn refuse_unpinned(
+    entry: &mut RegisteredChild,
+    check: impl FnOnce(&mut Child) -> LeaderCheck,
+) -> String {
     if entry.release.is_lost() {
         return mark_identity_lost(entry);
     }
     if entry.release.is_released() {
         return finish_released(entry);
     }
-    if check(&mut entry.child) == LeaderCheck::Lost {
-        return mark_identity_lost(entry);
-    }
-    apply_stop(entry, stop)
+    let _verified = check(&mut entry.child);
+    mark_identity_lost(entry)
 }
 
-/// Finalizes a termination whose leader identity was already released.
+/// Finalizes a termination whose unpinned leader identity was released.
 fn finish_released(entry: &mut RegisteredChild) -> String {
     entry.terminated = true;
     #[cfg(unix)]
@@ -86,19 +101,19 @@ fn finish_released(entry: &mut RegisteredChild) -> String {
     entry.stop_note.clone().unwrap_or_default()
 }
 
-/// Signals the child after a verified identity and records the outcome.
+/// Signals the child after an established identity and records the outcome.
 fn apply_stop(
     entry: &mut RegisteredChild,
-    stop: impl FnOnce(&mut Child, Option<u32>) -> String,
+    stop: impl FnOnce(&mut Child, Option<u32>, Option<&PinnedLeader>) -> String,
 ) -> String {
     #[cfg(unix)]
-    let stop_note = stop(&mut entry.child, entry.pgid);
+    let stop_note = stop(&mut entry.child, entry.pgid, entry.pin.as_ref());
     #[cfg(not(unix))]
-    let stop_note = stop(&mut entry.child, None);
+    let stop_note = stop(&mut entry.child, None, entry.pin.as_ref());
     entry.terminated = true;
     entry.exited = true;
-    // `kill_tree` waits for the child, so its status is cached for the
-    // runner's later read.
+    // `kill_tree` waits for the child when it can signal it, so its status is
+    // cached for the runner's later read.
     if entry.exit_status.is_none() {
         entry.exit_status = entry.child.try_wait().ok().flatten();
     }

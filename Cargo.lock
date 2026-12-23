@@ -1806,8 +1806,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02bd0af71c67b473010cbbc60715ee815645a4dc942899111f494b4b737d6fda"
 dependencies = [
  "libc",
+ "log",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mio-pidfd"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bc09c1b60bbc6fcec345a6bfac1223a9268ae1f7ceeeda1fb71b84fe167e638"
+dependencies = [
+ "libc",
+ "mio",
 ]
 
 [[package]]
@@ -1885,6 +1896,8 @@ dependencies = [
 name = "mriya-process-group"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "mio-pidfd",
  "proptest",
  "rstest",
  "trybuild",

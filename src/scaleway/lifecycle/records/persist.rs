@@ -1,8 +1,11 @@
 //! Persistence half of create-time recording.
 //!
-//! The persistence step performs no provider request: the caller resolves the
-//! root volume's storage family and passes the result here, so the recording
-//! rules can be exercised against an in-memory ledger without HTTP.
+//! Persistence performs no provider request and is split in two phases. The
+//! first write records the server, its public address, and the root identifier
+//! the create response reported, before any provider lookup awaits; the second
+//! records the root under its resolved storage family or reports it unresolved.
+//! Keeping the writes separate means cancelling a family lookup can never
+//! discard the create's original root evidence.
 
 use super::{RecordCreateError, volume_kind};
 use crate::{
@@ -35,51 +38,77 @@ pub(in crate::scaleway) enum CreatedRoot {
     Unverified,
 }
 
-/// Persists everything a create response reports, with the root already resolved.
+/// Persists the server, its public address, and the create-reported root ID.
 ///
-/// This is the persistence half of create-time recording: it performs no
-/// provider request, so the recording rules can be tested with an in-memory
-/// ledger. The reported root identifier is stored as create-time evidence even
-/// when its family is unresolved, so cleanup can recognize the root without
-/// relying on attachment slot position.
+/// This is the first write after the create response arrives, before any
+/// provider lookup that resolves the root's storage family can yield. While it
+/// awaits, the reported root identifier is already durable evidence, so a
+/// cancellation or crash cannot make cleanup mistake a replacement root for
+/// the original allocation.
 ///
 /// # Parameters
 ///
 /// - `server`: the create response being recorded.
 /// - `zone`: the zone the ledger is scoped to.
-/// - `root`: the reported root volume and its resolved family, or why it could not be resolved.
 /// - `ledger`: the ledger to record into.
 ///
 /// # Errors
 ///
-/// Returns [`RecordCreateError::Persist`] when the single journal write fails,
-/// after marking the outcome unknown, or
-/// [`RecordCreateError::UnresolvedRootFamily`] when the root volume cannot be
-/// placed under either API.
+/// Returns [`RecordCreateError::Persist`] when the journal write fails, after
+/// marking the outcome unknown.
 pub(in crate::scaleway) fn persist_created_server(
     server: &CreatedServer,
     zone: &str,
-    root: CreatedRoot,
     ledger: &ResourceLedger,
 ) -> Result<(), RecordCreateError> {
-    let mut entries = vec![(ResourceRef::server(&server.id, zone), Disposition::Owned)];
-    let mut root_failure = None;
-    let mut reported_root_id = None;
+    let entries = created_entries(server, zone);
+    let reported_root_id = server.reported_root_volume().map(|volume| volume.id);
+    record_entries(ledger, entries, reported_root_id.as_deref())
+}
+
+/// Records the resolved root volume, or reports why its family is unresolved.
+///
+/// The second write runs after the family lookup returns. A resolved root is
+/// recorded as owned under its family; an unresolved root keeps its identifier
+/// durable and returns [`RecordCreateError::UnresolvedRootFamily`] so the
+/// caller leaves the allocation unknown. An absent or unverified root needs no
+/// further write, and a confirmed absence keeps the reported identifier the
+/// first write stored.
+///
+/// # Errors
+///
+/// Returns [`RecordCreateError::Persist`] when the journal write fails, after
+/// marking the outcome unknown, or
+/// [`RecordCreateError::UnresolvedRootFamily`] when the root volume cannot be
+/// placed under either API.
+pub(in crate::scaleway) fn record_created_root(
+    root: CreatedRoot,
+    zone: &str,
+    ledger: &ResourceLedger,
+) -> Result<(), RecordCreateError> {
     match root {
         CreatedRoot::Resolved { volume_id, family } => {
-            entries.push((
-                ResourceRef::new(volume_kind(family), volume_id.as_str(), zone)
-                    .with_storage_family(family),
-                Disposition::Owned,
-            ));
-            reported_root_id = Some(volume_id);
+            let resource = ResourceRef::new(volume_kind(family), volume_id.as_str(), zone)
+                .with_storage_family(family);
+            record_entries(
+                ledger,
+                vec![(resource, Disposition::Owned)],
+                Some(volume_id.as_str()),
+            )
         }
         CreatedRoot::Unresolved { volume_id, reason } => {
-            reported_root_id = Some(volume_id.clone());
-            root_failure = Some((volume_id, reason));
+            if ledger.reported_root_id().as_deref() != Some(volume_id.as_str()) {
+                record_entries(ledger, Vec::new(), Some(volume_id.as_str()))?;
+            }
+            Err(RecordCreateError::UnresolvedRootFamily { volume_id, reason })
         }
-        CreatedRoot::Absent | CreatedRoot::Unverified => {}
+        CreatedRoot::Absent | CreatedRoot::Unverified => Ok(()),
     }
+}
+
+/// Builds the server and public-address entries a create response reports.
+fn created_entries(server: &CreatedServer, zone: &str) -> Vec<(ResourceRef, Disposition)> {
+    let mut entries = vec![(ResourceRef::server(&server.id, zone), Disposition::Owned)];
     if let Some(ip) = server.public_ip.as_ref()
         && let Some(id) = ip.id.as_deref()
     {
@@ -92,15 +121,23 @@ pub(in crate::scaleway) fn persist_created_server(
             classify_unrecorded_ip(is_dynamic, true),
         ));
     }
+    entries
+}
+
+/// Writes `entries` and `reported_root_id` to the durable journal.
+///
+/// A failure is reported after marking the outcome unknown, so the journal
+/// keeps the tag recoverable; the failed unknown-outcome write is a tolerant
+/// warning beside the primary failure.
+fn record_entries(
+    ledger: &ResourceLedger,
+    entries: Vec<(ResourceRef, Disposition)>,
+    reported_root_id: Option<&str>,
+) -> Result<(), RecordCreateError> {
     ledger
-        .record_creation_durable(entries, reported_root_id.as_deref())
+        .record_creation_durable(entries, reported_root_id)
         .map_err(|error| {
-            // The marker keeps recovery looking for the tag; a failed second
-            // write is a warning beside the primary failure.
             ledger.mark_outcome_unknown_tolerant();
             RecordCreateError::Persist(error)
-        })?;
-    root_failure.map_or(Ok(()), |(volume_id, reason)| {
-        Err(RecordCreateError::UnresolvedRootFamily { volume_id, reason })
-    })
+        })
 }

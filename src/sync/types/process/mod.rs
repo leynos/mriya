@@ -44,13 +44,9 @@ pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
 #[cfg(unix)]
 pub(in crate::sync) use group_stop::GROUP_UNREAPED_WARNING;
-pub(in crate::sync) use group_stop::LEADER_IDENTITY_LOST_WARNING;
-#[cfg(not(unix))]
-pub(in crate::sync) use group_stop::kill_tree;
-#[cfg(unix)]
-pub(in crate::sync) use group_stop::kill_tree;
 #[cfg(all(test, unix))]
 pub(in crate::sync) use group_stop::stop_tree;
+pub(in crate::sync) use group_stop::{LEADER_IDENTITY_LOST_WARNING, kill_tree};
 
 /// Real command runner that shells out to the host operating system.
 #[derive(Clone, Debug, Default)]

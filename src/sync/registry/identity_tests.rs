@@ -5,9 +5,12 @@
 //! exercised without relying on a real race. No test reaches `/bin/kill` with
 //! a stale or refused identity.
 
+#[cfg(unix)]
 use std::io;
 
-use super::{identity::LeaderCheck, terminate::terminate_checked, *};
+use super::*;
+#[cfg(unix)]
+use super::{identity::LeaderCheck, terminate::terminate_checked};
 
 /// An `ECHILD` wait failure means another reaper may have released the
 /// leader's PID, so neither its process group nor its direct child is
@@ -58,7 +61,7 @@ fn an_echild_wait_failure_refuses_signalling_and_keeps_the_error() {
         let note = terminate_checked(
             entry,
             |_| panic!("a lost leader must not be identity-checked again"),
-            |_child, _pgid| {
+            |_child, _pgid, _pin| {
                 signalled = true;
                 String::from("a lost leader must not be signalled")
             },
@@ -99,6 +102,7 @@ fn reaping_during_cancellation_refuses_group_and_child_signals() {
         scope: None,
         child,
         pgid: Some(4_242),
+        pin: None,
         exited: false,
         release: LeaderRelease::Held,
         exit_status: None,
@@ -122,7 +126,7 @@ fn reaping_during_cancellation_refuses_group_and_child_signals() {
                     .expect("the probe child should be reaped");
                 LeaderCheck::Lost
             },
-            |_child, _pgid| {
+            |_child, _pgid, _pin| {
                 signalled = true;
                 String::from("a reaped leader must not be signalled")
             },
@@ -157,6 +161,7 @@ fn push_held_test_child(id: u64, child: std::process::Child) {
         scope: None,
         child,
         pgid: Some(4_242),
+        pin: None,
         exited: false,
         release: LeaderRelease::Held,
         exit_status: None,
@@ -167,16 +172,7 @@ fn push_held_test_child(id: u64, child: std::process::Child) {
 
 /// An unreaped zombie leader still reserves its process group, so cancellation
 /// after observing its exit safely signals the group and reaps it.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "cygwin",
-        target_os = "horizon",
-        target_os = "openbsd",
-        target_os = "redox",
-        target_os = "wasi"
-    ))
-))]
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unreaped_zombie_leader_is_safely_terminated() {
     use std::{os::unix::process::CommandExt as _, process::Command};

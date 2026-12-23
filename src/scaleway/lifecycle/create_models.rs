@@ -196,6 +196,30 @@ impl CreatedServer {
             .transpose()
     }
 
+    /// Returns the root volume this create response reported, when it named one.
+    ///
+    /// Only a response decoded directly from the create call carries
+    /// create-time evidence; a reconciled or refreshed server is a later
+    /// observation and reports nothing here. A blank identifier names no
+    /// volume, and a malformed root entry is treated as unreported so a create
+    /// cannot manufacture evidence from a body this client cannot read.
+    ///
+    /// For example, a create response whose slot-zero volume is `vol-root`
+    /// yields that volume, while a refreshed server yields `None`.
+    #[must_use]
+    pub(in crate::scaleway) fn reported_root_volume(&self) -> Option<CreatedVolume> {
+        if !self.from_create_response {
+            return None;
+        }
+        let Ok(Some((_index, volume))) = self.boot_volume() else {
+            return None;
+        };
+        if volume.id.trim().is_empty() {
+            return None;
+        }
+        Some(volume)
+    }
+
     /// Builds the snapshot `power_on_if_needed` consumes.
     ///
     /// Borrows rather than consumes because the volumes map is still needed

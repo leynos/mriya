@@ -734,19 +734,30 @@ distinct boundary, and each publishes only what its parent needs:
   child. The child's leader is kept unreaped until its process group has been
   signalled: the wait path observes exit with `waitid(WNOWAIT)` where the
   platform supports it, so the PID and PGID stay reserved through signal
-  delivery and reaping is deferred until the output streams have drained. If a
-  leader was already reaped, the group signal is refused because its PGID may
-  have been reused, and the stop note carries `GROUP_UNREAPED_WARNING` while
-  the direct child is still stopped. Immediately before any signal the registry
-  re-checks the leader's identity with a non-reaping `waitid`; if another
-  reaper released it, if `waitid` reports `ECHILD`, or if the wait loop fails
-  with a non-transient error, neither the group nor the direct child is
-  signalled, the original wait error is preserved, and the note carries
-  `LEADER_IDENTITY_LOST_WARNING`. Library code never changes process-wide
-  `SIGCHLD` behaviour. `src/sync/types/process/forwarding.rs` owns the
-  stdout/stderr forwarders and their bounded joins. Keeping them apart lets
-  each file stay inside the module line limit and keeps the unsafe-free
-  process-group invariant next to the code that relies on it.
+  delivery and reaping is deferred until the output streams have drained. A
+  leader whose identity is lost or released is never signalled with a numeric
+  PID or PGID, because another process may already own it.
+
+  Linux registrations pin the original leader with a pidfd at registration and
+  verify with a non-reaping `waitid` that the child was still unreaped. Group
+  and direct-child signals go through that pidfd, including
+  `PIDFD_SIGNAL_PROCESS_GROUP`, so an external reaper or automatic child
+  reaping that collects the leader after the identity check cannot redirect the
+  signal to a replacement process or process group. A pinned leader is still
+  stopped through its pidfd when a wait reports a non-transient error, while
+  the original wait error is preserved. Without a pin — on fallback platforms
+  or when registration could not establish one — both the group and
+  direct-child signals are refused and the stop note carries
+  `LEADER_IDENTITY_LOST_WARNING`; a wait loop failure without a pin refuses
+  signalling the same way and keeps the original wait error. A group signal
+  whose kernel lacks the process-group pidfd flag reports
+  `GROUP_PIN_UNSUPPORTED_WARNING`. A leader released before a pinned stop still
+  keeps its more specific `GROUP_UNREAPED_WARNING` where no group signal is
+  possible. Library code never changes process-wide `SIGCHLD` behaviour.
+  `src/sync/types/process/forwarding.rs` owns the stdout/stderr forwarders and
+  their bounded joins. Keeping them apart lets each file stay inside the module
+  line limit and keeps the unsafe-free process-group invariant next to the code
+  that relies on it.
 
   Every process-group signal goes through the `crates/mriya-process-group`
   crate. Its `send_group_kill` takes a `SignallableGroup`, which can only be
@@ -755,7 +766,9 @@ distinct boundary, and each publishes only what its parent needs:
   caller's own group, `1` every process the user owns, and an ID above
   `i32::MAX` wraps around (`u32::MAX` also becomes `-1`). `kill_tree` refuses
   those IDs, records the refusal in the stop note, and still stops the direct
-  child through `Child::kill`, so the deadline holds.
+  child through its pinned pidfd, so the deadline holds. The crate also owns
+  `PinnedLeader`, the safe wrapper over `pidfd_open` and `pidfd_send_signal`
+  that exposes the process-group flag without unsafe code in the workspace.
 
   Three suites pin the boundary, and none of them runs `/bin/kill` with a
   refused ID:
@@ -776,7 +789,15 @@ distinct boundary, and each publishes only what its parent needs:
     `process_is_alive` instead of sending any signal.
   - `src/sync/types/process/signal_tests.rs` drives `stop_tree`, which
     `kill_tree` delegates to, with a real `sleep` child and a recording
-    signaller, and `stop_group` directly. The crate's own unit tests cover
+    signaller, and `stop_group` directly. On Linux the child is pinned and the
+    suite proves the group is signalled once and the child reaped; an unpinned
+    or stale group ID is refused without calling the injected signaller, and a
+    fallback-platform test asserts that no pidfd pin exists and signalling is
+    refused with a survivor warning. `src/sync/registry/identity_tests.rs`
+    covers the deterministic reaping cases: a leader reaped after a successful
+    identity check but before signal delivery is still stopped through its
+    pidfd, and a pinned wait failure stops the child while preserving the
+    original wait error. The crate's own unit tests cover
     `SignallableGroup::new` and the `kill` arguments.
 
   The real signal path is covered by the behavioural test
@@ -866,11 +887,18 @@ distinct boundary, and each publishes only what its parent needs:
   reclaimers leave it in place and cannot rename or remove the current claim.
   Any non-fence legacy file, including an exited-owner claim, is refused with
   `JournalError::UnfencedLegacyClaim`: an older reclaimer may have read that
-  owner and paused before replacing it. Claim creation writes and syncs a
-  private staging file, locks it, and publishes the claim path atomically with
-  a hard link, all under a per-directory `.claims.lock`. An empty, malformed,
-  or unreadable claim is refused with `JournalError::MalformedClaim`, never
-  reclaimed by age; an ownerless `.claim` is refused as unfenced.
+  owner and paused before replacing it. The fence alone cannot stop an older
+  reclaimer that read an exited owner and paused before the fence existed, so
+  before granting a claim this build migrates an abandoned version-1 journal to
+  the migrated schema version 2. Older recovery builds reject any version other
+  than 1 at load, so a paused or newly started older reclaimer cannot load or
+  replay the migrated journal alongside the new claim. New builds read both
+  versions and preserve the migrated version across replay rewrites. Claim
+  creation writes and syncs a private staging file, locks it, and publishes the
+  claim path atomically with a hard link, all under a per-directory
+  `.claims.lock`. An empty, malformed, or unreadable claim is refused with
+  `JournalError::MalformedClaim`, never reclaimed by age; an ownerless `.claim`
+  is refused as unfenced.
 
 - `src/cli_state/` is split by reason to change. `src/cli_state/ledger/` owns
   the storage-facing setup both workflows use: it opens the journal-backed
@@ -1057,24 +1085,32 @@ distinct boundary, and each publishes only what its parent needs:
   `src/scaleway/lifecycle/records/`.
 
 - `src/scaleway/lifecycle/records/` owns recording provider allocations and
-  classifying unrecorded attachments. Its `persist.rs` submodule persists a
-  create-time allocation from a resolved `CreatedRoot` with no provider calls;
-  a server observed through a later listing or reconciliation path is
-  `CreatedRoot::Unverified`, so it records no root volume and no create-time
-  root identifier. `record_creation_durable` fills `reported_root_id` only when
-  none is recorded, preserving the original create-time evidence against later
-  observations or replacements. `unrecorded.rs` separates the read-only
-  classifier `classify_unrecorded`, which plans unrecorded volumes and IPs
-  through the provider-neutral policy in `src/ownership/policy.rs`, from the
-  explicit `record_unrecorded` command that persists the plan through the
-  ledger. Cleanup's `src/scaleway/cleanup/root_evidence.rs` runs before any
-  owned server is deleted and resolves a reported root whose family or entry is
-  missing through identity- and scope-checked presence reads of both volume
-  APIs. A Block Storage GET 404 alone never proves the Instances family;
-  overlapping representations are handled conservatively, two confirmed
-  absences need no family guess, and either failed read keeps the outcome
-  unknown and blocks server deletion. The Scaleway adapter translates provider
-  responses, while `src/ownership/` owns the ledger and classification policy.
+  classifying unrecorded attachments. Its `persist.rs` submodule writes a
+  create-time allocation in two phases with no provider calls. The first write,
+  `persist_created_server`, durably records the server, its public address, and
+  the create-reported root identifier before any storage-family lookup awaits,
+  so a cancellation or failed lookup cannot discard the original root evidence.
+  The second write, `record_created_root`, records the resolved root under its
+  family or leaves it unresolved; an unresolved root keeps its identifier
+  durable, returns `RecordCreateError::UnresolvedRootFamily`, and leaves the
+  allocation unknown so cleanup and journal replay cannot settle while its
+  removal is unverified. A server observed through a later listing or
+  reconciliation path is `CreatedRoot::Unverified`, so it records no root
+  volume and no create-time root identifier. `record_creation_durable` fills
+  `reported_root_id` only when none is recorded, preserving the original
+  create-time evidence against later observations or replacements.
+  `unrecorded.rs` separates the read-only classifier `classify_unrecorded`,
+  which plans unrecorded volumes and IPs through the provider-neutral policy in
+  `src/ownership/policy.rs`, from the explicit `record_unrecorded` command that
+  persists the plan through the ledger. Cleanup's
+  `src/scaleway/cleanup/root_evidence.rs` runs before any owned server is
+  deleted and resolves a reported root whose family or entry is missing through
+  identity- and scope-checked presence reads of both volume APIs. A Block
+  Storage GET 404 alone never proves the Instances family; overlapping
+  representations are handled conservatively, two confirmed absences need no
+  family guess, and either failed read keeps the outcome unknown and blocks
+  server deletion. The Scaleway adapter translates provider responses, while
+  `src/ownership/` owns the ledger and classification policy.
 
 - `src/scaleway/lifecycle/cache_family.rs` resolves and checks a configured
   cache volume's storage family before anything is recorded or attached,

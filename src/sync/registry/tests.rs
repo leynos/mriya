@@ -42,7 +42,7 @@ fn a_refused_group_note_is_returned_with_the_termination() {
         .spawn()
         .expect("the probe child should start");
     let signalled = Cell::new(None);
-    let refused = stop_tree(&mut child, Some(0), |group: SignallableGroup| {
+    let refused = stop_tree(&mut child, Some(0), None, |group: SignallableGroup| {
         signalled.set(Some(group.get()));
         Ok(())
     });
@@ -65,6 +65,7 @@ fn a_refused_group_note_is_returned_with_the_termination() {
         scope: None,
         child,
         pgid: Some(0),
+        pin: None,
         exited: true,
         release: LeaderRelease::Reaped,
         exit_status: None,
@@ -100,6 +101,7 @@ fn a_reaped_leaders_group_is_not_signalled() {
         scope: None,
         child,
         pgid: Some(4_242),
+        pin: None,
         exited: true,
         release: LeaderRelease::Reaped,
         exit_status: None,
@@ -115,7 +117,7 @@ fn a_reaped_leaders_group_is_not_signalled() {
             .iter_mut()
             .find(|entry| entry.id == id)
             .expect("the test registration is present");
-        terminate_with(entry, |_child, pgid| {
+        terminate_with(entry, |_child, pgid, _pin| {
             signalled = pgid;
             String::from("a stopped closure must not be called")
         })
@@ -209,7 +211,7 @@ fn a_polled_exit_keeps_the_leader_unreaped_until_its_group_is_stopped() {
 
 /// A child registered under a scope that was never swept is not
 /// pre-cancelled.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_child_registered_under_an_uncancelled_scope_starts_uncancelled() {
     use std::{os::unix::process::CommandExt as _, process::Command};
@@ -235,7 +237,7 @@ fn a_child_registered_under_an_uncancelled_scope_starts_uncancelled() {
 /// The registry's cancellation check is the guard: registering under an
 /// already-swept scope reports the cancellation, and the runner terminates
 /// the child through the same path a signal uses.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_child_registered_after_its_scope_was_cancelled_is_terminated() {
     use std::{os::unix::process::CommandExt as _, process::Command};
@@ -300,6 +302,7 @@ fn a_stored_stop_note_is_returned_after_the_child_is_reaped() {
         scope: None,
         child,
         pgid: Some(0),
+        pin: None,
         exited: true,
         release: LeaderRelease::Reaped,
         exit_status: None,

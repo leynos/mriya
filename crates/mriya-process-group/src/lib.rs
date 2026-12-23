@@ -13,6 +13,14 @@
 //! nothing else, so a caller that skips the guard does not compile.
 //! `tests/ui.rs` pins that with `trybuild`.
 //!
+//! [`PinnedLeader`] adds a second, race-free route on Linux. A pidfd opened
+//! for a freshly spawned leader keeps referring to that process, so
+//! [`PinnedLeader::kill_group`] and [`PinnedLeader::kill_leader`] signal the
+//! original leader and its process group even if another reaper or automatic
+//! child reaping has already collected the leader. Platforms without pidfds
+//! return `None` from [`PinnedLeader::pin`] and callers must refuse the signal
+//! with a survivor warning rather than fall back to a numeric ID.
+//!
 //! ```
 //! use mriya_process_group::{SignallableGroup, group_kill_args};
 //!
@@ -27,6 +35,10 @@ use std::{
     io,
     process::{Command, Stdio},
 };
+
+mod leader;
+
+pub use leader::PinnedLeader;
 
 /// A process-group ID that `kill -KILL -<id>` confines to that one group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

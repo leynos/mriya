@@ -4,20 +4,16 @@
 //! above `i32::MAX` would signal far more than the child's group. None of
 //! these tests may reach the real `/bin/kill`: if the guard regressed, a test
 //! that did would itself run `kill -KILL -1`. They drive [`stop_group`] with a
-//! recording signaller instead, and the stop sequence through
-//! [`stop_tree`] with a real `sleep` child.
+//! recording signaller instead, and the stop sequence through [`stop_tree`]
+//! with a real `sleep` child and a pinned leader identity. On Linux the pin is
+//! a pidfd; on fallback platforms it is absent and the stop sequence refuses
+//! the signal with a survivor warning.
 
-use std::{
-    cell::Cell,
-    io,
-    os::unix::process::CommandExt as _,
-    process::Command,
-    sync::mpsc,
-    thread,
-    time::Duration,
-};
+use std::{cell::Cell, io, os::unix::process::CommandExt as _, process::Command};
+#[cfg(target_os = "linux")]
+use std::{sync::mpsc, thread, time::Duration};
 
-use mriya_process_group::SignallableGroup;
+use mriya_process_group::{PinnedLeader, SignallableGroup};
 use proptest::prelude::*;
 use rstest::rstest;
 
@@ -84,9 +80,11 @@ fn a_failed_signal_is_reported() {
 }
 
 /// How long a stop sequence may take before a test treats it as hung.
+#[cfg(target_os = "linux")]
 const STOP_BUDGET: Duration = Duration::from_secs(5);
 
 /// What one stop sequence did to a real, long-lived child.
+#[cfg(target_os = "linux")]
 struct StopOutcome {
     /// The child's own process-group ID.
     own_group: u32,
@@ -103,10 +101,9 @@ struct StopOutcome {
 /// [`STOP_BUDGET`].
 ///
 /// The child sleeps far longer than the budget and the recording signaller
-/// sends nothing, so only `stop_tree`'s own `child.kill()` can end it in time.
-/// Without that call `stop_tree` blocks in `child.wait()`, and this helper
-/// fails the test when the budget runs out rather than passing slowly. The
-/// stop runs on a worker thread so the deadline holds even then.
+/// sends nothing, so only the pinned direct-child signal can end it in time.
+/// The stop runs on a worker thread so the deadline holds even when the signal
+/// fails.
 ///
 /// `requested` maps the child's own group ID to the ID handed to `stop_tree`.
 ///
@@ -114,6 +111,7 @@ struct StopOutcome {
 ///
 /// Returns why the stop could not be observed: the budget ran out, or the
 /// child could not be started or waited on.
+#[cfg(target_os = "linux")]
 fn stop_in_time(requested: fn(u32) -> u32) -> Result<StopOutcome, String> {
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
@@ -123,8 +121,9 @@ fn stop_in_time(requested: fn(u32) -> u32) -> Result<StopOutcome, String> {
             .spawn()
             .and_then(|mut child| {
                 let own_group = child.id();
+                let pin = PinnedLeader::pin(&child);
                 let signalled = Cell::new(None);
-                let note = stop_tree(&mut child, Some(requested(own_group)), |id| {
+                let note = stop_tree(&mut child, Some(requested(own_group)), pin.as_ref(), |id| {
                     signalled.set(Some(id.get()));
                     Ok(())
                 });
@@ -149,6 +148,7 @@ fn stop_in_time(requested: fn(u32) -> u32) -> Result<StopOutcome, String> {
 }
 
 /// The stop sequence refuses a bad group, names it, and still stops the child.
+#[cfg(target_os = "linux")]
 #[rstest]
 #[case::own_group(|_| 0)]
 #[case::every_process(|_| 1)]
@@ -170,6 +170,7 @@ fn stopping_a_tree_refuses_a_bad_group_and_still_stops_the_child(#[case] bad: fn
 }
 
 /// The stop sequence signals the child's own group once and stops the child.
+#[cfg(target_os = "linux")]
 #[test]
 fn stopping_a_tree_signals_the_group_of_the_child() {
     let outcome = stop_in_time(|own| own).expect("the stop sequence should finish in time");
@@ -184,16 +185,7 @@ fn stopping_a_tree_signals_the_group_of_the_child() {
 
 /// An exited leader stays unreaped while the injected signaller runs, so a
 /// replacement cannot take over its process-group ID before delivery.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "cygwin",
-        target_os = "horizon",
-        target_os = "openbsd",
-        target_os = "redox",
-        target_os = "wasi"
-    ))
-))]
+#[cfg(target_os = "linux")]
 #[test]
 fn an_exited_leader_stays_unreaped_while_the_signaller_runs() {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
@@ -223,21 +215,123 @@ fn an_exited_leader_stays_unreaped_while_the_signaller_runs() {
         thread::sleep(Duration::from_millis(5));
     }
 
-    let note = stop_tree(&mut child, Some(group_id), |group: SignallableGroup| {
-        assert_eq!(group.get(), group_id, "the child's own group is signalled");
-        let observed = waitid(
-            WaitId::Pid(child_pid),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        )
-        .expect("the zombie leader must remain waitable during delivery");
-        assert!(
-            observed.is_some(),
-            "the exited leader must stay unreaped until the signal returns"
-        );
+    let pin = PinnedLeader::pin(&child);
+    let note = stop_tree(
+        &mut child,
+        Some(group_id),
+        pin.as_ref(),
+        |group: SignallableGroup| {
+            assert_eq!(group.get(), group_id, "the child's own group is signalled");
+            let observed = waitid(
+                WaitId::Pid(child_pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )
+            .expect("the zombie leader must remain waitable during delivery");
+            assert!(
+                observed.is_some(),
+                "the exited leader must stay unreaped until the signal returns"
+            );
+            Ok(())
+        },
+    );
+
+    assert!(note.is_empty(), "{note:?}");
+}
+
+/// An unpinned leader is refused without signalling, and a survivor warning is
+/// reported for both the group and the direct child.
+#[test]
+fn an_unpinned_leader_is_refused_with_a_survivor_warning() {
+    let mut child = Command::new("true")
+        .process_group(0)
+        .spawn()
+        .expect("the probe child should start");
+    let group_id = child.id();
+    let signalled = Cell::new(false);
+
+    let note = stop_tree(
+        &mut child,
+        Some(group_id),
+        None,
+        |_group: SignallableGroup| {
+            signalled.set(true);
+            Ok(())
+        },
+    );
+
+    assert!(!signalled.get(), "an unpinned group must not be signalled");
+    assert!(
+        note.contains("identity could not be verified")
+            && note.contains("neither its process group nor its process ID")
+            && note.contains("descendant may remain alive"),
+        "{note:?}"
+    );
+    let _status = child.wait();
+}
+
+/// An unpinned stale group ID never reaches the injected signaller.
+///
+/// The numeric ID is deliberately one the test does not own, and the injected
+/// signaller proves the refusal happens before any delivery attempt. No real
+/// signal path is used.
+#[test]
+fn an_unpinned_stale_group_id_is_not_signalled() {
+    let mut child = Command::new("true")
+        .process_group(0)
+        .spawn()
+        .expect("the probe child should start");
+    let signalled = Cell::new(false);
+
+    let note = stop_tree(&mut child, Some(4_242), None, |_group: SignallableGroup| {
+        signalled.set(true);
         Ok(())
     });
 
-    assert!(note.is_empty(), "{note:?}");
+    assert!(
+        !signalled.get(),
+        "a stale group ID must not be signalled without a pin"
+    );
+    assert!(
+        note.contains("identity could not be verified")
+            && note.contains("neither its process group nor its process ID")
+            && note.contains("descendant may remain alive"),
+        "{note:?}"
+    );
+    let _status = child.wait();
+}
+
+/// Platforms without pidfds refuse to signal even a present unpinned leader.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn fallback_platforms_refuse_unpinned_group_signals() {
+    let mut child = Command::new("true")
+        .process_group(0)
+        .spawn()
+        .expect("the probe child should start");
+    let group_id = child.id();
+    assert!(
+        PinnedLeader::pin(&child).is_none(),
+        "a fallback platform has no pidfd pin"
+    );
+    let signalled = Cell::new(false);
+
+    let note = stop_tree(
+        &mut child,
+        Some(group_id),
+        None,
+        |_group: SignallableGroup| {
+            signalled.set(true);
+            Ok(())
+        },
+    );
+
+    assert!(!signalled.get(), "a fallback platform must not signal");
+    assert!(
+        note.contains("identity could not be verified")
+            && note.contains("descendant may remain alive"),
+        "{note:?}"
+    );
+    let _status = child.wait();
 }
 
 proptest! {

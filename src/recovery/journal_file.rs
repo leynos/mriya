@@ -9,11 +9,11 @@ use std::{fmt, io};
 use camino::{Utf8Path, Utf8PathBuf};
 
 use super::{
-    JOURNAL_VERSION,
     JournalError,
     JournalRecord,
     ProcessIdentity,
-    store::{file_name, open_parent_if_present, write_atomic},
+    atomic::write_atomic,
+    store::{file_name, open_parent_if_present},
 };
 use crate::ownership::{JournalRef, LedgerPersistError, LedgerSink, LedgerSnapshot};
 
@@ -24,6 +24,11 @@ pub struct RecoveryJournal {
     pub(super) path: Utf8PathBuf,
     /// Process that owns the journal.
     pub(super) owner: Option<ProcessIdentity>,
+    /// Schema version the journal is written with.
+    ///
+    /// A journal claimed for recovery carries the migrated version so older
+    /// builds keep rejecting it while this build rewrites the record.
+    pub(super) version: u32,
 }
 
 impl RecoveryJournal {
@@ -54,7 +59,13 @@ impl RecoveryJournal {
 
     /// Builds a journal handle at `path`, for error-path tests.
     #[cfg(test)]
-    pub(super) const fn with_path_for_test(path: Utf8PathBuf) -> Self { Self { path, owner: None } }
+    pub(super) const fn with_path_for_test(path: Utf8PathBuf) -> Self {
+        Self {
+            path,
+            owner: None,
+            version: super::JOURNAL_VERSION,
+        }
+    }
 
     /// Writes `contents` atomically, for error-path tests.
     #[cfg(test)]
@@ -77,7 +88,7 @@ impl LedgerSink for RecoveryJournal {
         // The owner is what lets a later `mriya recover` tell a live run from
         // an abandoned journal; omitting it would make every journal look
         // abandoned.
-        let mut record = JournalRecord::from_snapshot(JOURNAL_VERSION, snapshot);
+        let mut record = JournalRecord::from_snapshot(self.version, snapshot);
         record.owner = self.owner;
         self.write(&record)
             .map_err(|err| LedgerPersistError::new(err.to_string()))

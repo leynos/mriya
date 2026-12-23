@@ -17,6 +17,7 @@ use super::{
     RegisteredChild,
     lock_registry,
     mark_identity_lost,
+    terminate::terminate,
 };
 
 /// A failed wait together with any survivor warning from refusing to signal.
@@ -55,9 +56,10 @@ pub(crate) fn is_transient_wait_error(error: &io::Error) -> bool {
 /// The entry is kept after the child exits, so cancellation can still reach a
 /// descendant that holds the output pipes; the runner removes it once those
 /// pipes are drained. A transient wait failure is retried. Any other failure
-/// means ownership of the leader can no longer be established, so signalling
-/// is refused with a survivor warning and the original wait error is returned.
-/// The entry is never dropped while an unreaped child could still be running.
+/// is returned unchanged. When a pidfd pins the leader, the pinned stop still
+/// cleans up the original group and direct child safely; without a pin,
+/// signalling is refused with a survivor warning. The entry is never dropped
+/// while an unreaped child could still be running.
 pub(crate) fn poll_registered_child(id: u64) -> Result<Option<ExitStatus>, WaitFailure> {
     poll_registered_child_with(id, observe_exit)
 }
@@ -114,9 +116,15 @@ fn poll_once(
         Err(error) => {
             // The wait failure does not prove the leader is still the process
             // that was registered: another reaper may have released its PID
-            // or automatic reaping may be in effect. Refuse to signal and
-            // preserve the original wait error.
-            let stop_note = mark_identity_lost(registered);
+            // or automatic reaping may be in effect. A pinned identity still
+            // reserves the original group and direct child, so it is stopped
+            // through that pin; without one, refuse to signal. Either way the
+            // original wait error is preserved.
+            let stop_note = if registered.pin.is_some() {
+                terminate(registered)
+            } else {
+                mark_identity_lost(registered)
+            };
             Err(WaitFailure { error, stop_note })
         }
     }

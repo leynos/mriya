@@ -4,18 +4,10 @@
 //! an interrupted write leaves either the previous snapshot or the new one,
 //! never a partial file.
 
-use std::{
-    io::{self, Write},
-    sync::Arc,
-};
+use std::{io, sync::Arc};
 
 use camino::{Utf8Path, Utf8PathBuf};
-#[cfg(unix)]
-use cap_std::fs_utf8::OpenOptionsExt as _;
-use cap_std::{
-    ambient_authority,
-    fs_utf8::{Dir, OpenOptions},
-};
+use cap_std::{ambient_authority, fs_utf8::Dir};
 
 use super::{
     APP_DIR,
@@ -26,10 +18,12 @@ use super::{
     JOURNAL_VERSION,
     JournalError,
     JournalRecord,
+    MIGRATED_JOURNAL_VERSION,
     ProcessIdentity,
     RUNS_DIR,
     STATE_DIR_ENV,
     XDG_STATE_HOME_ENV,
+    is_supported_journal_version,
     journal_file::RecoveryJournal,
 };
 use crate::ownership::{AllocationTag, LedgerSink};
@@ -134,6 +128,7 @@ impl JournalStore {
         Ok(RecoveryJournal {
             path: self.journal_path(tag),
             owner,
+            version: JOURNAL_VERSION,
         })
     }
 
@@ -190,12 +185,12 @@ impl JournalStore {
                 path: path.to_path_buf(),
                 message: err.to_string(),
             })?;
-        if record.version != JOURNAL_VERSION {
+        if !is_supported_journal_version(record.version) {
             return Err(JournalError::Parse {
                 path: path.to_path_buf(),
                 message: format!(
-                    "unsupported journal version {}; expected {JOURNAL_VERSION}",
-                    record.version
+                    concat!("unsupported journal version {}; expected {} or {}",),
+                    record.version, JOURNAL_VERSION, MIGRATED_JOURNAL_VERSION
                 ),
             });
         }
@@ -231,6 +226,7 @@ impl JournalStore {
         let journal: Arc<dyn LedgerSink> = Arc::new(RecoveryJournal {
             path: path.to_path_buf(),
             owner,
+            version: record.version,
         });
         Ok((record, journal))
     }
@@ -326,51 +322,6 @@ pub(super) fn file_name(path: &Utf8Path) -> Result<&str, JournalError> {
         path: path.to_path_buf(),
         message: String::from("journal path has no file name"),
     })
-}
-
-/// Writes `contents` to a same-directory temporary file, then renames it over
-/// `path`.
-///
-/// The temporary file is created with mode `0600` so the journal, which names
-/// billable resources, is never readable by other users, even briefly.
-pub(super) fn write_atomic(path: &Utf8Path, contents: &str) -> Result<(), JournalError> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_str().is_empty())
-        .unwrap_or_else(|| Utf8Path::new("."));
-    let name = file_name(path)?;
-
-    Dir::create_ambient_dir_all(parent, ambient_authority())
-        .map_err(|err| JournalError::io(parent, &err))?;
-    let dir = Dir::open_ambient_dir(parent, ambient_authority())
-        .map_err(|err| JournalError::io(parent, &err))?;
-
-    // A fresh staging name per write: a stale file from an interrupted write
-    // may be group- or world-readable, and reopening it would keep that mode
-    // while the journal contents are written.
-    let temporary = format!(".{name}.{staging}.tmp", staging = uuid::Uuid::new_v4());
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-
-    let mut file = dir
-        .open_with(&temporary, &options)
-        .map_err(|err| JournalError::io(path, &err))?;
-    file.write_all(contents.as_bytes())
-        .map_err(|err| JournalError::io(path, &err))?;
-    file.sync_all()
-        .map_err(|err| JournalError::io(path, &err))?;
-    drop(file);
-
-    dir.rename(&temporary, &dir, name)
-        .map_err(|err| JournalError::io(path, &err))?;
-    // The rename is only durable once the directory entry is on disk; a
-    // crash could otherwise restore an older snapshot after the write was
-    // acknowledged.
-    dir.open(".")
-        .and_then(|handle| handle.sync_all())
-        .map_err(|err| JournalError::io(parent, &err))
 }
 
 /// Returns the first variable among `names` that holds a non-blank value.

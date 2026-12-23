@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::{
     body::{ClaimBody, read_claim_body},
-    write_claim_body,
+    create::write_claim_body,
 };
 use crate::recovery::JournalError;
 
@@ -57,6 +57,18 @@ fn legacy_file(
         }),
         ClaimBody::Missing => Ok(LegacyFile::Absent),
     }
+}
+
+/// Classifies the legacy claim path without publishing anything yet.
+///
+/// The claim path is checked before a journal migration so a malformed,
+/// unreadable, or older claim is refused without rewriting the journal.
+pub(super) fn check_legacy_boundary(
+    dir: &Dir,
+    legacy_name: &str,
+    legacy_path: &Utf8Path,
+) -> Result<(), JournalError> {
+    legacy_file(dir, legacy_name, legacy_path).map(|_| ())
 }
 
 /// Ensures a migration fence exists at the legacy claim path.

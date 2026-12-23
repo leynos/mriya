@@ -306,3 +306,64 @@ fn an_unsupported_version_is_rejected(journal_dir: JournalDir) -> Result<(), Str
     }
     Ok(())
 }
+
+/// A migrated journal loads and keeps its version across a recovery rewrite.
+///
+/// Older builds reject version 2; this build must still read it and must not
+/// downgrade it while re-persisting snapshots during replay.
+#[rstest]
+fn a_migrated_version_is_loadable_and_rewritten_unchanged(
+    journal_dir: JournalDir,
+) -> Result<(), String> {
+    let tag = AllocationTag::generate();
+    let journal = journal_dir
+        .store
+        .handle(&tag, &crate::recovery::AmbientIdentity)
+        .expect("the identity is readable");
+    let ledger = crate::ownership::ResourceLedger::with_tag(
+        AllocationScope {
+            zone: String::from("fr-par-1"),
+            project_id: String::from("project"),
+        },
+        tag,
+        Some(Arc::new(journal.clone()) as Arc<dyn LedgerSink>),
+    );
+    ledger
+        .persist_initial()
+        .expect("the journal must be written");
+    let contents = read_text(journal.path())?;
+    let mut journal_json: serde_json::Value =
+        serde_json::from_str(&contents).map_err(|error| error.to_string())?;
+    journal_json
+        .as_object_mut()
+        .ok_or_else(|| String::from("the journal must be a JSON object"))?
+        .insert(String::from("version"), serde_json::json!(2));
+    write_file(
+        journal.path(),
+        &serde_json::to_string(&journal_json).map_err(|error| error.to_string())?,
+    );
+
+    let loaded = journal_dir
+        .store
+        .load(journal.path())
+        .expect("the migrated version must load");
+    if loaded.version != 2 {
+        return Err(format!("expected version 2, got {}", loaded.version));
+    }
+    let (handle, sink) = journal_dir
+        .store
+        .open(journal.path(), &crate::recovery::AmbientIdentity)
+        .expect("the migrated journal must open");
+    handle
+        .restore_ledger(sink)
+        .expect("the migrated journal accepts the restored snapshot");
+    let rewritten = read_text(journal.path())?;
+    let value: serde_json::Value =
+        serde_json::from_str(&rewritten).map_err(|error| error.to_string())?;
+    if value.get("version").and_then(serde_json::Value::as_u64) != Some(2) {
+        return Err(String::from(
+            "a recovery rewrite must preserve the migrated journal version",
+        ));
+    }
+    Ok(())
+}

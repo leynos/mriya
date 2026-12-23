@@ -95,8 +95,8 @@ fn only_the_process_group_crate_signals_processes() {
 
     assert!(
         found.is_empty(),
-        "signal primitives outside mriya-process-group; send group signals through \
-         `mriya_process_group::send_group_kill` instead: {found:#?}"
+        "signal primitives outside mriya-process-group; send signals through \
+         `mriya_process_group::PinnedLeader` or `mriya_process_group::send_group_kill`: {found:#?}"
     );
 }
 
@@ -108,9 +108,13 @@ fn only_the_process_group_crate_signals_processes() {
 #[test]
 fn the_scan_catches_a_raw_kill_in_kill_tree() {
     let bypass = r#"
-        fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
+        fn kill_tree(
+            child: &mut Child,
+            group: Option<u32>,
+            pin: Option<&PinnedLeader>,
+        ) -> String {
             let _ = Command::new("/bin/kill").arg("-KILL").arg(format!("-{}", group.unwrap_or(0))).status();
-            stop_tree(child, group, send_group_kill)
+            stop_tree(child, group, pin, send_group_kill)
         }
     "#;
 

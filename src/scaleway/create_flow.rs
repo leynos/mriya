@@ -18,7 +18,7 @@ use crate::{
         CreatedServer,
         ResolvedBoot,
         ShutdownOutcome,
-        records::{RecordCreateError, created_root, persist_created_server},
+        records::{RecordCreateError, created_root, persist_created_server, record_created_root},
     },
 };
 
@@ -98,14 +98,16 @@ impl ScalewayBackend {
             .create_instance_stopped_observed(request, resolved, ledger)
             .await?;
 
-        // The server is billing from this point, so record it before any step
-        // that can fail. The caller resolves the root's family through the
-        // explicit provider query; persistence itself performs no provider
-        // request. The in-flight marker is dropped only once the create's
-        // resources are durable.
+        // The server is billing from this point, so record it, its public
+        // address, and the create-reported root identifier before any step
+        // that can fail or be cancelled. The family lookup then awaits the
+        // provider with that evidence already durable; an unresolved or failed
+        // lookup leaves the allocation unknown rather than settling it.
         let scope = ledger.scope();
+        persist_created_server(&server, &scope.zone, ledger)
+            .map_err(|error| record_failure(error, request, ledger))?;
         let root = created_root(self, &scope, &server).await;
-        persist_created_server(&server, &scope.zone, root, ledger)
+        record_created_root(root, &scope.zone, ledger)
             .map_err(|error| record_failure(error, request, ledger))?;
         settle_create(ledger);
 

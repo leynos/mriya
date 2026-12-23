@@ -25,6 +25,20 @@ const APP_DIR: &str = "mriya";
 const RUNS_DIR: &str = "runs";
 /// Journal schema version written by this build.
 const JOURNAL_VERSION: u32 = 1;
+/// Journal schema version claimed by a new-format recovery.
+///
+/// Older recovery builds reject any version other than [`JOURNAL_VERSION`], so
+/// a journal a new recovery has claimed is marked with this version before its
+/// claim is granted. An older reclaimer that resumes with a stale read, or an
+/// older recovery that starts after the migration fence was removed, can no
+/// longer load or replay that journal. New builds accept both versions and
+/// preserve the claimed version when they rewrite the journal during replay.
+const MIGRATED_JOURNAL_VERSION: u32 = 2;
+
+/// Reports whether `version` names a journal schema this build can read.
+const fn is_supported_journal_version(version: u32) -> bool {
+    matches!(version, JOURNAL_VERSION | MIGRATED_JOURNAL_VERSION)
+}
 /// File extension used for journals, which also filters temporary files out of
 /// listings.
 const JOURNAL_EXTENSION: &str = "json";
@@ -139,6 +153,8 @@ impl JournalRecord {
     }
 }
 
+/// Atomic journal replacement.
+mod atomic;
 /// Exclusive claims that serialize replay.
 mod claim;
 /// Process that owns a journal.

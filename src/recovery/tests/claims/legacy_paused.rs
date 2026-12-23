@@ -1,9 +1,10 @@
-//! Paused older reclaimers are excluded by the legacy claim boundary.
+//! Paused older reclaimers are excluded by the claim migration boundary.
 //!
 //! An older reclaimer may pause before or after renaming an exited-owner
-//! claim. These scenarios pin that a new recovery refuses to start beside it
-//! and that the migration fence prevents its replacement from displacing a
-//! new claim.
+//! claim. These scenarios pin that a new recovery refuses a visible legacy
+//! claim, migrates the journal schema before granting a new claim, and that an
+//! older reclaimer resuming with a stale read can rename the fence but cannot
+//! load or replay the migrated journal beside the new claim.
 
 use rstest::rstest;
 
@@ -16,8 +17,6 @@ use super::{
         Refusal,
         RefusalExpectation,
         ensure_fence_body_is_unowned,
-        expect_excluded_second_claim,
-        expect_fence_blocks_exclusive_create,
         expect_refusal,
         read_required,
         write_stale_legacy,
@@ -25,6 +24,52 @@ use super::{
     lock_path,
     write_file,
 };
+use crate::{
+    ownership::{AllocationScope, AllocationTag},
+    recovery::{JournalRecord, ProcessIdentity, RecoveryJournal},
+};
+
+/// Writes a version-1 journal whose recorded owner has exited.
+fn write_abandoned_journal(journal: &RecoveryJournal) -> Result<(), String> {
+    let tag = AllocationTag::generate();
+    let record = JournalRecord {
+        version: 1,
+        allocation: tag.into(),
+        scope: AllocationScope::new("fr-par-1", "project").into(),
+        entries: Vec::new(),
+        outcome_unknown: false,
+        pending_create: None,
+        format_pending: false,
+        format_pending_volume: None,
+        reported_root_id: None,
+        attachment_uncertain: None,
+        owner: Some(ProcessIdentity {
+            pid: u32::MAX,
+            start_time: 0,
+        }),
+    };
+    let rendered =
+        serde_json::to_string(&record).map_err(|error| format!("the journal encodes: {error}"))?;
+    write_file(journal.path(), &rendered);
+    Ok(())
+}
+
+/// Reads the journal's schema version from disk.
+fn journal_version(journal: &camino::Utf8Path) -> Result<u32, String> {
+    let contents = read_required(journal, "the journal must be readable")?;
+    let value: serde_json::Value =
+        serde_json::from_str(&contents).map_err(|error| format!("the journal is JSON: {error}"))?;
+    value
+        .get("version")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|version| u32::try_from(version).ok())
+        .ok_or_else(|| String::from("the journal carries a version"))
+}
+
+/// Reports whether an older build, which accepts only version 1, can load it.
+fn legacy_build_accepts(journal: &camino::Utf8Path) -> Result<bool, String> {
+    Ok(journal_version(journal)? == 1)
+}
 
 /// Scenario: an older reclaimer read an exited-owner claim and paused before
 /// renaming it; a new recovery arrives first, then the older one resumes.
@@ -80,21 +125,25 @@ fn a_paused_older_reclaimer_before_rename_excludes_a_new_recovery(
     Ok(())
 }
 
-/// Scenario: an older reclaimer renamed the exited-owner claim to a tombstone
-/// and paused before creating its replacement; a new recovery publishes the
-/// fence and starts replay, then the older reclaimer resumes.
+/// Scenario: two older reclaimers both read an exited-owner claim. One pauses
+/// after renaming it to a tombstone, the other before its rename. A new
+/// recovery starts and migrates the journal, then both older reclaimers resume.
 ///
-/// Invariant: the fence is valid JSON with no owner, so the older reclaimer's
-/// create fails at the existing path and its reclaim sees no exited owner.
-/// The new claim remains intact and a third new recovery is excluded.
+/// Invariant: the new claim succeeds and marks the journal with the migrated
+/// schema version older builds reject. The paused reclaimer that resumes after
+/// the new claim still renames the ownerless fence and removes its tombstone,
+/// proving the fence is not relied on as immovable; the other creates an
+/// old-format legacy claim, but neither older build can load the migrated
+/// journal, so no older recovery replays beside the new claim.
 #[cfg(unix)]
 #[rstest]
-fn a_paused_older_reclaimer_after_rename_cannot_displace_the_new_claim(
+fn two_paused_older_reclaimers_cannot_replay_beside_the_migrated_claim(
     journal_dir: JournalDir,
 ) -> Result<(), String> {
     use cap_std::{ambient_authority, fs_utf8::Dir};
 
     let journal = journal_in(&journal_dir)?;
+    write_abandoned_journal(&journal)?;
     let legacy = legacy_lock_path(&journal)?;
     let claim = lock_path(&journal)?;
     write_stale_legacy(&legacy);
@@ -104,40 +153,126 @@ fn a_paused_older_reclaimer_after_rename_cannot_displace_the_new_claim(
     let legacy_name = legacy
         .file_name()
         .ok_or_else(|| String::from("the legacy path has a name"))?;
-    let tombstone = format!(".{legacy_name}.stale-old");
     let dir = Dir::open_ambient_dir(parent, ambient_authority())
         .map_err(|error| format!("the claim directory must open: {error}"))?;
-    dir.rename(legacy_name, &dir, tombstone.as_str())
-        .map_err(|error| format!("the legacy claim must be renamed: {error}"))?;
 
-    // The older reclaimer is now paused before creating its replacement claim.
+    // Older reclaimer A renamed the exited-owner claim and paused before
+    // creating its replacement. Older reclaimer B read the same exited owner
+    // and paused before its rename.
+    let tombstone_a = format!(".{legacy_name}.stale-a");
+    rename_in(&dir, legacy_name, tombstone_a.as_str())?;
+
+    // The new recovery starts while A's tombstone exists and B is paused.
     let held = journal_dir
         .store
         .claim(journal.path(), &crate::recovery::AmbientIdentity)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| String::from("the new claim must be taken"))?;
+    verify_migrated_claim(&journal, &claim, &legacy)?;
     let fence_body = read_required(&legacy, "the fence must be readable")?;
     ensure_fence_body_is_unowned(&fence_body)?;
+
+    // B resumes with its earlier read: it renames the ownerless fence, sees no
+    // owner, creates no replacement, and removes its tombstone.
+    let tombstone_b = format!(".{legacy_name}.stale-b");
+    dir.rename(legacy_name, &dir, tombstone_b.as_str())
+        .map_err(|error| format!("the fence must be renameable by the older reclaimer: {error}"))?;
+    let displaced = read_required(
+        &parent.join(&tombstone_b),
+        "the displaced fence is readable",
+    )?;
+    ensure_fence_body_is_unowned(&displaced)?;
+    dir.remove_file(tombstone_b.as_str())
+        .map_err(|error| format!("the older tombstone must be removed: {error}"))?;
+    if legacy.exists() {
+        return Err(String::from(
+            "the resumed older reclaimer should have removed the fence",
+        ));
+    }
+
+    // A resumes: its exclusive create succeeds at the now-absent legacy path,
+    // but the migrated journal version stops the older build from loading it.
+    write_file(
+        &legacy,
+        r#"{"owner":{"pid":4294967295,"start_time":0},"token":"resumed-a"}"#,
+    );
+    if legacy_build_accepts(journal.path())? {
+        return Err(String::from(
+            "the resumed older reclaimer must not be able to load the migrated journal",
+        ));
+    }
+    match journal_dir
+        .store
+        .claim(journal.path(), &crate::recovery::AmbientIdentity)
+    {
+        Err(crate::recovery::JournalError::UnfencedLegacyClaim { path }) if path == legacy => {}
+        other => {
+            return Err(format!(
+                "an old-format legacy claim beside the new claim must be refused: {other:?}"
+            ));
+        }
+    }
+    let claim_before = read_required(&claim, "the new claim must be readable")?;
+    if claim_before.is_empty() {
+        return Err(String::from("the new claim must remain intact"));
+    }
+    // A's failed load drops its claim; a later older recovery starting at the
+    // legacy path is rejected for the same migrated version.
+    dir.remove_file(legacy_name)
+        .map_err(|error| format!("the older claim must be removed: {error}"))?;
+    write_file(
+        &legacy,
+        r#"{"owner":{"pid":4294967295,"start_time":0},"token":"later-c"}"#,
+    );
+    if legacy_build_accepts(journal.path())? {
+        return Err(String::from(
+            "a later older recovery must also reject the migrated journal",
+        ));
+    }
+    journal_dir
+        .store
+        .load(journal.path())
+        .map_err(|error| format!("the new build must still load the migrated journal: {error}"))?;
+    drop(dir.remove_file(legacy_name));
+    drop(dir.remove_file(tombstone_a.as_str()));
+    drop(held);
+    if claim.exists() {
+        return Err(String::from(
+            "the authoritative claim must be removed when its holder drops",
+        ));
+    }
+    Ok(())
+}
+
+/// Renames `from` to `to` inside `dir`, reporting a failure with `context`.
+#[cfg(unix)]
+fn rename_in(dir: &cap_std::fs_utf8::Dir, from: &str, to: &str) -> Result<(), String> {
+    dir.rename(from, dir, to)
+        .map_err(|error| format!("the claim rename {from} -> {to} must succeed: {error}"))
+}
+
+/// Verifies the new recovery published a migrated claim and fence.
+#[cfg(unix)]
+fn verify_migrated_claim(
+    journal: &crate::recovery::RecoveryJournal,
+    claim: &camino::Utf8Path,
+    legacy: &camino::Utf8Path,
+) -> Result<(), String> {
     if !claim.exists() {
         return Err(String::from("the authoritative new claim must exist"));
     }
-
-    // The older reclaimer resumes: its exclusive create at the legacy path
-    // finds the fence already present, and its reclaim rule sees no owner.
-    expect_fence_blocks_exclusive_create(&dir, legacy_name)?;
-    expect_excluded_second_claim(
-        &journal_dir,
-        &journal,
-        "the live new claim must exclude a second new recovery",
-    )?;
-    let claim_before = read_required(&claim, "the new claim must be readable")?;
-    let fence_still = read_required(&legacy, "the fence must remain readable")?;
-    if claim_before.is_empty() || fence_still != fence_body {
+    if !legacy.exists() {
+        return Err(String::from("the new recovery must publish a fence"));
+    }
+    if journal_version(journal.path())? != 2 {
         return Err(String::from(
-            "the resumed older reclaimer must not remove or replace the new claim or fence",
+            "the new claim must migrate the abandoned journal schema",
         ));
     }
-    drop(dir.remove_file(tombstone.as_str()));
-    drop(held);
+    if legacy_build_accepts(journal.path())? {
+        return Err(String::from(
+            "an older build must reject the migrated journal version",
+        ));
+    }
     Ok(())
 }

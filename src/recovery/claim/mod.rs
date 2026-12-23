@@ -6,11 +6,16 @@
 //!
 //! The authoritative claim lives at `.<journal>.claim`. A stable migration
 //! fence at the older `.<journal>.lock` path contains valid JSON with no
-//! recorded owner. Older reclaimers read that path, see no exited owner, and
-//! leave the fence in place, so they cannot rename or remove the current
-//! claim. The fence is published before the first new-format claim and is kept
-//! after the claim is released; removing an older claim file without checking
-//! for running older recoveries is never done implicitly.
+//! recorded owner. An older reclaimer that starts while the fence is present
+//! leaves it in place, so it cannot create its own claim beside the current
+//! one. An older reclaimer that already read an exited-owner claim before the
+//! fence was published can still resume and rename the fence, so the fence is
+//! not the only migration boundary: before granting a claim this build also
+//! rewrites an abandoned version-1 journal to the migrated schema version,
+//! which older builds reject when they try to load it. The fence is published
+//! before the first new-format claim and is kept after the claim is released;
+//! removing an older claim file without checking for running older recoveries
+//! is never done implicitly.
 //!
 //! Creating or taking over the authoritative claim is serialized by an OS
 //! advisory lock on `.claims.lock` in the journal directory for the whole
@@ -28,16 +33,13 @@
 //! exited. In each refusal the operator confirms no older or current recovery
 //! is running, removes the named file, and retries.
 
-use std::io::{self, Write};
+use std::io;
 
 use camino::{Utf8Path, Utf8PathBuf};
-#[cfg(unix)]
-use cap_std::fs_utf8::OpenOptionsExt as _;
 use cap_std::{
     ambient_authority,
-    fs_utf8::{Dir, File, OpenOptions},
+    fs_utf8::{Dir, File},
 };
-use uuid::Uuid;
 
 use super::{IdentitySource, JournalError, JournalStore, Liveness, store::file_name};
 
@@ -93,7 +95,8 @@ impl JournalStore {
             .parent()
             .filter(|parent| !parent.as_str().is_empty())
             .unwrap_or_else(|| Utf8Path::new("."));
-        let name = file_name(path)?;
+        let journal_name = file_name(path)?;
+        let name = journal_name;
         let legacy_name = format!(".{name}.lock");
         let claim_name = format!(".{name}.claim");
         Dir::create_ambient_dir_all(parent, ambient_authority())
@@ -105,6 +108,28 @@ impl JournalStore {
         // Held for the whole create-or-take-over step, so no other claimant can
         // interleave between reading a claim's body and acting on it.
         let _serialization = ClaimSerialization::acquire(&dir, parent)?;
+        check_legacy_boundary(&dir, &legacy_name, &legacy_path)?;
+        if let Some(decision) = existing_claim_decision(&dir, &claim_name) {
+            match decision {
+                ReclaimDecision::Held => {
+                    ensure_legacy_fence(&dir, &legacy_name, &legacy_path)?;
+                    return Ok(None);
+                }
+                ReclaimDecision::UnfencedLegacy => {
+                    return Err(JournalError::UnfencedLegacyClaim { path: claim_path });
+                }
+                ReclaimDecision::Malformed => {
+                    return Err(JournalError::MalformedClaim { path: claim_path });
+                }
+                ReclaimDecision::Takeover => {}
+            }
+        }
+        // Older reclaimers that read the previous claim before this process
+        // arrived can still resume and rename the fence. Migrating an
+        // abandoned journal's schema version before granting the claim makes
+        // every older build reject it at load, so a stale older reclaimer
+        // cannot replay concurrently with this claim.
+        migrate_journal_version(&dir, name, path)?;
         ensure_legacy_fence(&dir, &legacy_name, &legacy_path)?;
         match create_claim(&dir, &claim_name, identity) {
             Ok((token, file, file_lock)) => {
@@ -166,13 +191,17 @@ impl JournalStore {
 
 mod body;
 mod confirm;
+mod create;
 mod fence;
 mod lock;
+mod migrate;
 
 use body::{ClaimBody, ClaimOwner, read_claim_body};
 use confirm::confirmed_claim;
-use fence::ensure_legacy_fence;
-use lock::{ClaimFileLock, ClaimLock, ClaimSerialization, claim_lock_state, lock_claim_file};
+use create::{CreateClaimError, create_claim};
+use fence::{check_legacy_boundary, ensure_legacy_fence};
+use lock::{ClaimFileLock, ClaimLock, ClaimSerialization, claim_lock_state};
+use migrate::migrate_journal_version;
 
 /// What taking over a claim established about its holder.
 enum ReclaimDecision {
@@ -184,6 +213,18 @@ enum ReclaimDecision {
     UnfencedLegacy,
     /// The body is empty, malformed, or unreadable, so its writer may still be live.
     Malformed,
+}
+
+/// Returns the takeover decision for an existing authoritative claim file.
+///
+/// `None` means no `.claim` file exists, so the caller may create one. A file
+/// that exists empty, malformed, unreadable, or ownerless yields the matching
+/// refusal decision rather than being treated as absent.
+fn existing_claim_decision(dir: &Dir, lock_name: &str) -> Option<ReclaimDecision> {
+    if matches!(read_claim_body(dir, lock_name), ClaimBody::Missing) {
+        return None;
+    }
+    Some(reclaim_decision(dir, lock_name))
 }
 
 /// Decides whether a claim's holder is proven gone.
@@ -249,94 +290,6 @@ fn create_claim_or_none(
         Err(CreateClaimError::Io(error)) => Err(JournalError::io(lock_path, &error)),
         Err(CreateClaimError::Identity(error)) => Err(JournalError::Identity(error)),
     }
-}
-
-/// Failure creating a claim file.
-enum CreateClaimError {
-    /// A claim file already exists beside the journal.
-    AlreadyExists,
-    /// The file could not be opened, locked, or written.
-    Io(io::Error),
-    /// The current process identity could not be read.
-    Identity(crate::recovery::IdentityReadError),
-}
-
-/// Creates the claim file, locks it, and records this process as its owner.
-///
-/// The complete body is written and synced to a private staging name before
-/// the `.claim` path is published with a hard link, so another claimant never
-/// observes a new claim with an empty or partial body. The separate
-/// `.claim` path and the legacy-path fence keep older reclaimers from seeing
-/// or displacing the new claim during creation.
-///
-/// Returns the unique token written to the file, which the caller verifies
-/// after creation. The token distinguishes two claimants even if a host records
-/// no owner.
-///
-/// The lock is recorded in the body so a later claimant can tell this build
-/// kept it from one written before the lock existed, and the locked handle is
-/// handed back to be held for the whole replay.
-fn create_claim(
-    dir: &Dir,
-    name: &str,
-    identity: &dyn IdentitySource,
-) -> Result<(String, File, ClaimFileLock), CreateClaimError> {
-    let owner = ClaimOwner {
-        owner: match identity.current() {
-            Ok(owner) => Some(owner),
-            Err(crate::recovery::IdentityReadError::ProcUnavailable { .. }) => None,
-            Err(error) => return Err(CreateClaimError::Identity(error)),
-        },
-        token: Some(Uuid::new_v4().to_string()),
-        locked: true,
-        fence: false,
-    };
-    let token = owner.token.clone().unwrap_or_default();
-    let rendered = serde_json::to_string(&owner).map_err(|error| {
-        CreateClaimError::Io(io::Error::other(format!(
-            "the claim owner must serialize: {error}"
-        )))
-    })?;
-    let staging = format!(".{name}.{}.new", Uuid::new_v4().simple());
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = dir
-        .open_with(&staging, &options)
-        .map_err(CreateClaimError::Io)?;
-    // The capability checks the directory at open time; the owned handle is
-    // kept so the exclusive lock stays held for the whole replay. The lock is
-    // taken on the staged inode before the claim path is published.
-    let file_lock = match lock_claim_file(&file) {
-        Ok(lock) => lock,
-        Err(error) => {
-            drop(dir.remove_file(&staging));
-            return Err(CreateClaimError::Io(error));
-        }
-    };
-    if let Err(error) = write_claim_body(&mut file, &rendered) {
-        drop(dir.remove_file(&staging));
-        return Err(CreateClaimError::Io(error));
-    }
-    let published = dir.hard_link(&staging, dir, name);
-    // The claim path now shares the inode and lock; the staging name is only
-    // needed to publish it. Removing it cannot affect the published claim.
-    drop(dir.remove_file(&staging));
-    match published {
-        Ok(()) => Ok((token, file, file_lock)),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            Err(CreateClaimError::AlreadyExists)
-        }
-        Err(error) => Err(CreateClaimError::Io(error)),
-    }
-}
-
-/// Writes and syncs the claim body before its path is published.
-fn write_claim_body(file: &mut File, rendered: &str) -> io::Result<()> {
-    file.write_all(rendered.as_bytes())?;
-    file.sync_all()
-        .map_err(|error| io::Error::other(format!("the claim owner could not be synced: {error}")))
 }
 
 /// An exclusive claim on one journal, released when dropped.

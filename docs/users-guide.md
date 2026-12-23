@@ -1043,10 +1043,13 @@ confirmed absent counts as success.
 
 A confirmed absence is never an error. An authentication or authorization
 denial always is: cleanup cannot prove the state, and reporting a leak as clean
-would be worse than failing. Cleanup runs on every resolved exit — success, a
-failed step, and cancellation — and a failure is reported with the resource
-identifiers that may remain, the remote command's status when one ran, and the
-journal path.
+would be worse than failing. If the create response names a root volume whose
+storage family cannot be resolved, Mriya keeps that reported root identifier in
+the journal and leaves the allocation unresolved, so cleanup and replay do not
+settle while the root's removal is unverified. Cleanup runs on every resolved
+exit — success, a failed step, and cancellation — and a failure is reported
+with the resource identifiers that may remain, the remote command's status when
+one ran, and the journal path.
 
 #### Configure a retained cache volume
 
@@ -1106,7 +1109,10 @@ a migration fence at the older `.<journal>.lock` path. The fence is valid JSON
 with no owner, so an older build leaves it alone instead of displacing the
 current claim. Any other file at the legacy path — including one recording an
 exited owner — is refused with the claim path named; an older reclaimer may
-already have read that owner and paused before replacing the file. Confirm that
+already have read that owner and paused before replacing the file. Before
+granting a claim, a current recovery also migrates an abandoned version-1
+journal to schema version 2, which older builds reject when they load it, so an
+older recovery cannot replay the journal alongside the new claim. Confirm that
 no older recovery is running, remove that legacy claim file, and retry. A claim
 whose body is empty or malformed, or cannot be read, is likewise never
 reclaimed by age: its writer may still be starting or an older recovery may
