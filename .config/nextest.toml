@@ -16,7 +16,7 @@ global-timeout = "30m"
 max-threads = 1
 
 [[profile.default.overrides]]
-filter = 'binary(=cli_run) | binary(=cli_smoke) | binary(=cloud_init_behaviour) | binary(=instance_overrides_behaviour) | binary(=feature_gate_contract) | binary(=ui)'
+filter = 'binary(=cli_run) | binary(=cli_smoke) | binary(=cloud_init_behaviour) | binary(=init_behaviour) | binary(=instance_overrides_behaviour) | binary(=feature_gate_contract) | binary(=ui)'
 test-group = "nested-cargo-builds"
 # Twenty warning periods (1,200 s): a nested build can spend many minutes
 # waiting behind a shared compiler-admission queue before it even starts, so a

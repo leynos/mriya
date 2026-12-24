@@ -6,20 +6,19 @@
 
 use std::fmt::{Debug, Formatter, Result};
 
-use super::InitOrchestrator;
-use crate::sync::CommandRunner;
+use super::{GuestFormatter, InitOrchestrator};
 
-impl<B, R, W> Debug for InitOrchestrator<B, R, W>
+impl<B, G, W> Debug for InitOrchestrator<B, G, W>
 where
     B: Debug,
-    R: CommandRunner + Debug,
+    G: GuestFormatter + Debug,
     W: Debug,
 {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> Result {
         formatter
             .debug_struct("InitOrchestrator")
             .field("backend", &self.backend)
-            .field("syncer", &self.syncer)
+            .field("guest", &self.guest)
             .field("config_writer", &self.config_writer)
             .field("reporter", &self.reporter)
             .field("access_readiness", &self.access_readiness)

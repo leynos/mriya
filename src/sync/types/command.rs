@@ -44,4 +44,37 @@ pub trait CommandRunner {
     ) -> Result<CommandOutput, SyncError> {
         self.run(program, args)
     }
+
+    /// Runs `program` like [`CommandRunner::run`], hiding the first
+    /// standard-error line equal to `protocol_line` from output forwarded to
+    /// the user while keeping that line in the captured result.
+    ///
+    /// The default delegates to [`CommandRunner::run`]; only streaming runners
+    /// forward output, and they override this to suppress the protocol line
+    /// before it reaches the terminal. Keeping the line in the captured result
+    /// lets the caller classify the protocol and remove only that first
+    /// occurrence, preserving identical lines a workload prints afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`CommandRunner::run`].
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let output = runner.run_with_hidden_forwarded_stderr_line(
+    ///     "ssh",
+    ///     &args,
+    ///     "MRIYA_CACHE_GUARD=started:...",
+    /// )?;
+    /// assert!(output.stderr.contains("MRIYA_CACHE_GUARD=started:..."));
+    /// ```
+    fn run_with_hidden_forwarded_stderr_line(
+        &self,
+        program: &str,
+        args: &[OsString],
+        _protocol_line: &str,
+    ) -> Result<CommandOutput, SyncError> {
+        self.run(program, args)
+    }
 }

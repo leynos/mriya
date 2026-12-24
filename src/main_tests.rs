@@ -7,7 +7,7 @@
 
 use rstest::rstest;
 
-use super::*;
+use super::{cli_report::write_error, *};
 
 async fn dispatch_with_hook<F, Fut>(hook: F) -> Result<i32, CliError>
 where
@@ -270,6 +270,7 @@ fn teardown_failure_with_status(exit_code: Option<i32>) -> RunError<ScalewayBack
             pre_stdout: None,
             post_stdout: None,
         })),
+        stage: None,
         source: ScalewayBackendError::Validation(String::from("cannot delete")),
     }
 }
@@ -298,4 +299,36 @@ fn teardown_failure_reports_the_preserved_remote_status(
         rendered.contains(expected),
         "the preserved status must be reported: {rendered}"
     );
+}
+
+/// CLI error rendering supplies migration guidance kept out of domain errors.
+#[test]
+fn write_error_renders_the_legacy_migration_guidance() {
+    let err = CliError::Init(InitError::LegacyVolumeConfigured {
+        volume_id: String::from("vol-legacy"),
+    });
+    let mut output = Vec::new();
+
+    write_error(&mut output, &err);
+
+    let text = String::from_utf8(output).expect("utf8");
+    assert!(text.contains("vol-legacy"), "{text}");
+    assert!(text.contains("cache-volume-migration.md"), "{text}");
+}
+
+/// CLI error rendering supplies the overwrite hint for an existing volume ID.
+#[test]
+fn write_error_renders_the_overwrite_hint() {
+    let err = CliError::Init(InitError::Config(
+        mriya::VolumeConfigError::AlreadyConfigured {
+            volume_id: String::from("vol-existing"),
+        },
+    ));
+    let mut output = Vec::new();
+
+    write_error(&mut output, &err);
+
+    let text = String::from_utf8(output).expect("utf8");
+    assert!(text.contains("vol-existing"), "{text}");
+    assert!(text.contains("--force"), "{text}");
 }

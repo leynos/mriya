@@ -1,49 +1,114 @@
-//! Format-command failure messages for `mriya init`.
+//! Domain failures produced while formatting a new cache volume.
 //!
-//! `write_error` prints only the outermost `Display` and no cause chain, so
-//! these messages include the cause and the remedy themselves. Keeping them
-//! here leaves the orchestrator focused on ordering and teardown.
+//! Script construction and report parsing live in the sync adapter. This
+//! module maps the adapter's domain-shaped failure onto the typed init error
+//! so callers can distinguish a missing device from a root-disk refusal.
 
 use std::fmt::Display;
 
-use crate::sync::{RemoteCommandOutput, SyncError};
+use super::error::InitError;
 
-/// Builds the failure for a format command that could not be started.
-///
-/// `write_error` prints only the outermost `Display` and no cause chain, so the
-/// cause and its remedy have to be in the message itself. A stored source
-/// alone would report "failed to execute format command", and a user whose
-/// `HOME` cannot be decoded would look for a broken volume instead.
-pub(super) fn format_spawn_failure(err: SyncError) -> FormatFailure {
-    FormatFailure {
-        message: format!("failed to execute format command: {err}"),
-        source: Some(err),
+/// Why formatting failed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FormatFailure {
+    /// The SSH command could not be started.
+    Spawn {
+        /// Description that names the underlying cause and remedy.
+        message: String,
+    },
+    /// The script ran but produced no usable status, or reported a failed
+    /// format with diagnostics.
+    Protocol {
+        /// Description of the missing or failed status.
+        message: String,
+    },
+    /// No guest disk carries the volume's serial.
+    DeviceNotFound {
+        /// Parsed status details.
+        message: String,
+    },
+    /// More than one guest disk carries the volume's serial.
+    DeviceAmbiguous {
+        /// Parsed status details.
+        message: String,
+    },
+    /// The resolved device is the root disk or one of its ancestors.
+    RootDisk {
+        /// Parsed status details.
+        message: String,
+    },
+    /// The guest root device could not be resolved safely.
+    RootUnknown {
+        /// Parsed status details.
+        message: String,
+    },
+    /// The device already carries a filesystem signature.
+    SignaturePresent {
+        /// Parsed status details.
+        message: String,
+    },
+    /// Any other formatting failure.
+    Failed {
+        /// Parsed status details.
+        message: String,
+    },
+}
+
+impl FormatFailure {
+    /// Returns the diagnostic carried by this failure.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Spawn { message }
+            | Self::Protocol { message }
+            | Self::DeviceNotFound { message }
+            | Self::DeviceAmbiguous { message }
+            | Self::RootDisk { message }
+            | Self::RootUnknown { message }
+            | Self::SignaturePresent { message }
+            | Self::Failed { message } => message,
+        }
     }
 }
 
-/// Why formatting failed, kept so the error can carry its cause.
-#[derive(Debug)]
-pub(super) struct FormatFailure {
-    /// Description of the failure, shown to the user.
-    pub(super) message: String,
-    /// Underlying SSH error, absent when the command ran but exited non-zero.
-    pub(super) source: Option<SyncError>,
+/// Maps a formatting failure to the matching typed init error.
+pub(crate) fn format_error<BackendError: std::error::Error + 'static>(
+    volume_id: &str,
+    failure: &FormatFailure,
+) -> InitError<BackendError> {
+    let message = failure.message().to_owned();
+    match failure {
+        FormatFailure::Spawn { .. }
+        | FormatFailure::Protocol { .. }
+        | FormatFailure::Failed { .. } => InitError::FormatFailed {
+            volume_id: volume_id.to_owned(),
+            message,
+        },
+        FormatFailure::DeviceNotFound { .. } => InitError::FormatDeviceNotFound {
+            volume_id: volume_id.to_owned(),
+            message,
+        },
+        FormatFailure::DeviceAmbiguous { .. } => InitError::FormatDeviceAmbiguous {
+            volume_id: volume_id.to_owned(),
+            message,
+        },
+        FormatFailure::RootDisk { .. } => InitError::FormatRootDisk {
+            volume_id: volume_id.to_owned(),
+            message,
+        },
+        FormatFailure::RootUnknown { .. } => InitError::FormatRootUnknown {
+            volume_id: volume_id.to_owned(),
+            message,
+        },
+        FormatFailure::SignaturePresent { .. } => InitError::FormatSignaturePresent {
+            volume_id: volume_id.to_owned(),
+            message,
+        },
+    }
 }
 
 impl Display for FormatFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-/// Describes a non-zero or missing exit status from `mkfs.ext4`, including
-/// trimmed stderr when there is any.
-pub(super) fn format_failure_message(output: &RemoteCommandOutput) -> String {
-    let stderr = output.stderr.trim();
-    match output.exit_code {
-        Some(code) if stderr.is_empty() => format!("mkfs.ext4 exited with status {code}"),
-        Some(code) => format!("mkfs.ext4 exited with status {code}: {stderr}"),
-        None if stderr.is_empty() => String::from("mkfs.ext4 terminated without an exit status"),
-        None => format!("mkfs.ext4 terminated without an exit status: {stderr}"),
+        formatter.write_str(self.message())
     }
 }

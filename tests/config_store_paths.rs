@@ -12,10 +12,11 @@ use std::sync::Arc;
 use anyhow::{Context as _, bail, ensure};
 use cap_std::ambient_authority;
 use config_support::{Workspace, shared_env};
-use mriya::{ConfigStore, ConfigStoreError, ConfigWriter, ScalewayConfig};
+use mriya::{ConfigStore, ConfigWriter, ExpectedPrevious, ScalewayConfig, VolumeConfigError};
 #[cfg(unix)]
 use ortho_config::MapEnv;
 use ortho_config::{ConfigDiscovery, OrthoConfig as _};
+use rstest::rstest;
 
 /// A selected path that is not valid UTF-8 cannot be edited through the
 /// store's UTF-8 filesystem API. The store refuses explicitly instead of
@@ -53,11 +54,11 @@ fn store_refuses_a_non_utf8_selected_path() -> anyhow::Result<()> {
         .build();
     let store = ConfigStore::with_discovery(discovery);
 
-    let Err(err) = store.write_volume_id("volume-123", true) else {
+    let Err(err) = store.write_volume_id("volume-123", true, ExpectedPrevious::Unbound) else {
         bail!("a non-UTF-8 selected path must be refused");
     };
     ensure!(
-        matches!(err, ConfigStoreError::NonUtf8Path),
+        matches!(err, VolumeConfigError::NonUtf8Path),
         "expected NonUtf8Path, got {err:?}"
     );
     let project = read_config(&workspace)?;
@@ -108,11 +109,11 @@ fn store_refuses_a_broken_automatic_config_file() -> anyhow::Result<()> {
     let store = ConfigStore::with_discovery(discovery);
     let before = read_config(&workspace)?;
 
-    let Err(err) = store.write_volume_id("volume-123", false) else {
+    let Err(err) = store.write_volume_id("volume-123", false, ExpectedPrevious::Unbound) else {
         bail!("a broken automatic candidate must be refused");
     };
     ensure!(
-        matches!(err, ConfigStoreError::Selection { .. }),
+        matches!(err, VolumeConfigError::Selection { .. }),
         "expected a discovery error, got {err:?}"
     );
     let after = read_config(&workspace)?;
@@ -154,8 +155,69 @@ fn store_writes_a_utf8_selected_path() -> anyhow::Result<()> {
         .build();
     let store = ConfigStore::with_discovery(discovery);
 
-    let written = store.write_volume_id("volume-123", true)?;
+    let outcome = store.write_volume_id("volume-123", true, ExpectedPrevious::Unbound)?;
 
-    ensure!(written == selected, "store should write the selected file");
+    ensure!(
+        outcome.path() == &selected,
+        "store should write the selected file: {outcome:?}"
+    );
+    Ok(())
+}
+
+/// A read-only lookup follows a symlinked selection outside its directory.
+#[cfg(unix)]
+#[rstest]
+#[case::absolute(true)]
+#[case::parent_relative(false)]
+fn store_reads_a_legacy_id_through_a_symlink_outside_its_directory(
+    #[case] use_absolute: bool,
+) -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+    let config_dir = workspace.root.join("config");
+    let real = workspace.root.join("outside.toml");
+    let config_dir_handle =
+        cap_std::fs_utf8::Dir::open_ambient_dir(&workspace.root, ambient_authority())
+            .context("open fixture root")?;
+    config_dir_handle
+        .create_dir_all("config")
+        .context("create config directory")?;
+    config_dir_handle
+        .write(
+            "outside.toml",
+            "[scaleway]\ndefault_volume_id = \"linked-legacy\"\n",
+        )
+        .context("write real config")?;
+    let link = config_dir.join("mriya.toml");
+    let target = if use_absolute {
+        real.clone()
+    } else {
+        camino::Utf8PathBuf::from("../outside.toml")
+    };
+    std::os::unix::fs::symlink(target.as_std_path(), link.as_std_path())
+        .context("create symlinked config")?;
+    let env: std::sync::Arc<MapEnv> = std::sync::Arc::new(
+        MapEnv::new()
+            .with_var("MRIYA_CONFIG_PATH", link.as_str())
+            .with_current_dir(&workspace.root)
+            .with_var("HOME", workspace.home.as_str()),
+    );
+    let discovery = ConfigDiscovery::builder("mriya")
+        .env_var("MRIYA_CONFIG_PATH")
+        .config_file_name("mriya.toml")
+        .dotfile_name(".mriya.toml")
+        .project_file_name("mriya.toml")
+        .env_source(env)
+        .clear_project_roots()
+        .add_project_root(&workspace.root)
+        .build();
+    let store = ConfigStore::with_discovery(discovery);
+
+    let volume_id = store
+        .current_volume_id()
+        .context("read symlinked configuration")?;
+    ensure!(
+        volume_id.as_deref() == Some("linked-legacy"),
+        "unexpected volume id: {volume_id:?}"
+    );
     Ok(())
 }

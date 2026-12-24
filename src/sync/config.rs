@@ -44,7 +44,7 @@ pub struct SyncConfig {
     /// Remote user to connect as.
     #[ortho_config(default = "root".to_owned())]
     pub ssh_user: String,
-    /// Remote path to receive the repository contents.
+    /// Remote path to receive the repository contents. Must be absolute.
     #[ortho_config(default = DEFAULT_REMOTE_PATH.to_owned())]
     pub remote_path: String,
     /// Whether to force batch mode for SSH to avoid password prompts.
@@ -88,14 +88,21 @@ impl SyncConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`SyncError::InvalidConfig`] when any required field is empty.
+    /// Returns [`SyncError::InvalidConfig`] when any required field is empty,
+    /// [`SyncError::RemotePathNotAbsolute`] when `remote_path` is relative,
+    /// [`SyncError::MountPathNotAbsolute`] when `volume_mount_path` is
+    /// relative, and [`SyncError::MountPathLineBreak`] when
+    /// `volume_mount_path` spans more than one line.
     pub fn validate(&self) -> Result<(), SyncError> {
         Self::require_value(&self.rsync_bin, "rsync_bin")?;
         Self::require_value(&self.ssh_bin, "ssh_bin")?;
         Self::require_value(&self.ssh_user, "ssh_user")?;
         Self::require_value(&self.remote_path, "remote_path")?;
+        Self::require_absolute(&self.remote_path)?;
         Self::require_optional_value(self.ssh_identity_file.as_deref(), "ssh_identity_file")?;
         Self::require_value(&self.volume_mount_path, "volume_mount_path")?;
+        Self::require_absolute_mount_path(&self.volume_mount_path)?;
+        Self::require_single_line(&self.volume_mount_path, "volume_mount_path")?;
         Ok(())
     }
 
@@ -109,6 +116,49 @@ impl SyncConfig {
                 field: field.to_owned(),
             }),
         }
+    }
+
+    /// Rejects a `remote_path` that is not an absolute guest path.
+    ///
+    /// Rsync builds its destination and the cache exclusion from this value,
+    /// so a relative path (including one beginning with `..`) would be resolved
+    /// against the remote login directory instead of the path the cache guard
+    /// compares, letting a workspace bypass the cache protection.
+    fn require_absolute(remote_path: &str) -> Result<(), SyncError> {
+        if remote_path.starts_with('/') {
+            return Ok(());
+        }
+        Err(SyncError::RemotePathNotAbsolute {
+            remote_path: remote_path.to_owned(),
+        })
+    }
+
+    /// Rejects a `volume_mount_path` that is not an absolute guest path.
+    ///
+    /// The cache exclusion and the workspace-inside-cache refusal compare
+    /// guest paths lexically, so a relative mount path would never match an
+    /// absolute workspace and could let rsync's `--delete` remove cache
+    /// entries.
+    fn require_absolute_mount_path(mount_path: &str) -> Result<(), SyncError> {
+        if mount_path.starts_with('/') {
+            return Ok(());
+        }
+        Err(SyncError::MountPathNotAbsolute {
+            mount_path: mount_path.to_owned(),
+        })
+    }
+
+    /// Rejects a value carrying a newline or carriage return.
+    ///
+    /// The cache-device status protocol carries the mount path on one line, so
+    /// either character would truncate every report that names it.
+    fn require_single_line(value: &str, field: &str) -> Result<(), SyncError> {
+        if value.contains(['\n', '\r']) {
+            return Err(SyncError::MountPathLineBreak {
+                field: field.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Loads configuration using defaults, configuration files, and
@@ -160,6 +210,19 @@ pub enum SyncError {
         /// Configuration field that failed validation.
         field: String,
     },
+    /// Raised when the cache mount path spans more than one line.
+    ///
+    /// The cache-device status protocol carries the path on a single line, so
+    /// a newline or carriage return would truncate every report that names it.
+    /// This is distinct from [`SyncError::InvalidConfig`] because the setting
+    /// is present; it is the value that is unusable.
+    #[error(
+        "invalid {field}: the cache mount path must be a single line and must not contain a newline or carriage return"
+    )]
+    MountPathLineBreak {
+        /// Configuration field that failed validation.
+        field: String,
+    },
     /// Raised when a `~/` path needs a `HOME` the environment cannot decode.
     ///
     /// The expansion helper reports the environment failure without a path,
@@ -188,6 +251,75 @@ pub enum SyncError {
         program: String,
         /// Operating system error string.
         message: String,
+    },
+    /// Raised when the remote cache guard refuses to start the workload.
+    ///
+    /// The guard runs before the workload and exits without executing it, so
+    /// its refusal is a setup failure rather than a workload exit status.
+    /// Keeping the two apart means a genuine workload exit 1 remains a
+    /// workload result.
+    #[error("cache setup failed before the workload could start: {message}")]
+    CacheSetup {
+        /// Diagnostic printed by the refusing guard.
+        message: String,
+    },
+    /// Raised when `remote_path` is not an absolute guest path.
+    ///
+    /// Rsync builds its destination and the cache exclusion from this value, so
+    /// a relative path would be resolved against the remote login directory
+    /// instead of the path the cache guard compares.
+    #[error(
+        "remote_path `{remote_path}` must be an absolute guest path such as /home/ubuntu/project"
+    )]
+    RemotePathNotAbsolute {
+        /// Configured remote workspace path.
+        remote_path: String,
+    },
+    /// Raised when `volume_mount_path` is not an absolute guest path.
+    ///
+    /// The cache exclusion compares guest paths lexically, so a relative mount
+    /// path would never match an absolute workspace.
+    #[error("volume_mount_path `{mount_path}` must be an absolute guest path such as /mriya")]
+    MountPathNotAbsolute {
+        /// Configured cache mount path.
+        mount_path: String,
+    },
+    /// Raised when the guest resolves the transfer destination through an
+    /// alias such as a symbolic link.
+    ///
+    /// The cache exclusion compares guest paths lexically. A destination that
+    /// resolves elsewhere could therefore hide the mounted cache from the
+    /// guard and expose its contents to rsync `--delete`.
+    #[error(
+        "remote destination `{remote_path}` resolves through a symlink or alias; refusing to transfer into it"
+    )]
+    WorkspaceAliased {
+        /// Destination path supplied to the transfer.
+        remote_path: String,
+    },
+    /// Raised when the guest resolves the cache mount path through an alias.
+    ///
+    /// A mount path that resolves elsewhere makes the lexical cache exclusion
+    /// protect the wrong path and leaves the real mounted cache exposed.
+    #[error(
+        "cache mount path `{mount_path}` resolves through a symlink or alias; refusing to transfer through it"
+    )]
+    MountAliased {
+        /// Configured cache mount path.
+        mount_path: String,
+    },
+    /// Raised when the workspace destination is at or inside the cache mount.
+    ///
+    /// Rsync runs with `--delete`, so writing the workspace into the mounted
+    /// cache would delete cache entries that are absent from the local source.
+    #[error(
+        "remote_path `{remote_path}` is at or inside the cache mount `{mount_path}`; choose a workspace outside the mounted cache volume"
+    )]
+    WorkspaceInsideCache {
+        /// Configured remote workspace path.
+        remote_path: String,
+        /// Configured cache mount path.
+        mount_path: String,
     },
     /// Raised when a command was killed because the attempt deadline passed.
     ///

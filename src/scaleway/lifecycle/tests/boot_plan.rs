@@ -26,7 +26,7 @@ use crate::{
         CompatibilityDefault,
         ImageStorage,
     },
-    scaleway::{ScalewayBackendError, lifecycle::products::ConstraintSizes},
+    scaleway::{BootVolumeSizeError, ScalewayBackendError, lifecycle::products::ConstraintSizes},
 };
 
 /// Builds a request that names both settings.
@@ -76,11 +76,11 @@ impl Refusal {
     /// [`Refusal::OutOfBounds`] carrying the refused size.
     fn of(error: &ScalewayBackendError) -> Self {
         match error {
-            ScalewayBackendError::BootVolumeSizeOutOfBounds { size_bytes, .. } => {
-                Self::OutOfBounds {
-                    size_bytes: *size_bytes,
-                }
-            }
+            ScalewayBackendError::BootVolumeSize(
+                BootVolumeSizeError::BootVolumeSizeOutOfBounds { size_bytes, .. },
+            ) => Self::OutOfBounds {
+                size_bytes: *size_bytes,
+            },
             ScalewayBackendError::BootVolumeTypeUnavailable { volume_type, .. } => {
                 Self::TypeUnavailable {
                     volume_type: volume_type.clone(),
@@ -176,11 +176,11 @@ fn explicit_size_below_the_image_is_refused() {
     assert!(
         matches!(
             error,
-            ScalewayBackendError::BootVolumeBelowImageSize {
+            ScalewayBackendError::BootVolumeSize(BootVolumeSizeError::BootVolumeBelowImageSize {
                 size_bytes: 8_000_000_000,
                 image_size_bytes: 10_000_000_000,
                 ..
-            }
+            })
         ),
         "{error:?}"
     );

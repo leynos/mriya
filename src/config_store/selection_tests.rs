@@ -6,13 +6,16 @@
 
 use anyhow::{Context as _, bail, ensure};
 use camino::Utf8Path;
+use cap_std::{ambient_authority, fs_utf8::Dir};
 use rstest::rstest;
 use tempfile::TempDir;
 
 use super::{
+    read::path_exists,
     test_support::{ConfigFixture, config_fixture, store_selecting},
     *,
 };
+use crate::{ConfigWriter, ExpectedPrevious};
 
 /// A required selector that names a missing file surfaces the loader error.
 #[rstest]
@@ -66,7 +69,7 @@ fn validate_selected_path_reports_a_vanished_file(
     let fixture = config_fixture?;
     fixture
         .store
-        .write_volume_id("vol-123", true)
+        .write_volume_id("vol-123", true, ExpectedPrevious::Unbound)
         .context("seed the selected file")?;
     let directory = fixture
         .path

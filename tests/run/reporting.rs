@@ -12,13 +12,16 @@ use mriya::{
     RunOrchestrator,
     provisioning::ProvisioningReporter,
     sync::Syncer,
-    test_support::{RecordingReporter, ScriptedRunner},
+    test_support::{RecordingReporter, ReportEvent, ScriptedRunner},
 };
 
 use super::{
     test_doubles::ScriptedBackend,
     test_helpers::{build_run_context, request},
 };
+
+/// Canonical cache identifier: the request validator refuses any other shape.
+const CACHE_ID: &str = "11111111-1111-1111-1111-111111111111";
 
 /// Runs one scenario to completion with a recording reporter installed.
 ///
@@ -31,12 +34,21 @@ fn run_with_reporter(
     let context = build_run_context().expect("the run fixture should build");
     let reporter = RecordingReporter::new();
     let runner = ScriptedRunner::new();
-    // Responses in order: the authenticated readiness probe, the cache mount
-    // (only when a volume is configured), the rsync, and the remote command.
-    // Extra queued responses are harmless.
-    for _ in 0..5 {
+    // The authenticated readiness probe runs before the cache work.
+    runner.push_success();
+    // Responses in order: the verified cache mount (only when a volume is
+    // configured), the cache-directory creation, the guest alias check, the
+    // rsync, the remote command, and the unmount. Extra queued responses are
+    // harmless.
+    runner.push_output(
+        Some(0),
+        "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb PATH=/mriya\n",
+        "",
+    );
+    for _ in 0..4 {
         runner.push_success();
     }
+    runner.push_output(Some(0), "MRIYA_CACHE_STATUS=unmounted PATH=/mriya\n", "");
     let syncer = Syncer::new(context.sync_config.clone(), runner).expect("syncer should build");
     let backend = context.backend.clone();
     if with_boot_record {
@@ -63,7 +75,7 @@ fn run_with_reporter(
 #[test]
 fn run_reports_the_boot_record_and_the_cache_separately() {
     let mut request = request().expect("the base request should build");
-    request.volume_id = Some(String::from("vol-cache"));
+    request.volume_id = Some(String::from(CACHE_ID));
 
     let (reporter, _backend) = run_with_reporter(&request, false);
     let allocations = reporter.allocations();
@@ -75,7 +87,7 @@ fn run_reports_the_boot_record_and_the_cache_separately() {
         None,
         "the scripted backend records no boot volume, so the report must say so"
     );
-    assert_eq!(recorded.cache_volume_id.as_deref(), Some("vol-cache"));
+    assert_eq!(recorded.cache_volume_id.as_deref(), Some(CACHE_ID));
 }
 
 /// A run with no cache volume reports `none` rather than leaving the line out.
@@ -99,7 +111,7 @@ fn run_reports_no_cache_when_none_is_configured() {
 #[test]
 fn run_reports_a_populated_boot_record_separately_from_the_cache() {
     let mut request = request().expect("the base request should build");
-    request.volume_id = Some(String::from("vol-cache"));
+    request.volume_id = Some(String::from(CACHE_ID));
 
     let (reporter, _backend) = run_with_reporter(&request, true);
 
@@ -113,8 +125,51 @@ fn run_reports_a_populated_boot_record_separately_from_the_cache() {
     );
     assert_eq!(
         recorded.cache_volume_id.as_deref(),
-        Some("vol-cache"),
+        Some(CACHE_ID),
         "the cache line must stay the request's own value"
+    );
+}
+
+/// The run reports one guest unmount and whether provider teardown followed.
+#[test]
+fn run_reports_the_guest_unmount_and_provider_teardown() {
+    let mut request = request().expect("the base request should build");
+    request.volume_id = Some(String::from(CACHE_ID));
+
+    let (reporter, _backend) = run_with_reporter(&request, false);
+    let unmount = reporter
+        .events()
+        .into_iter()
+        .find_map(|event| match event {
+            ReportEvent::CacheUnmount(unmount) => Some(unmount),
+            _ => None,
+        })
+        .expect("a cached run must report its guest unmount");
+
+    assert_eq!(unmount.volume_id, CACHE_ID);
+    assert_eq!(unmount.mount_path, "/mriya");
+    assert!(unmount.verified, "the scripted unmount is verified");
+    assert!(
+        unmount.provider_teardown_followed,
+        "provider teardown follows the guest unmount"
+    );
+    assert_eq!(unmount.provider_teardown_succeeded, Some(true));
+}
+
+/// A run without a cache reports no guest unmount event.
+#[test]
+fn run_reports_no_unmount_without_a_cache() {
+    let request = request().expect("the base request should build");
+
+    let (reporter, _backend) = run_with_reporter(&request, false);
+
+    assert!(
+        !reporter
+            .events()
+            .iter()
+            .any(|event| matches!(event, ReportEvent::CacheUnmount(_))),
+        "a no-cache run must not report an unmount: {:?}",
+        reporter.events()
     );
 }
 
