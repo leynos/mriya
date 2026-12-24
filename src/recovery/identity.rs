@@ -259,13 +259,20 @@ mod tests {
         (temp, dir)
     }
 
+    /// Creates the synthetic entry for `pid` with the given start time.
+    fn write_stat(dir: &Dir, pid: u32, start_time: u64) {
+        let pid_dir = pid.to_string();
+        let stat_path = format!("{pid}/stat");
+        dir.create_dir(pid_dir.as_str())
+            .expect("the pid directory must be created");
+        dir.write(stat_path.as_str(), stat_body(pid, start_time))
+            .expect("the stat file must be written");
+    }
+
     #[rstest]
     fn a_matching_start_time_is_alive() {
         let (_temp, dir) = proc_dir();
-        dir.create_dir("42")
-            .expect("the pid directory must be created");
-        dir.write("42/stat", stat_body(42, 700))
-            .expect("the stat file must be written");
+        write_stat(&dir, 42, 700);
 
         assert_eq!(
             liveness_in(&dir, 42, 700).expect("the entry is readable"),
@@ -277,10 +284,7 @@ mod tests {
     #[rstest]
     fn a_different_start_time_has_exited() {
         let (_temp, dir) = proc_dir();
-        dir.create_dir("42")
-            .expect("the pid directory must be created");
-        dir.write("42/stat", stat_body(42, 999))
-            .expect("the stat file must be written");
+        write_stat(&dir, 42, 999);
 
         assert_eq!(
             liveness_in(&dir, 42, 700).expect("a differing start time is readable"),
