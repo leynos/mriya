@@ -1,12 +1,11 @@
-//! Deterministic tests for external reaping and PID reuse before pinning.
+//! Deterministic tests for external reaping before pinning and PID reuse.
 //!
-//! The spawn-time pidfd anchors the original leader. These tests externally
-//! reap that leader, spawn a live replacement in its own process group, and
-//! then attempt to pin the reaped child. The replacement's PID stands in for
-//! the numeric PID that pin acquisition would resolve after reuse. The test
-//! proves the replacement's own spawn-time pidfd still pins it, while the
-//! reaped original and a numeric lookup naming the replacement are both
-//! refused without signalling the replacement or its process group.
+//! The spawn-time pidfd anchors the original leader from creation. These tests
+//! externally reap that leader, spawn a live replacement in its own process
+//! group, and register the reaped original with the replacement's group ID to
+//! simulate that numeric ID being reused. The spawn-time pidfd still pins the
+//! original, so terminating the registration stops the original descendant and
+//! leaves the replacement and its group untouched.
 
 use std::{
     io,
@@ -21,55 +20,66 @@ use tempfile::TempDir;
 
 use super::{terminate::terminate_with, *};
 
-/// External reaping and simulated PID reuse before pin acquisition do not
+/// External reaping before pinning and a reused numeric group ID do not
 /// signal the replacement child or its process group.
 #[cfg(target_os = "linux")]
 #[test]
-fn external_reap_and_pid_reuse_before_pin_do_not_signal_replacement() {
+fn external_reap_before_pin_keeps_the_original_anchor_and_spares_replacement() {
     let original = spawn_and_externally_reap_original();
     let replacement = spawn_replacement();
 
+    let Some(pin) = mriya_process_group::PinnedLeader::pin(&original.child) else {
+        panic!("the spawn-time pidfd still pins the externally reaped original");
+    };
     accept_matching_pin(&replacement.child);
-    refuse_reused_pin(original, &replacement);
+    terminate_reused_registration(original, pin, replacement.child.id());
     assert_replacement_untouched(&replacement);
 
     cleanup_replacement(replacement);
 }
 
+/// A child spawned without `create_pidfd(true)` cannot be pinned, so callers
+/// refuse to signal it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_without_a_spawn_time_pidfd_cannot_be_pinned() {
+    let Ok(mut child) = Command::new("true").process_group(0).spawn() else {
+        panic!("the unpinned probe child should start");
+    };
+
+    assert!(
+        mriya_process_group::PinnedLeader::pin(&child).is_none(),
+        "a child without a spawn-time pidfd must not be pinned"
+    );
+    if let Err(error) = child.wait() {
+        panic!("the unpinned probe child should be reaped: {error}");
+    }
+}
+
 /// The replacement's own spawn-time pidfd still pins its live identity.
 #[cfg(target_os = "linux")]
 fn accept_matching_pin(replacement: &Child) {
-    use mriya_process_group::PinnedLeader;
-
     assert!(
-        PinnedLeader::pin_for_pid(replacement, replacement.id()).is_some(),
+        mriya_process_group::PinnedLeader::pin(replacement).is_some(),
         "the replacement's own spawn-time pidfd still pins it"
     );
 }
 
-/// The externally reaped original is refused for both a numeric lookup and a
-/// lookup naming the replacement, and terminating the unpinned registration
-/// reports a survivor warning without signalling.
+/// Registers the reaped original under the replacement's reused numeric group
+/// ID, then terminates it through its spawn-time pidfd.
 #[cfg(target_os = "linux")]
-fn refuse_reused_pin(original: Child, replacement: &Replacement) {
-    use mriya_process_group::PinnedLeader;
-
-    assert!(
-        PinnedLeader::pin(&original).is_none(),
-        "a reaped child cannot be pinned from its numeric PID"
-    );
-    assert!(
-        PinnedLeader::pin_for_pid(&original, replacement.child.id()).is_none(),
-        "a pidfd naming the replacement must not match the spawn-time pidfd"
-    );
-
+fn terminate_reused_registration(
+    original: Original,
+    pin: mriya_process_group::PinnedLeader,
+    reused_group: u32,
+) {
     let id = NEXT_CHILD_ID.fetch_add(1, Ordering::Relaxed);
     lock_registry().children.push(RegisteredChild {
         id,
         scope: None,
-        child: original,
-        pgid: Some(replacement.child.id()),
-        pin: None,
+        child: original.child,
+        pgid: Some(reused_group),
+        pin: Some(pin),
         exited: false,
         release: LeaderRelease::Held,
         exit_status: None,
@@ -84,16 +94,18 @@ fn refuse_reused_pin(original: Child, replacement: &Replacement) {
         };
         let note = terminate_with(entry, crate::sync::types::process_kill_tree);
         assert!(
-            entry.release.is_lost(),
-            "an unpinned leader must be recorded as lost"
+            entry.terminated,
+            "the pinned registration must be terminated"
+        );
+        assert_eq!(
+            entry.release,
+            LeaderRelease::Reaped,
+            "the externally reaped leader is recorded as reaped"
         );
         note
     };
-    assert!(
-        note.contains("identity could not be verified")
-            && note.contains("a descendant may remain alive"),
-        "{note:?}"
-    );
+    assert!(note.is_empty(), "{note:?}");
+    wait_for_process_gone(original.descendant);
     deregister_child(id);
 }
 
@@ -110,23 +122,49 @@ fn assert_replacement_untouched(replacement: &Replacement) {
     );
 }
 
-/// An original child with a spawn-time pidfd, already externally reaped.
+/// An original child with a spawn-time pidfd, its group descendant, and the
+/// original already externally reaped.
 #[cfg(target_os = "linux")]
-fn spawn_and_externally_reap_original() -> Child {
-    let Ok(original) = Command::new("true")
+struct Original {
+    /// The original leader handle, still holding its spawn-time pidfd.
+    child: Child,
+    /// Background descendant left in the original leader's process group.
+    descendant: u32,
+}
+
+/// Spawns an original leader whose background `sleep` shares its group, waits
+/// for the leader to exit, and has an external reaper collect it.
+#[cfg(target_os = "linux")]
+fn spawn_and_externally_reap_original() -> Original {
+    let Ok(sandbox) = TempDir::new() else {
+        panic!("the original sandbox should be created");
+    };
+    let Ok(dir) = Dir::open_ambient_dir(sandbox.path(), ambient_authority()) else {
+        panic!("the original sandbox should open");
+    };
+    let pid_file = sandbox.path().join("original-descendant.pid");
+    let script = format!(
+        "sleep 30 & echo $! > {pid}; exit 0",
+        pid = escape(pid_file.to_string_lossy())
+    );
+    let Ok(child) = Command::new("sh")
+        .arg("-c")
+        .arg(script)
         .process_group(0)
         .create_pidfd(true)
         .spawn()
     else {
-        panic!("the original child should start");
+        panic!("the original shell should start");
     };
-    let pid = Pid::from_child(&original);
+    let descendant = wait_for_recorded_pid(&dir, "original-descendant.pid");
+    let pid = Pid::from_child(&child);
     wait_for_zombie(pid);
     let Ok(reaped) = waitid(WaitId::Pid(pid), WaitIdOptions::EXITED) else {
         panic!("the external reaper must collect the original child");
     };
     assert!(reaped.is_some(), "the zombie original must be reaped");
-    original
+    assert_process_alive(descendant, "the original descendant must stay alive");
+    Original { child, descendant }
 }
 
 /// A live replacement child leading its own process group with a descendant.
@@ -142,10 +180,10 @@ struct Replacement {
 #[cfg(target_os = "linux")]
 fn spawn_replacement() -> Replacement {
     let Ok(sandbox) = TempDir::new() else {
-        panic!("the sandbox should be created");
+        panic!("the replacement sandbox should be created");
     };
     let Ok(dir) = Dir::open_ambient_dir(sandbox.path(), ambient_authority()) else {
-        panic!("the sandbox should open");
+        panic!("the replacement sandbox should open");
     };
     let pid_file = sandbox.path().join("replacement-descendant.pid");
     let script = format!(
@@ -212,38 +250,42 @@ fn wait_for_recorded_pid(dir: &Dir, name: &str) -> u32 {
     }
 }
 
-/// Stops the replacement's own process group through its test-only pin.
+/// Waits until `pid` can no longer be observed in the process table.
 #[cfg(target_os = "linux")]
-fn cleanup_replacement(mut replacement: Replacement) {
+fn wait_for_process_gone(pid: u32) {
     use std::time::{Duration, Instant};
 
-    use mriya_process_group::PinnedLeader;
-
-    let Some(pin) = PinnedLeader::pin(&replacement.child) else {
-        panic!("the replacement can be pinned");
-    };
-    let Ok(()) = pin.kill_group() else {
-        panic!("cleanup group kill should run");
-    };
-    let Ok(()) = pin.kill_leader() else {
-        panic!("cleanup leader kill should run");
-    };
-    if let Err(error) = replacement.child.wait() {
-        panic!("the replacement leader should be reaped: {error}");
-    }
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        match process_is_alive(replacement.descendant) {
-            Ok(false) => break,
+        match process_is_alive(pid) {
+            Ok(false) => return,
             Ok(true) => {}
             Err(error) => panic!("the liveness probe must run: {error}"),
         }
         assert!(
             Instant::now() < deadline,
-            "the replacement descendant must stop during cleanup"
+            "process {pid} survived the pinned group stop"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Stops the replacement's own process group through its test-only pin.
+#[cfg(target_os = "linux")]
+fn cleanup_replacement(mut replacement: Replacement) {
+    let Some(pin) = mriya_process_group::PinnedLeader::pin(&replacement.child) else {
+        panic!("the replacement can be pinned");
+    };
+    if let Err(error) = pin.kill_group(&replacement.child) {
+        panic!("cleanup group kill should run: {error}");
+    }
+    if let Err(error) = pin.kill_leader() {
+        panic!("cleanup leader kill should run: {error}");
+    }
+    if let Err(error) = replacement.child.wait() {
+        panic!("the replacement leader should be reaped: {error}");
+    }
+    wait_for_process_gone(replacement.descendant);
 }
 
 /// Panics unless `pid` is still present in the process table.

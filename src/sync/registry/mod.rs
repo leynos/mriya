@@ -78,11 +78,11 @@ struct RegisteredChild {
     pgid: Option<GroupId>,
     /// Linux pidfd pinning the original leader, when one could be established.
     ///
-    /// The pin is matched to the child's spawn-time pidfd, so it keeps group
+    /// The pin holds a clone of the child's spawn-time pidfd, so it keeps group
     /// and direct-child signals directed at the original leader even if
     /// another reaper or automatic child reaping collects it. `None` on
-    /// platforms without pidfds or when the identity could not be established;
-    /// signalling is then refused with a survivor warning.
+    /// platforms without pidfds or when the child was not spawned with a
+    /// spawn-time pidfd; signalling is then refused with a survivor warning.
     pin: Option<PinnedLeader>,
     /// Whether the leader's exit has been observed.
     ///
@@ -218,15 +218,46 @@ pub(super) fn complete_registered_child(id: u64) -> String {
 
 /// Reaps an observed leader once its output streams have drained.
 fn reap_exited_child(entry: &mut RegisteredChild) {
-    if entry.release.is_released() {
+    if entry.release.is_released() || !entry.exited {
         return;
     }
-    if !entry.exited {
-        return;
+    if reap_leader(entry) {
+        entry.release = LeaderRelease::Reaped;
     }
+}
+
+/// Reaps the leader, preferring the pinned pidfd when one is held.
+///
+/// Reaping through the pidfd leaves the standard `Child`'s awaited-status cache
+/// unset, so a pinned group signal still works through the spawn-time pidfd
+/// until the registration is dropped.
+fn reap_leader(entry: &mut RegisteredChild) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Some(pin) = entry.pin.as_ref() {
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+
+        return match waitid(WaitId::PidFd(pin.as_fd()), WaitIdOptions::EXITED) {
+            Ok(Some(status)) => {
+                if entry.exit_status.is_none() {
+                    entry.exit_status = Some(wait::waitid_exit_status(status));
+                }
+                true
+            }
+            Ok(None) => false,
+            Err(error) if error == rustix::io::Errno::CHILD => true,
+            Err(_) => reap_with_child(entry),
+        };
+    }
+    reap_with_child(entry)
+}
+
+/// Reaps the leader through the standard child handle.
+fn reap_with_child(entry: &mut RegisteredChild) -> bool {
     if let Ok(status) = entry.child.wait() {
         entry.exit_status = Some(status);
-        entry.release = LeaderRelease::Reaped;
+        true
+    } else {
+        false
     }
 }
 

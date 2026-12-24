@@ -178,14 +178,17 @@ fn install_pinned_probe(probe: PinnedProbe) -> (u64, u32) {
 /// Reaps the zombie leader externally, then stops `id` through its pin.
 #[cfg(target_os = "linux")]
 fn terminate_after_external_reap(id: u64) -> String {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
     let mut registry = lock_registry();
     let Some(entry) = registry.children.iter_mut().find(|entry| entry.id == id) else {
         panic!("the test registration is present");
     };
-    assert!(
-        entry.child.wait().is_ok(),
-        "the external reaper collects the leader"
-    );
+    let pid = Pid::from_child(&entry.child);
+    let Ok(reaped) = waitid(WaitId::Pid(pid), WaitIdOptions::EXITED) else {
+        panic!("the external reaper collects the leader");
+    };
+    assert!(reaped.is_some(), "the external reaper collects the leader");
     let note = terminate_with(entry, crate::sync::types::process_kill_tree);
     assert!(
         entry.terminated,

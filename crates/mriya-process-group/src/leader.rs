@@ -2,17 +2,18 @@
 //!
 //! A numeric PID or process-group ID can be reused once the original leader
 //! has been reaped by another reaper or by automatic child reaping. Linux
-//! pidfds avoid that lookup: a pidfd bound to the leader at spawn keeps
-//! referring to that process, and `pidfd_send_signal` with
-//! `PIDFD_SIGNAL_PROCESS_GROUP` resolves the group from the pinned process
-//! rather than from a numeric ID.
+//! pidfds avoid that lookup: a pidfd created at spawn with `CLONE_PIDFD` names
+//! the original process for its whole life. Both signalling paths use that
+//! spawn-time pidfd, so neither a reused PID nor a reused process-group ID can
+//! redirect them.
 //!
-//! The process-group pin is only accepted when it names the same process as
-//! the spawn-time pidfd. A pidfd opened later from a numeric PID can name a
-//! replacement process if the original was reaped and its PID reused, so the
-//! pidfs inode of both pidfds is compared before the pin is returned. If the
-//! spawn-time pidfd is unavailable or the identities differ,
-//! [`PinnedLeader::pin`] returns `None` and callers must refuse the signal.
+//! [`PinnedLeader::pin`] accepts only a child whose spawn-time pidfd is
+//! available and keeps a clone of it for non-reaping exit observation and
+//! direct-child signalling. [`PinnedLeader::kill_group`] sends the
+//! process-group signal through the same spawn-time pidfd by calling the
+//! pinned child's `send_process_group_signal`. If the spawn-time pidfd is
+//! unavailable, [`PinnedLeader::pin`] returns `None` and callers must refuse
+//! the signal.
 //!
 //! On platforms without pidfds there is no equivalent reservation, so
 //! [`PinnedLeader::pin`] returns `None` and callers must refuse the signal.
@@ -20,22 +21,18 @@
 use std::{fmt, io, process::Child};
 #[cfg(target_os = "linux")]
 use std::{
-    os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, RawFd},
+    os::fd::{AsFd as _, BorrowedFd},
     os::linux::process::PidFd,
 };
 
-/// A leader identity pinned for later signalling.
+/// A leader identity pinned by its spawn-time pidfd for later signalling.
 ///
 /// The value is obtained from the child's spawn-time pidfd and held through
-/// group and direct-child signalling. Dropping it closes the underlying
-/// pidfds.
+/// group and direct-child signalling. Dropping it closes the cloned pidfd.
 pub struct PinnedLeader {
-    /// Linux spawn-time pidfd naming the original leader for exit observation.
+    /// Linux spawn-time pidfd naming the original leader.
     #[cfg(target_os = "linux")]
     anchor: PidFd,
-    /// Linux pidfd used for process-group and direct-child signals.
-    #[cfg(target_os = "linux")]
-    fd: mio_pidfd::PidFd,
 }
 
 impl fmt::Debug for PinnedLeader {
@@ -48,39 +45,24 @@ impl PinnedLeader {
     /// Pins `child`'s leader identity, or reports that it cannot be pinned on
     /// this platform.
     ///
-    /// On Linux the child must have been spawned with a race-free pidfd
-    /// (`CommandExt::create_pidfd(true)`). The pin is accepted only when a
-    /// pidfd opened for the leader's numeric PID names the same process as
-    /// that spawn-time pidfd; this rejects a replacement that reused a reaped
-    /// leader's PID before registration. Without the spawn-time pidfd, or when
-    /// the identities differ, `None` is returned and signalling must be
-    /// refused.
+    /// On Linux the child must have been spawned with a spawn-time pidfd
+    /// (`CommandExt::create_pidfd(true)`). The pin keeps a clone of that
+    /// pidfd, which the kernel bound to the original child at creation, so a
+    /// later reap and numeric PID reuse cannot retarget it. Without the
+    /// spawn-time pidfd, `None` is returned and signalling must be refused.
     #[must_use]
-    pub fn pin(child: &Child) -> Option<Self> { Self::pin_for_pid(child, child.id()) }
-
-    /// Pins `child`'s leader identity when the numeric PID resolves to `pid`.
-    ///
-    /// Production callers pass `child.id()`. Tests pass another live child's
-    /// PID to simulate PID reuse between spawn and pin acquisition: the
-    /// spawn-time pidfd still names `child`, while the pidfd opened for `pid`
-    /// names the replacement, so the inode comparison refuses the pin.
-    #[must_use]
-    pub fn pin_for_pid(child: &Child, pid: u32) -> Option<Self> {
+    pub fn pin(child: &Child) -> Option<Self> {
         #[cfg(target_os = "linux")]
         {
             use std::os::linux::process::ChildExt as _;
 
-            let spawn_pidfd = child.pidfd().ok()?;
-            let anchor = PidFd::from(spawn_pidfd.as_fd().try_clone_to_owned().ok()?);
-            let spawn_inode = pidfd_identity(spawn_pidfd.as_raw_fd()).ok()?;
-            let numeric_pid = i32::try_from(pid).ok()?;
-            let fd = mio_pidfd::PidFd::open(numeric_pid, 0).ok()?;
-            let pin_inode = pidfd_identity(fd.as_raw_fd()).ok()?;
-            (spawn_inode == pin_inode).then_some(Self { anchor, fd })
+            let spawn = child.pidfd().ok()?;
+            let anchor = PidFd::from(spawn.as_fd().try_clone_to_owned().ok()?);
+            Some(Self { anchor })
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (child, pid);
+            let _ = child;
             None
         }
     }
@@ -92,81 +74,75 @@ impl PinnedLeader {
 
     /// Sends `SIGKILL` to every process in the pinned leader's process group.
     ///
-    /// An already-empty group (`ESRCH`) is treated as success: there is no
-    /// descendant left to stop. Any other error is returned so the caller can
-    /// report that the group may have survived.
+    /// `child` must be the child this pin was taken from. The signal goes
+    /// through that child's spawn-time pidfd with
+    /// `PIDFD_SIGNAL_PROCESS_GROUP`, so the kernel resolves the group from the
+    /// original leader rather than a numeric ID. An already-empty group
+    /// (`ESRCH`) is treated as success: there is no descendant left to stop.
+    ///
+    /// # Parameters
+    ///
+    /// - `child`: the child whose spawn-time pidfd this pin keeps.
     ///
     /// # Errors
     ///
     /// Returns the operating-system error from `pidfd_send_signal` except
-    /// `ESRCH`, or [`io::ErrorKind::Unsupported`] on platforms without pidfds.
-    pub fn kill_group(&self) -> io::Result<()> { self.signal(Self::group_signal_flags()) }
+    /// `ESRCH`, or [`io::ErrorKind::Unsupported`] on platforms without pidfds
+    /// or when the child has no spawn-time pidfd.
+    pub fn kill_group(&self, child: &Child) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::{linux::process::ChildExt as _, unix::process::ChildExt as _};
+
+            if child.pidfd().is_err() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "the child has no spawn-time pidfd",
+                ));
+            }
+            map_esrch(child.send_process_group_signal(libc::SIGKILL))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = child;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a pinned leader cannot be signalled on this platform",
+            ))
+        }
+    }
 
     /// Sends `SIGKILL` to the pinned leader itself.
     ///
-    /// A leader that is already gone (`ESRCH`) is treated as success: the
-    /// pidfd cannot have been retargeted to a replacement process.
+    /// The signal goes through the spawn-time pidfd, so a reaped leader's
+    /// numeric PID cannot redirect it to a replacement. An already-gone
+    /// leader (`ESRCH`) is treated as success.
     ///
     /// # Errors
     ///
     /// Returns the operating-system error from `pidfd_send_signal` except
     /// `ESRCH`, or [`io::ErrorKind::Unsupported`] on platforms without pidfds.
-    pub fn kill_leader(&self) -> io::Result<()> { self.signal(0) }
-
-    /// Flag that makes `pidfd_send_signal` resolve the pinned leader's group.
-    #[cfg(target_os = "linux")]
-    const fn group_signal_flags() -> u32 { libc::PIDFD_SIGNAL_PROCESS_GROUP }
-
-    /// Fallback flag value for platforms without pidfds.
-    #[cfg(not(target_os = "linux"))]
-    const fn group_signal_flags() -> u32 { 0 }
-
-    /// Sends `SIGKILL` through the signalling pidfd with `flags`.
-    #[cfg(target_os = "linux")]
-    fn signal(&self, flags: u32) -> io::Result<()> { send_signal(&self.fd, flags) }
-
-    /// Refuses to signal because no pidfd is available on this platform.
-    #[cfg(not(target_os = "linux"))]
-    fn signal(&self, _flags: u32) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "a pinned leader cannot be signalled on this platform",
-        ))
+    pub fn kill_leader(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            map_esrch(self.anchor.kill())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a pinned leader cannot be signalled on this platform",
+            ))
+        }
     }
 }
 
-/// Sends `SIGKILL` through `fd` with `flags`, treating `ESRCH` as success.
+/// Treats `ESRCH` as success: the pinned leader or its group is already gone.
 #[cfg(target_os = "linux")]
-fn send_signal(fd: &mio_pidfd::PidFd, flags: u32) -> io::Result<()> {
-    match fd.send_signal(libc::SIGKILL, None, flags) {
+fn map_esrch(result: io::Result<()>) -> io::Result<()> {
+    match result {
         Ok(()) => Ok(()),
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
         Err(error) => Err(error),
     }
-}
-
-/// Reads the pidfs mount and inode identifying the process named by `raw_fd`.
-///
-/// Two pidfds for the same original process report the same mount and inode
-/// even after that process is reaped, while a replacement that reused its
-/// numeric PID receives a different inode. The spawn-time pidfd stays open
-/// for the comparison, so the original inode cannot be recycled while this
-/// check runs.
-#[cfg(target_os = "linux")]
-fn pidfd_identity(raw_fd: RawFd) -> io::Result<(u64, u64)> {
-    use cap_std::{ambient_authority, fs::Dir};
-
-    let fdinfo = Dir::open_ambient_dir("/proc/self/fdinfo", ambient_authority())?;
-    let contents = fdinfo.read_to_string(raw_fd.to_string())?;
-    let field = |name: &str| {
-        contents.lines().find_map(|line| {
-            line.strip_prefix(name)
-                .and_then(|value| value.trim().parse::<u64>().ok())
-        })
-    };
-    let mount = field("mnt_id:")
-        .ok_or_else(|| io::Error::other("pidfd fdinfo did not report a mount id"))?;
-    let inode =
-        field("ino:").ok_or_else(|| io::Error::other("pidfd fdinfo did not report an inode"))?;
-    Ok((mount, inode))
 }

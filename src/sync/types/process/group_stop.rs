@@ -105,7 +105,7 @@ pub(in crate::sync) fn stop_tree(
     let Some(pinned) = pin else {
         return stop_unpinned_with_group(child, group);
     };
-    stop_pinned_tree(child, group, pinned, |requested, _pin| {
+    stop_pinned_tree(child, group, pinned, |_child, requested, _pin| {
         stop_injected_group(requested, signal)
     })
 }
@@ -119,9 +119,9 @@ fn stop_pinned_tree(
     child: &mut Child,
     group: Option<u32>,
     pin: &PinnedLeader,
-    group_signal: impl FnOnce(Option<u32>, &PinnedLeader) -> String,
+    group_signal: impl FnOnce(&Child, Option<u32>, &PinnedLeader) -> String,
 ) -> StopOutcome {
-    let group_note = group_signal(group, pin);
+    let group_note = group_signal(child, group, pin);
     let direct = stop_pinned_leader(child, pin);
     StopOutcome {
         note: combine_notes(group_note, direct.note),
@@ -176,16 +176,16 @@ fn stop_injected_group(
     }
 }
 
-/// Stops the pinned leader's process group through its pidfd.
+/// Stops the pinned leader's process group through its spawn-time pidfd.
 #[cfg(unix)]
-fn stop_pinned_group(group: Option<u32>, pin: &PinnedLeader) -> String {
+fn stop_pinned_group(child: &Child, group: Option<u32>, pin: &PinnedLeader) -> String {
     let Some(requested) = group else {
         return String::new();
     };
     if SignallableGroup::new(requested).is_none() {
         return refusal_note(requested);
     }
-    match pin.kill_group() {
+    match pin.kill_group(child) {
         Ok(()) => String::new(),
         Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
             String::from(GROUP_PIN_UNSUPPORTED_WARNING)

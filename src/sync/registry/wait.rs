@@ -214,7 +214,7 @@ fn observe_exit(child: &mut Child, pin: Option<&PinnedLeader>) -> io::Result<Opt
         target_os = "wasi"
     ))
 ))]
-fn waitid_exit_status(status: rustix::process::WaitIdStatus) -> ExitStatus {
+pub(super) fn waitid_exit_status(status: rustix::process::WaitIdStatus) -> ExitStatus {
     use std::os::unix::process::ExitStatusExt as _;
 
     let raw = status.exit_status().map_or_else(
