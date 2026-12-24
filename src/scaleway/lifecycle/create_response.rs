@@ -16,6 +16,7 @@ use crate::{
     ownership::{AllocationScope, AllocationTag, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::lifecycle::{
         create::{CreateServerResponse, CreatedServer},
+        create_recovery::recovered_server,
         models::Presence,
         records::{persist_recovered_server, record_created_root},
         recovered_root::recover_root,
@@ -86,54 +87,6 @@ pub(in crate::scaleway) struct CreateRecovery<'a> {
     pub(in crate::scaleway) ledger: &'a ResourceLedger,
 }
 
-/// Rebuilds as much of an unreadable server as the body still exposes.
-///
-/// The full model failed to decode, but a body that is valid JSON may still
-/// carry a public address and a volume map whose entries the recording path
-/// understands. A truncated body yields only the identifier: there is nothing
-/// else this client can honestly claim the provider reported.
-fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
-    let fallback = CreatedServer {
-        id: id.to_owned(),
-        zone: String::new(),
-        project: String::new(),
-        state: String::new(),
-        allowed_actions: Vec::new(),
-        public_ip: None,
-        public_ips: Vec::new(),
-        volumes: None,
-        from_create_response: true,
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return fallback;
-    };
-    let Some(server) = value.get("server").and_then(serde_json::Value::as_object) else {
-        return fallback;
-    };
-    CreatedServer {
-        id: id.to_owned(),
-        zone: String::new(),
-        project: String::new(),
-        state: server
-            .get("state")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        allowed_actions: Vec::new(),
-        public_ip: server
-            .get("public_ip")
-            .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
-        public_ips: server
-            .get("public_ips")
-            .and_then(|raw| serde_json::from_value(raw.clone()).ok())
-            .unwrap_or_default(),
-        volumes: server
-            .get("volumes")
-            .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
-        from_create_response: true,
-    }
-}
-
 impl ScalewayBackend {
     /// Records a recovered server and rolls its allocation back.
     ///
@@ -141,14 +94,16 @@ impl ScalewayBackend {
     /// is recorded durably before any delete: a rollback that fails then still
     /// leaves recovery an identifier to act on. The delete is followed by an
     /// identity-checked presence read, and only a confirmed absence settles
-    /// the outcome.
+    /// the outcome. When a public-address entry could not be accounted for,
+    /// the server is retained and the outcome stays unresolved so its route
+    /// remains available to recovery.
     ///
     /// # Returns
     ///
     /// [`ScalewayBackendError::UnreadableCreateResponse`] when the server was
     /// recorded and its absence verified, or
-    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] when recording or
-    /// verification could not settle it.
+    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] when recording,
+    /// public-address recovery, or verification could not settle it.
     ///
     /// For example, a readable body with an unreadable sibling field yields an
     /// error naming the identifier and the decoding reason.
@@ -162,6 +117,16 @@ impl ScalewayBackend {
             Ok(recorded) => recorded,
             Err(error) => return error,
         };
+        if server.public_ips_unaccounted {
+            return recovered_unknown(
+                recovery.ledger,
+                &zone,
+                format!(
+                    "{message}; the response listed a public address that could not be \
+                     accounted for, so server {id} was left unresolved"
+                ),
+            );
+        }
 
         let resource = ResourceRef::server(&id, &zone);
         if let Err(error) = self.delete_server(&resource).await

@@ -123,6 +123,7 @@ proptest! {
             public_ips: Vec::new(),
             volumes: Some(volumes),
             from_create_response: false,
+            public_ips_unaccounted: false,
         };
 
         let selected = server

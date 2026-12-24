@@ -137,11 +137,15 @@ See the [roadmap](docs/roadmap.md) for the phased plan behind each item, and the
 
 Cleanup works from the run's ownership ledger, not from a single handle, so a
 failure after the create request normally leaves the server and any reported
-root recorded for teardown. The identifier of a root that no create response
-reported cannot always be recovered; in that case cleanup keeps the server and
-the unproven-root marker in the journal instead of deleting the server. It
-powers that retained server off without deleting it and reports its identifier
-and zone as residual. Once an operator verifies the root identifier or confirms
+root recorded for teardown. An unreadable create response recovers each
+public-address entry independently, so one malformed entry cannot discard a
+sibling identifier; an entry with no usable identifier keeps the server and
+leaves the allocation unresolved, because it may name an address whose release
+cannot be tracked. The identifier of a root that no create response reported
+cannot always be recovered; in that case cleanup keeps the server and the
+unproven-root marker in the journal instead of deleting the server. It powers
+that retained server off without deleting it and reports its identifier and
+zone as residual. Once an operator verifies the root identifier or confirms
 that the unproven root was removed,
 `mriya recover --resolve-unproven-root TAG=VOLUME_ID|TAG=removed` records the
 resolution and lets recovery delete the owned resources and settle the journal.
@@ -150,7 +154,9 @@ servers, volumes, and addresses through the API that owns each one, and
 confirms every absence with an identity-checked listing. Its postconditions are
 asserted against a loopback provider API; the opt-in live inventory suite
 compares provider listings before and after a run but has no recorded executed
-result in this repository.
+result in this repository. Its cache scenarios create and remove that cache
+outside their inventory snapshots, and it has no deliberate live
+readiness-failure injection.
 
 The remaining gaps are live verification rather than missing code:
 

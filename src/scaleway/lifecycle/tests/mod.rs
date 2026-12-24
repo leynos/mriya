@@ -103,6 +103,7 @@ mod create_flow_recovery;
 
 mod create_flow_settlement;
 mod create_reconcile_root;
+mod create_recovery_ips;
 
 mod create_root_cancel;
 

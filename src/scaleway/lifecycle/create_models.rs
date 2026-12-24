@@ -79,6 +79,14 @@ pub(in crate::scaleway) struct CreatedServer {
     /// conservative and only the create-response decoder opts in.
     #[serde(skip)]
     pub(in crate::scaleway) from_create_response: bool,
+    /// Whether recovering an unreadable body found a public-address entry it
+    /// could not account for.
+    ///
+    /// A list entry that fails to decode and has no usable identifier may
+    /// still name an allocation, so cleanup keeps the server and leaves the
+    /// outcome unresolved instead of deleting the only route to that address.
+    #[serde(skip)]
+    pub(in crate::scaleway) public_ips_unaccounted: bool,
 }
 
 /// The public address object the provider nests under `public_ip`.

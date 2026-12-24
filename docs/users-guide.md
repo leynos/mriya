@@ -1062,10 +1062,15 @@ that retained server off without deleting it and reports its identifier and
 zone as residual. After an operator verifies the root or removes it,
 `--resolve-unproven-root` (described under
 [the recovery journal](#the-recovery-journal-and-mriya-recover)) records the
-resolution so cleanup can delete the owned resources and settle the journal.
-Cleanup runs on every resolved exit — success, a failed step, and cancellation
-— and a failure is reported with the resource identifiers that may remain, the
-remote command's status when one ran, and the journal path.
+resolution so cleanup can delete the owned resources and settle the journal. An
+unreadable create response recovers its public-address entries independently: a
+well-formed entry or one with a usable identifier is recorded before rollback
+so a surviving address can be released, while an entry with no usable
+identifier keeps the server and leaves the allocation unresolved instead of
+deleting the route to an address the journal cannot name. Cleanup runs on every
+resolved exit — success, a failed step, and cancellation — and a failure is
+reported with the resource identifiers that may remain, the remote command's
+status when one ran, and the journal path.
 
 #### Configure a retained cache volume
 
