@@ -279,7 +279,16 @@ impl ResourceLedger {
         state.root_unproven = restored.root_unproven;
         state.public_addresses_unaccounted = restored.public_addresses_unaccounted
             || !restored.unaccounted_public_addresses.is_empty();
-        state.unaccounted_public_addresses = restored.unaccounted_public_addresses;
+        state.unaccounted_public_addresses = if restored.public_addresses_unaccounted
+            && restored.unaccounted_public_addresses.is_empty()
+        {
+            // A journal written before per-address entries were recorded
+            // carries only the guard. Its single flag could stand for several
+            // addresses, so it is kept unresolved as an unknown count.
+            vec![UnaccountedPublicAddress::UnknownCount]
+        } else {
+            restored.unaccounted_public_addresses
+        };
         self.persist_state(&mut state)
     }
 

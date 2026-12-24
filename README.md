@@ -144,12 +144,15 @@ allocation type keeps the server and leaves the allocation unresolved, with
 every such entry persisted in the journal before any await so later reads or
 rollback cannot erase it, because it may name an address whose release cannot
 be tracked. The guard clears only after every recorded address is resolved, and
-an address whose ownership remains unproven stays borrowed. The identifier of a
-root that no create response reported cannot always be recovered; in that case
-cleanup keeps the server and the unproven-root marker in the journal instead of
-deleting the server. It powers that retained server off without deleting it and
-reports its identifier and zone as residual. Once an operator verifies the root
-identifier or confirms that the unproven root was removed,
+an address whose ownership remains unproven stays borrowed. A malformed address
+field or a journal whose guard predates per-address entries leaves the number
+of addresses unknown, so those guards clear only after the operator confirms
+removal. The identifier of a root that no create response reported cannot
+always be recovered; in that case cleanup keeps the server and the
+unproven-root marker in the journal instead of deleting the server. It powers
+that retained server off without deleting it and reports its identifier and
+zone as residual. Once an operator verifies the root identifier or confirms
+that the unproven root was removed,
 `mriya recover --resolve-unproven-root TAG=VOLUME_ID|TAG=removed` records the
 resolution and lets recovery delete the owned resources and settle the journal.
 Likewise, after an operator verifies an owned dynamic address or confirms the

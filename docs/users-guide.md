@@ -1073,13 +1073,15 @@ and sets the same guard; a decoded response with a missing, null, or blank
 identifier or an absent type sets it through the ordinary decode path. Every
 unaccounted address is recorded in that snapshot, and the guard clears only
 after each one is resolved; an address whose ownership remains unproven stays
-borrowed, even if a later server read reports it as dynamic. The guard is
-written into the journal in the same snapshot as the server and reported root
-before any wait, so a later read that omits the address, a failed-create
-rollback, or a replayed journal cannot delete the server while an address
-remains unaccounted. Cleanup powers that server off and reports it as residual.
-After an operator verifies an owned dynamic address for each unaccounted entry,
-or confirms the unaccounted addresses were removed,
+borrowed, even if a later server read reports it as dynamic. A malformed
+address field, or a journal whose guard predates per-address entries, leaves
+the number of addresses unknown; that guard clears only after the operator
+confirms removal. The guard is written into the journal in the same snapshot as
+the server and reported root before any wait, so a later read that omits the
+address, a failed-create rollback, or a replayed journal cannot delete the
+server while an address remains unaccounted. Cleanup powers that server off and
+reports it as residual. After an operator verifies an owned dynamic address for
+each unaccounted entry, or confirms the unaccounted addresses were removed,
 `--resolve-unaccounted-address` (described under
 [the recovery journal](#the-recovery-journal-and-mriya-recover)) records the
 resolution so recovery can release the addresses and settle the journal once
@@ -1185,13 +1187,16 @@ recovery records it as an owned address for cleanup to release while the server
 is deleted. A create response can report more than one unaccounted address, so
 repeat `TAG=IP_ID` once per recorded address for the same tag. The guard clears
 only after the last entry is resolved, and any entry still unresolved stays
-borrowed. `TAG=removed` confirms that all the unaccounted addresses for that
-tag and their server were removed; recovery records no replacement identifier
-and releases only the addresses the journal already recorded. Neither form
-infers ownership from the server's current attachment map. Repeat
-`--resolve-unaccounted-address` for additional journals; a `TAG=removed` value
-cannot be combined with another value for the same tag, and cannot be repeated
-for that tag.
+borrowed. `TAG=IP_ID` cannot resolve a journal whose number of unaccounted
+addresses is unknown, such as one written before per-address entries were
+recorded or one whose create response carried a malformed address field;
+confirm the outcome with `TAG=removed` instead. `TAG=removed` confirms that all
+the unaccounted addresses for that tag and their server were removed; recovery
+records no replacement identifier and releases only the addresses the journal
+already recorded. Neither form infers ownership from the server's current
+attachment map. Repeat `--resolve-unaccounted-address` for additional journals;
+a `TAG=removed` value cannot be combined with another value for the same tag,
+and cannot be repeated for that tag.
 
 Current recoveries keep their exclusive claim at `.<journal>.claim` and publish
 a migration fence at the older `.<journal>.lock` path. The fence is valid JSON

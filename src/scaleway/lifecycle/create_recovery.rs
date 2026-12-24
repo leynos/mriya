@@ -128,7 +128,9 @@ fn recover_address_list(
         return (Vec::new(), Vec::new());
     };
     let Some(entries) = raw.as_array() else {
-        return (Vec::new(), vec![UnaccountedPublicAddress::unidentified()]);
+        // A non-array field cannot establish how many addresses it reports,
+        // so the count stays unknown until an operator confirms removal.
+        return (Vec::new(), vec![UnaccountedPublicAddress::unknown_count()]);
     };
     let mut list = Vec::new();
     let mut unaccounted = Vec::new();

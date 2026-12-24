@@ -13,8 +13,8 @@
 //!   unresolved.
 //! - [`ResourceLedger::unaccounted_public_addresses`] returns the recorded entries.
 //! - [`ResourceLedger::resolve_unaccounted_public_address`] records an operator-verified owned
-//!   dynamic address, removes it from the unresolved set, and clears the guard only after the last
-//!   entry is resolved.
+//!   dynamic address, removes that entry from the unresolved set, and clears the guard only after
+//!   the last entry is resolved. An address whose count is unknown cannot be resolved this way.
 //! - [`ResourceLedger::settle_unaccounted_public_addresses_removed`] clears every entry and the
 //!   guard after the operator confirms the addresses and their server were removed.
 
@@ -31,12 +31,12 @@ impl ResourceLedger {
     /// Marks that a create response reported a public address which could not
     /// be accounted for, and persists that fact.
     ///
-    /// A guard set without recorded entries is treated as one unresolved
-    /// address whose identifier is unknown. The flag survives a restart
-    /// because it is part of the journal record: immediate cleanup and `mriya
-    /// recover` must keep an owned server undeleted while this is set. The
-    /// in-memory flag is still set when the write fails, so this process keeps
-    /// the same protection.
+    /// A guard set without recorded entries gains one unknown-count entry,
+    /// because the number of addresses it stands for cannot be established.
+    /// The flag survives a restart because it is part of the journal record:
+    /// immediate cleanup and `mriya recover` must keep an owned server
+    /// undeleted while this is set. The in-memory flag is still set when the
+    /// write fails, so this process keeps the same protection.
     ///
     /// # Errors
     ///
@@ -54,6 +54,11 @@ impl ResourceLedger {
     pub fn mark_public_addresses_unaccounted(&self) -> Result<(), LedgerPersistError> {
         let mut state = self.lock();
         state.public_addresses_unaccounted = true;
+        if state.unaccounted_public_addresses.is_empty() {
+            state
+                .unaccounted_public_addresses
+                .push(UnaccountedPublicAddress::UnknownCount);
+        }
         self.persist_state(&mut state)
     }
 
@@ -67,9 +72,8 @@ impl ResourceLedger {
     /// Returns every public address the create response reported that has not
     /// yet been resolved.
     ///
-    /// A guard set without recorded entries returns an empty list; callers
-    /// that need to know whether anything remains unresolved use
-    /// [`ResourceLedger::has_unaccounted_public_addresses`].
+    /// An unknown-count entry appears when the number of reported addresses
+    /// could not be established.
     #[must_use]
     pub fn unaccounted_public_addresses(&self) -> Vec<UnaccountedPublicAddress> {
         self.lock().unaccounted_public_addresses.clone()
@@ -81,11 +85,12 @@ impl ResourceLedger {
     /// The guard clears only when no unaccounted entry remains; until then the
     /// unknown-outcome flag stays set and every other unresolved address keeps
     /// its existing disposition, so cleanup cannot delete an address whose
-    /// ownership is unproven or release its server. A journal whose guard was
-    /// set without recorded entries represents one unresolved address, so one
-    /// verified identifier resolves it. If the identifier was already recorded
-    /// as an owned dynamic address, applying the same resolution again is
-    /// idempotent, which makes a rerun after a partial replay safe.
+    /// ownership is unproven or release its server. An entry whose count is
+    /// unknown represents one or more addresses, so a single identifier cannot
+    /// resolve it; the operator must confirm removal with `TAG=removed`. If the
+    /// identifier was already recorded as an owned dynamic address, applying
+    /// the same resolution again is idempotent, which makes a rerun after a
+    /// partial replay safe.
     ///
     /// # Parameters
     ///
@@ -96,7 +101,8 @@ impl ResourceLedger {
     ///
     /// Returns [`LedgerPersistError`] when `address_id` is blank, the journal
     /// does not carry the public-address guard, the identifier is not one of
-    /// the recorded unaccounted addresses, or the updated snapshot cannot be
+    /// the recorded unaccounted addresses, the journal records an unknown
+    /// number of unaccounted addresses, or the updated snapshot cannot be
     /// written. On a write failure the in-memory change still stands for this
     /// process.
     ///
@@ -128,19 +134,6 @@ impl ResourceLedger {
             ));
         }
         let zone = state.scope.zone.clone();
-        if state.unaccounted_public_addresses.is_empty() {
-            // A guard without recorded entries is one unresolved address whose
-            // identifier was unknown, so a single verified identifier settles
-            // it. This keeps journals written before the entry list existed
-            // resolvable.
-            state.upsert(
-                ResourceRef::public_ip(trimmed, zone, true),
-                Disposition::Owned,
-            );
-            state.public_addresses_unaccounted = false;
-            state.outcome_unknown = false;
-            return self.persist_state(&mut state);
-        }
         let listed = state
             .unaccounted_public_addresses
             .iter()
@@ -154,10 +147,19 @@ impl ResourceLedger {
                 Disposition::Owned,
             );
         } else if !is_owned_dynamic_ip(&state.entries, trimmed) {
+            let has_unknown_count = state
+                .unaccounted_public_addresses
+                .contains(&UnaccountedPublicAddress::UnknownCount);
+            if has_unknown_count {
+                return Err(LedgerPersistError::new(format!(
+                    "the journal records an unknown number of unaccounted public addresses, so \
+                     {trimmed} cannot resolve them; confirm removal with TAG=removed"
+                )));
+            }
             let Some(position) = state
                 .unaccounted_public_addresses
                 .iter()
-                .position(|entry| entry.id().is_none())
+                .position(|entry| *entry == UnaccountedPublicAddress::Unidentified)
             else {
                 return Err(LedgerPersistError::new(format!(
                     "the journal does not list {trimmed} as an unaccounted public address"

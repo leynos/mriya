@@ -197,8 +197,13 @@ impl Model {
         self.root_unproven = restored.root_unproven;
         self.public_addresses_unaccounted = restored.public_addresses_unaccounted
             || !restored.unaccounted_public_addresses.is_empty();
-        self.unaccounted_public_addresses
-            .clone_from(&restored.unaccounted_public_addresses);
+        self.unaccounted_public_addresses = if restored.public_addresses_unaccounted
+            && restored.unaccounted_public_addresses.is_empty()
+        {
+            vec![UnaccountedPublicAddress::unknown_count()]
+        } else {
+            restored.unaccounted_public_addresses.clone()
+        };
     }
 
     /// Records that the sink accepted the current in-memory snapshot.

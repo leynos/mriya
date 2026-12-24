@@ -6,9 +6,12 @@
 //! This module owns the two explicit, tag-addressed inputs: a public address
 //! identifier the operator verified as owned and dynamic, repeated once per
 //! address, or a single assertion that all the unaccounted addresses and their
-//! server were removed. It never infers ownership from a later server
-//! attachment map, because the guard exists precisely when an address could
-//! not be matched to the create response.
+//! server were removed. A journal whose number of unaccounted addresses is
+//! unknown, such as one written before per-address entries were recorded,
+//! cannot be cleared by identifiers and needs the removal assertion. It never
+//! infers ownership from a later server attachment map, because the guard
+//! exists precisely when an address could not be matched to the create
+//! response.
 
 use mriya::{
     AllocationTag,

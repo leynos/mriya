@@ -159,7 +159,7 @@ pub(super) fn observed(cleanup: &CapturingCleanup) -> Observed {
 }
 
 #[tokio::test]
-async fn a_verified_address_is_recorded_owned_and_clears_the_guard() {
+async fn a_guard_only_journal_refuses_one_identifier_and_keeps_the_guard() {
     let temp = TempDir::new().expect("a temporary directory must be created");
     let store = journal_store(&temp);
     let (tag, path) = write_guarded_journal(&store);
@@ -171,22 +171,32 @@ async fn a_verified_address_is_recorded_owned_and_clears_the_guard() {
 
     let step = replay_with(&store, &cleanup, &path, &resolutions).await;
 
-    assert!(
-        matches!(step, ReplayStep::Settled),
-        "a resolved journal must settle"
-    );
-    assert!(!path.exists(), "a resolved journal must be removed");
-    assert_eq!(
-        observed(&cleanup),
-        Observed {
-            unaccounted: false,
-            unknown: false,
-            orphan: Some(Disposition::Owned),
-            orphan_dynamic: Some(true),
-            second: None,
-            second_dynamic: None,
-            remaining: Vec::new(),
+    match &step {
+        ReplayStep::Kept(reason) => assert!(
+            reason.contains("unknown"),
+            "a guard-only journal cannot be settled by one identifier: {reason}"
+        ),
+        ReplayStep::Settled | ReplayStep::Skipped | ReplayStep::Interrupted(_) => {
+            panic!("an unknown address count must keep the journal for this pass")
         }
+    }
+    assert!(
+        path.exists(),
+        "the journal must remain while the address count is unknown"
+    );
+    assert!(
+        cleanup
+            .observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none(),
+        "cleanup must not run when the resolution is refused"
+    );
+    let record = store.load(&path).expect("the kept journal still loads");
+    assert_eq!(
+        record.into_snapshot().unaccounted_public_addresses,
+        vec![UnaccountedPublicAddress::unknown_count()],
+        "the guard-only journal must keep the unknown count, not assume one address"
     );
 }
 
@@ -246,7 +256,7 @@ async fn without_a_resolution_cleanup_still_sees_the_guard() {
             orphan_dynamic: None,
             second: None,
             second_dynamic: None,
-            remaining: Vec::new(),
+            remaining: vec![UnaccountedPublicAddress::unknown_count()],
         },
         "without an operator resolution the guard must reach cleanup intact"
     );

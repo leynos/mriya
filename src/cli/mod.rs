@@ -97,9 +97,10 @@ pub(crate) struct RecoverCommand {
     ///
     /// `TAG=IP_ID` records an operator-verified owned dynamic public address;
     /// repeat it once per unaccounted address for the same tag, or for several
-    /// journals. `TAG=removed` clears every unaccounted address for that tag
-    /// after the operator confirms they and their server were removed; it
-    /// cannot be combined with an identifier for the same tag or repeated.
+    /// journals. It cannot resolve a journal whose number of unaccounted
+    /// addresses is unknown. `TAG=removed` clears every unaccounted address for
+    /// that tag after the operator confirms they and their server were removed;
+    /// it cannot be combined with an identifier for the same tag or repeated.
     /// Without a resolution, recovery leaves the server retained.
     #[arg(
         long = "resolve-unaccounted-address",

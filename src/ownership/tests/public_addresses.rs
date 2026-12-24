@@ -14,9 +14,11 @@ use crate::ownership::{
     AllocationScope,
     CreateGuards,
     Disposition,
+    LedgerSnapshot,
     ResourceKind,
     ResourceLedger,
     ResourceRef,
+    UnaccountedPublicAddress,
 };
 
 /// Writes an owned server and the legacy guard-only marker into `ledger`.
@@ -44,13 +46,6 @@ fn latest(sink: &RecordingSink) -> crate::ownership::LedgerSnapshot {
         .last()
         .cloned()
         .expect("at least one snapshot was persisted")
-}
-
-/// Returns the disposition recorded for `id`.
-fn disposition(ledger: &ResourceLedger, id: &str) -> Option<Disposition> {
-    ledger
-        .find(ResourceKind::PublicIp, id)
-        .map(|entry| entry.disposition)
 }
 
 #[rstest]
@@ -95,34 +90,64 @@ fn a_failed_guard_write_keeps_the_in_memory_guard(scope: AllocationScope) {
 }
 
 #[rstest]
-fn a_legacy_guard_without_entries_resolves_in_one_pass(scope: AllocationScope) {
+fn a_legacy_guard_without_entries_is_an_unknown_count(scope: AllocationScope) {
+    let sink = Arc::new(RecordingSink::default());
+    let ledger = ResourceLedger::with_sink(scope.clone(), sink.clone());
+    mark_legacy_guard(&ledger);
+    let snapshot = LedgerSnapshot {
+        allocation: ledger.tag(),
+        scope: ledger.scope(),
+        entries: ledger.entries(),
+        outcome_unknown: true,
+        pending_create: None,
+        format_pending: false,
+        format_pending_volume: None,
+        reported_root_id: None,
+        attachment_uncertain: None,
+        root_unproven: false,
+        public_addresses_unaccounted: true,
+        unaccounted_public_addresses: Vec::new(),
+    };
+
+    let restored = ResourceLedger::in_memory(scope);
+    restored
+        .restore_snapshot(snapshot)
+        .expect("the in-memory ledger persists");
+
+    assert_eq!(
+        restored.unaccounted_public_addresses(),
+        vec![UnaccountedPublicAddress::unknown_count()],
+        "a guard without entries must not assume exactly one address"
+    );
+    let error = restored
+        .resolve_unaccounted_public_address("ip-orphan")
+        .expect_err("one identifier cannot account for an unknown number of addresses");
+    assert!(error.message.contains("unknown number"), "{error}");
+    assert!(restored.has_unaccounted_public_addresses());
+    assert!(restored.has_unknown_outcome());
+    assert_eq!(
+        ledger.unaccounted_public_addresses(),
+        vec![UnaccountedPublicAddress::unknown_count()]
+    );
+    assert!(latest(&sink).public_addresses_unaccounted);
+}
+
+#[rstest]
+fn a_legacy_guard_settles_after_confirmed_removal(scope: AllocationScope) {
     let sink = Arc::new(RecordingSink::default());
     let ledger = ResourceLedger::with_sink(scope, sink.clone());
     mark_legacy_guard(&ledger);
 
     ledger
-        .resolve_unaccounted_public_address("ip-orphan")
-        .expect("the verified address is recorded");
+        .settle_unaccounted_public_addresses_removed()
+        .expect("the operator confirmed removal");
 
-    assert_eq!(disposition(&ledger, "ip-orphan"), Some(Disposition::Owned));
-    assert_eq!(
-        ledger
-            .find(ResourceKind::PublicIp, "ip-orphan")
-            .and_then(|entry| entry.resource.ip_dynamic()),
-        Some(true)
-    );
+    assert_eq!(ledger.unaccounted_public_addresses(), Vec::new());
     assert!(!ledger.has_unaccounted_public_addresses());
     assert!(!ledger.has_unknown_outcome());
     let snapshot = latest(&sink);
     assert!(!snapshot.public_addresses_unaccounted);
-    assert!(!snapshot.outcome_unknown);
-    assert!(
-        snapshot
-            .entries
-            .iter()
-            .any(|item| item.resource.matches(ResourceKind::PublicIp, "ip-orphan")),
-        "the verified address must persist with the settled snapshot"
-    );
+    assert_eq!(snapshot.unaccounted_public_addresses, Vec::new());
 }
 
 #[rstest]

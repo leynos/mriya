@@ -932,7 +932,11 @@ distinct boundary, and each publishes only what its parent needs:
   and clears `public_addresses_unaccounted` and `outcome_unknown` only after
   the last entry is resolved, while
   `settle_unaccounted_public_addresses_removed` clears every entry and both
-  flags after confirmed removal. Unresolved entries keep their borrowed
+  flags after confirmed removal. An `UnaccountedPublicAddress::UnknownCount`
+  entry records a guard-only journal or a malformed create field whose address
+  count cannot be established; restoring such a snapshot normalizes the empty
+  list to one unknown-count entry, and identifier resolution refuses it so only
+  confirmed removal clears it. Unresolved entries keep their borrowed
   disposition. `record_creation_with_guards_durable` writes the server entries,
   the reported root, `root_unproven`, `public_addresses_unaccounted`, and the
   `unaccounted_public_addresses` list in one snapshot.

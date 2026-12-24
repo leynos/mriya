@@ -332,7 +332,9 @@ provisioning) that will guide subsequent optimizations.
   `mriya recover --resolve-unaccounted-address TAG=IP_ID|TAG=removed`. The
   first form records one owned dynamic address and may be repeated once per
   recorded unaccounted address for the same tag; the guard and unknown-outcome
-  flag clear in one durable snapshot only after the last entry is resolved. The
+  flag clear in one durable snapshot only after the last entry is resolved. It
+  cannot resolve an unknown-count entry, which records a guard-only journal or
+  a malformed create field whose address count cannot be established. The
   second form confirms all the unaccounted addresses for that tag and their
   server were removed without inventing an identifier, and clears every entry
   and both flags. Neither form infers ownership from a later attachment map.

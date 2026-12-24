@@ -175,6 +175,77 @@ async fn create_two_unaccounted_snapshot(
     Ok((snapshot, ledger))
 }
 
+/// Scenario: a create response's `public_ips` field is not an array.
+///
+/// Invariant: recovery records an unknown-count entry rather than assuming one
+/// address, a single verified identifier cannot resolve it, and the guard stays
+/// set until an operator confirms removal.
+#[rstest]
+#[tokio::test]
+async fn a_malformed_address_field_records_an_unknown_count(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let journal = Arc::new(SnapshotSink::default());
+    let ledger = ResourceLedger::with_sink(
+        AllocationScope::new(REQUEST_ZONE, "proj"),
+        Arc::clone(&journal) as Arc<dyn LedgerSink>,
+    );
+    let response = create_reply_with_addresses(serde_json::json!("not-an-array"))?;
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        response,
+    ];
+    let (result, requests, _events) = run_create_with_ledger(
+        backend_fixture,
+        ledger.clone(),
+        replies,
+        Arc::new(RecordingSink::default()),
+    )
+    .await?;
+    let error = result.expect_err("a malformed address field must keep the create unresolved");
+    assert!(
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|captured| captured.starts_with("DELETE ")),
+        "no rollback delete may run while the address count is unknown: {requests:?}"
+    );
+    assert_eq!(
+        ledger.unaccounted_public_addresses(),
+        vec![UnaccountedPublicAddress::unknown_count()]
+    );
+    let snapshot = journal
+        .latest()
+        .context("the journal recorded the guarded snapshot")?;
+    let replayed =
+        ResourceLedger::with_tag(snapshot.scope.clone(), snapshot.allocation.clone(), None);
+    replayed.restore_snapshot(snapshot)?;
+
+    let refusal = replayed
+        .resolve_unaccounted_public_address("ip-orphan")
+        .expect_err("one identifier cannot resolve an unknown number of addresses");
+    assert!(refusal.message.contains("unknown number"), "{refusal}");
+    assert_eq!(
+        replayed.unaccounted_public_addresses(),
+        vec![UnaccountedPublicAddress::unknown_count()]
+    );
+    assert!(replayed.has_unaccounted_public_addresses());
+    assert!(replayed.has_unknown_outcome());
+
+    replayed
+        .settle_unaccounted_public_addresses_removed()
+        .expect("the operator confirmed removal");
+    assert_eq!(replayed.unaccounted_public_addresses(), Vec::new());
+    assert!(!replayed.has_unaccounted_public_addresses());
+    assert!(!replayed.has_unknown_outcome());
+    Ok(())
+}
+
 /// Scenario: a replayed guarded journal has one of two addresses resolved.
 ///
 /// Invariant: the guard and unknown-outcome flag remain set, the server is

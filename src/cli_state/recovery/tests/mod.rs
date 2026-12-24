@@ -33,6 +33,7 @@ use super::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayStep};
 
 mod address_resolution;
 mod address_resolution_multi;
+mod address_resolution_unknown;
 mod engine;
 mod root_resolution;
 

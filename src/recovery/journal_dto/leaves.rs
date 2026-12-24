@@ -141,6 +141,8 @@ pub enum JournalUnaccountedAddress {
     },
     /// A reported address entry without a usable provider identifier.
     Unidentified,
+    /// One or more reported addresses whose number could not be established.
+    UnknownCount,
 }
 
 impl From<UnaccountedPublicAddress> for JournalUnaccountedAddress {
@@ -148,6 +150,7 @@ impl From<UnaccountedPublicAddress> for JournalUnaccountedAddress {
         match address {
             UnaccountedPublicAddress::Identified(id) => Self::Identified { id },
             UnaccountedPublicAddress::Unidentified => Self::Unidentified,
+            UnaccountedPublicAddress::UnknownCount => Self::UnknownCount,
         }
     }
 }
@@ -157,6 +160,7 @@ impl From<JournalUnaccountedAddress> for UnaccountedPublicAddress {
         match address {
             JournalUnaccountedAddress::Identified { id } => Self::Identified(id),
             JournalUnaccountedAddress::Unidentified => Self::Unidentified,
+            JournalUnaccountedAddress::UnknownCount => Self::UnknownCount,
         }
     }
 }

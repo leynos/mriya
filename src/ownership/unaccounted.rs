@@ -5,7 +5,10 @@
 //! an entry can carry no usable identifier, or name an allocation whose type
 //! could not be verified. Keeping every entry lets recovery clear the guard
 //! only after an operator resolves all of them, and keeps unresolved addresses
-//! preserved as borrowed until their ownership is proven.
+//! preserved as borrowed until their ownership is proven. A malformed field
+//! or a journal written before entries were recorded leaves the number of
+//! addresses unknown, so those entries require an explicit operator
+//! confirmation rather than a single identifier.
 
 use std::fmt;
 
@@ -17,6 +20,12 @@ pub enum UnaccountedPublicAddress {
     Identified(String),
     /// A reported address entry without a usable provider identifier.
     Unidentified,
+    /// One or more reported addresses whose number could not be established.
+    ///
+    /// A malformed `public_ips` field or a journal written before per-address
+    /// entries were recorded can represent more than one address, so no single
+    /// identifier resolution can clear it.
+    UnknownCount,
 }
 
 impl UnaccountedPublicAddress {
@@ -61,16 +70,21 @@ impl UnaccountedPublicAddress {
     #[must_use]
     pub const fn unidentified() -> Self { Self::Unidentified }
 
+    /// Returns an entry for one or more reports whose number is unknown.
+    #[must_use]
+    pub const fn unknown_count() -> Self { Self::UnknownCount }
+
     /// Returns the provider identifier, when this entry named one.
     ///
     /// # Returns
     ///
-    /// `Some(id)` for an identified entry and `None` for an unidentified one.
+    /// `Some(id)` for an identified entry and `None` for an unidentified or
+    /// unknown-count entry.
     #[must_use]
     pub const fn id(&self) -> Option<&str> {
         match self {
             Self::Identified(id) => Some(id.as_str()),
-            Self::Unidentified => None,
+            Self::Unidentified | Self::UnknownCount => None,
         }
     }
 }
@@ -80,6 +94,7 @@ impl fmt::Display for UnaccountedPublicAddress {
         match self {
             Self::Identified(id) => formatter.write_str(id),
             Self::Unidentified => formatter.write_str("<unidentified>"),
+            Self::UnknownCount => formatter.write_str("<unknown count>"),
         }
     }
 }

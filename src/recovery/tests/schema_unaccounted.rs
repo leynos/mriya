@@ -38,6 +38,7 @@ fn populated_snapshot() -> LedgerSnapshot {
         unaccounted_public_addresses: vec![
             UnaccountedPublicAddress::identified("ip-2"),
             UnaccountedPublicAddress::unidentified(),
+            UnaccountedPublicAddress::unknown_count(),
         ],
     }
 }
@@ -58,7 +59,8 @@ fn the_unaccounted_address_entries_are_recorded_in_the_journal() {
         value.get("unaccounted_public_addresses"),
         Some(&serde_json::json!([
             {"kind": "identified", "id": "ip-2"},
-            {"kind": "unidentified"}
+            {"kind": "unidentified"},
+            {"kind": "unknown-count"}
         ])),
         "the unaccounted address entries are the on-disk schema"
     );
@@ -66,6 +68,11 @@ fn the_unaccounted_address_entries_are_recorded_in_the_journal() {
         serde_json::to_string(&JournalUnaccountedAddress::Unidentified)
             .expect("an unidentified entry encodes"),
         r#"{"kind":"unidentified"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&JournalUnaccountedAddress::UnknownCount)
+            .expect("an unknown-count entry encodes"),
+        r#"{"kind":"unknown-count"}"#
     );
     let decoded: JournalRecord =
         serde_json::from_value(value).expect("the encoded journal decodes");
