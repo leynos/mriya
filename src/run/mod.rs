@@ -40,7 +40,7 @@ pub use compare::{PairedArm, PairedOutcome, PairedRequest};
 pub use deadline::{RequestDeadlineError, request_deadline};
 pub use error::RunError;
 pub use gate::{Cancellation, RunGate, RunStop};
-pub use host::{HOST_PROBE_COMMAND, HostProbe, parse_host_probe, probe_host};
+pub use host::{HOST_PROBE_COMMAND, HostProbe, HostProbeError, parse_host_probe, probe_host};
 pub use record::RunRecorder;
 pub use schedule::{PairedArmSchedule, ScheduledInvocation};
 pub(crate) use types::RunPhase;

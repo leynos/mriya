@@ -7,12 +7,19 @@
 //! finds instances whose expiry has passed, detaches the retained cache
 //! volumes, deletes the server, and then re-lists both servers and root volumes
 //! so a residual resource fails the command.
+//!
+//! The sweep is split by responsibility: discovery and inventory live here,
+//! per-server removal in [`removal`], root and orphan reclamation in
+//! [`reclaim`], and summary reporting in [`summary`].
 
 use std::collections::BTreeMap;
 
 mod reclaim;
+mod removal;
+mod summary;
 
 use reclaim::ReclaimContext;
+use summary::{SweepCounts, SweepRemainder};
 
 use super::{
     EXPIRY_TAG_PREFIX,
@@ -73,66 +80,61 @@ impl<R: CommandRunner> Janitor<R> {
                 message: err.to_string(),
             })?;
         let servers = self.list_servers()?;
-        let matched = servers
-            .iter()
-            .filter(|server| is_expired_server(server, now))
-            .cloned()
-            .collect::<Vec<_>>();
+        let matched = expired_servers(&servers, now);
 
         if self.config.dry_run {
             return self.dry_run_summary(&servers, matched.len(), now);
         }
 
-        let mut deleted_servers = 0;
-        let mut skipped_servers = 0;
-        // Root identifiers are kept with the run tag that owns them: the
-        // sweep reports its own residuals, and a later sweep that cannot see
-        // the server can still name the run that owned the volume.
-        let mut root_volumes = BTreeMap::new();
-        let mut failures = Vec::new();
-        for server in &matched {
-            match self.remove_expired_server(server, &mut root_volumes, now) {
-                Ok(()) => deleted_servers += 1,
-                Err(err) => {
-                    skipped_servers += 1;
-                    failures.push(format!("{}: {err}", server_label(server)));
-                }
-            }
-        }
-
-        let after = self.list_servers()?;
-        let remaining_servers = after
-            .iter()
-            .filter(|server| is_expired_server(server, now))
-            .map(server_label)
-            .collect::<Vec<_>>();
-        // A tagged root can belong to any surviving Mriya server, not only an
-        // expired one: read every survivor's attachments so an unrelated
-        // orphan can still be reclaimed while an attached root is protected.
-        let (attached, inventory_failures) = self.attached_volumes(&after);
-        let context = ReclaimContext {
-            roots: &root_volumes,
-            attached: &attached,
-            attachments_known: inventory_failures.is_empty(),
-            now_unix_seconds: now,
-        };
-        let (remaining_roots, matched_volumes, deleted_volumes) =
-            self.reclaim_and_report(&context, &inventory_failures)?;
+        let removal = self.remove_expired_servers(&matched, now);
+        let (remaining_servers, remaining_roots, matched_volumes, deleted_volumes) =
+            self.reclaim_remainder(now, &removal.root_volumes)?;
 
         Self::finish_sweep(
-            SweepCounts {
+            &SweepCounts {
                 matched_servers: matched.len(),
-                deleted_servers,
-                skipped_servers,
+                deleted_servers: removal.deleted_servers,
+                skipped_servers: removal.skipped_servers,
                 matched_volumes,
                 deleted_volumes,
             },
             SweepRemainder {
                 servers: remaining_servers,
                 roots: remaining_roots,
-                failures,
+                failures: removal.failures,
             },
         )
+    }
+
+    /// Re-lists survivors and reclaims any residual roots or orphan volumes.
+    ///
+    /// Returns the remaining expired server labels, the remaining volume
+    /// labels, the matched volume count, and the deleted volume count.
+    fn reclaim_remainder(
+        &self,
+        now_unix_seconds: u64,
+        root_volumes: &BTreeMap<String, Option<String>>,
+    ) -> Result<(Vec<String>, Vec<String>, usize, usize), JanitorError> {
+        let after = self.list_servers()?;
+        let remaining_servers = expired_labels(&after, now_unix_seconds);
+        // A tagged root can belong to any surviving Mriya server, not only an
+        // expired one: read every survivor's attachments so an unrelated
+        // orphan can still be reclaimed while an attached root is protected.
+        let (attached, inventory_failures) = self.attached_volumes(&after);
+        let context = ReclaimContext {
+            roots: root_volumes,
+            attached: &attached,
+            attachments_known: inventory_failures.is_empty(),
+            now_unix_seconds,
+        };
+        let (remaining_roots, matched_volumes, deleted_volumes) =
+            self.reclaim_and_report(&context, &inventory_failures)?;
+        Ok((
+            remaining_servers,
+            remaining_roots,
+            matched_volumes,
+            deleted_volumes,
+        ))
     }
 
     /// Reports what a real sweep would delete, without deleting anything.
@@ -157,190 +159,24 @@ impl<R: CommandRunner> Janitor<R> {
             ..SweepSummary::default()
         })
     }
-
-    /// Records a clean sweep, or reports every resource that remains.
-    fn finish_sweep(
-        counts: SweepCounts,
-        remainder: SweepRemainder,
-    ) -> Result<SweepSummary, JanitorError> {
-        let no_resources = remainder.servers.is_empty() && remainder.roots.is_empty();
-        if no_resources && remainder.failures.is_empty() {
-            return Ok(SweepSummary {
-                matched_servers: counts.matched_servers,
-                deleted_servers: counts.deleted_servers,
-                deleted_volumes: counts.deleted_volumes,
-                matched_volumes: counts.matched_volumes,
-                skipped_servers: counts.skipped_servers,
-                dry_run: false,
-            });
-        }
-
-        let failures = if remainder.failures.is_empty() {
-            String::from("none")
-        } else {
-            remainder.failures.join("; ")
-        };
-        let message = format!(
-            concat!(
-                "servers remaining: {:?}; root volumes remaining: {:?}; ",
-                "per-server failures: {failures}"
-            ),
-            remainder.servers,
-            remainder.roots,
-            failures = failures
-        );
-        let mut resource_ids = remainder.servers;
-        resource_ids.extend(remainder.roots);
-        resource_ids.extend(remainder.failures);
-        Err(JanitorError::NotClean {
-            resource_ids,
-            message,
-        })
-    }
-
-    /// Detaches the cache volumes then deletes one expired server.
-    fn remove_expired_server(
-        &self,
-        server: &ScwServer,
-        root_volumes: &mut BTreeMap<String, Option<String>>,
-        now_unix_seconds: u64,
-    ) -> Result<(), JanitorError> {
-        let volumes = self.server_volumes(server)?;
-        let root = volumes.root.clone();
-        if let Some(root_id) = &root
-            && self.config.excluded_volume_id.as_deref() == Some(root_id.as_str())
-        {
-            return Err(JanitorError::DeleteFailed {
-                resource_ids: vec![server_label(server)],
-                message: format!(
-                    "the root volume {root_id} is excluded from deletion; the server was skipped"
-                ),
-            });
-        }
-        // A partially failed earlier sweep can leave a server stopped and
-        // still tagged. The provider's stop action expects a running server,
-        // so repeating it would fail the sweep and skip the server forever.
-        if server.state.as_deref() != Some("stopped") {
-            self.stop_expired_server(server)
-                .map_err(|err| JanitorError::DeleteFailed {
-                    resource_ids: vec![server_label(server)],
-                    message: format!(
-                        concat!(
-                            "could not stop the server before detaching volumes: {err}; ",
-                            "the server was skipped"
-                        ),
-                        err = err
-                    ),
-                })?;
-        }
-        for volume in volumes.non_root {
-            self.detach_volume(server, &volume)
-                .map_err(|err| JanitorError::DeleteFailed {
-                    resource_ids: vec![server_label(server)],
-                    message: format!(
-                        concat!(
-                            "could not detach volume {volume}: {err}; the server was skipped ",
-                            "so the volume is not deleted with it"
-                        ),
-                        volume = volume,
-                        err = err
-                    ),
-                })?;
-        }
-        // Tag the root before the server can disappear. If this fails, the
-        // server is skipped: an untagged root whose server is gone can never be
-        // attributed again.
-        if let Some(root_id) = &root {
-            let tags = ownership_tags(run_tag(&server.tags).as_deref(), now_unix_seconds);
-            self.tag_root_for_server(
-                RootTagTarget {
-                    server,
-                    id: root_id,
-                    kind: volumes.root_type,
-                },
-                &tags,
-            )?;
-        }
-        self.server_action(
-            server,
-            "delete",
-            &["with-ip=true", "with-volumes=all", "force-shutdown=true"],
-        )?;
-        // Record the root only after the server delete succeeded: a server
-        // skipped because it could not be stopped or its cache detached is
-        // still running, and its boot volume must not be deleted underneath it.
-        if let Some(root_id) = root {
-            root_volumes.insert(root_id, run_tag(&server.tags));
-        }
-        Ok(())
-    }
-
-    /// Tags the boot volume of `server` with its ownership tags.
-    fn tag_root_for_server(
-        &self,
-        target: RootTagTarget<'_>,
-        tags: &[String],
-    ) -> Result<(), JanitorError> {
-        let RootTagTarget {
-            server,
-            id: root_id,
-            kind,
-        } = target;
-        let volume = ScwVolume {
-            id: root_id.to_owned(),
-            zone: server.zone.clone(),
-            tags: Vec::new(),
-        };
-        // The adapter has already mapped the provider's type name onto the
-        // API that addresses it; an unknown type is Block Storage, the
-        // provider's newer default.
-        let tagged = match kind {
-            Some(super::types::RootKind::Local) => self.tag_local_volume(&volume, tags),
-            _ => self.tag_block_volume(&volume, tags),
-        };
-        tagged.map(|_output| ()).map_err(|err| JanitorError::DeleteFailed {
-            resource_ids: vec![server_label(server)],
-            message: format!(
-                "could not tag root volume {root_id} before deletion: {err}; the server was skipped"
-            ),
-        })
-    }
 }
 
-/// Counts one sweep reports, before deciding whether it is clean.
-#[derive(Clone, Copy)]
-struct SweepCounts {
-    /// Servers the sweep matched.
-    matched_servers: usize,
-    /// Servers deleted.
-    deleted_servers: usize,
-    /// Servers skipped after a failure.
-    skipped_servers: usize,
-    /// Volumes the reclamation policy selected.
-    matched_volumes: usize,
-    /// Volumes actually deleted.
-    deleted_volumes: usize,
+/// Returns the servers whose expiry tag has passed.
+fn expired_servers(servers: &[ScwServer], now_unix_seconds: u64) -> Vec<ScwServer> {
+    servers
+        .iter()
+        .filter(|server| is_expired_server(server, now_unix_seconds))
+        .cloned()
+        .collect()
 }
 
-/// Resources a sweep could not clear.
-struct SweepRemainder {
-    /// Expired servers still listed.
-    servers: Vec<String>,
-    /// Root or orphan volumes still listed.
-    roots: Vec<String>,
-    /// Per-server failures.
-    failures: Vec<String>,
-}
-
-/// The server and boot volume a tag attempt addresses.
-#[derive(Clone, Copy)]
-struct RootTagTarget<'a> {
-    /// Server the boot volume belongs to.
-    server: &'a ScwServer,
-    /// Identifier of the boot volume.
-    id: &'a str,
-    /// API that addresses the boot volume, when its type was reported.
-    kind: Option<super::types::RootKind>,
+/// Returns the labels of expired servers still listed.
+fn expired_labels(servers: &[ScwServer], now_unix_seconds: u64) -> Vec<String> {
+    servers
+        .iter()
+        .filter(|server| is_expired_server(server, now_unix_seconds))
+        .map(server_label)
+        .collect()
 }
 
 /// Builds the ownership tags a reclaimed root must carry.

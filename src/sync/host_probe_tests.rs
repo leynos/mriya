@@ -224,9 +224,10 @@ fn a_failed_probe_is_recorded_without_failing_the_run() {
 
     assert!(probe.facts.cpu_model.is_none());
     let error = probe.error.expect("the probe failure");
-    assert!(error.contains("status 1"), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("status 1"), "{message}");
     assert!(
-        !error.contains("probe unavailable"),
-        "command output must stay out of the manifest: {error}"
+        !message.contains("probe unavailable"),
+        "command output must stay out of the manifest: {message}"
     );
 }

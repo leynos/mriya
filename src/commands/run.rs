@@ -206,11 +206,11 @@ fn write_and_report(path: &str, manifest: &RunManifest, err: CliError) -> CliErr
 }
 
 /// The constructed backend, syncer and gate one command dispatches with.
-struct RunSetup<'a> {
-    /// The Scaleway adapter.
-    backend: mriya::ScalewayBackend,
+struct RunSetup<'a, B, R: mriya::sync::CommandRunner> {
+    /// The backend adapter.
+    backend: B,
     /// The syncer bounded by the declared lifetime.
-    syncer: mriya::sync::Syncer<mriya::sync::DeadlineCommandRunner>,
+    syncer: mriya::sync::Syncer<R>,
     /// The request that will create the instance.
     request: &'a mriya::InstanceRequest,
     /// The gate bounding the run and carrying its cancellation flag.
@@ -222,7 +222,9 @@ struct RunSetup<'a> {
 }
 
 /// Runs one command without recording a manifest.
-async fn run_unrecorded(setup: RunSetup<'_>) -> Result<i32, CliError> {
+async fn run_unrecorded(
+    setup: RunSetup<'_, mriya::ScalewayBackend, mriya::sync::DeadlineCommandRunner>,
+) -> Result<i32, CliError> {
     let RunSetup {
         backend,
         syncer,
@@ -265,7 +267,23 @@ fn with_staged_source<R: mriya::sync::CommandRunner>(
 }
 
 /// Runs one command while recording its provenance manifest.
-async fn run_recorded(setup: RunSetup<'_>, manifest_run: RecordedRun<'_>) -> Result<i32, CliError> {
+///
+/// Generic over the backend and runner so the production staging and
+/// source-environment wiring can be exercised without provider access: the
+/// CLI calls it with `ScalewayBackend` and `DeadlineCommandRunner`, while a
+/// unit test supplies scripted doubles.
+///
+/// # Errors
+///
+/// Returns the staging, run or manifest failure the CLI reports.
+async fn run_recorded<B, R>(
+    setup: RunSetup<'_, B, R>,
+    manifest_run: RecordedRun<'_>,
+) -> Result<i32, CliError>
+where
+    B: mriya::Backend<Error = mriya::ScalewayBackendError> + mriya::VolumeBackend,
+    R: mriya::sync::CommandRunner,
+{
     let RunSetup {
         backend,
         syncer,
@@ -351,3 +369,7 @@ fn staging_failure(
 #[cfg(test)]
 #[path = "run_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "run_recorded_tests.rs"]
+mod recorded_tests;

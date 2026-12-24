@@ -1,8 +1,15 @@
-//! Git-aware rsync synchronization and remote command execution.
+//! Git-aware rsync synchronization and remote command execution. The syncer
+//! owns the transfer policy, the SSH option set and the optional lifetime
+//! bound. Configuration, destination and runner types live in their own
+//! modules so this file reads as one adapter.
 //!
-//! The syncer owns the transfer policy, the SSH option set and the optional
-//! lifetime bound. Configuration, destination and runner types live in their
-//! own modules so this file reads as one adapter.
+//! # Why one type owns transfers and remote commands
+//!
+//! rsync reaches the guest through the same SSH client, identity, host-key
+//! options, runner and lifetime bound as remote commands. Splitting them would
+//! duplicate those settings and let one half outlive a deadline; concerns stay
+//! separate in `transfer.rs`, `ssh/args.rs`, `remote_command/` and
+//! `host_probe.rs`.
 
 use std::time::Instant;
 
@@ -23,11 +30,9 @@ use super::{
 };
 use crate::{backend::InstanceNetworking, provenance::SourceEnvironment, sync::SyncError};
 
-/// A staged transfer and the absolute deadline that bounds it.
-///
-/// Grouped so [`Syncer::sync_staged_until`] states the tree to send, where it
-/// lands, and the one bound in a single value rather than four loose
-/// arguments.
+/// A staged transfer and the absolute deadline that bounds it: the tree to
+/// send, where it lands and the one bound, grouped for
+/// [`Syncer::sync_staged_until`].
 #[derive(Clone, Copy, Debug)]
 pub struct StagedTransfer<'a> {
     /// Staged tree to send.
@@ -176,8 +181,7 @@ impl<R: CommandRunner> Syncer<R> {
     /// Exports a staged source's three `MRIYA_SOURCE_*` values remotely.
     ///
     /// For example, a recorder that staged commit `abc123` makes every
-    /// workload command start by exporting that commit, its dirty state and
-    /// the tree digest.
+    /// workload command export that commit, its dirty state and tree digest.
     #[must_use]
     pub fn with_source_environment(mut self, environment: SourceEnvironment) -> Self {
         self.source_environment = Some(environment);

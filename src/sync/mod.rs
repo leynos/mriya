@@ -24,6 +24,7 @@ pub use config::{
 pub use host_probe::{
     HOST_PROBE_COMMAND,
     HostProbe,
+    HostProbeError,
     parse_host_probe,
     probe_host,
     probe_host_with_env,

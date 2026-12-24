@@ -164,9 +164,11 @@ needs. The rest of this section records the resulting ownership.
   probe invocation, `gate.rs` the retry loop, and `deadline.rs` the pure
   deadline arithmetic.
 
-- `src/sync/host_probe.rs` owns the quiet guest probe and its `/proc` parsing,
-  `src/sync/mount_outcome.rs` classifies a completed cache-mount call, and
-  `src/sync/tests/` holds the adapter's unit and behavioural fixtures.
+- `src/sync/host_probe.rs` owns the quiet guest probe and its `/proc` parsing.
+  Its non-fatal failure boundary is explicit: `HostProbe` carries the facts
+  read and a typed `HostProbeError` explaining why a probe failed or produced
+  nothing. `src/sync/mount_outcome.rs` classifies a completed cache-mount call,
+  and `src/sync/tests/` holds the adapter's unit and behavioural fixtures.
 
 ### Provenance (`src/provenance/`)
 
@@ -209,8 +211,9 @@ domain.
 
 - `src/janitor/config.rs` validates the inputs for the two sweep modes: a
   test-run sweep needs a run identifier, while an expiry sweep does not.
-  `src/janitor/expired/` implements the expiry sweep in `mod.rs` and its
-  orphan-volume reclamation in `reclaim.rs`.
+  `src/janitor/expired/` implements the expiry sweep split by responsibility:
+  `mod.rs` owns discovery and inventory, `removal.rs` per-server removal,
+  `reclaim.rs` orphan-volume reclamation, and `summary.rs` sweep reporting.
 
 ### Other source directories
 

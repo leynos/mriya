@@ -81,8 +81,14 @@ fn provenance_does_not_depend_on_adapter_modules() {
 #[rstest]
 #[case::sync_ungrouped("use crate::sync::CommandRunner;", vec!["crate::sync"])]
 #[case::sync_grouped("use crate::{sync::CommandRunner};", vec!["crate::sync"])]
+#[case::scaleway_ungrouped(
+    "use crate::scaleway::Backend;",
+    vec!["crate::scaleway"]
+)]
 #[case::scaleway_grouped("use crate::{scaleway::Backend};", vec!["crate::scaleway"])]
+#[case::janitor_ungrouped("use crate::janitor::Janitor;", vec!["crate::janitor"])]
 #[case::janitor_grouped("use crate::{janitor::Janitor};", vec!["crate::janitor"])]
+#[case::cli_ungrouped("use crate::cli::Cli;", vec!["crate::cli"])]
 #[case::cli_grouped("use crate::{cli::Cli};", vec!["crate::cli"])]
 #[case::nested_groups(
     "use crate::{scaleway::{Backend, Config}, sync::Syncer};",

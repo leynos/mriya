@@ -1,10 +1,6 @@
 //! Wrapper-outcome, injected-clock and cache-routing steps for comparisons.
 
-use mriya::{
-    RunManifest,
-    WrapperOutcome,
-    provenance::{SourceEnvironment, SourceIdentity},
-};
+use mriya::{RunManifest, WrapperOutcome, provenance::SourceIdentity};
 use rstest_bdd_macros::{given, then};
 
 use super::{
@@ -181,15 +177,6 @@ fn exports(payload: &str, name: &str, value: &str) -> bool {
     payload.contains(&format!("{name}={value};")) || payload.contains(&format!("{name}='{value}';"))
 }
 
-/// Returns the shell token for a source's dirty state.
-const fn dirty_token(dirty: Option<bool>) -> &'static str {
-    match dirty {
-        Some(true) => "true",
-        Some(false) => "false",
-        None => "unknown",
-    }
-}
-
 /// Returns the fixture source for one arm.
 fn fixture_source<'a>(run: &'a CompareContext, arm: &str) -> Result<&'a ArmSource, StepError> {
     run.sources
@@ -241,10 +228,10 @@ fn check_arm_payload(
         ))
     })?;
     let identity = checked_identity(run, manifest, &arm)?;
-    let environment = SourceEnvironment::from_identity(identity);
-    let commit = environment.commit.as_deref().unwrap_or_default();
-    let dirty = dirty_token(environment.dirty);
-    let digest = environment.tree_digest.as_str();
+    let source = fixture_source(run, &arm)?;
+    let commit = source.commit.as_str();
+    let dirty = if source.dirty { "true" } else { "false" };
+    let digest = identity.tree_digest.as_str();
     let expected = [
         ("MRIYA_SOURCE_COMMIT", commit),
         ("MRIYA_SOURCE_DIRTY", dirty),

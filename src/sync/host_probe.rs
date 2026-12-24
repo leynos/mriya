@@ -6,6 +6,11 @@
 //! and a probe failure is recorded rather than raised, because losing the
 //! manifest would be worse than losing one optional section.
 //!
+//! Recording the failure instead of returning an error is a deliberate
+//! boundary decision. [`HostProbe`] makes the boundary visible: its `facts`
+//! hold whatever was read and its `error` carries a typed [`HostProbeError`]
+//! that the run records as the manifest-safe diagnostic.
+//!
 //! The command text and its `/proc` parsing live here, behind the sync
 //! adapter, so the run layer only sees typed facts.
 
@@ -37,13 +42,49 @@ pub const HOST_PROBE_COMMAND: &str = concat!(
     "2>/dev/null)\"\n",
 );
 
+/// Why a host probe produced no usable facts.
+///
+/// The probe is deliberately non-fatal so losing the manifest is never the
+/// consequence of losing an optional host section. Keeping the failure as this
+/// typed value makes that boundary explicit: the run records the reason and
+/// continues, and only this module decides the wording.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HostProbeError {
+    /// The probe command ran but did not exit successfully.
+    Exited {
+        /// Status the command reported, when one was available.
+        status: Option<i32>,
+    },
+    /// The probe command succeeded but reported no usable facts.
+    NoUsableFacts,
+    /// The probe command could not run, with a redacted diagnostic.
+    CouldNotRun(String),
+}
+
+impl std::fmt::Display for HostProbeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exited { status } => {
+                let described =
+                    status.map_or_else(|| String::from("no exit status"), |code| code.to_string());
+                write!(formatter, "the host probe exited with status {described}")
+            }
+            Self::NoUsableFacts => formatter
+                .write_str("the host probe exited successfully but reported no usable facts"),
+            Self::CouldNotRun(message) => {
+                write!(formatter, "the host probe could not run: {message}")
+            }
+        }
+    }
+}
+
 /// The outcome of probing one guest.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct HostProbe {
     /// The facts that could be read.
     pub facts: HostRecord,
     /// Why the probe failed or produced nothing, when it did.
-    pub error: Option<String>,
+    pub error: Option<HostProbeError>,
 }
 
 /// Runs the host probe and records either its facts or its failure.
@@ -79,21 +120,18 @@ pub fn probe_host_with_env<R: CommandRunner>(
     match syncer.run_remote_raw_captured_with_env(networking, HOST_PROBE_COMMAND, env) {
         Ok(output) if output.exit_code == Some(0) => {
             let facts = parse_host_probe(&output.stdout);
-            let error = all_facts_absent(&facts).then(|| {
-                String::from("the host probe exited successfully but reported no usable facts")
-            });
+            let error = all_facts_absent(&facts).then_some(HostProbeError::NoUsableFacts);
             HostProbe { facts, error }
         }
         Ok(output) => HostProbe {
             facts: HostRecord::default(),
-            error: Some(describe_failure(&output)),
+            error: Some(HostProbeError::Exited {
+                status: output.exit_code,
+            }),
         },
         Err(err) => HostProbe {
             facts: HostRecord::default(),
-            error: Some(format!(
-                "the host probe could not run: {}",
-                describe_probe_error(&err)
-            )),
+            error: Some(HostProbeError::CouldNotRun(describe_probe_error(&err))),
         },
     }
 }
@@ -183,17 +221,6 @@ const fn all_facts_absent(facts: &HostRecord) -> bool {
         && facts.kernel.is_none()
         && facts.architecture.is_none()
         && facts.memory_bytes.is_none()
-}
-
-/// Describes a probe that ran but did not exit zero.
-///
-/// The guest's stderr is deliberately excluded: the manifest must not carry
-/// command output, and the status is enough to explain the missing facts.
-fn describe_failure(output: &crate::sync::RemoteCommandOutput) -> String {
-    let status = output
-        .exit_code
-        .map_or_else(|| String::from("no exit status"), |code| code.to_string());
-    format!("the host probe exited with status {status}")
 }
 
 #[cfg(test)]

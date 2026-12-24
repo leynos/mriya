@@ -8,6 +8,7 @@
 pub use crate::sync::{
     HOST_PROBE_COMMAND,
     HostProbe,
+    HostProbeError,
     parse_host_probe,
     probe_host,
     probe_host_with_env,

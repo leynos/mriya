@@ -158,7 +158,7 @@ impl<'a> RunRecorder<'a> {
     /// Records the host probe, including why it produced no facts.
     pub fn record_host(&mut self, probe: &HostProbe) {
         let mut facts: HostRecord = probe.facts.clone();
-        facts.probe_error.clone_from(&probe.error);
+        facts.probe_error = probe.error.as_ref().map(ToString::to_string);
         self.manifest.host = Some(facts);
     }
 

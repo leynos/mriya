@@ -122,6 +122,7 @@ pub use sync::{
     DEFAULT_SSH_READINESS_TIMEOUT,
     HOST_PROBE_COMMAND,
     HostProbe,
+    HostProbeError,
     ProcessCommandRunner,
     RemoteCommandOutput,
     SshReadinessError,

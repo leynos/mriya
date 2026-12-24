@@ -6,6 +6,7 @@ mod tests {
 
     use super::super::{
         HostProbe,
+        HostProbeError,
         record::{InvocationTiming, RunRecorder},
     };
     use crate::{
@@ -170,14 +171,17 @@ mod tests {
                     kernel: Some(String::from("6.8.0")),
                     ..HostRecord::default()
                 },
-                error: Some(String::from("probe failed")),
+                error: Some(HostProbeError::CouldNotRun(String::from("probe failed"))),
             };
             recorder.record_host(&probe);
         }
 
         let host = manifest.host.as_ref().expect("the host record");
         assert_eq!(host.kernel.as_deref(), Some("6.8.0"));
-        assert_eq!(host.probe_error.as_deref(), Some("probe failed"));
+        assert_eq!(
+            host.probe_error.as_deref(),
+            Some("the host probe could not run: probe failed")
+        );
     }
 
     #[rstest::rstest]
