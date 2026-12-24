@@ -96,7 +96,7 @@ pub(super) fn execute_run(
         let execute = orchestrator.execute(mriya::run::RunInputs {
             request,
             ledger,
-            source,
+            source: source.into(),
             remote_command: command,
             cancellation: &cancellation,
         });

@@ -98,7 +98,7 @@ pub(crate) async fn run_command(
         .execute_owned(mriya::run::RunInputs {
             request: &request,
             ledger: &ledger,
-            source: &source,
+            source: (&source).into(),
             remote_command: &remote_command,
             cancellation,
         })

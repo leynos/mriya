@@ -715,11 +715,12 @@ distinct boundary, and each publishes only what its parent needs:
   environment-injected identity expansion, and the optional deadline through
   `SshCall`. Each remote entry point has an env-accepting variant
   (`sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env` and
-  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. The
-  readiness gate exposes `wait_for_authenticated_ssh_with_policy_and_env`
-  beside its policy wrapper. `Syncer::mount_cache` also lives here, so the
-  cache-mount payload, its execution and its typed classification stay in the
-  adapter.
+  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. The run
+  phases call `sync_workspace_with_env`, which resolves the domain-neutral
+  `WorkspaceSource` at this adapter edge. The readiness gate exposes
+  `wait_for_authenticated_ssh_with_policy_and_env` beside its policy wrapper.
+  `Syncer::mount_cache` also lives here, so the cache-mount payload, its
+  execution and its typed classification stay in the adapter.
 
 - `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
   the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout

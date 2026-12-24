@@ -1,13 +1,12 @@
 //! The in-memory ledger and cancellation view used by entry points without a
 //! durable journal.
 
-use camino::Utf8Path;
-
 use crate::{
     backend::InstanceRequest,
     cancel::Cancellation,
     ownership::{AllocationScope, ResourceLedger},
     run::RunInputs,
+    sync::WorkspaceSource,
 };
 
 /// The in-memory ledger and cancellation view for an entry point that holds
@@ -40,7 +39,7 @@ impl ScratchRun {
     pub(super) const fn inputs<'a>(
         &'a self,
         request: &'a InstanceRequest,
-        source: &'a Utf8Path,
+        source: WorkspaceSource<'a>,
         remote_command: &'a str,
     ) -> RunInputs<'a> {
         RunInputs {

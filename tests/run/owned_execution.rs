@@ -85,7 +85,7 @@ fn a_signal_killed_sync_is_reported_as_cancelled(run_context_result: RunContextR
         .block_on(orchestrator.execute_owned(RunInputs {
             request: &context.request,
             ledger: &ledger,
-            source: &context.source,
+            source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
         }))
@@ -173,7 +173,7 @@ fn execute_owned_returns_the_remote_output_and_cleans_up(run_context_result: Run
         .block_on(orchestrator.execute_owned(RunInputs {
             request: &context.request,
             ledger: &ledger,
-            source: &context.source,
+            source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
         }))
@@ -312,7 +312,7 @@ fn execute_owned_keeps_the_journal_when_the_outcome_is_unknown(
         .block_on(orchestrator.execute_owned(RunInputs {
             request: &context.request,
             ledger: &ledger,
-            source: &context.source,
+            source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
         }))
@@ -357,7 +357,7 @@ fn execute_owned_removes_the_journal_after_a_settled_run(run_context_result: Run
         .block_on(orchestrator.execute_owned(RunInputs {
             request: &context.request,
             ledger: &ledger,
-            source: &context.source,
+            source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
         }))

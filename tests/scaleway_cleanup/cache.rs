@@ -106,7 +106,7 @@ fn run_with_cache(
         let result = block_on(orchestrator.execute_owned(mriya::run::RunInputs {
             request,
             ledger: &ledger,
-            source: &source,
+            source: (&source).into(),
             remote_command: command,
             cancellation: &cancellation,
         }));

@@ -6,14 +6,12 @@
 
 use std::fmt::Display;
 
-use camino::Utf8Path;
-
 use super::{RunError, RunOrchestrator, StepFailure};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::record::PhaseKind,
     bootstrap::BootstrapFailure,
-    sync::{CommandRunner, RemoteCommandOutput, SyncDestination},
+    sync::{CommandRunner, RemoteCommandOutput, SyncDestination, WorkspaceSource},
     volume::VolumeBackend,
 };
 
@@ -75,11 +73,12 @@ where
     /// then cleans the instance up and reports both outcomes together.
     pub(super) fn sync_step(
         &self,
-        source: &Utf8Path,
+        source: WorkspaceSource<'_>,
         dest: &SyncDestination,
     ) -> Result<(), StepFailure<B::Error>> {
         let synced = self.observe_sync(PhaseKind::Sync, || {
-            self.syncer.sync_with_env(source, dest, self.env.as_ref())
+            self.syncer
+                .sync_workspace_with_env(source, dest, self.env.as_ref())
         });
         match synced {
             Ok(()) => Ok(()),

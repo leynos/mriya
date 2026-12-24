@@ -154,7 +154,7 @@ fn cleanup_after_failing_runs_leaves_no_residue() {
                 let result = block_on(orchestrator.execute_owned(mriya::run::RunInputs {
                     request: &request,
                     ledger: &ledger,
-                    source: &source,
+                    source: (&source).into(),
                     remote_command: case.command(),
                     cancellation: &cancellation,
                 }));
@@ -164,7 +164,7 @@ fn cleanup_after_failing_runs_leaves_no_residue() {
                 let result = block_on(orchestrator.execute_owned(mriya::run::RunInputs {
                     request: &request,
                     ledger: &ledger,
-                    source: &source,
+                    source: (&source).into(),
                     remote_command: case.command(),
                     cancellation: &cancellation,
                 }));

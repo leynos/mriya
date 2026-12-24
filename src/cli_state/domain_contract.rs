@@ -16,7 +16,7 @@ const FORBIDDEN: [(&str, &str); 7] = [
     ("SCW_", "a provider environment variable"),
     ("default_volume_id", "the configuration key"),
     ("std::process::exit", "the process-exit call"),
-    ("Utf8PathBuf", "a path type"),
+    ("Utf8Path", "a path type"),
     ("fn render_", "operator-text rendering"),
     ("presentation::", "a presentation dependency"),
 ];

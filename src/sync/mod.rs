@@ -17,6 +17,7 @@ mod remote_command;
 mod ssh;
 mod types;
 mod util;
+mod workspace;
 
 pub use camino::Utf8PathBuf;
 pub use config::{
@@ -54,6 +55,7 @@ pub use util::{
     expand_tilde_with_home,
     home_from_env,
 };
+pub use workspace::WorkspaceSource;
 
 /// Orchestrates rsync plus remote execution.
 #[derive(Clone, Debug)]
@@ -106,6 +108,24 @@ impl<R: CommandRunner> Syncer<R> {
     /// exit code.
     pub fn sync(&self, source: &Utf8Path, destination: &SyncDestination) -> Result<(), SyncError> {
         self.sync_with_env(source, destination, &DefaultEnv)
+    }
+
+    /// Copies a workspace reference, reading `HOME` from `env` for the `--rsh`
+    /// identity.
+    ///
+    /// The run domain carries only the domain-neutral [`WorkspaceSource`]; this
+    /// adapter edge resolves it to the path rsync receives.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same failures as [`Syncer::sync`].
+    pub fn sync_workspace_with_env(
+        &self,
+        source: WorkspaceSource<'_>,
+        destination: &SyncDestination,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), SyncError> {
+        self.sync_with_env(source.as_path(), destination, env)
     }
 
     /// Copies the workspace, reading `HOME` from `env` for the `--rsh` identity.

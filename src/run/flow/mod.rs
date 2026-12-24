@@ -10,8 +10,6 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use camino::Utf8Path;
-
 mod scratch;
 mod steps;
 
@@ -35,7 +33,7 @@ use crate::{
     cleanup::{CleanupFailure, CleanupReport},
     ownership::ResourceLedger,
     provisioned::{self, ProvisionedFailure, TeardownCause},
-    sync::{CommandRunner, RemoteCommandOutput},
+    sync::{CommandRunner, RemoteCommandOutput, WorkspaceSource},
     volume::VolumeBackend,
 };
 
@@ -168,10 +166,10 @@ where
     ///
     /// Returns [`RunError`] when provisioning, readiness checks,
     /// synchronization, remote execution, cleanup, or cancellation fail.
-    pub async fn execute(
+    pub async fn execute<'a>(
         &self,
         request: &InstanceRequest,
-        source: &Utf8Path,
+        source: impl Into<WorkspaceSource<'a>>,
         remote_command: &str,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
         self.execute_observed(request, source, remote_command)
@@ -203,14 +201,14 @@ where
     /// Returns [`RunError`] for the same reasons [`RunOrchestrator::execute`]
     /// does. A hook that fails is reported as a remote failure, because a
     /// benchmark that could not measure the guest has not measured the run.
-    pub async fn execute_observed(
+    pub async fn execute_observed<'a>(
         &self,
         request: &InstanceRequest,
-        source: &Utf8Path,
+        source: impl Into<WorkspaceSource<'a>>,
         remote_command: &str,
     ) -> Result<ObservedRun, RunError<B::Error>> {
         let scratch = ScratchRun::new(request);
-        let inputs = scratch.inputs(request, source, remote_command);
+        let inputs = scratch.inputs(request, source.into(), remote_command);
         let (observed, _warnings) = self.execute_owned_observed(inputs).await?;
         Ok(observed)
     }
@@ -242,13 +240,13 @@ where
     ///
     /// Returns [`RunError`] for the same reasons [`RunOrchestrator::execute`]
     /// does. A failure cleans up through the ledger before returning.
-    pub async fn execute_phases(
+    pub async fn execute_phases<'a>(
         &self,
         request: &InstanceRequest,
-        source: &Utf8Path,
+        source: impl Into<WorkspaceSource<'a>>,
         remote_command: &str,
     ) -> Result<(InstanceHandle, ResourceLedger, ObservedRun), RunError<B::Error>> {
-        self.execute_phases_scratch(request, source, remote_command)
+        self.execute_phases_scratch(request, source.into(), remote_command)
             .await
     }
 

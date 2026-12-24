@@ -11,7 +11,6 @@
 
 use std::{fmt::Display, sync::Arc, time::Duration};
 
-use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
 
 mod cancel_error;
@@ -35,7 +34,7 @@ use crate::{
     ownership::ResourceLedger,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer, WorkspaceSource},
     volume::VolumeBackend,
 };
 
@@ -94,8 +93,8 @@ pub struct RunInputs<'a> {
     pub request: &'a InstanceRequest,
     /// The run's ownership ledger.
     pub ledger: &'a ResourceLedger,
-    /// Local workspace to synchronize.
-    pub source: &'a Utf8Path,
+    /// Domain-neutral reference to the workspace to synchronize.
+    pub source: WorkspaceSource<'a>,
     /// Command to execute on the remote host.
     pub remote_command: &'a str,
     /// Cancellation view shared with the signal listener.

@@ -28,7 +28,7 @@ fn a_signal_during_cleanup_keeps_the_step_failure(run_context_result: RunContext
         .block_on(orchestrator.execute_owned(RunInputs {
             request: &context.request,
             ledger: &ledger,
-            source: &context.source,
+            source: (&context.source).into(),
             remote_command: "echo ok",
             cancellation: &cancellation,
         }))

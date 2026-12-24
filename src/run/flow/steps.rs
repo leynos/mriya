@@ -10,8 +10,6 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use camino::Utf8Path;
-
 use super::{RunTeardownError, cleanup_outcome, take_report};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -31,7 +29,7 @@ use crate::{
         finish::{CancelledContext, RunFailureInputs, finish_cancelled, finish_failure},
         support::check_cancelled,
     },
-    sync::CommandRunner,
+    sync::{CommandRunner, WorkspaceSource},
     volume::VolumeBackend,
 };
 
@@ -103,7 +101,7 @@ where
     pub(super) async fn execute_phases_scratch(
         &self,
         request: &InstanceRequest,
-        source: &Utf8Path,
+        source: WorkspaceSource<'_>,
         remote_command: &str,
     ) -> Result<(InstanceHandle, ResourceLedger, ObservedRun), RunError<B::Error>> {
         let scratch = super::ScratchRun::new(request);
@@ -351,7 +349,7 @@ pub(super) struct RunPhase<'a> {
     /// The request that created it.
     pub(super) request: &'a InstanceRequest,
     /// The workspace to synchronize.
-    pub(super) source: &'a Utf8Path,
+    pub(super) source: WorkspaceSource<'a>,
     /// The command to run.
     pub(super) remote_command: &'a str,
 }
@@ -363,7 +361,7 @@ struct RunWork<'a> {
     /// The request that created it.
     request: &'a InstanceRequest,
     /// The workspace to synchronize.
-    source: &'a Utf8Path,
+    source: WorkspaceSource<'a>,
     /// The command to run.
     remote_command: &'a str,
     /// Cancellation view shared with the signal listener.
