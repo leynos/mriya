@@ -81,6 +81,7 @@ mod cleanup_root_presence;
 mod cleanup_root_resolution;
 
 mod records_persist;
+mod records_persist_duplicates;
 mod records_persist_unaccounted;
 
 mod cleanup_refresh_records;
@@ -94,6 +95,7 @@ mod cleanup_volumes_flow;
 mod create_cleanup;
 
 mod create_decoded_addresses;
+mod create_duplicate_addresses;
 
 mod create_fixtures;
 

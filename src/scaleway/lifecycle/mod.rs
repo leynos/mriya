@@ -13,6 +13,7 @@ mod cache_family;
 pub(in crate::scaleway) use cache_family::resolve_family_or_absence;
 mod create;
 mod create_models;
+mod create_public_ips;
 mod create_recovery;
 mod create_request;
 mod create_response;

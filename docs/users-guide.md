@@ -1070,10 +1070,16 @@ identifier keeps the server and leaves the allocation unresolved instead of
 deleting the route to an address the journal cannot name. A reported address
 whose allocation type cannot be verified is recorded as borrowed, never owned,
 and sets the same guard; a decoded response with a missing, null, or blank
-identifier or an absent type sets it through the ordinary decode path. Every
-unaccounted address is recorded in that snapshot, and the guard clears only
-after each one is resolved; an address whose ownership remains unproven stays
-borrowed, even if a later server read reports it as dynamic. A malformed
+identifier or an absent type sets it through the ordinary decode path. When the
+response reports the same identifier in both its list and legacy single field,
+the reports are reconciled before ownership is assigned: an address is owned
+only when every report proves it dynamic, so a missing or contradicting type
+keeps it borrowed and unaccounted, and cleanup retains it rather than releasing
+it on the strength of one field. Cleanup also retains an address listed as
+unaccounted even when an older journal recorded the same identifier as owned.
+Every unaccounted address is recorded in that snapshot, and the guard clears
+only after each one is resolved; an address whose ownership remains unproven
+stays borrowed, even if a later server read reports it as dynamic. A malformed
 address field, or a journal whose guard predates per-address entries, leaves
 the number of addresses unknown; that guard clears only after the operator
 confirms removal. The guard is written into the journal in the same snapshot as

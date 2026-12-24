@@ -204,12 +204,15 @@ fn record_unproven_root(reason: String, ledger: &ResourceLedger) -> Result<(), R
 ///
 /// Both the list and legacy single-address fields are consulted, so an
 /// allocation reported only in the list is durable before a post-create
-/// failure can delete the server directly and leave the address behind. An
-/// unknown allocation type is never treated as owned: the entry is recorded as
-/// borrowed and returned as unaccounted, so cleanup keeps the server and the
-/// outcome unresolved instead of releasing a possibly borrowed address. Every
-/// unaccounted address is returned so the guard clears only after all of them
-/// are resolved.
+/// failure can delete the server directly and leave the address behind. A
+/// repeated identifier is reconciled before ownership is assigned: the entry
+/// is owned only when every report proves the address dynamic, so a missing or
+/// conflicting type keeps the address borrowed and unaccounted rather than
+/// letting one field's order decide. An unknown allocation type is never
+/// treated as owned: the entry is recorded as borrowed and returned as
+/// unaccounted, so cleanup keeps the server and the outcome unresolved instead
+/// of releasing a possibly borrowed address. Every unaccounted address is
+/// returned so the guard clears only after all of them are resolved.
 fn created_entries(
     server: &CreatedServer,
     zone: &str,
@@ -218,17 +221,14 @@ fn created_entries(
     Vec<UnaccountedPublicAddress>,
 ) {
     let mut entries = vec![(ResourceRef::server(&server.id, zone), Disposition::Owned)];
-    for ip in server.reported_public_ips() {
-        let Some(id) = ip.id.as_deref() else {
-            continue;
-        };
+    for ip in server.reconciled_public_ips() {
         // The create requested a routed dynamic address, so a dynamic address
-        // the response reports was allocated for this run. A statically
-        // reported or untyped address is preserved exactly as
-        // classify_unrecorded would; an untyped one also becomes unaccounted.
-        let is_dynamic = ip.dynamic.unwrap_or(false);
+        // the response proves was allocated for this run. A statically
+        // reported or unproven address is preserved exactly as
+        // classify_unrecorded would; an unproven one also becomes unaccounted.
+        let is_dynamic = ip.dynamic == Some(true);
         entries.push((
-            ResourceRef::public_ip(id, zone, is_dynamic),
+            ResourceRef::public_ip(ip.id, zone, is_dynamic),
             classify_unrecorded_ip(is_dynamic, true),
         ));
     }
