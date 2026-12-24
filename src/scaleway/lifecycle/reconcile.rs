@@ -5,12 +5,11 @@
 //! so reconciliation lists by tag, verifies the tag and scope locally, and
 //! treats two different matches as ambiguous rather than guessing.
 
-use std::time::Duration;
-
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
 use super::{
     api::ListQuery,
+    deadline::{deadline_after, has_expired, pause_before},
     models::{ServerModel, VolumeModel},
 };
 use crate::{
@@ -70,11 +69,11 @@ impl ScalewayBackend {
         tag: &AllocationTag,
         scope: &AllocationScope,
     ) -> Result<Option<ServerModel>, ScalewayBackendError> {
-        let deadline = Instant::now() + self.wait_timeout;
+        let deadline = deadline_after(self.wait_timeout);
         loop {
             // Never start a listing once the window has closed. A listing is
             // bounded by the remaining deadline, so a late match is unresolved.
-            if Instant::now() >= deadline {
+            if has_expired(deadline) {
                 return Ok(None);
             }
             let Some(matches) = self
@@ -105,7 +104,7 @@ impl ScalewayBackend {
                 }
             }
 
-            let Some(delay) = next_poll_delay(deadline, self.poll_interval) else {
+            let Some(delay) = pause_before(deadline, self.poll_interval) else {
                 return Ok(None);
             };
             sleep(delay).await;
@@ -123,11 +122,11 @@ impl ScalewayBackend {
         tag: &AllocationTag,
         scope: &AllocationScope,
     ) -> Result<Option<VolumeModel>, ScalewayBackendError> {
-        let deadline = Instant::now() + self.wait_timeout;
+        let deadline = deadline_after(self.wait_timeout);
         loop {
             // Never start a listing once the window has closed. A listing is
             // bounded by the remaining deadline, so a late match is unresolved.
-            if Instant::now() >= deadline {
+            if has_expired(deadline) {
                 return Ok(None);
             }
             let Some(matches) = self
@@ -158,20 +157,10 @@ impl ScalewayBackend {
                 }
             }
 
-            let Some(delay) = next_poll_delay(deadline, self.poll_interval) else {
+            let Some(delay) = pause_before(deadline, self.poll_interval) else {
                 return Ok(None);
             };
             sleep(delay).await;
         }
     }
-}
-
-/// Returns how long to wait before the next poll.
-///
-/// The sleep never extends past the reconciliation window: once it closes,
-/// `None` tells the caller to return an unresolved outcome instead of trying
-/// another listing.
-fn next_poll_delay(deadline: Instant, poll_interval: Duration) -> Option<Duration> {
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    (!remaining.is_zero()).then_some(remaining.min(poll_interval))
 }

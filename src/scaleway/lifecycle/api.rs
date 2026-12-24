@@ -12,6 +12,8 @@ use std::{fmt, future::Future};
 
 use tokio::time::Instant;
 
+use super::deadline::has_expired;
+
 /// A provider operation name, used to label diagnostics.
 ///
 /// The name is static by construction, so an error can carry it without
@@ -141,11 +143,11 @@ where
     let Some(limit) = deadline else {
         return fetch(page).await.map(Some);
     };
-    if Instant::now() >= limit {
+    if has_expired(limit) {
         return Ok(None);
     }
     let result = tokio::time::timeout_at(limit, fetch(page)).await.ok();
-    if Instant::now() >= limit {
+    if has_expired(limit) {
         return Ok(None);
     }
     let Some(batch) = result else {

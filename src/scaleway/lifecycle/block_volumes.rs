@@ -1,9 +1,10 @@
 //! Block Storage API volume reads, listings, deletion, and idle waiting.
 
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
 use super::{
     api::{LIST_PAGE_SIZE, ListQuery, Operation, checked_json, checked_response, collect_pages},
+    deadline::{deadline_after, pause_until_after},
     instances::ExpectedScope,
     models::{BlockVolumeList, BlockVolumeModel, Presence},
 };
@@ -192,7 +193,7 @@ impl ScalewayBackend {
         &self,
         resource: &ResourceRef,
     ) -> Result<(), ScalewayBackendError> {
-        let deadline = Instant::now() + self.wait_timeout;
+        let deadline = deadline_after(self.wait_timeout);
         loop {
             match self.get_block_volume(resource).await {
                 Ok(volume) if !volume.is_in_use() => return Ok(()),
@@ -201,18 +202,17 @@ impl ScalewayBackend {
                 Err(error) => return Err(error),
             }
 
-            let now = Instant::now();
             // The check precedes the sleep and the loop re-checks it before the
             // next GET: a request must not start after the polling window.
-            if now > deadline {
+            let Some(delay) = pause_until_after(deadline, self.poll_interval) else {
                 return Err(ScalewayBackendError::VolumeTimeout {
                     action: String::from("wait for the volume to leave in_use"),
                     volume_id: resource.id().to_owned(),
                 });
-            }
+            };
             // Never sleep past the deadline: the loop then re-checks it before
             // issuing another GET, so no probe starts outside the window.
-            sleep(self.poll_interval.min(deadline - now)).await;
+            sleep(delay).await;
         }
     }
 }

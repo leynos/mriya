@@ -4,11 +4,12 @@
 //! waits for the `stopped` state before touching its volumes, so a running
 //! guest cannot keep writing to a volume that is about to be detached.
 
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
 use super::{
     InstanceSnapshot,
     api::Operation,
+    deadline::{deadline_after, pause_until_after},
     instances::{ExpectedServer, verify_server_identity},
 };
 use crate::scaleway::{ScalewayBackend, ScalewayBackendError};
@@ -62,7 +63,7 @@ impl ScalewayBackend {
         server_id: &str,
         project_id: &str,
     ) -> Result<(), ScalewayBackendError> {
-        let deadline = Instant::now() + self.wait_timeout;
+        let deadline = deadline_after(self.wait_timeout);
         loop {
             let resource = crate::ownership::ResourceRef::server(server_id, zone);
             let finished = match self.get_server(&resource).await {
@@ -91,16 +92,15 @@ impl ScalewayBackend {
                 return Ok(());
             }
 
-            let now = Instant::now();
-            if now > deadline {
+            let Some(delay) = pause_until_after(deadline, self.poll_interval) else {
                 return Err(ScalewayBackendError::Timeout {
                     action: String::from("wait for the server to stop"),
                     instance_id: server_id.to_owned(),
                 });
-            }
+            };
             // Cap the sleep at the remaining budget: the next iteration checks
             // the deadline before issuing another probe.
-            sleep(self.poll_interval.min(deadline - now)).await;
+            sleep(delay).await;
         }
     }
 

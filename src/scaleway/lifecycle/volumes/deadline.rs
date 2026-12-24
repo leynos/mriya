@@ -11,6 +11,7 @@ use tokio::time::Instant;
 
 use super::super::{
     api::{ListQuery, Operation, collect_pages_before},
+    deadline::has_expired,
     models::VolumeModel,
     volume_types::{INSTANCE_VOLUME_TYPES, InstanceVolumeType},
 };
@@ -45,7 +46,7 @@ where
 {
     let mut volumes = Vec::new();
     for volume_type in INSTANCE_VOLUME_TYPES {
-        if Instant::now() >= deadline {
+        if has_expired(deadline) {
             return Ok(None);
         }
         let Some(page_items) = collect_pages_before(Operation("list volumes"), deadline, |page| {
