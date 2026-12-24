@@ -162,6 +162,7 @@ fn write_journal_owned(
         format_pending_volume: None,
         reported_root_id: None,
         attachment_uncertain: None,
+        root_unproven: false,
         owner,
     };
     let path = store.journal_path(&tag);

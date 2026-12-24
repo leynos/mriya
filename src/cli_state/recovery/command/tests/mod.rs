@@ -81,6 +81,7 @@ pub(super) fn write_empty_journal(store: &JournalStore) -> Result<camino::Utf8Pa
         format_pending_volume: None,
         reported_root_id: None,
         attachment_uncertain: None,
+        root_unproven: false,
         owner: None,
     };
     let path = store.journal_path(&tag);

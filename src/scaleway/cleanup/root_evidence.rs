@@ -50,10 +50,11 @@ pub(super) enum ReportedRoot {
 /// recorded durably, no root was reported, or both APIs confirmed it absent.
 /// Returns [`ReportedRoot::Owned`] with the resolved family so the caller can
 /// write the owned entry through [`ResourceLedger::record_durable`]. Returns
-/// [`ReportedRoot::Unresolved`] when either presence read failed, the
-/// overlapping representations contradict each other, or the root's
-/// identifier was not durably recorded; the caller must then mark the
-/// allocation unknown and block owned-server deletion.
+/// [`ReportedRoot::Unresolved`] when a recovered create marked its root
+/// unproven, either presence read failed, the overlapping representations
+/// contradict each other, or the root's identifier was not durably recorded;
+/// the caller must then mark the allocation unknown and block owned-server
+/// deletion.
 pub(super) async fn settle_reported_root<P: CleanupProvider>(
     provider: &P,
     ledger: &ResourceLedger,
@@ -67,13 +68,23 @@ pub(super) async fn settle_reported_root<P: CleanupProvider>(
 /// Classifies a reported root using `resolve` for its storage family.
 ///
 /// Split from [`settle_reported_root`] so each outcome can be tested without a
-/// provider. The lookup runs only when a reported identifier exists and no
+/// provider. An unproven root blocks before any lookup: deleting the server
+/// would lose the only route to a volume whose identity this run never
+/// learned. The lookup runs only when a reported identifier exists and no
 /// durable volume entry already names it.
 async fn settle_root<F, Fut>(ledger: &ResourceLedger, resolve: F) -> ReportedRoot
 where
     F: FnOnce(String, String, String) -> Fut,
     Fut: Future<Output = Result<Option<StorageFamily>, ScalewayBackendError>>,
 {
+    if ledger.has_unproven_root() {
+        return ReportedRoot::Unresolved {
+            cause: String::from(
+                "the create-time root volume could not be proven, so owned servers are kept \
+                 undeleted while their attachment route remains for recovery",
+            ),
+        };
+    }
     let Some(root_id) = ledger.reported_root_id() else {
         return ReportedRoot::Settled;
     };
@@ -212,6 +223,38 @@ mod tests {
             },
             "an unwritable create record must be resolved again"
         );
+    }
+
+    #[tokio::test]
+    async fn an_unproven_root_blocks_servers_without_a_lookup() {
+        let ledger = ledger_with_root(None);
+        ledger
+            .mark_root_unproven()
+            .expect("the in-memory ledger persists");
+
+        let mut called = false;
+        let outcome = settle_root(&ledger, |_id, _zone, _project| {
+            called = true;
+            std::future::ready(Ok::<_, ScalewayBackendError>(None))
+        })
+        .await;
+        let ReportedRoot::Unresolved { cause } = &outcome else {
+            panic!("expected an unresolved root, got {outcome:?}");
+        };
+        let expected = cause.clone();
+        assert!(
+            !called && expected.contains("could not be proven"),
+            "an unproven root must block before any lookup: {expected}"
+        );
+
+        let mut acc = CleanupAccumulator::new(String::from("proj"));
+        let allowed = apply_reported_root(&ledger, &mut acc, outcome);
+
+        assert!(
+            !allowed && ledger.has_unknown_outcome() && ledger.has_unproven_root(),
+            "an unproven root must block server deletion and stay recorded"
+        );
+        assert!(acc.failure.causes.iter().any(|item| item == &expected));
     }
 
     #[tokio::test]

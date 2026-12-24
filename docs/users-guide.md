@@ -1046,10 +1046,14 @@ denial always is: cleanup cannot prove the state, and reporting a leak as clean
 would be worse than failing. If the create response names a root volume whose
 storage family cannot be resolved, Mriya keeps that reported root identifier in
 the journal and leaves the allocation unresolved, so cleanup and replay do not
-settle while the root's removal is unverified. Cleanup runs on every resolved
-exit — success, a failed step, and cancellation — and a failure is reported
-with the resource identifiers that may remain, the remote command's status when
-one ran, and the journal path.
+settle while the root's removal is unverified. When an unreadable create
+response names a server without a usable root volume and a refreshed attachment
+map cannot prove the create-time root, Mriya records the root as unproven in
+the journal and blocks server deletion in both cleanup and `mriya recover`, so
+the server remains as the only route to the unrecorded root. Cleanup runs on
+every resolved exit — success, a failed step, and cancellation — and a failure
+is reported with the resource identifiers that may remain, the remote command's
+status when one ran, and the journal path.
 
 #### Configure a retained cache volume
 

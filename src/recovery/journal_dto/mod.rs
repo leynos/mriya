@@ -104,6 +104,13 @@ pub struct JournalRecord {
     /// cleanup and recovery refuse to delete the server until it is resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachment_uncertain: Option<String>,
+    /// Whether a recovered create response left its create-time root unproven.
+    ///
+    /// Present while cleanup and recovery must keep an owned server
+    /// undeleted because the route to its unrecorded root is the only way to
+    /// find it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root_unproven: bool,
     /// Process that owns this journal, when it could be identified.
     ///
     /// Recovery refuses to clean a journal whose owner is still running: a live
@@ -132,6 +139,7 @@ impl JournalRecord {
             format_pending_volume: snapshot.format_pending_volume.clone(),
             reported_root_id: snapshot.reported_root_id.clone(),
             attachment_uncertain: snapshot.attachment_uncertain.clone(),
+            root_unproven: snapshot.root_unproven,
             owner: None,
         }
     }
@@ -150,6 +158,7 @@ impl JournalRecord {
             format_pending_volume,
             reported_root_id,
             attachment_uncertain,
+            root_unproven,
             ..
         } = self;
         LedgerSnapshot {
@@ -162,6 +171,7 @@ impl JournalRecord {
             format_pending_volume,
             reported_root_id,
             attachment_uncertain,
+            root_unproven,
         }
     }
 }

@@ -213,12 +213,13 @@ impl ScalewayBackend {
         let root = match recover_root(self, &scope, server).await {
             Ok(root) => root,
             Err(error) => {
+                let marker_failure = mark_root_unproven(recovery.ledger);
                 return Err(recovered_unknown(
                     recovery.ledger,
                     &zone,
                     format!(
                         "{message}; the recovered server {id} root could not be discovered: \
-                         {error}"
+                         {error}{marker_failure}"
                     ),
                 ));
             }
@@ -363,6 +364,19 @@ impl ScalewayBackend {
                 .await
             }
         }
+    }
+}
+
+/// Marks the ledger's create-time root unproven and returns a detail suffix
+/// when the marker could not be written.
+///
+/// The in-memory flag is set even when the write fails, so immediate cleanup
+/// still keeps the server undeleted; the failed write is reported beside the
+/// primary unknown-outcome error.
+fn mark_root_unproven(ledger: &ResourceLedger) -> String {
+    match ledger.mark_root_unproven() {
+        Ok(()) => String::new(),
+        Err(error) => format!("; the unproven-root marker could not be written: {error}"),
     }
 }
 

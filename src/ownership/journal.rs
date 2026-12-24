@@ -77,4 +77,11 @@ pub struct LedgerSnapshot {
     /// the volume is not observed attached; once the volume is observed
     /// attached and detached, the uncertainty is resolved.
     pub attachment_uncertain: Option<String>,
+    /// Whether a recovered create response carried no usable root volume, so
+    /// the create-time root could never be proven.
+    ///
+    /// Cleanup and recovery refuse to delete an owned server while this is
+    /// set: deleting the server would lose the only route to a root whose
+    /// identity this run never learned.
+    pub root_unproven: bool,
 }

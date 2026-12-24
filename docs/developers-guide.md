@@ -541,11 +541,15 @@ distinct boundary, and each publishes only what its parent needs:
   volume in slot zero, is not treated as that evidence. `recovered_root.rs`
   reads the server through the identity- and scope-checked teardown endpoint
   only to confirm its route and then keeps the allocation unresolved: the
-  server stays recorded and no DELETE is sent. A proven create-time root is
-  deleted and followed by an identity-checked `server_presence` read: a
-  confirmed absence returns `UnreadableCreateResponse` with the decoding
-  failure as its source, while a recording or verification that cannot settle
-  the outcome marks the ledger unknown and returns `AllocationOutcomeUnknown`.
+  server stays recorded, no DELETE is sent, and `create_response.rs` marks the
+  root unproven durably on the ledger. That marker survives into immediate
+  cleanup and `mriya recover` replay, so `cleanup/root_evidence.rs` keeps owned
+  servers undeleted while the create-time root remains unproven. A proven
+  create-time root is deleted and followed by an identity-checked
+  `server_presence` read: a confirmed absence returns
+  `UnreadableCreateResponse` with the decoding failure as its source, while a
+  recording or verification that cannot settle the outcome marks the ledger
+  unknown and returns `AllocationOutcomeUnknown`.
 
 - `null_as_default` in `src/scaleway/lifecycle/mod.rs` is the shared serde
   helper that reads a missing or null field as its default. It is used only for
@@ -1126,9 +1130,11 @@ distinct boundary, and each publishes only what its parent needs:
   `src/ownership/policy.rs`, from the explicit `record_unrecorded` command that
   persists the plan through the ledger. Cleanup's
   `src/scaleway/cleanup/root_evidence.rs` runs before any owned server is
-  deleted and resolves a reported root whose family or entry is missing through
-  identity- and scope-checked presence reads of both volume APIs. A Block
-  Storage GET 404 alone never proves the Instances family; overlapping
+  deleted and first refuses server deletion when the ledger's durable
+  `root_unproven` marker records a create-time root that could not be proven.
+  Otherwise it resolves a reported root whose family or entry is missing
+  through identity- and scope-checked presence reads of both volume APIs. A
+  Block Storage GET 404 alone never proves the Instances family; overlapping
   representations are handled conservatively, two confirmed absences need no
   family guess, and either failed read keeps the outcome unknown and blocks
   server deletion. The Scaleway adapter translates provider responses, while

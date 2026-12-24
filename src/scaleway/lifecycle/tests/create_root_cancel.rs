@@ -46,14 +46,14 @@ use crate::{
 
 /// A journal sink that retains the latest snapshot for inspection.
 #[derive(Debug, Default)]
-struct SnapshotSink {
+pub(super) struct SnapshotSink {
     /// Most recent snapshot written, replaced on every persist.
     latest: Mutex<Option<LedgerSnapshot>>,
 }
 
 impl SnapshotSink {
     /// Returns the latest durable snapshot, when one was written.
-    fn latest(&self) -> Option<LedgerSnapshot> {
+    pub(super) fn latest(&self) -> Option<LedgerSnapshot> {
         self.latest
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

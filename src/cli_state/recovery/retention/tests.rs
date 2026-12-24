@@ -84,6 +84,7 @@ fn a_legacy_format_marker_falls_back_to_the_first_recorded_volume() {
             format_pending_volume: None,
             reported_root_id: None,
             attachment_uncertain: None,
+            root_unproven: false,
         })
         .expect("the in-memory ledger accepts the legacy snapshot");
 

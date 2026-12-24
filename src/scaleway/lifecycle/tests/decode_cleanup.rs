@@ -208,6 +208,10 @@ async fn an_unproven_root_keeps_the_server_and_the_allocation_unresolved(
         "a refreshed map must not become reported create-time evidence"
     );
     assert!(ledger.has_unknown_outcome());
+    assert!(
+        ledger.has_unproven_root(),
+        "the unproven create-time root must be recorded durably for cleanup"
+    );
     assert_eq!(
         requests.len(),
         1,

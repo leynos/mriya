@@ -1,10 +1,10 @@
 //! The ownership ledger: a shared, persistable record of provider resources.
 //!
 //! Mutators come in two forms. The durable form (`record`, `replace_entries`,
-//! `restore_snapshot`, and `mark_outcome_unknown`) returns
-//! [`LedgerPersistError`] when the sink cannot write, leaving the caller to
-//! decide whether continuing is safe. The deliberately tolerant form adds a
-//! `_tolerant` suffix and collects the same failure in
+//! `restore_snapshot`, `mark_outcome_unknown`, and `mark_root_unproven`)
+//! returns [`LedgerPersistError`] when the sink cannot write, leaving the
+//! caller to decide whether continuing is safe. The deliberately tolerant form
+//! adds a `_tolerant` suffix and collects the same failure in
 //! [`ResourceLedger::warnings`], for a caller that has already chosen to carry
 //! on. Every mutator updates memory before it writes, so cleanup in this
 //! process still sees the recorded resources after either kind of failure.
@@ -60,6 +60,8 @@ pub(super) struct LedgerState {
     reported_root_id: Option<String>,
     /// Cache volume whose attachment outcome is still uncertain.
     attachment_uncertain: Option<String>,
+    /// Whether a recovered create response left its create-time root unproven.
+    root_unproven: bool,
     /// Parts of the last snapshot the sink accepted.
     durable: DurableState,
 }
@@ -91,6 +93,7 @@ impl LedgerState {
             format_pending_volume: self.format_pending_volume.clone(),
             reported_root_id: self.reported_root_id.clone(),
             attachment_uncertain: self.attachment_uncertain.clone(),
+            root_unproven: self.root_unproven,
         }
     }
 }
@@ -149,6 +152,7 @@ impl ResourceLedger {
                 format_pending_volume: None,
                 reported_root_id: None,
                 attachment_uncertain: None,
+                root_unproven: false,
                 durable: DurableState::default(),
             })),
             sink,
@@ -253,6 +257,7 @@ impl ResourceLedger {
         state.format_pending_volume = restored.format_pending_volume;
         state.reported_root_id = restored.reported_root_id;
         state.attachment_uncertain = restored.attachment_uncertain;
+        state.root_unproven = restored.root_unproven;
         self.persist_state(&mut state)
     }
 
@@ -323,6 +328,27 @@ impl ResourceLedger {
     /// Reports whether an allocation outcome is unknown.
     #[must_use]
     pub fn has_unknown_outcome(&self) -> bool { self.lock().outcome_unknown }
+
+    /// Marks that the create-time root volume could not be proven, and
+    /// persists that fact.
+    ///
+    /// The flag survives a restart because it is part of the journal record:
+    /// immediate cleanup and `mriya recover` must keep an owned server
+    /// undeleted while this is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerPersistError`] when the updated record cannot be
+    /// written. The in-memory flag is still set.
+    pub fn mark_root_unproven(&self) -> Result<(), LedgerPersistError> {
+        let mut state = self.lock();
+        state.root_unproven = true;
+        self.persist_state(&mut state)
+    }
+
+    /// Reports whether a recovered create left its create-time root unproven.
+    #[must_use]
+    pub fn has_unproven_root(&self) -> bool { self.lock().root_unproven }
 
     /// Locks the ledger, recovering the contents if a panic poisoned the lock.
     ///
