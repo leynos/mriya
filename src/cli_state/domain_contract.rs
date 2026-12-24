@@ -2,10 +2,12 @@
 //!
 //! The domain outcome model and the run/init/cancel/ownership/cleanup modules must
 //! not name the CLI binary, the cache-volume environment variable or
-//! configuration key, the process-exit call, or a path type. Those belong to
-//! the adapters, which render domain types and own the file system. The scan
-//! reads source text only, stops at a `#[cfg(test)]` marker, and skips files
-//! whose names mark them as tests.
+//! configuration key, the process-exit call, a path type, operator-rendering
+//! helpers, or presentation types. Those belong to the adapters, which render
+//! domain types and own the file system. The scan also rejects transport error
+//! names outside the recorded legacy files, which predate the boundary and are
+//! tracked for a follow-up translation. The scan reads source text only, stops
+//! at a `#[cfg(test)]` marker, and skips files whose names mark them as tests.
 
 /// Modules the contract covers.
 const DOMAIN_ROOTS: [&str; 5] = ["init", "run", "cancel", "ownership", "cleanup"];
@@ -19,6 +21,24 @@ const FORBIDDEN: [(&str, &str); 7] = [
     ("Utf8Path", "a path type"),
     ("fn render_", "operator-text rendering"),
     ("presentation::", "a presentation dependency"),
+];
+
+/// Transport error names that new domain code must not depend on.
+const TRANSPORT_FORBIDDEN: [(&str, &str); 1] = [("SyncError", "a transport error type")];
+
+/// Domain files that already named a transport error before the boundary guard.
+///
+/// Translating these older domain error shapes is a recorded follow-up; until
+/// then only these files are exempt from the transport-name check, so a new
+/// dependency still fails the contract.
+const LEGACY_TRANSPORT_FILES: [&str; 7] = [
+    "src/init/error.rs",
+    "src/init/format.rs",
+    "src/init/work/mod.rs",
+    "src/run/cloud_init_wait.rs",
+    "src/run/error/mod.rs",
+    "src/run/mod.rs",
+    "src/run/mount/classification.rs",
 ];
 
 /// CLI adapter roots that must hand operator text to the presentation layer.
@@ -47,6 +67,18 @@ fn offences_in(line: &str) -> Vec<&'static str> { line_offences(line, &FORBIDDEN
 
 /// Returns the CLI-adapter tokens one production source line names.
 fn cli_offences_in(line: &str) -> Vec<&'static str> { line_offences(line, &CLI_FORBIDDEN) }
+
+/// Returns the transport error tokens one production source line names.
+fn transport_offences_in(line: &str) -> Vec<&'static str> {
+    line_offences(line, &TRANSPORT_FORBIDDEN)
+}
+
+/// Reports whether `path` is one of the recorded legacy transport files.
+fn is_legacy_transport_file(path: &camino::Utf8Path) -> bool {
+    LEGACY_TRANSPORT_FILES
+        .iter()
+        .any(|legacy| path.as_str().ends_with(legacy))
+}
 
 /// Returns every reason whose token `line` contains.
 fn line_offences(line: &str, forbidden: &[(&'static str, &'static str)]) -> Vec<&'static str> {
@@ -143,13 +175,18 @@ impl Scan {
 /// scan stops there. Comment lines are explainable prose, not a
 /// dependency, and are skipped.
 fn scan_source(path: &camino::Utf8Path, source: &str) -> Vec<String> {
+    let legacy_transport = is_legacy_transport_file(path);
     source
         .lines()
         .take_while(|line| !line.trim_start().starts_with("#[cfg(test)]"))
         .enumerate()
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
         .flat_map(|(number, line)| {
-            offences_in(line)
+            let mut reasons = offences_in(line);
+            if !legacy_transport {
+                reasons.extend(transport_offences_in(line));
+            }
+            reasons
                 .into_iter()
                 .map(move |reason| format!("{path}:{number}: {reason}"))
         })
@@ -246,6 +283,28 @@ fn the_scan_catches_a_planted_adapter_token() {
     assert!(
         offences_in("crate::presentation::run::render()").contains(&"a presentation dependency"),
         "a domain-to-presentation dependency must be caught"
+    );
+    assert!(
+        transport_offences_in("source: SyncError,").contains(&"a transport error type"),
+        "a transport error type must be caught"
+    );
+}
+
+/// Only the recorded legacy files may name a transport error type.
+#[test]
+fn the_transport_scan_exempts_only_its_recorded_legacy_files() {
+    let source = "source: SyncError,\n";
+    let legacy = camino::Utf8Path::new("src/run/error/mod.rs");
+    let fresh = camino::Utf8Path::new("src/run/new_module.rs");
+    assert!(
+        scan_source(legacy, source).is_empty(),
+        "a recorded legacy file keeps its pre-existing transport reference"
+    );
+    assert!(
+        scan_source(fresh, source)
+            .iter()
+            .any(|offence| offence.contains("a transport error type")),
+        "a new domain module must not acquire a transport dependency"
     );
 }
 
