@@ -119,9 +119,22 @@ pub(crate) fn build_backend_and_request(
     build_backend_and_request_with(
         &scaleway_config,
         overrides,
-        &mockable::DefaultEnv,
-        &mriya::provenance::SYSTEM_CLOCK,
+        &RequestSeams {
+            env: &mockable::DefaultEnv,
+            clock: &mriya::provenance::SYSTEM_CLOCK,
+            run_ids: &mriya::provenance::SYSTEM_RUN_IDS,
+        },
     )
+}
+
+/// Inputs a request build reads from outside the configuration.
+pub(crate) struct RequestSeams<'a, E> {
+    /// Environment used for home expansion and the test-run identifier.
+    pub(crate) env: &'a E,
+    /// Clock supplying the expiry base.
+    pub(crate) clock: &'a dyn mriya::provenance::Clock,
+    /// Source of the run identifier.
+    pub(crate) run_ids: &'a dyn mriya::provenance::RunIdSource,
 }
 
 /// Builds the backend and its default instance request from configuration and
@@ -137,11 +150,10 @@ pub(crate) fn build_backend_and_request(
 /// defaults and a `MockEnv` and asserts the request the binary would send,
 /// while production passes what `ScalewayConfig::load_without_cli_args` and
 /// `DefaultEnv` resolved.
-pub(crate) fn build_backend_and_request_with(
+pub(crate) fn build_backend_and_request_with<E: mockable::Env>(
     scaleway_config: &ScalewayConfig,
     overrides: &RunOverrides,
-    env: &impl mockable::Env,
-    clock: &dyn mriya::provenance::Clock,
+    seams: &RequestSeams<'_, E>,
 ) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
     // An explicit CLI cloud-init source replaces the configured one, so the
     // configured file must not be read (or fail) first.
@@ -150,14 +162,19 @@ pub(crate) fn build_backend_and_request_with(
         effective.cloud_init_user_data = None;
         effective.cloud_init_user_data_file = None;
     }
-    let backend = ScalewayBackend::new_with_env(effective, env)
+    let backend = ScalewayBackend::new_with_env(effective, seams.env)
         .map_err(|err| CliError::Backend(err.to_string()))?;
     let mut request = backend
-        .default_request_with_env(env)
+        .default_request_with_env(seams.env)
         .map_err(|err| CliError::Backend(err.to_string()))?;
-    apply_instance_overrides_with(&mut request, overrides, env)?;
+    apply_instance_overrides_with(&mut request, overrides, seams.env)?;
     let minutes = max_lifetime_minutes(scaleway_config, overrides.max_lifetime_minutes)?;
-    apply_expiry(&mut request, minutes, clock, mriya::provenance::run_id())?;
+    apply_expiry(
+        &mut request,
+        minutes,
+        seams.clock,
+        seams.run_ids.next_run_id(),
+    )?;
     Ok((backend, request))
 }
 

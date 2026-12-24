@@ -16,7 +16,7 @@ use mriya::{
     RunRecorder,
     StderrReporter,
     Syncer,
-    provenance::{Clock as _, stage_working_tree},
+    provenance::{Clock as _, RunIdSource as _, stage_working_tree},
 };
 
 use super::{
@@ -117,6 +117,7 @@ fn finish_staging_failure(
 /// the comparison manifest.
 pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliError> {
     let clock = &mriya::provenance::SYSTEM_CLOCK;
+    let run_ids = &mriya::provenance::SYSTEM_RUN_IDS;
     let (backend, request) = build_backend_and_request(&args.overrides)?;
     let request_deadline = resolve_request_deadline(&request, clock)?;
     let syncer = build_syncer_with_deadline(request_deadline)?;
@@ -126,7 +127,7 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
         request
             .run_id
             .clone()
-            .unwrap_or_else(mriya::provenance::run_id),
+            .unwrap_or_else(|| run_ids.next_run_id()),
         ManifestMode::Compare,
         RequestRecord::from_request(&request, |kind| backend.volume_type_name(kind)),
         clock.now_rfc3339(),

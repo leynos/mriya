@@ -9,6 +9,9 @@
 use mriya::{BootVolumeRequest, BootVolumeType};
 
 use super::*;
+use crate::commands::RequestSeams;
+
+mod provenance;
 
 /// The Scaleway secret key a request build needs; the value is never sent.
 const DUMMY_SECRET_KEY: &str = "dummy-secret";
@@ -54,8 +57,11 @@ fn request_from_args(config: &ScalewayConfig, args: &[&str]) -> InstanceRequest 
     let (_backend, request) = build_backend_and_request_with(
         config,
         &command.overrides,
-        &unset_environment(),
-        &FixedExpiryClock(1_700_000_000),
+        &RequestSeams {
+            env: &unset_environment(),
+            clock: &FixedExpiryClock(1_700_000_000),
+            run_ids: &FixedRunIds("run-fixed"),
+        },
     )
     .expect("the request should build");
     request
@@ -142,8 +148,11 @@ fn run_request_expands_a_tilde_cloud_init_file_through_the_injected_home() {
     let (_backend, request) = build_backend_and_request_with(
         &default_config(),
         &command.overrides,
-        &request_environment(Some(&home)),
-        &FixedExpiryClock(1_700_000_000),
+        &RequestSeams {
+            env: &request_environment(Some(&home)),
+            clock: &FixedExpiryClock(1_700_000_000),
+            run_ids: &FixedRunIds("run-fixed"),
+        },
     )
     .expect("the request should build");
 
@@ -304,6 +313,13 @@ impl mriya::provenance::Clock for FixedExpiryClock {
     fn now_unix_seconds(&self) -> Result<u64, mriya::provenance::ClockError> { Ok(self.0) }
 }
 
+/// A run identifier source returning one fixed value.
+struct FixedRunIds(&'static str);
+
+impl mriya::provenance::RunIdSource for FixedRunIds {
+    fn next_run_id(&self) -> String { String::from(self.0) }
+}
+
 /// A clock that cannot be read.
 struct FailingExpiryClock;
 
@@ -364,27 +380,5 @@ fn run_request_override_equal_to_the_default_beats_a_configured_value() {
     assert_eq!(
         request.instance_type, "DEV1-S",
         "an explicit override equal to the default must beat the configured value"
-    );
-}
-
-#[test]
-fn request_expiry_is_computed_from_the_injected_clock() {
-    let cli = Cli::try_parse_from(["mriya", "run", "--", "echo"]).expect("the run should parse");
-    let Cli::Run(command) = cli else {
-        panic!("the arguments should select the run subcommand");
-    };
-    let fixed = 1_700_000_000_u64;
-    let (_backend, request) = build_backend_and_request_with(
-        &default_config(),
-        &command.overrides,
-        &unset_environment(),
-        &FixedExpiryClock(fixed),
-    )
-    .expect("the request should build");
-
-    assert_eq!(
-        request.expires_at_unix_seconds,
-        Some(fixed + u64::from(default_config().max_lifetime_minutes) * 60),
-        "the expiry must be computed from the injected clock, not the process clock"
     );
 }

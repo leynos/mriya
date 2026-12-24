@@ -170,17 +170,23 @@ needs. The rest of this section records the resulting ownership.
 
 ### Provenance (`src/provenance/`)
 
-`src/provenance/` owns source identity and the run manifest. `staging.rs`
-freezes a working tree, `ref_stage.rs` materializes a committed ref,
-`digest.rs` computes the canonical tree digest, and `walk.rs` performs the
-canonical walk that feeds it. `path.rs` keeps tree paths losslessly, `git.rs`
-reads Git identity, `source_env.rs` holds the source facts the sync adapter
-renders into the remote shell, `request_record.rs` records the submitted
-request, and `cache.rs` holds the cache facts recorded for it. `clock.rs`
-defines the injectable wall clock that timestamps and expiry decisions read.
-`manifest.rs` defines the versioned schema, and `writer.rs` writes it
-atomically with owner-only permissions. `error.rs` holds the module's error
-type, and `tests/` holds its fixtures and test modules.
+`src/provenance/` owns source identity and the run manifest. `tool.rs` defines
+`ToolRunner`, the port for local Git and tar commands, with `ToolOutput` and
+`ToolError` as its result types; the sync adapter implements the port for a
+`CommandRunner`. `staging.rs` freezes a working tree through the `SourceSyncer`
+seam, and `ref_stage.rs` materializes a committed ref. `digest.rs` computes the
+canonical tree digest, and `walk.rs` performs the canonical walk that feeds it.
+`path.rs` keeps tree paths losslessly, `git.rs` reads Git identity,
+`source_env.rs` holds the source facts the sync adapter renders into the remote
+shell, `request_record.rs` records the submitted request, and `cache.rs` holds
+the cache facts recorded for it. `clock.rs` defines the injectable wall clock
+that timestamps and expiry decisions read. `manifest.rs` defines the versioned
+schema, and `writer.rs` writes it atomically with owner-only permissions and
+defines `RunIdSource`, whose production source is `SYSTEM_RUN_IDS`. `error.rs`
+holds the module's error type, and `tests/` holds its fixtures and test
+modules. Production provenance sources must not depend on `crate::sync`,
+`crate::scaleway`, `crate::janitor` or `crate::cli`;
+`tests/provenance_boundary.rs` enforces that rule.
 
 ### Command adapters (`src/commands/`)
 

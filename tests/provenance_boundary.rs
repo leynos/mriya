@@ -3,24 +3,20 @@
 //! Provenance is a domain module: it records source identity, digests and the
 //! manifest without depending on CLI, provider, janitor or sync adapters. Its
 //! test submodules may use the sync adapter to exercise integration, so this
-//! guard scans production provenance sources only. A direct import of one of
-//! the forbidden adapter modules fails the test.
+//! guard scans production provenance sources only. An import of one of the
+//! forbidden adapter modules fails the test.
 
 use std::io;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
+use rstest::rstest;
 
-/// Module paths provenance must not name in production source.
-const FORBIDDEN: &[&str] = &[
-    "crate::sync",
-    "crate::scaleway",
-    "crate::janitor",
-    "crate::cli",
-];
+#[path = "provenance_support/scanner.rs"]
+mod scanner;
 
-/// Files whose test-only imports exercise adapter integration.
-const TEST_ONLY: &[&str] = &["src/provenance/tests"];
+/// The leading path components of the test-only module tree.
+const TEST_ONLY: &[&str] = &["src", "provenance", "tests"];
 
 /// Collects every `.rs` file under `dir`, relative to the package root.
 fn rust_files(dir: &Dir, prefix: &Utf8Path, found: &mut Vec<Utf8PathBuf>) -> io::Result<()> {
@@ -37,13 +33,12 @@ fn rust_files(dir: &Dir, prefix: &Utf8Path, found: &mut Vec<Utf8PathBuf>) -> io:
     Ok(())
 }
 
-/// Returns the forbidden names `source` contains.
-fn forbidden_in(source: &str) -> Vec<&'static str> {
-    FORBIDDEN
+/// Returns whether `path` is a member of the test-only provenance tree.
+fn is_test_only(path: &Utf8Path) -> bool {
+    let mut components = path.components();
+    TEST_ONLY
         .iter()
-        .copied()
-        .filter(|name| source.contains(name))
-        .collect()
+        .all(|expected| components.next().map(|part| part.as_str()) == Some(*expected))
 }
 
 /// Lists production provenance files that name a forbidden adapter module.
@@ -56,11 +51,10 @@ fn violations(root: &Dir) -> io::Result<Vec<String>> {
     )?;
     let mut found = Vec::new();
     for path in files {
-        let path_text = path.as_str();
-        if TEST_ONLY.iter().any(|prefix| path_text.starts_with(prefix)) {
+        if is_test_only(&path) {
             continue;
         }
-        let names = forbidden_in(&root.read_to_string(&path)?);
+        let names = scanner::forbidden_in(&root.read_to_string(&path)?);
         if !names.is_empty() {
             found.push(format!("{path}: {names:?}"));
         }
@@ -84,10 +78,31 @@ fn provenance_does_not_depend_on_adapter_modules() {
     );
 }
 
+#[rstest]
+#[case::sync_ungrouped("use crate::sync::CommandRunner;", vec!["crate::sync"])]
+#[case::sync_grouped("use crate::{sync::CommandRunner};", vec!["crate::sync"])]
+#[case::scaleway_grouped("use crate::{scaleway::Backend};", vec!["crate::scaleway"])]
+#[case::janitor_grouped("use crate::{janitor::Janitor};", vec!["crate::janitor"])]
+#[case::cli_grouped("use crate::{cli::Cli};", vec!["crate::cli"])]
+#[case::nested_groups(
+    "use crate::{scaleway::{Backend, Config}, sync::Syncer};",
+    vec!["crate::sync", "crate::scaleway"]
+)]
+#[case::inline_path("fn run() { let _ = crate::sync::process(); }", vec!["crate::sync"])]
+#[case::permitted_crate_import("use crate::provenance::Clock;", vec![])]
+#[case::permitted_group("use crate::{provenance::RunIdSource, error::Error};", vec![])]
+#[case::line_comment("// use crate::sync::CommandRunner;\n", vec![])]
+#[case::block_comment("/* use crate::cli::Cli; */", vec![])]
+#[case::string_literal("const TEXT: &str = \"use crate::janitor::Janitor;\";", vec![])]
+#[case::raw_string("const TEXT: &str = r#\"crate::scaleway\"#;", vec![])]
+fn the_scan_catches_adapter_imports(#[case] source: &str, #[case] expected: Vec<&str>) {
+    assert_eq!(scanner::forbidden_in(source), expected);
+}
+
 #[test]
-fn the_scan_catches_a_direct_adapter_import() {
-    assert_eq!(
-        forbidden_in("use crate::sync::CommandRunner;"),
-        vec!["crate::sync"]
-    );
+fn the_test_only_exemption_requires_the_tests_directory() {
+    assert!(is_test_only(Utf8Path::new("src/provenance/tests/mod.rs")));
+    assert!(!is_test_only(Utf8Path::new(
+        "src/provenance/tests_adapter.rs"
+    )));
 }

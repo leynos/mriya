@@ -144,21 +144,7 @@ pub fn isolated_run_command_with_selector(
     environment: &RunEnvironment<'_>,
     selector: Option<&OsStr>,
 ) -> anyhow::Result<IsolatedRun> {
-    let mut command = crate::test_binary::mriya_cmd()
-        .map_err(|err| anyhow::anyhow!("failed to build the mriya binary: {err}"))?;
-    let isolation = Isolation::create().context("failed to create isolation directories")?;
-
-    command
-        .env_clear()
-        .env("SCW_SECRET_KEY", DUMMY_SECRET_KEY)
-        .env("SCW_DEFAULT_PROJECT_ID", DUMMY_PROJECT_ID)
-        .env(
-            "SCW_DEFAULT_INSTANCE_TYPE",
-            environment.default_instance_type,
-        )
-        .env("SCW_DEFAULT_IMAGE", environment.default_image)
-        .arg("run");
-    isolation.apply(&mut command);
+    let (mut command, isolation) = isolated_base_command(environment, "run")?;
     if let Some(path) = selector {
         command.env("MRIYA_CONFIG_PATH", path);
     }
@@ -175,9 +161,31 @@ pub fn isolated_run_command_with_selector(
     })
 }
 
+/// Builds the isolated base command for one `mriya` subcommand.
+pub(crate) fn isolated_base_command(
+    environment: &RunEnvironment<'_>,
+    subcommand: &str,
+) -> anyhow::Result<(assert_cmd::Command, Isolation)> {
+    let mut command = crate::test_binary::mriya_cmd()
+        .map_err(|err| anyhow::anyhow!("failed to build the mriya binary: {err}"))?;
+    let isolation = Isolation::create().context("failed to create isolation directories")?;
+    command
+        .env_clear()
+        .env("SCW_SECRET_KEY", DUMMY_SECRET_KEY)
+        .env("SCW_DEFAULT_PROJECT_ID", DUMMY_PROJECT_ID)
+        .env(
+            "SCW_DEFAULT_INSTANCE_TYPE",
+            environment.default_instance_type,
+        )
+        .env("SCW_DEFAULT_IMAGE", environment.default_image)
+        .arg(subcommand);
+    isolation.apply(&mut command);
+    Ok((command, isolation))
+}
+
 /// The temporary directories and empty configuration file that make one run
 /// independent of the machine it runs on.
-struct Isolation {
+pub(crate) struct Isolation {
     working_directory: TempDir,
     home: TempDir,
     config_home: TempDir,
@@ -191,7 +199,7 @@ impl Isolation {
     /// The configuration file carries a `.toml` suffix so the loader reads it
     /// with the format it was written in; its contents are empty, which is a
     /// valid configuration with no keys.
-    fn create() -> io::Result<Self> {
+    pub(crate) fn create() -> io::Result<Self> {
         Ok(Self {
             working_directory: TempDir::new()?,
             home: TempDir::new()?,
@@ -202,7 +210,7 @@ impl Isolation {
     }
 
     /// Points `command` at these locations and nowhere else.
-    fn apply(&self, command: &mut assert_cmd::Command) {
+    pub(crate) fn apply(&self, command: &mut assert_cmd::Command) {
         command
             .current_dir(self.working_directory.path())
             .env("HOME", self.home.path())

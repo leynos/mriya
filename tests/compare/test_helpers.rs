@@ -1,6 +1,6 @@
 //! Shared fixtures for the paired-comparison behaviour suite.
 
-use std::{io::Write as _, sync::Arc};
+use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use mriya::{
@@ -20,7 +20,10 @@ use rstest::fixture;
 use tempfile::TempDir;
 use thiserror::Error;
 
-use super::test_doubles::{CountingBackend, RecordingRunner};
+use super::{
+    arm_sources::arm_sources,
+    test_doubles::{CountingBackend, RecordingRunner},
+};
 use crate::test_constants::DEFAULT_INSTANCE_TYPE;
 
 /// Fixed Unix second the comparison scenarios read from their clock.
@@ -59,6 +62,10 @@ pub struct ArmSource {
     pub name: String,
     /// Source directory, kept alive for the scenario.
     pub directory: Arc<TempDir>,
+    /// Commit the arm's Git history resolves to.
+    pub commit: String,
+    /// Whether the arm has uncommitted changes.
+    pub dirty: bool,
 }
 
 /// What the comparison returned.
@@ -190,41 +197,6 @@ pub fn request() -> Result<InstanceRequest, CompareTestError> {
         .architecture("x86_64")
         .build()
         .map_err(|err| CompareTestError::Message(format!("the comparison request: {err}")))
-}
-
-/// Creates the two working trees every comparison stages from.
-fn arm_sources() -> Result<Vec<ArmSource>, CompareTestError> {
-    [
-        ("baseline", "baseline contents\n"),
-        ("candidate", "candidate contents\n"),
-    ]
-    .into_iter()
-    .map(|(name, contents)| {
-        let directory = TempDir::new().map_err(|err| {
-            CompareTestError::Message(format!("a comparison source directory: {err}"))
-        })?;
-        let path = camino::Utf8Path::from_path(directory.path()).ok_or_else(|| {
-            CompareTestError::Message(format!(
-                "a comparison source path is not UTF-8: {}",
-                directory.path().display()
-            ))
-        })?;
-        let source = cap_std::fs_utf8::Dir::open_ambient_dir(path, cap_std::ambient_authority())
-            .map_err(|err| {
-                CompareTestError::Message(format!("the comparison source directory: {err}"))
-            })?;
-        let mut file = source.create("value.txt").map_err(|err| {
-            CompareTestError::Message(format!("the comparison source file: {err}"))
-        })?;
-        file.write_all(contents.as_bytes()).map_err(|err| {
-            CompareTestError::Message(format!("the comparison source contents: {err}"))
-        })?;
-        Ok(ArmSource {
-            name: String::from(name),
-            directory: Arc::new(directory),
-        })
-    })
-    .collect()
 }
 
 /// Stages one arm per source, in declaration order.

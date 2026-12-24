@@ -1,12 +1,18 @@
 //! Wrapper-outcome, injected-clock and cache-routing steps for comparisons.
 
-use mriya::WrapperOutcome;
+use mriya::{
+    RunManifest,
+    WrapperOutcome,
+    provenance::{SourceEnvironment, SourceIdentity},
+};
 use rstest_bdd_macros::{given, then};
 
 use super::{
     bdd_steps::context,
     test_helpers::{
+        ArmSource,
         COMPARE_NOW_UNIX,
+        CompareContext,
         CompareContextResult,
         CompareOutcome,
         StepError,
@@ -170,6 +176,91 @@ fn no_arm_targets_prepared(compare_context_result: &CompareContextResult) -> Res
     }
 }
 
+/// Reports whether `payload` exports `name` with `value`.
+fn exports(payload: &str, name: &str, value: &str) -> bool {
+    payload.contains(&format!("{name}={value};")) || payload.contains(&format!("{name}='{value}';"))
+}
+
+/// Returns the shell token for a source's dirty state.
+const fn dirty_token(dirty: Option<bool>) -> &'static str {
+    match dirty {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown",
+    }
+}
+
+/// Returns the fixture source for one arm.
+fn fixture_source<'a>(run: &'a CompareContext, arm: &str) -> Result<&'a ArmSource, StepError> {
+    run.sources
+        .iter()
+        .find(|source| source.name == arm)
+        .ok_or_else(|| StepError::Assertion(format!("no fixture source exists for arm {arm}")))
+}
+
+/// Returns the manifest identity for one arm, checking it names the fixture's
+/// known commit.
+fn checked_identity<'a>(
+    run: &CompareContext,
+    manifest: &'a RunManifest,
+    arm: &str,
+) -> Result<&'a SourceIdentity, StepError> {
+    let source = fixture_source(run, arm)?;
+    let identity = manifest
+        .sources
+        .iter()
+        .find(|candidate| candidate.arm.as_deref() == Some(arm))
+        .ok_or_else(|| {
+            StepError::Assertion(format!("no manifest source was recorded for arm {arm}"))
+        })?;
+    if identity.commit.as_deref() != Some(source.commit.as_str()) {
+        return Err(StepError::Assertion(format!(
+            "arm {arm} recorded commit {:?}, expected {}",
+            identity.commit, source.commit
+        )));
+    }
+    let recorded_dirty = identity.git.as_ref().map(|git| git.dirty);
+    if recorded_dirty != Some(source.dirty) {
+        return Err(StepError::Assertion(format!(
+            "arm {arm} recorded dirty state {recorded_dirty:?}, expected {}",
+            source.dirty
+        )));
+    }
+    Ok(identity)
+}
+
+/// Checks one workload payload's source-fact exports against its manifest.
+fn check_arm_payload(
+    run: &CompareContext,
+    manifest: &RunManifest,
+    payload: &str,
+) -> Result<(), StepError> {
+    let arm = arm_of(payload, run.sync_config.remote_path.as_str()).ok_or_else(|| {
+        StepError::Assertion(format!(
+            "a workload invocation named no known arm: {payload}"
+        ))
+    })?;
+    let identity = checked_identity(run, manifest, &arm)?;
+    let environment = SourceEnvironment::from_identity(identity);
+    let commit = environment.commit.as_deref().unwrap_or_default();
+    let dirty = dirty_token(environment.dirty);
+    let digest = environment.tree_digest.as_str();
+    let expected = [
+        ("MRIYA_SOURCE_COMMIT", commit),
+        ("MRIYA_SOURCE_DIRTY", dirty),
+        ("MRIYA_SOURCE_DIGEST", digest),
+    ];
+    if expected
+        .iter()
+        .all(|(name, value)| exports(payload, name, value))
+    {
+        return Ok(());
+    }
+    Err(StepError::Assertion(format!(
+        "the {arm} workload did not export commit {commit}, dirty {dirty} and digest {digest}: {payload}"
+    )))
+}
+
 #[then("each arm workload exports its staged source facts")]
 fn each_arm_exports_source_facts(
     compare_context_result: &CompareContextResult,
@@ -185,32 +276,7 @@ fn each_arm_exports_source_facts(
             "no workload payload was recorded",
         )));
     }
-    for payload in &payloads {
-        let some_arm = arm_of(payload, run.sync_config.remote_path.as_str()).ok_or_else(|| {
-            StepError::Assertion(format!(
-                "a workload invocation named no known arm: {payload}"
-            ))
-        })?;
-        let identity = manifest
-            .sources
-            .iter()
-            .find(|source| source.arm.as_deref() == Some(some_arm.as_str()))
-            .ok_or_else(|| {
-                StepError::Assertion(format!(
-                    "no manifest source was recorded for arm {some_arm}"
-                ))
-            })?;
-        let commit = identity.commit.as_deref().unwrap_or_default();
-        let has_commit = payload.contains(&format!("MRIYA_SOURCE_COMMIT={commit};"))
-            || payload.contains(&format!("MRIYA_SOURCE_COMMIT='{commit}';"));
-        let digest = identity.tree_digest.as_str();
-        let has_digest = payload.contains(&format!("MRIYA_SOURCE_DIGEST={digest};"))
-            || payload.contains(&format!("MRIYA_SOURCE_DIGEST='{digest}';"));
-        if !has_commit || !has_digest {
-            return Err(StepError::Assertion(format!(
-                "the {some_arm} workload did not export its source identity: {payload}"
-            )));
-        }
-    }
-    Ok(())
+    payloads
+        .iter()
+        .try_for_each(|payload| check_arm_payload(run, manifest, payload))
 }

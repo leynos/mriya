@@ -1,5 +1,6 @@
 //! Behavioural test suite for paired comparisons.
 
+mod arm_sources;
 mod bdd_steps;
 mod deadline_support;
 mod failure_steps;

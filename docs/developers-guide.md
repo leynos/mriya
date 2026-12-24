@@ -634,6 +634,19 @@ boundary exists, rather than restating that map.
   single call. The [repository layout](repository-layout.md) names the module
   that defines each runner.
 
+- The provenance module's ports point inward in the same way. `ToolRunner`
+  (`src/provenance/tool.rs`) runs local Git and tar commands and returns
+  `ToolOutput` or `ToolError`; `src/sync/mod.rs` implements it for every
+  `CommandRunner`. `SourceSyncer` (`src/provenance/staging.rs`) stages a
+  working tree through the sync adapter, and `RunIdSource`
+  (`src/provenance/writer.rs`) generates run identifiers with `SYSTEM_RUN_IDS`
+  as the production source. Commands inject their own `RunIdSource` where they
+  would otherwise read the system source directly, matching the `Clock` seam.
+  `src/provenance/` must not depend on `crate::sync`, `crate::scaleway`,
+  `crate::janitor` or `crate::cli`; `tests/provenance_boundary.rs` scans
+  production provenance sources, including grouped `use` imports, and fails if
+  one of those adapter modules appears.
+
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
   gate with the remainder. Its `detach_failure_note` owns the single "cache
@@ -822,7 +835,8 @@ boundary exists, rather than restating that map.
   the destination directory must itself be restricted to the owner. Callers own
   the path and the manifest value but never write the file directly, so a crash
   cannot leave a partial or world-readable provenance record on Unix. The
-  writer is also the single place that creates run identifiers.
+  writer also defines `RunIdSource`; production code reads `SYSTEM_RUN_IDS`
+  through that seam, while command tests inject a fixed source.
 
 - The developer guide defers per-file ownership to the
   [repository layout](repository-layout.md); the rules above say what a change

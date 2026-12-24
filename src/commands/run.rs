@@ -81,6 +81,7 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     }
 
     let clock = &mriya::provenance::SYSTEM_CLOCK;
+    let run_ids = &mriya::provenance::SYSTEM_RUN_IDS;
     let (backend, request) = build_backend_and_request(&args.overrides)?;
     let request_deadline = resolve_request_deadline(&request, clock)?;
     let syncer = build_syncer_with_deadline(request_deadline)?;
@@ -95,6 +96,7 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
             ManifestInputs {
                 command: args.command.clone(),
                 clock,
+                run_ids,
             },
         )
     });
@@ -141,12 +143,14 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     }
 }
 
-/// The command and clock a run manifest is created with.
+/// The command, clock and identifier source a run manifest is created with.
 struct ManifestInputs<'a> {
     /// The command the manifest records.
     command: Vec<String>,
     /// Clock supplying the creation timestamp.
     clock: &'a dyn mriya::provenance::Clock,
+    /// Source of a run identifier when the request carries none.
+    run_ids: &'a dyn mriya::provenance::RunIdSource,
 }
 
 /// Builds a manifest whose request facts are already recorded.
@@ -162,7 +166,7 @@ fn manifest_for(
     let run_id = request
         .run_id
         .clone()
-        .unwrap_or_else(mriya::provenance::run_id);
+        .unwrap_or_else(|| inputs.run_ids.next_run_id());
     let mut manifest = RunManifest::new_at(
         run_id,
         ManifestMode::Run,

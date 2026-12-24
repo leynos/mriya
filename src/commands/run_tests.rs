@@ -134,6 +134,13 @@ impl StagingFailure {
     }
 }
 
+/// A run identifier source returning one fixed value.
+struct FixedRunIds(&'static str);
+
+impl mriya::provenance::RunIdSource for FixedRunIds {
+    fn next_run_id(&self) -> String { String::from(self.0) }
+}
+
 /// A clock reporting a fixed RFC 3339 timestamp.
 struct FixedClock;
 
@@ -229,6 +236,7 @@ fn a_run_manifest_uses_the_injected_clock_for_creation_and_finish() {
         ManifestInputs {
             command: vec![String::from("echo"), String::from("ok")],
             clock: &FixedClock,
+            run_ids: &FixedRunIds("run-fixed"),
         },
     );
     record_cli_failure(
