@@ -224,8 +224,8 @@ records:
 - the created instance's provider identifier and root volume, the image
   identifier Mriya submitted, and the image and commercial type the provider
   reported;
-- what the guest reported about its CPU model, CPU count, kernel, architecture
-  and memory;
+- what the guest reported about its CPU model, CPU count, kernel, architecture,
+  memory and its own UTC clock when it was probed;
 - every workload invocation's command vector, start and finish timestamps, and
   exit code;
 - the outcome and the teardown result.

@@ -150,7 +150,10 @@ fn queue_recorded_run(runner: &ScriptedRunner) {
     // The host probe returns readable facts.
     runner.push_output(
         Some(0),
-        "cpu_model=Test CPU\ncpu_count=4\nkernel=6.1\narchitecture=x86_64\nmemory_kb=1024\n",
+        concat!(
+            "cpu_model=Test CPU\ncpu_count=4\nkernel=6.1\narchitecture=x86_64\n",
+            "memory_kb=1024\nutc_clock=2026-12-24T15:00:00Z\n"
+        ),
         "",
     );
     // The exact transfer of the staged tree.
@@ -247,6 +250,12 @@ fn run_recorded_exports_the_staged_source_identity_to_the_workload() {
     assert!(
         digest.starts_with("sha256:"),
         "the staged digest should be recorded: {digest}"
+    );
+    let host = manifest.host.as_ref().expect("the host record");
+    assert_eq!(
+        host.remote_utc_clock.as_deref(),
+        Some("2026-12-24T15:00:00Z"),
+        "the guest UTC clock must survive into the written manifest"
     );
 
     let command = workload_command(&runner);

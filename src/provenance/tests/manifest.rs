@@ -218,3 +218,24 @@ fn finishing_a_manifest_records_a_completion_time() {
 fn generated_run_identifiers_are_unique() {
     assert_ne!(SYSTEM_RUN_IDS.next_run_id(), SYSTEM_RUN_IDS.next_run_id());
 }
+
+#[test]
+fn a_host_record_without_the_clock_deserializes() {
+    let older = r#"{
+        "cpu_model": "AMD EPYC 7B12",
+        "cpu_count": 8,
+        "kernel": "6.8.0-45-generic",
+        "architecture": "x86_64",
+        "memory_bytes": 16777216000,
+        "probe_error": null
+    }"#;
+
+    let host: crate::provenance::HostRecord =
+        serde_json::from_str(older).expect("a host record without the clock parses");
+
+    assert_eq!(host.cpu_model.as_deref(), Some("AMD EPYC 7B12"));
+    assert_eq!(
+        host.remote_utc_clock, None,
+        "an absent guest clock is recorded as absent, not inferred"
+    );
+}

@@ -33,7 +33,7 @@ mockable = { version = "3.0.0", default-features = false }
 # RFC 3339 timestamps the manifest can be read back with.
 sha2 = "0.10"
 tempfile = "3.14"
-time = { version = "0.3", features = ["formatting", "macros"] }
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 
 # The bounded waiter observes whether a child has exited with `waitid(WNOWAIT)`
 # without reaping it, so the leader's zombie keeps its process-group ID safe

@@ -11,10 +11,11 @@
 //! hold whatever was read and its `error` carries a typed [`HostProbeError`]
 //! that the run records as the manifest-safe diagnostic.
 //!
-//! The command text and its `/proc` parsing live here, behind the sync
-//! adapter, so the run layer only sees typed facts.
+//! The command text and its `/proc` and clock parsing live here, behind the
+//! sync adapter, so the run layer only sees typed facts.
 
 use mockable::{DefaultEnv, Env};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{CommandRunner, Syncer};
 use crate::{backend::InstanceNetworking, provenance::HostRecord};
@@ -40,6 +41,7 @@ pub const HOST_PROBE_COMMAND: &str = concat!(
     "printf 'architecture=%s\\n' \"$(uname -m 2>/dev/null)\"\n",
     "printf 'memory_kb=%s\\n' \"$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo ",
     "2>/dev/null)\"\n",
+    "printf 'utc_clock=%s\\n' \"$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)\"\n",
 );
 
 /// Why a host probe produced no usable facts.
@@ -175,6 +177,7 @@ pub fn parse_host_probe(output: &str) -> HostRecord {
         kernel: None,
         architecture: None,
         memory_bytes: None,
+        remote_utc_clock: None,
         probe_error: None,
     };
 
@@ -192,6 +195,7 @@ pub fn parse_host_probe(output: &str) -> HostRecord {
             "kernel" => facts.kernel = Some(value.to_owned()),
             "architecture" => facts.architecture = Some(value.to_owned()),
             "memory_kb" => facts.memory_bytes = parse_kib_bytes(value),
+            "utc_clock" => facts.remote_utc_clock = parse_utc_clock(value),
             _ => {}
         }
     }
@@ -214,6 +218,17 @@ fn parse_kib_bytes(value: &str) -> Option<u64> {
     kib.checked_mul(1024)
 }
 
+/// Accepts a guest clock value only when it is a valid RFC 3339 timestamp.
+///
+/// A guest whose `date` prints an unexpected locale or error message must not
+/// turn that text into a timestamp in the manifest, so anything that does not
+/// parse is recorded as absent rather than copied verbatim.
+fn parse_utc_clock(value: &str) -> Option<String> {
+    OffsetDateTime::parse(value, &Rfc3339)
+        .ok()
+        .map(|_| value.to_owned())
+}
+
 /// Reports whether every fact except the error text is absent.
 const fn all_facts_absent(facts: &HostRecord) -> bool {
     facts.cpu_model.is_none()
@@ -221,6 +236,7 @@ const fn all_facts_absent(facts: &HostRecord) -> bool {
         && facts.kernel.is_none()
         && facts.architecture.is_none()
         && facts.memory_bytes.is_none()
+        && facts.remote_utc_clock.is_none()
 }
 
 #[cfg(test)]

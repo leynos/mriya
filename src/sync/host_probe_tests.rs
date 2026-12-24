@@ -40,7 +40,8 @@ fn every_reported_fact_is_parsed() {
         "cpu_count=8\n",
         "kernel=6.8.0-45-generic\n",
         "architecture=x86_64\n",
-        "memory_kb=16384000 kB\n"
+        "memory_kb=16384000 kB\n",
+        "utc_clock=2026-12-24T15:00:00Z\n"
     ));
 
     assert_eq!(facts.cpu_model.as_deref(), Some("AMD EPYC 7B12"));
@@ -48,6 +49,29 @@ fn every_reported_fact_is_parsed() {
     assert_eq!(facts.kernel.as_deref(), Some("6.8.0-45-generic"));
     assert_eq!(facts.architecture.as_deref(), Some("x86_64"));
     assert_eq!(facts.memory_bytes, Some(16_384_000 * 1024));
+    assert_eq!(
+        facts.remote_utc_clock.as_deref(),
+        Some("2026-12-24T15:00:00Z")
+    );
+}
+
+#[test]
+fn a_guest_clock_that_is_not_rfc3339_is_recorded_as_absent() {
+    let facts = parse_host_probe(concat!(
+        "kernel=6.8.0\n",
+        "utc_clock=Thu Dec 24 15:00:00 UTC 2026\n"
+    ));
+
+    assert_eq!(facts.remote_utc_clock, None);
+    assert_eq!(facts.kernel.as_deref(), Some("6.8.0"));
+}
+
+#[test]
+fn the_probe_command_asks_the_guest_for_its_utc_clock() {
+    assert!(
+        HOST_PROBE_COMMAND.contains("date -u +%Y-%m-%dT%H:%M:%SZ"),
+        "the guest UTC clock is one of the planned host facts"
+    );
 }
 
 #[test]
@@ -147,12 +171,14 @@ fn unparsable_and_unknown_values_are_ignored() {
     let facts = parse_host_probe(concat!(
         "cpu_count=not-a-number\n",
         "memory_kb=\n",
+        "utc_clock=\n",
         "unexpected=value\n",
         "kernel=6.8.0\n"
     ));
 
     assert_eq!(facts.cpu_count, None);
     assert_eq!(facts.memory_bytes, None);
+    assert_eq!(facts.remote_utc_clock, None);
     assert_eq!(facts.kernel.as_deref(), Some("6.8.0"));
 }
 
@@ -161,13 +187,20 @@ fn a_successful_probe_is_captured_quietly() {
     let runner = ScriptedRunner::new();
     runner.push_output(
         Some(0),
-        "cpu_model=Test CPU\ncpu_count=4\nkernel=6.1\narchitecture=x86_64\nmemory_kb=1024\n",
+        concat!(
+            "cpu_model=Test CPU\ncpu_count=4\nkernel=6.1\narchitecture=x86_64\n",
+            "memory_kb=1024\nutc_clock=2026-12-24T15:00:00Z\n"
+        ),
         "",
     );
     let syncer = Syncer::new(sync_config(), runner.clone()).expect("syncer");
     let probe = probe_host(&syncer, &networking());
 
     assert_eq!(probe.facts.cpu_model.as_deref(), Some("Test CPU"));
+    assert_eq!(
+        probe.facts.remote_utc_clock.as_deref(),
+        Some("2026-12-24T15:00:00Z")
+    );
     assert!(probe.error.is_none());
     let invocation = runner
         .invocations()

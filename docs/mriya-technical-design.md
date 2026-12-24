@@ -579,15 +579,16 @@ and recorded in a versioned JSON manifest.
   `1`) and consists of a submitted-request section, one source record per arm,
   and nullable instance, host, cache, cloud-init and teardown sections. It
   records requested, resolved and provider-reported identity, the guest's CPU
-  model, CPU count, kernel, architecture and memory, the created, ready, synced
-  and finished timestamps, every invocation's command vector and timestamps,
-  and the final outcome. Each source record names the comparison arm it ran as,
-  so an arm label in an invocation resolves to exactly one commit and digest.
-  The command vector is stored verbatim, so a secret must not be passed as a
-  command argument; configuration values, secrets embedded in configuration,
-  and command output are excluded, and cloud-init is represented by a digest
-  and length. The writer sets a `0600` temporary file, syncs it, and renames it
-  into place, so a reader sees a complete document or the previous one.
+  model, CPU count, kernel, architecture, memory and remote UTC clock, the
+  created, ready, synced and finished timestamps, every invocation's command
+  vector and timestamps, and the final outcome. Each source record names the
+  comparison arm it ran as, so an arm label in an invocation resolves to
+  exactly one commit and digest. The command vector is stored verbatim, so a
+  secret must not be passed as a command argument; configuration values,
+  secrets embedded in configuration, and command output are excluded, and
+  cloud-init is represented by a digest and length. The writer sets a `0600`
+  temporary file, syncs it, and renames it into place, so a reader sees a
+  complete document or the previous one.
 - **One-VM comparison.** `mriya compare` stages two named arms, provisions one
   instance, transfers each arm once to `<remote_path>/<arm>`, and runs an
   alternating schedule (odd rounds A/B, even rounds B/A) for at least five

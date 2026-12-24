@@ -138,6 +138,11 @@ pub struct HostRecord {
     pub architecture: Option<String>,
     /// RAM the guest reported, in bytes.
     pub memory_bytes: Option<u64>,
+    /// RFC 3339 UTC timestamp the guest's own clock reported when probed.
+    ///
+    /// This is the guest's view of time, not the client's, so a skewed guest
+    /// clock can be told apart from the client timestamps.
+    pub remote_utc_clock: Option<String>,
     /// Why the probe failed, when it produced no usable facts.
     pub probe_error: Option<String>,
 }

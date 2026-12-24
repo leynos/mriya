@@ -39,7 +39,8 @@ fn host_probe_reports_a_cpu(
             "cpu_count=4\n",
             "kernel=6.1.0-test\n",
             "architecture=x86_64\n",
-            "memory_kb=1024\n"
+            "memory_kb=1024\n",
+            "utc_clock=2026-12-24T15:00:00Z\n"
         ),
         "",
     );
@@ -156,6 +157,11 @@ fn check_instance_and_host(manifest: &RunManifest) -> Result<(), StepError> {
     if host.cpu_model.as_deref() != Some("Test CPU") {
         return Err(StepError::Assertion(format!(
             "unexpected host record: {host:?}"
+        )));
+    }
+    if host.remote_utc_clock.as_deref() != Some("2026-12-24T15:00:00Z") {
+        return Err(StepError::Assertion(format!(
+            "the guest UTC clock must be recorded: {host:?}"
         )));
     }
     Ok(())
