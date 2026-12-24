@@ -59,6 +59,15 @@ impl ResourceLedger {
             .map_or(Ok(()), |sink| sink.persist(snapshot))
     }
 
+    /// Returns the entry for `kind` and `id` in the last durable snapshot.
+    ///
+    /// A memory-only entry written by a failed persist is not returned, so a
+    /// caller can retry recording it before acting on the resource.
+    #[must_use]
+    pub fn durable_entry(&self, kind: ResourceKind, id: &str) -> Option<LedgerEntry> {
+        self.lock().durable_entry(kind, id)
+    }
+
     /// Returns the durable entry for `id` under either volume family.
     ///
     /// An identifier belongs to at most one API family, so searching both lets

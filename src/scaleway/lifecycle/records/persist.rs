@@ -2,12 +2,14 @@
 //!
 //! Persistence performs no provider request and is split in two phases. The
 //! first write records the server, its public address, and the root identifier
-//! the create response reported, before any provider lookup awaits; a
-//! recovered unreadable response with no usable root records the
-//! unproven-root marker in that same write instead. The second records the
-//! root under its resolved storage family or reports it unresolved. Keeping the
-//! writes separate means cancelling a family lookup can never discard the
-//! create's original root evidence or leave its deletion unprotected.
+//! the create response reported, before any provider lookup awaits. A response
+//! with no usable root volume records the server and the unproven-root marker
+//! in that same write instead: an omitted root is not evidence that no root
+//! exists, so deleting the server later could lose the only route to it. The
+//! second records the root under its resolved storage family or reports it
+//! unresolved. Keeping the writes separate means cancelling a family lookup can
+//! never discard the create's original root evidence or leave its deletion
+//! unprotected.
 
 use super::{RecordCreateError, volume_kind};
 use crate::{
@@ -39,12 +41,15 @@ pub(in crate::scaleway) enum CreatedRoot {
         /// Why the family lookup could not decide.
         reason: String,
     },
-    /// The response reported no root volume, or both volume APIs confirmed a
-    /// reported root absent through identity-checked presence reads.
+    /// Both volume APIs confirmed a reported root absent through
+    /// identity-checked presence reads.
     Absent,
-    /// The server was observed after the create response was lost, so its
-    /// current attachment map is not create-time root evidence.
-    Unverified,
+    /// No create-time root was established: the response omitted its root or
+    /// the server was recovered by tag after the response was lost.
+    Unproven {
+        /// Why the create-time root could not be proven.
+        reason: String,
+    },
 }
 
 /// Persists the server, its public address, and the create-reported root ID.
@@ -53,13 +58,9 @@ pub(in crate::scaleway) enum CreatedRoot {
 /// provider lookup that resolves the root's storage family can yield. While it
 /// awaits, the reported root identifier is already durable evidence, so a
 /// cancellation or crash cannot make cleanup mistake a replacement root for
-/// the original allocation.
-///
-/// # Parameters
-///
-/// - `server`: the create response being recorded.
-/// - `zone`: the zone the ledger is scoped to.
-/// - `ledger`: the ledger to record into.
+/// the original allocation. When the response reported no usable root volume,
+/// the server and the unproven-root marker are written in one snapshot so the
+/// server cannot later be deleted without a route to that root.
 ///
 /// # Errors
 ///
@@ -70,9 +71,7 @@ pub(in crate::scaleway) fn persist_created_server(
     zone: &str,
     ledger: &ResourceLedger,
 ) -> Result<(), RecordCreateError> {
-    let entries = created_entries(server, zone);
-    let reported_root_id = server.reported_root_volume().map(|volume| volume.id);
-    record_entries(ledger, entries, reported_root_id.as_deref())
+    persist_server_entries(server, zone, ledger)
 }
 
 /// Persists a server recovered from an unreadable create response.
@@ -93,12 +92,21 @@ pub(in crate::scaleway) fn persist_recovered_server(
     zone: &str,
     ledger: &ResourceLedger,
 ) -> Result<(), RecordCreateError> {
+    persist_server_entries(server, zone, ledger)
+}
+
+/// Records the server entries with the reported root, or marks the root
+/// unproven when the response supplied no usable root volume.
+fn persist_server_entries(
+    server: &CreatedServer,
+    zone: &str,
+    ledger: &ResourceLedger,
+) -> Result<(), RecordCreateError> {
     let entries = created_entries(server, zone);
-    if let Some(root) = server.reported_root_volume() {
-        record_entries(ledger, entries, Some(root.id.as_str()))
-    } else {
-        map_persist_result(ledger, ledger.record_unproven_creation_durable(entries))
-    }
+    let Some(root) = server.reported_root_volume() else {
+        return map_persist_result(ledger, ledger.record_unproven_creation_durable(entries));
+    };
+    record_entries(ledger, entries, Some(root.id.as_str()))
 }
 
 /// Records the resolved root volume, or reports why its family is unresolved.
@@ -106,16 +114,19 @@ pub(in crate::scaleway) fn persist_recovered_server(
 /// The second write runs after the family lookup returns. A resolved root is
 /// recorded as owned under its family; an unresolved root keeps its identifier
 /// durable and returns [`RecordCreateError::UnresolvedRootFamily`] so the
-/// caller leaves the allocation unknown. An absent or unverified root needs no
-/// further write, and a confirmed absence keeps the reported identifier the
-/// first write stored.
+/// caller leaves the allocation unknown. A confirmed absence needs no further
+/// write and keeps the reported identifier the first write stored. An unproven
+/// root ensures the marker is durable and returns
+/// [`RecordCreateError::UnprovenRoot`], so the create cannot return a handle or
+/// delete a server whose root is still unidentified.
 ///
 /// # Errors
 ///
 /// Returns [`RecordCreateError::Persist`] when the journal write fails, after
-/// marking the outcome unknown, or
+/// marking the outcome unknown,
 /// [`RecordCreateError::UnresolvedRootFamily`] when the root volume cannot be
-/// placed under either API.
+/// placed under either API, or [`RecordCreateError::UnprovenRoot`] when the
+/// create supplied no provable root identifier.
 pub(in crate::scaleway) fn record_created_root(
     root: CreatedRoot,
     zone: &str,
@@ -123,22 +134,58 @@ pub(in crate::scaleway) fn record_created_root(
 ) -> Result<(), RecordCreateError> {
     match root {
         CreatedRoot::Resolved { volume_id, family } => {
-            let resource = ResourceRef::new(volume_kind(family), volume_id.as_str(), zone)
-                .with_storage_family(family);
-            record_entries(
-                ledger,
-                vec![(resource, Disposition::Owned)],
-                Some(volume_id.as_str()),
-            )
+            record_resolved_root(&volume_id, family, zone, ledger)
         }
         CreatedRoot::Unresolved { volume_id, reason } => {
-            if ledger.reported_root_id().as_deref() != Some(volume_id.as_str()) {
-                record_entries(ledger, Vec::new(), Some(volume_id.as_str()))?;
-            }
-            Err(RecordCreateError::UnresolvedRootFamily { volume_id, reason })
+            record_unresolved_root(&volume_id, reason, ledger)
         }
-        CreatedRoot::Absent | CreatedRoot::Unverified => Ok(()),
+        CreatedRoot::Unproven { reason } => record_unproven_root(reason, ledger),
+        CreatedRoot::Absent => Ok(()),
     }
+}
+
+/// Records a resolved root under its storage family.
+fn record_resolved_root(
+    volume_id: &str,
+    family: StorageFamily,
+    zone: &str,
+    ledger: &ResourceLedger,
+) -> Result<(), RecordCreateError> {
+    let resource =
+        ResourceRef::new(volume_kind(family), volume_id, zone).with_storage_family(family);
+    record_entries(
+        ledger,
+        vec![(resource, Disposition::Owned)],
+        Some(volume_id),
+    )
+}
+
+/// Keeps an unresolved root's identifier durable and reports the unresolved
+/// family.
+fn record_unresolved_root(
+    volume_id: &str,
+    reason: String,
+    ledger: &ResourceLedger,
+) -> Result<(), RecordCreateError> {
+    if ledger.reported_root_id().as_deref() != Some(volume_id) {
+        record_entries(ledger, Vec::new(), Some(volume_id))?;
+    }
+    Err(RecordCreateError::UnresolvedRootFamily {
+        volume_id: volume_id.to_owned(),
+        reason,
+    })
+}
+
+/// Ensures the unproven-root marker is durable and rejects the create.
+fn record_unproven_root(reason: String, ledger: &ResourceLedger) -> Result<(), RecordCreateError> {
+    if !ledger.has_unproven_root() {
+        ledger.mark_root_unproven().map_err(|error| {
+            RecordCreateError::Persist(LedgerError::Persist {
+                message: error.message,
+            })
+        })?;
+    }
+    Err(RecordCreateError::UnprovenRoot { reason })
 }
 
 /// Builds the server and public-address entries a create response reports.

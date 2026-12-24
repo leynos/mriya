@@ -24,7 +24,14 @@ use super::{
     http_stub::{Reply, StubApi},
 };
 use crate::{
-    ownership::{AllocationScope, Disposition, PendingCreate, ResourceLedger, ResourceRef},
+    ownership::{
+        AllocationScope,
+        Disposition,
+        PendingCreate,
+        ResourceKind,
+        ResourceLedger,
+        ResourceRef,
+    },
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -49,9 +56,6 @@ fn server_object(tag: &str) -> String {
     )
 }
 
-/// The single-server response wrapper the presence read expects.
-fn server_response(tag: &str) -> String { format!(r#"{{"server":{}}}"#, server_object(tag)) }
-
 /// A volume object carrying `tag`.
 fn volume_object(tag: &str) -> String {
     format!(r#"{{"id":"vol-root","volume_type":"l_ssd","zone":"zone","tags":["{tag}"]}}"#)
@@ -59,7 +63,7 @@ fn volume_object(tag: &str) -> String {
 
 #[rstest]
 #[tokio::test]
-async fn an_unresolved_server_is_found_by_tag_and_cleaned(
+async fn an_unresolved_server_found_by_tag_keeps_its_root_unproven(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let ledger = unresolved_ledger();
@@ -70,44 +74,34 @@ async fn an_unresolved_server_is_found_by_tag_and_cleaned(
             format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
         ),
         Reply::new(200, NO_SERVERS),
-        // Presence read, teardown refresh, detach read, detach patch, and
-        // post-patch verification.
-        Reply::new(200, server_response(tag.as_str())),
-        Reply::new(200, server_response(tag.as_str())),
-        Reply::new(200, server_response(tag.as_str())),
-        Reply::new(200, "{}"),
-        Reply::new(
-            200,
-            format!(
-                concat!(
-                    r#"{{"server":{{"id":"srv-1","zone":"zone","project":"proj","#,
-                    r#""state":"stopped","tags":["{tag}"],"allowed_actions":[],"volumes":{{}}}}}}"#,
-                ),
-                tag = tag.as_str(),
-            ),
-        ),
-        Reply::new(204, ""),
-        Reply::new(404, "gone"),
-        Reply::new(200, NO_SERVERS),
-        Reply::new(200, ROOT_VOLUME),
     ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
-    let report = result.expect("the reconciled server is removed and its root preserved");
+    let failure = result.expect_err("a tag-reconciled server has an unproven root");
 
-    let server = ResourceRef::server("srv-1", "zone");
-    assert!(report.removed.contains(&server));
     assert!(
-        report
-            .preserved
-            .contains(&ResourceRef::instance_volume("vol-root", "zone")),
+        failure
+            .causes
+            .iter()
+            .any(|cause| cause.contains("create-time root volume could not be proven")),
+        "{failure:?}"
+    );
+    assert!(
+        ledger.has_unproven_root(),
+        "the tag-reconciled server must stay marked unproven"
+    );
+    assert!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-root")
+            .is_none()
+            && ledger.find(ResourceKind::BlockVolume, "vol-root").is_none(),
         "a tag alone cannot prove the slot-zero volume was created by this run"
     );
     assert!(
         !requests
             .iter()
-            .any(|request| request.starts_with("DELETE ") && request.contains("/volumes/vol-root")),
-        "the unproven root must not be deleted: {requests:?}"
+            .any(|request| request.starts_with("DELETE ")),
+        "the server and its root must be retained while the root is unproven: {requests:?}"
     );
     Ok(())
 }

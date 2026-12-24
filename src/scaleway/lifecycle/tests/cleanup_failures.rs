@@ -11,10 +11,12 @@ use rstest::rstest;
 
 use super::{
     FailingSink,
+    ToggleSink,
     backend_fixture,
     cleanup_flow::{
         CACHE_VOLUME,
         NO_CONTENT,
+        NO_SERVERS,
         NO_VOLUMES,
         ROOT_VOLUME,
         SERVER_WITH_CACHE,
@@ -25,9 +27,26 @@ use super::{
     http_stub::Reply,
 };
 use crate::{
-    ownership::{AllocationScope, Disposition, ResourceLedger, ResourceRef},
+    ownership::{
+        AllocationScope,
+        Disposition,
+        LedgerSink,
+        ResourceKind,
+        ResourceLedger,
+        ResourceRef,
+    },
     scaleway::ScalewayBackend,
 };
+
+/// A server with no attached volumes and one dynamic public address.
+const SERVER_WITH_DYNAMIC_IP: &str = concat!(
+    r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
+    r#""tags":[],"allowed_actions":[],"volumes":{},"#,
+    r#""public_ips":[{"id":"ip-1","address":"10.0.0.1","dynamic":true}]}}"#,
+);
+
+/// An empty page for the public IP listing.
+const NO_IPS: &str = r#"{"ips":[]}"#;
 
 /// The replies after a server step that cleanup could not settle: the owned
 /// root volume is still deleted and the cache is still verified preserved.
@@ -190,6 +209,112 @@ async fn a_denied_server_read_is_reported(backend_fixture: ScalewayBackend) -> R
             .iter()
             .any(|residual| residual.resource.id() == "srv-1" && residual.cause.contains("denied")),
         "{failure:?}"
+    );
+    Ok(())
+}
+
+/// The replies a failing retry consumes: the server read and the IP cleanup.
+fn failing_retry_replies() -> Vec<Reply> {
+    vec![
+        Reply::new(200, SERVER_WITH_DYNAMIC_IP),
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_IPS),
+    ]
+}
+
+/// The replies a successful cleanup consumes for a server with no volumes.
+fn successful_cleanup_replies() -> Vec<Reply> {
+    vec![
+        Reply::new(200, SERVER_WITH_DYNAMIC_IP),
+        Reply::new(200, SERVER_WITH_DYNAMIC_IP),
+        Reply::new(200, SERVER_WITH_DYNAMIC_IP),
+        Reply::new(200, SERVER_WITH_DYNAMIC_IP),
+        Reply::new(204, NO_CONTENT),
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_SERVERS),
+        Reply::new(404, "gone"),
+        Reply::new(200, NO_IPS),
+    ]
+}
+
+/// Scenario: a dynamic IP was written to memory but not the journal, and
+/// cleanup runs twice while the journal still rejects writes.
+///
+/// Invariant: each retry plans the memory-only IP again, fails before the
+/// server delete, and sends no DELETE; once the sink accepts writes the retry
+/// persists the IP durably before removing the server.
+#[rstest]
+#[tokio::test]
+async fn a_memory_only_ip_blocks_server_delete_until_the_retry_persists_it() -> Result<()> {
+    let sink = Arc::new(ToggleSink::new());
+    let ledger = ResourceLedger::with_sink(
+        AllocationScope::new("zone", "proj"),
+        Arc::clone(&sink) as Arc<dyn LedgerSink>,
+    );
+    ledger
+        .record_durable(ResourceRef::server("srv-1", "zone"), Disposition::Owned)
+        .expect("the server is durable before the sink fails");
+    sink.set_failing(true);
+    assert!(
+        ledger
+            .record_durable(
+                ResourceRef::public_ip("ip-1", "zone", true),
+                Disposition::Owned,
+            )
+            .is_err(),
+        "the failing sink leaves the address memory-only"
+    );
+    assert!(
+        ledger
+            .durable_entry(ResourceKind::PublicIp, "ip-1")
+            .is_none()
+    );
+
+    for attempt in 0..2 {
+        let (result, requests) =
+            cleanup_with(backend_fixture(), &ledger, failing_retry_replies()).await?;
+        let failure = result.expect_err("an unpersisted IP blocks the server delete");
+        assert!(
+            failure.residual.iter().any(|residual| {
+                residual.resource.id() == "srv-1"
+                    && residual.cause.contains("could not be recorded")
+            }),
+            "attempt {attempt}: {failure:?}"
+        );
+        assert!(
+            !requests
+                .iter()
+                .any(|request| request.starts_with("DELETE /instance/v1/zones/zone/servers/")),
+            "attempt {attempt}: the server must not be deleted: {requests:?}"
+        );
+        assert!(
+            ledger
+                .durable_entry(ResourceKind::PublicIp, "ip-1")
+                .is_none(),
+            "attempt {attempt}: the IP is still not durable"
+        );
+    }
+
+    sink.set_failing(false);
+    let (result, requests) =
+        cleanup_with(backend_fixture(), &ledger, successful_cleanup_replies()).await?;
+    let report = result.expect("the recovered sink persists the IP and cleanup removes the server");
+    assert!(
+        report
+            .removed
+            .contains(&ResourceRef::server("srv-1", "zone"))
+    );
+    assert_eq!(
+        ledger
+            .durable_entry(ResourceKind::PublicIp, "ip-1")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned)
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("DELETE /instance/v1/zones/zone/servers/srv-1")),
+        "the server is deleted only after the IP is durable: {requests:?}"
     );
     Ok(())
 }

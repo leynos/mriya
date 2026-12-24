@@ -212,11 +212,12 @@ async fn a_failed_root_family_lookup_stays_unknown_until_a_later_cleanup_verifie
 /// slot zero.
 ///
 /// Invariant: the tagged server is recorded, but the later listing does not
-/// supply create-time root evidence; the replacement is detached and preserved
-/// rather than deleted.
+/// supply create-time root evidence; the root stays unproven and the server
+/// and replacement are kept while recovery still depends on the server's
+/// attachment map.
 #[rstest]
 #[tokio::test]
-async fn a_tag_reconciled_replacement_root_is_preserved(
+async fn a_tag_reconciled_replacement_root_stays_unproven(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let ledger = ResourceLedger::in_memory(AllocationScope::new("zone", "proj"));
@@ -225,41 +226,40 @@ async fn a_tag_reconciled_replacement_root_is_preserved(
         .expect("the in-memory ledger records the unknown outcome");
     let tag = ledger.tag().as_str().to_owned();
     let server = tagged_server(&tag);
-    let server_response = format!(r#"{{"server":{server}}}"#);
     let replies = vec![
         Reply::new(200, format!(r#"{{"servers":[{server}]}}"#)),
         Reply::new(200, NO_SERVERS),
-        Reply::new(200, server_response.clone()),
-        Reply::new(200, server_response.clone()),
-        Reply::new(200, server_response),
-        Reply::new(200, "{}"),
-        Reply::new(200, SERVER_WITHOUT_VOLUMES),
-        Reply::new(204, ""),
-        Reply::new(404, "gone"),
-        Reply::new(200, NO_SERVERS),
-        Reply::new(200, REPLACEMENT_VOLUME),
     ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
-    let report = result.expect("the reconciled server is removed and its replacement preserved");
+    let failure = result.expect_err("a tag-reconciled server has an unproven root");
 
     assert_eq!(ledger.reported_root_id(), None);
     assert!(
-        report
-            .removed
-            .contains(&ResourceRef::server("srv-1", "zone"))
+        ledger.has_unproven_root(),
+        "the tag-reconciled root must stay marked unproven"
     );
     assert!(
-        report
-            .preserved
-            .contains(&ResourceRef::instance_volume("replacement", "zone")),
-        "a tag-only listing cannot prove slot zero was created by this run: {report:?}"
+        failure
+            .causes
+            .iter()
+            .any(|cause| cause.contains("create-time root volume could not be proven")),
+        "{failure:?}"
+    );
+    assert!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "replacement")
+            .is_none()
+            && ledger
+                .find(ResourceKind::BlockVolume, "replacement")
+                .is_none(),
+        "a tag-only listing cannot prove slot zero was created by this run"
     );
     assert!(
         !requests
             .iter()
-            .any(|request| request.starts_with("DELETE ") && request.contains("/volumes/")),
-        "the replacement volume must not be deleted: {requests:?}"
+            .any(|request| request.starts_with("DELETE ")),
+        "the server and replacement must stay while the root is unproven: {requests:?}"
     );
     Ok(())
 }

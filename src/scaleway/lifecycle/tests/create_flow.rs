@@ -238,6 +238,66 @@ fn assert_one_created_event(events: &[LifecycleEvent]) {
     );
 }
 
+/// Scenario: a decoded success response omits its root volume.
+///
+/// Invariant: an omitted root is not evidence that no root exists, so the
+/// server is recorded with the unproven-root marker in one snapshot, the
+/// create fails with an unknown allocation outcome, and no DELETE is sent.
+#[rstest]
+#[tokio::test]
+async fn a_decoded_response_without_a_root_marks_the_create_unproven(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let sink = Arc::new(RecordingSink::default());
+    let ledger = request_ledger();
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        Reply::new(
+            201,
+            String::from(concat!(
+                r#"{"server":{"id":"srv-omitted-root","zone":"fr-par-2","#,
+                r#""project":"proj","state":"stopped","volumes":{}}}"#
+            )),
+        ),
+    ];
+
+    let (result, requests, _events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
+    let error = result.expect_err("an omitted root cannot prove create-time ownership");
+    assert!(
+        matches!(
+            error,
+            ScalewayBackendError::AllocationOutcomeUnknown { ref detail, .. }
+                if detail.contains("create-time root volume could not be proven")
+        ),
+        "{error:?}"
+    );
+    assert!(
+        ledger
+            .find(ResourceKind::Server, "srv-omitted-root")
+            .is_some(),
+        "the created server must remain recorded for recovery"
+    );
+    assert!(ledger.has_unproven_root());
+    assert!(ledger.reported_root_id().is_none());
+    assert_eq!(ledger.entries_of(ResourceKind::InstanceVolume), Vec::new());
+    assert_eq!(ledger.entries_of(ResourceKind::BlockVolume), Vec::new());
+    assert_eq!(
+        requests.len(),
+        4,
+        "only the create exchange runs: {requests:?}"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|captured| captured.starts_with("DELETE ")),
+        "an unproven root must not delete the server: {requests:?}"
+    );
+    Ok(())
+}
+
 /// Scenario: the response body is truncated after a complete identifier.
 ///
 /// Invariant: the identifier is still recovered and recorded from the bytes

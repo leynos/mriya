@@ -21,14 +21,20 @@ impl ScalewayBackend {
     /// backend's own HTTP boundary, rather than the SDK helper, lets callers
     /// substitute a loopback API.
     ///
+    /// After the PATCH the instance is read again and the returned attachment
+    /// map must prove `volume_id` is no longer attached. A caller that deletes
+    /// the server after this returns therefore knows the volume is not only
+    /// absent from the request it sent, but absent from the provider's state.
+    ///
     /// # Errors
     ///
     /// Returns [`ScalewayBackendError::VolumeNotFound`] when the instance
     /// reports no root volume at index `"0"`,
     /// [`ScalewayBackendError::BootVolumeInvalid`] when index `"0"` cannot be
     /// decoded, and [`ScalewayBackendError::VolumeDetachFailed`] when the API
-    /// rejects the detachment request. A request that fails before producing a
-    /// response, such as a connection error, returns
+    /// rejects the detachment request or the read-back still reports the
+    /// volume attached or omits its attachment map. A request that fails before
+    /// producing a response, such as a connection error, returns
     /// [`ScalewayBackendError::Provider`] instead, so a caller must not assume
     /// every failure carries the detach variant.
     ///
@@ -86,6 +92,56 @@ impl ScalewayBackend {
 
         let request = UpdateInstanceVolumesRequest { volumes };
         self.patch_instance_volumes(handle, &request, VolumePatchContext::detach(volume_id))
-            .await
+            .await?;
+        self.verify_volume_detached(handle, volume_id).await
+    }
+
+    /// Re-reads the instance and confirms the detach PATCH removed `volume_id`.
+    async fn verify_volume_detached(
+        &self,
+        handle: &InstanceHandle,
+        volume_id: &str,
+    ) -> Result<(), ScalewayBackendError> {
+        let refreshed = self.get_instance(handle).await?;
+        let Some(volumes) = refreshed.volumes.as_ref() else {
+            return Err(detach_verification_failure(
+                handle,
+                volume_id,
+                "the instance read after the detach update omitted its attachment map",
+            ));
+        };
+        for raw in volumes.values() {
+            let Some(attached_id) = raw.get("id").and_then(serde_json::Value::as_str) else {
+                return Err(detach_verification_failure(
+                    handle,
+                    volume_id,
+                    "the instance read after the detach update carried an attachment \
+                     without an identifier",
+                ));
+            };
+            if attached_id == volume_id {
+                return Err(detach_verification_failure(
+                    handle,
+                    volume_id,
+                    "the volume is still attached after the detach update",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Builds the failure reported when a detach read-back cannot prove the volume
+/// is gone.
+fn detach_verification_failure(
+    handle: &InstanceHandle,
+    volume_id: &str,
+    message: &str,
+) -> ScalewayBackendError {
+    ScalewayBackendError::VolumeDetachFailed {
+        volume_id: volume_id.to_owned(),
+        instance_id: handle.id.clone(),
+        status: 0,
+        message: String::from(message),
     }
 }

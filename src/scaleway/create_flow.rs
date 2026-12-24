@@ -26,8 +26,9 @@ use crate::{
 ///
 /// A journal failure keeps the pending marker, which `Backend::create` leaves
 /// in place for an unresolved outcome. A root volume that cannot be placed
-/// under an API is reported as an unknown allocation, because the server
-/// exists but cleanup cannot yet say which API owns the root.
+/// under an API or whose create-time identity cannot be proven is reported as
+/// an unknown allocation, because the server exists but cleanup cannot yet
+/// say which volume is its root.
 fn record_failure(
     error: RecordCreateError,
     request: &InstanceRequest,
@@ -45,6 +46,14 @@ fn record_failure(
                 detail: format!(
                     "root volume {volume_id} storage family could not be resolved: {reason}"
                 ),
+            }
+        }
+        RecordCreateError::UnprovenRoot { reason } => {
+            ScalewayBackendError::AllocationOutcomeUnknown {
+                kind: ResourceKind::Server,
+                tag: ledger.tag().as_str().to_owned(),
+                zone: request.zone.clone(),
+                detail: format!("the create-time root volume could not be proven: {reason}"),
             }
         }
     }

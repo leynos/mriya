@@ -193,6 +193,11 @@ async fn collect_unrecorded_volumes<R: ProviderReads>(
 /// and a record under the wrong family would later delete or verify
 /// through an API that cannot see it.
 ///
+/// A volume present in memory but absent from the last durable snapshot is
+/// planned again with its existing disposition. A failed journal write must
+/// not let a retry skip the record and delete the server while the volume's
+/// identifier is still missing from the journal.
+///
 /// An unresolved family is an error for every attachment, so the caller
 /// stops before acting on the server. Not recording the volume would leave
 /// a refreshed root unknown to the ledger, and recording it under a guess
@@ -208,7 +213,10 @@ async fn plan_unrecorded_volume<R: ProviderReads>(
         zone,
         index,
     } = attached;
-    if recorded_volume(ledger, &volume.id).is_some() {
+    if let Some(entry) = recorded_volume(ledger, &volume.id) {
+        if ledger.durable_volume(&volume.id).as_ref() != Some(&entry) {
+            records.push(entry.resource, entry.disposition);
+        }
         return Ok(());
     }
     // The adapter supplies the provider facts — the attachment slot and the
@@ -245,7 +253,11 @@ async fn volume_family<R: ProviderReads>(
         })
 }
 
-/// Plans every public IP the ledger has not seen, by allocation ownership.
+/// Plans every public IP the ledger has not durably recorded, by allocation
+/// ownership.
+///
+/// An address present only in memory is planned again with the disposition the
+/// ledger already holds, so a failed write is retried rather than skipped.
 fn collect_unrecorded_ips(
     server: &ServerModel,
     ledger: &ResourceLedger,
@@ -253,7 +265,14 @@ fn collect_unrecorded_ips(
 ) {
     let zone = ledger.scope().zone;
     for ip in server.ip_allocations() {
-        if ledger.find(ResourceKind::PublicIp, &ip.id).is_some() {
+        if let Some(entry) = ledger.find(ResourceKind::PublicIp, &ip.id) {
+            if ledger
+                .durable_entry(ResourceKind::PublicIp, &ip.id)
+                .as_ref()
+                != Some(&entry)
+            {
+                records.push(entry.resource, entry.disposition);
+            }
             continue;
         }
         // The adapter supplies the provider facts; the domain policy decides

@@ -4,13 +4,13 @@
 //! record it durably, and keep an unresolved outcome from being settled.
 
 use crate::{
-    ownership::{PendingCreate, ResourceKind, ResourceLedger, ResourceRef},
+    ownership::{Disposition, PendingCreate, ResourceKind, ResourceLedger, ResourceRef},
     scaleway::{
         ScalewayBackendError,
         cleanup_support::CleanupAccumulator,
         lifecycle::{
             models::{ServerModel, VolumeModel},
-            records::{ClassifyError, record_server_creation},
+            records::{ClassifyError, record_server_creation, recorded_volume},
         },
         ports::ProviderReads,
     },
@@ -61,12 +61,14 @@ fn server_reconciliation_state(ledger: &ResourceLedger) -> Option<bool> {
 }
 
 /// Reports whether a volume still needs reconciliation.
+///
+/// A pending-volume marker is reconciled by tag even when an earlier volume is
+/// already recorded: `init` records its cache before any later allocation, so
+/// an existing `InstanceVolume` entry does not prove the pending allocation was
+/// recorded. Reconciliation settles the marker only after a recovered volume is
+/// durable.
 fn volume_reconciliation_needed(ledger: &ResourceLedger) -> bool {
     let pending = matches!(ledger.pending_create(), Some(PendingCreate::Volume));
-    if pending && !ledger.entries_of(ResourceKind::InstanceVolume).is_empty() {
-        settle_pending_create(ledger, true);
-        return false;
-    }
     if !pending && !ledger.has_unknown_outcome() {
         return false;
     }
@@ -80,21 +82,31 @@ fn has_recorded_allocation(ledger: &ResourceLedger) -> bool {
 }
 
 /// Records a reconciled volume durably before cleanup deletes it.
+///
+/// A volume already present in the ledger keeps its recorded resource and
+/// disposition: tag reconciliation only fills in a missing identifier, it must
+/// not turn a retained cache into an owned one.
 fn record_reconciled_volume(
     volume: &VolumeModel,
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
     pending: bool,
 ) {
-    let zone = if volume.zone.trim().is_empty() {
-        ledger.scope().zone
-    } else {
-        volume.zone.clone()
-    };
-    if let Err(error) = ledger.record_durable(
-        ResourceRef::instance_volume(&volume.id, &zone),
-        crate::ownership::Disposition::Owned,
-    ) {
+    let (resource, disposition) = recorded_volume(ledger, &volume.id).map_or_else(
+        || {
+            let zone = if volume.zone.trim().is_empty() {
+                ledger.scope().zone
+            } else {
+                volume.zone.clone()
+            };
+            (
+                ResourceRef::instance_volume(&volume.id, &zone),
+                Disposition::Owned,
+            )
+        },
+        |entry| (entry.resource, entry.disposition),
+    );
+    if let Err(error) = ledger.record_durable(resource, disposition) {
         // The volume exists but is only in memory. Keep the journal unresolved
         // so a later recovery can still reconcile the tag; the failed mark is
         // itself a warning because the record failure is already reported.

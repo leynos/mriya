@@ -30,6 +30,11 @@ pub(crate) struct Knobs {
     /// Create the root volume through the Block Storage API (`sbs_volume`)
     /// instead of the Instances API (`b_ssd`).
     pub(crate) sbs_root_volume: bool,
+    /// Keep attached Block Storage volumes when their server is deleted.
+    ///
+    /// Models an SBS root surviving a server delete, so a failed create that
+    /// deletes the server without recording the root leaks the volume.
+    pub(crate) block_volume_survives_server_delete: bool,
     /// Items per list page; zero returns everything on one page.
     pub(crate) page_size: usize,
     /// Return a server whose identifier differs from the stored server.

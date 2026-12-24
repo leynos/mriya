@@ -1,6 +1,9 @@
 //! Shared fixtures and helpers for the Scaleway lifecycle tests.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use rstest::fixture;
 
@@ -83,6 +86,36 @@ impl crate::ownership::LedgerSink for FailingSink {
 
     fn location(&self) -> Option<crate::ownership::JournalRef> {
         crate::ownership::JournalRef::parse("/state/mriya/runs/journal.json")
+    }
+}
+
+/// Journal sink whose writes can be switched between failing and succeeding.
+#[derive(Debug, Default)]
+pub(crate) struct ToggleSink {
+    /// Whether the next write should fail.
+    failing: AtomicBool,
+}
+
+impl ToggleSink {
+    /// Creates a sink whose writes succeed.
+    pub(crate) fn new() -> Self { Self::default() }
+
+    /// Sets whether writes fail.
+    pub(crate) fn set_failing(&self, failing: bool) {
+        self.failing.store(failing, Ordering::Relaxed);
+    }
+}
+
+impl crate::ownership::LedgerSink for ToggleSink {
+    fn persist(
+        &self,
+        _snapshot: &crate::ownership::LedgerSnapshot,
+    ) -> Result<(), crate::ownership::LedgerPersistError> {
+        if self.failing.load(Ordering::Relaxed) {
+            Err(crate::ownership::LedgerPersistError::new("disk full"))
+        } else {
+            Ok(())
+        }
     }
 }
 

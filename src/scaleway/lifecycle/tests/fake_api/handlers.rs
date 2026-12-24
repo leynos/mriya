@@ -173,23 +173,40 @@ pub(super) fn delete_server(state: &mut FakeState, id: &str) -> Response {
 /// Ignoring this would let a test pass a server delete that should have lost
 /// the retained cache.
 fn release_attachments(state: &mut FakeState, server: &FakeServer) {
-    let attached_to_server =
-        |held: &FakeVolume| held.attached_to.as_deref() == Some(server.id.as_str());
+    let keep_block = state.knobs.block_volume_survives_server_delete;
     for volume in server.volumes.values() {
-        if state
-            .instance_volumes
-            .get(&volume.id)
-            .is_some_and(attached_to_server)
-        {
-            state.instance_volumes.remove(&volume.id);
+        release_instance_volume(state, server, &volume.id);
+        release_block_volume(state, server, &volume.id, keep_block);
+    }
+}
+
+/// Removes an Instances volume attached to the deleted server.
+fn release_instance_volume(state: &mut FakeState, server: &FakeServer, id: &str) {
+    let attached = state
+        .instance_volumes
+        .get(id)
+        .is_some_and(|held| held.attached_to.as_deref() == Some(server.id.as_str()));
+    if attached {
+        state.instance_volumes.remove(id);
+    }
+}
+
+/// Releases a Block Storage volume attached to the deleted server, keeping it
+/// detached when the survival knob models a volume the provider leaves behind.
+fn release_block_volume(state: &mut FakeState, server: &FakeServer, id: &str, keep: bool) {
+    let attached = state
+        .block_volumes
+        .get(id)
+        .is_some_and(|held| held.attached_to.as_deref() == Some(server.id.as_str()));
+    if !attached {
+        return;
+    }
+    if keep {
+        if let Some(held) = state.block_volumes.get_mut(id) {
+            held.attached_to = None;
         }
-        if state
-            .block_volumes
-            .get(&volume.id)
-            .is_some_and(attached_to_server)
-        {
-            state.block_volumes.remove(&volume.id);
-        }
+    } else {
+        state.block_volumes.remove(id);
     }
 }
 

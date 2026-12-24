@@ -39,7 +39,9 @@ code.
   already holds the matching `.gitignore`, because rsync's default delete mode
   can remove it before that file arrives. Persistence *across* runs needs a
   cache volume: a later run never reuses the previous VM's own disk. The root
-  root volume is recorded as owned and its absence verified by cleanup; see the
+  volume is recorded as owned only when the create response reports it, and
+  cleanup verifies its removal or retains the server while the root is
+  unproven; see the
   [cleanup notes](docs/users-guide.md#cleanup-recovery-and-cancellation).
 - **Live output streaming** – stdout and stderr stream back to your terminal in
   real time.
@@ -134,8 +136,12 @@ See the [roadmap](docs/roadmap.md) for the phased plan behind each item, and the
 ### Cleanup: what is and is not verified
 
 Cleanup works from the run's ownership ledger, not from a single handle, so a
-failure after the create request cannot lose track of the server or its root
-volume. It powers the guest off, detaches preserved volumes, deletes owned
+failure after the create request normally leaves the server and any reported
+root recorded for teardown. The identifier of a root that no create response
+reported cannot always be recovered; in that case cleanup keeps the server and
+the unproven-root marker in the journal instead of deleting the server, and
+`mriya recover` reports the remaining allocation until its root is accounted
+for. Cleanup powers the guest off, detaches preserved volumes, deletes owned
 servers, volumes, and addresses through the API that owns each one, and
 confirms every absence with an identity-checked listing. Its postconditions are
 asserted against a loopback provider API; the opt-in live inventory suite

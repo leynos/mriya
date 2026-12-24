@@ -1,8 +1,9 @@
 //! The ownership ledger: a shared, persistable record of provider resources.
 //!
 //! Mutators come in two forms. The durable form (`record`, `replace_entries`,
-//! `restore_snapshot`, `mark_outcome_unknown`, `mark_root_unproven`, and
-//! `record_unproven_creation_durable`)
+//! `restore_snapshot`, `mark_outcome_unknown`, `mark_root_unproven`,
+//! `record_unproven_creation_durable`, and
+//! `record_reconciled_creation_durable`)
 //! returns [`LedgerPersistError`] when the sink cannot write, leaving the
 //! caller to decide whether continuing is safe. The deliberately tolerant form
 //! adds a `_tolerant` suffix and collects the same failure in

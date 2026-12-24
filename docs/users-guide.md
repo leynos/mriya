@@ -1033,28 +1033,33 @@ confirmed the resource is gone.
 Before deleting a server, cleanup powers it off and detaches every volume the
 ledger does not own, because the provider deletes attached volumes with the
 server. A preserved volume that cannot be detached is reported as residual, and
-the server is left in place rather than risking the data. When an attach
-request times out or the provider answers with a 5xx response, Mriya may not
-know whether the cache reached the server. The run records that uncertainty in
-its journal; cleanup then refuses to delete the server unless it observes the
-cache attached and verifies its detachment, so an uncertain attachment cannot
-take the cache with the server. Repeated cleanup is safe: a resource already
-confirmed absent counts as success.
+the server is left in place rather than risking the data. A detach is verified
+by reading the server again; a read-back that still reports the volume keeps
+the server running, including on the failed-create path after a rejected
+power-on. When an attach request times out or the provider answers with a 5xx
+response, Mriya may not know whether the cache reached the server. The run
+records that uncertainty in its journal; cleanup then refuses to delete the
+server unless it observes the cache attached and verifies its detachment, so an
+uncertain attachment cannot take the cache with the server. Repeated cleanup is
+safe: a resource already confirmed absent counts as success. A resource found
+in memory from a failed journal write is classified again and must be persisted
+durably before the server can be deleted, so retrying cleanup cannot skip an IP
+or volume record that the journal still lacks.
 
 A confirmed absence is never an error. An authentication or authorization
 denial always is: cleanup cannot prove the state, and reporting a leak as clean
 would be worse than failing. If the create response names a root volume whose
 storage family cannot be resolved, Mriya keeps that reported root identifier in
 the journal and leaves the allocation unresolved, so cleanup and replay do not
-settle while the root's removal is unverified. When an unreadable create
-response names a server without a usable root volume and a refreshed attachment
-map cannot prove the create-time root, Mriya records the server and the
-unproven-root marker together in the journal before that read and blocks server
-deletion in both cleanup and `mriya recover`, so the server remains as the only
-route to the unrecorded root. Cleanup runs on every resolved exit — success, a
-failed step, and cancellation — and a failure is reported with the resource
-identifiers that may remain, the remote command's status when one ran, and the
-journal path.
+settle while the root's removal is unverified. When a create response omits a
+usable root volume, when an unreadable create response names a server without
+create-time root evidence, or when tag reconciliation recovers a server without
+a recorded root, Mriya records the server and the unproven-root marker together
+in the journal and blocks server deletion in both cleanup and `mriya recover`,
+so the server remains as the only route to the unrecorded root. Cleanup runs on
+every resolved exit — success, a failed step, and cancellation — and a failure
+is reported with the resource identifiers that may remain, the remote command's
+status when one ran, and the journal path.
 
 #### Configure a retained cache volume
 

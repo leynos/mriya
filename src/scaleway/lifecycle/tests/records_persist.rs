@@ -2,16 +2,23 @@
 //!
 //! [`persist_created_server`] runs before the provider lookup that resolves the
 //! root family, recording the server, its address, and the create-reported
-//! root identifier. [`record_created_root`] runs after the lookup and records
-//! the volume under its family or reports it unresolved. These cases construct
-//! each phase's result directly and assert the ledger, create-time evidence,
-//! and unresolved-root error without starting a loopback API.
+//! root identifier, or the unproven-root marker when the response reported no
+//! usable root. [`record_created_root`] runs after the lookup and records the
+//! volume under its family or reports it unresolved. These cases construct each
+//! phase's result directly and assert the ledger, create-time evidence, and
+//! unresolved-root errors without starting a loopback API.
 
 use crate::{
     ownership::{AllocationScope, Disposition, ResourceKind, ResourceLedger, StorageFamily},
     scaleway::lifecycle::{
         create::CreatedServer,
-        records::{CreatedRoot, RecordCreateError, persist_created_server, record_created_root},
+        records::{
+            CreatedRoot,
+            RecordCreateError,
+            created_root,
+            persist_created_server,
+            record_created_root,
+        },
     },
 };
 
@@ -29,6 +36,17 @@ fn server() -> CreatedServer {
         "volumes": {
             "0": {"id": "vol-root", "volume_type": "l_ssd", "boot": true}
         }
+    }))
+    .expect("the created-server fixture should decode");
+    server.from_create_response = true;
+    server
+}
+
+/// A decoded create response that omits the root volume.
+fn server_without_root() -> CreatedServer {
+    let mut server: CreatedServer = serde_json::from_value(serde_json::json!({
+        "id": "srv-1",
+        "state": "stopped"
     }))
     .expect("the created-server fixture should decode");
     server.from_create_response = true;
@@ -153,48 +171,103 @@ fn an_unresolved_root_adds_its_identifier_when_the_first_phase_did_not() {
 }
 
 #[test]
-fn an_absent_root_records_only_the_server() {
+fn an_omitted_root_marks_the_create_unproven_and_is_rejected() {
     let ledger = ledger();
-    let mut server: CreatedServer = serde_json::from_value(serde_json::json!({
-        "id": "srv-1",
-        "state": "stopped"
-    }))
-    .expect("the created-server fixture should decode");
-    server.from_create_response = true;
+    let server = server_without_root();
 
     persist_server(&server, &ledger);
+    assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
+    assert!(
+        ledger.has_unproven_root(),
+        "a response without a usable root cannot prove which volume to remove"
+    );
+    assert_eq!(
+        ledger.reported_root_id(),
+        None,
+        "an omitted root must not invent a root identifier"
+    );
+
+    let error = record_created_root(
+        CreatedRoot::Unproven {
+            reason: String::from("the create response reported no usable root volume"),
+        },
+        "fr-par-1",
+        &ledger,
+    )
+    .expect_err("an unproven root blocks create settlement");
+    assert!(
+        matches!(error, RecordCreateError::UnprovenRoot { ref reason } if reason.contains("no usable root")),
+        "{error}"
+    );
+    assert!(ledger.has_unproven_root());
+}
+
+#[tokio::test]
+async fn an_omitted_root_response_is_classified_unproven() {
+    let server = server_without_root();
+    let scope = AllocationScope::new("fr-par-1", "proj");
+
+    let root = created_root(&super::backend_fixture(), &scope, &server).await;
+
+    assert!(
+        matches!(root, CreatedRoot::Unproven { ref reason } if reason.contains("no usable root")),
+        "a create response without a usable root must be unproven"
+    );
+}
+
+#[test]
+fn an_absent_confirmed_root_keeps_the_server_without_a_volume_entry() {
+    let ledger = ledger();
+    let server = server();
+    persist_server(&server, &ledger);
     record_created_root(CreatedRoot::Absent, "fr-par-1", &ledger)
-        .expect("an absent root needs no second write");
+        .expect("a confirmed absent root needs no second write");
 
     assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
-    assert_eq!(ledger.reported_root_id(), None);
+    assert_eq!(ledger.reported_root_id().as_deref(), Some("vol-root"));
+    assert!(!ledger.has_unproven_root());
     assert!(
         ledger
             .find(ResourceKind::InstanceVolume, "vol-root")
             .is_none()
+            && ledger.find(ResourceKind::BlockVolume, "vol-root").is_none(),
+        "an absent root still records no volume entry"
     );
-    assert!(ledger.find(ResourceKind::BlockVolume, "vol-root").is_none());
 }
 
 #[test]
-fn an_unverified_root_records_only_the_server_without_root_evidence() {
+fn a_tag_recovered_server_marks_the_create_unproven_and_is_rejected() {
     let ledger = ledger();
     let server = observed_server();
 
     persist_server(&server, &ledger);
-    record_created_root(CreatedRoot::Unverified, "fr-par-1", &ledger)
-        .expect("an unverified root needs no second write");
-
-    assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
+    assert!(
+        ledger.has_unproven_root(),
+        "a refreshed observation is not create-time root evidence"
+    );
     assert_eq!(
         ledger.reported_root_id(),
         None,
         "a later observation must not invent create-time root evidence"
     );
+
+    let error = record_created_root(
+        CreatedRoot::Unproven {
+            reason: String::from("recovered by tag"),
+        },
+        "fr-par-1",
+        &ledger,
+    )
+    .expect_err("a tag-recovered root stays unresolved");
+    assert!(
+        matches!(error, RecordCreateError::UnprovenRoot { .. }),
+        "{error}"
+    );
+    assert!(ledger.find(ResourceKind::Server, "srv-1").is_some());
     assert!(
         ledger
             .find(ResourceKind::InstanceVolume, "vol-root")
             .is_none()
+            && ledger.find(ResourceKind::BlockVolume, "vol-root").is_none()
     );
-    assert!(ledger.find(ResourceKind::BlockVolume, "vol-root").is_none());
 }

@@ -59,6 +59,13 @@ pub(in crate::scaleway) enum RecordCreateError {
         /// Why the family lookup could not decide.
         reason: String,
     },
+    /// The create-time root volume could not be proven, so the allocation
+    /// cannot settle or delete its server.
+    #[error("the create-time root volume could not be proven: {reason}")]
+    UnprovenRoot {
+        /// Why no create-time root could be established.
+        reason: String,
+    },
 }
 
 /// Records a configured cache volume as retained before it is attached.
@@ -70,7 +77,9 @@ pub(in crate::scaleway) enum RecordCreateError {
 /// provider: an identifier belongs to exactly one API family, and cleanup
 /// can only detach and verify it through that family. When the ledger
 /// already knows the volume, the family it recorded is returned so the
-/// caller can check it against the provider's answer before attaching.
+/// caller can check it against the provider's answer before attaching; a
+/// memory-only entry left by a failed write is persisted again before the
+/// attachment may proceed.
 ///
 /// # Errors
 ///
@@ -86,6 +95,11 @@ pub(in crate::scaleway) fn record_configured_cache(
         .find(ResourceKind::InstanceVolume, volume_id)
         .or_else(|| ledger.find(ResourceKind::BlockVolume, volume_id))
     {
+        if ledger.durable_volume(volume_id).as_ref() != Some(&entry) {
+            ledger
+                .record_durable(entry.resource.clone(), entry.disposition)
+                .map_err(|error| LedgerPersistError::new(error.to_string()))?;
+        }
         return Ok(match entry.resource.kind() {
             ResourceKind::BlockVolume => StorageFamily::Block,
             _ => StorageFamily::Instance,
@@ -145,17 +159,26 @@ pub(in crate::scaleway) fn recorded_volume(
 /// awaits cannot lose the create-time root evidence. This query runs separately
 /// and its result is passed to [`record_created_root`]; an unresolved family is
 /// returned as data rather than an error so the persistence step can report it
-/// as unknown.
+/// as unknown. A response that reported no usable root, or a server recovered
+/// by tag rather than from the create response, yields
+/// [`CreatedRoot::Unproven`] so it is never treated as having no root.
 pub(in crate::scaleway) async fn created_root<R: ProviderReads>(
     reads: &R,
     scope: &AllocationScope,
     server: &CreatedServer,
 ) -> CreatedRoot {
     if !server.from_create_response {
-        return CreatedRoot::Unverified;
+        return CreatedRoot::Unproven {
+            reason: String::from(
+                "the server was recovered by tag, so its current attachment map is not \
+                 create-time root evidence",
+            ),
+        };
     }
     let Some(volume) = server.reported_root_volume() else {
-        return CreatedRoot::Absent;
+        return CreatedRoot::Unproven {
+            reason: String::from("the create response reported no usable root volume"),
+        };
     };
     match root_storage_family(reads, scope, &volume).await {
         Ok(Some(family)) => CreatedRoot::Resolved {
@@ -289,9 +312,11 @@ fn reconciled_entries(
 /// Only the server and its addresses are recorded. The attachment map from a
 /// later listing is not create-time root evidence: recording the volume in
 /// slot `"0"` as owned would delete a replacement, and replacing an existing
-/// root identifier would lose the original evidence. The server's existing
-/// disposition and recorded root identifier are preserved; the root volume is
-/// classified from that evidence during cleanup.
+/// root identifier would lose the original evidence. When no reported root
+/// identifier is already recorded, the same snapshot marks the root unproven
+/// so cleanup keeps the server instead of deleting it before its original root
+/// is accounted for. The server's existing disposition and recorded root
+/// identifier are preserved.
 ///
 /// # Errors
 ///
@@ -303,6 +328,6 @@ pub(in crate::scaleway) fn record_server_creation(
 ) -> Result<(), ClassifyError> {
     let entries = reconciled_entries(server, ledger);
     ledger
-        .record_creation_durable(entries, None)
+        .record_reconciled_creation_durable(entries)
         .map_err(|error| ClassifyError::Persist(LedgerPersistError::new(error.to_string())))
 }

@@ -3,7 +3,8 @@
 //! A server recovered by allocation tag was not read from the create response,
 //! so its later attachment map is not create-time evidence. These loopback
 //! cases pin that a replacement volume occupying slot zero is never recorded as
-//! owned, and that cleanup preserves it while removing the server.
+//! owned, that the create reports the allocation unknown, and that cleanup keeps
+//! the server and replacement while the root remains unproven.
 
 use anyhow::Result;
 use rstest::rstest;
@@ -11,13 +12,16 @@ use rstest::rstest;
 use super::{
     backend_fixture,
     base_request,
-    cleanup_flow::{NO_SERVERS, cleanup_with},
+    cleanup_flow::cleanup_with,
     http_stub::{Reply, with_stub},
     instances::local_plan,
     resolved_boot,
     test_ledger,
 };
-use crate::ownership::{Disposition, ResourceKind, ResourceLedger};
+use crate::{
+    ownership::{Disposition, ResourceKind, ResourceLedger},
+    scaleway::ScalewayBackendError,
+};
 
 /// A listing page naming `id` with `tag` in the ledger's scope.
 fn listing_page(tag: &str, id: &str) -> Reply {
@@ -64,52 +68,23 @@ fn server_with_replacement(id: &str) -> Reply {
     )
 }
 
-/// The same server surfaced through cleanup presence reads.
-const SERVER_WITH_REPLACEMENT: &str = concat!(
-    r#"{"server":{"id":"srv-reconciled","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":[],"allowed_actions":[],"volumes":{"#,
-    r#""0":{"id":"vol-replacement","volume_type":"l_ssd","zone":"zone"}}}}"#,
-);
-
-/// The server after the replacement was detached.
-const SERVER_WITHOUT_VOLUMES: &str = concat!(
-    r#"{"server":{"id":"srv-reconciled","zone":"zone","project":"proj","state":"stopped","#,
-    r#""tags":[],"allowed_actions":[],"volumes":{}}}"#,
-);
-
-/// The preserved replacement volume, reported detached.
-const REPLACEMENT_VOLUME: &str =
-    r#"{"volume":{"id":"vol-replacement","volume_type":"l_ssd","zone":"zone"}}"#;
-
-/// Runs cleanup for the reconciled server and checks the replacement survives.
+/// Runs cleanup for the reconciled server and checks it stays blocked.
 async fn clean_reconciled_server(ledger: &ResourceLedger) -> Result<()> {
-    let cleanup_replies = vec![
-        Reply::new(200, SERVER_WITH_REPLACEMENT),
-        Reply::new(200, SERVER_WITH_REPLACEMENT),
-        Reply::new(200, SERVER_WITH_REPLACEMENT),
-        Reply::new(200, "{}"),
-        Reply::new(200, SERVER_WITHOUT_VOLUMES),
-        Reply::new(204, ""),
-        Reply::new(404, "gone"),
-        Reply::new(200, NO_SERVERS),
-        Reply::new(200, REPLACEMENT_VOLUME),
-    ];
-    let (cleaned, cleanup_requests) =
-        cleanup_with(backend_fixture(), ledger, cleanup_replies).await?;
-    let report = cleaned.expect("the server is removed and the replacement preserved");
+    let (cleaned, cleanup_requests) = cleanup_with(backend_fixture(), ledger, Vec::new()).await?;
+    let failure = cleaned.expect_err("an unproven root must block cleanup");
 
     assert!(
-        report
-            .preserved
+        failure
+            .causes
             .iter()
-            .any(|resource| resource.id() == "vol-replacement"),
-        "the replacement root must be preserved: {report:?}"
+            .any(|cause| cause.contains("create-time root volume could not be proven")),
+        "{failure:?}"
     );
     assert!(
         !cleanup_requests
             .iter()
-            .any(|request| request.starts_with("DELETE ") && request.contains("/volumes/")),
-        "the replacement volume must not be deleted: {cleanup_requests:?}"
+            .any(|request| request.starts_with("DELETE ")),
+        "the server and replacement must not be deleted: {cleanup_requests:?}"
     );
     Ok(())
 }
@@ -118,11 +93,11 @@ async fn clean_reconciled_server(ledger: &ResourceLedger) -> Result<()> {
 /// replacement volume in slot zero.
 ///
 /// Invariant: the server is recorded without inventing root ownership or
-/// create-time evidence, and cleanup detaches and preserves the replacement
-/// instead of deleting it.
+/// create-time evidence, the create reports the allocation unknown, and cleanup
+/// keeps the server and replacement while the root remains unproven.
 #[rstest]
 #[tokio::test]
-async fn a_reconciled_create_does_not_claim_a_replacement_root() -> Result<()> {
+async fn a_reconciled_create_keeps_an_unproven_root_and_blocks_cleanup() -> Result<()> {
     let ledger = test_ledger();
     let tag = ledger.tag().as_str().to_owned();
     let create_replies = vec![
@@ -130,7 +105,6 @@ async fn a_reconciled_create_does_not_claim_a_replacement_root() -> Result<()> {
         listing_page(&tag, "srv-reconciled"),
         empty_page(),
         server_with_replacement("srv-reconciled"),
-        Reply::new(202, "{}"),
     ];
 
     let (result, requests) = with_stub(backend_fixture(), create_replies, async |backend| {
@@ -143,9 +117,17 @@ async fn a_reconciled_create_does_not_claim_a_replacement_root() -> Result<()> {
             .await
     })
     .await?;
-    let handle = result.expect("the reconciled server finishes");
-    assert_eq!(handle.id, "srv-reconciled");
+    let error = result.expect_err("a reconciled server has unproven create-time root evidence");
+    assert!(
+        matches!(
+            error,
+            ScalewayBackendError::AllocationOutcomeUnknown { ref detail, .. }
+                if detail.contains("create-time root volume could not be proven")
+        ),
+        "{error:?}"
+    );
     assert_eq!(ledger.reported_root_id(), None);
+    assert!(ledger.has_unproven_root());
     assert!(
         ledger
             .find(ResourceKind::InstanceVolume, "vol-replacement")

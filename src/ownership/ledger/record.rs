@@ -179,6 +179,45 @@ impl ResourceLedger {
             })
     }
 
+    /// Records a server found by tag reconciliation, marking its root unproven
+    /// unless create-time root evidence is already known.
+    ///
+    /// A tag proves the server was allocated for this run, but it cannot prove
+    /// which volume was the create-time root. Recording the server entries and
+    /// the unproven-root marker in one snapshot therefore keeps cleanup from
+    /// deleting the server before that root is accounted for. When a reported
+    /// root identifier is already recorded, that evidence is preserved and no
+    /// marker is added.
+    ///
+    /// # Parameters
+    ///
+    /// - `entries`: the resources to upsert, each with its disposition.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal agree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Persist`] when the single journal write fails;
+    /// every entry and the marker remain present in memory.
+    pub fn record_reconciled_creation_durable(
+        &self,
+        entries: Vec<(ResourceRef, Disposition)>,
+    ) -> Result<(), LedgerError> {
+        let mut state = self.lock();
+        for (resource, disposition) in entries {
+            state.upsert(resource, disposition);
+        }
+        if state.reported_root_id.is_none() {
+            state.root_unproven = true;
+        }
+        self.persist_state(&mut state)
+            .map_err(|err| LedgerError::Persist {
+                message: err.message,
+            })
+    }
+
     /// Changes the disposition recorded for an already-recorded resource.
     ///
     /// # Parameters

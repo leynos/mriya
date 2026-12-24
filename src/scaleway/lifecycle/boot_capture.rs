@@ -149,8 +149,8 @@ impl ScalewayBackend {
     /// the cache is attached, so a verification failure can destroy the server
     /// with nothing but the ephemeral boot disk on it. A power-on failure
     /// happens with the cache attached, and deleting the server would delete
-    /// that cache, so the cache is detached first; a failed detach leaves the
-    /// server running instead.
+    /// that cache, so the cache is detached and a fresh read confirms its
+    /// absence first; an unverified detach leaves the server running instead.
     ///
     /// # Errors
     ///

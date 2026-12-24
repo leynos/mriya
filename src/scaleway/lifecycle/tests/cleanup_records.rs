@@ -157,6 +157,10 @@ fn a_tag_reconciled_server_records_its_addresses_but_not_its_slot_zero_volume() 
         None,
         "a tag-reconciled server has no create-time root evidence"
     );
+    assert!(
+        ledger.has_unproven_root(),
+        "a tag-reconciled server must keep its root unproven"
+    );
 }
 
 #[test]
