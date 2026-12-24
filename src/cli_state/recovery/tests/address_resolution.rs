@@ -22,7 +22,7 @@ use mriya::{
     ResourceLedger,
     ResourceRef,
     backend::BackendFuture,
-    ownership::LedgerEntry,
+    ownership::{LedgerEntry, UnaccountedPublicAddress},
     recovery::JournalEntry,
 };
 use tempfile::TempDir;
@@ -32,26 +32,32 @@ use crate::cli::UnaccountedAddressResolution;
 
 /// What cleanup observed in the ledger it was handed.
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Observed {
+pub(super) struct Observed {
     /// Whether the public-address guard was still set.
-    unaccounted: bool,
+    pub(super) unaccounted: bool,
     /// Whether the unknown-outcome flag was still set.
-    unknown: bool,
+    pub(super) unknown: bool,
     /// Disposition recorded for `ip-orphan`, when present.
-    orphan: Option<Disposition>,
+    pub(super) orphan: Option<Disposition>,
     /// Whether `ip-orphan` was recorded dynamic.
-    orphan_dynamic: Option<bool>,
+    pub(super) orphan_dynamic: Option<bool>,
+    /// Disposition recorded for `ip-second`, when present.
+    pub(super) second: Option<Disposition>,
+    /// Whether `ip-second` was recorded dynamic.
+    pub(super) second_dynamic: Option<bool>,
+    /// Unaccounted addresses still listed in the ledger.
+    pub(super) remaining: Vec<UnaccountedPublicAddress>,
 }
 
 /// Cleanup port that captures the ledger state and verifies cleanly.
-struct CapturingCleanup {
+pub(super) struct CapturingCleanup {
     /// State observed when cleanup ran, if it ran.
-    observed: Arc<Mutex<Option<Observed>>>,
+    pub(super) observed: Arc<Mutex<Option<Observed>>>,
 }
 
 impl CapturingCleanup {
     /// Builds a port whose observation slot starts empty.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             observed: Arc::new(Mutex::new(None)),
         }
@@ -64,6 +70,7 @@ impl super::super::JournalCleanup for CapturingCleanup {
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
         let orphan = ledger.find(ResourceKind::PublicIp, "ip-orphan");
+        let second = ledger.find(ResourceKind::PublicIp, "ip-second");
         let observed = Observed {
             unaccounted: ledger.has_unaccounted_public_addresses(),
             unknown: ledger.has_unknown_outcome(),
@@ -71,6 +78,11 @@ impl super::super::JournalCleanup for CapturingCleanup {
             orphan_dynamic: orphan
                 .as_ref()
                 .and_then(|entry| entry.resource.ip_dynamic()),
+            second: second.as_ref().map(|entry| entry.disposition),
+            second_dynamic: second
+                .as_ref()
+                .and_then(|entry| entry.resource.ip_dynamic()),
+            remaining: ledger.unaccounted_public_addresses(),
         };
         *self.observed.lock().unwrap_or_else(PoisonError::into_inner) = Some(observed);
         Box::pin(async { Ok(CleanupReport::default()) })
@@ -94,6 +106,7 @@ fn write_guarded_journal(store: &JournalStore) -> (AllocationTag, Utf8PathBuf) {
         attachment_uncertain: None,
         root_unproven: false,
         public_addresses_unaccounted: true,
+        unaccounted_public_addresses: Vec::new(),
         owner: None,
     };
     let path = store.journal_path(&tag);
@@ -112,7 +125,7 @@ fn write_guarded_journal(store: &JournalStore) -> (AllocationTag, Utf8PathBuf) {
 }
 
 /// Runs one replay with the supplied address resolutions.
-async fn replay_with(
+pub(super) async fn replay_with(
     store: &JournalStore,
     cleanup: &CapturingCleanup,
     path: &camino::Utf8Path,
@@ -136,7 +149,7 @@ async fn replay_with(
 }
 
 /// Returns the captured observation, failing clearly when cleanup did not run.
-fn observed(cleanup: &CapturingCleanup) -> Observed {
+pub(super) fn observed(cleanup: &CapturingCleanup) -> Observed {
     cleanup
         .observed
         .lock()
@@ -170,6 +183,9 @@ async fn a_verified_address_is_recorded_owned_and_clears_the_guard() {
             unknown: false,
             orphan: Some(Disposition::Owned),
             orphan_dynamic: Some(true),
+            second: None,
+            second_dynamic: None,
+            remaining: Vec::new(),
         }
     );
 }
@@ -196,6 +212,9 @@ async fn a_confirmed_removal_clears_the_guard_and_settles_the_journal() {
             unknown: false,
             orphan: None,
             orphan_dynamic: None,
+            second: None,
+            second_dynamic: None,
+            remaining: Vec::new(),
         }
     );
 }
@@ -225,6 +244,9 @@ async fn without_a_resolution_cleanup_still_sees_the_guard() {
             unknown: true,
             orphan: None,
             orphan_dynamic: None,
+            second: None,
+            second_dynamic: None,
+            remaining: Vec::new(),
         },
         "without an operator resolution the guard must reach cleanup intact"
     );

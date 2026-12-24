@@ -100,6 +100,7 @@ proptest! {
             attachment_uncertain: None,
             root_unproven: false,
             public_addresses_unaccounted: false,
+            unaccounted_public_addresses: Vec::new(),
         };
 
         ledger

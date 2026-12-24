@@ -86,6 +86,7 @@ fn a_legacy_format_marker_falls_back_to_the_first_recorded_volume() {
             attachment_uncertain: None,
             root_unproven: false,
             public_addresses_unaccounted: false,
+            unaccounted_public_addresses: Vec::new(),
         })
         .expect("the in-memory ledger accepts the legacy snapshot");
 

@@ -1,0 +1,85 @@
+//! Per-address record of public addresses a create response could not account
+//! for.
+//!
+//! A create response may report several addresses that cannot be classified:
+//! an entry can carry no usable identifier, or name an allocation whose type
+//! could not be verified. Keeping every entry lets recovery clear the guard
+//! only after an operator resolves all of them, and keeps unresolved addresses
+//! preserved as borrowed until their ownership is proven.
+
+use std::fmt;
+
+/// One public address a create response reported but could not account for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum UnaccountedPublicAddress {
+    /// A reported address with a usable identifier whose ownership could not
+    /// be verified.
+    Identified(String),
+    /// A reported address entry without a usable provider identifier.
+    Unidentified,
+}
+
+impl UnaccountedPublicAddress {
+    /// Builds an identified unaccounted address, trimming surrounding
+    /// whitespace.
+    ///
+    /// A blank identifier names no allocation, so it is recorded as
+    /// [`UnaccountedPublicAddress::Unidentified`].
+    ///
+    /// # Parameters
+    ///
+    /// - `id`: provider identifier reported with the address.
+    ///
+    /// # Returns
+    ///
+    /// An identified entry carrying the trimmed identifier, or an unidentified
+    /// entry when the value is blank.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mriya::ownership::UnaccountedPublicAddress;
+    ///
+    /// assert_eq!(
+    ///     UnaccountedPublicAddress::identified(" ip-1 ").id(),
+    ///     Some("ip-1"),
+    /// );
+    /// assert_eq!(UnaccountedPublicAddress::identified("   ").id(), None,);
+    /// ```
+    #[must_use]
+    pub fn identified(id: impl Into<String>) -> Self {
+        let raw = id.into();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Self::Unidentified
+        } else {
+            Self::Identified(trimmed.to_owned())
+        }
+    }
+
+    /// Returns an entry for a reported address with no usable identifier.
+    #[must_use]
+    pub const fn unidentified() -> Self { Self::Unidentified }
+
+    /// Returns the provider identifier, when this entry named one.
+    ///
+    /// # Returns
+    ///
+    /// `Some(id)` for an identified entry and `None` for an unidentified one.
+    #[must_use]
+    pub const fn id(&self) -> Option<&str> {
+        match self {
+            Self::Identified(id) => Some(id.as_str()),
+            Self::Unidentified => None,
+        }
+    }
+}
+
+impl fmt::Display for UnaccountedPublicAddress {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Identified(id) => formatter.write_str(id),
+            Self::Unidentified => formatter.write_str("<unidentified>"),
+        }
+    }
+}

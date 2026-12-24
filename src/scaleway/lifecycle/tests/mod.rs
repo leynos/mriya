@@ -81,6 +81,7 @@ mod cleanup_root_presence;
 mod cleanup_root_resolution;
 
 mod records_persist;
+mod records_persist_unaccounted;
 
 mod cleanup_refresh_records;
 
@@ -106,6 +107,7 @@ mod create_flow_recovery;
 mod create_flow_settlement;
 mod create_reconcile_root;
 mod create_recovery_ips;
+mod create_recovery_replay;
 
 mod create_root_cancel;
 

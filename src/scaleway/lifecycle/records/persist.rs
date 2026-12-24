@@ -20,6 +20,7 @@ use crate::{
         ResourceLedger,
         ResourceRef,
         StorageFamily,
+        UnaccountedPublicAddress,
         classify_unrecorded_ip,
     },
     scaleway::lifecycle::create::CreatedServer,
@@ -107,12 +108,12 @@ fn persist_server_entries(
     zone: &str,
     ledger: &ResourceLedger,
 ) -> Result<(), RecordCreateError> {
-    let (entries, public_addresses_unaccounted) = created_entries(server, zone);
+    let (entries, unaccounted_public_addresses) = created_entries(server, zone);
     let root = server.reported_root_volume();
     let reported_root_id = root.as_ref().map(|volume| volume.id.as_str());
     let guards = CreateGuards {
         root_unproven: reported_root_id.is_none(),
-        public_addresses_unaccounted,
+        unaccounted_public_addresses,
     };
     map_persist_result(
         ledger,
@@ -205,9 +206,17 @@ fn record_unproven_root(reason: String, ledger: &ResourceLedger) -> Result<(), R
 /// allocation reported only in the list is durable before a post-create
 /// failure can delete the server directly and leave the address behind. An
 /// unknown allocation type is never treated as owned: the entry is recorded as
-/// borrowed and the returned guard stays set, so cleanup keeps the server and
-/// the outcome unresolved instead of releasing a possibly borrowed address.
-fn created_entries(server: &CreatedServer, zone: &str) -> (Vec<(ResourceRef, Disposition)>, bool) {
+/// borrowed and returned as unaccounted, so cleanup keeps the server and the
+/// outcome unresolved instead of releasing a possibly borrowed address. Every
+/// unaccounted address is returned so the guard clears only after all of them
+/// are resolved.
+fn created_entries(
+    server: &CreatedServer,
+    zone: &str,
+) -> (
+    Vec<(ResourceRef, Disposition)>,
+    Vec<UnaccountedPublicAddress>,
+) {
     let mut entries = vec![(ResourceRef::server(&server.id, zone), Disposition::Owned)];
     for ip in server.reported_public_ips() {
         let Some(id) = ip.id.as_deref() else {
@@ -216,14 +225,14 @@ fn created_entries(server: &CreatedServer, zone: &str) -> (Vec<(ResourceRef, Dis
         // The create requested a routed dynamic address, so a dynamic address
         // the response reports was allocated for this run. A statically
         // reported or untyped address is preserved exactly as
-        // classify_unrecorded would; an untyped one also sets the guard below.
+        // classify_unrecorded would; an untyped one also becomes unaccounted.
         let is_dynamic = ip.dynamic.unwrap_or(false);
         entries.push((
             ResourceRef::public_ip(id, zone, is_dynamic),
             classify_unrecorded_ip(is_dynamic, true),
         ));
     }
-    (entries, server.has_unaccounted_public_addresses())
+    (entries, server.unaccounted_public_addresses())
 }
 
 /// Writes `entries` and `reported_root_id` to the durable journal.

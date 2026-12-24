@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     bench::lifecycle::RecordingSink,
-    ownership::{Disposition, ResourceKind, ResourceLedger},
+    ownership::{Disposition, ResourceKind, ResourceLedger, UnaccountedPublicAddress},
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -134,6 +134,63 @@ async fn a_decoded_address_without_a_known_type_is_not_owned_and_stays_unresolve
         Some(Disposition::Borrowed),
         "an address without a verified type must not be recorded as owned"
     );
+    assert_eq!(
+        ledger.unaccounted_public_addresses(),
+        vec![UnaccountedPublicAddress::identified("ip-untyped")]
+    );
+    Ok(())
+}
+
+/// Scenario: a decoded response reports two addresses without a known type.
+///
+/// Invariant: the guard lists both identifiers, both stay borrowed, and no
+/// DELETE is sent until each is resolved.
+#[rstest]
+#[tokio::test]
+async fn two_decoded_addresses_without_a_known_type_are_both_recorded(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = request_ledger();
+    let response = create_reply_with_public_ips(serde_json::json!([
+        {"id": "ip-first", "address": "192.0.2.10"},
+        {"id": "ip-second", "address": "192.0.2.11"}
+    ]))?;
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        response,
+    ];
+    let (result, requests, _events) = run_create_with_ledger(
+        backend_fixture,
+        ledger.clone(),
+        replies,
+        Arc::new(RecordingSink::default()),
+    )
+    .await?;
+
+    let error = result.expect_err("untyped addresses must fail the create");
+    assert!(
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_unresolved_address_guard(&ledger, &requests);
+    assert_eq!(
+        ledger.unaccounted_public_addresses(),
+        vec![
+            UnaccountedPublicAddress::identified("ip-first"),
+            UnaccountedPublicAddress::identified("ip-second"),
+        ]
+    );
+    for id in ["ip-first", "ip-second"] {
+        assert_eq!(
+            ledger
+                .find(ResourceKind::PublicIp, id)
+                .map(|entry| entry.disposition),
+            Some(Disposition::Borrowed),
+            "the untyped address {id} must stay borrowed"
+        );
+    }
     Ok(())
 }
 

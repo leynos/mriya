@@ -1070,19 +1070,22 @@ identifier keeps the server and leaves the allocation unresolved instead of
 deleting the route to an address the journal cannot name. A reported address
 whose allocation type cannot be verified is recorded as borrowed, never owned,
 and sets the same guard; a decoded response with a missing, null, or blank
-identifier or an absent type sets it through the ordinary decode path. The
-guard is written into the journal in the same snapshot as the server and
-reported root before any wait, so a later read that omits the address, a
-failed-create rollback, or a replayed journal cannot delete the server while
-the address remains unaccounted. Cleanup powers that server off and reports it
-as residual. After an operator verifies an owned dynamic address or confirms
-the unaccounted addresses were removed, `--resolve-unaccounted-address`
-(described under
-[the recovery journal](#the-recovery-journal-and-mriya-recover)) clears the
-guard so recovery can release the address and settle the journal. Cleanup runs
-on every resolved exit — success, a failed step, and cancellation — and a
-failure is reported with the resource identifiers that may remain, the remote
-command's status when one ran, and the journal path.
+identifier or an absent type sets it through the ordinary decode path. Every
+unaccounted address is recorded in that snapshot, and the guard clears only
+after each one is resolved; an address whose ownership remains unproven stays
+borrowed, even if a later server read reports it as dynamic. The guard is
+written into the journal in the same snapshot as the server and reported root
+before any wait, so a later read that omits the address, a failed-create
+rollback, or a replayed journal cannot delete the server while an address
+remains unaccounted. Cleanup powers that server off and reports it as residual.
+After an operator verifies an owned dynamic address for each unaccounted entry,
+or confirms the unaccounted addresses were removed,
+`--resolve-unaccounted-address` (described under
+[the recovery journal](#the-recovery-journal-and-mriya-recover)) records the
+resolution so recovery can release the addresses and settle the journal once
+none remain. Cleanup runs on every resolved exit — success, a failed step, and
+cancellation — and a failure is reported with the resource identifiers that may
+remain, the remote command's status when one ran, and the journal path.
 
 #### Configure a retained cache volume
 
@@ -1173,17 +1176,22 @@ outcomes:
 
 ```bash
 mriya recover --resolve-unaccounted-address mriya-alloc-...=ip-orphan-id
+mriya recover --resolve-unaccounted-address mriya-alloc-...=ip-second-id
 mriya recover --resolve-unaccounted-address mriya-alloc-...=removed
 ```
 
 `TAG=IP_ID` records the address the operator verified as owned and dynamic, so
 recovery records it as an owned address for cleanup to release while the server
-is deleted. `TAG=removed` confirms that the unaccounted addresses and their
-server were removed; recovery records no replacement identifier and releases
-only the addresses the journal already recorded. Neither form infers ownership
-from the server's current attachment map. Repeat
-`--resolve-unaccounted-address` for additional journals; more than one value
-for the same tag is rejected.
+is deleted. A create response can report more than one unaccounted address, so
+repeat `TAG=IP_ID` once per recorded address for the same tag. The guard clears
+only after the last entry is resolved, and any entry still unresolved stays
+borrowed. `TAG=removed` confirms that all the unaccounted addresses for that
+tag and their server were removed; recovery records no replacement identifier
+and releases only the addresses the journal already recorded. Neither form
+infers ownership from the server's current attachment map. Repeat
+`--resolve-unaccounted-address` for additional journals; a `TAG=removed` value
+cannot be combined with another value for the same tag, and cannot be repeated
+for that tag.
 
 Current recoveries keep their exclusive claim at `.<journal>.claim` and publish
 a migration fence at the older `.<journal>.lock` path. The fence is valid JSON

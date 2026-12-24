@@ -9,7 +9,14 @@
 //! unresolved-root errors without starting a loopback API.
 
 use crate::{
-    ownership::{AllocationScope, Disposition, ResourceKind, ResourceLedger, StorageFamily},
+    ownership::{
+        AllocationScope,
+        Disposition,
+        ResourceKind,
+        ResourceLedger,
+        StorageFamily,
+        UnaccountedPublicAddress,
+    },
     scaleway::lifecycle::{
         create::CreatedServer,
         records::{
@@ -322,6 +329,11 @@ fn the_first_phase_records_every_reported_ip_from_both_fields() {
         ledger.has_unaccounted_public_addresses(),
         "a blank identifier must set the address-uncertainty guard"
     );
+    assert_eq!(
+        ledger.unaccounted_public_addresses(),
+        vec![UnaccountedPublicAddress::unidentified()],
+        "the guard records the entry without a usable identifier"
+    );
 }
 
 #[test]
@@ -353,28 +365,9 @@ fn an_unknown_address_type_is_recorded_as_borrowed_and_sets_the_guard() {
         ledger.has_unaccounted_public_addresses(),
         "an unknown allocation type must set the address-uncertainty guard"
     );
-}
-
-#[test]
-fn a_blank_decoded_address_identifier_sets_the_guard() {
-    let ledger = ledger();
-    let mut server: CreatedServer = serde_json::from_value(serde_json::json!({
-        "id": "srv-1",
-        "state": "stopped",
-        "public_ips": [
-            {"id": "", "address": "10.0.0.6", "dynamic": true}
-        ],
-        "volumes": {
-            "0": {"id": "vol-root", "volume_type": "l_ssd", "boot": true}
-        }
-    }))
-    .expect("the created-server fixture should decode");
-    server.from_create_response = true;
-
-    persist_server(&server, &ledger);
-
-    assert!(
-        ledger.has_unaccounted_public_addresses(),
-        "a decoded entry without a usable identifier must set the guard"
+    assert_eq!(
+        ledger.unaccounted_public_addresses(),
+        vec![UnaccountedPublicAddress::identified("ip-unknown")],
+        "the guard records the address whose type could not be verified"
     );
 }

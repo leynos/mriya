@@ -10,6 +10,7 @@
 use super::{
     pending::PendingCreate,
     types::{AllocationScope, AllocationTag, Disposition, ResourceRef},
+    unaccounted::UnaccountedPublicAddress,
 };
 
 /// One resource recorded in a ledger, with the disposition claimed for it.
@@ -97,4 +98,11 @@ pub struct LedgerSnapshot {
     /// set: the unaccounted address may survive server deletion without a
     /// recorded identifier for cleanup to release.
     pub public_addresses_unaccounted: bool,
+    /// Every public address the create response reported that could not be
+    /// accounted for.
+    ///
+    /// The guard clears only after each entry is resolved, either by an
+    /// operator-verified identifier or by confirmed removal. Unresolved
+    /// identified entries stay borrowed and are never deleted by cleanup.
+    pub unaccounted_public_addresses: Vec<UnaccountedPublicAddress>,
 }

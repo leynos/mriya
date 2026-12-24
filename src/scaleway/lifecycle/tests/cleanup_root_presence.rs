@@ -257,6 +257,7 @@ async fn a_replayed_journal_resolves_the_reported_root_before_settling(
         attachment_uncertain: None,
         root_unproven: false,
         public_addresses_unaccounted: false,
+        unaccounted_public_addresses: Vec::new(),
     };
     let ledger = ResourceLedger::in_memory(scope);
     ledger.restore_snapshot(snapshot)?;

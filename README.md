@@ -140,27 +140,29 @@ failure after the create request normally leaves the server and any reported
 root recorded for teardown. An unreadable create response recovers each
 public-address entry independently, so one malformed entry cannot discard a
 sibling identifier; an entry with no usable identifier or an unverified
-allocation type keeps the server and leaves the allocation unresolved, with the
-guard persisted in the journal before any await so later reads or rollback
-cannot erase it, because it may name an address whose release cannot be
-tracked. The identifier of a root that no create response reported cannot
-always be recovered; in that case cleanup keeps the server and the
-unproven-root marker in the journal instead of deleting the server. It powers
-that retained server off without deleting it and reports its identifier and
-zone as residual. Once an operator verifies the root identifier or confirms
-that the unproven root was removed,
+allocation type keeps the server and leaves the allocation unresolved, with
+every such entry persisted in the journal before any await so later reads or
+rollback cannot erase it, because it may name an address whose release cannot
+be tracked. The guard clears only after every recorded address is resolved, and
+an address whose ownership remains unproven stays borrowed. The identifier of a
+root that no create response reported cannot always be recovered; in that case
+cleanup keeps the server and the unproven-root marker in the journal instead of
+deleting the server. It powers that retained server off without deleting it and
+reports its identifier and zone as residual. Once an operator verifies the root
+identifier or confirms that the unproven root was removed,
 `mriya recover --resolve-unproven-root TAG=VOLUME_ID|TAG=removed` records the
 resolution and lets recovery delete the owned resources and settle the journal.
 Likewise, after an operator verifies an owned dynamic address or confirms the
 unaccounted addresses were removed,
-`mriya recover --resolve-unaccounted-address TAG=IP_ID|TAG=removed` clears the
-address guard. Cleanup powers the guest off, detaches preserved volumes,
-deletes owned servers, volumes, and addresses through the API that owns each
-one, and confirms every absence with an identity-checked listing. Its
-postconditions are asserted against a loopback provider API; the opt-in live
-inventory suite compares provider listings before and after a run, including
-around the cache lifecycle, but has no recorded executed result in this
-repository, and it has no deliberate live readiness-failure injection.
+`mriya recover --resolve-unaccounted-address TAG=IP_ID|TAG=removed` records the
+resolution; repeat `TAG=IP_ID` once per recorded address, and the guard clears
+only after the last one is resolved. Cleanup powers the guest off, detaches
+preserved volumes, deletes owned servers, volumes, and addresses through the
+API that owns each one, and confirms every absence with an identity-checked
+listing. Its postconditions are asserted against a loopback provider API; the
+opt-in live inventory suite compares provider listings before and after a run,
+including around the cache lifecycle, but has no recorded executed result in
+this repository, and it has no deliberate live readiness-failure injection.
 
 The remaining gaps are live verification rather than missing code:
 

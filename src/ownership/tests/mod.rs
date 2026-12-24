@@ -25,6 +25,7 @@ mod durable;
 mod policy;
 mod properties;
 mod public_addresses;
+mod public_addresses_multi;
 mod record;
 mod root_resolution;
 mod transition_properties;
@@ -235,6 +236,9 @@ fn restore_snapshot_restores_entries_and_flags(scope: AllocationScope) {
         attachment_uncertain: None,
         root_unproven: false,
         public_addresses_unaccounted: true,
+        unaccounted_public_addresses: vec![crate::ownership::UnaccountedPublicAddress::identified(
+            "ip-orphan",
+        )],
     };
 
     ledger

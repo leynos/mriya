@@ -22,11 +22,18 @@ pub use leaves::{
     JournalResourceRef,
     JournalScope,
     JournalStorageFamily,
+    JournalUnaccountedAddress,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ownership::{LedgerEntry, LedgerSnapshot, PendingCreate, ResourceRef},
+    ownership::{
+        LedgerEntry,
+        LedgerSnapshot,
+        PendingCreate,
+        ResourceRef,
+        UnaccountedPublicAddress,
+    },
     recovery::ProcessIdentity,
 };
 
@@ -122,6 +129,13 @@ pub struct JournalRecord {
     /// because deleting it could lose the only route to an unrecorded address.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_addresses_unaccounted: bool,
+    /// Every public address the create response reported that could not be
+    /// accounted for.
+    ///
+    /// Absent in journals written before the field existed; those carry only
+    /// [`JournalRecord::public_addresses_unaccounted`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unaccounted_public_addresses: Vec<JournalUnaccountedAddress>,
     /// Process that owns this journal, when it could be identified.
     ///
     /// Recovery refuses to clean a journal whose owner is still running: a live
@@ -152,6 +166,12 @@ impl JournalRecord {
             attachment_uncertain: snapshot.attachment_uncertain.clone(),
             root_unproven: snapshot.root_unproven,
             public_addresses_unaccounted: snapshot.public_addresses_unaccounted,
+            unaccounted_public_addresses: snapshot
+                .unaccounted_public_addresses
+                .iter()
+                .cloned()
+                .map(JournalUnaccountedAddress::from)
+                .collect(),
             owner: None,
         }
     }
@@ -172,6 +192,7 @@ impl JournalRecord {
             attachment_uncertain,
             root_unproven,
             public_addresses_unaccounted,
+            unaccounted_public_addresses,
             ..
         } = self;
         LedgerSnapshot {
@@ -186,6 +207,10 @@ impl JournalRecord {
             attachment_uncertain,
             root_unproven,
             public_addresses_unaccounted,
+            unaccounted_public_addresses: unaccounted_public_addresses
+                .into_iter()
+                .map(UnaccountedPublicAddress::from)
+                .collect(),
         }
     }
 }

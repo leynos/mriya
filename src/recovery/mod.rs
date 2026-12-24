@@ -192,6 +192,7 @@ pub use journal_dto::{
     JournalResourceRef,
     JournalScope,
     JournalStorageFamily,
+    JournalUnaccountedAddress,
 };
 pub use journal_file::RecoveryJournal;
 pub use store::JournalStore;

@@ -31,6 +31,7 @@ mod pending;
 mod policy;
 mod recovery;
 mod sink;
+mod unaccounted;
 
 pub(crate) use guard::CreateGuards;
 pub use journal::{LedgerEntry, LedgerSnapshot};
@@ -53,6 +54,7 @@ pub use types::{
     ResourceRef,
     StorageFamily,
 };
+pub use unaccounted::UnaccountedPublicAddress;
 
 mod types;
 

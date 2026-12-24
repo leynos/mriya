@@ -39,6 +39,7 @@ use crate::{
         ResourceKind,
         ResourceLedger,
         ResourceRef,
+        UnaccountedPublicAddress,
     },
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
@@ -236,6 +237,10 @@ async fn an_address_without_a_usable_identifier_keeps_the_allocation_unresolved(
         .latest()
         .context("the journal recorded a snapshot")?;
     assert!(snapshot.public_addresses_unaccounted);
+    assert_eq!(
+        snapshot.unaccounted_public_addresses,
+        vec![UnaccountedPublicAddress::unidentified()]
+    );
     assert!(snapshot.outcome_unknown);
     assert_eq!(snapshot.pending_create, Some(PendingCreate::Server));
     assert!(
@@ -311,6 +316,10 @@ async fn an_unreadable_unknown_address_type_is_not_owned_and_stays_unresolved(
     );
     assert!(ledger.has_unaccounted_public_addresses());
     assert!(ledger.has_unknown_outcome());
+    assert_eq!(
+        ledger.unaccounted_public_addresses(),
+        vec![UnaccountedPublicAddress::identified("ip-unknown")]
+    );
     assert!(
         ledger
             .find(ResourceKind::Server, "srv-sbs-recorded")

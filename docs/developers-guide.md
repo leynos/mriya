@@ -543,15 +543,17 @@ distinct boundary, and each publishes only what its parent needs:
   Public-address recovery in `create_recovery.rs` handles each entry
   independently: a well-formed entry decodes, a malformed entry with a usable
   identifier still contributes that identifier, and an entry with no usable
-  identifier sets `public_ips_unaccounted`. The same accounting applies to the
-  ordinary decoded path: `CreatedServer::has_unaccounted_public_addresses`
-  reports a reported entry with a missing, null, or blank identifier or an
-  absent allocation type, and `persist_server_entries` writes that guard into
-  the same durable snapshot as the server and reported root before any await.
-  An unknown type is recorded as borrowed, never owned. `create_flow.rs` returns
-  `AllocationOutcomeUnknown` before its root lookup or rollback when the guard
-  is set, and `clean_up_unreadable_create` keeps the server without a DELETE;
-  cleanup and `mriya recover` replay both keep an owned server undeleted while
+  identifier is recorded as an unidentified unaccounted entry. The same
+  accounting applies to the ordinary decoded path:
+  `CreatedServer::unaccounted_public_addresses` returns every reported entry
+  with a missing, null, or blank identifier or an absent allocation type, and
+  `persist_server_entries` writes that list and the guard into the same durable
+  snapshot as the server and reported root before any await. An unknown type is
+  recorded as borrowed, never owned, and the guard clears only after every
+  entry is resolved. `create_flow.rs` returns `AllocationOutcomeUnknown` before
+  its root lookup or rollback when the guard is set, and
+  `clean_up_unreadable_create` keeps the server without a DELETE; cleanup and
+  `mriya recover` replay both keep an owned server undeleted while
   `public_addresses_unaccounted` is set. When the recovered response reported a
   usable root volume, that identifier is stored as create-time evidence;
   otherwise the server and the unproven-root marker are written in the same
@@ -924,14 +926,16 @@ distinct boundary, and each publishes only what its parent needs:
   operator-verified root evidence, and `settle_unproven_root_removed` records
   that the root was removed without inventing an identifier. Both persist the
   cleared `root_unproven` and `outcome_unknown` flags in one snapshot.
-  `ledger/public_addresses.rs` owns the parallel exits for an unaccounted
-  public address: `resolve_unaccounted_public_address` records an
-  operator-verified owned dynamic address and clears
-  `public_addresses_unaccounted` and `outcome_unknown`, while
-  `settle_unaccounted_public_addresses_removed` clears both after confirmed
-  removal. `record_creation_with_guards_durable` writes the server entries, the
-  reported root, `root_unproven`, and `public_addresses_unaccounted` in one
-  snapshot.
+  `ledger/public_addresses.rs` owns the parallel exits for unaccounted public
+  addresses: `resolve_unaccounted_public_address` records one operator-verified
+  owned dynamic address, removes that entry from the recorded unaccounted list,
+  and clears `public_addresses_unaccounted` and `outcome_unknown` only after
+  the last entry is resolved, while
+  `settle_unaccounted_public_addresses_removed` clears every entry and both
+  flags after confirmed removal. Unresolved entries keep their borrowed
+  disposition. `record_creation_with_guards_durable` writes the server entries,
+  the reported root, `root_unproven`, `public_addresses_unaccounted`, and the
+  `unaccounted_public_addresses` list in one snapshot.
 
 - `src/recovery/` is a public module, re-exported from the crate root, and owns
   the journal format and the concurrency around it. `JournalStore` resolves the
@@ -990,9 +994,10 @@ distinct boundary, and each publishes only what its parent needs:
   rather than a value captured at command start. Its `root_resolution` module
   validates that each `--resolve-unproven-root` tag appears at most once and
   applies the matching resolution inside the claimed replay before cleanup. Its
-  `address_resolution` module does the same for
-  `--resolve-unaccounted-address`, applying `TAG=IP_ID` or `TAG=removed` before
-  cleanup.
+  `address_resolution` module validates `--resolve-unaccounted-address`,
+  accepting several `TAG=IP_ID` values for one tag but rejecting a
+  `TAG=removed` that conflicts with or repeats another value for that tag, and
+  applies the matching resolutions before cleanup until the guard clears.
 
 - `src/scaleway/cleanup_volumes.rs` deletes owned volumes and protects the
   cache. Its `VolumeProtection` port supplies the configuration guard and the
@@ -1162,37 +1167,39 @@ distinct boundary, and each publishes only what its parent needs:
   `persist_created_server`, durably records the server, every public address
   the response reports in either its singular or list field, and the
   create-reported root identifier before any storage-family lookup awaits, so a
-  cancellation or failed lookup cannot discard the original root evidence. A
-  reported address without a usable identifier or verified allocation type sets
-  `public_addresses_unaccounted` in that same snapshot; an unverified type is
-  recorded as borrowed. For an unreadable create response,
-  `persist_recovered_server` records the server, every reported address, and
-  any usable root identifier; when none was reported, it writes the server and
-  the unproven-root marker in one snapshot, and it writes the address guard
-  there too, before the teardown read awaits. The second write,
-  `record_created_root`, records the resolved root under its family or leaves
-  it unresolved; an unresolved root keeps its identifier durable, returns
-  `RecordCreateError::UnresolvedRootFamily`, and leaves the allocation unknown
-  so cleanup and journal replay cannot settle while its removal is unverified.
-  A server observed through a later listing or reconciliation path is
-  `CreatedRoot::Unverified`, so it records no root volume and no create-time
-  root identifier; its current attachment map is never treated as create-time
-  root evidence. `record_creation_durable` fills `reported_root_id` only when
-  none is recorded, preserving the original create-time evidence against later
-  observations or replacements. `unrecorded.rs` separates the read-only
-  classifier `classify_unrecorded`, which plans unrecorded volumes and IPs
-  through the provider-neutral policy in `src/ownership/policy.rs`, from the
-  explicit `record_unrecorded` command that persists the plan through the
-  ledger. Cleanup's `src/scaleway/cleanup/root_evidence.rs` runs before any
-  owned server is deleted and first refuses server deletion when the ledger's
-  durable `root_unproven` marker records a create-time root that could not be
-  proven. Otherwise it resolves a reported root whose family or entry is
-  missing through identity- and scope-checked presence reads of both volume
-  APIs. A Block Storage GET 404 alone never proves the Instances family;
-  overlapping representations are handled conservatively, two confirmed
-  absences need no family guess, and either failed read keeps the outcome
-  unknown and blocks server deletion. The Scaleway adapter translates provider
-  responses, while `src/ownership/` owns the ledger and classification policy.
+  cancellation or failed lookup cannot discard the original root evidence.
+  Every reported address without a usable identifier or verified allocation
+  type is recorded in `unaccounted_public_addresses` in that same snapshot and
+  sets `public_addresses_unaccounted`; an unverified type is recorded as
+  borrowed, and the guard clears only after every entry is resolved. For an
+  unreadable create response, `persist_recovered_server` records the server,
+  every reported address, and any usable root identifier; when none was
+  reported, it writes the server and the unproven-root marker in one snapshot,
+  and it writes the address guard there too, before the teardown read awaits.
+  The second write, `record_created_root`, records the resolved root under its
+  family or leaves it unresolved; an unresolved root keeps its identifier
+  durable, returns `RecordCreateError::UnresolvedRootFamily`, and leaves the
+  allocation unknown so cleanup and journal replay cannot settle while its
+  removal is unverified. A server observed through a later listing or
+  reconciliation path is `CreatedRoot::Unverified`, so it records no root
+  volume and no create-time root identifier; its current attachment map is
+  never treated as create-time root evidence. `record_creation_durable` fills
+  `reported_root_id` only when none is recorded, preserving the original
+  create-time evidence against later observations or replacements.
+  `unrecorded.rs` separates the read-only classifier `classify_unrecorded`,
+  which plans unrecorded volumes and IPs through the provider-neutral policy in
+  `src/ownership/policy.rs`, from the explicit `record_unrecorded` command that
+  persists the plan through the ledger. Cleanup's
+  `src/scaleway/cleanup/root_evidence.rs` runs before any owned server is
+  deleted and first refuses server deletion when the ledger's durable
+  `root_unproven` marker records a create-time root that could not be proven.
+  Otherwise it resolves a reported root whose family or entry is missing
+  through identity- and scope-checked presence reads of both volume APIs. A
+  Block Storage GET 404 alone never proves the Instances family; overlapping
+  representations are handled conservatively, two confirmed absences need no
+  family guess, and either failed read keeps the outcome unknown and blocks
+  server deletion. The Scaleway adapter translates provider responses, while
+  `src/ownership/` owns the ledger and classification policy.
 
 - `src/scaleway/lifecycle/cache_family.rs` resolves and checks a configured
   cache volume's storage family before anything is recorded or attached,

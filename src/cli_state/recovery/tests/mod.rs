@@ -32,6 +32,7 @@ use tempfile::TempDir;
 use super::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayStep};
 
 mod address_resolution;
+mod address_resolution_multi;
 mod engine;
 mod root_resolution;
 
@@ -165,6 +166,7 @@ fn write_journal_owned(
         attachment_uncertain: None,
         root_unproven: false,
         public_addresses_unaccounted: false,
+        unaccounted_public_addresses: Vec::new(),
         owner,
     };
     let path = store.journal_path(&tag);

@@ -15,6 +15,7 @@ mod journal_properties;
 mod journal_recovery;
 mod owners;
 mod schema;
+mod schema_unaccounted;
 use crate::{ownership::AllocationScope, test_helpers::mock_env};
 
 /// Sets the lock file's modification time to `age` before now.

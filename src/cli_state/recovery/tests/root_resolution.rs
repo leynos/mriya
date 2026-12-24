@@ -90,6 +90,7 @@ fn write_unproven_journal(
         attachment_uncertain: None,
         root_unproven: true,
         public_addresses_unaccounted: false,
+        unaccounted_public_addresses: Vec::new(),
         owner: None,
     };
     let path = store.journal_path(&tag);

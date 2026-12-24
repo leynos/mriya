@@ -18,6 +18,7 @@ use super::{
     journal::{LedgerEntry, LedgerSnapshot},
     sink::{LedgerPersistError, LedgerSink},
     types::{AllocationScope, AllocationTag, Disposition, ResourceRef},
+    unaccounted::UnaccountedPublicAddress,
 };
 
 mod durability;
@@ -73,6 +74,9 @@ pub(super) struct LedgerState {
     root_unproven: bool,
     /// Whether a create response reported an unaccounted public address.
     public_addresses_unaccounted: bool,
+    /// Every public address the create response reported that could not be
+    /// accounted for.
+    unaccounted_public_addresses: Vec<UnaccountedPublicAddress>,
     /// Parts of the last snapshot the sink accepted.
     durable: DurableState,
 }
@@ -106,6 +110,7 @@ impl LedgerState {
             attachment_uncertain: self.attachment_uncertain.clone(),
             root_unproven: self.root_unproven,
             public_addresses_unaccounted: self.public_addresses_unaccounted,
+            unaccounted_public_addresses: self.unaccounted_public_addresses.clone(),
         }
     }
 }
@@ -166,6 +171,7 @@ impl ResourceLedger {
                 attachment_uncertain: None,
                 root_unproven: false,
                 public_addresses_unaccounted: false,
+                unaccounted_public_addresses: Vec::new(),
                 durable: DurableState::default(),
             })),
             sink,
@@ -271,7 +277,9 @@ impl ResourceLedger {
         state.reported_root_id = restored.reported_root_id;
         state.attachment_uncertain = restored.attachment_uncertain;
         state.root_unproven = restored.root_unproven;
-        state.public_addresses_unaccounted = restored.public_addresses_unaccounted;
+        state.public_addresses_unaccounted = restored.public_addresses_unaccounted
+            || !restored.unaccounted_public_addresses.is_empty();
+        state.unaccounted_public_addresses = restored.unaccounted_public_addresses;
         self.persist_state(&mut state)
     }
 

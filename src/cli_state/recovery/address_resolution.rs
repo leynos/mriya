@@ -2,9 +2,10 @@
 //! unaccounted public address.
 //!
 //! A journal carrying the public-address guard blocks server deletion until an
-//! operator supplies verified evidence. This module owns the two explicit,
-//! tag-addressed inputs: a public address identifier the operator verified as
-//! owned and dynamic, or an assertion that the unaccounted addresses and their
+//! operator supplies verified evidence for every recorded unaccounted address.
+//! This module owns the two explicit, tag-addressed inputs: a public address
+//! identifier the operator verified as owned and dynamic, repeated once per
+//! address, or a single assertion that all the unaccounted addresses and their
 //! server were removed. It never infers ownership from a later server
 //! attachment map, because the guard exists precisely when an address could
 //! not be matched to the create response.
@@ -20,26 +21,34 @@ use mriya::{
 
 use crate::cli::UnaccountedAddressResolution;
 
-/// Rejects more than one resolution for the same allocation tag.
+/// Rejects resolves for one tag that cannot all apply.
 ///
-/// Each journal has one guard for the addresses a single create response
-/// reported, so two values for the same tag are contradictory. Failing before
-/// any journal is opened avoids applying the first value speculatively.
+/// Several identifiers for the same tag are valid: a create response can
+/// report more than one address that could not be accounted for, and each
+/// verified identifier resolves one of them. A confirmed removal for a tag is
+/// instead a statement about every address in that journal, so combining it
+/// with an identifier for the same tag, or repeating it, is contradictory.
+/// Failing before any journal is opened avoids applying earlier values
+/// speculatively.
 ///
 /// # Errors
 ///
-/// Returns the rendered reason naming the duplicated tag.
+/// Returns the rendered reason naming the tag whose resolutions conflict.
 pub(super) fn validate_unique(
     resolutions: &[(AllocationTag, UnaccountedAddressResolution)],
 ) -> Result<(), String> {
-    let mut seen: Vec<&AllocationTag> = Vec::new();
-    for (tag, _) in resolutions {
-        if seen.contains(&tag) {
-            return Err(render_duplicate_unaccounted_address_resolution_reason(
-                tag.as_str(),
-            ));
+    for (tag, resolution) in resolutions {
+        if matches!(resolution, UnaccountedAddressResolution::Removed) {
+            let count = resolutions
+                .iter()
+                .filter(|(candidate, _)| candidate == tag)
+                .count();
+            if count > 1 {
+                return Err(render_duplicate_unaccounted_address_resolution_reason(
+                    tag.as_str(),
+                ));
+            }
         }
-        seen.push(tag);
     }
     Ok(())
 }
@@ -78,8 +87,14 @@ pub(super) fn apply_address_matching(
     if !ledger.has_unaccounted_public_addresses() {
         return Ok(());
     }
-    let Some((_, resolution)) = resolutions.iter().find(|(candidate, _)| candidate == tag) else {
-        return Ok(());
-    };
-    apply_resolution(resolution, ledger)
+    for (candidate, resolution) in resolutions {
+        if candidate != tag {
+            continue;
+        }
+        apply_resolution(resolution, ledger)?;
+        if !ledger.has_unaccounted_public_addresses() {
+            break;
+        }
+    }
+    Ok(())
 }

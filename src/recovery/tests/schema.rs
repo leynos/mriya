@@ -16,6 +16,7 @@ use crate::{
         ResourceKind,
         ResourceRef,
         StorageFamily,
+        UnaccountedPublicAddress,
     },
     recovery::{JournalRecord, ProcessIdentity},
 };
@@ -44,6 +45,10 @@ fn populated_snapshot() -> LedgerSnapshot {
         attachment_uncertain: Some(String::from("vol-cache")),
         root_unproven: true,
         public_addresses_unaccounted: true,
+        unaccounted_public_addresses: vec![
+            UnaccountedPublicAddress::identified("ip-2"),
+            UnaccountedPublicAddress::unidentified(),
+        ],
     }
 }
 
@@ -98,6 +103,7 @@ fn a_legacy_journal_without_optional_fields_decodes() {
     assert_eq!(record.attachment_uncertain, None);
     assert!(!record.root_unproven);
     assert!(!record.public_addresses_unaccounted);
+    assert_eq!(record.unaccounted_public_addresses, Vec::new());
     assert_eq!(record.owner, None);
 
     let snapshot = record.into_snapshot();
@@ -107,6 +113,7 @@ fn a_legacy_journal_without_optional_fields_decodes() {
     assert_eq!(entry.disposition, Disposition::Retained);
     assert!(!snapshot.root_unproven);
     assert!(!snapshot.public_addresses_unaccounted);
+    assert_eq!(snapshot.unaccounted_public_addresses, Vec::new());
 }
 
 /// A journal carrying the unproven-root marker records it under its schema

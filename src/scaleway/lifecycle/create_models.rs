@@ -10,7 +10,11 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use super::{InstanceSnapshot, create_request::CreateBootVolume};
-use crate::{boot_volume::BootVolumeType, ownership::AllocationScope, scaleway::types::Action};
+use crate::{
+    boot_volume::BootVolumeType,
+    ownership::{AllocationScope, UnaccountedPublicAddress},
+    scaleway::types::Action,
+};
 
 /// Wrapper for the server object returned by a successful create call.
 ///
@@ -79,14 +83,14 @@ pub(in crate::scaleway) struct CreatedServer {
     /// conservative and only the create-response decoder opts in.
     #[serde(skip)]
     pub(in crate::scaleway) from_create_response: bool,
-    /// Whether recovering an unreadable body found a public-address entry it
-    /// could not account for.
+    /// Public addresses recovered from an unreadable body that could not be
+    /// accounted for.
     ///
-    /// A list entry that fails to decode and has no usable identifier may
-    /// still name an allocation, so cleanup keeps the server and leaves the
-    /// outcome unresolved instead of deleting the only route to that address.
+    /// Each entry that failed to decode without a usable identifier, or whose
+    /// allocation type could not be read, is retained so cleanup keeps the
+    /// server until every one is resolved.
     #[serde(skip)]
-    pub(in crate::scaleway) public_ips_unaccounted: bool,
+    pub(in crate::scaleway) unaccounted_addresses: Vec<UnaccountedPublicAddress>,
 }
 
 /// The public address object the provider nests under `public_ip`.
@@ -262,6 +266,38 @@ impl CreatedServer {
         allocations
     }
 
+    /// Returns every reported public address that could not be accounted for
+    /// or whose allocation type could not be verified.
+    ///
+    /// A reported entry without a usable identifier becomes an unidentified
+    /// entry; an identified entry whose allocation type is absent or unreadable
+    /// becomes an identified entry. Recovered entries retain any unreadable
+    /// field the per-entry recovery could not parse. Every entry is returned so
+    /// an operator can resolve each one before the guard clears.
+    ///
+    /// For example, a response carrying one identified dynamic address and one
+    /// untyped address yields only the untyped one.
+    #[must_use]
+    pub(in crate::scaleway) fn unaccounted_public_addresses(
+        &self,
+    ) -> Vec<UnaccountedPublicAddress> {
+        let mut addresses = self.unaccounted_addresses.clone();
+        for ip in self.public_ips.iter().chain(self.public_ip.iter()) {
+            let entry = match ip.id.as_deref() {
+                Some(id) if !id.trim().is_empty() && ip.dynamic.is_some() => continue,
+                Some(id) if !id.trim().is_empty() => UnaccountedPublicAddress::identified(id),
+                _ => UnaccountedPublicAddress::unidentified(),
+            };
+            let is_duplicate_id = entry
+                .id()
+                .is_some_and(|id| addresses.iter().any(|held| held.id() == Some(id)));
+            if !is_duplicate_id {
+                addresses.push(entry);
+            }
+        }
+        addresses
+    }
+
     /// Reports whether any reported public address could not be accounted for
     /// or its allocation type could not be verified.
     ///
@@ -275,14 +311,7 @@ impl CreatedServer {
     /// returns `false`.
     #[must_use]
     pub(in crate::scaleway) fn has_unaccounted_public_addresses(&self) -> bool {
-        self.public_ips_unaccounted
-            || self
-                .public_ips
-                .iter()
-                .chain(self.public_ip.iter())
-                .any(|ip| {
-                    ip.id.as_deref().is_none_or(|id| id.trim().is_empty()) || ip.dynamic.is_none()
-                })
+        !self.unaccounted_public_addresses().is_empty()
     }
 
     /// Builds the snapshot `power_on_if_needed` consumes.

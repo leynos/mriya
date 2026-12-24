@@ -36,6 +36,7 @@ use crate::ownership::{
     ResourceKind,
     ResourceRef,
     StorageFamily,
+    UnaccountedPublicAddress,
 };
 
 /// On-disk kind of a recorded resource.
@@ -120,6 +121,42 @@ impl From<AllocationScope> for JournalScope {
         Self {
             zone: scope.zone,
             project_id: scope.project_id,
+        }
+    }
+}
+
+/// On-disk record of one public address a create response could not account
+/// for.
+///
+/// Identified entries carry the reported identifier; an unidentified entry
+/// names an address entry with no usable identifier. The tagged shape keeps
+/// the two cases distinct on disk.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum JournalUnaccountedAddress {
+    /// A reported address with a usable identifier.
+    Identified {
+        /// Provider identifier of the address.
+        id: String,
+    },
+    /// A reported address entry without a usable provider identifier.
+    Unidentified,
+}
+
+impl From<UnaccountedPublicAddress> for JournalUnaccountedAddress {
+    fn from(address: UnaccountedPublicAddress) -> Self {
+        match address {
+            UnaccountedPublicAddress::Identified(id) => Self::Identified { id },
+            UnaccountedPublicAddress::Unidentified => Self::Unidentified,
+        }
+    }
+}
+
+impl From<JournalUnaccountedAddress> for UnaccountedPublicAddress {
+    fn from(address: JournalUnaccountedAddress) -> Self {
+        match address {
+            JournalUnaccountedAddress::Identified { id } => Self::Identified(id),
+            JournalUnaccountedAddress::Unidentified => Self::Unidentified,
         }
     }
 }

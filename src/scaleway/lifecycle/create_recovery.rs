@@ -13,6 +13,7 @@
 use serde_json::{Map, Value};
 
 use super::create_models::{CreatedPublicIp, CreatedServer};
+use crate::ownership::UnaccountedPublicAddress;
 
 /// Recovers as much of an unreadable server as the body still exposes.
 ///
@@ -25,13 +26,13 @@ use super::create_models::{CreatedPublicIp, CreatedServer};
 /// Public-address entries are recovered individually. An entry whose fields
 /// fail to decode but whose `id` is a usable string still contributes that
 /// identifier, so cleanup can release an address that survives server
-/// deletion. An entry with no usable identifier sets
-/// [`CreatedServer::public_ips_unaccounted`], because it may name an
-/// allocation whose release cannot be tracked.
+/// deletion. An entry with no usable identifier is recorded as one
+/// unidentified entry in [`CreatedServer::unaccounted_addresses`], because it
+/// may name an allocation whose release cannot be tracked.
 ///
 /// For example, a body carrying one valid address entry and a sibling entry
-/// with a malformed `dynamic` field yields both identifiers, while a malformed
-/// entry with no identifier marks the recovery incomplete.
+/// with a malformed `dynamic` field yields both identifiers, while two
+/// malformed entries with no identifier record two unidentified entries.
 pub(in crate::scaleway) fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
     let fallback = fallback_server(id);
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
@@ -57,7 +58,7 @@ pub(in crate::scaleway) fn recovered_server(body: &[u8], id: &str) -> CreatedSer
             .get("volumes")
             .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
         from_create_response: true,
-        public_ips_unaccounted: addresses.unaccounted,
+        unaccounted_addresses: addresses.unaccounted,
     }
 }
 
@@ -73,7 +74,7 @@ fn fallback_server(id: &str) -> CreatedServer {
         public_ips: Vec::new(),
         volumes: None,
         from_create_response: true,
-        public_ips_unaccounted: false,
+        unaccounted_addresses: Vec::new(),
     }
 }
 
@@ -83,8 +84,8 @@ struct RecoveredAddresses {
     single: Option<CreatedPublicIp>,
     /// Public addresses recovered from the list field.
     list: Vec<CreatedPublicIp>,
-    /// Whether any reported entry lacked a usable allocation identifier.
-    unaccounted: bool,
+    /// Reported entries that lacked a usable allocation identifier.
+    unaccounted: Vec<UnaccountedPublicAddress>,
 }
 
 /// Recovers the singular and list public-address fields independently.
@@ -94,11 +95,14 @@ struct RecoveredAddresses {
 /// entries this client cannot release.
 fn recover_addresses(server: &Map<String, Value>) -> RecoveredAddresses {
     let (single, single_unaccounted) = recover_single_address(server);
-    let (list, list_unaccounted) = recover_address_list(server);
+    let (list, mut list_unaccounted) = recover_address_list(server);
+    if single_unaccounted {
+        list_unaccounted.insert(0, UnaccountedPublicAddress::unidentified());
+    }
     RecoveredAddresses {
         single,
         list,
-        unaccounted: single_unaccounted || list_unaccounted,
+        unaccounted: list_unaccounted,
     }
 }
 
@@ -117,16 +121,30 @@ fn recover_single_address(server: &Map<String, Value>) -> (Option<CreatedPublicI
 ///
 /// Returns the recovered entries and whether the field contained anything the
 /// client could not account for.
-fn recover_address_list(server: &Map<String, Value>) -> (Vec<CreatedPublicIp>, bool) {
+fn recover_address_list(
+    server: &Map<String, Value>,
+) -> (Vec<CreatedPublicIp>, Vec<UnaccountedPublicAddress>) {
     let Some(raw) = server.get("public_ips").filter(|raw| !raw.is_null()) else {
-        return (Vec::new(), false);
+        return (Vec::new(), Vec::new());
     };
     let Some(entries) = raw.as_array() else {
-        return (Vec::new(), true);
+        return (Vec::new(), vec![UnaccountedPublicAddress::unidentified()]);
     };
-    let recovered: Vec<Option<CreatedPublicIp>> = entries.iter().map(recover_entry).collect();
-    let unaccounted = recovered.iter().any(Option::is_none);
-    let list = recovered.into_iter().flatten().collect();
+    let mut list = Vec::new();
+    let mut unaccounted = Vec::new();
+    for entry in entries {
+        match recover_entry(entry) {
+            Some(ip) => {
+                if has_usable_id(&ip) && ip.dynamic.is_none() {
+                    unaccounted.push(UnaccountedPublicAddress::identified(
+                        ip.id.clone().unwrap_or_default(),
+                    ));
+                }
+                list.push(ip);
+            }
+            None => unaccounted.push(UnaccountedPublicAddress::unidentified()),
+        }
+    }
     (list, unaccounted)
 }
 

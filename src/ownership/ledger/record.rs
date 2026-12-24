@@ -161,7 +161,18 @@ impl ResourceLedger {
             state.reported_root_id = Some(root_id.to_owned());
         }
         state.root_unproven |= guards.root_unproven;
-        state.public_addresses_unaccounted |= guards.public_addresses_unaccounted;
+        for address in guards.unaccounted_public_addresses {
+            let is_known_id = address.id().is_some_and(|id| {
+                state
+                    .unaccounted_public_addresses
+                    .iter()
+                    .any(|held| held.id() == Some(id))
+            });
+            if !is_known_id {
+                state.unaccounted_public_addresses.push(address);
+            }
+        }
+        state.public_addresses_unaccounted |= !state.unaccounted_public_addresses.is_empty();
         self.persist_state(&mut state)
             .map_err(|err| LedgerError::Persist {
                 message: err.message,

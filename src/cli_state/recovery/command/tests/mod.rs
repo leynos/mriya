@@ -83,6 +83,7 @@ pub(super) fn write_empty_journal(store: &JournalStore) -> Result<camino::Utf8Pa
         attachment_uncertain: None,
         root_unproven: false,
         public_addresses_unaccounted: false,
+        unaccounted_public_addresses: Vec::new(),
         owner: None,
     };
     let path = store.journal_path(&tag);

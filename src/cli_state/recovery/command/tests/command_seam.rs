@@ -251,7 +251,9 @@ async fn duplicate_unproven_root_resolutions_are_rejected() -> Result<(), String
     })
     .await
     else {
-        return Err(String::from("duplicate resolutions must fail the command"));
+        return Err(String::from(
+            "conflicting resolutions must fail the command",
+        ));
     };
 
     if !matches!(
@@ -271,10 +273,10 @@ async fn duplicate_unproven_root_resolutions_are_rejected() -> Result<(), String
     Ok(())
 }
 
-/// Two unaccounted-address resolutions for one tag are contradictory and
-/// rejected before the environment or journal store is consulted.
+/// A removal and an identifier for one tag are contradictory and rejected
+/// before the environment or journal store is consulted.
 #[tokio::test]
-async fn duplicate_unaccounted_address_resolutions_are_rejected() -> Result<(), String> {
+async fn conflicting_unaccounted_address_resolutions_are_rejected() -> Result<(), String> {
     let tag = AllocationTag::parse("mriya-alloc-one").expect("the fixture tag parses");
     let resolutions = vec![
         (tag.clone(), UnaccountedAddressResolution::Removed),
@@ -298,7 +300,9 @@ async fn duplicate_unaccounted_address_resolutions_are_rejected() -> Result<(), 
     })
     .await
     else {
-        return Err(String::from("duplicate resolutions must fail the command"));
+        return Err(String::from(
+            "conflicting resolutions must fail the command",
+        ));
     };
 
     if !matches!(

@@ -22,6 +22,7 @@ use crate::ownership::{
     PendingCreate,
     ResourceLedger,
     ResourceRef,
+    UnaccountedPublicAddress,
 };
 
 mod ops;
@@ -101,6 +102,8 @@ struct Model {
     root_unproven: bool,
     /// Expected public-address uncertainty guard.
     public_addresses_unaccounted: bool,
+    /// Expected unresolved unaccounted public-address entries.
+    unaccounted_public_addresses: Vec<UnaccountedPublicAddress>,
     /// Last snapshot the sink accepted.
     durable: LedgerSnapshot,
     /// Number of warnings the ledger should have collected.
@@ -126,6 +129,7 @@ impl Model {
             attachment_uncertain: None,
             root_unproven: false,
             public_addresses_unaccounted: false,
+            unaccounted_public_addresses: Vec::new(),
         };
         Self {
             allocation,
@@ -140,6 +144,7 @@ impl Model {
             attachment_uncertain: None,
             root_unproven: false,
             public_addresses_unaccounted: false,
+            unaccounted_public_addresses: Vec::new(),
             durable: initial,
             warnings: 0,
             clears: 0,
@@ -160,6 +165,7 @@ impl Model {
             attachment_uncertain: self.attachment_uncertain.clone(),
             root_unproven: self.root_unproven,
             public_addresses_unaccounted: self.public_addresses_unaccounted,
+            unaccounted_public_addresses: self.unaccounted_public_addresses.clone(),
         }
     }
 
@@ -189,7 +195,10 @@ impl Model {
         self.attachment_uncertain
             .clone_from(&restored.attachment_uncertain);
         self.root_unproven = restored.root_unproven;
-        self.public_addresses_unaccounted = restored.public_addresses_unaccounted;
+        self.public_addresses_unaccounted = restored.public_addresses_unaccounted
+            || !restored.unaccounted_public_addresses.is_empty();
+        self.unaccounted_public_addresses
+            .clone_from(&restored.unaccounted_public_addresses);
     }
 
     /// Records that the sink accepted the current in-memory snapshot.
@@ -210,6 +219,7 @@ fn in_memory_snapshot(ledger: &ResourceLedger) -> LedgerSnapshot {
         attachment_uncertain: ledger.attachment_uncertain(),
         root_unproven: ledger.has_unproven_root(),
         public_addresses_unaccounted: ledger.has_unaccounted_public_addresses(),
+        unaccounted_public_addresses: ledger.unaccounted_public_addresses(),
     }
 }
 
@@ -228,6 +238,16 @@ fn snapshot_from_seed(
     scope: &AllocationScope,
 ) -> LedgerSnapshot {
     let mask = u8::try_from(seed & 0b1111).expect("four bits fit in u8");
+    let mut unaccounted_public_addresses = Vec::new();
+    if seed & (1u32 << 19) != 0 {
+        unaccounted_public_addresses.push(UnaccountedPublicAddress::identified(format!(
+            "ip-{}",
+            low_two_bits(seed >> 21)
+        )));
+    }
+    if seed & (1u32 << 20) != 0 {
+        unaccounted_public_addresses.push(UnaccountedPublicAddress::unidentified());
+    }
     LedgerSnapshot {
         allocation: allocation.clone(),
         scope: scope.clone(),
@@ -243,7 +263,9 @@ fn snapshot_from_seed(
         reported_root_id: optional_id(seed, 11, 12),
         attachment_uncertain: optional_id(seed, 14, 15),
         root_unproven: seed & (1u32 << 17) != 0,
-        public_addresses_unaccounted: seed & (1u32 << 18) != 0,
+        public_addresses_unaccounted: seed & (1u32 << 18) != 0
+            || seed & (1u32 << 19 | 1u32 << 20) != 0,
+        unaccounted_public_addresses,
     }
 }
 
