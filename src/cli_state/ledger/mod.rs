@@ -18,6 +18,7 @@ use mriya::{
     JournalStore,
     LedgerSink,
     ResourceLedger,
+    presentation::recovery::render_pending_journals,
 };
 
 use crate::CliError;
@@ -109,13 +110,9 @@ pub(crate) fn warn_with(
     if paths.is_empty() {
         return;
     }
-    writeln!(
-        target,
-        "warning: {} recovery journal(s) from earlier runs remain in {}; run `mriya recover` to clean them up",
-        paths.len(),
-        store.root()
-    )
-    .ok();
+    target
+        .write_all(render_pending_journals(paths.len(), store.root()).as_bytes())
+        .ok();
 }
 
 #[cfg(test)]

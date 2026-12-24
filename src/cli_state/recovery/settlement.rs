@@ -6,7 +6,21 @@
 //! The command-start configuration value is deliberately absent: only a value
 //! read now can prove that a retained volume is still configured.
 
-use mriya::{ClearOutcome, Disposition, ResourceKind, ResourceLedger};
+use mriya::{
+    ClearOutcome,
+    Disposition,
+    ResourceKind,
+    ResourceLedger,
+    presentation::recovery::{
+        render_config_unreadable_reason,
+        render_journal_removal_failed_reason,
+        render_outcome_resolution_failed_reason,
+        render_retention_unwritable_reason,
+        render_unconfigured_reason,
+        render_unknown_outcome_reason,
+        render_unknown_outcome_resolution_failed_reason,
+    },
+};
 
 use super::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayOutcome};
 
@@ -55,7 +69,7 @@ impl Settlement {
     /// Builds a kept outcome for retained volumes missing from configuration.
     pub(super) fn kept_unconfigured(unconfigured: Vec<String>) -> Self {
         Self::Kept {
-            reason: String::from("a retained volume is not recorded in configuration yet"),
+            reason: render_unconfigured_reason(),
             unconfigured,
             kind: KeptReason::UnconfiguredRetainedVolume,
         }
@@ -64,17 +78,23 @@ impl Settlement {
     /// Builds a kept outcome for a retention that could not be written.
     pub(super) fn kept_retention_unwritable() -> Self {
         Self::kept(
-            "the configured volume's retention could not be written to the journal",
+            render_retention_unwritable_reason(),
             KeptReason::RetentionUnwritable,
         )
     }
 
-    /// Returns the typed reason, if this settlement kept the journal.
-    pub(super) const fn kept_reason(&self) -> Option<KeptReason> {
-        match self {
-            Self::Settled => None,
-            Self::Kept { kind, .. } => Some(*kind),
-        }
+    /// Returns the retained volumes missing from configuration when that is
+    /// what keeps the journal.
+    pub(super) fn unconfigured_volumes(&self) -> Option<&[String]> {
+        let Self::Kept {
+            kind: KeptReason::UnconfiguredRetainedVolume,
+            unconfigured,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        (!unconfigured.is_empty()).then_some(unconfigured.as_slice())
     }
 
     /// Converts the settlement into the replay result reported to the caller.
@@ -102,7 +122,7 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
             Ok(value) => value,
             Err(error) => {
                 return Settlement::kept(
-                    format!("the effective configuration could not be read: {error}"),
+                    render_config_unreadable_reason(&error),
                     KeptReason::ConfigurationUnreadable,
                 );
             }
@@ -127,40 +147,28 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         }
         if ledger.has_unknown_outcome() {
             return match ledger.resolve_outcome() {
-                Ok(()) => Settlement::kept(
-                    "an allocation outcome is unknown; the journal is kept",
-                    KeptReason::UnknownOutcome,
-                ),
+                Ok(()) => {
+                    Settlement::kept(render_unknown_outcome_reason(), KeptReason::UnknownOutcome)
+                }
                 Err(error) => Settlement::kept(
-                    format!(
-                        "an allocation outcome is unknown and its resolution could not be \
-                         written: {message}",
-                        message = error.message
-                    ),
+                    render_unknown_outcome_resolution_failed_reason(&error.message),
                     KeptReason::UnknownOutcome,
                 ),
             };
         }
         if let Err(error) = ledger.resolve_outcome() {
             return Settlement::kept(
-                format!(
-                    "the resolved outcome could not be written: {message}",
-                    message = error.message
-                ),
+                render_outcome_resolution_failed_reason(&error.message),
                 KeptReason::UnknownOutcome,
             );
         }
         match ledger.clear_journal() {
             Ok(ClearOutcome::Cleared) => Settlement::Settled,
-            Ok(ClearOutcome::KeptUnknownOutcome) => Settlement::kept(
-                "an allocation outcome is unknown; the journal is kept",
-                KeptReason::UnknownOutcome,
-            ),
+            Ok(ClearOutcome::KeptUnknownOutcome) => {
+                Settlement::kept(render_unknown_outcome_reason(), KeptReason::UnknownOutcome)
+            }
             Err(error) => Settlement::kept(
-                format!(
-                    "the journal could not be removed: {message}",
-                    message = error.message
-                ),
+                render_journal_removal_failed_reason(&error.message),
                 KeptReason::UnknownOutcome,
             ),
         }

@@ -7,7 +7,6 @@
 //! treated as unidentified: a permission problem must not make a running owner
 //! look dead.
 
-use camino::Utf8Path;
 use mriya::recovery::{Liveness, ProcessIdentity};
 
 /// How a journal's recorded owner permits replay.
@@ -42,14 +41,6 @@ const fn permission_for(liveness: Option<Liveness>, force: bool) -> ReplayPermis
     }
 }
 
-/// Builds the diagnostic for an ownerless journal kept without `--force`.
-pub(crate) fn ownerless_journal_diagnostic(path: &Utf8Path) -> String {
-    format!(
-        "keeping {path}: its owning process could not be identified, so it may belong to a \
-         live run; confirm no run owns it and rerun `mriya recover --force`"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     //! Permission decisions for every liveness class.
@@ -57,22 +48,7 @@ mod tests {
     use mriya::recovery::{Liveness, ProcessIdentity};
     use rstest::rstest;
 
-    use super::{
-        ReplayPermission,
-        ownerless_journal_diagnostic,
-        permission_for,
-        replay_permission,
-    };
-
-    #[test]
-    fn the_refusal_names_the_journal_and_the_force_flag() {
-        let path = camino::Utf8Path::new("/state/mriya/runs/a.json");
-
-        let diagnostic = ownerless_journal_diagnostic(path);
-
-        assert!(diagnostic.contains(path.as_str()), "{diagnostic}");
-        assert!(diagnostic.contains("mriya recover --force"), "{diagnostic}");
-    }
+    use super::{ReplayPermission, permission_for, replay_permission};
 
     #[rstest]
     #[case::alive(Liveness::Alive, false, ReplayPermission::Live)]

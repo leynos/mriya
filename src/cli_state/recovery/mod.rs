@@ -31,12 +31,27 @@ use mriya::{
     ScalewayBackend,
     ScalewayConfig,
     backend::BackendFuture,
+    presentation::recovery::{
+        render_claim_failure,
+        render_cleanup_unverified_reason,
+        render_fence_failure,
+        render_journal_open_failure,
+        render_journal_read_failure,
+        render_journal_repersist_failure,
+        render_ownerless_diagnostic,
+        render_ownerless_keep_reason,
+        render_recovered,
+        render_recovery_failed,
+        render_recovery_warning,
+        render_skipped_claim,
+        render_skipped_live,
+        render_unconfigured_volumes,
+    },
     recovery::IdentitySource,
 };
 
 mod command;
 mod permission;
-mod report;
 mod retention;
 mod settlement;
 
@@ -44,10 +59,17 @@ mod settlement;
 mod tests;
 
 pub(crate) use command::{RecoverInputs, recover_command};
-use permission::{ReplayPermission, ownerless_journal_diagnostic, replay_permission};
-use report::{report_recovered, report_settlement};
+use permission::{ReplayPermission, replay_permission};
 use retention::{configured_volume_id, preserve_formatted_volume, retain_configured_volume};
 use settlement::Settlement;
+
+/// Writes one pre-rendered operator line to `stdout`.
+///
+/// The recovery presentation helpers already end their text with a newline;
+/// writing the bytes keeps operator wording out of the command modules.
+pub(super) fn emit(stdout: &mut impl Write, rendered: &str) {
+    stdout.write_all(rendered.as_bytes()).ok();
+}
 
 /// Cleanup operation replayed for one journal.
 ///
@@ -169,32 +191,24 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         let claim = match self.store.claim_for_replay(path, self.identity, self.force) {
             Ok(Some(claim)) => claim,
             Ok(None) => {
-                writeln!(stdout, "skipping {path}: another recovery holds its claim").ok();
+                emit(stdout, &render_skipped_claim(path));
                 return ReplayStep::Skipped;
             }
-            Err(error) => {
-                return ReplayStep::Kept(format!("the claim could not be taken: {error}"));
-            }
+            Err(error) => return ReplayStep::Kept(render_claim_failure(&error)),
         };
         if let Err(error) = claim.verify_legacy_fence() {
             drop(claim);
-            return ReplayStep::Kept(format!(
-                "the migration fence could not be verified before replay: {error}"
-            ));
+            return ReplayStep::Kept(render_fence_failure(&error));
         }
         let step = match self.store.load(path) {
             Ok(record) => match replay_permission(record.owner, self.force) {
                 ReplayPermission::Live => {
-                    writeln!(stdout, "skipping {path}: its owning run is still alive").ok();
+                    emit(stdout, &render_skipped_live(path));
                     ReplayStep::Skipped
                 }
                 ReplayPermission::Unidentified => {
-                    let diagnostic = ownerless_journal_diagnostic(path);
-                    writeln!(stdout, "{diagnostic}").ok();
-                    ReplayStep::Kept(String::from(
-                        "the owning process could not be identified; rerun `mriya recover \
-                         --force` once no run is active",
-                    ))
+                    emit(stdout, &render_ownerless_diagnostic(path));
+                    ReplayStep::Kept(render_ownerless_keep_reason())
                 }
                 ReplayPermission::Allowed => match self.replay(path, cancellation, stdout).await {
                     ReplayOutcome::Settled => ReplayStep::Settled,
@@ -202,7 +216,7 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
                     ReplayOutcome::Interrupted(signal) => ReplayStep::Interrupted(signal),
                 },
             },
-            Err(error) => ReplayStep::Kept(format!("could not read {path}: {error}")),
+            Err(error) => ReplayStep::Kept(render_journal_read_failure(path, &error)),
         };
         drop(claim);
         step
@@ -246,7 +260,7 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
             Err(outcome) => return outcome,
         };
         for warning in &warnings {
-            writeln!(stdout, "warning: {warning}").ok();
+            emit(stdout, &render_recovery_warning(warning));
         }
         let target = ReplayTarget {
             tag: &tag,
@@ -265,8 +279,10 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         } else {
             Settlement::kept_retention_unwritable()
         };
-        report_recovered(stdout, &tag, &report, &ledger);
-        report_settlement(stdout, &settlement);
+        emit(stdout, &render_recovered(&tag, &report, &ledger));
+        if let Some(unconfigured) = settlement.unconfigured_volumes() {
+            emit(stdout, &render_unconfigured_volumes(unconfigured));
+        }
         settlement.into_replay_outcome()
     }
 
@@ -288,17 +304,15 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         let (record, sink) = match self.store.open(path, self.identity) {
             Ok(opened) => opened,
             Err(error) => {
-                return Err(ReplayOutcome::Kept(format!(
-                    "the journal could not be opened: {error}"
-                )));
+                return Err(ReplayOutcome::Kept(render_journal_open_failure(&error)));
             }
         };
         let tag: AllocationTag = record.allocation.clone().into();
         let ledger = match record.restore_ledger(sink) {
             Ok(ledger) => ledger,
             Err(error) => {
-                return Err(ReplayOutcome::Kept(format!(
-                    "the journal could not be re-persisted: {error}"
+                return Err(ReplayOutcome::Kept(render_journal_repersist_failure(
+                    &error,
                 )));
             }
         };
@@ -337,8 +351,8 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
             }
         };
         cleanup.map_err(|failure| {
-            writeln!(stdout, "recovery of {tag} failed: {failure}").ok();
-            ReplayOutcome::Kept(String::from("cleanup could not verify every resource"))
+            emit(stdout, &render_recovery_failed(tag, &failure));
+            ReplayOutcome::Kept(render_cleanup_unverified_reason())
         })
     }
 }

@@ -11,7 +11,13 @@
 //! how it is reported, so a change to the command's output or the engine's
 //! ports leaves it untouched.
 
-use mriya::{Disposition, ResourceKind, ResourceLedger, ScalewayConfig};
+use mriya::{
+    Disposition,
+    ResourceKind,
+    ResourceLedger,
+    ScalewayConfig,
+    presentation::recovery::render_promotion_warning,
+};
 
 /// Marks a volume named in configuration as retained before recovery cleanup.
 ///
@@ -45,12 +51,7 @@ pub(super) fn retain_configured_volume(
             ledger
                 .promote(kind, volume_id, Disposition::Retained)
                 .err()
-                .map(|error| {
-                    format!(
-                        "the configured volume {volume_id} was preserved in memory, but its \
-                         retention could not be written to the journal: {error}"
-                    )
-                })
+                .map(|error| render_promotion_warning(volume_id, &error))
         })
         .collect()
 }

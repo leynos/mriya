@@ -13,7 +13,19 @@
 
 use std::io::Write;
 
-use mriya::{Cancellation, JournalStore, ScalewayBackend, Signal, recovery::AmbientIdentity};
+use mriya::{
+    Cancellation,
+    JournalStore,
+    ScalewayBackend,
+    Signal,
+    presentation::recovery::{
+        render_interrupted_while_replaying,
+        render_journal_kept,
+        render_no_journals,
+        render_stopped_before,
+    },
+    recovery::AmbientIdentity,
+};
 
 use super::{
     ConfigLoader,
@@ -23,6 +35,7 @@ use super::{
     Recovery,
     ReplayStep,
     configured_volume_id,
+    emit,
 };
 use crate::CliError;
 
@@ -85,7 +98,7 @@ pub(crate) async fn recover_command<E: mockable::Env, W: Write>(
     let store = JournalStore::from_env(env).map_err(|error| CliError::Config(error.to_string()))?;
     let paths = recovery_paths(&store)?;
     if paths.is_empty() {
-        writeln!(stdout, "no recovery journals found in {}", store.root()).ok();
+        emit(stdout, &render_no_journals(store.root()));
         return Ok(0);
     }
     let config = load_config().map_err(|error| CliError::Config(error.to_string()))?;
@@ -121,27 +134,17 @@ where
     let mut outcomes = Vec::with_capacity(paths.len());
     for path in paths {
         if let Some(signal) = cancellation.signal() {
-            writeln!(
-                stdout,
-                "{} received; stopped before replaying {path}",
-                signal.as_str()
-            )
-            .ok();
+            emit(stdout, &render_stopped_before(signal, path));
             outcomes.push(ReplayStep::Interrupted(signal));
             return Ok(recover_exit_code(&outcomes));
         }
         let step = recovery.replay_path(path, cancellation, stdout).await;
         match &step {
             ReplayStep::Kept(reason) => {
-                writeln!(stdout, "journal kept at {path}: {reason}").ok();
+                emit(stdout, &render_journal_kept(path, reason));
             }
             ReplayStep::Interrupted(signal) => {
-                writeln!(
-                    stdout,
-                    "{} received while replaying {path}; the journal is kept",
-                    signal.as_str()
-                )
-                .ok();
+                emit(stdout, &render_interrupted_while_replaying(*signal, path));
                 outcomes.push(step);
                 return Ok(recover_exit_code(&outcomes));
             }

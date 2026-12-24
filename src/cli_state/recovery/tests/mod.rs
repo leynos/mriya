@@ -32,7 +32,6 @@ use tempfile::TempDir;
 use super::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayStep};
 
 mod engine;
-mod report;
 
 /// One scripted cleanup call.
 enum FakeOutcome {

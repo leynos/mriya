@@ -20,6 +20,21 @@ const FORBIDDEN: [(&str, &str); 6] = [
     ("fn render_", "operator-text rendering"),
 ];
 
+/// CLI adapter roots that must hand operator text to the presentation layer.
+const CLI_ROOTS: [&str; 2] = ["cli_state/recovery", "cli_state/ledger"];
+
+/// Tokens that must not appear in the CLI command modules outside tests.
+const CLI_FORBIDDEN: [(&str, &str); 5] = [
+    ("writeln!", "operator-text rendering"),
+    ("write!", "operator-text rendering"),
+    ("format!", "operator-text formatting"),
+    ("\"default_volume_id\"", "the configuration key"),
+    ("SCW_", "a provider environment variable"),
+];
+
+/// Scanner used to check one source file's production text.
+type SourceScanner = fn(&camino::Utf8Path, &str) -> Vec<String>;
+
 /// Returns the offending tokens a single source line names, unless the
 /// line is a comment or a test-only construct.
 ///
@@ -27,8 +42,14 @@ const FORBIDDEN: [(&str, &str); 6] = [
 /// without depending on it; the contract is about code a compiled module
 /// carries. Test modules and helpers carry rendered text and paths on
 /// purpose, so their lines are excluded too.
-fn offences_in(line: &str) -> Vec<&'static str> {
-    FORBIDDEN
+fn offences_in(line: &str) -> Vec<&'static str> { line_offences(line, &FORBIDDEN) }
+
+/// Returns the CLI-adapter tokens one production source line names.
+fn cli_offences_in(line: &str) -> Vec<&'static str> { line_offences(line, &CLI_FORBIDDEN) }
+
+/// Returns every reason whose token `line` contains.
+fn line_offences(line: &str, forbidden: &[(&'static str, &'static str)]) -> Vec<&'static str> {
+    forbidden
         .iter()
         .filter(|(token, _)| line.contains(token))
         .map(|(_, reason)| *reason)
@@ -36,24 +57,25 @@ fn offences_in(line: &str) -> Vec<&'static str> {
 }
 
 /// Accumulated scan findings and directories still to visit.
-#[derive(Default)]
 struct Scan {
     /// Directories queued for a later visit.
     pending: Vec<camino::Utf8PathBuf>,
     /// Offences found so far.
     offences: Vec<String>,
+    /// Scanner applied to each production source file.
+    scanner: SourceScanner,
 }
 
-/// Reports every production line under `src/<module>` naming a forbidden
-/// token.
+/// Reports every production line under `src/<module>` using `scanner`.
 ///
 /// A module can be a directory (`src/init/...`) or a single file
 /// (`src/cleanup.rs`), so both forms are scanned.
-fn scan_module(root: &camino::Utf8Path, module: &str) -> Vec<String> {
+fn scan_module_with(root: &camino::Utf8Path, module: &str, scanner: SourceScanner) -> Vec<String> {
     let src = root.join("src");
     let mut scan = Scan {
         pending: Vec::new(),
         offences: Vec::new(),
+        scanner,
     };
     let module_dir = src.join(module);
     if open_dir(&module_dir).is_some() {
@@ -68,19 +90,19 @@ fn scan_module(root: &camino::Utf8Path, module: &str) -> Vec<String> {
         }
     }
     let module_file = src.join(format!("{module}.rs"));
-    if let Some(offences) = scan_source_file(&module_file) {
+    if let Some(offences) = scan_source_file(&module_file, scanner) {
         scan.offences.extend(offences);
     }
     scan.offences
 }
 
 /// Returns the offences in one source file, or `None` when it cannot be read.
-fn scan_source_file(path: &camino::Utf8Path) -> Option<Vec<String>> {
+fn scan_source_file(path: &camino::Utf8Path, scanner: SourceScanner) -> Option<Vec<String>> {
     let parent = path.parent()?;
     let name = path.file_name()?;
     let dir = open_dir(parent)?;
     let source = dir.read_to_string(name).ok()?;
-    Some(scan_source(path, &source))
+    Some(scanner(path, &source))
 }
 
 /// Opens `path` as a directory, or reports that it cannot be a module.
@@ -110,7 +132,7 @@ impl Scan {
         let Ok(source) = dir.read_to_string(&name) else {
             return;
         };
-        self.offences.extend(scan_source(&child, &source));
+        self.offences.extend((self.scanner)(&child, &source));
     }
 }
 
@@ -133,6 +155,41 @@ fn scan_source(path: &camino::Utf8Path, source: &str) -> Vec<String> {
         .collect()
 }
 
+/// Returns every operator-text offence in one CLI adapter source file.
+///
+/// An external test module declaration (`#[cfg(test)] mod tests;`) skips only
+/// those two lines, because production code can follow it. An inline test
+/// module continues to the end of the file, so the scan stops there. Comment
+/// lines are skipped as in the domain scan.
+fn scan_cli_source(path: &camino::Utf8Path, source: &str) -> Vec<String> {
+    let lines = source.lines().collect::<Vec<_>>();
+    let mut offences = Vec::new();
+    let mut index = 0;
+    while let Some(&line) = lines.get(index) {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("#[cfg(test)]") {
+            let external = lines
+                .get(index + 1)
+                .map(|next| next.trim_start())
+                .is_some_and(|next| next.starts_with("mod ") && next.ends_with(';'));
+            if external {
+                index += 2;
+                continue;
+            }
+            break;
+        }
+        if !trimmed.starts_with("//") {
+            offences.extend(
+                cli_offences_in(line)
+                    .into_iter()
+                    .map(|reason| format!("{path}:{}: {reason}", index + 1)),
+            );
+        }
+        index += 1;
+    }
+    offences
+}
+
 /// Reports whether `path` names a test-only source file.
 fn is_test_file(path: &camino::Utf8Path) -> bool {
     let name = path.file_name().unwrap_or_default();
@@ -143,19 +200,25 @@ fn is_test_file(path: &camino::Utf8Path) -> bool {
             .is_some_and(|parent| parent.file_name().is_some_and(|dir| dir == "tests"))
 }
 
-/// No domain module names an adapter-facing token outside its tests.
+/// Each contract scan holds no forbidden token in its production code.
 #[test]
-fn domain_modules_hold_no_adapter_text_or_paths() {
+fn contract_scans_hold_no_adapter_text_or_paths() {
     let root = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut offences = Vec::new();
-    for module in DOMAIN_ROOTS {
-        offences.extend(scan_module(root, module));
+    let cases: [(&str, &[&str], SourceScanner); 2] = [
+        ("domain", DOMAIN_ROOTS.as_slice(), scan_source),
+        ("CLI adapter", CLI_ROOTS.as_slice(), scan_cli_source),
+    ];
+    for (label, modules, scanner) in cases {
+        let mut offences = Vec::new();
+        for module in modules {
+            offences.extend(scan_module_with(root, module, scanner));
+        }
+        assert!(
+            offences.is_empty(),
+            "{label} modules leaked adapter-facing text:\n{}",
+            offences.join("\n")
+        );
     }
-    assert!(
-        offences.is_empty(),
-        "adapter-facing tokens leaked into the domain:\n{}",
-        offences.join("\n")
-    );
 }
 
 /// The scan catches a known offender, so an empty result means the tokens
@@ -193,5 +256,46 @@ fn a_domain_module_that_renders_operator_text_is_rejected() {
     assert!(
         !offences.is_empty(),
         "a domain renderer must be rejected by the contract scan"
+    );
+}
+
+/// The CLI scan catches a planted renderer.
+#[test]
+fn the_cli_scan_catches_a_planted_renderer() {
+    let source = concat!(
+        "fn show(stdout: &mut impl Write, line: &str) {\n",
+        "    writeln!(stdout, \"warning: {line}\").ok();\n",
+        "}\n"
+    );
+    let offences = scan_cli_source(
+        camino::Utf8Path::new("src/cli_state/recovery/mod.rs"),
+        source,
+    );
+    assert!(
+        offences
+            .iter()
+            .any(|offence| offence.contains("operator-text rendering")),
+        "a CLI renderer must be rejected: {offences:?}"
+    );
+}
+
+/// A mid-file external test module declaration does not exempt production
+/// code that follows it.
+#[test]
+fn the_cli_scan_continues_past_an_external_test_module() {
+    let source = concat!(
+        "#[cfg(test)]\n",
+        "mod tests;\n",
+        "fn show(stdout: &mut impl Write) {\n",
+        "    writeln!(stdout, \"line\").ok();\n",
+        "}\n"
+    );
+    let offences = scan_cli_source(
+        camino::Utf8Path::new("src/cli_state/recovery/mod.rs"),
+        source,
+    );
+    assert!(
+        !offences.is_empty(),
+        "production code after an external test module must still be scanned"
     );
 }
