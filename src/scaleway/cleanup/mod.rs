@@ -88,7 +88,20 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     reconcile_missing_volume(provider, ledger, &mut acc).await;
 
     let root_resolved = resolve_reported_root(provider, ledger, &mut acc).await;
-    clean_owned_servers(provider, ledger, &mut acc, root_resolved).await;
+    let public_addresses_unaccounted = ledger.has_unaccounted_public_addresses();
+    if public_addresses_unaccounted {
+        ledger.mark_outcome_unknown_tolerant();
+    }
+    clean_owned_servers(
+        provider,
+        ledger,
+        &mut acc,
+        ServerCleanupGuards {
+            root_resolved,
+            public_addresses_unaccounted,
+        },
+    )
+    .await;
 
     cleanup_volumes::clean_owned_volumes(provider, ledger, &mut acc, protection).await;
     clean_owned_ips(provider, ledger, &mut acc).await;
@@ -163,26 +176,43 @@ fn record_owned_root(
     true
 }
 
-/// Tears down owned servers, blocking them first when the root is unresolved.
+/// Tears down owned servers, blocking them first while a guard is unresolved.
 ///
-/// A resolved root lets each server be torn down independently. When the
-/// reported root could not be resolved, every owned server is blocked so no
-/// server deletion can settle an unverified root.
+/// A resolved root and accounted addresses let each server be torn down
+/// independently. When the reported root could not be resolved, every owned
+/// server is blocked so no server deletion can settle an unverified root.
+/// While a reported public address is unaccounted for, every owned server is
+/// blocked because deleting it could lose the only route to that address.
 async fn clean_owned_servers<P: CleanupProvider>(
     provider: &P,
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
-    root_resolved: bool,
+    guards: ServerCleanupGuards,
 ) {
     for server in owned_ids(ledger, ResourceKind::Server) {
-        if !root_resolved {
+        if !guards.root_resolved {
             acc.block(
                 server.clone(),
                 "the server is retained while the create-time root volume is unproven",
             );
         }
+        if guards.public_addresses_unaccounted {
+            acc.block(
+                server.clone(),
+                "the server is retained while a reported public address is unaccounted for",
+            );
+        }
         clean_owned_server(provider, &server, ledger, acc).await;
     }
+}
+
+/// The guards that decide whether an owned server may be torn down.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ServerCleanupGuards {
+    /// Whether the create-time root volume resolved or was confirmed absent.
+    root_resolved: bool,
+    /// Whether a reported public address remains unaccounted for.
+    public_addresses_unaccounted: bool,
 }
 
 /// Releases every owned public IP and verifies its absence.

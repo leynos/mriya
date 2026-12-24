@@ -6,8 +6,15 @@
 //! [`LedgerPersistError`](crate::ownership::LedgerPersistError), and the
 //! tolerant mutators that collect it as a warning.
 
-use super::ResourceLedger;
-use crate::ownership::{Disposition, LedgerError, ResourceKind, ResourceRef};
+use super::{LedgerState, ResourceLedger};
+use crate::ownership::{CreateGuards, Disposition, LedgerError, ResourceKind, ResourceRef};
+
+/// Applies a whole batch of entries before the caller's single snapshot write.
+fn upsert_entries(state: &mut LedgerState, entries: Vec<(ResourceRef, Disposition)>) {
+    for (resource, disposition) in entries {
+        state.upsert(resource, disposition);
+    }
+}
 
 impl ResourceLedger {
     /// Records `resource` and reports whether the change reached the journal.
@@ -76,9 +83,7 @@ impl ResourceLedger {
         entries: Vec<(ResourceRef, Disposition)>,
     ) -> Result<(), LedgerError> {
         let mut state = self.lock();
-        for (resource, disposition) in entries {
-            state.upsert(resource, disposition);
-        }
+        upsert_entries(&mut state, entries);
         self.persist_state(&mut state)
             .map_err(|err| LedgerError::Persist {
                 message: err.message,
@@ -115,15 +120,48 @@ impl ResourceLedger {
         entries: Vec<(ResourceRef, Disposition)>,
         reported_root_id: Option<&str>,
     ) -> Result<(), LedgerError> {
+        self.record_creation_with_guards_durable(entries, reported_root_id, CreateGuards::default())
+    }
+
+    /// Records every entry of `entries` together with the create-time
+    /// uncertainty guards, persisting them in one snapshot.
+    ///
+    /// The server entries, the create-reported root identifier, the
+    /// unproven-root marker, and the address-uncertainty guard become durable
+    /// in the same write. A cancellation or crash therefore cannot leave the
+    /// server recorded without the markers that keep cleanup from deleting the
+    /// only route to its root or an unaccounted public address.
+    ///
+    /// # Parameters
+    ///
+    /// - `entries`: the resources to upsert, each with its disposition.
+    /// - `reported_root_id`: the volume identifier the create response reported as the server's
+    ///   root, when it reported one.
+    /// - `guards`: the create-time uncertainty guards to record in the same snapshot.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal agree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Persist`] when the single journal write fails; all
+    /// entries and guards are still present in memory.
+    pub(crate) fn record_creation_with_guards_durable(
+        &self,
+        entries: Vec<(ResourceRef, Disposition)>,
+        reported_root_id: Option<&str>,
+        guards: CreateGuards,
+    ) -> Result<(), LedgerError> {
         let mut state = self.lock();
-        for (resource, disposition) in entries {
-            state.upsert(resource, disposition);
-        }
+        upsert_entries(&mut state, entries);
         if state.reported_root_id.is_none()
             && let Some(root_id) = reported_root_id
         {
             state.reported_root_id = Some(root_id.to_owned());
         }
+        state.root_unproven |= guards.root_unproven;
+        state.public_addresses_unaccounted |= guards.public_addresses_unaccounted;
         self.persist_state(&mut state)
             .map_err(|err| LedgerError::Persist {
                 message: err.message,
@@ -168,15 +206,14 @@ impl ResourceLedger {
         &self,
         entries: Vec<(ResourceRef, Disposition)>,
     ) -> Result<(), LedgerError> {
-        let mut state = self.lock();
-        state.root_unproven = true;
-        for (resource, disposition) in entries {
-            state.upsert(resource, disposition);
-        }
-        self.persist_state(&mut state)
-            .map_err(|err| LedgerError::Persist {
-                message: err.message,
-            })
+        self.record_creation_with_guards_durable(
+            entries,
+            None,
+            CreateGuards {
+                root_unproven: true,
+                ..CreateGuards::default()
+            },
+        )
     }
 
     /// Records a server found by tag reconciliation, marking its root unproven

@@ -63,6 +63,10 @@ impl From<&JournalEntry> for LedgerEntry {
 /// the on-disk contract: a journal written by an earlier build decodes into
 /// this type, and a rewritten journal keeps the same bytes for the same
 /// snapshot. Do not reorder or rename a field without a schema version bump.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each uncertainty flag is an independent journal field"
+)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct JournalRecord {
     /// Schema version of this record.
@@ -111,6 +115,13 @@ pub struct JournalRecord {
     /// find it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub root_unproven: bool,
+    /// Whether a create response reported a public address that could not be
+    /// accounted for or whose allocation type could not be verified.
+    ///
+    /// Present while cleanup and recovery must keep an owned server undeleted
+    /// because deleting it could lose the only route to an unrecorded address.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_addresses_unaccounted: bool,
     /// Process that owns this journal, when it could be identified.
     ///
     /// Recovery refuses to clean a journal whose owner is still running: a live
@@ -140,6 +151,7 @@ impl JournalRecord {
             reported_root_id: snapshot.reported_root_id.clone(),
             attachment_uncertain: snapshot.attachment_uncertain.clone(),
             root_unproven: snapshot.root_unproven,
+            public_addresses_unaccounted: snapshot.public_addresses_unaccounted,
             owner: None,
         }
     }
@@ -159,6 +171,7 @@ impl JournalRecord {
             reported_root_id,
             attachment_uncertain,
             root_unproven,
+            public_addresses_unaccounted,
             ..
         } = self;
         LedgerSnapshot {
@@ -172,6 +185,7 @@ impl JournalRecord {
             reported_root_id,
             attachment_uncertain,
             root_unproven,
+            public_addresses_unaccounted,
         }
     }
 }

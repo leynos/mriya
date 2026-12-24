@@ -72,6 +72,12 @@ pub(crate) struct RecoverInputs<'a, E: mockable::Env, W: Write> {
     pub(crate) force: bool,
     /// Explicit operator resolutions for journals whose root is unproven.
     pub(crate) root_resolutions: &'a [(mriya::AllocationTag, crate::cli::UnprovenRootResolution)],
+    /// Explicit operator resolutions for journals reporting an unaccounted
+    /// public address.
+    pub(crate) address_resolutions: &'a [(
+        mriya::AllocationTag,
+        crate::cli::UnaccountedAddressResolution,
+    )],
     /// Writer that receives the recovery report.
     pub(crate) stdout: &'a mut W,
 }
@@ -96,11 +102,18 @@ pub(crate) async fn recover_command<E: mockable::Env, W: Write>(
         cancellation,
         force,
         root_resolutions,
+        address_resolutions,
         stdout,
     } = inputs;
     super::root_resolution::validate_unique(root_resolutions).map_err(|message| {
         CliError::InvalidOverride {
             field: "--resolve-unproven-root",
+            message,
+        }
+    })?;
+    super::address_resolution::validate_unique(address_resolutions).map_err(|message| {
+        CliError::InvalidOverride {
+            field: "--resolve-unaccounted-address",
             message,
         }
     })?;
@@ -123,6 +136,7 @@ pub(crate) async fn recover_command<E: mockable::Env, W: Write>(
         force,
         identity: &AmbientIdentity,
         root_resolutions,
+        address_resolutions,
     };
     replay_journals(&recovery, &paths, cancellation, stdout).await
 }

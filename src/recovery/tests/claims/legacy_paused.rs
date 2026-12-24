@@ -63,6 +63,7 @@ fn write_version_one_journal(
         reported_root_id: None,
         attachment_uncertain: None,
         root_unproven: false,
+        public_addresses_unaccounted: false,
         owner,
     };
     let rendered =

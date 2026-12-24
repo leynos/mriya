@@ -24,6 +24,7 @@
 //! record that this process knows about, which is why `mriya init` refuses to
 //! continue when the retention of a formatted volume cannot be persisted.
 
+mod guard;
 mod journal;
 mod ledger;
 mod pending;
@@ -31,6 +32,7 @@ mod policy;
 mod recovery;
 mod sink;
 
+pub(crate) use guard::CreateGuards;
 pub use journal::{LedgerEntry, LedgerSnapshot};
 pub use ledger::{ClearOutcome, ResourceLedger};
 pub use pending::PendingCreate;

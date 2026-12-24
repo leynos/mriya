@@ -48,19 +48,6 @@ macro_rules! require_live {
     };
 }
 
-/// Unwraps cache setup, enforcing a failure and skipping a permitted skip.
-macro_rules! require_cache_live {
-    ($expr:expr) => {
-        match $expr {
-            Ok(value) => value,
-            Err(outcome) => {
-                outcome.enforce("cache setup");
-                return;
-            }
-        }
-    };
-}
-
 #[path = "scaleway_cleanup/support.rs"]
 mod support;
 

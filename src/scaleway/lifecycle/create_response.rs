@@ -117,7 +117,9 @@ impl ScalewayBackend {
             Ok(recorded) => recorded,
             Err(error) => return error,
         };
-        if server.public_ips_unaccounted {
+        if server.has_unaccounted_public_addresses()
+            || recovery.ledger.has_unaccounted_public_addresses()
+        {
             return recovered_unknown(
                 recovery.ledger,
                 &zone,

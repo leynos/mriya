@@ -318,4 +318,63 @@ fn the_first_phase_records_every_reported_ip_from_both_fields() {
         ledger.find(ResourceKind::PublicIp, "  ").is_none(),
         "a blank identifier cannot name an allocation cleanup could release"
     );
+    assert!(
+        ledger.has_unaccounted_public_addresses(),
+        "a blank identifier must set the address-uncertainty guard"
+    );
+}
+
+#[test]
+fn an_unknown_address_type_is_recorded_as_borrowed_and_sets_the_guard() {
+    let ledger = ledger();
+    let mut server: CreatedServer = serde_json::from_value(serde_json::json!({
+        "id": "srv-1",
+        "state": "stopped",
+        "public_ips": [
+            {"id": "ip-unknown", "address": "10.0.0.5"}
+        ],
+        "volumes": {
+            "0": {"id": "vol-root", "volume_type": "l_ssd", "boot": true}
+        }
+    }))
+    .expect("the created-server fixture should decode");
+    server.from_create_response = true;
+
+    persist_server(&server, &ledger);
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-unknown")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Borrowed),
+        "an unknown allocation type must not be recorded as owned"
+    );
+    assert!(
+        ledger.has_unaccounted_public_addresses(),
+        "an unknown allocation type must set the address-uncertainty guard"
+    );
+}
+
+#[test]
+fn a_blank_decoded_address_identifier_sets_the_guard() {
+    let ledger = ledger();
+    let mut server: CreatedServer = serde_json::from_value(serde_json::json!({
+        "id": "srv-1",
+        "state": "stopped",
+        "public_ips": [
+            {"id": "", "address": "10.0.0.6", "dynamic": true}
+        ],
+        "volumes": {
+            "0": {"id": "vol-root", "volume_type": "l_ssd", "boot": true}
+        }
+    }))
+    .expect("the created-server fixture should decode");
+    server.from_create_response = true;
+
+    persist_server(&server, &ledger);
+
+    assert!(
+        ledger.has_unaccounted_public_addresses(),
+        "a decoded entry without a usable identifier must set the guard"
+    );
 }

@@ -70,6 +70,7 @@ fn write_journal(base: &Utf8Path) -> mriya::RecoveryJournal {
         reported_root_id: None,
         attachment_uncertain: None,
         root_unproven: false,
+        public_addresses_unaccounted: false,
     };
     journal
         .persist(&snapshot)
@@ -149,6 +150,7 @@ fn write_journal_in(store: &JournalStore) -> mriya::RecoveryJournal {
         reported_root_id: None,
         attachment_uncertain: None,
         root_unproven: false,
+        public_addresses_unaccounted: false,
     };
     journal
         .persist(&snapshot)

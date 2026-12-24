@@ -31,6 +31,7 @@ use tempfile::TempDir;
 
 use super::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayStep};
 
+mod address_resolution;
 mod engine;
 mod root_resolution;
 
@@ -163,6 +164,7 @@ fn write_journal_owned(
         reported_root_id: None,
         attachment_uncertain: None,
         root_unproven: false,
+        public_addresses_unaccounted: false,
         owner,
     };
     let path = store.journal_path(&tag);
@@ -195,6 +197,7 @@ async fn replay(
         force: true,
         identity: &mriya::recovery::AmbientIdentity,
         root_resolutions: &[],
+        address_resolutions: &[],
     };
     let mut output = Vec::new();
     let step = recovery

@@ -115,6 +115,20 @@ impl ScalewayBackend {
         let scope = ledger.scope();
         persist_created_server(&server, &scope.zone, ledger)
             .map_err(|error| record_failure(error, request, ledger))?;
+        // The guard was written in the same snapshot as the server. Stop
+        // before any further await or rollback: deleting the server could lose
+        // the only route to an address the response could not account for.
+        if ledger.has_unaccounted_public_addresses() {
+            return Err(ScalewayBackendError::AllocationOutcomeUnknown {
+                kind: ResourceKind::Server,
+                tag: ledger.tag().as_str().to_owned(),
+                zone: request.zone.clone(),
+                detail: format!(
+                    "the create response listed a public address that could not be accounted for, so server {} was left unresolved",
+                    server.id
+                ),
+            });
+        }
         let root = created_root(self, &scope, &server).await;
         record_created_root(root, &scope.zone, ledger)
             .map_err(|error| record_failure(error, request, ledger))?;

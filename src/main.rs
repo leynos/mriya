@@ -259,7 +259,12 @@ async fn exec_recover(
     command: RecoverCommand,
     cancellation: &Cancellation,
 ) -> Result<i32, CliError> {
-    let resolutions = parse_unproven_root_resolutions(&command.resolve_unproven_root)?;
+    let resolutions =
+        parse_tagged_resolutions("--resolve-unproven-root", &command.resolve_unproven_root)?;
+    let address_resolutions = parse_tagged_resolutions(
+        "--resolve-unaccounted-address",
+        &command.resolve_unaccounted_address,
+    )?;
     let mut stdout = io::stdout();
     cli_state::recover_command(cli_state::RecoverInputs {
         env: &mockable::DefaultEnv,
@@ -267,23 +272,25 @@ async fn exec_recover(
         cancellation,
         force: command.force,
         root_resolutions: &resolutions,
+        address_resolutions: &address_resolutions,
         stdout: &mut stdout,
     })
     .await
 }
 
-/// Validates the allocation tags in `--resolve-unproven-root` values.
+/// Validates the allocation tags in a recover resolution flag.
 ///
-/// The CLI parser keeps the tag as text so the build script can reuse the
+/// The CLI parser keeps each tag as text so the build script can reuse the
 /// command definitions without depending on the crate. Each tag is parsed here
 /// before any journal is opened.
-fn parse_unproven_root_resolutions(
-    raw: &[(String, cli::UnprovenRootResolution)],
-) -> Result<Vec<(AllocationTag, cli::UnprovenRootResolution)>, CliError> {
+fn parse_tagged_resolutions<T: Clone>(
+    field: &'static str,
+    raw: &[(String, T)],
+) -> Result<Vec<(AllocationTag, T)>, CliError> {
     raw.iter()
         .map(|(tag_text, resolution)| {
             let tag = AllocationTag::parse(tag_text).ok_or_else(|| CliError::InvalidOverride {
-                field: "--resolve-unproven-root",
+                field,
                 message: format!("invalid allocation tag {tag_text}"),
             })?;
             Ok((tag, resolution.clone()))

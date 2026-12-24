@@ -37,6 +37,12 @@ impl LedgerEntry {
 }
 
 /// Point-in-time copy of a ledger, as persisted to a recovery journal.
+///
+/// The flags are independent uncertainty markers, not states of one machine.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each uncertainty flag records an independent condition"
+)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LedgerSnapshot {
     /// Correlation tag shared by the recorded resources.
@@ -84,4 +90,11 @@ pub struct LedgerSnapshot {
     /// set: deleting the server would lose the only route to a root whose
     /// identity this run never learned.
     pub root_unproven: bool,
+    /// Whether a create response reported a public address that could not be
+    /// accounted for or whose allocation type could not be verified.
+    ///
+    /// Cleanup and recovery refuse to delete an owned server while this is
+    /// set: the unaccounted address may survive server deletion without a
+    /// recorded identifier for cleanup to release.
+    pub public_addresses_unaccounted: bool,
 }

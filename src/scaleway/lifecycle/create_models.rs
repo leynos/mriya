@@ -240,7 +240,8 @@ impl CreatedServer {
     /// The list field is consulted before the legacy single field, matching
     /// [`super::models::ServerModel::ip_allocations`], and a repeated
     /// identifier is reported once. A missing identifier cannot name an
-    /// allocation cleanup could release, so it is skipped.
+    /// allocation cleanup could release, so it is skipped; use
+    /// [`CreatedServer::has_unaccounted_public_addresses`] to detect it.
     ///
     /// For example, a response carrying one legacy address and one list
     /// address yields both, while a blank list entry is omitted.
@@ -259,6 +260,29 @@ impl CreatedServer {
             allocations.push(ip);
         }
         allocations
+    }
+
+    /// Reports whether any reported public address could not be accounted for
+    /// or its allocation type could not be verified.
+    ///
+    /// A reported entry without a usable identifier leaves cleanup unable to
+    /// release that address, and an entry without a known allocation type
+    /// cannot be classified as owned without risking a borrowed address. Both
+    /// cases keep the allocation unresolved and block server deletion.
+    ///
+    /// For example, a list entry with no identifier or a malformed `dynamic`
+    /// field returns `true`, while a fully identified dynamic or static entry
+    /// returns `false`.
+    #[must_use]
+    pub(in crate::scaleway) fn has_unaccounted_public_addresses(&self) -> bool {
+        self.public_ips_unaccounted
+            || self
+                .public_ips
+                .iter()
+                .chain(self.public_ip.iter())
+                .any(|ip| {
+                    ip.id.as_deref().is_none_or(|id| id.trim().is_empty()) || ip.dynamic.is_none()
+                })
     }
 
     /// Builds the snapshot `power_on_if_needed` consumes.

@@ -22,6 +22,7 @@ use super::{
 
 mod durability;
 mod pending;
+mod public_addresses;
 mod queries;
 mod record;
 mod root_resolution;
@@ -42,6 +43,10 @@ pub enum ClearOutcome {
 }
 
 /// Mutable ledger contents guarded by the ledger's mutex.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each uncertainty flag records an independent condition"
+)]
 #[derive(Debug)]
 pub(super) struct LedgerState {
     /// Correlation tag shared by every recorded resource.
@@ -66,6 +71,8 @@ pub(super) struct LedgerState {
     attachment_uncertain: Option<String>,
     /// Whether a recovered create response left its create-time root unproven.
     root_unproven: bool,
+    /// Whether a create response reported an unaccounted public address.
+    public_addresses_unaccounted: bool,
     /// Parts of the last snapshot the sink accepted.
     durable: DurableState,
 }
@@ -98,6 +105,7 @@ impl LedgerState {
             reported_root_id: self.reported_root_id.clone(),
             attachment_uncertain: self.attachment_uncertain.clone(),
             root_unproven: self.root_unproven,
+            public_addresses_unaccounted: self.public_addresses_unaccounted,
         }
     }
 }
@@ -157,6 +165,7 @@ impl ResourceLedger {
                 reported_root_id: None,
                 attachment_uncertain: None,
                 root_unproven: false,
+                public_addresses_unaccounted: false,
                 durable: DurableState::default(),
             })),
             sink,
@@ -262,6 +271,7 @@ impl ResourceLedger {
         state.reported_root_id = restored.reported_root_id;
         state.attachment_uncertain = restored.attachment_uncertain;
         state.root_unproven = restored.root_unproven;
+        state.public_addresses_unaccounted = restored.public_addresses_unaccounted;
         self.persist_state(&mut state)
     }
 

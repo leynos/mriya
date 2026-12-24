@@ -24,6 +24,7 @@ use super::{
 mod durable;
 mod policy;
 mod properties;
+mod public_addresses;
 mod record;
 mod root_resolution;
 mod transition_properties;
@@ -233,6 +234,7 @@ fn restore_snapshot_restores_entries_and_flags(scope: AllocationScope) {
         reported_root_id: Some(String::from("vol-1")),
         attachment_uncertain: None,
         root_unproven: false,
+        public_addresses_unaccounted: true,
     };
 
     ledger
@@ -240,6 +242,7 @@ fn restore_snapshot_restores_entries_and_flags(scope: AllocationScope) {
         .expect("the in-memory ledger persists");
 
     assert!(ledger.has_unknown_outcome());
+    assert!(ledger.has_unaccounted_public_addresses());
     assert_eq!(ledger.entries().len(), 1);
     assert_eq!(ledger.pending_create(), Some(super::PendingCreate::Volume));
     assert!(ledger.has_format_pending());

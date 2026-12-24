@@ -253,38 +253,35 @@ fn a_retained_cache_survives_cleanup() {
     let scope = require_live!(scope_of(&backend));
     let request = require_live!(default_request(&backend));
 
-    let (cache, cache_ledger) =
-        require_cache_live!(create_cache(&backend, "mriya-live-cache", &request));
-    let run_ledger = ResourceLedger::in_memory(scope.clone());
-    let mut request_with_cache = request;
-    request_with_cache.volume_id = Some(cache.id.clone());
-
     let outcome = with_inventory(&backend, &scope, || {
+        let (cache, cache_ledger) = create_cache(&backend, "mriya-live-cache", &request)?;
+        let run_ledger = ResourceLedger::in_memory(scope.clone());
+        let mut request_with_cache = request;
+        request_with_cache.volume_id = Some(cache.id.clone());
         let created = block_on(backend.create(&request_with_cache, &run_ledger))
             .map_err(|error| classify_backend_error(&error));
         // Cleanup runs before the result is inspected, so a create failure
         // cannot strand the server it may have recorded.
         let cleanup = expect_cleanup(&backend, &run_ledger, "run");
-        // A cleanup failure is residue whatever the create reported, so it is
-        // combined before the create outcome can return a skip.
-        with_cleanup(cleanup, created.map(|_handle| ()))?;
-        let disposition = run_ledger
-            .find(ResourceKind::InstanceVolume, &cache.id)
-            .map(|entry| entry.disposition);
-        if disposition != Some(Disposition::Retained) {
-            return Err(LiveOutcome::Failed(format!(
-                "the cache must be recorded as retained, got {disposition:?}"
-            )));
+        let scenario = with_cleanup(cleanup, created.map(|_handle| ())).and_then(|()| {
+            let disposition = run_ledger
+                .find(ResourceKind::InstanceVolume, &cache.id)
+                .map(|entry| entry.disposition);
+            if disposition != Some(Disposition::Retained) {
+                return Err(LiveOutcome::Failed(format!(
+                    "the cache must be recorded as retained, got {disposition:?}"
+                )));
+            }
+            Ok(())
+        });
+        // The cache outlives the run, so it is removed on every path before
+        // the outer inventory compares the project state.
+        let removal = always_remove_cache(&backend, &cache, &cache_ledger);
+        match (scenario, removal) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(outcome), Ok(())) => Err(outcome),
+            (_, Err(reason)) => Err(LiveOutcome::Failed(reason)),
         }
-        Ok(())
     });
-    // The cache outlives the scenario, so it is removed on every path.
-    let removal = always_remove_cache(&backend, &cache, &cache_ledger);
-    match (outcome, removal) {
-        (LiveOutcome::Failed(reason), _) | (_, Err(reason)) => {
-            LiveOutcome::Failed(reason).enforce("retained cache");
-        }
-        (LiveOutcome::Skip(reason), Ok(())) => LiveOutcome::Skip(reason).enforce("retained cache"),
-        (LiveOutcome::Passed, Ok(())) => {}
-    }
+    outcome.enforce("retained cache");
 }

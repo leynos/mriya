@@ -305,20 +305,33 @@ provisioning) that will guide subsequent optimizations.
   recovers public-address entries independently: a well-formed entry or one
   with a usable identifier is recorded before rollback, while an entry with no
   usable identifier keeps the server and leaves the allocation unresolved with
-  no DELETE. An unreadable create with no usable create-time root, a decoded
-  response that omitted its root, and a tag-reconciled server with no recorded
-  root all write the server and the unproven-root marker into one durable
-  ledger snapshot before any teardown read awaits, leaving the allocation
-  unresolved instead of deleting the only route to it; immediate cleanup and
-  `mriya recover` replay both keep the server undeleted while that marker is
-  set, power a retained server off without deleting it, and report its
-  identifier and zone as residual. An operator may resolve the guard with
+  no DELETE. The decoded path applies the same guard: a reported entry with a
+  missing, null, or blank identifier, or an allocation type that cannot be
+  verified, sets `public_addresses_unaccounted` in the same durable snapshot as
+  the server and reported root before any await, and an unverified type is
+  recorded as borrowed rather than owned. The create returns an unknown
+  allocation outcome before its root lookup or rollback, and cleanup and replay
+  keep an owned server undeleted, powering it off and reporting it as residual,
+  until the guard is cleared. An unreadable create with no usable create-time
+  root, a decoded response that omitted its root, and a tag-reconciled server
+  with no recorded root all write the server and the unproven-root marker into
+  one durable ledger snapshot before any teardown read awaits, leaving the
+  allocation unresolved instead of deleting the only route to it; immediate
+  cleanup and `mriya recover` replay both keep the server undeleted while that
+  marker is set, power a retained server off without deleting it, and report
+  its identifier and zone as residual. An operator may resolve the guard with
   `mriya recover --resolve-unproven-root TAG=VOLUME_ID|TAG=removed`: the first
   form records operator-verified root evidence for identity-checked resolution,
   while the second records that the unproven root was removed and still treats
   every unrecorded attachment as borrowed. Both clear the marker and the
   unknown-outcome flag in one durable snapshot without inferring ownership from
   a replacement volume in slot `"0"`.
+- An unaccounted public-address guard is resolved only by operator evidence:
+  `mriya recover --resolve-unaccounted-address TAG=IP_ID|TAG=removed`. The
+  first form records an owned dynamic address; the second confirms the
+  unaccounted addresses and their server were removed without inventing an
+  identifier. Both clear the guard and the unknown-outcome flag in one durable
+  snapshot without inferring ownership from a later attachment map.
 - A cache volume is recorded as retained before its attach PATCH, and the
   ledger durably marks the attachment uncertain before the PATCH is sent. An
   attachment failure is classified by HTTP status: a 4xx response is a

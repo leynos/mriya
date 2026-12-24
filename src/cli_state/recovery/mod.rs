@@ -50,6 +50,7 @@ use mriya::{
     recovery::IdentitySource,
 };
 
+mod address_resolution;
 mod command;
 mod permission;
 mod retention;
@@ -59,13 +60,14 @@ mod settlement;
 #[cfg(test)]
 mod tests;
 
+use address_resolution::apply_address_matching;
 pub(crate) use command::{RecoverInputs, recover_command};
 use permission::{ReplayPermission, replay_permission};
 use retention::{configured_volume_id, preserve_formatted_volume, retain_configured_volume};
 use root_resolution::apply_matching;
 use settlement::Settlement;
 
-use crate::cli::UnprovenRootResolution;
+use crate::cli::{UnaccountedAddressResolution, UnprovenRootResolution};
 
 /// Writes one pre-rendered operator line to `stdout`.
 ///
@@ -169,6 +171,9 @@ pub(super) struct Recovery<
     pub(super) identity: &'a dyn IdentitySource,
     /// Explicit operator resolutions for journals whose root is unproven.
     pub(super) root_resolutions: &'a [(mriya::AllocationTag, UnprovenRootResolution)],
+    /// Explicit operator resolutions for journals reporting an unaccounted
+    /// public address.
+    pub(super) address_resolutions: &'a [(mriya::AllocationTag, UnaccountedAddressResolution)],
 }
 
 /// Outcome of one journal's claim, owner check, and replay.
@@ -325,6 +330,8 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         let warnings = retain_configured_volume(&ledger, self.preservation_configured().as_deref());
         preserve_formatted_volume(&ledger);
         apply_matching(&tag, &ledger, self.root_resolutions).map_err(ReplayOutcome::Kept)?;
+        apply_address_matching(&tag, &ledger, self.address_resolutions)
+            .map_err(ReplayOutcome::Kept)?;
         Ok((tag, ledger, warnings))
     }
 

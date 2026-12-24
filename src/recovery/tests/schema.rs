@@ -43,6 +43,7 @@ fn populated_snapshot() -> LedgerSnapshot {
         reported_root_id: Some(String::from("vol-root")),
         attachment_uncertain: Some(String::from("vol-cache")),
         root_unproven: true,
+        public_addresses_unaccounted: true,
     }
 }
 
@@ -96,6 +97,7 @@ fn a_legacy_journal_without_optional_fields_decodes() {
     assert_eq!(record.format_pending_volume, None);
     assert_eq!(record.attachment_uncertain, None);
     assert!(!record.root_unproven);
+    assert!(!record.public_addresses_unaccounted);
     assert_eq!(record.owner, None);
 
     let snapshot = record.into_snapshot();
@@ -104,6 +106,7 @@ fn a_legacy_journal_without_optional_fields_decodes() {
     assert_eq!(entry.resource.id(), "vol-1");
     assert_eq!(entry.disposition, Disposition::Retained);
     assert!(!snapshot.root_unproven);
+    assert!(!snapshot.public_addresses_unaccounted);
 }
 
 /// A journal carrying the unproven-root marker records it under its schema
@@ -124,6 +127,26 @@ fn the_unproven_root_marker_is_recorded_in_the_journal() {
         serde_json::from_value(value).expect("the encoded journal decodes");
     assert!(decoded.root_unproven);
     assert!(decoded.into_snapshot().root_unproven);
+}
+
+/// A journal carrying the public-address uncertainty guard records it under
+/// its schema name and decodes it back into the snapshot.
+#[test]
+fn the_public_address_guard_is_recorded_in_the_journal() {
+    let mut snapshot = populated_snapshot();
+    snapshot.public_addresses_unaccounted = true;
+    let record = JournalRecord::from_snapshot(1, &snapshot);
+
+    let value = serde_json::to_value(&record).expect("the record encodes");
+
+    assert_eq!(
+        value.get("public_addresses_unaccounted"),
+        Some(&serde_json::Value::Bool(true))
+    );
+    let decoded: JournalRecord =
+        serde_json::from_value(value).expect("the encoded journal decodes");
+    assert!(decoded.public_addresses_unaccounted);
+    assert!(decoded.into_snapshot().public_addresses_unaccounted);
 }
 
 /// A journal that records an owner decodes that owner back.

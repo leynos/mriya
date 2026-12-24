@@ -256,6 +256,7 @@ async fn a_replayed_journal_resolves_the_reported_root_before_settling(
         reported_root_id: Some(String::from("original-root")),
         attachment_uncertain: None,
         root_unproven: false,
+        public_addresses_unaccounted: false,
     };
     let ledger = ResourceLedger::in_memory(scope);
     ledger.restore_snapshot(snapshot)?;

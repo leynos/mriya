@@ -125,3 +125,31 @@ pub fn render_unproven_root_resolution_failed_reason(detail: &str) -> String {
 pub fn render_duplicate_unproven_root_resolution_reason(tag: &str) -> String {
     format!("more than one unproven-root resolution was supplied for {tag}")
 }
+
+/// Renders why an operator-supplied unaccounted-address resolution was refused.
+///
+/// # Parameters
+///
+/// - `detail`: persistence or validation failure detail.
+///
+/// # Returns
+///
+/// The reason clause, without a trailing newline.
+#[must_use]
+pub fn render_unaccounted_address_resolution_failed_reason(detail: &str) -> String {
+    format!("the unaccounted-address resolution could not be recorded: {detail}")
+}
+
+/// Renders why more than one resolution was supplied for the same journal.
+///
+/// # Parameters
+///
+/// - `tag`: allocation tag that appears more than once.
+///
+/// # Returns
+///
+/// The reason clause, without a trailing newline.
+#[must_use]
+pub fn render_duplicate_unaccounted_address_resolution_reason(tag: &str) -> String {
+    format!("more than one unaccounted-address resolution was supplied for {tag}")
+}

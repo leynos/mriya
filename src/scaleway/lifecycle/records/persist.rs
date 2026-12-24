@@ -14,6 +14,7 @@
 use super::{RecordCreateError, volume_kind};
 use crate::{
     ownership::{
+        CreateGuards,
         Disposition,
         LedgerError,
         ResourceLedger,
@@ -60,7 +61,9 @@ pub(in crate::scaleway) enum CreatedRoot {
 /// cancellation or crash cannot make cleanup mistake a replacement root for
 /// the original allocation. When the response reported no usable root volume,
 /// the server and the unproven-root marker are written in one snapshot so the
-/// server cannot later be deleted without a route to that root.
+/// server cannot later be deleted without a route to that root. A reported
+/// public address without a usable identifier or verifiable type sets the
+/// address-uncertainty guard in that same snapshot.
 ///
 /// # Errors
 ///
@@ -81,7 +84,9 @@ pub(in crate::scaleway) fn persist_created_server(
 /// it reported no usable root volume, the server and the unproven-root marker
 /// are written in one snapshot before any teardown read awaits: a cancellation
 /// or crash cannot leave the server recorded without the marker that keeps
-/// cleanup from deleting the only route to an unidentified root.
+/// cleanup from deleting the only route to an unidentified root. The
+/// address-uncertainty guard is written in the same snapshot for the same
+/// reason.
 ///
 /// # Errors
 ///
@@ -102,11 +107,17 @@ fn persist_server_entries(
     zone: &str,
     ledger: &ResourceLedger,
 ) -> Result<(), RecordCreateError> {
-    let entries = created_entries(server, zone);
-    let Some(root) = server.reported_root_volume() else {
-        return map_persist_result(ledger, ledger.record_unproven_creation_durable(entries));
+    let (entries, public_addresses_unaccounted) = created_entries(server, zone);
+    let root = server.reported_root_volume();
+    let reported_root_id = root.as_ref().map(|volume| volume.id.as_str());
+    let guards = CreateGuards {
+        root_unproven: reported_root_id.is_none(),
+        public_addresses_unaccounted,
     };
-    record_entries(ledger, entries, Some(root.id.as_str()))
+    map_persist_result(
+        ledger,
+        ledger.record_creation_with_guards_durable(entries, reported_root_id, guards),
+    )
 }
 
 /// Records the resolved root volume, or reports why its family is unresolved.
@@ -192,8 +203,11 @@ fn record_unproven_root(reason: String, ledger: &ResourceLedger) -> Result<(), R
 ///
 /// Both the list and legacy single-address fields are consulted, so an
 /// allocation reported only in the list is durable before a post-create
-/// failure can delete the server directly and leave the address behind.
-fn created_entries(server: &CreatedServer, zone: &str) -> Vec<(ResourceRef, Disposition)> {
+/// failure can delete the server directly and leave the address behind. An
+/// unknown allocation type is never treated as owned: the entry is recorded as
+/// borrowed and the returned guard stays set, so cleanup keeps the server and
+/// the outcome unresolved instead of releasing a possibly borrowed address.
+fn created_entries(server: &CreatedServer, zone: &str) -> (Vec<(ResourceRef, Disposition)>, bool) {
     let mut entries = vec![(ResourceRef::server(&server.id, zone), Disposition::Owned)];
     for ip in server.reported_public_ips() {
         let Some(id) = ip.id.as_deref() else {
@@ -201,14 +215,15 @@ fn created_entries(server: &CreatedServer, zone: &str) -> Vec<(ResourceRef, Disp
         };
         // The create requested a routed dynamic address, so a dynamic address
         // the response reports was allocated for this run. A statically
-        // reported address is preserved exactly as classify_unrecorded would.
-        let is_dynamic = ip.dynamic.unwrap_or(true);
+        // reported or untyped address is preserved exactly as
+        // classify_unrecorded would; an untyped one also sets the guard below.
+        let is_dynamic = ip.dynamic.unwrap_or(false);
         entries.push((
             ResourceRef::public_ip(id, zone, is_dynamic),
             classify_unrecorded_ip(is_dynamic, true),
         ));
     }
-    entries
+    (entries, server.has_unaccounted_public_addresses())
 }
 
 /// Writes `entries` and `reported_root_id` to the durable journal.

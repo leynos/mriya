@@ -10,7 +10,7 @@ use super::{
     super::{RecoverInputs, recover_command},
     write_empty_journal,
 };
-use crate::cli::UnprovenRootResolution;
+use crate::cli::{UnaccountedAddressResolution, UnprovenRootResolution};
 
 /// Loader that yields the injected configuration, as the binary's loader
 /// yields the merged one.
@@ -83,6 +83,7 @@ async fn the_command_reports_no_journals_through_the_injected_writer() -> Result
         cancellation: &Cancellation::never(),
         force: false,
         root_resolutions: &[],
+        address_resolutions: &[],
         stdout: &mut output,
     })
     .await
@@ -122,6 +123,7 @@ async fn the_command_keeps_an_ownerless_journal_and_exits_one() -> Result<(), St
         cancellation: &Cancellation::never(),
         force: false,
         root_resolutions: &[],
+        address_resolutions: &[],
         stdout: &mut output,
     })
     .await
@@ -156,6 +158,7 @@ async fn an_unresolvable_state_directory_is_a_configuration_failure() -> Result<
         cancellation: &Cancellation::never(),
         force: false,
         root_resolutions: &[],
+        address_resolutions: &[],
         stdout: &mut output,
     })
     .await
@@ -243,6 +246,7 @@ async fn duplicate_unproven_root_resolutions_are_rejected() -> Result<(), String
         cancellation: &Cancellation::never(),
         force: false,
         root_resolutions: &resolutions,
+        address_resolutions: &[],
         stdout: &mut output,
     })
     .await
@@ -254,6 +258,53 @@ async fn duplicate_unproven_root_resolutions_are_rejected() -> Result<(), String
         error,
         crate::CliError::InvalidOverride {
             field: "--resolve-unproven-root",
+            ..
+        }
+    ) {
+        return Err(format!(
+            "the failure must be an invalid resolution: {error}"
+        ));
+    }
+    if !output.is_empty() {
+        return Err(String::from("a rejected command writes no report"));
+    }
+    Ok(())
+}
+
+/// Two unaccounted-address resolutions for one tag are contradictory and
+/// rejected before the environment or journal store is consulted.
+#[tokio::test]
+async fn duplicate_unaccounted_address_resolutions_are_rejected() -> Result<(), String> {
+    let tag = AllocationTag::parse("mriya-alloc-one").expect("the fixture tag parses");
+    let resolutions = vec![
+        (tag.clone(), UnaccountedAddressResolution::Removed),
+        (
+            tag,
+            UnaccountedAddressResolution::AddressId(String::from("ip-orphan")),
+        ),
+    ];
+    // No expectations are installed: any environment read would panic.
+    let env = mockable::MockEnv::new();
+    let mut output = Vec::new();
+
+    let Err(error) = recover_command(RecoverInputs {
+        env: &env,
+        load_config: load_injected,
+        cancellation: &Cancellation::never(),
+        force: false,
+        root_resolutions: &[],
+        address_resolutions: &resolutions,
+        stdout: &mut output,
+    })
+    .await
+    else {
+        return Err(String::from("duplicate resolutions must fail the command"));
+    };
+
+    if !matches!(
+        error,
+        crate::CliError::InvalidOverride {
+            field: "--resolve-unaccounted-address",
             ..
         }
     ) {

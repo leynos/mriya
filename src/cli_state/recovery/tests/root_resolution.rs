@@ -89,6 +89,7 @@ fn write_unproven_journal(
         reported_root_id: reported_root_id.map(str::to_owned),
         attachment_uncertain: None,
         root_unproven: true,
+        public_addresses_unaccounted: false,
         owner: None,
     };
     let path = store.journal_path(&tag);
@@ -122,6 +123,7 @@ async fn replay_with(
         force: true,
         identity: &mriya::recovery::AmbientIdentity,
         root_resolutions: resolutions,
+        address_resolutions: &[],
     };
     let mut output = Vec::new();
     recovery

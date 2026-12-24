@@ -86,6 +86,7 @@ fn restore_snapshot_reports_a_failed_persist(scope: AllocationScope) {
         reported_root_id: None,
         attachment_uncertain: None,
         root_unproven: false,
+        public_addresses_unaccounted: false,
     };
 
     let error = ledger
@@ -152,6 +153,7 @@ fn restore_snapshot_tolerant_collects_the_persist_failure(scope: AllocationScope
         reported_root_id: None,
         attachment_uncertain: None,
         root_unproven: false,
+        public_addresses_unaccounted: false,
     };
 
     ledger.restore_snapshot_tolerant(snapshot);

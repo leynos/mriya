@@ -1067,10 +1067,22 @@ unreadable create response recovers its public-address entries independently: a
 well-formed entry or one with a usable identifier is recorded before rollback
 so a surviving address can be released, while an entry with no usable
 identifier keeps the server and leaves the allocation unresolved instead of
-deleting the route to an address the journal cannot name. Cleanup runs on every
-resolved exit — success, a failed step, and cancellation — and a failure is
-reported with the resource identifiers that may remain, the remote command's
-status when one ran, and the journal path.
+deleting the route to an address the journal cannot name. A reported address
+whose allocation type cannot be verified is recorded as borrowed, never owned,
+and sets the same guard; a decoded response with a missing, null, or blank
+identifier or an absent type sets it through the ordinary decode path. The
+guard is written into the journal in the same snapshot as the server and
+reported root before any wait, so a later read that omits the address, a
+failed-create rollback, or a replayed journal cannot delete the server while
+the address remains unaccounted. Cleanup powers that server off and reports it
+as residual. After an operator verifies an owned dynamic address or confirms
+the unaccounted addresses were removed, `--resolve-unaccounted-address`
+(described under
+[the recovery journal](#the-recovery-journal-and-mriya-recover)) clears the
+guard so recovery can release the address and settle the journal. Cleanup runs
+on every resolved exit — success, a failed step, and cancellation — and a
+failure is reported with the resource identifiers that may remain, the remote
+command's status when one ran, and the journal path.
 
 #### Configure a retained cache volume
 
@@ -1149,6 +1161,30 @@ volume in slot `"0"` before deleting the server. Neither form infers ownership
 from the server's current attachment map. Repeat `--resolve-unproven-root` for
 additional journals; more than one value for the same tag is rejected.
 
+#### Resolving an unaccounted public address
+
+A journal whose create response reported a public address without a usable
+identifier, or whose allocation type could not be verified, keeps its owned
+server undeleted and powers it off. Resolve that guard only after checking the
+provider's current state, by naming the journal's allocation tag and one of two
+outcomes:
+
+<!-- tested-example: resolve-unaccounted-address -->
+
+```bash
+mriya recover --resolve-unaccounted-address mriya-alloc-...=ip-orphan-id
+mriya recover --resolve-unaccounted-address mriya-alloc-...=removed
+```
+
+`TAG=IP_ID` records the address the operator verified as owned and dynamic, so
+recovery records it as an owned address for cleanup to release while the server
+is deleted. `TAG=removed` confirms that the unaccounted addresses and their
+server were removed; recovery records no replacement identifier and releases
+only the addresses the journal already recorded. Neither form infers ownership
+from the server's current attachment map. Repeat
+`--resolve-unaccounted-address` for additional journals; more than one value
+for the same tag is rejected.
+
 Current recoveries keep their exclusive claim at `.<journal>.claim` and publish
 a migration fence at the older `.<journal>.lock` path. The fence is valid JSON
 with no owner, so an older build leaves it alone instead of displacing the
@@ -1178,9 +1214,10 @@ The guarantees above are established by the deterministic suite against a
 loopback provider API and recorded HTTP stubs. They are not a live-account
 attestation: no recorded live run has exercised the full inventory before and
 after a teardown. The opt-in live inventory scenarios compare server, volume,
-and address listings around a run, but they require credentials and have not
-been recorded as executed in this repository. Treat them as the check to run
-before relying on cleanup for an account with resources you care about.
+and address listings around a run, including around the cache lifecycle, but
+they require credentials and have not been recorded as executed in this
+repository. Treat them as the check to run before relying on cleanup for an
+account with resources you care about.
 
 The janitor used by the live test suite remains tag-scoped to one test run and
 does not cover resources created outside it.

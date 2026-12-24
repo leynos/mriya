@@ -92,6 +92,8 @@ mod cleanup_volumes_flow;
 
 mod create_cleanup;
 
+mod create_decoded_addresses;
+
 mod create_fixtures;
 
 mod create_flow;

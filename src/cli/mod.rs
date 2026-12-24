@@ -92,6 +92,50 @@ pub(crate) struct RecoverCommand {
         value_parser = parse_unproven_root_resolution
     )]
     pub(crate) resolve_unproven_root: Vec<(String, UnprovenRootResolution)>,
+    /// Explicitly resolve a journal whose create response reported a public
+    /// address that could not be accounted for.
+    ///
+    /// Repeat for several journals. `TAG=IP_ID` records an operator-verified
+    /// owned dynamic public address; `TAG=removed` clears the guard after the
+    /// operator confirms the unaccounted addresses and their server were
+    /// removed. Without either, recovery leaves the server retained.
+    #[arg(
+        long = "resolve-unaccounted-address",
+        value_name = "TAG=IP_ID|TAG=removed",
+        value_parser = parse_unaccounted_address_resolution
+    )]
+    pub(crate) resolve_unaccounted_address: Vec<(String, UnaccountedAddressResolution)>,
+}
+
+/// Splits `TAG=VALUE` and validates both halves.
+///
+/// The tag stays text here because this module is also compiled into the
+/// build script that renders the man page, which cannot depend on the crate.
+/// The command entry point validates it as an allocation tag before any
+/// journal is opened.
+fn parse_tagged_value(
+    argument: &str,
+    expected: &str,
+    value_label: &str,
+) -> Result<(String, String), String> {
+    let Some((tag_text, raw_value)) = argument.split_once('=') else {
+        return Err(format!(
+            "expected {expected} or TAG=removed, got {argument}"
+        ));
+    };
+    let tag = tag_text.trim();
+    if tag.is_empty() {
+        return Err(String::from(
+            "the resolution must name an allocation tag before `=`",
+        ));
+    }
+    let value = raw_value.trim();
+    if value.is_empty() {
+        return Err(format!(
+            "the resolution for {tag} must name a {value_label} or `removed`"
+        ));
+    }
+    Ok((tag.to_owned(), value.to_owned()))
 }
 
 /// Explicit operator resolution for one unproven-root journal.
@@ -111,29 +155,13 @@ impl UnprovenRootResolution {
     /// crate. The command entry point validates it as an allocation tag before
     /// any journal is opened.
     fn parse(argument: &str) -> Result<(String, Self), String> {
-        let Some((tag_text, raw_value)) = argument.split_once('=') else {
-            return Err(format!(
-                "expected TAG=VOLUME_ID or TAG=removed, got {argument}"
-            ));
-        };
-        let tag = tag_text.trim();
-        if tag.is_empty() {
-            return Err(String::from(
-                "the resolution must name an allocation tag before `=`",
-            ));
-        }
-        let value = raw_value.trim();
-        if value.is_empty() {
-            return Err(format!(
-                "the resolution for {tag} must name a volume identifier or `removed`"
-            ));
-        }
+        let (tag, value) = parse_tagged_value(argument, "TAG=VOLUME_ID", "volume identifier")?;
         let resolution = if value == "removed" {
             Self::Removed
         } else {
-            Self::RootId(value.to_owned())
+            Self::RootId(value)
         };
-        Ok((tag.to_owned(), resolution))
+        Ok((tag, resolution))
     }
 }
 
@@ -142,6 +170,41 @@ fn parse_unproven_root_resolution(
     argument: &str,
 ) -> Result<(String, UnprovenRootResolution), String> {
     UnprovenRootResolution::parse(argument)
+}
+
+/// Explicit operator resolution for one unaccounted-public-address journal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum UnaccountedAddressResolution {
+    /// Owned dynamic public address identifier the operator verified.
+    AddressId(String),
+    /// The operator confirmed the unaccounted addresses and server were
+    /// removed.
+    Removed,
+}
+
+impl UnaccountedAddressResolution {
+    /// Parses `TAG=IP_ID` or `TAG=removed`.
+    ///
+    /// The tag stays text here because this module is also compiled into the
+    /// build script that renders the man page, which cannot depend on the
+    /// crate. The command entry point validates it as an allocation tag before
+    /// any journal is opened.
+    fn parse(argument: &str) -> Result<(String, Self), String> {
+        let (tag, value) = parse_tagged_value(argument, "TAG=IP_ID", "public IP identifier")?;
+        let resolution = if value == "removed" {
+            Self::Removed
+        } else {
+            Self::AddressId(value)
+        };
+        Ok((tag, resolution))
+    }
+}
+
+/// Clap value parser for `--resolve-unaccounted-address`.
+fn parse_unaccounted_address_resolution(
+    argument: &str,
+) -> Result<(String, UnaccountedAddressResolution), String> {
+    UnaccountedAddressResolution::parse(argument)
 }
 
 #[cfg(test)]
@@ -223,9 +286,9 @@ mod tests {
         assert!(!command.force);
     }
 
-    /// Recovery accepts repeated unproven-root resolutions as text values.
+    /// Recovery accepts repeated root and address resolutions as text values.
     #[test]
-    fn recover_accepts_unproven_root_resolutions() {
+    fn recover_accepts_tag_resolutions() {
         let cli = Cli::try_parse_from([
             "mriya",
             "recover",
@@ -233,6 +296,10 @@ mod tests {
             "mriya-alloc-abc=vol-root",
             "--resolve-unproven-root",
             "mriya-alloc-def=removed",
+            "--resolve-unaccounted-address",
+            "mriya-alloc-ghi=ip-1",
+            "--resolve-unaccounted-address",
+            "mriya-alloc-jkl=removed",
         ])
         .expect("recover resolutions should parse");
         let Cli::Recover(command) = cli else {
@@ -252,16 +319,33 @@ mod tests {
                 ),
             ]
         );
+        assert_eq!(
+            command.resolve_unaccounted_address,
+            vec![
+                (
+                    String::from("mriya-alloc-ghi"),
+                    UnaccountedAddressResolution::AddressId(String::from("ip-1")),
+                ),
+                (
+                    String::from("mriya-alloc-jkl"),
+                    UnaccountedAddressResolution::Removed,
+                ),
+            ]
+        );
     }
 
     /// A malformed resolution is rejected before the command runs.
     #[rstest]
-    #[case::missing_separator("mriya-alloc-abc")]
-    #[case::missing_tag("=vol-root")]
-    #[case::missing_value("mriya-alloc-abc=")]
-    #[case::blank_value("mriya-alloc-abc=   ")]
-    fn recover_rejects_malformed_unproven_root_resolutions(#[case] value: &str) {
-        let error = Cli::try_parse_from(["mriya", "recover", "--resolve-unproven-root", value])
+    #[case::unproven_missing_separator("--resolve-unproven-root", "mriya-alloc-abc")]
+    #[case::unproven_missing_tag("--resolve-unproven-root", "=vol-root")]
+    #[case::unproven_missing_value("--resolve-unproven-root", "mriya-alloc-abc=")]
+    #[case::unproven_blank_value("--resolve-unproven-root", "mriya-alloc-abc=   ")]
+    #[case::address_missing_separator("--resolve-unaccounted-address", "mriya-alloc-abc")]
+    #[case::address_missing_tag("--resolve-unaccounted-address", "=ip-1")]
+    #[case::address_missing_value("--resolve-unaccounted-address", "mriya-alloc-abc=")]
+    #[case::address_blank_value("--resolve-unaccounted-address", "mriya-alloc-abc=   ")]
+    fn recover_rejects_malformed_tag_resolutions(#[case] flag: &str, #[case] value: &str) {
+        let error = Cli::try_parse_from(["mriya", "recover", flag, value])
             .expect_err("a malformed resolution must be rejected");
 
         assert_eq!(error.kind(), ErrorKind::ValueValidation);

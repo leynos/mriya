@@ -72,6 +72,10 @@ fn entries_from_mask(mask: u8, disposition: Disposition) -> Vec<LedgerEntry> {
 }
 
 /// Model of the ledger state and the last snapshot the sink accepted.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the model mirrors the ledger's independent uncertainty flags"
+)]
 struct Model {
     /// Allocation tag the snapshots carry.
     allocation: AllocationTag,
@@ -95,6 +99,8 @@ struct Model {
     attachment_uncertain: Option<String>,
     /// Expected unproven-root flag.
     root_unproven: bool,
+    /// Expected public-address uncertainty guard.
+    public_addresses_unaccounted: bool,
     /// Last snapshot the sink accepted.
     durable: LedgerSnapshot,
     /// Number of warnings the ledger should have collected.
@@ -119,6 +125,7 @@ impl Model {
             reported_root_id: None,
             attachment_uncertain: None,
             root_unproven: false,
+            public_addresses_unaccounted: false,
         };
         Self {
             allocation,
@@ -132,6 +139,7 @@ impl Model {
             reported_root_id: None,
             attachment_uncertain: None,
             root_unproven: false,
+            public_addresses_unaccounted: false,
             durable: initial,
             warnings: 0,
             clears: 0,
@@ -151,6 +159,7 @@ impl Model {
             reported_root_id: self.reported_root_id.clone(),
             attachment_uncertain: self.attachment_uncertain.clone(),
             root_unproven: self.root_unproven,
+            public_addresses_unaccounted: self.public_addresses_unaccounted,
         }
     }
 
@@ -180,6 +189,7 @@ impl Model {
         self.attachment_uncertain
             .clone_from(&restored.attachment_uncertain);
         self.root_unproven = restored.root_unproven;
+        self.public_addresses_unaccounted = restored.public_addresses_unaccounted;
     }
 
     /// Records that the sink accepted the current in-memory snapshot.
@@ -199,6 +209,7 @@ fn in_memory_snapshot(ledger: &ResourceLedger) -> LedgerSnapshot {
         reported_root_id: ledger.reported_root_id(),
         attachment_uncertain: ledger.attachment_uncertain(),
         root_unproven: ledger.has_unproven_root(),
+        public_addresses_unaccounted: ledger.has_unaccounted_public_addresses(),
     }
 }
 
@@ -232,6 +243,7 @@ fn snapshot_from_seed(
         reported_root_id: optional_id(seed, 11, 12),
         attachment_uncertain: optional_id(seed, 14, 15),
         root_unproven: seed & (1u32 << 17) != 0,
+        public_addresses_unaccounted: seed & (1u32 << 18) != 0,
     }
 }
 
