@@ -205,3 +205,43 @@ async fn a_malformed_address_field_journal_needs_confirmed_removal() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_previously_recorded_unidentified_entry_needs_confirmed_removal() {
+    let temp = TempDir::new().expect("a temporary directory must be created");
+    let store = journal_store(&temp);
+    // An earlier build recorded a malformed non-array `public_ips` field as a
+    // single unidentified entry, so it may conceal several addresses.
+    let (tag, path) = write_unknown_journal(&store, vec![JournalUnaccountedAddress::Unidentified]);
+    let cleanup = CapturingCleanup::new();
+    let resolutions = vec![(
+        tag.clone(),
+        UnaccountedAddressResolution::AddressId(String::from("ip-orphan")),
+    )];
+
+    let step = replay_with(&store, &cleanup, &path, &resolutions).await;
+
+    match &step {
+        ReplayStep::Kept(reason) => assert_kept_unknown(reason, &cleanup, &path),
+        ReplayStep::Settled | ReplayStep::Skipped | ReplayStep::Interrupted(_) => {
+            panic!("a previously recorded unidentified entry must not settle on one identifier")
+        }
+    }
+    let record = store.load(&path).expect("the kept journal still loads");
+    assert_eq!(
+        record.into_snapshot().unaccounted_public_addresses,
+        vec![UnaccountedPublicAddress::unknown_count()],
+        "the restored unidentified entry must become an unknown count"
+    );
+
+    clear_journal_owner(&path);
+    let removal_cleanup = CapturingCleanup::new();
+    let removal = vec![(tag, UnaccountedAddressResolution::Removed)];
+    let second = replay_with(&store, &removal_cleanup, &path, &removal).await;
+
+    assert!(
+        matches!(second, ReplayStep::Settled),
+        "confirmed removal must settle the migrated journal"
+    );
+    assert_settled_removal(&observed(&removal_cleanup));
+}

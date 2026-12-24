@@ -934,11 +934,13 @@ distinct boundary, and each publishes only what its parent needs:
   `settle_unaccounted_public_addresses_removed` clears every entry and both
   flags after confirmed removal. An `UnaccountedPublicAddress::UnknownCount`
   entry records a guard-only journal or a malformed create field whose address
-  count cannot be established; restoring such a snapshot normalizes the empty
-  list to one unknown-count entry, and identifier resolution refuses it so only
-  confirmed removal clears it. Unresolved entries keep their borrowed
-  disposition. `record_creation_with_guards_durable` writes the server entries,
-  the reported root, `root_unproven`, `public_addresses_unaccounted`, and the
+  count cannot be established; restoring a snapshot normalizes an empty guarded
+  list to one unknown-count entry and maps a restored `Unidentified` entry,
+  which an earlier build wrote for a malformed non-array field, to unknown
+  count. Identifier resolution refuses an unknown-count entry so only confirmed
+  removal clears it. Unresolved entries keep their borrowed disposition.
+  `record_creation_with_guards_durable` writes the server entries, the reported
+  root, `root_unproven`, `public_addresses_unaccounted`, and the
   `unaccounted_public_addresses` list in one snapshot.
 
 - `src/recovery/` is a public module, re-exported from the crate root, and owns

@@ -279,16 +279,23 @@ impl ResourceLedger {
         state.root_unproven = restored.root_unproven;
         state.public_addresses_unaccounted = restored.public_addresses_unaccounted
             || !restored.unaccounted_public_addresses.is_empty();
-        state.unaccounted_public_addresses = if restored.public_addresses_unaccounted
-            && restored.unaccounted_public_addresses.is_empty()
-        {
-            // A journal written before per-address entries were recorded
-            // carries only the guard. Its single flag could stand for several
-            // addresses, so it is kept unresolved as an unknown count.
-            vec![UnaccountedPublicAddress::UnknownCount]
-        } else {
-            restored.unaccounted_public_addresses
-        };
+        // A journal written before per-address entries were recorded carries
+        // only the guard, and one written by an earlier build recorded a
+        // malformed address field as a single unidentified entry. Neither
+        // establishes how many addresses were reported, so both are kept
+        // unresolved as an unknown count until an operator confirms removal.
+        let mut unaccounted: Vec<UnaccountedPublicAddress> = restored
+            .unaccounted_public_addresses
+            .into_iter()
+            .map(|entry| match entry {
+                UnaccountedPublicAddress::Unidentified => UnaccountedPublicAddress::UnknownCount,
+                other => other,
+            })
+            .collect();
+        if restored.public_addresses_unaccounted && unaccounted.is_empty() {
+            unaccounted.push(UnaccountedPublicAddress::UnknownCount);
+        }
+        state.unaccounted_public_addresses = unaccounted;
         self.persist_state(&mut state)
     }
 

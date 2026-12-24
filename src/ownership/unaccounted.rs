@@ -5,10 +5,11 @@
 //! an entry can carry no usable identifier, or name an allocation whose type
 //! could not be verified. Keeping every entry lets recovery clear the guard
 //! only after an operator resolves all of them, and keeps unresolved addresses
-//! preserved as borrowed until their ownership is proven. A malformed field
-//! or a journal written before entries were recorded leaves the number of
-//! addresses unknown, so those entries require an explicit operator
-//! confirmation rather than a single identifier.
+//! preserved as borrowed until their ownership is proven. A malformed field, a
+//! legacy journal that recorded one unidentified entry, or a journal written
+//! before entries were recorded leaves the number of addresses unknown, so
+//! those entries require an explicit operator confirmation rather than a
+//! single identifier.
 
 use std::fmt;
 

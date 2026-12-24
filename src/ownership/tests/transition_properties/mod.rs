@@ -197,13 +197,19 @@ impl Model {
         self.root_unproven = restored.root_unproven;
         self.public_addresses_unaccounted = restored.public_addresses_unaccounted
             || !restored.unaccounted_public_addresses.is_empty();
-        self.unaccounted_public_addresses = if restored.public_addresses_unaccounted
-            && restored.unaccounted_public_addresses.is_empty()
-        {
-            vec![UnaccountedPublicAddress::unknown_count()]
-        } else {
-            restored.unaccounted_public_addresses.clone()
-        };
+        let mut unaccounted: Vec<UnaccountedPublicAddress> = restored
+            .unaccounted_public_addresses
+            .iter()
+            .cloned()
+            .map(|entry| match entry {
+                UnaccountedPublicAddress::Unidentified => UnaccountedPublicAddress::UnknownCount,
+                other => other,
+            })
+            .collect();
+        if restored.public_addresses_unaccounted && unaccounted.is_empty() {
+            unaccounted.push(UnaccountedPublicAddress::unknown_count());
+        }
+        self.unaccounted_public_addresses = unaccounted;
     }
 
     /// Records that the sink accepted the current in-memory snapshot.
