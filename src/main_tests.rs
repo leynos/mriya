@@ -86,7 +86,7 @@ fn echo_command() -> RunCommand {
 #[case::config("config", |err: &CliError| matches!(err, CliError::Config(_)))]
 #[case::sync("sync", |err: &CliError| matches!(err, CliError::Sync(_)))]
 #[case::backend("backend", |err: &CliError| matches!(err, CliError::Backend(_)))]
-#[case::run("run", |err: &CliError| matches!(err, CliError::Run(_)))]
+#[case::run("run", |err: &CliError| matches!(err, CliError::Run { .. }))]
 fn fake_outcome_prefail_variants(#[case] mode: &str, #[case] predicate: fn(&CliError) -> bool) {
     let env = mock_env(&[
         ("MRIYA_FAKE_RUN_ENABLE", "1"),

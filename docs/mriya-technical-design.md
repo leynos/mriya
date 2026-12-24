@@ -597,13 +597,13 @@ sequenceDiagram
   no recorded executed result.
 - **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
   shared by run and init. `RunError::Mount { message, source }` reports a mount
-  invocation failure, and `RunError::Teardown { completed, source }` carries
-  the completed run so the CLI reports the preserved remote status and exits 1.
-  The scope's teardown step runs the ownership-aware cleanup, so a resolved
-  outcome cleans up exactly once. `mriya init` promotes a formatted volume to
-  `Retained` before cleanup, so the cache is detached and preserved rather than
-  deleted with the helper. See `docs/developers-guide.md` and
-  `docs/migration-0.2.0.md`.
+  invocation failure, and `RunError::Teardown { completed, source, warnings }`
+  carries the completed run and its notes so the presentation layer reports the
+  preserved remote status and the CLI exits 1. The scope's teardown step runs
+  the ownership-aware cleanup, so a resolved outcome cleans up exactly once.
+  `mriya init` promotes a formatted volume to `Retained` before cleanup, so the
+  cache is detached and preserved rather than deleted with the helper. See
+  `docs/developers-guide.md` and `docs/migration-0.2.0.md`.
 - **Volume size is binary:** root-level `volume_size_gb` is multiplied by 1024³
   in `src/init/helpers.rs`, so the configured number counts gibibytes (GiB),
   not decimal gigabytes. The `_gb` and `_GB` identifiers keep their current

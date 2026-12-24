@@ -88,8 +88,14 @@ pub(crate) enum CliError {
     /// The error is boxed because it carries the primary failure, cleanup
     /// report, remote output, and notes; inlining it would enlarge every
     /// `Result` in the CLI's error path.
-    #[error("remote run failed: {0}")]
-    Run(Box<RunError<ScalewayBackendError>>),
+    #[error(
+        "remote run failed: {rendered}",
+        rendered = mriya::presentation::run::render_run_error(error.as_ref())
+    )]
+    Run {
+        /// The run failure to report, boxed to keep the CLI error small.
+        error: Box<RunError<ScalewayBackendError>>,
+    },
     /// The remote command contains control characters that cannot be passed
     /// safely to the remote shell.
     #[error("invalid command argument: {0}")]
@@ -111,7 +117,11 @@ pub(crate) enum CliError {
 }
 
 impl From<RunError<ScalewayBackendError>> for CliError {
-    fn from(error: RunError<ScalewayBackendError>) -> Self { Self::Run(Box::new(error)) }
+    fn from(error: RunError<ScalewayBackendError>) -> Self {
+        Self::Run {
+            error: Box::new(error),
+        }
+    }
 }
 
 impl From<InitError<ScalewayBackendError>> for CliError {
@@ -171,7 +181,7 @@ async fn async_main() -> i32 {
 /// interrupted run from a failed one; every other failure exits 1.
 fn exit_code_for(err: &CliError) -> i32 {
     match err {
-        CliError::Run(error) => run_exit_code(error.as_ref()),
+        CliError::Run { error } => run_exit_code(error.as_ref()),
         CliError::Init(error) => init_exit_code(error.as_ref()),
         _ => 1,
     }

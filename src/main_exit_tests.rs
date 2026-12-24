@@ -65,10 +65,12 @@ fn cancelled_init(
 }
 
 #[rstest]
-#[case::run_sigint_clean(CliError::Run(Box::new(cancelled_run(Signal::Interrupt, None))), 130)]
-#[case::run_sigterm_clean(CliError::Run(Box::new(cancelled_run(Signal::Terminate, None))), 143)]
+#[case::run_sigint_clean(CliError::Run { error: Box::new(cancelled_run(Signal::Interrupt, None)) }, 130)]
+#[case::run_sigterm_clean(CliError::Run { error: Box::new(cancelled_run(Signal::Terminate, None)) }, 143)]
 #[case::run_failed_cleanup(
-    CliError::Run(Box::new(cancelled_run(Signal::Interrupt, Some(failed_cleanup()),))),
+    CliError::Run {
+        error: Box::new(cancelled_run(Signal::Interrupt, Some(failed_cleanup()))),
+    },
     1
 )]
 #[case::init_sigint_clean(CliError::Init(Box::new(cancelled_init(Signal::Interrupt, None))), 130)]
@@ -151,7 +153,10 @@ fn teardown_failure_reports_the_preserved_remote_status(
         "the accessor must preserve the remote status through teardown"
     );
 
-    let rendered = CliError::Run(Box::new(error)).to_string();
+    let rendered = CliError::Run {
+        error: Box::new(error),
+    }
+    .to_string();
     assert!(
         rendered.contains("failed to destroy instance"),
         "the teardown failure must still be named: {rendered}"

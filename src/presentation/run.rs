@@ -9,7 +9,7 @@ use std::fmt::{self, Write as _};
 use crate::{
     ownership::JournalRef,
     presentation::cleanup::render_cleanup_failure,
-    run::{ObservedRun, RunCancellation, RunCleanupFailure, RunWarning},
+    run::{ObservedRun, RunCancellation, RunCleanupFailure, RunError, RunWarning},
     sync::RemoteCommandOutput,
 };
 
@@ -86,6 +86,53 @@ pub fn render_unknown_outcome_recovery() -> String {
     String::from("run `mriya recover` to reconcile it")
 }
 
+/// Renders one run failure for the operator.
+///
+/// The domain error carries the failure facts, while this renderer adds the
+/// operator wording a teardown failure needs: the preserved remote status and
+/// the non-fatal notes gathered before teardown stopped. Every other variant
+/// already owns its display text.
+///
+/// # Parameters
+///
+/// - `error`: the run failure to render.
+///
+/// # Returns
+///
+/// The operator-facing failure sentence.
+///
+/// # Examples
+///
+/// ```
+/// use std::io;
+///
+/// use mriya::{RunError, presentation::run::render_run_error};
+///
+/// let error: RunError<io::Error> = RunError::Provision(io::Error::other("no quota"));
+/// assert_eq!(
+///     render_run_error(&error),
+///     "failed to create instance: no quota"
+/// );
+/// ```
+#[must_use]
+pub fn render_run_error<BackendError>(error: &RunError<BackendError>) -> String
+where
+    BackendError: std::error::Error + 'static,
+{
+    match error {
+        RunError::Teardown {
+            completed,
+            source,
+            warnings,
+        } => format!(
+            "failed to destroy instance: {source}{status}{notes}",
+            status = teardown_status_note(completed.as_deref()),
+            notes = teardown_warnings_note(warnings),
+        ),
+        other => other.to_string(),
+    }
+}
+
 /// Describes the status a completed workload reported.
 ///
 /// A teardown failure after a completed workload keeps the status visible even
@@ -93,7 +140,7 @@ pub fn render_unknown_outcome_recovery() -> String {
 /// `CliError::MissingExitCode`, so the two paths cannot describe the same
 /// condition differently.
 #[must_use]
-pub(crate) fn teardown_status_note(completed: Option<&ObservedRun>) -> String {
+fn teardown_status_note(completed: Option<&ObservedRun>) -> String {
     completed.map_or_else(String::new, |run| {
         run.output.exit_code.map_or_else(
             || String::from(" (remote command terminated without an exit status)"),
@@ -108,7 +155,7 @@ pub(crate) fn teardown_status_note(completed: Option<&ObservedRun>) -> String {
 /// be unmounted, or a journal that could not be removed, still reaches the
 /// operator beside the teardown failure.
 #[must_use]
-pub(crate) fn teardown_warnings_note(warnings: &[RunWarning]) -> String {
+fn teardown_warnings_note(warnings: &[RunWarning]) -> String {
     let mut notes = String::new();
     for warning in warnings {
         let _written = write!(notes, "; note: {warning}");

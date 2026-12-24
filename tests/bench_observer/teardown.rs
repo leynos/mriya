@@ -31,11 +31,10 @@ fn a_teardown_failure_keeps_the_workload_status_visible() {
         Some(7),
         "the remote status must survive the teardown failure"
     );
+    let rendered = mriya::presentation::run::render_run_error(&error);
     assert!(
-        error
-            .to_string()
-            .contains("(remote command exited with status 7)"),
-        "the display must report the preserved status: {error}"
+        rendered.contains("(remote command exited with status 7)"),
+        "the rendered failure must report the preserved status: {rendered}"
     );
     assert_eq!(
         finished_phases(&observer)

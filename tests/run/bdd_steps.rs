@@ -229,7 +229,7 @@ fn run_result(
         Ok(output) => RunResult::Success(output),
         Err(err) => RunResult::Failure(RunFailure {
             kind: run_failure_kind(&err),
-            message: err.to_string(),
+            message: mriya::presentation::run::render_run_error(&err),
             exit_code: err.exit_code(),
         }),
     }

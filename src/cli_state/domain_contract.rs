@@ -11,13 +11,14 @@
 const DOMAIN_ROOTS: [&str; 5] = ["init", "run", "cancel", "ownership", "cleanup"];
 
 /// Tokens that must not appear outside a test module.
-const FORBIDDEN: [(&str, &str); 6] = [
+const FORBIDDEN: [(&str, &str); 7] = [
     ("mriya ", "the CLI binary name"),
     ("SCW_", "a provider environment variable"),
     ("default_volume_id", "the configuration key"),
     ("std::process::exit", "the process-exit call"),
     ("Utf8PathBuf", "a path type"),
     ("fn render_", "operator-text rendering"),
+    ("presentation::", "a presentation dependency"),
 ];
 
 /// CLI adapter roots that must hand operator text to the presentation layer.
@@ -241,6 +242,10 @@ fn the_scan_catches_a_planted_adapter_token() {
     assert!(
         offences_in("pub fn render_init_note() -> String").contains(&"operator-text rendering"),
         "a domain-side operator renderer must be caught"
+    );
+    assert!(
+        offences_in("crate::presentation::run::render()").contains(&"a presentation dependency"),
+        "a domain-to-presentation dependency must be caught"
     );
 }
 

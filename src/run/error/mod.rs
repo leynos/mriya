@@ -159,16 +159,13 @@ where
     },
     /// Raised when teardown fails after the workload completed.
     ///
-    /// The workload's own result is carried so the caller can report the
-    /// remote exit status even though the process still exits with a failure.
-    /// The source is boxed because the failure may come either from the
-    /// provider's destroy call or from ownership-aware cleanup, which reports
-    /// a [`crate::cleanup::CleanupFailure`] rather than a backend error.
-    #[error(
-        "failed to destroy instance: {source}{status}{notes}",
-        status = crate::presentation::run::teardown_status_note(completed.as_deref()),
-        notes = crate::presentation::run::teardown_warnings_note(warnings)
-    )]
+    /// The workload's own result and warnings are carried so the presentation
+    /// layer can report the remote exit status and notes even though the
+    /// process still exits with a failure. The source is boxed because the
+    /// failure may come either from the provider's destroy call or from
+    /// ownership-aware cleanup, which reports a
+    /// [`crate::cleanup::CleanupFailure`] rather than a backend error.
+    #[error("failed to destroy instance: {source}")]
     Teardown {
         /// The completed workload, when the teardown followed successful work.
         ///

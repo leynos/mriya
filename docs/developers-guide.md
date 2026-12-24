@@ -1001,7 +1001,8 @@ distinct boundary, and each publishes only what its parent needs:
   composes the run's provisioned lifetime: its teardown step runs
   ownership-aware cleanup, which detaches preserved volumes before deleting
   owned resources. A teardown failure after completed work carries the workload
-  in `RunError::Teardown`, so the remote status remains visible. The SSH status
+  and warnings in `RunError::Teardown`; the presentation layer adds the
+  preserved remote status and notes when rendering the failure. The SSH status
   contract belongs to the sync adapter: `src/sync/remote_command.rs` builds the
   payload and its 255-to-1 rewrite, and `src/sync/mount_outcome.rs` classifies
   the completed call into `CacheMountOutcome`. The run layer never matches a
@@ -1172,10 +1173,12 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/presentation/` owns operator-facing wording for typed domain outcomes:
   `cleanup.rs` renders `CleanupFailure` and `ResidualResource`,
   `init/recovery.rs` renders `InitRecovery`, `init/mod.rs` renders init notes,
-  warnings and cancellations, and `run.rs` renders run cleanup failures,
-  cancellations and warnings plus the `Display` implementations the CLI prints.
-  Domain modules never build these sentences; the CLI adapter calls the types
-  or uses their `Display` implementations.
+  warnings and cancellations, `recovery/` renders the `mriya recover` report,
+  settlement hints, and command diagnostics, and `run.rs` renders run cleanup
+  failures, cancellations, warnings and the preserved teardown status plus the
+  `Display` implementations the CLI prints. Domain modules never build these
+  sentences; the CLI adapter calls the types or uses their `Display`
+  implementations.
 
 - `src/scaleway/ports.rs` declares the purpose-shaped Scaleway provider ports:
   `ProviderReads` for reads, presence checks and bounded waits,
