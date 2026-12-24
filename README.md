@@ -139,9 +139,13 @@ Cleanup works from the run's ownership ledger, not from a single handle, so a
 failure after the create request normally leaves the server and any reported
 root recorded for teardown. The identifier of a root that no create response
 reported cannot always be recovered; in that case cleanup keeps the server and
-the unproven-root marker in the journal instead of deleting the server, and
-`mriya recover` reports the remaining allocation until its root is accounted
-for. Cleanup powers the guest off, detaches preserved volumes, deletes owned
+the unproven-root marker in the journal instead of deleting the server. It
+powers that retained server off without deleting it and reports its identifier
+and zone as residual. Once an operator verifies the root identifier or confirms
+that the unproven root was removed,
+`mriya recover --resolve-unproven-root TAG=VOLUME_ID|TAG=removed` records the
+resolution and lets recovery delete the owned resources and settle the journal.
+Cleanup powers the guest off, detaches preserved volumes, deletes owned
 servers, volumes, and addresses through the API that owns each one, and
 confirms every absence with an identity-checked listing. Its postconditions are
 asserted against a loopback provider API; the opt-in live inventory suite

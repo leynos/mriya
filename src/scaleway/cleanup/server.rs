@@ -27,10 +27,13 @@ pub(super) async fn clean_owned_server<P: CleanupProvider>(
     ledger: &ResourceLedger,
     acc: &mut CleanupAccumulator,
 ) {
-    // A recovered server that could not be written to the journal must
-    // keep its resources: deleting them would destroy an allocation whose
-    // identifiers a later recovery could no longer find.
+    // A recovered server that could not be written to the journal, or one
+    // whose create-time root is unproven, must keep its resources: deleting
+    // them would destroy an allocation whose identifiers a later recovery
+    // could no longer find. Powering the guest off is still safe because it
+    // deletes no volume.
     if acc.is_blocked(server_ref) {
+        power_off_blocked_server(provider, server_ref, ledger, acc).await;
         return;
     }
     // Every operation below is scoped to the ledger's zone, so a record
@@ -64,6 +67,41 @@ pub(super) async fn clean_owned_server<P: CleanupProvider>(
             clean_present_server(provider, &server, ledger, acc).await;
         }
         Err(error) => acc.add(server_ref.clone(), error.to_string()),
+    }
+}
+
+/// Powers off a server whose teardown is blocked, without deleting it.
+///
+/// Deletion stays blocked while a resource is protected, but a running
+/// instance would keep billing. Powering off deletes no attached volume, so
+/// it is safe; a presence or power-off failure is reported beside the
+/// blocked residual.
+async fn power_off_blocked_server<P: CleanupProvider>(
+    provider: &P,
+    server_ref: &ResourceRef,
+    ledger: &ResourceLedger,
+    acc: &mut CleanupAccumulator,
+) {
+    if server_ref.zone() != ledger.scope().zone {
+        return;
+    }
+    match provider.server_presence(server_ref, &acc.project_id).await {
+        Ok(Presence::ConfirmedAbsent) => {}
+        Ok(Presence::Present(server)) => {
+            if let Err(error) = provider
+                .power_off_if_needed(server_ref.zone(), &server.snapshot(), &acc.project_id)
+                .await
+            {
+                acc.add(
+                    server_ref.clone(),
+                    format!("retained server could not be powered off: {error}"),
+                );
+            }
+        }
+        Err(error) => acc.add(
+            server_ref.clone(),
+            format!("retained server presence could not be checked: {error}"),
+        ),
     }
 }
 
@@ -130,26 +168,16 @@ pub(super) async fn teardown_present_server<P: CleanupProvider>(
         boot_volume: None,
     };
 
-    if let Err(error) = provider
-        .power_off_if_needed(&zone, &server.snapshot(), &acc.project_id)
-        .await
-    {
-        acc.add(server_ref, format!("power off failed: {error}"));
+    if !power_off_before_teardown(provider, server, &zone, acc).await {
         return TeardownAttempt::Finished;
     }
 
     // Re-read after power-off: a volume attached since the first read would
     // otherwise stay attached through the delete. An absent map is not proof.
-    let (refreshed, attachments) = match provider
-        .get_server_for_teardown(&server_ref, &acc.project_id)
-        .await
-    {
-        Ok(pair) => pair,
-        Err(ScalewayBackendError::NotFound { .. }) => return TeardownAttempt::Vanished,
-        Err(error) => {
-            acc.add(server_ref, format!("refresh before delete failed: {error}"));
-            return TeardownAttempt::Finished;
-        }
+    let (refreshed, attachments) = match refresh_before_teardown(provider, &server_ref, acc).await {
+        RefreshOutcome::Refreshed(pair) => *pair,
+        RefreshOutcome::Vanished => return TeardownAttempt::Vanished,
+        RefreshOutcome::Failed => return TeardownAttempt::Finished,
     };
     // Record resources the first read omitted before building the detach
     // set; a failed classification leaves the server in place for later.
@@ -187,6 +215,63 @@ pub(super) async fn teardown_present_server<P: CleanupProvider>(
                 "not deleted while a preserved volume may remain attached",
             );
             TeardownAttempt::Finished
+        }
+    }
+}
+
+/// Powers off a server before its teardown, reporting a failure as residual.
+///
+/// Returns `true` when the provider accepted the power-off, or when the server
+/// was already stopped.
+async fn power_off_before_teardown<P: CleanupProvider>(
+    provider: &P,
+    server: &ServerModel,
+    zone: &str,
+    acc: &mut CleanupAccumulator,
+) -> bool {
+    match provider
+        .power_off_if_needed(zone, &server.snapshot(), &acc.project_id)
+        .await
+    {
+        Ok(()) => true,
+        Err(error) => {
+            acc.add(
+                ResourceRef::server(&server.id, zone),
+                format!("power off failed: {error}"),
+            );
+            false
+        }
+    }
+}
+
+/// The result of re-reading a server after its power-off.
+enum RefreshOutcome {
+    /// The server and its current attachments.
+    Refreshed(Box<(ServerModel, HashMap<String, VolumeModel>)>),
+    /// The provider answered not found, so the server may already be gone.
+    Vanished,
+    /// The refresh failed; the failure has been recorded as residual.
+    Failed,
+}
+
+/// Re-reads the server after power-off so the detach set sees current state.
+async fn refresh_before_teardown<P: CleanupProvider>(
+    provider: &P,
+    server_ref: &ResourceRef,
+    acc: &mut CleanupAccumulator,
+) -> RefreshOutcome {
+    match provider
+        .get_server_for_teardown(server_ref, &acc.project_id)
+        .await
+    {
+        Ok(pair) => RefreshOutcome::Refreshed(Box::new(pair)),
+        Err(ScalewayBackendError::NotFound { .. }) => RefreshOutcome::Vanished,
+        Err(error) => {
+            acc.add(
+                server_ref.clone(),
+                format!("refresh before delete failed: {error}"),
+            );
+            RefreshOutcome::Failed
         }
     }
 }

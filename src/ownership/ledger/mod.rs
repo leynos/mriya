@@ -2,6 +2,7 @@
 //!
 //! Mutators come in two forms. The durable form (`record`, `replace_entries`,
 //! `restore_snapshot`, `mark_outcome_unknown`, `mark_root_unproven`,
+//! `resolve_unproven_root`, `settle_unproven_root_removed`,
 //! `record_unproven_creation_durable`, and
 //! `record_reconciled_creation_durable`)
 //! returns [`LedgerPersistError`] when the sink cannot write, leaving the
@@ -23,6 +24,7 @@ mod durability;
 mod pending;
 mod queries;
 mod record;
+mod root_resolution;
 mod tolerant;
 
 use durability::DurableState;

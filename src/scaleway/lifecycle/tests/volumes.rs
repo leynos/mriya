@@ -147,7 +147,7 @@ impl Rejection {
                     .attach_volume(handle, "vol-cache", &local_root())
                     .await
             }
-            Self::Detach => backend.detach_volume(handle, "vol-cache").await,
+            Self::Detach => backend.detach_volume(handle, "vol-cache", "proj").await,
             Self::Create => backend
                 .create_volume(
                     &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),

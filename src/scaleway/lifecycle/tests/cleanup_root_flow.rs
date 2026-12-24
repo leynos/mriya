@@ -14,6 +14,7 @@ use rstest::rstest;
 use super::{
     backend_fixture,
     cleanup_flow::{NO_SERVERS, NO_VOLUMES, cleanup_with},
+    create_flow_recovery::server_read,
     http_stub::Reply,
 };
 use crate::{
@@ -22,20 +23,20 @@ use crate::{
 };
 
 /// A server response whose slot-zero volume is a replacement.
-const SERVER_WITH_REPLACEMENT: &str = concat!(
+pub(super) const SERVER_WITH_REPLACEMENT: &str = concat!(
     r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
     r#""tags":[],"allowed_actions":[],"volumes":{"#,
     r#""0":{"id":"replacement","volume_type":"l_ssd","zone":"zone"}}}}"#,
 );
 
 /// The same server after the replacement was detached.
-const SERVER_WITHOUT_VOLUMES: &str = concat!(
+pub(super) const SERVER_WITHOUT_VOLUMES: &str = concat!(
     r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
     r#""tags":[],"allowed_actions":[],"volumes":{}}}"#,
 );
 
 /// The preserved replacement volume, reported detached.
-const REPLACEMENT_VOLUME: &str =
+pub(super) const REPLACEMENT_VOLUME: &str =
     r#"{"volume":{"id":"replacement","volume_type":"l_ssd","zone":"zone"}}"#;
 
 /// A ledger owning the server and recording `root` as create-time evidence.
@@ -229,6 +230,7 @@ async fn a_tag_reconciled_replacement_root_stays_unproven(
     let replies = vec![
         Reply::new(200, format!(r#"{{"servers":[{server}]}}"#)),
         Reply::new(200, NO_SERVERS),
+        server_read("srv-1"),
     ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
@@ -256,10 +258,99 @@ async fn a_tag_reconciled_replacement_root_stays_unproven(
         "a tag-only listing cannot prove slot zero was created by this run"
     );
     assert!(
+        failure.residual.iter().any(|residual| {
+            residual.resource.id() == "srv-1"
+                && residual.resource.zone() == "zone"
+                && residual
+                    .cause
+                    .contains("retained while the create-time root volume is unproven")
+        }),
+        "the blocked server must be named with its zone: {failure:?}"
+    );
+    assert!(
         !requests
             .iter()
             .any(|request| request.starts_with("DELETE ")),
         "the server and replacement must stay while the root is unproven: {requests:?}"
+    );
+    Ok(())
+}
+
+/// Scenario: a server is retained because its create-time root is unproven.
+///
+/// Invariant: cleanup powers the retained server off without deleting it, and
+/// names the server identifier and zone as residual so an operator can act.
+#[rstest]
+#[tokio::test]
+async fn an_unproven_root_powers_off_a_running_retained_server(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = ResourceLedger::in_memory(AllocationScope::new("zone", "proj"));
+    ledger
+        .record(ResourceRef::server("srv-1", "zone"), Disposition::Owned)
+        .expect("the in-memory ledger records the server");
+    ledger
+        .mark_root_unproven()
+        .expect("the in-memory ledger records the marker");
+    let running = Reply::new(
+        200,
+        serde_json::json!({
+            "server": {
+                "id": "srv-1",
+                "zone": "zone",
+                "project": "proj",
+                "state": "running",
+                "allowed_actions": ["poweroff"]
+            }
+        })
+        .to_string(),
+    );
+    let stopped = Reply::new(
+        200,
+        serde_json::json!({
+            "server": {
+                "id": "srv-1",
+                "zone": "zone",
+                "project": "proj",
+                "state": "stopped"
+            }
+        })
+        .to_string(),
+    );
+    let replies = vec![running, Reply::new(200, "{}"), stopped];
+
+    let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
+    let failure = result.expect_err("an unproven root still blocks deletion");
+
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    let [first, second, third] = requests.as_slice() else {
+        panic!("the cleanup must issue exactly three requests: {requests:?}");
+    };
+    assert!(first.starts_with("GET "), "{first:?}");
+    assert!(
+        second.starts_with("POST /instance/v1/zones/zone/servers/srv-1/action "),
+        "the retained running server must be powered off: {second:?}"
+    );
+    assert!(
+        second.contains(r#""action":"poweroff""#) || second.contains(r#""action": "poweroff""#),
+        "the action must request poweroff: {second:?}"
+    );
+    assert!(third.starts_with("GET "), "{third:?}");
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.starts_with("DELETE ")),
+        "powering off must not delete the retained server: {requests:?}"
+    );
+    assert!(
+        failure.residual.iter().any(|residual| {
+            residual.resource.id() == "srv-1"
+                && residual.resource.zone() == "zone"
+                && residual
+                    .cause
+                    .contains("retained while the create-time root volume is unproven")
+        }),
+        "the blocked server must be named with its zone: {failure:?}"
     );
     Ok(())
 }

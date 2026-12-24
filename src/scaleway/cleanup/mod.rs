@@ -176,7 +176,10 @@ async fn clean_owned_servers<P: CleanupProvider>(
 ) {
     for server in owned_ids(ledger, ResourceKind::Server) {
         if !root_resolved {
-            acc.block(server.clone());
+            acc.block(
+                server.clone(),
+                "the server is retained while the create-time root volume is unproven",
+            );
         }
         clean_owned_server(provider, &server, ledger, acc).await;
     }

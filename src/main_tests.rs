@@ -262,3 +262,38 @@ fn write_error_writes_cli_error() {
         "rendered: {rendered}"
     );
 }
+
+/// `--resolve-unproven-root` tags are validated before the recovery command
+/// opens any journal.
+#[test]
+fn parse_unproven_root_resolutions_validates_allocation_tags() {
+    let raw = vec![(
+        String::from("mriya-alloc-abc"),
+        super::cli::UnprovenRootResolution::RootId(String::from("vol-root")),
+    )];
+
+    let parsed = parse_unproven_root_resolutions(&raw).expect("a prefixed tag is valid");
+
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(
+        parsed.first().map(|(tag, _)| tag.as_str()),
+        Some("mriya-alloc-abc")
+    );
+
+    let invalid = vec![(
+        String::from("not-a-tag"),
+        super::cli::UnprovenRootResolution::Removed,
+    )];
+    let error = parse_unproven_root_resolutions(&invalid)
+        .expect_err("a tag without the allocation prefix must be refused");
+    assert!(
+        matches!(
+            error,
+            CliError::InvalidOverride {
+                field: "--resolve-unproven-root",
+                ..
+            }
+        ),
+        "{error}"
+    );
+}

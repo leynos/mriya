@@ -70,6 +70,8 @@ pub(crate) struct RecoverInputs<'a, E: mockable::Env, W: Write> {
     pub(crate) cancellation: &'a Cancellation,
     /// Whether to replay journals whose owning process could not be identified.
     pub(crate) force: bool,
+    /// Explicit operator resolutions for journals whose root is unproven.
+    pub(crate) root_resolutions: &'a [(mriya::AllocationTag, crate::cli::UnprovenRootResolution)],
     /// Writer that receives the recovery report.
     pub(crate) stdout: &'a mut W,
 }
@@ -93,8 +95,15 @@ pub(crate) async fn recover_command<E: mockable::Env, W: Write>(
         load_config,
         cancellation,
         force,
+        root_resolutions,
         stdout,
     } = inputs;
+    super::root_resolution::validate_unique(root_resolutions).map_err(|message| {
+        CliError::InvalidOverride {
+            field: "--resolve-unproven-root",
+            message,
+        }
+    })?;
     let store = JournalStore::from_env(env).map_err(|error| CliError::Config(error.to_string()))?;
     let paths = recovery_paths(&store)?;
     if paths.is_empty() {
@@ -113,6 +122,7 @@ pub(crate) async fn recover_command<E: mockable::Env, W: Write>(
         configured: configured.as_deref(),
         force,
         identity: &AmbientIdentity,
+        root_resolutions,
     };
     replay_journals(&recovery, &paths, cancellation, stdout).await
 }

@@ -25,6 +25,7 @@ mod durable;
 mod policy;
 mod properties;
 mod record;
+mod root_resolution;
 mod transition_properties;
 mod transitions;
 mod types;

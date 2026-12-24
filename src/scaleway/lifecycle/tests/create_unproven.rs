@@ -30,7 +30,7 @@ use super::{
         run_create_with_ledger,
         truncated_create_response,
     },
-    create_flow_recovery::{empty_server_page, tagged_server_page},
+    create_flow_recovery::{empty_server_page, server_read, tagged_server_page},
     create_root_cancel::SnapshotSink,
     http_stub::{Reply, RequestObserver, StubApi, server_read_with_root},
 };
@@ -93,6 +93,7 @@ async fn an_unproven_root_blocks_immediate_cleanup_for_both_refreshed_maps(
     let cleanup_replies = vec![
         tagged_server_page(&tag, "srv-truncated"),
         empty_server_page(),
+        server_read("srv-truncated"),
     ];
     let (cleaned, cleanup_requests) =
         cleanup_with(backend_fixture, &ledger, cleanup_replies).await?;
@@ -131,7 +132,7 @@ async fn cancelling_the_unproven_root_read_keeps_the_marker_durable(
         Arc::clone(&sink) as Arc<dyn LedgerSink>,
     );
     let cleanup_backend = backend_fixture.clone();
-    let (observer, server_read) = signal_on_server_read();
+    let (observer, server_read_signal) = signal_on_server_read();
     let replies = vec![
         catalogue_reply(),
         image_page(),
@@ -146,7 +147,7 @@ async fn cancelling_the_unproven_root_read_keeps_the_marker_durable(
     let create_request = request();
     let mut create = Box::pin(backend.create(&create_request, &ledger));
     tokio::select! {
-        ready = server_read => {
+        ready = server_read_signal => {
             ready.context("the server-read observer ended without a request")?;
         }
         result = &mut create => {
@@ -169,7 +170,9 @@ async fn cancelling_the_unproven_root_read_keeps_the_marker_durable(
     );
     let replayed = ResourceLedger::in_memory(snapshot.scope.clone());
     replayed.restore_snapshot(snapshot)?;
-    let (cleaned, cleanup_requests) = cleanup_with(cleanup_backend, &replayed, Vec::new()).await?;
+    let cleanup_replies = vec![server_read("srv-truncated")];
+    let (cleaned, cleanup_requests) =
+        cleanup_with(cleanup_backend, &replayed, cleanup_replies).await?;
     assert_unproven_replay_blocked(cleaned, &cleanup_requests, &replayed);
     Ok(())
 }
@@ -201,6 +204,16 @@ fn assert_unproven_cleanup_failure(
             .iter()
             .any(|cause| cause.contains("server create outcome unresolved")),
         "tag reconciliation must settle the pending marker: {failure:?}"
+    );
+    assert!(
+        failure.residual.iter().any(|residual| {
+            residual.resource.id() == "srv-truncated"
+                && residual.resource.zone() == REQUEST_ZONE
+                && residual
+                    .cause
+                    .contains("retained while the create-time root volume is unproven")
+        }),
+        "the blocked server must be named with its zone: {failure:?}"
     );
     assert!(
         !requests
@@ -239,27 +252,40 @@ fn assert_cleanup_blocked(
     assert_unproven_cleanup_failure(cleaned, requests);
     assert_eq!(
         requests.len(),
-        2,
-        "only the tag reconciliation listing runs: {requests:?}"
+        3,
+        "tag reconciliation and the retained-server read run: {requests:?}"
+    );
+    assert!(
+        requests
+            .get(2)
+            .is_some_and(|request| request.starts_with("GET ")),
+        "the retained server is read before it can be powered off: {requests:?}"
     );
     assert_unproven_ledger_state(ledger);
 }
 
 /// Asserts cleanup of a cancelled create failed on the unproven root without
-/// asking the provider for anything.
+/// deleting the retained server.
 ///
 /// The durable snapshot already records the server, so tag reconciliation
 /// settles the pending marker locally; the unproven marker then blocks server
-/// deletion before any teardown read.
+/// deletion and only reads the server to power it off.
 fn assert_unproven_replay_blocked(
     cleaned: Result<crate::cleanup::CleanupReport, crate::cleanup::CleanupFailure>,
     requests: &[String],
     ledger: &ResourceLedger,
 ) {
     assert_unproven_cleanup_failure(cleaned, requests);
+    assert_eq!(
+        requests.len(),
+        1,
+        "only the retained-server read runs: {requests:?}"
+    );
     assert!(
-        requests.is_empty(),
-        "the recorded server must not trigger a provider read: {requests:?}"
+        requests
+            .first()
+            .is_some_and(|request| request.starts_with("GET ")),
+        "{requests:?}"
     );
     assert_unproven_ledger_state(ledger);
 }
@@ -313,6 +339,7 @@ async fn a_replayed_unproven_root_journal_blocks_recovery_cleanup(
     let cleanup_replies = vec![
         tagged_server_page(&tag, "srv-truncated"),
         empty_server_page(),
+        server_read("srv-truncated"),
     ];
     let (cleaned, cleanup_requests) =
         cleanup_with(backend_fixture, &replayed, cleanup_replies).await?;

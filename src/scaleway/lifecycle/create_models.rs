@@ -52,9 +52,16 @@ pub(in crate::scaleway) struct CreatedServer {
     /// Actions the provider currently permits.
     #[serde(default, deserialize_with = "super::null_as_default")]
     pub(in crate::scaleway) allowed_actions: Vec<String>,
-    /// Public IPv4 address, if one was allocated.
+    /// Legacy single public IPv4 address, if one was reported.
     #[serde(default)]
     pub(in crate::scaleway) public_ip: Option<CreatedPublicIp>,
+    /// Public IPv4 addresses reported as a list.
+    ///
+    /// Providers can report an address only in this list, so recording only
+    /// the legacy field would lose the identifier cleanup needs to release a
+    /// surviving address.
+    #[serde(default, deserialize_with = "super::null_as_default")]
+    pub(in crate::scaleway) public_ips: Vec<CreatedPublicIp>,
     /// Attached volumes keyed by index, absent when the provider sent no
     /// `volumes` object.
     ///
@@ -218,6 +225,32 @@ impl CreatedServer {
             return None;
         }
         Some(volume)
+    }
+
+    /// Returns every distinct reported public address with a non-blank ID.
+    ///
+    /// The list field is consulted before the legacy single field, matching
+    /// [`super::models::ServerModel::ip_allocations`], and a repeated
+    /// identifier is reported once. A missing identifier cannot name an
+    /// allocation cleanup could release, so it is skipped.
+    ///
+    /// For example, a response carrying one legacy address and one list
+    /// address yields both, while a blank list entry is omitted.
+    #[must_use]
+    pub(in crate::scaleway) fn reported_public_ips(&self) -> Vec<&CreatedPublicIp> {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut allocations = Vec::new();
+        for ip in self.public_ips.iter().chain(self.public_ip.iter()) {
+            let Some(id) = ip.id.as_deref().filter(|id| !id.trim().is_empty()) else {
+                continue;
+            };
+            if seen.contains(&id) {
+                continue;
+            }
+            seen.push(id);
+            allocations.push(ip);
+        }
+        allocations
     }
 
     /// Builds the snapshot `power_on_if_needed` consumes.

@@ -538,25 +538,25 @@ distinct boundary, and each publishes only what its parent needs:
   `finish_interrupted_create_response` for a success response whose body read
   failed part-way. When an unreadable body yields a usable identifier, both
   emit one uncertain allocation and record the recovered server, plus any root
-  volume and public address the response reports, durably through
-  `persist_recovered_server` before rollback. When the recovered response
-  reported a usable root volume, that identifier is stored as create-time
-  evidence; otherwise the server and the unproven-root marker are written in
-  the same durable snapshot before any teardown read awaits, so a cancellation
-  cannot leave the server recorded without that protection. Only the create
-  response itself supplies create-time root evidence: if it reported no usable
-  root volume, a refreshed teardown attachment map, including an empty map or a
-  replacement volume in slot zero, is not treated as that evidence.
-  `recovered_root.rs` reads the server through the identity- and scope-checked
-  teardown endpoint only to confirm its route and then keeps the allocation
-  unresolved: the server stays recorded and no DELETE is sent. That marker
-  survives into immediate cleanup and `mriya recover` replay, so
-  `cleanup/root_evidence.rs` keeps owned servers undeleted while the
-  create-time root remains unproven. A proven create-time root is deleted and
-  followed by an identity-checked `server_presence` read: a confirmed absence
-  returns `UnreadableCreateResponse` with the decoding failure as its source,
-  while a recording or verification that cannot settle the outcome marks the
-  ledger unknown and returns `AllocationOutcomeUnknown`.
+  volume and every public address the response reports in either its singular
+  or list field, durably through `persist_recovered_server` before rollback.
+  When the recovered response reported a usable root volume, that identifier is
+  stored as create-time evidence; otherwise the server and the unproven-root
+  marker are written in the same durable snapshot before any teardown read
+  awaits, so a cancellation cannot leave the server recorded without that
+  protection. Only the create response itself supplies create-time root
+  evidence: if it reported no usable root volume, a refreshed teardown
+  attachment map, including an empty map or a replacement volume in slot zero,
+  is not treated as that evidence. `recovered_root.rs` reads the server through
+  the identity- and scope-checked teardown endpoint only to confirm its route
+  and then keeps the allocation unresolved: the server stays recorded and no
+  DELETE is sent. That marker survives into immediate cleanup and
+  `mriya recover` replay, so `cleanup/root_evidence.rs` keeps owned servers
+  undeleted while the create-time root remains unproven. A proven create-time
+  root is deleted and followed by an identity-checked `server_presence` read: a
+  confirmed absence returns `UnreadableCreateResponse` with the decoding
+  failure as its source, while a recording or verification that cannot settle
+  the outcome marks the ledger unknown and returns `AllocationOutcomeUnknown`.
 
 - `null_as_default` in `src/scaleway/lifecycle/mod.rs` is the shared serde
   helper that reads a missing or null field as its default. It is used only for
@@ -571,8 +571,10 @@ distinct boundary, and each publishes only what its parent needs:
 
 - `src/scaleway/lifecycle/volume_detach.rs` decodes only index `"0"`. An
   absent entry returns `VolumeNotFound`; a malformed one returns
-  `BootVolumeInvalid` with the decoding reason. Both stop before the PATCH, so
-  an unexpected shape cannot clear every index or be misreported as absence.
+  `BootVolumeInvalid` with the decoding reason. Both the initial read and the
+  read-back must match the expected server identifier, zone, and project, and
+  the read-back rejects a blank attachment identifier as well as a volume still
+  attached. Every rejection stops before any server delete.
 
 - `CreatedServer` in `src/scaleway/lifecycle/create.rs` holds `volumes` as raw
   `serde_json::Value` entries. `boot_volume()` selects the first entry with
@@ -654,22 +656,24 @@ distinct boundary, and each publishes only what its parent needs:
   `cleanup(&ledger)` removes every owned resource and verifies each absence,
   confirms every retained and borrowed volume is present and detached, and
   returns a `CleanupReport` or a `CleanupFailure`; repeated cleanup counts an
-  already-absent resource as success, and a provider denial is always a failure.
-  `preflight` and `wait_for_ready` are the other required methods, and
-  `destroy` is the narrow teardown for a caller that holds only a handle and
-  attached no persistent storage; a workflow that recorded its allocations must
-  use `cleanup` instead, because deleting a server through the provider also
-  deletes the volumes attached to it. The split keeps each file reviewable
-  without changing the public surface, which re-exports both through `backend`
-  and the crate root.
+  already-absent resource as success, and a provider denial is always a
+  failure. A blocked server is recorded as residual with its identifier and
+  zone, and cleanup still powers it off without deleting it. `preflight` and
+  `wait_for_ready` are the other required methods, and `destroy` is the narrow
+  teardown for a caller that holds only a handle and attached no persistent
+  storage; a workflow that recorded its allocations must use `cleanup` instead,
+  because deleting a server through the provider also deletes the volumes
+  attached to it. The split keeps each file reviewable without changing the
+  public surface, which re-exports both through `backend` and the crate root.
 
 - `src/scaleway/cleanup/mod.rs` and `src/scaleway/cleanup/reconcile.rs` own
   ownership-aware teardown and interrupted-create reconciliation.
   `cleanup/mod.rs` powers each owned server off, detaches preserved volumes,
-  deletes the owned resources, and verifies each absence;
-  `cleanup/reconcile.rs` finds a server or volume whose create response was
-  lost, records it before acting, and keeps the pending marker until every
-  recovered resource is durable.
+  deletes the owned resources, and verifies each absence; a server blocked by
+  an unproven root is recorded as residual with its identifier and zone and is
+  still powered off without deletion. `cleanup/reconcile.rs` finds a server or
+  volume whose create response was lost, records it before acting, and keeps
+  the pending marker until every recovered resource is durable.
 
 - `src/sync/types/destination.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
@@ -901,7 +905,11 @@ distinct boundary, and each publishes only what its parent needs:
   reporting a primary failure — uses the matching `*_tolerant` variant, which
   keeps the in-memory entry and collects the failure as a warning. `LedgerSink`
   is the durable port, and `RecoveryJournal` in `src/recovery/store.rs` is the
-  file-backed adapter.
+  file-backed adapter. `ledger/root_resolution.rs` owns the two explicit exits
+  for an unproven create-time root: `resolve_unproven_root` records
+  operator-verified root evidence, and `settle_unproven_root_removed` records
+  that the root was removed without inventing an identifier. Both persist the
+  cleared `root_unproven` and `outcome_unknown` flags in one snapshot.
 
 - `src/recovery/` is a public module, re-exported from the crate root, and owns
   the journal format and the concurrency around it. `JournalStore` resolves the
@@ -957,7 +965,9 @@ distinct boundary, and each publishes only what its parent needs:
   `mockable::DefaultEnv`, `ScalewayConfig::load_without_cli_args` and
   `io::stdout()`. The configuration reader is a fresh load behind a function
   pointer, so settlement sees a cache the operator recorded while cleanup ran
-  rather than a value captured at command start.
+  rather than a value captured at command start. Its `root_resolution` module
+  validates that each `--resolve-unproven-root` tag appears at most once and
+  applies the matching resolution inside the claimed replay before cleanup.
 
 - `src/scaleway/cleanup_volumes.rs` deletes owned volumes and protects the
   cache. Its `VolumeProtection` port supplies the configuration guard and the
@@ -1124,14 +1134,15 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/scaleway/lifecycle/records/` owns recording provider allocations and
   classifying unrecorded attachments. Its `persist.rs` submodule writes a
   create-time allocation in two phases with no provider calls. The first write,
-  `persist_created_server`, durably records the server, its public address, and
-  the create-reported root identifier before any storage-family lookup awaits,
-  so a cancellation or failed lookup cannot discard the original root evidence.
-  For an unreadable create response, `persist_recovered_server` records the
-  server, address, and any usable root identifier; when none was reported, it
-  writes the server and the unproven-root marker in one snapshot through
-  `record_unproven_creation_durable` before the teardown read awaits. The
-  second write, `record_created_root`, records the resolved root under its
+  `persist_created_server`, durably records the server, every public address
+  the response reports in either its singular or list field, and the
+  create-reported root identifier before any storage-family lookup awaits, so a
+  cancellation or failed lookup cannot discard the original root evidence. For
+  an unreadable create response, `persist_recovered_server` records the server,
+  every reported address, and any usable root identifier; when none was
+  reported, it writes the server and the unproven-root marker in one snapshot
+  through `record_unproven_creation_durable` before the teardown read awaits.
+  The second write, `record_created_root`, records the resolved root under its
   family or leaves it unresolved; an unresolved root keeps its identifier
   durable, returns `RecordCreateError::UnresolvedRootFamily`, and leaves the
   allocation unknown so cleanup and journal replay cannot settle while its

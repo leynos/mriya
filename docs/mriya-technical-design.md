@@ -270,43 +270,51 @@ provisioning) that will guide subsequent optimizations.
   `ScalewayInstance` drops the `boot` flag on volume entries, which is the
   field that identifies the root volume, so it cannot answer the question
   capture asks.
-- Record the server, its routed address, and the root identifier the create
-  response reported in the run's ownership ledger as soon as the create
-  response names them, before any storage-family lookup awaits and before
-  user-data, attachment, or power-on can fail. Only a body decoded from the
-  create response supplies create-time root evidence. If a decoded success
-  response reports no usable root, or records a server without a reported root
-  identifier, the server and the unproven-root marker are written in one
-  durable snapshot and the create fails with an unknown allocation outcome; a
-  later attachment map, whether empty or naming a replacement volume, is not
-  create-time evidence. The root's resolved family is recorded in a second
-  durable write; if the lookup is cancelled or fails, the original identifier
-  stays durable and the allocation remains unresolved, so cleanup and journal
-  replay keep the original evidence and do not settle while its removal is
-  unverified. A server recovered by tag reconciliation or a later re-read is a
-  later observation: it may record its server and addresses, but not a
-  slot-zero volume or a replacement root identifier; with no already-recorded
-  reported root identifier, it is marked unproven in the same snapshot. The
-  original `reported_root_id` is preserved against later observations. Before
-  deleting any owned server, cleanup resolves and verifies that reported root
-  through identity- and scope-checked presence reads of both volume APIs even
-  when the server no longer reports it. A Block Storage GET 404 is never
-  treated as proof of the Instances family; two confirmed absences settle
-  without a family guess, overlapping representations must agree, and either
-  failed read keeps the allocation unknown and leaves the server undeleted. A
-  post-POST failure then returns the original error, and the run's single
-  top-level exit cleans up from the ledger through the shared provisioned
-  scope; nothing deletes a server from inside the create path except two
-  guarded rollbacks: the user-data failure, which runs while nothing persistent
-  is attached, and the recovered identifier from an unreadable create, which
-  records the server first and verifies its absence only when the create
-  response itself reported its root volume. An unreadable create with no usable
-  create-time root, a decoded response that omitted its root, and a
-  tag-reconciled server with no recorded root all write the server and the
-  unproven-root marker into one durable ledger snapshot before any teardown
-  read awaits, leaving the allocation unresolved instead of deleting the only
-  route to it; immediate cleanup and `mriya recover` replay both keep the
-  server undeleted while that marker is set.
+- Record the server, every public address the create response reports in
+  either its singular or list field, and the root identifier it reported in the
+  run's ownership ledger as soon as the create response names them, before any
+  storage-family lookup awaits and before user-data, attachment, or power-on
+  can fail. Only a body decoded from the create response supplies create-time
+  root evidence. If a decoded success response reports no usable root, or
+  records a server without a reported root identifier, the server and the
+  unproven-root marker are written in one durable snapshot and the create fails
+  with an unknown allocation outcome; a later attachment map, whether empty or
+  naming a replacement volume, is not create-time evidence. The root's resolved
+  family is recorded in a second durable write; if the lookup is cancelled or
+  fails, the original identifier stays durable and the allocation remains
+  unresolved, so cleanup and journal replay keep the original evidence and do
+  not settle while its removal is unverified. A server recovered by tag
+  reconciliation or a later re-read is a later observation: it may record its
+  server and addresses, but not a slot-zero volume or a replacement root
+  identifier; with no already-recorded reported root identifier, it is marked
+  unproven in the same snapshot. The original `reported_root_id` is preserved
+  against later observations. Before deleting any owned server, cleanup
+  resolves and verifies that reported root through identity- and scope-checked
+  presence reads of both volume APIs even when the server no longer reports it.
+  A Block Storage GET 404 is never treated as proof of the Instances family;
+  two confirmed absences settle without a family guess, overlapping
+  representations must agree, and either failed read keeps the allocation
+  unknown and leaves the server undeleted. A post-POST failure then returns the
+  original error, and the run's single top-level exit cleans up from the ledger
+  through the shared provisioned scope; nothing deletes a server from inside
+  the create path except two guarded rollbacks: the user-data failure, which
+  runs while nothing persistent is attached, and the recovered identifier from
+  an unreadable create, which records the server first and verifies its absence
+  only when the create response itself reported its root volume. An unreadable
+  create with no usable create-time root, a decoded response that omitted its
+  root, and a tag-reconciled server with no recorded root all write the server
+  and the unproven-root marker into one durable ledger snapshot before any
+  teardown read awaits, leaving the allocation unresolved instead of deleting
+  the only route to it; immediate cleanup and `mriya recover` replay both keep
+  the server undeleted while that marker is set, power a retained server off
+  without deleting it, and report its identifier and zone as residual. An
+  operator may resolve the guard with
+  `mriya recover --resolve-unproven-root TAG=VOLUME_ID|TAG=removed`: the first
+  form records operator-verified root evidence for identity-checked resolution,
+  while the second records that the unproven root was removed and still treats
+  every unrecorded attachment as borrowed. Both clear the marker and the
+  unknown-outcome flag in one durable snapshot without inferring ownership from
+  a replacement volume in slot `"0"`.
 - A cache volume is recorded as retained before its attach PATCH, and the
   ledger durably marks the attachment uncertain before the PATCH is sent. An
   attachment failure is classified by HTTP status: a 4xx response is a
@@ -601,17 +609,20 @@ sequenceDiagram
   occupying slot `"0"` in a later listing is borrowed and preserved, and a
   server recovered by tag reconciliation without a reported root keeps the
   unproven-root marker so cleanup retains the server rather than settling an
-  unaccounted root. A memory-only cache attachment, IP, or volume record is
-  re-planned and persisted before any server delete, including on cleanup
-  retries. A create whose response is lost is reconciled by its allocation tag,
-  and a journal left by a crash or an interrupted cleanup is replayed by
-  `mriya recover`. A current recovery publishes a migration fence at the legacy
-  claim path and migrates a replayable version-1 journal to version 2 before
-  granting its claim, so an older reclaimer cannot load or replay the journal
-  alongside it. Replayable covers an exited owner and a forced ownerless or
-  unidentified-owner journal, since the older build also accepts `--force`; a
-  live owner is never migrated. The live inventory scenarios compare provider
-  listings around a run but have no recorded executed result.
+  unaccounted root; a retained server is powered off and reported as residual
+  with its identifier and zone until an operator supplies
+  `--resolve-unproven-root TAG=VOLUME_ID|TAG=removed`. A memory-only cache
+  attachment, IP, or volume record is re-planned and persisted before any
+  server delete, including on cleanup retries. A create whose response is lost
+  is reconciled by its allocation tag, and a journal left by a crash or an
+  interrupted cleanup is replayed by `mriya recover`. A current recovery
+  publishes a migration fence at the legacy claim path and migrates a
+  replayable version-1 journal to version 2 before granting its claim, so an
+  older reclaimer cannot load or replay the journal alongside it. Replayable
+  covers an exited owner and a forced ownerless or unidentified-owner journal,
+  since the older build also accepts `--force`; a live owner is never migrated.
+  The live inventory scenarios compare provider listings around a run but have
+  no recorded executed result.
 - **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
   shared by run and init. `RunError::Mount { message, source }` reports a mount
   invocation failure, and `RunError::Teardown { completed, source, warnings }`

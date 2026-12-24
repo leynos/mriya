@@ -164,6 +164,7 @@ async fn a_repeated_cancellation_interrupts_cleanup_and_keeps_the_journal() {
         configured: None,
         force: true,
         identity: &mriya::recovery::AmbientIdentity,
+        root_resolutions: &[],
     };
     let mut output = Vec::new();
 
@@ -206,6 +207,7 @@ async fn a_live_owner_is_skipped_and_the_journal_remains() {
         configured: None,
         force: false,
         identity: &mriya::recovery::AmbientIdentity,
+        root_resolutions: &[],
     };
     let mut output = Vec::new();
 

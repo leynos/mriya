@@ -27,7 +27,11 @@ use crate::{
 #[derive(Debug)]
 pub(in crate::scaleway) enum DecodedCreate {
     /// The body decoded into a server.
-    Server(CreatedServer),
+    ///
+    /// Boxed because the body model is much larger than the unreadable
+    /// variant's identifier and message, and every caller immediately boxes or
+    /// moves the decode result.
+    Server(Box<CreatedServer>),
     /// The body did not decode; an identifier may still be recoverable.
     Unreadable {
         /// Identifier read from the raw body, when one could be found and used.
@@ -57,7 +61,7 @@ pub(in crate::scaleway) fn decode_created_server(body: &[u8]) -> DecodedCreate {
     match serde_json::from_slice::<CreateServerResponse>(body) {
         Ok(mut parsed) => {
             parsed.server.from_create_response = true;
-            DecodedCreate::Server(parsed.server)
+            DecodedCreate::Server(Box::new(parsed.server))
         }
         Err(error) => DecodedCreate::Unreadable {
             id: created_server_id(body),
@@ -96,6 +100,7 @@ fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
         state: String::new(),
         allowed_actions: Vec::new(),
         public_ip: None,
+        public_ips: Vec::new(),
         volumes: None,
         from_create_response: true,
     };
@@ -118,6 +123,10 @@ fn recovered_server(body: &[u8], id: &str) -> CreatedServer {
         public_ip: server
             .get("public_ip")
             .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
+        public_ips: server
+            .get("public_ips")
+            .and_then(|raw| serde_json::from_value(raw.clone()).ok())
+            .unwrap_or_default(),
         volumes: server
             .get("volumes")
             .and_then(|raw| serde_json::from_value(raw.clone()).ok()),
@@ -327,7 +336,7 @@ impl ScalewayBackend {
                 )
                 .await
             }
-            DecodedCreate::Server(server) => Ok(server),
+            DecodedCreate::Server(server) => Ok(*server),
             DecodedCreate::Unreadable {
                 id: Some(id),
                 message,

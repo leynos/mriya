@@ -271,3 +271,51 @@ fn a_tag_recovered_server_marks_the_create_unproven_and_is_rejected() {
             && ledger.find(ResourceKind::BlockVolume, "vol-root").is_none()
     );
 }
+
+#[test]
+fn the_first_phase_records_every_reported_ip_from_both_fields() {
+    let ledger = ledger();
+    let mut server: CreatedServer = serde_json::from_value(serde_json::json!({
+        "id": "srv-1",
+        "state": "stopped",
+        "public_ip": {"id": "ip-legacy", "address": "10.0.0.1", "dynamic": true},
+        "public_ips": [
+            {"id": "ip-list", "address": "10.0.0.2", "dynamic": true},
+            {"id": "ip-static", "address": "10.0.0.3", "dynamic": false},
+            {"id": "ip-legacy", "address": "10.0.0.1", "dynamic": true},
+            {"id": "  ", "address": "10.0.0.4", "dynamic": true}
+        ],
+        "volumes": {
+            "0": {"id": "vol-root", "volume_type": "l_ssd", "boot": true}
+        }
+    }))
+    .expect("the created-server fixture should decode");
+    server.from_create_response = true;
+
+    persist_server(&server, &ledger);
+
+    assert_eq!(ledger.entries_of(ResourceKind::PublicIp).len(), 3);
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-legacy")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned)
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-list")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned)
+    );
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-static")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Borrowed),
+        "a static address keeps the classification the unrecorded path uses"
+    );
+    assert!(
+        ledger.find(ResourceKind::PublicIp, "  ").is_none(),
+        "a blank identifier cannot name an allocation cleanup could release"
+    );
+}

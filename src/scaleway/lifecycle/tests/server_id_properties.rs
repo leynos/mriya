@@ -120,6 +120,7 @@ proptest! {
             state: String::from("stopped"),
             allowed_actions: Vec::new(),
             public_ip: None,
+            public_ips: Vec::new(),
             volumes: Some(volumes),
             from_create_response: false,
         };

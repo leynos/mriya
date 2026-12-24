@@ -81,7 +81,7 @@ async fn detach_volume_labels_an_sbs_root(
     let (result, requests) = with_stub(
         backend_fixture,
         vec![attached_sbs_instance(), patched(), detached_sbs_instance()],
-        async |backend| backend.detach_volume(&handle, "vol-cache").await,
+        async |backend| backend.detach_volume(&handle, "vol-cache", "proj").await,
     )
     .await?;
     result?;

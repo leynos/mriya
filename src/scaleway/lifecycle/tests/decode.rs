@@ -63,7 +63,7 @@ fn recorded_response() -> Value {
 fn decoded_server(body: &Value) -> Result<CreatedServer> {
     let encoded = serde_json::to_vec(body).context("the variation should encode")?;
     match decode_created_server(&encoded) {
-        DecodedCreate::Server(server) => Ok(server),
+        DecodedCreate::Server(server) => Ok(*server),
         DecodedCreate::Unreadable { message, .. } => {
             bail!("expected a decoded server, got: {message}")
         }

@@ -21,6 +21,7 @@ use super::{
         cleanup_with,
         ledger_with,
     },
+    create_flow_recovery::server_read,
     http_stub::{Reply, StubApi},
 };
 use crate::{
@@ -74,6 +75,7 @@ async fn an_unresolved_server_found_by_tag_keeps_its_root_unproven(
             format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
         ),
         Reply::new(200, NO_SERVERS),
+        server_read("srv-1"),
     ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
@@ -131,6 +133,7 @@ async fn a_recovered_server_that_cannot_be_recorded_is_not_torn_down(
             format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
         ),
         Reply::new(200, NO_SERVERS),
+        server_read("srv-1"),
     ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
@@ -178,6 +181,7 @@ async fn a_recovered_server_retry_stays_blocked_while_unwritable() -> Result<()>
                 format!(r#"{{"servers":[{}]}}"#, server_object(tag.as_str())),
             ),
             Reply::new(200, NO_SERVERS),
+            server_read("srv-1"),
         ]
     };
 

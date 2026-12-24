@@ -128,6 +128,7 @@ async fn a_forced_ownerless_journal_settles_and_exits_zero() -> Result<(), Strin
         configured: None,
         force: true,
         identity: &mriya::recovery::AmbientIdentity,
+        root_resolutions: &[],
     };
     let mut output = Vec::new();
 
@@ -162,6 +163,7 @@ async fn a_kept_ownerless_journal_exits_one() -> Result<(), String> {
         configured: None,
         force: false,
         identity: &mriya::recovery::AmbientIdentity,
+        root_resolutions: &[],
     };
     let mut output = Vec::new();
 
@@ -201,6 +203,7 @@ async fn a_signal_before_replay_exits_with_the_signal_status() -> Result<(), Str
         configured: None,
         force: true,
         identity: &mriya::recovery::AmbientIdentity,
+        root_resolutions: &[],
     };
     let (handle, cancellation) = mriya::CancelHandle::channel(no_termination);
     handle.cancel(Signal::Terminate);

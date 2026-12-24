@@ -80,6 +80,68 @@ pub(crate) struct RecoverCommand {
     /// is kept unless this flag asserts that no run owns it.
     #[arg(long)]
     pub(crate) force: bool,
+    /// Explicitly resolve a journal whose create-time root is unproven.
+    ///
+    /// Repeat for several journals. `TAG=VOLUME_ID` records an
+    /// operator-verified root volume identifier; `TAG=removed` clears the
+    /// marker after the operator confirms the unproven root and its server
+    /// were removed. Without either, recovery leaves the server retained.
+    #[arg(
+        long = "resolve-unproven-root",
+        value_name = "TAG=VALUE",
+        value_parser = parse_unproven_root_resolution
+    )]
+    pub(crate) resolve_unproven_root: Vec<(String, UnprovenRootResolution)>,
+}
+
+/// Explicit operator resolution for one unproven-root journal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum UnprovenRootResolution {
+    /// Root volume identifier the operator verified as the create-time root.
+    RootId(String),
+    /// The operator confirmed the unproven root and its server were removed.
+    Removed,
+}
+
+impl UnprovenRootResolution {
+    /// Parses `TAG=VOLUME_ID` or `TAG=removed`.
+    ///
+    /// The tag stays text here because this module is also compiled into the
+    /// build script that renders the man page, which cannot depend on the
+    /// crate. The command entry point validates it as an allocation tag before
+    /// any journal is opened.
+    fn parse(argument: &str) -> Result<(String, Self), String> {
+        let Some((tag_text, raw_value)) = argument.split_once('=') else {
+            return Err(format!(
+                "expected TAG=VOLUME_ID or TAG=removed, got {argument}"
+            ));
+        };
+        let tag = tag_text.trim();
+        if tag.is_empty() {
+            return Err(String::from(
+                "the resolution must name an allocation tag before `=`",
+            ));
+        }
+        let value = raw_value.trim();
+        if value.is_empty() {
+            return Err(format!(
+                "the resolution for {tag} must name a volume identifier or `removed`"
+            ));
+        }
+        let resolution = if value == "removed" {
+            Self::Removed
+        } else {
+            Self::RootId(value.to_owned())
+        };
+        Ok((tag.to_owned(), resolution))
+    }
+}
+
+/// Clap value parser for `--resolve-unproven-root`.
+fn parse_unproven_root_resolution(
+    argument: &str,
+) -> Result<(String, UnprovenRootResolution), String> {
+    UnprovenRootResolution::parse(argument)
 }
 
 #[cfg(test)]
@@ -87,6 +149,7 @@ mod tests {
     //! Parser tests for the handwritten `run` and `init` commands.
 
     use clap::error::ErrorKind;
+    use rstest::rstest;
 
     use super::*;
 
@@ -158,6 +221,50 @@ mod tests {
             panic!("expected the recover subcommand");
         };
         assert!(!command.force);
+    }
+
+    /// Recovery accepts repeated unproven-root resolutions as text values.
+    #[test]
+    fn recover_accepts_unproven_root_resolutions() {
+        let cli = Cli::try_parse_from([
+            "mriya",
+            "recover",
+            "--resolve-unproven-root",
+            "mriya-alloc-abc=vol-root",
+            "--resolve-unproven-root",
+            "mriya-alloc-def=removed",
+        ])
+        .expect("recover resolutions should parse");
+        let Cli::Recover(command) = cli else {
+            panic!("expected the recover subcommand");
+        };
+
+        assert_eq!(
+            command.resolve_unproven_root,
+            vec![
+                (
+                    String::from("mriya-alloc-abc"),
+                    UnprovenRootResolution::RootId(String::from("vol-root")),
+                ),
+                (
+                    String::from("mriya-alloc-def"),
+                    UnprovenRootResolution::Removed,
+                ),
+            ]
+        );
+    }
+
+    /// A malformed resolution is rejected before the command runs.
+    #[rstest]
+    #[case::missing_separator("mriya-alloc-abc")]
+    #[case::missing_tag("=vol-root")]
+    #[case::missing_value("mriya-alloc-abc=")]
+    #[case::blank_value("mriya-alloc-abc=   ")]
+    fn recover_rejects_malformed_unproven_root_resolutions(#[case] value: &str) {
+        let error = Cli::try_parse_from(["mriya", "recover", "--resolve-unproven-root", value])
+            .expect_err("a malformed resolution must be rejected");
+
+        assert_eq!(error.kind(), ErrorKind::ValueValidation);
     }
 
     /// A run without a remote command is rejected.

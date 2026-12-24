@@ -13,6 +13,7 @@ use super::{
     backend_fixture,
     base_request,
     cleanup_flow::cleanup_with,
+    create_flow_recovery::server_read,
     http_stub::{Reply, with_stub},
     instances::local_plan,
     resolved_boot,
@@ -70,7 +71,8 @@ fn server_with_replacement(id: &str) -> Reply {
 
 /// Runs cleanup for the reconciled server and checks it stays blocked.
 async fn clean_reconciled_server(ledger: &ResourceLedger) -> Result<()> {
-    let (cleaned, cleanup_requests) = cleanup_with(backend_fixture(), ledger, Vec::new()).await?;
+    let replies = vec![server_read("srv-reconciled")];
+    let (cleaned, cleanup_requests) = cleanup_with(backend_fixture(), ledger, replies).await?;
     let failure = cleaned.expect_err("an unproven root must block cleanup");
 
     assert!(
@@ -79,6 +81,16 @@ async fn clean_reconciled_server(ledger: &ResourceLedger) -> Result<()> {
             .iter()
             .any(|cause| cause.contains("create-time root volume could not be proven")),
         "{failure:?}"
+    );
+    assert!(
+        failure.residual.iter().any(|residual| {
+            residual.resource.id() == "srv-reconciled"
+                && residual.resource.zone() == "zone"
+                && residual
+                    .cause
+                    .contains("retained while the create-time root volume is unproven")
+        }),
+        "the blocked server must be named with its zone: {failure:?}"
     );
     assert!(
         !cleanup_requests

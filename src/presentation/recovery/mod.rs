@@ -31,6 +31,7 @@ pub use reasons::{
     render_claim_failure,
     render_cleanup_unverified_reason,
     render_config_unreadable_reason,
+    render_duplicate_unproven_root_resolution_reason,
     render_fence_failure,
     render_journal_open_failure,
     render_journal_read_failure,
@@ -43,6 +44,7 @@ pub use reasons::{
     render_unconfigured_reason,
     render_unknown_outcome_reason,
     render_unknown_outcome_resolution_failed_reason,
+    render_unproven_root_resolution_failed_reason,
 };
 
 use super::init::{VOLUME_ENV_VAR, VOLUME_KEY};

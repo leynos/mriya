@@ -78,6 +78,7 @@ mod unrecorded_plan;
 mod cleanup_root_evidence;
 mod cleanup_root_flow;
 mod cleanup_root_presence;
+mod cleanup_root_resolution;
 
 mod records_persist;
 

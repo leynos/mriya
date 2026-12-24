@@ -142,14 +142,13 @@ pub(super) async fn reconcile_missing_server<R: ProviderReads>(
                 // cannot name.
                 ledger.mark_outcome_unknown_tolerant();
                 let server_ref = ResourceRef::server(&server.id, &ledger.scope().zone);
-                acc.add(
-                    server_ref.clone(),
+                acc.block(
+                    server_ref,
                     format!(
                         "the recovered server {server_id} was not recorded: {error}",
                         server_id = server.id
                     ),
                 );
-                acc.block(server_ref);
             }
         }
         Ok(None) if pending => acc.add_cause(format!(

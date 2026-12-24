@@ -1017,12 +1017,12 @@ successfully is only as strong as the backend's contract that the provider
 confirmed the resource is gone.
 
 - **Owned** resources — the server, the root volume its create response
-  reported, a cache volume `init` created, and the routed public address — are
-  deleted through the API that owns each one. Each absence is confirmed by a
-  successful, identity-checked listing; a 404 answered to a delete is evidence,
-  not proof, so the listing decides. A volume later found in slot `"0"` without
-  matching create-time evidence is borrowed: it is detached and preserved, not
-  deleted.
+  reported, a cache volume `init` created, and every public address the create
+  response reports in either its singular or list field — are deleted through
+  the API that owns each one. Each absence is confirmed by a successful,
+  identity-checked listing; a 404 answered to a delete is evidence, not proof,
+  so the listing decides. A volume later found in slot `"0"` without matching
+  create-time evidence is borrowed: it is detached and preserved, not deleted.
 - **Retained** volumes — the cache volume when `run` uses one, and the new
   volume after `init` has formatted it — are confirmed present and detached.
   They are never deleted by cleanup.
@@ -1034,8 +1034,9 @@ Before deleting a server, cleanup powers it off and detaches every volume the
 ledger does not own, because the provider deletes attached volumes with the
 server. A preserved volume that cannot be detached is reported as residual, and
 the server is left in place rather than risking the data. A detach is verified
-by reading the server again; a read-back that still reports the volume keeps
-the server running, including on the failed-create path after a rejected
+by reading the server again; a read-back naming another server, zone, or
+project, carrying a blank attachment identifier, or still reporting the volume
+keeps the server running, including on the failed-create path after a rejected
 power-on. When an attach request times out or the provider answers with a 5xx
 response, Mriya may not know whether the cache reached the server. The run
 records that uncertainty in its journal; cleanup then refuses to delete the
@@ -1056,10 +1057,15 @@ usable root volume, when an unreadable create response names a server without
 create-time root evidence, or when tag reconciliation recovers a server without
 a recorded root, Mriya records the server and the unproven-root marker together
 in the journal and blocks server deletion in both cleanup and `mriya recover`,
-so the server remains as the only route to the unrecorded root. Cleanup runs on
-every resolved exit — success, a failed step, and cancellation — and a failure
-is reported with the resource identifiers that may remain, the remote command's
-status when one ran, and the journal path.
+so the server remains as the only route to the unrecorded root. Cleanup powers
+that retained server off without deleting it and reports its identifier and
+zone as residual. After an operator verifies the root or removes it,
+`--resolve-unproven-root` (described under
+[the recovery journal](#the-recovery-journal-and-mriya-recover)) records the
+resolution so cleanup can delete the owned resources and settle the journal.
+Cleanup runs on every resolved exit — success, a failed step, and cancellation
+— and a failure is reported with the resource identifiers that may remain, the
+remote command's status when one ran, and the journal path.
 
 #### Configure a retained cache volume
 
@@ -1113,6 +1119,30 @@ mriya recover --force
 
 `--force` only affects journals whose owner could not be identified; a journal
 whose recorded process is still alive is skipped regardless.
+
+#### Resolving an unproven root
+
+A journal whose create-time root could not be proven keeps its owned server
+undeleted and powers it off. Resolve that guard only after checking the
+provider's current state, by naming the journal's allocation tag and one of two
+outcomes:
+
+<!-- tested-example: resolve-unproven-root -->
+
+```bash
+mriya recover --resolve-unproven-root mriya-alloc-...=vol-root-id
+mriya recover --resolve-unproven-root mriya-alloc-...=removed
+```
+
+`TAG=VOLUME_ID` records the volume the operator verified as the create-time
+root. Recovery resolves that identifier through both volume APIs, records a
+surviving root as owned for deletion, and accepts a root confirmed absent
+without guessing its storage family. `TAG=removed` confirms that the unproven
+root was removed; recovery records no replacement identifier and continues to
+treat every unrecorded attachment as borrowed, detaching and preserving a
+volume in slot `"0"` before deleting the server. Neither form infers ownership
+from the server's current attachment map. Repeat `--resolve-unproven-root` for
+additional journals; more than one value for the same tag is rejected.
 
 Current recoveries keep their exclusive claim at `.<journal>.claim` and publish
 a migration fence at the older `.<journal>.lock` path. The fence is valid JSON

@@ -15,9 +15,11 @@ use rstest::rstest;
 
 use super::{
     backend_fixture,
+    cleanup_flow::cleanup_with,
     create_fixtures::{
         action_accepted,
         create_reply,
+        create_reply_with_public_ip_list,
         deleted,
         empty_list,
         instance_list,
@@ -26,10 +28,11 @@ use super::{
         request_with_user_data,
         resolved,
     },
-    http_stub::{request_body, request_url, with_stub},
+    http_stub::{Reply, request_body, request_url, with_stub},
 };
 use crate::{
     bench::lifecycle::{LifecycleEvent, RecordingSink},
+    ownership::{Disposition, ResourceKind, ResourceRef},
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -247,6 +250,72 @@ async fn a_failed_rollback_reports_both_errors(backend_fixture: ScalewayBackend)
             ] if resource_id == "srv-1"
         ),
         "the failed rollback must report an unverified teardown: {events:?}"
+    );
+    Ok(())
+}
+
+/// Scenario: a create reports its public address only in `public_ips`, then
+/// its user-data failure deletes the server directly.
+///
+/// Invariant: the address is durable before that delete, so a later cleanup
+/// releases a surviving owned address instead of having no identifier for it.
+#[rstest]
+#[tokio::test]
+async fn a_list_reported_public_ip_is_recorded_before_the_rollback_delete(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let ledger = super::test_ledger();
+    let replies = vec![
+        create_reply_with_public_ip_list("running", &["poweroff"])?,
+        action_accepted(),
+        instance_list("stopped"),
+        empty_list(),
+        deleted(),
+        empty_list(),
+    ];
+    let (result, _requests) = with_stub(backend_fixture.clone(), replies, async |backend| {
+        backend
+            .create_with_resolved_image(&request_with_user_data(), &resolved(), &ledger)
+            .await
+    })
+    .await?;
+    result.expect_err("a running server cannot receive user-data");
+
+    assert_eq!(
+        ledger
+            .find(ResourceKind::PublicIp, "ip-list")
+            .map(|entry| entry.disposition),
+        Some(Disposition::Owned),
+        "the list-reported address must be durable before the direct delete"
+    );
+
+    let ip = r#"{"ip":{"id":"ip-list","address":"192.0.2.10","dynamic":true}}"#;
+    let cleanup_replies = vec![
+        Reply::new(404, "gone"),
+        Reply::new(200, r#"{"servers":[]}"#),
+        Reply::new(404, "gone"),
+        Reply::new(200, r#"{"volumes":[]}"#),
+        Reply::new(200, r#"{"volumes":[]}"#),
+        Reply::new(200, ip),
+        Reply::new(204, ""),
+        Reply::new(404, "gone"),
+        Reply::new(200, r#"{"ips":[]}"#),
+    ];
+    let (cleaned, cleanup_requests) =
+        cleanup_with(backend_fixture, &ledger, cleanup_replies).await?;
+    let report = cleaned.expect("the recorded address and root are cleaned up");
+
+    assert!(
+        report
+            .removed
+            .contains(&ResourceRef::public_ip("ip-list", "zone", true)),
+        "the surviving owned address must be removed: {report:?}"
+    );
+    assert!(
+        cleanup_requests
+            .iter()
+            .any(|request| request.starts_with("DELETE /instance/v1/zones/zone/ips/ip-list")),
+        "cleanup must use the recorded list identifier: {cleanup_requests:?}"
     );
     Ok(())
 }

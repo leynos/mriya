@@ -32,6 +32,7 @@ use tempfile::TempDir;
 use super::{EffectiveVolumeId, JournalCleanup, Recovery, ReplayStep};
 
 mod engine;
+mod root_resolution;
 
 /// One scripted cleanup call.
 enum FakeOutcome {
@@ -193,6 +194,7 @@ async fn replay(
         configured: None,
         force: true,
         identity: &mriya::recovery::AmbientIdentity,
+        root_resolutions: &[],
     };
     let mut output = Vec::new();
     let step = recovery

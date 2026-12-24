@@ -87,7 +87,9 @@ fn instance_read_with_cache() -> Reply {
         200,
         serde_json::json!({
             "server": {
-                "id": "srv-1",
+                "id": "id",
+                "zone": "zone",
+                "project": "proj",
                 "state": "stopped",
                 "volumes": {
                     "0": {
@@ -114,7 +116,9 @@ fn instance_read_detached() -> Reply {
         200,
         serde_json::json!({
             "server": {
-                "id": "srv-1",
+                "id": "id",
+                "zone": "zone",
+                "project": "proj",
                 "state": "stopped",
                 "volumes": {
                     "0": {

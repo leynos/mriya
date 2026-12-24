@@ -314,7 +314,7 @@ async fn detaching_before_the_delete_preserves_the_cache() -> Result<()> {
 
     harness
         .backend
-        .detach_volume(&server_handle(), "vol-cache")
+        .detach_volume(&server_handle(), "vol-cache", "proj")
         .await
         .expect("the fake provider accepts the detach");
     harness

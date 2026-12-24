@@ -188,12 +188,17 @@ fn record_unproven_root(reason: String, ledger: &ResourceLedger) -> Result<(), R
     Err(RecordCreateError::UnprovenRoot { reason })
 }
 
-/// Builds the server and public-address entries a create response reports.
+/// Builds the server and every public-address entry a create response reports.
+///
+/// Both the list and legacy single-address fields are consulted, so an
+/// allocation reported only in the list is durable before a post-create
+/// failure can delete the server directly and leave the address behind.
 fn created_entries(server: &CreatedServer, zone: &str) -> Vec<(ResourceRef, Disposition)> {
     let mut entries = vec![(ResourceRef::server(&server.id, zone), Disposition::Owned)];
-    if let Some(ip) = server.public_ip.as_ref()
-        && let Some(id) = ip.id.as_deref()
-    {
+    for ip in server.reported_public_ips() {
+        let Some(id) = ip.id.as_deref() else {
+            continue;
+        };
         // The create requested a routed dynamic address, so a dynamic address
         // the response reports was allocated for this run. A statically
         // reported address is preserved exactly as classify_unrecorded would.

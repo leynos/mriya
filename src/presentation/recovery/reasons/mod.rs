@@ -11,11 +11,13 @@ mod settlement;
 pub use engine::{
     render_claim_failure,
     render_cleanup_unverified_reason,
+    render_duplicate_unproven_root_resolution_reason,
     render_fence_failure,
     render_journal_open_failure,
     render_journal_read_failure,
     render_journal_repersist_failure,
     render_ownerless_keep_reason,
+    render_unproven_root_resolution_failed_reason,
 };
 pub use settlement::{
     render_config_unreadable_reason,

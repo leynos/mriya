@@ -60,12 +60,16 @@ impl CleanupAccumulator {
         }
     }
 
-    /// Prevents teardown of `resource` in this cleanup run.
+    /// Prevents teardown of `resource` and reports it as a residual.
     ///
     /// A resource recovered by tag but not written to the journal must not be
     /// deleted: the delete would destroy an allocation whose identifier a
-    /// later recovery could no longer find.
-    pub(super) fn block(&mut self, resource: ResourceRef) { self.blocked.push(resource); }
+    /// later recovery could no longer find. Naming the blocked resource in the
+    /// failure gives an operator its identifier and zone to act on.
+    pub(super) fn block(&mut self, resource: ResourceRef, cause: impl Into<String>) {
+        self.failure.add(resource.clone(), cause);
+        self.blocked.push(resource);
+    }
 
     /// Reports whether `resource` teardown is blocked.
     #[must_use]

@@ -97,3 +97,31 @@ pub fn render_journal_repersist_failure(error: &LedgerPersistError) -> String {
 pub fn render_cleanup_unverified_reason() -> String {
     String::from("cleanup could not verify every resource")
 }
+
+/// Renders why an operator-supplied unproven-root resolution was refused.
+///
+/// # Parameters
+///
+/// - `detail`: persistence or validation failure detail.
+///
+/// # Returns
+///
+/// The reason clause, without a trailing newline.
+#[must_use]
+pub fn render_unproven_root_resolution_failed_reason(detail: &str) -> String {
+    format!("the unproven-root resolution could not be recorded: {detail}")
+}
+
+/// Renders why more than one resolution was supplied for the same journal.
+///
+/// # Parameters
+///
+/// - `tag`: allocation tag that appears more than once.
+///
+/// # Returns
+///
+/// The reason clause, without a trailing newline.
+#[must_use]
+pub fn render_duplicate_unproven_root_resolution_reason(tag: &str) -> String {
+    format!("more than one unproven-root resolution was supplied for {tag}")
+}

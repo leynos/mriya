@@ -192,7 +192,9 @@ impl ScalewayBackend {
             // A failed detach leaves the server running rather than trading a
             // billing instance for someone's data.
             if let Some(cache_volume_id) = request.volume_id.as_deref()
-                && let Err(detach_error) = self.detach_volume(&handle, cache_volume_id).await
+                && let Err(detach_error) = self
+                    .detach_volume(&handle, cache_volume_id, &request.project_id)
+                    .await
             {
                 let message = format!(
                     "{power_error} (the cache volume {cache_volume_id} could not be \
