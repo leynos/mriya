@@ -309,7 +309,9 @@ fn owner_reclaim_decision(claim: &ClaimOwner) -> ReclaimDecision {
         return ReclaimDecision::Takeover;
     }
     match claim.owner.as_ref() {
-        Some(owner) if owner.liveness() == Liveness::Exited => ReclaimDecision::Takeover,
+        Some(owner) if matches!(owner.liveness(), Ok(Liveness::Exited)) => {
+            ReclaimDecision::Takeover
+        }
         Some(_) => ReclaimDecision::Held,
         None => ReclaimDecision::UnfencedLegacy,
     }

@@ -41,7 +41,12 @@ fn a_persisted_journal_records_its_owner(journal_dir: JournalDir, scope: Allocat
     match record.owner {
         Some(owner) => {
             assert_eq!(owner, current);
-            assert!(owner.is_alive(), "the current process is alive");
+            assert!(
+                owner
+                    .is_alive()
+                    .expect("the identity read must succeed for a process just identified"),
+                "the current process is alive"
+            );
         }
         None => panic!("the journal must record the current owner"),
     }
@@ -116,7 +121,17 @@ fn a_dead_owner_is_not_reported_alive(journal_dir: JournalDir, scope: Allocation
         .load(&path)
         .expect("the journal must load");
     let owner = loaded.owner.expect("the owner must round-trip");
-    assert!(!owner.is_alive(), "a stale owner must not count as alive");
+    match owner.is_alive() {
+        Ok(false) => {}
+        Ok(true) => panic!("a stale owner must not count as alive"),
+        Err(error) => assert!(
+            matches!(
+                error,
+                crate::recovery::IdentityReadError::ProcUnavailable { .. }
+            ),
+            "an unreadable host must not turn into a false liveness answer: {error}"
+        ),
+    }
 }
 
 #[rstest]

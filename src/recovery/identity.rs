@@ -3,8 +3,9 @@
 //! A process id alone cannot prove ownership: ids are reused, so the kernel's
 //! start time for that id is recorded too. Both must match for the owner to
 //! count as alive. A start time that cannot be read is *not* evidence that the
-//! owner exited: the process may still be running, so callers treat that case
-//! as unidentified rather than dead.
+//! owner exited: the process may still be running, so [`ProcessIdentity::liveness`]
+//! returns an [`IdentityReadError`] and callers map that error to the
+//! unidentified policy class rather than dead.
 
 use std::io;
 
@@ -19,7 +20,8 @@ pub enum Liveness {
     Alive,
     /// The process is gone, or its id now names a different process.
     Exited,
-    /// The start time could not be read, so the owner may still be running.
+    /// The owner's liveness could not be established, so it may still be
+    /// running. Callers map an [`IdentityReadError`] to this policy class.
     Unidentified,
 }
 
@@ -53,7 +55,9 @@ impl IdentitySource for AmbientIdentity {
 /// proc filesystem from an unreadable or malformed entry. A platform without
 /// `/proc` reports [`Self::ProcUnavailable`], which the journal and claim
 /// paths treat as an ownerless record; the other classes remain errors so a
-/// readable-looking host never silently loses an owner.
+/// readable-looking host never silently loses an owner. Liveness checks return
+/// these errors rather than reporting an unreadable owner as exited, and the
+/// replay policies map them to [`Liveness::Unidentified`].
 #[derive(Debug, Error)]
 pub enum IdentityReadError {
     /// `/proc` could not be opened.
@@ -124,32 +128,40 @@ impl ProcessIdentity {
     ///
     /// # Returns
     ///
-    /// `true` only when the same process id and start time are present.
-    /// `false` covers both an exited owner and one whose liveness cannot be
-    /// read ([`Liveness::Unidentified`]), so a `false` result alone does not
-    /// establish that cleanup is safe: the unidentified case may still be
-    /// running. Callers that act on the answer must use [`Self::liveness`] to
-    /// tell the two apart.
-    #[must_use]
-    pub fn is_alive(&self) -> bool { self.liveness() == Liveness::Alive }
+    /// `Ok(true)` only when the same process id and start time are present,
+    /// and `Ok(false)` when the process exited or its id now names a different
+    /// process. An unreadable `/proc` entry returns an [`IdentityReadError`]
+    /// rather than `Ok(false)`, so a permission failure cannot make a live
+    /// owner look dead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdentityReadError`] when `/proc` cannot be opened or this
+    /// process's entry cannot be read or parsed.
+    pub fn is_alive(&self) -> Result<bool, IdentityReadError> {
+        self.liveness().map(|state| state == Liveness::Alive)
+    }
 
-    /// Classifies the recorded process as alive, exited, or unidentified.
+    /// Classifies the recorded process as alive or exited.
     ///
     /// Only a readable start time that differs, or a missing process, proves
-    /// that the owner exited. An unreadable `/proc` entry stays unidentified so
-    /// a permission problem cannot make a live owner look dead.
+    /// that the owner exited. An unreadable `/proc` entry returns an error so
+    /// a permission problem cannot make a live owner look dead; callers map
+    /// that error to [`Liveness::Unidentified`].
     ///
     /// # Returns
     ///
-    /// [`Liveness::Alive`] when the id and start time match,
-    /// [`Liveness::Exited`] when the id is gone or now names a different
-    /// process, and [`Liveness::Unidentified`] when the start time cannot be
-    /// read. Only [`Liveness::Exited`] proves the owner is gone.
-    #[must_use]
-    pub fn liveness(&self) -> Liveness {
-        let Ok(proc_dir) = Dir::open_ambient_dir("/proc", ambient_authority()) else {
-            return Liveness::Unidentified;
-        };
+    /// `Ok(Liveness::Alive)` when the id and start time match, and
+    /// `Ok(Liveness::Exited)` when the id is gone or now names a different
+    /// process. Only `Ok(Liveness::Exited)` proves the owner is gone.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdentityReadError`] when `/proc` cannot be opened or the
+    /// recorded entry cannot be read or parsed.
+    pub fn liveness(&self) -> Result<Liveness, IdentityReadError> {
+        let proc_dir = Dir::open_ambient_dir("/proc", ambient_authority())
+            .map_err(|source| IdentityReadError::ProcUnavailable { source })?;
         liveness_in(&proc_dir, self.pid, self.start_time)
     }
 }
@@ -158,14 +170,15 @@ impl ProcessIdentity {
 ///
 /// Separated from [`ProcessIdentity::liveness`] so tests can present a
 /// synthetic `/proc` without reading the host's process table.
-fn liveness_in(proc_dir: &Dir, pid: u32, expected: u64) -> Liveness {
+fn liveness_in(proc_dir: &Dir, pid: u32, expected: u64) -> Result<Liveness, IdentityReadError> {
     match read_start_time(proc_dir, pid) {
-        StartTime::Found(start) if start == expected => Liveness::Alive,
+        StartTime::Found(start) if start == expected => Ok(Liveness::Alive),
         // A readable but different start time means the id was reused; an
         // absent entry means the process exited. Both prove it is not the
         // recorded owner.
-        StartTime::Found(_) | StartTime::Absent => Liveness::Exited,
-        StartTime::ReadFailed(_) | StartTime::Malformed => Liveness::Unidentified,
+        StartTime::Found(_) | StartTime::Absent => Ok(Liveness::Exited),
+        StartTime::ReadFailed(source) => Err(IdentityReadError::EntryUnreadable { pid, source }),
+        StartTime::Malformed => Err(IdentityReadError::StartTimeUnreadable { pid }),
     }
 }
 
@@ -254,7 +267,10 @@ mod tests {
         dir.write("42/stat", stat_body(42, 700))
             .expect("the stat file must be written");
 
-        assert_eq!(liveness_in(&dir, 42, 700), Liveness::Alive);
+        assert_eq!(
+            liveness_in(&dir, 42, 700).expect("the entry is readable"),
+            Liveness::Alive
+        );
         assert!(matches!(read_start_time(&dir, 42), StartTime::Found(700)));
     }
 
@@ -266,7 +282,10 @@ mod tests {
         dir.write("42/stat", stat_body(42, 999))
             .expect("the stat file must be written");
 
-        assert_eq!(liveness_in(&dir, 42, 700), Liveness::Exited);
+        assert_eq!(
+            liveness_in(&dir, 42, 700).expect("a differing start time is readable"),
+            Liveness::Exited
+        );
     }
 
     #[rstest]
@@ -274,11 +293,14 @@ mod tests {
         let (_temp, dir) = proc_dir();
 
         assert!(matches!(read_start_time(&dir, 42), StartTime::Absent));
-        assert_eq!(liveness_in(&dir, 42, 700), Liveness::Exited);
+        assert_eq!(
+            liveness_in(&dir, 42, 700).expect("an absent entry is an exited owner"),
+            Liveness::Exited
+        );
     }
 
     #[rstest]
-    fn an_unreadable_entry_is_unidentified() {
+    fn an_unreadable_entry_is_an_error() {
         let (_temp, dir) = proc_dir();
         // A directory where the stat file is expected makes the read fail with
         // an error other than `NotFound`, the shape of a permission problem.
@@ -291,7 +313,10 @@ mod tests {
             read_start_time(&dir, 42),
             StartTime::ReadFailed(_)
         ));
-        assert_eq!(liveness_in(&dir, 42, 700), Liveness::Unidentified);
+        assert!(matches!(
+            liveness_in(&dir, 42, 700),
+            Err(IdentityReadError::EntryUnreadable { pid: 42, .. })
+        ));
         assert!(matches!(
             read_identity_in(&dir, 42),
             Err(IdentityReadError::EntryUnreadable { pid: 42, .. })
@@ -299,7 +324,7 @@ mod tests {
     }
 
     #[rstest]
-    fn an_unparsable_entry_is_unidentified() {
+    fn an_unparsable_entry_is_an_error() {
         let (_temp, dir) = proc_dir();
         dir.create_dir("42")
             .expect("the pid directory must be created");
@@ -307,7 +332,10 @@ mod tests {
             .expect("the stat file must be written");
 
         assert!(matches!(read_start_time(&dir, 42), StartTime::Malformed));
-        assert_eq!(liveness_in(&dir, 42, 700), Liveness::Unidentified);
+        assert!(matches!(
+            liveness_in(&dir, 42, 700),
+            Err(IdentityReadError::StartTimeUnreadable { pid: 42 })
+        ));
         assert!(matches!(
             read_identity_in(&dir, 42),
             Err(IdentityReadError::StartTimeUnreadable { pid: 42 })

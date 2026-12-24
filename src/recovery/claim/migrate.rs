@@ -47,7 +47,12 @@ pub(super) fn migrate_journal_version(
     if record.version != JOURNAL_VERSION {
         return Ok(());
     }
-    if !should_migrate(record.owner.map(|owner| owner.liveness()), force) {
+    if !should_migrate(
+        record
+            .owner
+            .map(|owner| owner.liveness().unwrap_or(Liveness::Unidentified)),
+        force,
+    ) {
         return Ok(());
     }
     record.version = MIGRATED_JOURNAL_VERSION;

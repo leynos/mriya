@@ -28,7 +28,10 @@ pub(crate) enum ReplayPermission {
 /// operator asserted with `force` that no run owns it. A journal whose owner is
 /// demonstrably alive is skipped even then.
 pub(crate) fn replay_permission(owner: Option<ProcessIdentity>, force: bool) -> ReplayPermission {
-    permission_for(owner.map(|identity| identity.liveness()), force)
+    permission_for(
+        owner.map(|identity| identity.liveness().unwrap_or(Liveness::Unidentified)),
+        force,
+    )
 }
 
 /// Maps a classified owner liveness to the replay permission.
@@ -92,17 +95,17 @@ mod tests {
         };
 
         match owner.liveness() {
-            Liveness::Exited => assert_eq!(
+            Ok(Liveness::Exited) => assert_eq!(
                 replay_permission(Some(owner), false),
                 ReplayPermission::Allowed,
                 "a provably exited owner must be replayed without force"
             ),
-            Liveness::Unidentified => assert_eq!(
+            Ok(Liveness::Unidentified) | Err(_) => assert_eq!(
                 replay_permission(Some(owner), false),
                 ReplayPermission::Unidentified,
                 "an unreadable owner must be kept until --force"
             ),
-            Liveness::Alive => {
+            Ok(Liveness::Alive) => {
                 panic!("a pid the kernel cannot match must never read as alive")
             }
         }

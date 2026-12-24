@@ -906,10 +906,13 @@ distinct boundary, and each publishes only what its parent needs:
   exclusive lock file taken before the owner check, so two `mriya recover`
   processes cannot replay one journal; and `ProcessIdentity` records the
   owner's process id and kernel start time, so a reused id does not make an
-  abandoned journal look live. Creation, confirmation from the locked handle,
-  and serialized removal live in `src/recovery/claim/` (`mod.rs`, `confirm.rs`,
-  and `lock.rs`). Current claims live at `.<journal>.claim`; a migration fence
-  at the older `.<journal>.lock` path is valid JSON with no owner, so older
+  abandoned journal look live. Its liveness check returns an
+  `IdentityReadError` for an unreadable `/proc` entry, and the replay and
+  migration policies map that error to an unidentified owner instead of
+  treating it as exited. Creation, confirmation from the locked handle, and
+  serialized removal live in `src/recovery/claim/` (`mod.rs`, `confirm.rs`, and
+  `lock.rs`). Current claims live at `.<journal>.claim`; a migration fence at
+  the older `.<journal>.lock` path is valid JSON with no owner, so older
   reclaimers leave it in place and cannot rename or remove the current claim.
   Any non-fence legacy file, including an exited-owner claim, is refused with
   `JournalError::UnfencedLegacyClaim`: an older reclaimer may have read that

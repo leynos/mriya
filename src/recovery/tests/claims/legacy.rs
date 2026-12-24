@@ -29,7 +29,7 @@ impl LegacyClaimOwner {
     /// and take the claim over.
     fn would_reclaim(&self) -> bool {
         self.owner
-            .is_some_and(|owner| owner.liveness() == crate::recovery::Liveness::Exited)
+            .is_some_and(|owner| matches!(owner.liveness(), Ok(crate::recovery::Liveness::Exited)))
     }
 }
 
