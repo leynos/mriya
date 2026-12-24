@@ -68,13 +68,24 @@ pub(super) fn earliest_deadline(
 /// [`RequestDeadlineError::Unrepresentable`] when the default lifetime cannot
 /// be represented as a monotonic instant.
 pub fn default_command_deadline(clock: &dyn Clock) -> Result<Instant, RequestDeadlineError> {
+    default_command_deadline_at(clock, Instant::now())
+}
+
+/// Resolves the fallback deadline as measured from `now`.
+///
+/// Kept separate from [`default_command_deadline`] so a test can supply the
+/// base instant and assert the exact resulting deadline rather than bounding
+/// it against the real monotonic clock.
+fn default_command_deadline_at(
+    clock: &dyn Clock,
+    now: Instant,
+) -> Result<Instant, RequestDeadlineError> {
     let now_unix = clock.now_unix_seconds()?;
     let expires_at = now_unix
         .checked_add(DEFAULT_COMMAND_LIFETIME.as_secs())
         .ok_or(RequestDeadlineError::Unrepresentable)?;
     let remaining = Duration::from_secs(expires_at - now_unix);
-    Instant::now()
-        .checked_add(remaining)
+    now.checked_add(remaining)
         .ok_or(RequestDeadlineError::Unrepresentable)
 }
 
@@ -140,7 +151,13 @@ mod tests {
 
     use std::time::{Duration, Instant};
 
-    use super::{RequestDeadlineError, default_command_deadline, request_deadline};
+    use super::{
+        DEFAULT_COMMAND_LIFETIME,
+        RequestDeadlineError,
+        default_command_deadline,
+        default_command_deadline_at,
+        request_deadline,
+    };
     use crate::{
         backend::InstanceRequest,
         provenance::{Clock, ClockError},
@@ -229,19 +246,15 @@ mod tests {
     }
 
     #[test]
-    fn a_default_deadline_is_measured_from_the_supplied_clock() {
-        let before = Instant::now();
+    fn a_default_deadline_is_exactly_the_lifetime_after_the_base_instant() {
+        let base = Instant::now();
         let deadline =
-            default_command_deadline(&FixedClock(1_000)).expect("the fixed clock is readable");
-        let after = Instant::now();
+            default_command_deadline_at(&FixedClock(1_000), base).expect("the fixed clock");
 
-        assert!(
-            deadline >= before + Duration::from_hours(24),
-            "the default must be at least the configured lifetime ahead"
-        );
-        assert!(
-            deadline <= after + Duration::from_hours(24),
-            "the default must not exceed the configured lifetime by more than the call took"
+        assert_eq!(
+            deadline,
+            base + DEFAULT_COMMAND_LIFETIME,
+            "the fallback must be exactly the default lifetime after the base instant"
         );
     }
 
@@ -255,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_clock_near_the_end_of_unix_time_cannot_set_a_default_deadline() {
-        let err = default_command_deadline(&FixedClock(u64::MAX))
+        let err = default_command_deadline_at(&FixedClock(u64::MAX), Instant::now())
             .expect_err("overflowing the Unix second count must be reported");
 
         assert!(

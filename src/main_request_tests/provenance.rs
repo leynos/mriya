@@ -71,10 +71,15 @@ fn command_deadline_falls_back_through_the_injected_clock() {
     let resolved =
         crate::commands::resolve_command_deadline(None, &FixedExpiryClock(1_700_000_000))
             .expect("the fixed clock should be readable");
+    let after = std::time::Instant::now();
 
     assert!(
         resolved >= before + mriya::run::DEFAULT_COMMAND_LIFETIME,
         "the fallback must be the default lifetime ahead of the call"
+    );
+    assert!(
+        resolved <= after + mriya::run::DEFAULT_COMMAND_LIFETIME,
+        "the fallback must not exceed the default lifetime by more than the call took"
     );
 }
 

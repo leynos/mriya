@@ -27,6 +27,9 @@ mod lifecycle;
 mod mount;
 mod observation;
 mod phases;
+#[cfg(test)]
+#[path = "phases_tests.rs"]
+mod phases_tests;
 mod prepare;
 pub mod record;
 #[cfg(test)]
