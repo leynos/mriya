@@ -80,7 +80,7 @@ pub(super) fn pause_until_after(deadline: Instant, interval: Duration) -> Option
 
 #[cfg(test)]
 mod tests {
-    //! Boundary behavior of the lifecycle deadline helpers.
+    //! Boundary behaviour of the lifecycle deadline helpers.
 
     use super::*;
 
