@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thiserror::Error;
 
-use super::writer::now_rfc3339;
+use super::writer::system_now_rfc3339;
 
 /// Why a wall-clock read could not be expressed as Unix seconds.
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
@@ -55,7 +55,7 @@ pub trait Clock {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
-    fn now_rfc3339(&self) -> String { now_rfc3339() }
+    fn now_rfc3339(&self) -> String { system_now_rfc3339() }
 
     fn now_unix_seconds(&self) -> Result<u64, ClockError> {
         SystemTime::now()

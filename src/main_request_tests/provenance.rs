@@ -50,3 +50,38 @@ fn request_uses_the_injected_run_identifier() {
         "the request identifier must come from the injected source"
     );
 }
+
+#[test]
+fn command_deadline_uses_a_declared_request_expiry_unchanged() {
+    let declared = std::time::Instant::now() + std::time::Duration::from_secs(90);
+
+    let resolved = crate::commands::resolve_command_deadline(Some(declared), &FailingExpiryClock)
+        .expect("a declared deadline must not need the clock");
+
+    assert_eq!(
+        resolved, declared,
+        "the command bound must reuse the request's resolved instant"
+    );
+}
+
+#[test]
+fn command_deadline_falls_back_through_the_injected_clock() {
+    let before = std::time::Instant::now();
+
+    let resolved =
+        crate::commands::resolve_command_deadline(None, &FixedExpiryClock(1_700_000_000))
+            .expect("the fixed clock should be readable");
+
+    assert!(
+        resolved >= before + mriya::run::DEFAULT_COMMAND_LIFETIME,
+        "the fallback must be the default lifetime ahead of the call"
+    );
+}
+
+#[test]
+fn command_deadline_reports_a_failing_clock_instead_of_dropping_the_bound() {
+    let err = crate::commands::resolve_command_deadline(None, &FailingExpiryClock)
+        .expect_err("a failing clock must be reported");
+
+    assert!(err.to_string().contains("clock"), "{err}");
+}

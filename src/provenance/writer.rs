@@ -134,37 +134,13 @@ fn create_owner_only(
 
 /// Returns the current time as an RFC 3339 timestamp.
 ///
-/// # Examples
-///
-/// ```
-/// use mriya::provenance::now_rfc3339;
-///
-/// let timestamp = now_rfc3339();
-/// assert!(timestamp.contains('T'), "{timestamp}");
-/// ```
-#[must_use]
-pub fn now_rfc3339() -> String {
+/// Private to the provenance module: callers reach wall-clock time through
+/// the injected [`Clock`](super::Clock) seam so tests can fix it.
+pub(super) fn system_now_rfc3339() -> String {
     let now = OffsetDateTime::now_utc();
     now.format(&Rfc3339)
         .unwrap_or_else(|_| format!("unix:{}", now.unix_timestamp()))
 }
-
-/// Generates an identifier for one run.
-///
-/// The identifier appears both in the manifest and in the provider tag that
-/// lets the janitor find an abandoned instance.
-///
-/// # Examples
-///
-/// ```
-/// use mriya::provenance::run_id;
-///
-/// let first = run_id();
-/// let second = run_id();
-/// assert_ne!(first, second);
-/// ```
-#[must_use]
-pub fn run_id() -> String { SYSTEM_RUN_IDS.next_run_id() }
 
 /// Supplies fresh identifiers for runs.
 ///

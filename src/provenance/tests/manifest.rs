@@ -8,11 +8,12 @@ use crate::provenance::{
     ManifestWriter,
     OutcomeRecord,
     RequestRecord,
+    RunIdSource,
     RunManifest,
     RunStatus,
+    SYSTEM_RUN_IDS,
     SourceIdentity,
     SourceInput,
-    run_id,
 };
 
 /// Builds a request record with no optional provider settings.
@@ -215,5 +216,5 @@ fn finishing_a_manifest_records_a_completion_time() {
 
 #[test]
 fn generated_run_identifiers_are_unique() {
-    assert_ne!(run_id(), run_id());
+    assert_ne!(SYSTEM_RUN_IDS.next_run_id(), SYSTEM_RUN_IDS.next_run_id());
 }

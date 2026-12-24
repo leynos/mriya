@@ -4,7 +4,7 @@
 //! manifest-writing helpers shared by `run` and `compare` live here so the two
 //! commands cannot drift apart.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use camino::Utf8PathBuf;
 use mriya::{
@@ -48,23 +48,45 @@ pub(crate) fn resolve_request_deadline(
     mriya::request_deadline(request, clock).map_err(|err| CliError::Config(err.to_string()))
 }
 
-/// Builds the syncer with a resolved request deadline as its command bound.
+/// Resolves the monotonic bound every remote command runs under.
 ///
-/// The caller resolves the request deadline once and passes the same value to
-/// the orchestrator, so the syncer and the comparison cannot disagree after a
-/// wall-clock second boundary. A request without a declared lifetime still
-/// gets a generous per-command bound rather than an unbounded child.
+/// A declared request expiry supplies its resolved deadline unchanged. A
+/// request without one is bounded by the default lifetime resolved through
+/// `clock`, so a clock failure is reported rather than dropped.
+///
+/// # Errors
+///
+/// Returns [`CliError::Config`] when the clock cannot be read or the fallback
+/// cannot be represented as a monotonic instant.
+pub(crate) fn resolve_command_deadline(
+    deadline: Option<Instant>,
+    clock: &dyn mriya::provenance::Clock,
+) -> Result<Instant, CliError> {
+    deadline.map_or_else(
+        || {
+            mriya::run::default_command_deadline(clock)
+                .map_err(|err| CliError::Config(err.to_string()))
+        },
+        Ok,
+    )
+}
+
+/// Builds the syncer bounded by an already-resolved command deadline.
+///
+/// The caller resolves the request and command deadlines once through the
+/// injected clock and passes the same instant to the runner, the syncer, the
+/// gate and the orchestrator, so they cannot disagree after a wall-clock
+/// second boundary.
 ///
 /// # Errors
 ///
 /// Returns [`CliError::Config`] or [`CliError::Sync`] when loading or validating
 /// the sync configuration fails.
 pub(crate) fn build_syncer_with_deadline(
-    deadline: Option<Instant>,
+    command_deadline: Instant,
 ) -> Result<Syncer<DeadlineCommandRunner>, CliError> {
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let command_deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_hours(24));
     // Interactive SSH may read the terminal for a passphrase, so it must stay
     // in the foreground process group. Batch mode keeps full descendant
     // cleanup under the deadline.

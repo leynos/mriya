@@ -897,6 +897,8 @@ matches the current test run. It deletes tagged servers with
 `with-volumes=none`, then tagged Block Storage volumes, and re-lists both to
 confirm the sweep is clean; IP addresses are not listed or checked.
 
+### Expiry sweep
+
 `mriya-janitor --expired` is the independent backstop for instances whose
 process died. It selects servers tagged `mriya`, `ephemeral` and an expiry tag
 in the past, stops the guest, detaches every non-root volume so retained caches

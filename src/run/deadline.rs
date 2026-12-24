@@ -14,6 +14,14 @@ use crate::{
     provenance::{Clock, ClockError},
 };
 
+/// Default lifetime for a command whose request declares no expiry.
+///
+/// Production `run` and `compare` requests always carry an expiry from
+/// `apply_expiry`, so this bound only applies to a caller that supplies an
+/// unbounded request. It is still a finite bound so an accidental unbounded
+/// child cannot outlive the process silently.
+pub const DEFAULT_COMMAND_LIFETIME: Duration = Duration::from_hours(24);
+
 /// Why a request's expiry could not be converted into a monotonic deadline.
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 pub enum RequestDeadlineError {
@@ -36,6 +44,38 @@ pub(super) fn earliest_deadline(
     request_deadline: Option<Instant>,
 ) -> Option<Instant> {
     gate_deadline.into_iter().chain(request_deadline).min()
+}
+
+/// Resolves the fallback deadline for a request that declares no expiry.
+///
+/// The bound is measured from the clock supplied by the caller so a failing
+/// or overflowing clock is reported through the same error surface as a
+/// declared expiry, rather than silently replacing the bound with a
+/// wall-clock read hidden inside the helper.
+///
+/// # Examples
+///
+/// ```
+/// # use mriya::provenance::SystemClock;
+/// # use mriya::run::default_command_deadline;
+/// let deadline = default_command_deadline(&SystemClock).expect("the clock is readable");
+/// assert!(deadline > std::time::Instant::now());
+/// ```
+///
+/// # Errors
+///
+/// Returns [`RequestDeadlineError::Clock`] when the clock cannot be read or
+/// [`RequestDeadlineError::Unrepresentable`] when the default lifetime cannot
+/// be represented as a monotonic instant.
+pub fn default_command_deadline(clock: &dyn Clock) -> Result<Instant, RequestDeadlineError> {
+    let now_unix = clock.now_unix_seconds()?;
+    let expires_at = now_unix
+        .checked_add(DEFAULT_COMMAND_LIFETIME.as_secs())
+        .ok_or(RequestDeadlineError::Unrepresentable)?;
+    let remaining = Duration::from_secs(expires_at - now_unix);
+    Instant::now()
+        .checked_add(remaining)
+        .ok_or(RequestDeadlineError::Unrepresentable)
 }
 
 /// Converts the request's absolute expiry into a monotonic deadline.
@@ -100,7 +140,7 @@ mod tests {
 
     use std::time::{Duration, Instant};
 
-    use super::{RequestDeadlineError, request_deadline};
+    use super::{RequestDeadlineError, default_command_deadline, request_deadline};
     use crate::{
         backend::InstanceRequest,
         provenance::{Clock, ClockError},
@@ -181,6 +221,42 @@ mod tests {
     fn an_unrepresentable_lifetime_is_reported() {
         let err = request_deadline(&request(Some(u64::MAX)), &FixedClock(0))
             .expect_err("a lifetime beyond Instant must not become unbounded");
+
+        assert!(
+            matches!(err, RequestDeadlineError::Unrepresentable),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_default_deadline_is_measured_from_the_supplied_clock() {
+        let before = Instant::now();
+        let deadline =
+            default_command_deadline(&FixedClock(1_000)).expect("the fixed clock is readable");
+        let after = Instant::now();
+
+        assert!(
+            deadline >= before + Duration::from_hours(24),
+            "the default must be at least the configured lifetime ahead"
+        );
+        assert!(
+            deadline <= after + Duration::from_hours(24),
+            "the default must not exceed the configured lifetime by more than the call took"
+        );
+    }
+
+    #[test]
+    fn a_failing_clock_rejects_the_default_deadline() {
+        let err = default_command_deadline(&FailingClock)
+            .expect_err("a failing clock must not yield a silent fallback");
+
+        assert!(matches!(err, RequestDeadlineError::Clock(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_clock_near_the_end_of_unix_time_cannot_set_a_default_deadline() {
+        let err = default_command_deadline(&FixedClock(u64::MAX))
+            .expect_err("overflowing the Unix second count must be reported");
 
         assert!(
             matches!(err, RequestDeadlineError::Unrepresentable),

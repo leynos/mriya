@@ -564,6 +564,33 @@ boundary exists, rather than restating that map.
   rather than from configuration, which is what lets one sweep remove a server
   and a volume that report different zones.
 
+- The expiry sweep (`src/janitor/expired/`) runs in a fixed order. It lists
+  servers and selects those tagged `mriya`, `ephemeral` and
+  `mriya-expires-<seconds>` whose expiry second is at or before the clock's
+  Unix second. For each matched server it refuses the server when its root is
+  the configured excluded volume, stops the guest unless the provider already
+  reports `state == "stopped"`, detaches every non-root volume so retained
+  caches survive, tags the root with the run's ownership tags, then deletes the
+  server with `with-ip=true`, `with-volumes=all` and `force-shutdown=true`. A
+  per-server failure skips that server and records the reason without stopping
+  the sweep. After the server phase, the sweep re-lists servers, reads every
+  survivor's attachments, and reclaims residual recorded roots and tagged
+  orphan volumes that no survivor still lists as attached; an unreadable
+  survivor inventory protects every volume and fails the sweep. Any surviving
+  expired server or reclaimable root is reported as `JanitorError::NotClean`. A
+  `--dry-run` sweep reports the matched servers and orphan volumes without
+  deleting anything, and a clock failure is `JanitorError::Clock` rather than a
+  clean result. See the
+  [technical design](mriya-technical-design.md#run-provenance-and-paired-comparisons-30-november-2026)
+  for the lifetime model.
+
+- `EXPIRY_TAG_GRACE_SECONDS` (`src/janitor/mod.rs`, 600 seconds) is the gap
+  between the local command deadline (`request.expires_at_unix_seconds`) and
+  the provider expiry tag. `ScalewayBackend` adds it when writing
+  `mriya-expires-<seconds>` (`src/scaleway/mod.rs`), so a scheduled sweep
+  cannot race the process's own teardown. The local cancellation deadline and
+  the manifest's `expires_at_unix_seconds` do not include the grace period.
+
 - Run orchestration is driven by `RunInputs` (`src/run/execution.rs`):
   `execute_inputs`, `execute_observed_inputs` and `execute_recorded` take
   `&RunInputs`, while `execute` and `execute_observed` take the request, source
@@ -645,7 +672,21 @@ boundary exists, rather than restating that map.
   `src/provenance/` must not depend on `crate::sync`, `crate::scaleway`,
   `crate::janitor` or `crate::cli`; `tests/provenance_boundary.rs` scans
   production provenance sources, including grouped `use` imports, and fails if
-  one of those adapter modules appears.
+  one of those adapter modules appears. There are no public ambient
+  `now_rfc3339()` or `run_id()` helpers: the system clock and run-ID source sit
+  behind `Clock` and `RunIdSource`, and the writer's internal
+  `system_now_rfc3339` is private to the module so a new production call site
+  must inject the seam.
+
+- `RunRecorder` (`src/run/record.rs`) is the single path that fills a manifest
+  section from facts the orchestrator already holds; it never changes what a
+  run does. `PairedArmSchedule` (`src/run/schedule.rs`) generates the
+  alternating A/B order as an iterator, so an odd-round advantage stays
+  testable and a huge pair count does not allocate the whole schedule.
+  `CacheSettings` (`src/provenance/cache.rs`) is the domain description of the
+  requested cache that `RunRecorder` accepts, keeping the manifest model free
+  of rsync and SSH configuration types. The compare flow uses all three, and the
+  [repository layout](repository-layout.md) maps each to its module.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
@@ -920,6 +961,23 @@ backend implements the same translation rather than copying the policy.
 `preflight_reads_only_the_catalogue_and_images` runs it against the loopback
 stub and asserts that only the catalogue and image-list GETs are sent, while a
 locally rejected request sends nothing.
+
+`Backend::volume_type_name` (`src/backend/mod.rs`) is a provided port method
+that maps a `BootVolumeType` to the name a provenance manifest records. The
+default returns the provider-neutral label; `ScalewayBackend` overrides it in
+`src/scaleway/backend_impl.rs` to return the provider identifier, so a new
+backend implements the same mapping rather than letting the run layer import
+one adapter's vocabulary. The manifest's `boot_volume_type` comes from this
+method, not from the request's spelling.
+
+`InstanceHandle::provisioned` carries `Option<ProvisionedDetails>`: the
+submitted image identifier this client resolved and sent is kept apart from the
+provider-reported image identifier, image name and commercial type. The
+manifest records both sets of facts, so a reader can tell what was requested
+from what the provider says it supplied. A backend that cannot read provider
+fields sets `ProvisionedDetails::from_submitted_image`, which leaves the
+provider-reported fields `None` rather than guessing them; an absent
+`provisioned` leaves the whole section unknown.
 
 `Backend::preflight` is a required port method. `ScalewayBackend` applies the
 same resolution rules `create` will apply; both read the catalogue and image

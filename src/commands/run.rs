@@ -23,6 +23,7 @@ use super::{
     build_syncer_with_deadline,
     current_directory,
     install_signal_stop,
+    resolve_command_deadline,
     resolve_request_deadline,
     staging_status,
     write_manifest,
@@ -84,7 +85,8 @@ pub(crate) async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     let run_ids = &mriya::provenance::SYSTEM_RUN_IDS;
     let (backend, request) = build_backend_and_request(&args.overrides)?;
     let request_deadline = resolve_request_deadline(&request, clock)?;
-    let syncer = build_syncer_with_deadline(request_deadline)?;
+    let command_deadline = resolve_command_deadline(request_deadline, clock)?;
+    let syncer = build_syncer_with_deadline(command_deadline)?;
     // The manifest exists before the command and source are validated, so a
     // rejected command or an unknown working directory still leaves a failure
     // record rather than no record at all.

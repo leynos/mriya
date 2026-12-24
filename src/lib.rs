@@ -35,6 +35,7 @@ pub use backend::{
     InstanceNetworking,
     InstanceRequest,
     InstanceRequestBuilder,
+    ProvisionedDetails,
 };
 pub use boot_volume::{
     BootVolumeAllocation,
@@ -92,8 +93,6 @@ pub use provenance::{
     SourceIdentity,
     SourceInput,
     TeardownRecord,
-    now_rfc3339,
-    run_id,
 };
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
@@ -112,6 +111,7 @@ pub use run::{
     RunRecorder,
     RunStop,
     ScheduledInvocation,
+    default_command_deadline,
     request_deadline,
 };
 pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};

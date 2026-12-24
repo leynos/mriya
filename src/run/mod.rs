@@ -37,7 +37,12 @@ mod teardown_note;
 mod types;
 
 pub use compare::{PairedArm, PairedOutcome, PairedRequest};
-pub use deadline::{RequestDeadlineError, request_deadline};
+pub use deadline::{
+    DEFAULT_COMMAND_LIFETIME,
+    RequestDeadlineError,
+    default_command_deadline,
+    request_deadline,
+};
 pub use error::RunError;
 pub use gate::{Cancellation, RunGate, RunStop};
 pub use host::{HOST_PROBE_COMMAND, HostProbe, HostProbeError, parse_host_probe, probe_host};

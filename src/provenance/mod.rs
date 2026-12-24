@@ -65,7 +65,7 @@ pub use request_record::RequestRecord;
 pub use source_env::SourceEnvironment;
 pub use staging::{SourceSyncer, StagedSource, stage_working_tree};
 pub use tool::{ToolError, ToolOutput, ToolRunner};
-pub use writer::{ManifestWriter, RandomRunIds, RunIdSource, SYSTEM_RUN_IDS, now_rfc3339, run_id};
+pub use writer::{ManifestWriter, RandomRunIds, RunIdSource, SYSTEM_RUN_IDS};
 
 /// Converts a standard-library path to a UTF-8 path.
 ///

@@ -152,9 +152,8 @@ Three features arrive beside the lifetime bound:
   named sources alternately on one instance for a paired comparison.
 - [`mriya run --manifest`](users-guide.md#provenance-manifest) writes the run
   manifest described in the user's guide.
-- [`mriya-janitor --expired`](users-guide.md#running-the-integration-check)
-  runs the expiry sweep, and `--dry-run` reports its matches without deleting
-  anything.
+- [`mriya-janitor --expired`](users-guide.md#expiry-sweep) runs the expiry
+  sweep, and `--dry-run` reports its matches without deleting anything.
 
 ## Library API changes
 
@@ -249,6 +248,70 @@ let output = RemoteCommandOutput {
     wrapper: WrapperOutcome::WorkloadFinished,
 };
 ```
+
+- `InstanceHandle` gains `provisioned: Option<ProvisionedDetails>`, the
+  requested and provider-reported identity observed at create time. Add
+  `provisioned: None` (or the populated value) to struct literals.
+  `ProvisionedDetails` is new and re-exported at the crate root; its
+  `submitted_image_id` records what this client resolved and sent, while
+  `provider_image_id`, `provider_image_name` and `reported_commercial_type` are
+  the fields the provider echoed back. `from_submitted_image(id)` on
+  `ProvisionedDetails` builds the submitted-only form for a backend that cannot
+  read provider fields. The manifest records both sets of facts.
+- `InstanceRequest` gains public fields `run_id: Option<String>` and
+  `expires_at_unix_seconds: Option<u64>`. Struct literals must set both, and
+  the builder gains `run_id(Option<String>)` and
+  `expires_at_unix_seconds(Option<u64>)`; both default to `None`. A `Some(0)`
+  expiry is rejected by `build` with `BackendError::InvalidValue` naming
+  `expires_at_unix_seconds`. The expiry is the local deadline recorded in the
+  manifest and enforced by the command gate; the provider tag is derived from
+  it.
+- `ScalewayConfig` gains `max_lifetime_minutes: u32`, default `120` and valid
+  from 1 to 1440. Struct literals must set it; scripts and files may set the
+  root-level key, `SCW_MAX_LIFETIME_MINUTES`, or `--max-lifetime-minutes`.
+- `JanitorConfig` changes: `test_run_id` is now `Option<String>` rather than
+  `String`, and the struct gains `expired: bool` and `dry_run: bool`. Add those
+  fields to struct literals, or build the config with `JanitorConfig::new(...)`
+  (test-run mode) or the `expired(...)` constructor on `JanitorConfig` (expiry
+  mode, taking `project_id` and `scw_bin`), then optionally
+  `with_excluded_volume(...)` and `with_dry_run(...)`. `test_run_tag()` returns
+  the test-run prefix alone when no test-run identifier is set. `Janitor::new`
+  and `Janitor::with_process_runner` are no longer `const fn`.
+  `Janitor::with_clock(&'static dyn Clock)` supplies the wall clock an expiry
+  sweep reads; the constructor uses `SYSTEM_CLOCK`.
+- `JanitorError` gains `Clock { message }`, reported when an expiry sweep
+  cannot read its clock. Add a match arm to exhaustive matches.
+- `SweepSummary` gains `matched_servers: usize`, `matched_volumes: usize`,
+  `skipped_servers: usize` and `dry_run: bool`, and now derives `Default`.
+  `deleted_servers` and `deleted_volumes` remain. Add the new fields to struct
+  literals, or spread `..SweepSummary::default()` over the values the sweep did
+  not set.
+- `ScwServer` gains a `state: Option<String>` field read from the provider's
+  `state`, so an already-stopped server is not stopped again. Its fields remain
+  crate-private, so no public struct literal changes; JSON without a `state`
+  still deserializes, with `None` meaning the state is unknown and a stop is
+  still attempted.
+- `Backend` gains the provided method `volume_type_name`, which takes a
+  `BootVolumeType` and returns a `String`. Its default returns the
+  provider-neutral label, so existing implementors compile unchanged; the
+  Scaleway adapter overrides it to return the provider identifier. Override it
+  when a backend uses its own storage vocabulary in manifests.
+- `RunError` gains `WrapperFailed { message }` for a guest deadline wrapper
+  that could not run the workload, `InvalidCompare { message }` for an unusable
+  comparison arm set, `Interrupted { message }` for a signal that stopped the
+  run, and `Expired { message }` for the declared lifetime expiring. Add match
+  arms to exhaustive matches.
+- `mriya::provenance` is new and re-exported at the crate root for its
+  record and manifest types. Wall-clock time and run identifiers are read only
+  through the injected `Clock` and `RunIdSource` seams (`SYSTEM_CLOCK` and
+  `SYSTEM_RUN_IDS` are the production sources); there are no public ambient
+  `now_rfc3339()` or `run_id()` free functions to bypass them.
+  `EXPIRY_TAG_PREFIX` and `RUN_TAG_PREFIX` join the crate-root janitor
+  re-exports, and `mriya::run` adds `RunRecorder`, `PairedArmSchedule`,
+  `PairedRequest`, `PairedArm`, `PairedOutcome`, `RunGate`, `RunStop`,
+  `Cancellation`, `request_deadline`, `RequestDeadlineError` and
+  `DEFAULT_COMMAND_LIFETIME`, with `default_command_deadline` beside
+  `request_deadline`.
 
 ### Structural teardown changes `RunError`
 

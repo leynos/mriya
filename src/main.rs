@@ -146,6 +146,12 @@ fn report_error(err: &CliError) { write_error(io::stderr(), err); }
 /// still reports the original failure and exits 1.
 fn write_error(mut target: impl Write, err: &CliError) { writeln!(target, "{err}").ok(); }
 
+/// Test-only override that intercepts `mriya run` dispatch.
+///
+/// Compiled only for unit tests, never into a binary. A test installs a hook
+/// through `main_tests::dispatch_with_hook`, which sets it before the call and
+/// clears it afterwards so one test cannot leak its hook into another; the
+/// static starts as `None` and no production code reads it.
 #[cfg(test)]
 type RunHook =
     dyn Fn(RunCommand) -> Pin<Box<dyn Future<Output = Result<i32, CliError>> + Send>> + Send + Sync;

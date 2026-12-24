@@ -8,7 +8,6 @@
 use std::time::Instant;
 
 use camino::Utf8Path;
-use tokio::time::sleep;
 
 use super::{RunError, RunOrchestrator, RunRecorder, RunStop};
 use crate::{
@@ -254,16 +253,20 @@ where
     /// Polls for cloud-init's completion marker.
     ///
     /// Split from [`RunOrchestrator::wait_for_cloud_init`] so the observation
-    /// ends before failure cleanup begins and teardown gets its own span.
+    /// ends before failure cleanup begins and teardown gets its own span. The
+    /// deadline and sleep use Tokio's clock, so a test on a paused runtime can
+    /// drive the timeout without waiting in real time, while a probe that
+    /// succeeds at the last moment is still accepted because the timeout is
+    /// checked only after a failed probe.
     async fn poll_cloud_init(
         &self,
         networking: &InstanceNetworking,
     ) -> Result<(), CloudInitFailure> {
-        let deadline = Instant::now() + self.cloud_init_wait_timeout;
+        let deadline = tokio::time::Instant::now() + self.cloud_init_wait_timeout;
         let cloud_init_finished_marker = "/var/lib/cloud/instance/boot-finished";
         let command = format!("sudo test -f {cloud_init_finished_marker}");
 
-        while Instant::now() <= deadline {
+        loop {
             if let Some(stop) = self.gate.stop() {
                 return Err(CloudInitFailure::Stopped(stop));
             }
@@ -274,11 +277,12 @@ where
             ))? {
                 return Ok(());
             }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(CloudInitFailure::Timeout);
+            }
 
-            sleep(self.cloud_init_poll_interval).await;
+            tokio::time::sleep(self.cloud_init_poll_interval).await;
         }
-
-        Err(CloudInitFailure::Timeout)
     }
 }
 

@@ -90,6 +90,93 @@ fn compare_parses_two_arms_and_defaults_to_five_pairs() {
     ));
 }
 
+/// Parsing is independent of every earlier parse in the process.
+///
+/// The arm positions come from clap's own argument indices for this parse,
+/// not a counter shared across parses, so repeating the same command yields
+/// the same ordering and a later parse cannot shift it.
+#[test]
+fn compare_arm_order_does_not_depend_on_earlier_parses() {
+    let args = [
+        "mriya",
+        "compare",
+        "--source",
+        "candidate=.",
+        "--ref",
+        "baseline=HEAD",
+        "--manifest",
+        "out.json",
+        "--",
+        "echo",
+        "ok",
+    ];
+
+    let first = Cli::try_parse_from(args).expect("the first parse should succeed");
+    let second = Cli::try_parse_from(args).expect("the second parse should succeed");
+    let (Cli::Compare(first_command), Cli::Compare(second_command)) = (first, second) else {
+        panic!("both arguments should select the compare subcommand");
+    };
+
+    assert_eq!(
+        first_command.refs, second_command.refs,
+        "repeated parses must produce the same ref arm positions"
+    );
+    assert_eq!(
+        first_command.sources, second_command.sources,
+        "repeated parses must produce the same source arm positions"
+    );
+    let arms = parse_compare_arms(&second_command.refs, &second_command.sources)
+        .expect("the two arms should be valid");
+    assert_eq!(
+        arms.first().map(|arm| arm.name.as_str()),
+        Some("candidate"),
+        "the first declared flag must stay arm A after another parse"
+    );
+}
+
+/// Interleaved flags of both families keep their command-line positions.
+#[test]
+fn compare_preserves_interleaving_between_repeated_flags() {
+    let cli = Cli::try_parse_from([
+        "mriya",
+        "compare",
+        "--source",
+        "first=.",
+        "--ref",
+        "second=HEAD",
+        "--source",
+        "third=..",
+        "--ref",
+        "fourth=HEAD~1",
+        "--manifest",
+        "out.json",
+        "--",
+        "echo",
+    ])
+    .expect("the compare arguments should parse");
+    let Cli::Compare(command) = cli else {
+        panic!("the arguments should select the compare subcommand");
+    };
+
+    let mut declared = command
+        .refs
+        .iter()
+        .map(|arm| (arm.order, arm.text.as_str()))
+        .chain(
+            command
+                .sources
+                .iter()
+                .map(|arm| (arm.order, arm.text.as_str())),
+        )
+        .collect::<Vec<_>>();
+    declared.sort_by_key(|(order, _)| *order);
+    assert_eq!(
+        declared.iter().map(|(_, text)| *text).collect::<Vec<_>>(),
+        vec!["first=.", "second=HEAD", "third=..", "fourth=HEAD~1"],
+        "clap's recorded indices must order every arm flag by command-line position"
+    );
+}
+
 #[test]
 fn compare_requires_a_manifest_path() {
     let result = Cli::try_parse_from([
@@ -128,26 +215,29 @@ fn compare_rejects_fewer_than_five_pairs() {
 
 #[rstest::rstest]
 #[case::duplicate_names(
-    vec![OrderedArm::new("same=HEAD"), OrderedArm::new("same=HEAD~1")],
+    vec![
+        OrderedArm::at(1, "same=HEAD"),
+        OrderedArm::at(3, "same=HEAD~1"),
+    ],
     Vec::new(),
     "compare",
     "must be unique"
 )]
 #[case::option_like_ref(
-    vec![OrderedArm::new("arm=--help")],
-    vec![OrderedArm::new("other=.")],
+    vec![OrderedArm::at(1, "arm=--help")],
+    vec![OrderedArm::at(3, "other=.")],
     "--ref",
     "must not begin with '-'"
 )]
 #[case::one_arm(
-    vec![OrderedArm::new("arm=HEAD")],
+    vec![OrderedArm::at(1, "arm=HEAD")],
     Vec::new(),
     "compare",
     "exactly two arms"
 )]
 #[case::invalid_name(
-    vec![OrderedArm::new("bad name=HEAD")],
-    vec![OrderedArm::new("other=.")],
+    vec![OrderedArm::at(1, "bad name=HEAD")],
+    vec![OrderedArm::at(3, "other=.")],
     "--ref",
     "only ASCII letters"
 )]
@@ -172,12 +262,7 @@ fn compare_rejects_invalid_arms(
 use proptest::prelude::*;
 
 /// Builds an arm flag carrying an explicit command-line position.
-fn arm_at(order: usize, text: &str) -> OrderedArm {
-    OrderedArm {
-        order,
-        text: text.to_owned(),
-    }
-}
+fn arm_at(order: usize, text: &str) -> OrderedArm { OrderedArm::at(order, text) }
 
 proptest! {
     /// The earlier declaration becomes arm A whatever the value names.

@@ -24,6 +24,7 @@ use super::{
     build_backend_and_request,
     build_syncer_with_deadline,
     install_signal_stop,
+    resolve_command_deadline,
     resolve_request_deadline,
     staging_status,
     write_manifest,
@@ -120,7 +121,8 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
     let run_ids = &mriya::provenance::SYSTEM_RUN_IDS;
     let (backend, request) = build_backend_and_request(&args.overrides)?;
     let request_deadline = resolve_request_deadline(&request, clock)?;
-    let syncer = build_syncer_with_deadline(request_deadline)?;
+    let command_deadline = resolve_command_deadline(request_deadline, clock)?;
+    let syncer = build_syncer_with_deadline(command_deadline)?;
     // The manifest exists before the command, arm set and source are
     // validated, so every one of those failures still leaves a record.
     let mut manifest = RunManifest::new_at(
