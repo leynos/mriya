@@ -23,6 +23,7 @@ mod forced_migration;
 mod legacy;
 #[cfg(unix)]
 mod legacy_paused;
+mod property;
 
 /// Identity source that reports `/proc` unavailable, so claims record no
 /// owner regardless of the host running the test.
