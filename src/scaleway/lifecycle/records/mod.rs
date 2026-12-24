@@ -9,7 +9,12 @@
 pub(in crate::scaleway) mod persist;
 pub(in crate::scaleway) mod unrecorded;
 
-pub(in crate::scaleway) use persist::{CreatedRoot, persist_created_server, record_created_root};
+pub(in crate::scaleway) use persist::{
+    CreatedRoot,
+    persist_created_server,
+    persist_recovered_server,
+    record_created_root,
+};
 use thiserror::Error;
 pub(in crate::scaleway) use unrecorded::{
     ClassifyError,
@@ -134,12 +139,13 @@ pub(in crate::scaleway) fn recorded_volume(
 
 /// Resolves the root volume a create response reported.
 ///
-/// The caller persists the server, its address, and the reported root
-/// identifier first through [`persist_created_server`], so a cancellation or
-/// failure while this lookup awaits cannot lose the create-time root evidence.
-/// This query runs separately and its result is passed to
-/// [`record_created_root`]; an unresolved family is returned as data rather
-/// than an error so the persistence step can report it as unknown.
+/// The caller persists the server, its address, and any reported root
+/// identifier first through [`persist_created_server`] or
+/// [`persist_recovered_server`], so a cancellation or failure while this lookup
+/// awaits cannot lose the create-time root evidence. This query runs separately
+/// and its result is passed to [`record_created_root`]; an unresolved family is
+/// returned as data rather than an error so the persistence step can report it
+/// as unknown.
 pub(in crate::scaleway) async fn created_root<R: ProviderReads>(
     reads: &R,
     scope: &AllocationScope,

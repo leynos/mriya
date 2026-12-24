@@ -3,11 +3,12 @@
 //! A 2xx response means the provider created a server even when its body
 //! cannot be read. This module turns the body into either a server or a typed
 //! failure. When the body still names the server, that allocation is recorded
-//! durably before any rollback, the delete is verified with an identity-checked
-//! read, and a rollback that cannot be verified leaves the outcome unknown.
-//! When no identifier survived, the allocation is reconciled by its tag
-//! instead. Decoding itself is pure, so every outcome can be tested without a
-//! provider.
+//! durably before any rollback; when it reported no usable root, the server
+//! and the unproven-root marker are written together before the root lookup
+//! awaits. The delete is verified with an identity-checked read, and a rollback
+//! that cannot be verified leaves the outcome unknown. When no identifier
+//! survived, the allocation is reconciled by its tag instead. Decoding itself
+//! is pure, so every outcome can be tested without a provider.
 
 use super::super::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 use crate::{
@@ -16,7 +17,7 @@ use crate::{
     scaleway::lifecycle::{
         create::{CreateServerResponse, CreatedServer},
         models::Presence,
-        records::{persist_created_server, record_created_root},
+        records::{persist_recovered_server, record_created_root},
         recovered_root::recover_root,
         server_id::{created_server_id, is_usable_server_id},
     },
@@ -194,6 +195,11 @@ impl ScalewayBackend {
 
     /// Records a recovered server, discovers and records its root, and
     /// returns the zone and identifier to roll back.
+    ///
+    /// The server is persisted before the root lookup awaits. When the
+    /// recovered response reported no usable root, the unproven-root marker is
+    /// part of that same snapshot, so cancelling the lookup cannot leave the
+    /// server recorded without the protection that blocks its deletion.
     async fn record_recovered_root(
         &self,
         recovery: &CreateRecovery<'_>,
@@ -203,7 +209,7 @@ impl ScalewayBackend {
         let zone = recovery.request.zone.clone();
         let id = server.id.clone();
         let scope = recovery.ledger.scope();
-        if let Err(error) = persist_created_server(server, &scope.zone, recovery.ledger) {
+        if let Err(error) = persist_recovered_server(server, &scope.zone, recovery.ledger) {
             return Err(recovered_unknown(
                 recovery.ledger,
                 &zone,
@@ -213,13 +219,12 @@ impl ScalewayBackend {
         let root = match recover_root(self, &scope, server).await {
             Ok(root) => root,
             Err(error) => {
-                let marker_failure = mark_root_unproven(recovery.ledger);
                 return Err(recovered_unknown(
                     recovery.ledger,
                     &zone,
                     format!(
                         "{message}; the recovered server {id} root could not be discovered: \
-                         {error}{marker_failure}"
+                         {error}"
                     ),
                 ));
             }
@@ -364,19 +369,6 @@ impl ScalewayBackend {
                 .await
             }
         }
-    }
-}
-
-/// Marks the ledger's create-time root unproven and returns a detail suffix
-/// when the marker could not be written.
-///
-/// The in-memory flag is set even when the write fails, so immediate cleanup
-/// still keeps the server undeleted; the failed write is reported beside the
-/// primary unknown-outcome error.
-fn mark_root_unproven(ledger: &ResourceLedger) -> String {
-    match ledger.mark_root_unproven() {
-        Ok(()) => String::new(),
-        Err(error) => format!("; the unproven-root marker could not be written: {error}"),
     }
 }
 

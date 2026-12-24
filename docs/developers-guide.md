@@ -539,21 +539,24 @@ distinct boundary, and each publishes only what its parent needs:
   failed part-way. When an unreadable body yields a usable identifier, both
   emit one uncertain allocation and record the recovered server, plus any root
   volume and public address the response reports, durably through
-  `persist_created_server` before rollback. Only the create response itself
-  supplies create-time root evidence: if it reported no usable root volume, a
-  refreshed teardown attachment map, including an empty map or a replacement
-  volume in slot zero, is not treated as that evidence. `recovered_root.rs`
-  reads the server through the identity- and scope-checked teardown endpoint
-  only to confirm its route and then keeps the allocation unresolved: the
-  server stays recorded, no DELETE is sent, and `create_response.rs` marks the
-  root unproven durably on the ledger. That marker survives into immediate
-  cleanup and `mriya recover` replay, so `cleanup/root_evidence.rs` keeps owned
-  servers undeleted while the create-time root remains unproven. A proven
-  create-time root is deleted and followed by an identity-checked
-  `server_presence` read: a confirmed absence returns
-  `UnreadableCreateResponse` with the decoding failure as its source, while a
-  recording or verification that cannot settle the outcome marks the ledger
-  unknown and returns `AllocationOutcomeUnknown`.
+  `persist_recovered_server` before rollback. When the recovered response
+  reported a usable root volume, that identifier is stored as create-time
+  evidence; otherwise the server and the unproven-root marker are written in
+  the same durable snapshot before any teardown read awaits, so a cancellation
+  cannot leave the server recorded without that protection. Only the create
+  response itself supplies create-time root evidence: if it reported no usable
+  root volume, a refreshed teardown attachment map, including an empty map or a
+  replacement volume in slot zero, is not treated as that evidence.
+  `recovered_root.rs` reads the server through the identity- and scope-checked
+  teardown endpoint only to confirm its route and then keeps the allocation
+  unresolved: the server stays recorded and no DELETE is sent. That marker
+  survives into immediate cleanup and `mriya recover` replay, so
+  `cleanup/root_evidence.rs` keeps owned servers undeleted while the
+  create-time root remains unproven. A proven create-time root is deleted and
+  followed by an identity-checked `server_presence` read: a confirmed absence
+  returns `UnreadableCreateResponse` with the decoding failure as its source,
+  while a recording or verification that cannot settle the outcome marks the
+  ledger unknown and returns `AllocationOutcomeUnknown`.
 
 - `null_as_default` in `src/scaleway/lifecycle/mod.rs` is the shared serde
   helper that reads a missing or null field as its default. It is used only for
@@ -1124,7 +1127,11 @@ distinct boundary, and each publishes only what its parent needs:
   `persist_created_server`, durably records the server, its public address, and
   the create-reported root identifier before any storage-family lookup awaits,
   so a cancellation or failed lookup cannot discard the original root evidence.
-  The second write, `record_created_root`, records the resolved root under its
+  For an unreadable create response, `persist_recovered_server` records the
+  server, address, and any usable root identifier; when none was reported, it
+  writes the server and the unproven-root marker in one snapshot through
+  `record_unproven_creation_durable` before the teardown read awaits. The
+  second write, `record_created_root`, records the resolved root under its
   family or leaves it unresolved; an unresolved root keeps its identifier
   durable, returns `RecordCreateError::UnresolvedRootFamily`, and leaves the
   allocation unknown so cleanup and journal replay cannot settle while its

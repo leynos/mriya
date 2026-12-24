@@ -130,6 +130,55 @@ impl ResourceLedger {
             })
     }
 
+    /// Records every entry of `entries` together with the unproven-root
+    /// marker, persisting them in one snapshot.
+    ///
+    /// Used when a recovered create left its create-time root unidentified:
+    /// the server and the marker that keeps cleanup from deleting it become
+    /// durable in the same write. A cancellation or crash therefore cannot
+    /// leave the server recorded without that protection. The marker is set
+    /// before the write, so cleanup in this process still honours it after a
+    /// persistence failure.
+    ///
+    /// # Parameters
+    ///
+    /// - `entries`: the resources to upsert, each with its disposition.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` once memory and the journal agree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::Persist`] when the single journal write fails; all
+    /// entries and the unproven-root marker are still present in memory.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// ledger
+    ///     .record_unproven_creation_durable(vec![(
+    ///         ResourceRef::server("srv-1", "fr-par-1"),
+    ///         Disposition::Owned,
+    ///     )])
+    ///     .expect("the journal accepts the recovered server");
+    /// assert!(ledger.has_unproven_root());
+    /// ```
+    pub fn record_unproven_creation_durable(
+        &self,
+        entries: Vec<(ResourceRef, Disposition)>,
+    ) -> Result<(), LedgerError> {
+        let mut state = self.lock();
+        state.root_unproven = true;
+        for (resource, disposition) in entries {
+            state.upsert(resource, disposition);
+        }
+        self.persist_state(&mut state)
+            .map_err(|err| LedgerError::Persist {
+                message: err.message,
+            })
+    }
+
     /// Changes the disposition recorded for an already-recorded resource.
     ///
     /// # Parameters

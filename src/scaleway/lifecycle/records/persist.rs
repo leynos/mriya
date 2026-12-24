@@ -2,14 +2,23 @@
 //!
 //! Persistence performs no provider request and is split in two phases. The
 //! first write records the server, its public address, and the root identifier
-//! the create response reported, before any provider lookup awaits; the second
-//! records the root under its resolved storage family or reports it unresolved.
-//! Keeping the writes separate means cancelling a family lookup can never
-//! discard the create's original root evidence.
+//! the create response reported, before any provider lookup awaits; a
+//! recovered unreadable response with no usable root records the
+//! unproven-root marker in that same write instead. The second records the
+//! root under its resolved storage family or reports it unresolved. Keeping the
+//! writes separate means cancelling a family lookup can never discard the
+//! create's original root evidence or leave its deletion unprotected.
 
 use super::{RecordCreateError, volume_kind};
 use crate::{
-    ownership::{Disposition, ResourceLedger, ResourceRef, StorageFamily, classify_unrecorded_ip},
+    ownership::{
+        Disposition,
+        LedgerError,
+        ResourceLedger,
+        ResourceRef,
+        StorageFamily,
+        classify_unrecorded_ip,
+    },
     scaleway::lifecycle::create::CreatedServer,
 };
 
@@ -64,6 +73,32 @@ pub(in crate::scaleway) fn persist_created_server(
     let entries = created_entries(server, zone);
     let reported_root_id = server.reported_root_volume().map(|volume| volume.id);
     record_entries(ledger, entries, reported_root_id.as_deref())
+}
+
+/// Persists a server recovered from an unreadable create response.
+///
+/// A recovered response that reported a usable root volume records that
+/// identifier as create-time evidence, as [`persist_created_server`] does. When
+/// it reported no usable root volume, the server and the unproven-root marker
+/// are written in one snapshot before any teardown read awaits: a cancellation
+/// or crash cannot leave the server recorded without the marker that keeps
+/// cleanup from deleting the only route to an unidentified root.
+///
+/// # Errors
+///
+/// Returns [`RecordCreateError::Persist`] when the journal write fails, after
+/// marking the outcome unknown.
+pub(in crate::scaleway) fn persist_recovered_server(
+    server: &CreatedServer,
+    zone: &str,
+    ledger: &ResourceLedger,
+) -> Result<(), RecordCreateError> {
+    let entries = created_entries(server, zone);
+    if let Some(root) = server.reported_root_volume() {
+        record_entries(ledger, entries, Some(root.id.as_str()))
+    } else {
+        map_persist_result(ledger, ledger.record_unproven_creation_durable(entries))
+    }
 }
 
 /// Records the resolved root volume, or reports why its family is unresolved.
@@ -134,10 +169,20 @@ fn record_entries(
     entries: Vec<(ResourceRef, Disposition)>,
     reported_root_id: Option<&str>,
 ) -> Result<(), RecordCreateError> {
-    ledger
-        .record_creation_durable(entries, reported_root_id)
-        .map_err(|error| {
-            ledger.mark_outcome_unknown_tolerant();
-            RecordCreateError::Persist(error)
-        })
+    map_persist_result(
+        ledger,
+        ledger.record_creation_durable(entries, reported_root_id),
+    )
+}
+
+/// Maps a ledger write failure to [`RecordCreateError::Persist`] while keeping
+/// the unknown-outcome marker set for cleanup and recovery.
+fn map_persist_result(
+    ledger: &ResourceLedger,
+    result: Result<(), LedgerError>,
+) -> Result<(), RecordCreateError> {
+    result.map_err(|error| {
+        ledger.mark_outcome_unknown_tolerant();
+        RecordCreateError::Persist(error)
+    })
 }

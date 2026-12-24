@@ -8,10 +8,14 @@
 //! replay the durable journal through recovery cleanup. None may delete the
 //! server while its create-time root remains unproven.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use rstest::rstest;
+use tokio::sync::oneshot;
 
 use super::{
     backend_fixture,
@@ -21,15 +25,17 @@ use super::{
         catalogue_reply,
         empty_image_page,
         image_page,
+        request,
         request_ledger,
         run_create_with_ledger,
         truncated_create_response,
     },
     create_flow_recovery::{empty_server_page, tagged_server_page},
     create_root_cancel::SnapshotSink,
-    http_stub::{Reply, server_read_with_root},
+    http_stub::{Reply, RequestObserver, StubApi, server_read_with_root},
 };
 use crate::{
+    backend::Backend,
     bench::lifecycle::RecordingSink,
     ownership::{AllocationScope, LedgerSink, ResourceKind, ResourceLedger},
     scaleway::{ScalewayBackend, ScalewayBackendError},
@@ -94,37 +100,92 @@ async fn an_unproven_root_blocks_immediate_cleanup_for_both_refreshed_maps(
     Ok(())
 }
 
-/// Asserts the create failed as an unproven root with the server retained.
-fn assert_unproven_create(
-    result: Result<crate::backend::InstanceHandle, ScalewayBackendError>,
-    ledger: &ResourceLedger,
-    expected_detail: &str,
-) {
-    let error = result.expect_err("a truncated body must fail the create");
-    let ScalewayBackendError::AllocationOutcomeUnknown { detail, .. } = &error else {
-        panic!("expected an unknown allocation outcome, got {error:?}");
-    };
-    assert!(detail.contains(expected_detail), "{detail}");
-    assert!(
-        ledger.has_unproven_root(),
-        "the create failure must record the unproven root"
+/// Observes the recovered server's teardown read and signals once it arrives.
+fn signal_on_server_read() -> (RequestObserver, oneshot::Receiver<()>) {
+    let (ready_tx, receiver) = oneshot::channel();
+    let slot = Arc::new(Mutex::new(Some(ready_tx)));
+    let observer: RequestObserver = Arc::new(move |request| {
+        if request.contains("/servers/srv-truncated")
+            && let Some(wake) = slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            let _sent = wake.send(());
+        }
+    });
+    (observer, receiver)
+}
+
+/// Scenario: the create future is cancelled while the recovered server's root
+/// read is waiting for the provider.
+///
+/// Invariant: the durable snapshot already records the server and the
+/// unproven-root marker together, so replaying the journal through cleanup
+/// keeps the server undeleted even though the create never returned.
+#[rstest]
+#[tokio::test]
+async fn cancelling_the_unproven_root_read_keeps_the_marker_durable(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let sink = Arc::new(SnapshotSink::default());
+    let ledger = ResourceLedger::with_sink(
+        AllocationScope::new(REQUEST_ZONE, "proj"),
+        Arc::clone(&sink) as Arc<dyn LedgerSink>,
     );
-    assert!(ledger.reported_root_id().is_none());
-    assert!(ledger.has_unknown_outcome());
+    let cleanup_backend = backend_fixture.clone();
+    let (observer, server_read) = signal_on_server_read();
+    let replies = vec![
+        catalogue_reply(),
+        image_page(),
+        empty_image_page(),
+        truncated_create_response(),
+        Reply::new(200, String::from("{}")).delayed(Duration::from_secs(30)),
+    ];
+    let stub = StubApi::start_observed(replies, Some(observer)).await?;
+    let mut backend = backend_fixture;
+    backend.instance_api_base.clone_from(&stub.base_url);
+    backend.block_api_base.clone_from(&stub.block_base_url);
+    let create_request = request();
+    let mut create = Box::pin(backend.create(&create_request, &ledger));
+    tokio::select! {
+        ready = server_read => {
+            ready.context("the server-read observer ended without a request")?;
+        }
+        result = &mut create => {
+            panic!("create finished before the root read could be cancelled: {result:?}")
+        }
+    }
+    drop(create);
+
+    let snapshot = sink.latest().context("the journal recorded a snapshot")?;
+    assert!(
+        snapshot.root_unproven,
+        "the cancellation must leave the unproven-root marker durable"
+    );
+    assert!(snapshot.reported_root_id.is_none());
+    assert!(
+        snapshot.entries.iter().any(|entry| entry
+            .resource
+            .matches(ResourceKind::Server, "srv-truncated")),
+        "the recovered server and marker must share one durable snapshot"
+    );
+    let replayed = ResourceLedger::in_memory(snapshot.scope.clone());
+    replayed.restore_snapshot(snapshot)?;
+    let (cleaned, cleanup_requests) = cleanup_with(cleanup_backend, &replayed, Vec::new()).await?;
+    assert_unproven_replay_blocked(cleaned, &cleanup_requests, &replayed);
+    Ok(())
+}
+
+/// Asserts the ledger retains the unproven-root evidence for the server.
+fn assert_unproven_ledger_state(ledger: &ResourceLedger) {
     assert!(ledger.find(ResourceKind::Server, "srv-truncated").is_some());
-    assert!(
-        ledger
-            .find(ResourceKind::InstanceVolume, "vol-replacement-root")
-            .is_none(),
-        "a refreshed map must never be recorded as the create-time root"
-    );
+    assert!(ledger.has_unknown_outcome());
+    assert!(ledger.has_unproven_root());
+    assert!(ledger.reported_root_id().is_none());
 }
 
 /// Asserts cleanup failed on the unproven root without deleting the server.
-fn assert_cleanup_blocked(
+fn assert_unproven_cleanup_failure(
     cleaned: Result<crate::cleanup::CleanupReport, crate::cleanup::CleanupFailure>,
     requests: &[String],
-    ledger: &ResourceLedger,
 ) {
     let failure = cleaned.expect_err("an unproven root blocks server deletion");
     assert!(
@@ -147,15 +208,60 @@ fn assert_cleanup_blocked(
             .any(|captured| captured.starts_with("DELETE ")),
         "an unproven root must not delete the server: {requests:?}"
     );
+}
+
+/// Asserts the create failed as an unproven root with the server retained.
+fn assert_unproven_create(
+    result: Result<crate::backend::InstanceHandle, ScalewayBackendError>,
+    ledger: &ResourceLedger,
+    expected_detail: &str,
+) {
+    let error = result.expect_err("a truncated body must fail the create");
+    let ScalewayBackendError::AllocationOutcomeUnknown { detail, .. } = &error else {
+        panic!("expected an unknown allocation outcome, got {error:?}");
+    };
+    assert!(detail.contains(expected_detail), "{detail}");
+    assert_unproven_ledger_state(ledger);
+    assert!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-replacement-root")
+            .is_none(),
+        "a refreshed map must never be recorded as the create-time root"
+    );
+}
+
+/// Asserts cleanup failed on the unproven root without deleting the server.
+fn assert_cleanup_blocked(
+    cleaned: Result<crate::cleanup::CleanupReport, crate::cleanup::CleanupFailure>,
+    requests: &[String],
+    ledger: &ResourceLedger,
+) {
+    assert_unproven_cleanup_failure(cleaned, requests);
     assert_eq!(
         requests.len(),
         2,
         "only the tag reconciliation listing runs: {requests:?}"
     );
-    assert!(ledger.find(ResourceKind::Server, "srv-truncated").is_some());
-    assert!(ledger.has_unknown_outcome());
-    assert!(ledger.has_unproven_root());
-    assert!(ledger.reported_root_id().is_none());
+    assert_unproven_ledger_state(ledger);
+}
+
+/// Asserts cleanup of a cancelled create failed on the unproven root without
+/// asking the provider for anything.
+///
+/// The durable snapshot already records the server, so tag reconciliation
+/// settles the pending marker locally; the unproven marker then blocks server
+/// deletion before any teardown read.
+fn assert_unproven_replay_blocked(
+    cleaned: Result<crate::cleanup::CleanupReport, crate::cleanup::CleanupFailure>,
+    requests: &[String],
+    ledger: &ResourceLedger,
+) {
+    assert_unproven_cleanup_failure(cleaned, requests);
+    assert!(
+        requests.is_empty(),
+        "the recorded server must not trigger a provider read: {requests:?}"
+    );
+    assert_unproven_ledger_state(ledger);
 }
 
 /// Scenario: the create fails with an unproven root and the durable journal is

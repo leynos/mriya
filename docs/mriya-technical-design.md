@@ -293,10 +293,11 @@ provisioning) that will guide subsequent optimizations.
   persistent is attached, and the recovered identifier from an unreadable
   create, which records the server first and verifies its absence only when the
   create response itself reported its root volume. An unreadable create with no
-  usable create-time root keeps the server recorded, marks the root unproven in
-  the durable ledger, and leaves the allocation unresolved instead of deleting
-  the only route to it; immediate cleanup and `mriya recover` replay both keep
-  the server undeleted while that marker is set.
+  usable create-time root writes the server and the unproven-root marker into
+  one durable ledger snapshot before the teardown read awaits, leaving the
+  allocation unresolved instead of deleting the only route to it; immediate
+  cleanup and `mriya recover` replay both keep the server undeleted while that
+  marker is set.
 - A cache volume is recorded as retained before its attach PATCH, and the
   ledger durably marks the attachment uncertain before the PATCH is sent. An
   attachment failure is classified by HTTP status: a 4xx response is a
@@ -537,19 +538,20 @@ sequenceDiagram
   before rollback. Only the create response itself supplies create-time root
   evidence. When it reported no usable root volume, a refreshed teardown
   attachment map, whether empty or naming a replacement volume in slot zero,
-  does not prove the original root: the server remains recorded, the ledger
-  durably marks the root unproven, and the allocation stays unresolved, with no
-  delete, so the route to the root is not lost and later cleanup or recovery
-  replay keeps the server undeleted. A proven create-time root lets rollback
-  delete the server and confirm its absence with an identity-checked read. A
-  confirmed absence returns `ScalewayBackendError::UnreadableCreateResponse`,
-  carrying the recovered server identifier and zone as fields; a recording or
-  verification that cannot settle the outcome marks the ledger unknown and
-  returns `ScalewayBackendError::AllocationOutcomeUnknown` instead. A blank or
-  unsafe identifier is treated as unrecoverable, so no delete is aimed at a
-  value that could name a different server. A case whose response is lost
-  entirely is reconciled by the run's allocation tag, and the journal keeps the
-  outcome unknown for `mriya recover` when that finds nothing.
+  does not prove the original root: the server and the unproven-root marker are
+  written in one durable ledger snapshot before that read awaits, and the
+  allocation stays unresolved, with no delete, so the route to the root is not
+  lost and later cleanup or recovery replay keeps the server undeleted. A
+  proven create-time root lets rollback delete the server and confirm its
+  absence with an identity-checked read. A confirmed absence returns
+  `ScalewayBackendError::UnreadableCreateResponse`, carrying the recovered
+  server identifier and zone as fields; a recording or verification that cannot
+  settle the outcome marks the ledger unknown and returns
+  `ScalewayBackendError::AllocationOutcomeUnknown` instead. A blank or unsafe
+  identifier is treated as unrecoverable, so no delete is aimed at a value that
+  could name a different server. A case whose response is lost entirely is
+  reconciled by the run's allocation tag, and the journal keeps the outcome
+  unknown for `mriya recover` when that finds nothing.
 - **Deleting a running server is refused by the provider:** a live report found
   the raw `DELETE /servers/{id}` rejected with `precondition_failed` while the
   server was running. Ownership-aware cleanup therefore powers the guest off
