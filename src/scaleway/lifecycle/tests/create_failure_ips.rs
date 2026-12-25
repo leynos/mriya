@@ -77,6 +77,38 @@ async fn fake_after_rollback(
     Ok((api, backend))
 }
 
+/// Asserts cleanup deleted the surviving SBS root and verified its absence.
+///
+/// The fake returns 404 for the deleted volume and omits it from every
+/// listing, so cleanup can only report the root removed after a successful
+/// delete followed by an absence read.
+fn assert_root_deleted_and_verified(api: &FakeApi, report: &crate::cleanup::CleanupReport) {
+    let root = ResourceRef::block_volume("vol-sbs-root-recorded", REQUEST_ZONE);
+    let requests = api.lock().requests.clone();
+    let delete_index = requests
+        .iter()
+        .position(|request| {
+            request.starts_with("DELETE /block/v1/zones/fr-par-2/volumes/vol-sbs-root-recorded")
+        })
+        .expect("cleanup must delete the surviving SBS root");
+    assert!(
+        requests
+            .iter()
+            .skip(delete_index + 1)
+            .any(|request| request.starts_with("GET /block/v1/zones/fr-par-2/volumes")),
+        "cleanup must verify the deleted root is absent after the delete: {requests:?}"
+    );
+    assert!(
+        report.removed.contains(&root),
+        "the deleted root must be reported removed: {report:?}"
+    );
+    assert!(
+        !api.block_volume_ids()
+            .contains(&String::from("vol-sbs-root-recorded")),
+        "the surviving SBS root must be gone from the provider"
+    );
+}
+
 /// Asserts the failed create recorded its server, SBS root, and dynamic
 /// address as owned.
 fn assert_create_records_owned_allocations(ledger: &crate::ownership::ResourceLedger) {
@@ -147,8 +179,12 @@ async fn a_power_on_failure_releases_the_owned_address(
     );
     assert_create_records_owned_allocations(&ledger);
 
-    let (api, backend) = fake_after_rollback(&["ip-recorded"], &[]).await?;
+    let (api, backend) = fake_after_rollback(&["ip-recorded"], &["vol-sbs-root-recorded"]).await?;
     assert_eq!(api.ip_ids(), vec![String::from("ip-recorded")]);
+    assert_eq!(
+        api.block_volume_ids(),
+        vec![String::from("vol-sbs-root-recorded")]
+    );
 
     let report = backend
         .cleanup(&ledger)
@@ -167,15 +203,9 @@ async fn a_power_on_failure_releases_the_owned_address(
             .contains(&ResourceRef::server("srv-sbs-recorded", REQUEST_ZONE)),
         "the server must be reported removed: {report:?}"
     );
-    assert!(
-        report.removed.contains(&ResourceRef::block_volume(
-            "vol-sbs-root-recorded",
-            REQUEST_ZONE
-        )),
-        "the owned boot storage must be reported removed: {report:?}"
-    );
     assert!(api.ip_ids().is_empty(), "the owned address must disappear");
     assert!(api.server_ids().is_empty(), "the server must disappear");
+    assert_root_deleted_and_verified(&api, &report);
     assert!(
         api.block_volume_ids().is_empty(),
         "the owned boot storage must disappear"
@@ -248,8 +278,13 @@ async fn an_attachment_failure_releases_the_owned_address_and_preserves_the_cach
         "the configured cache must stay retained, not owned"
     );
 
-    let (api, backend) = fake_after_rollback(&["ip-recorded"], &["vol-cache"]).await?;
+    let (api, backend) =
+        fake_after_rollback(&["ip-recorded"], &["vol-cache", "vol-sbs-root-recorded"]).await?;
     assert_eq!(api.ip_ids(), vec![String::from("ip-recorded")]);
+    assert!(
+        api.block_volume_ids()
+            .contains(&String::from("vol-sbs-root-recorded"))
+    );
 
     let report = backend
         .cleanup(&ledger)
@@ -262,13 +297,7 @@ async fn an_attachment_failure_releases_the_owned_address_and_preserves_the_cach
             .contains(&ResourceRef::public_ip("ip-recorded", REQUEST_ZONE, true)),
         "the owned address must be reported removed: {report:?}"
     );
-    assert!(
-        report.removed.contains(&ResourceRef::block_volume(
-            "vol-sbs-root-recorded",
-            REQUEST_ZONE
-        )),
-        "the owned boot storage must be reported removed: {report:?}"
-    );
+    assert_root_deleted_and_verified(&api, &report);
     assert_eq!(
         report.preserved_ids(),
         vec!["vol-cache"],
