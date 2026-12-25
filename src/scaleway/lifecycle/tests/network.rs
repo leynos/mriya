@@ -23,7 +23,7 @@ use crate::{
 /// Represents a successful provider response with no listed instances.
 fn empty_list() -> Reply { Reply::new(200, String::from("{\"servers\":[]}")) }
 
-/// Loads the complete server response fixture expected by the Scaleway SDK.
+/// Loads the complete server response fixture modelled on the provider shape.
 fn listed_instance() -> Reply {
     Reply::new(
         200,

@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// A local root volume, the historical case.
-fn local_root() -> RootVolume {
+pub(super) fn local_root() -> RootVolume {
     RootVolume {
         id: String::from("vol-root"),
         volume_type: BootVolumeType::Local,

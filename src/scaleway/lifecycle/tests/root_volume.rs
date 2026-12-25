@@ -33,7 +33,7 @@ fn local_plan() -> BootVolumePlan {
 }
 
 /// A 20 GB Block Storage plan, matching `sbs_server` plus its block read.
-fn sbs_plan() -> BootVolumePlan {
+pub(super) fn sbs_plan() -> BootVolumePlan {
     BootVolumePlan::new(
         BootVolumeType::Sbs,
         20_000_000_000,
@@ -70,7 +70,7 @@ pub(super) fn local_server() -> Result<CreatedServer> {
 /// response wrapper lets the same file serve the stubbed create tests that
 /// post it as a raw body; the synthetic `create-server-sbs.json` remains the
 /// minimal fixture those tests use.
-fn sbs_server() -> Result<CreatedServer> {
+pub(super) fn sbs_server() -> Result<CreatedServer> {
     #[derive(serde::Deserialize)]
     struct Wrapper {
         server: CreatedServer,
@@ -82,7 +82,7 @@ fn sbs_server() -> Result<CreatedServer> {
 }
 
 /// A Block Storage read reporting the recorded fixture's 20 GB volume.
-fn block_volume_reply() -> Reply {
+pub(super) fn block_volume_reply() -> Reply {
     Reply::new(
         200,
         String::from(r#"{"id":"vol-sbs-root-recorded","type":"sbs_5k","size":20000000000}"#),
