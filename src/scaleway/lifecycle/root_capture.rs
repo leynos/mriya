@@ -8,12 +8,16 @@
 //! Storage volume's do not, reliably, so those are read from the Block Storage
 //! API instead.
 
+use reqwest::Method;
 use serde::Deserialize;
 
 use super::super::{BootVolumeMismatchDetails, ScalewayBackend, ScalewayBackendError};
 use crate::{
     boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeType, RootVolume},
-    scaleway::lifecycle::create::CreatedServer,
+    scaleway::lifecycle::{
+        create::CreatedServer,
+        http::{ResponseError, checked_response, decode_json, read_body},
+    },
 };
 
 /// The subset of a Block Storage volume that root capture reads.
@@ -125,39 +129,27 @@ impl ScalewayBackend {
         zone: &str,
         volume_id: &str,
     ) -> Result<BlockVolume, ScalewayBackendError> {
-        let url = format!("{}/zones/{zone}/volumes/{volume_id}", self.block_api_base);
-        let response = super::HTTP_CLIENT
-            .get(&url)
-            .header("X-Auth-Token", &self.config.secret_key)
-            .timeout(super::HTTP_TIMEOUT)
-            .send()
+        let url = self.block_url(&format!("/zones/{zone}/volumes/{volume_id}"));
+        let response = checked_response(self.request(Method::GET, &url))
             .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
-
-        let status = response.status();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
-
-        if status.is_success() {
-            return serde_json::from_slice(&body).map_err(|err| {
-                ScalewayBackendError::BlockVolumeReadFailed {
+            .map_err(|error| match error {
+                ResponseError::Transport(detail) => ScalewayBackendError::Provider {
+                    message: format!("Request: {detail}"),
+                },
+                ResponseError::Status(failure) => ScalewayBackendError::BlockVolumeReadFailed {
                     volume_id: volume_id.to_owned(),
                     zone: zone.to_owned(),
-                    message: err.to_string(),
-                }
-            });
-        }
+                    message: failure.render(),
+                },
+            })?;
 
-        Err(ScalewayBackendError::BlockVolumeReadFailed {
+        let body = read_body(response)
+            .await
+            .map_err(super::http::BodyReadFailure::into_provider)?;
+        decode_json(&body).map_err(|error| ScalewayBackendError::BlockVolumeReadFailed {
             volume_id: volume_id.to_owned(),
             zone: zone.to_owned(),
-            message: String::from_utf8_lossy(&body).into_owned(),
+            message: error.to_string(),
         })
     }
 

@@ -1,5 +1,6 @@
 //! Scaleway backend implementation of the instance lifecycle.
 
+mod api_error;
 mod backend_impl;
 mod boot_volume_mismatch;
 mod error;
@@ -62,24 +63,6 @@ pub struct ScalewayBackend {
 }
 
 impl ScalewayBackend {
-    /// Classifies API errors that identify the requested instance type.
-    /// For example, a matching `resource_id` is sufficient even when the
-    /// error's resource is `server`.
-    fn is_instance_type_error(
-        api_err: &scaleway_rs::ScalewayApiError,
-        request: &InstanceRequest,
-    ) -> bool {
-        // A former third clause (`etype == "invalid_arguments"` with a
-        // `commercial_type` resource) was subsumed by the first check and
-        // has been removed: whenever it held, the first clause had already
-        // classified the error.
-        matches!(api_err.resource.as_deref(), Some("commercial_type"))
-            || api_err
-                .resource_id
-                .as_deref()
-                .is_some_and(|id| id == request.instance_type)
-    }
-
     /// Constructs a new backend from configuration.
     ///
     /// # Errors

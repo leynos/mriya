@@ -23,6 +23,7 @@
 
 use std::collections::HashMap;
 
+use reqwest::Method;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -30,6 +31,7 @@ use super::{
     super::{ScalewayBackend, ScalewayBackendError},
     InstanceSnapshot,
     create_request::{CreateBootVolume, CreateServerRequest},
+    http::{ResponseError, checked_response, read_body_keeping_partial},
 };
 use crate::{
     backend::InstanceRequest,
@@ -246,7 +248,7 @@ impl ScalewayBackend {
         image_id: &str,
         plan: &BootVolumePlan,
     ) -> Result<CreatedServer, ScalewayBackendError> {
-        let url = format!("{}/zones/{}/servers", self.instance_api_base, request.zone);
+        let url = self.instance_url(&format!("/zones/{}/servers", request.zone));
         let name = format!("mriya-{}", Uuid::new_v4().simple());
         let tags = Self::instance_tags(self.test_run_id.as_deref());
         let mut volumes = HashMap::new();
@@ -265,26 +267,14 @@ impl ScalewayBackend {
             volumes,
         };
 
-        let response = super::HTTP_CLIENT
-            .post(&url)
-            .header("X-Auth-Token", &self.config.secret_key)
-            .json(&payload)
-            .send()
+        let response = checked_response(self.request(Method::POST, &url).json(&payload))
             .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
-
-        let status = response.status();
-        let (body, read_error) = Self::read_body(response).await;
-
-        if !status.is_success() {
-            return Err(Self::rejected_create_error(request, &body));
-        }
+            .map_err(|error| Self::create_response_error(request, error))?;
 
         // On a success status the provider may have created a server, and the
         // bytes received before a read failure can still name it, so the same
         // recovery runs whether or not the read completed.
+        let (body, read_error) = read_body_keeping_partial(response).await;
         if let Some(err) = read_error {
             return Err(self
                 .finish_interrupted_create_response(request, &body, &err)
@@ -294,35 +284,33 @@ impl ScalewayBackend {
         self.finish_create_response(request, &body).await
     }
 
-    /// Reads a response body, keeping every byte received before a failure.
-    ///
-    /// `Response::bytes` discards whatever arrived before an interrupted read,
-    /// which would lose a server identifier that had already been received. The
-    /// chunk loop keeps those bytes and reports the failure separately.
-    async fn read_body(mut response: reqwest::Response) -> (Vec<u8>, Option<String>) {
-        let mut body = Vec::new();
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-                Ok(None) => return (body, None),
-                Err(error) => return (body, Some(error.to_string())),
+    /// Maps a create transport or non-2xx failure to the create error variant.
+    fn create_response_error(
+        request: &InstanceRequest,
+        error: ResponseError,
+    ) -> ScalewayBackendError {
+        match error {
+            ResponseError::Transport(detail) => ScalewayBackendError::Provider {
+                message: format!("Request: {detail}"),
+            },
+            ResponseError::Status(failure) => {
+                if failure
+                    .api_error()
+                    .is_some_and(|api| api.identifies_instance_type(request))
+                {
+                    return ScalewayBackendError::InstanceTypeUnavailable {
+                        instance_type: request.instance_type.clone(),
+                        zone: request.zone.clone(),
+                    };
+                }
+                match failure.readable_body() {
+                    Some(_) => ScalewayBackendError::Rejected {
+                        message: failure.render(),
+                    },
+                    None => failure.into_provider(),
+                }
             }
         }
-    }
-
-    /// Turns a non-success create response into the matching error.
-    fn rejected_create_error(request: &InstanceRequest, body: &[u8]) -> ScalewayBackendError {
-        let message = String::from_utf8_lossy(body).into_owned();
-        if let Ok(api_err) = serde_json::from_slice::<scaleway_rs::ScalewayApiError>(body)
-            && Self::is_instance_type_error(&api_err, request)
-        {
-            return ScalewayBackendError::InstanceTypeUnavailable {
-                instance_type: request.instance_type.clone(),
-                zone: request.zone.clone(),
-            };
-        }
-
-        ScalewayBackendError::Rejected { message }
     }
 }
 

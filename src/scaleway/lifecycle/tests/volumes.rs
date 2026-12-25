@@ -182,7 +182,7 @@ impl Rejection {
             Self::Create => ScalewayBackendError::VolumeCreateFailed {
                 name: String::from("cache"),
                 zone: String::from("zone"),
-                message: rejected().body,
+                message: format!("status 404: {}", rejected().body),
             },
         }
     }

@@ -8,8 +8,11 @@
 
 use std::future::Future;
 
+use reqwest::Method;
+
 use super::{
     super::ScalewayBackend,
+    http::{ResponseError, checked_response, decode_error, decode_json, read_body},
     image_model::{Image, ImageListResponse},
 };
 use crate::{backend::InstanceRequest, scaleway::ScalewayBackendError};
@@ -100,7 +103,7 @@ impl ImageFilters {
         backend: &ScalewayBackend,
         page: u32,
     ) -> Result<Vec<Image>, ScalewayBackendError> {
-        let url = format!("{}/zones/{}/images", backend.instance_api_base, self.zone);
+        let url = backend.instance_url(&format!("/zones/{}/images", self.zone));
         let mut params = vec![
             ("public", String::from("true")),
             ("name", self.label.clone()),
@@ -114,17 +117,14 @@ impl ImageFilters {
         if let Some(organization) = &self.organization {
             params.push(("organization", organization.clone()));
         }
-        let response = super::http::checked_response(
-            super::HTTP_CLIENT
-                .get(&url)
-                .header("X-Auth-Token", &backend.config.secret_key)
-                .query(&params),
-        )
-        .await?;
-        response
-            .json::<ImageListResponse>()
+        let response = checked_response(backend.request(Method::GET, &url).query(&params))
             .await
+            .map_err(ResponseError::into_provider)?;
+        let bytes = read_body(response)
+            .await
+            .map_err(super::http::BodyReadFailure::into_provider)?;
+        decode_json::<ImageListResponse>(&bytes)
             .map(|body| body.images)
-            .map_err(|error| super::http::request_error(&error))
+            .map_err(|error| decode_error(&error))
     }
 }

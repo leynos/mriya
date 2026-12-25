@@ -267,6 +267,8 @@ fn resolve(
     })
 }
 
+mod boundary_http;
+
 mod boot_plan;
 
 mod boot_plan_defaults;
