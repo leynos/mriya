@@ -1,6 +1,6 @@
 //! Construction and configuration of the run orchestrator.
 
-use std::fmt::Display;
+use std::{fmt::Display, sync::Arc};
 
 use super::{
     CLOUD_INIT_POLL_INTERVAL,
@@ -46,13 +46,13 @@ where
             cloud_init_poll_interval: CLOUD_INIT_POLL_INTERVAL,
             cloud_init_wait_timeout: CLOUD_INIT_WAIT_TIMEOUT,
             access_readiness: crate::readiness::AccessReadiness::default(),
-            env: Box::new(mockable::DefaultEnv),
+            env: Arc::new(mockable::DefaultEnv),
             observer: Box::new(NoopObserver),
             pre_workload_command: None,
             post_workload_command: None,
             reporter: None,
             gate: RunGate::default(),
-            clock: &crate::provenance::SYSTEM_CLOCK,
+            clock: Arc::new(crate::provenance::SystemClock),
             resolved_request_deadline: SuppliedRequestDeadline::Unresolved,
         }
     }
@@ -75,6 +75,17 @@ where
     /// Supplies the wall-clock source recorded timestamps come from.
     #[must_use]
     pub fn with_clock(mut self, clock: &'static dyn crate::provenance::Clock) -> Self {
+        self.clock = Arc::new(BorrowedClock(clock));
+        self
+    }
+
+    /// Supplies the wall-clock source as a shared handle.
+    ///
+    /// The CLI composition root builds one clock and hands the same handle to
+    /// the command workflow and the orchestrator, so both record from one
+    /// source.
+    #[must_use]
+    pub fn with_shared_clock(mut self, clock: Arc<dyn crate::provenance::Clock>) -> Self {
         self.clock = clock;
         self
     }
@@ -100,7 +111,37 @@ where
     /// can install a fixed environment so no process-wide `HOME` is read.
     #[must_use]
     pub fn with_env(mut self, env: impl mockable::Env + 'static) -> Self {
-        self.env = Box::new(env);
+        self.env = Arc::new(env);
         self
+    }
+
+    /// Injects a shared environment handle.
+    ///
+    /// The CLI composition root owns one environment and hands the same
+    /// handle to the command workflow and the orchestrator.
+    #[must_use]
+    pub fn with_shared_env(mut self, env: Arc<dyn mockable::Env>) -> Self {
+        self.env = env;
+        self
+    }
+}
+
+/// Adapts a `'static` borrowed clock to the orchestrator's shared handle.
+///
+/// The trait object is `Send + Sync` by the trait's bounds, so the wrapper is
+/// too; spelling that out satisfies the shared-handle lint.
+struct BorrowedClock(&'static dyn crate::provenance::Clock);
+
+impl std::fmt::Debug for BorrowedClock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BorrowedClock")
+    }
+}
+
+impl crate::provenance::Clock for BorrowedClock {
+    fn now_rfc3339(&self) -> String { self.0.now_rfc3339() }
+
+    fn now_unix_seconds(&self) -> Result<u64, crate::provenance::ClockError> {
+        self.0.now_unix_seconds()
     }
 }

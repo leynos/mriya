@@ -158,7 +158,7 @@ where
         match result {
             Ok(()) => {
                 if let Some(active) = recorder {
-                    active.record_synced(self.clock);
+                    active.record_synced(self.clock.as_ref());
                 }
                 Ok(())
             }
@@ -182,12 +182,12 @@ where
         remote_command: &str,
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<RemoteCommandOutput, RunError<B::Error>> {
-        let started_at = self.clock.now_rfc3339();
+        let started_at = self.clock.as_ref().now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
             self.syncer
                 .run_remote_with_env(networking, remote_command, self.env.as_ref())
         });
-        let finished_at = self.clock.now_rfc3339();
+        let finished_at = self.clock.as_ref().now_rfc3339();
         record_remote_invocation(
             &InvocationTimes {
                 started_at: &started_at,

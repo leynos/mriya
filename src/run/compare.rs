@@ -84,7 +84,7 @@ where
                     stop: RunStop::Expired,
                     stage: "before provisioning",
                 },
-                self.clock,
+                self.clock.as_ref(),
             ));
         };
         let deadline = earliest_deadline(self.gate.deadline(), request_deadline);
@@ -96,7 +96,7 @@ where
                     stop,
                     stage: "before provisioning",
                 },
-                self.clock,
+                self.clock.as_ref(),
             ));
         }
 
@@ -112,7 +112,7 @@ where
                         None,
                         Some(err.manifest_message()),
                     ),
-                    self.clock,
+                    self.clock.as_ref(),
                 );
                 return Err(err);
             }
@@ -134,7 +134,7 @@ where
                     None,
                     Some(err.manifest_message()),
                 ),
-                self.clock,
+                self.clock.as_ref(),
             );
             return Err(err);
         }
@@ -180,7 +180,7 @@ where
                     None,
                     Some(err.manifest_message()),
                 ),
-                self.clock,
+                self.clock.as_ref(),
             );
             return Err(err);
         }
@@ -202,7 +202,7 @@ where
         recorder.record_created(
             &handle,
             |kind| self.backend.volume_type_name(kind),
-            self.clock,
+            self.clock.as_ref(),
         );
 
         // A signal between the create response and readiness must stop the
@@ -235,7 +235,7 @@ where
                     .await);
             }
         };
-        recorder.record_ready(self.clock);
+        recorder.record_ready(self.clock.as_ref());
         if let Some(stop) = self.stop_now(deadline) {
             let message = self
                 .destroy_with_note(
@@ -294,7 +294,7 @@ where
                             None,
                             Some(err.manifest_message()),
                         ),
-                        self.clock,
+                        self.clock.as_ref(),
                     );
                     return Err(err);
                 }
@@ -337,7 +337,7 @@ where
         let channel = self.paired_wrapper(invocation, arm);
         announce(invocation.scheduled, &arm.name);
 
-        let started_at = self.clock.now_rfc3339();
+        let started_at = self.clock.as_ref().now_rfc3339();
         let result = self.observe_sync(PhaseKind::RemoteExecution, || {
             self.syncer.run_remote_raw_with_env(
                 invocation.resources.networking,
@@ -345,7 +345,7 @@ where
                 self.env.as_ref(),
             )
         });
-        let finished_at = self.clock.now_rfc3339();
+        let finished_at = self.clock.as_ref().now_rfc3339();
         // Authentication happens once, before recording, so the manifest and
         // the return path cannot disagree about who ended the invocation.
         let wrapper = result

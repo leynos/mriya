@@ -212,8 +212,10 @@ mriya run --manifest mriya-run.json -- cargo test
 ```
 
 The manifest is JSON, versioned by a `schema` field, and written atomically
-with owner-only permissions after the run finishes, including failure paths. It
-records:
+after the run finishes, including failure paths. On Unix it is created with
+owner-only (`0600`) permissions and its directory entry is synced; on Windows
+it uses default filesystem permissions and sets no private ACL, so the
+destination directory must be owner-restricted. It records:
 
 - source identity: the staged tree's SHA-256 digest, file count and size, the
   top-level lockfile and toolchain pins present, and the Git commit, dirty

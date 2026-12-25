@@ -8,7 +8,16 @@
 
 use std::collections::BTreeMap;
 
-use super::{Janitor, JanitorError, ScwServer, ScwVolume, ownership_tags, run_tag, server_label};
+use super::{
+    Janitor,
+    JanitorError,
+    ScwServer,
+    ScwVolume,
+    ownership_tags,
+    run_tag,
+    server_label,
+    summary::SweepFailure,
+};
 use crate::{janitor::types::RootKind, sync::CommandRunner};
 
 /// What one sweep's per-server removal phase did.
@@ -20,8 +29,9 @@ pub(super) struct ServerRemoval {
     pub(super) skipped_servers: usize,
     /// Boot volumes recorded after a successful server delete.
     pub(super) root_volumes: BTreeMap<String, Option<String>>,
-    /// Per-server failure descriptions.
-    pub(super) failures: Vec<String>,
+    /// Per-server failures, each with the server identifier kept separate
+    /// from its diagnostic.
+    pub(super) failures: Vec<SweepFailure>,
 }
 
 /// The server and boot volume a tag attempt addresses.
@@ -51,9 +61,10 @@ impl<R: CommandRunner> Janitor<R> {
                 Ok(()) => report.deleted_servers += 1,
                 Err(err) => {
                     report.skipped_servers += 1;
-                    report
-                        .failures
-                        .push(format!("{}: {err}", server_label(server)));
+                    report.failures.push(SweepFailure {
+                        resource: Some(server_label(server)),
+                        message: format!("{}: {err}", server_label(server)),
+                    });
                 }
             }
         }

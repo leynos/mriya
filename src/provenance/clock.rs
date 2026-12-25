@@ -26,9 +26,16 @@ impl ClockError {
 /// Recording through a supplied clock lets a test assert the exact value a
 /// manifest or a deadline carries, rather than only that a timestamp is
 /// present.
-pub trait Clock {
+pub trait Clock: Send + Sync {
     /// Returns the current time in RFC 3339.
     fn now_rfc3339(&self) -> String;
+
+    /// Returns the monotonic instant the wall clock currently reads.
+    ///
+    /// A default implementation reads [`std::time::Instant::now`]. A clock
+    /// that also fixes the monotonic reading can override this, so a deadline
+    /// computed from a fixed wall time is deterministic as well.
+    fn now_instant(&self) -> std::time::Instant { std::time::Instant::now() }
 
     /// Returns the current time in whole seconds since the Unix epoch.
     ///

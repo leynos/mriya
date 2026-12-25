@@ -98,6 +98,7 @@ pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
 pub use run::{
     Cancellation,
+    MonotonicClock,
     ObservedRun,
     PairedArm,
     PairedArmSchedule,
@@ -110,7 +111,9 @@ pub use run::{
     RunOrchestrator,
     RunRecorder,
     RunStop,
+    SYSTEM_MONOTONIC_CLOCK,
     ScheduledInvocation,
+    SystemMonotonicClock,
     default_command_deadline,
     request_deadline,
 };

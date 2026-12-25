@@ -17,7 +17,8 @@ use std::io::Write;
 use mockable::Env;
 use mriya::{RunError, ScalewayBackendError};
 
-use super::{CliError, RunCommand, build_backend_and_request};
+use super::CliError;
+use crate::{cli::RunCommand, commands::build_backend_and_request};
 
 /// A fake outcome chosen from the environment, before anything runs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

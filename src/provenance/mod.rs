@@ -8,11 +8,13 @@
 //! provenance; the tree digest is the fact that survives when the source is not
 //! a repository at all.
 //!
-//! The manifest itself is written atomically with owner-only permissions, so a
-//! reader either sees a complete record or the previous one. Configuration
-//! values, secrets embedded in configuration, and command output are
-//! deliberately excluded. The command vector is recorded verbatim, so a secret
-//! must not be passed as a command argument.
+//! The manifest itself is written atomically: on Unix with owner-only (`0600`)
+//! permissions and a directory sync, so a reader either sees a complete record
+//! or the previous one; on Windows it uses default filesystem permissions and
+//! sets no private ACL, so the destination directory must be owner-restricted.
+//! Configuration values, secrets embedded in configuration, and command output
+//! are deliberately excluded. The command vector is recorded verbatim, so a
+//! secret must not be passed as a command argument.
 
 mod cache;
 mod clock;

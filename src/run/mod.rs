@@ -47,7 +47,14 @@ pub use deadline::{
     request_deadline,
 };
 pub use error::RunError;
-pub use gate::{Cancellation, RunGate, RunStop};
+pub use gate::{
+    Cancellation,
+    MonotonicClock,
+    RunGate,
+    RunStop,
+    SYSTEM_MONOTONIC_CLOCK,
+    SystemMonotonicClock,
+};
 pub use host::{HOST_PROBE_COMMAND, HostProbe, HostProbeError, parse_host_probe, probe_host};
 pub use record::RunRecorder;
 pub use schedule::{PairedArmSchedule, ScheduledInvocation};
@@ -102,7 +109,7 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     ///
     /// Production constructors install `DefaultEnv`; a caller can inject a
     /// fixed environment with [`RunOrchestrator::with_env`].
-    env: Box<dyn mockable::Env>,
+    env: Arc<dyn mockable::Env>,
     /// Receives the phase timings of each run.
     ///
     /// Defaults to [`crate::bench::observe::NoopObserver`], so a caller that does not ask for
@@ -131,7 +138,7 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     ///
     /// Production uses the system clock; a test can supply a fixed source so
     /// it asserts the value a manifest carries rather than only its presence.
-    clock: &'static dyn crate::provenance::Clock,
+    clock: Arc<dyn crate::provenance::Clock>,
     /// Request expiry resolved once for a comparison, when the caller has
     /// already resolved it.
     resolved_request_deadline: SuppliedRequestDeadline,

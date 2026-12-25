@@ -3,187 +3,26 @@
 //! Tokens drop comments, string literals and unrelated punctuation, and the
 //! recursive use-tree parser expands grouped imports so `use crate::{sync::X}`
 //! is detected alongside direct paths and inline `crate::sync` references.
+//! Raw identifiers (`r#sync`) are normalized to their identifier text, and
+//! `super`-relative paths are resolved against the module the source file
+//! belongs to, so `use super::sync::X` at the provenance root cannot evade the
+//! boundary.
+
+#[path = "scanner/path_resolver.rs"]
+mod path_resolver;
+#[path = "scanner/tokenizer.rs"]
+mod tokenizer;
+
+pub(super) use path_resolver::forbidden_path;
+use tokenizer::{Token, tokenize};
 
 /// The forbidden adapter modules and the labels this guard reports.
-const FORBIDDEN: &[(&str, &str)] = &[
+pub(super) const FORBIDDEN: &[(&str, &str)] = &[
     ("sync", "crate::sync"),
     ("scaleway", "crate::scaleway"),
     ("janitor", "crate::janitor"),
     ("cli", "crate::cli"),
 ];
-
-/// Tokens that matter when reading Rust import paths.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Token {
-    Ident(String),
-    PathSep,
-    OpenBrace,
-    CloseBrace,
-    Comma,
-    Star,
-    Semi,
-}
-
-/// Advances past a nested block comment starting at `start`.
-fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
-    let mut index = start + 2;
-    let mut depth = 1_u32;
-    while index + 1 < bytes.len() && depth > 0 {
-        if starts_with(bytes, index, b"/*") {
-            depth += 1;
-            index += 2;
-        } else if starts_with(bytes, index, b"*/") {
-            depth -= 1;
-            index += 2;
-        } else {
-            index += 1;
-        }
-    }
-    index
-}
-
-/// Returns whether `needle` starts at byte `index`.
-fn starts_with(bytes: &[u8], index: usize, needle: &[u8]) -> bool {
-    bytes
-        .get(index..)
-        .is_some_and(|tail| tail.starts_with(needle))
-}
-
-/// Returns the index after the next newline at or after `index`, or the end.
-fn line_end(bytes: &[u8], index: usize) -> usize {
-    bytes
-        .get(index..)
-        .and_then(|tail| tail.iter().position(|byte| *byte == b'\n'))
-        .map_or(bytes.len(), |at| index + at + 1)
-}
-
-/// Advances past a raw string whose body starts at `start`, returning the
-/// index after its closing delimiter.
-fn skip_raw_string(bytes: &[u8], start: usize, hashes: usize) -> usize {
-    let mut index = start;
-    while index < bytes.len() {
-        if bytes.get(index) == Some(&b'"') && raw_string_closes(bytes, index + 1, hashes) {
-            return index + 1 + hashes;
-        }
-        index += 1;
-    }
-    bytes.len()
-}
-
-/// Returns whether `hashes` `#` bytes begin at `start`.
-fn raw_string_closes(bytes: &[u8], start: usize, hashes: usize) -> bool {
-    bytes
-        .get(start..start + hashes)
-        .is_some_and(|tail| tail.iter().all(|byte| *byte == b'#'))
-}
-
-/// Advances past a quoted string literal starting at `start`.
-fn skip_quoted_string(bytes: &[u8], start: usize) -> usize {
-    let mut index = start + 1;
-    while let Some(byte) = bytes.get(index) {
-        match byte {
-            b'\\' => index += 2,
-            b'"' => return index + 1,
-            _ => index += 1,
-        }
-    }
-    bytes.len()
-}
-
-/// Returns the body start and hash count when a raw string begins at `index`.
-fn raw_string_body(bytes: &[u8], index: usize) -> Option<(usize, usize)> {
-    let mut cursor = index;
-    if matches!(bytes.get(cursor), Some(b'b' | b'c')) {
-        cursor += 1;
-    }
-    if bytes.get(cursor) != Some(&b'r') {
-        return None;
-    }
-    cursor += 1;
-    let hashes = bytes
-        .get(cursor..)
-        .unwrap_or_default()
-        .iter()
-        .take_while(|byte| **byte == b'#')
-        .count();
-    (bytes.get(cursor + hashes) == Some(&b'"')).then_some((cursor + hashes + 1, hashes))
-}
-
-/// Advances past a character literal when one starts at `index`.
-fn skip_char(bytes: &[u8], index: usize) -> Option<usize> {
-    if bytes.get(index) != Some(&b'\'') {
-        return None;
-    }
-    let mut cursor = index + 1;
-    if bytes.get(cursor) == Some(&b'\\') {
-        cursor += 2;
-    } else {
-        cursor += 1;
-    }
-    (bytes.get(cursor) == Some(&b'\'')).then_some(cursor + 1)
-}
-
-/// Splits source into the tokens that can form an import path, dropping
-/// comments, strings, character literals and unrelated punctuation.
-fn tokenize(source: &str) -> Vec<Token> {
-    let bytes = source.as_bytes();
-    let mut tokens = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        if starts_with(bytes, index, b"//") {
-            index = line_end(bytes, index);
-        } else if starts_with(bytes, index, b"/*") {
-            index = skip_block_comment(bytes, index);
-        } else if let Some((body, hashes)) = raw_string_body(bytes, index) {
-            index = skip_raw_string(bytes, body, hashes);
-        } else if bytes.get(index) == Some(&b'"') {
-            index = skip_quoted_string(bytes, index);
-        } else if let Some(next) = skip_char(bytes, index) {
-            index = next;
-        } else if starts_with(bytes, index, b"::") {
-            tokens.push(Token::PathSep);
-            index += 2;
-        } else {
-            index = tokenize_one(source, bytes, index, &mut tokens);
-        }
-    }
-    tokens
-}
-
-/// Tokenizes one identifier or punctuation mark at `index`.
-fn tokenize_one(source: &str, bytes: &[u8], index: usize, tokens: &mut Vec<Token>) -> usize {
-    let byte = bytes.get(index).copied().unwrap_or(0);
-    let punctuation = match byte {
-        b'{' => Some(Token::OpenBrace),
-        b'}' => Some(Token::CloseBrace),
-        b',' => Some(Token::Comma),
-        b';' => Some(Token::Semi),
-        b'*' => Some(Token::Star),
-        _ => None,
-    };
-    if let Some(token) = punctuation {
-        tokens.push(token);
-        return index + 1;
-    }
-    if byte.is_ascii_alphabetic() || byte == b'_' {
-        let end = bytes
-            .get(index..)
-            .and_then(|tail| {
-                tail.iter().position(|candidate| {
-                    !(candidate.is_ascii_alphanumeric() || *candidate == b'_')
-                })
-            })
-            .map_or(bytes.len(), |at| index + at);
-        let ident = bytes.get(index..end).unwrap_or_default();
-        tokens.push(Token::Ident(String::from_utf8_lossy(ident).into_owned()));
-        return end;
-    }
-    let width = source
-        .get(index..)
-        .and_then(|rest| rest.chars().next())
-        .map_or(1, char::len_utf8);
-    index + width
-}
 
 /// Records the import path in `prefix`, then truncates back to `base`.
 fn record_path(prefix: &mut Vec<String>, base: usize, paths: &mut Vec<Vec<String>>) {
@@ -327,39 +166,64 @@ fn imported_paths(tokens: &[Token]) -> Vec<Vec<String>> {
 }
 
 /// Returns the reported name for a forbidden adapter module.
-fn forbidden_module(module: &str) -> Option<&'static str> {
+pub(super) fn forbidden_module(module: &str) -> Option<&'static str> {
     FORBIDDEN
         .iter()
         .find_map(|(name, label)| (*name == module).then_some(*label))
 }
 
-/// Returns the reported name when a path roots at a forbidden adapter module.
-fn forbidden_path(path: &[String]) -> Option<&'static str> {
-    if path.first().map(String::as_str) != Some("crate") {
-        return None;
+/// Parses one path from `tokens` starting at `index`, stopping at anything
+/// that cannot continue an identifier-separated path.
+fn path_at(tokens: &[Token], index: usize) -> Option<Vec<String>> {
+    let mut segments = Vec::new();
+    let mut cursor = index;
+    while let Some(Token::Ident(segment)) = tokens.get(cursor) {
+        segments.push(segment.clone());
+        cursor += 1;
+        match tokens.get(cursor) {
+            Some(Token::PathSep) => cursor += 1,
+            _ => break,
+        }
     }
-    path.get(1).and_then(|module| forbidden_module(module))
+    (!segments.is_empty()).then_some(segments)
 }
 
-/// Returns the reported name for a direct `crate::module` token sequence.
-fn forbidden_window(window: &[Token]) -> Option<&'static str> {
-    let [Token::Ident(root), Token::PathSep, Token::Ident(module)] = window else {
+/// Returns the forbidden name for an inline path starting at `index`, if any.
+///
+/// Only paths rooted at `crate`, `self` or `super` are adapter paths; an
+/// ordinary local identifier sequence is ignored.
+fn forbidden_at(tokens: &[Token], index: usize, module: &[String]) -> Option<&'static str> {
+    let Token::Ident(root) = tokens.get(index)? else {
         return None;
     };
-    if root != "crate" {
+    if !matches!(root.as_str(), "crate" | "self" | "super") {
         return None;
     }
-    forbidden_module(module)
+    let path = path_at(tokens, index)?;
+    forbidden_path(&path, module)
 }
 
 /// Returns the forbidden names `source` imports or names directly.
-pub(super) fn forbidden_in(source: &str) -> Vec<&'static str> {
+///
+/// `module` is the source file's module path, excluding the crate root, and
+/// is used to resolve `super`-relative paths. For example, a file in the
+/// provenance root passes `&["provenance"]`.
+pub(super) fn forbidden_in(source: &str, module_path: &[&str]) -> Vec<&'static str> {
+    let module = module_path
+        .iter()
+        .map(|segment| (*segment).to_owned())
+        .collect::<Vec<_>>();
     let tokens = tokenize(source);
     let mut found = imported_paths(&tokens)
         .iter()
-        .filter_map(|path| forbidden_path(path))
+        .filter_map(|path| forbidden_path(path, &module))
         .collect::<Vec<_>>();
-    found.extend(tokens.windows(3).filter_map(forbidden_window));
+    found.extend(
+        tokens
+            .iter()
+            .enumerate()
+            .filter_map(|(index, _)| forbidden_at(&tokens, index, &module)),
+    );
     FORBIDDEN
         .iter()
         .filter_map(|(_, label)| found.contains(label).then_some(*label))

@@ -265,7 +265,7 @@ fn a_guarded_import_followed_by_an_async_function_reference_is_rejected() {
     ))));
 }
 
-/// Returns the source of `run_command` alone.
+/// Returns the source of the run composition root `exec_run` alone.
 ///
 /// Scoping the guard search to the function is what stops an unrelated test
 /// guard elsewhere in the file from satisfying the check. The slice runs from
@@ -273,7 +273,7 @@ fn a_guarded_import_followed_by_an_async_function_reference_is_rejected() {
 fn run_command_body(source: &Source) -> Result<&str, String> {
     let start = source
         .as_str()
-        .find("async fn run_command(")
+        .find("async fn exec_run(")
         .ok_or_else(|| String::from("the run entry point is missing"))?;
     let item = source
         .as_str()
@@ -288,26 +288,26 @@ fn run_command_body(source: &Source) -> Result<&str, String> {
 
 #[test]
 fn the_fake_dispatch_sits_behind_a_test_guard() -> Result<(), String> {
-    // The run entry point lives in its command module; the binary root keeps
-    // the module guard and the hook.
+    // The run composition root lives in its command module; the binary root
+    // keeps the module guard.
     let source = Source::read("src/commands/run.rs")?;
     let body = run_command_body(&source)?;
 
     let sites = body.matches(DISPATCH_CALL).count();
     if sites != 1 {
         return Err(format!(
-            "expected exactly one fake dispatch call in run_command, found {sites}"
+            "expected exactly one fake dispatch call in exec_run, found {sites}"
         ));
     }
     let guards = body.matches("#[cfg(").count();
     if guards != 1 {
         return Err(format!(
-            "expected exactly one cfg guard in run_command, found {guards}"
+            "expected exactly one cfg guard in exec_run, found {guards}"
         ));
     }
     let guard_at = body
         .find("#[cfg(test)]")
-        .ok_or_else(|| String::from("run_command has no `#[cfg(test)]` guard"))?;
+        .ok_or_else(|| String::from("exec_run has no `#[cfg(test)]` guard"))?;
     let dispatch_at = body
         .find(DISPATCH_CALL)
         .ok_or_else(|| format!("the fake dispatch call `{DISPATCH_CALL}` is missing"))?;

@@ -178,26 +178,33 @@ needs. The rest of this section records the resulting ownership.
 `CommandRunner`. `staging.rs` freezes a working tree through the `SourceSyncer`
 seam, and `ref_stage.rs` materializes a committed ref. `digest.rs` computes the
 canonical tree digest, and `walk.rs` performs the canonical walk that feeds it.
-`path.rs` keeps tree paths losslessly, `git.rs` reads Git identity,
-`source_env.rs` holds the source facts the sync adapter renders into the remote
-shell, `request_record.rs` records the submitted request, and `cache.rs` holds
-the cache facts recorded for it. `clock.rs` defines the injectable wall clock
-that timestamps and expiry decisions read. `manifest.rs` defines the versioned
-schema, and `writer.rs` writes it atomically with owner-only permissions and
-defines `RunIdSource`, whose production source is `SYSTEM_RUN_IDS`. `error.rs`
-holds the module's error type, and `tests/` holds its fixtures and test
-modules. Production provenance sources must not depend on `crate::sync`,
-`crate::scaleway`, `crate::janitor` or `crate::cli`;
+`path.rs` keeps tree paths losslessly on Unix, while other platforms fall back
+to a lossy textual form, `git.rs` reads Git identity, `source_env.rs` holds the
+source facts the sync adapter renders into the remote shell,
+`request_record.rs` records the submitted request, and `cache.rs` holds the
+cache facts recorded for it. `clock.rs` defines the injectable wall clock that
+timestamps and expiry decisions read. `manifest.rs` defines the versioned
+schema, and `writer.rs` writes it atomically with owner-only permissions on
+Unix (on Windows it uses default permissions, so the destination directory must
+be owner-restricted) and defines `RunIdSource`, whose production source is
+`SYSTEM_RUN_IDS`. `error.rs` holds the module's error type, and `tests/` holds
+its fixtures and test modules. Production provenance sources must not depend on
+`crate::sync`, `crate::scaleway`, `crate::janitor` or `crate::cli`;
 `tests/provenance_boundary.rs` enforces that rule.
 
 ### Command adapters (`src/commands/`)
 
 `src/commands/` holds the binary's CLI commands: `run.rs`, `compare.rs`, and
-`init.rs`, with `mod.rs` carrying the helpers they share, such as backend and
-syncer construction, the run gate, expiry application, and manifest writing.
-`signals.rs` installs the operator stop signals; signal handling is a
-process-wide side effect, so it stays in the CLI adapter rather than in the run
-domain.
+`init.rs`. Each of `run.rs` and `compare.rs` is split into a composition root
+(`exec_run`/`exec_compare`) that installs signals and supplies production
+seams, a preparation function that builds the request and manifest, and a
+dispatch function that runs the workflow. `seams.rs` defines `CliSeams` and the
+`ConfigLoader` port the workflows read through; `manifest.rs` owns manifest
+creation, failure recording and safe setup-failure messages; `request.rs` owns
+request construction, expiry application and syncer construction; and
+`run_execution.rs` owns recorded and unrecorded run dispatch. `signals.rs`
+installs the operator stop signals; signal handling is a process-wide side
+effect, so it stays in the CLI adapter rather than in the run domain.
 
 ### Janitor (`src/janitor/`)
 

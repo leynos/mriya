@@ -1,37 +1,49 @@
 //! The `mriya compare` command.
+//!
+//! [`exec_compare`] is the composition root: it installs the signal listener
+//! and supplies the production seams. [`prepare_compare`] builds the request,
+//! manifest and bounded syncer without side effects beyond failure recording,
+//! and [`dispatch_compare`] stages the arms and runs the paired schedule.
 
-use std::{io, sync::Arc};
+use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use mriya::{
-    Backend as _,
     Cancellation,
+    InstanceRequest,
     ManifestMode,
     PairedArm,
     PairedRequest,
-    RequestRecord,
     RunGate,
     RunManifest,
     RunOrchestrator,
     RunRecorder,
+    ScalewayBackend,
     StderrReporter,
     Syncer,
-    provenance::{Clock as _, RunIdSource as _, stage_working_tree},
+    provenance::stage_working_tree,
+    sync::DeadlineCommandRunner,
 };
 
 use super::{
-    STAGING_FAILED_MESSAGE,
-    build_backend_and_request,
-    build_syncer_with_deadline,
+    CacheInputs,
+    CliSeams,
+    RequestSeams,
+    build_backend_and_request_with,
+    build_syncer_from_config,
+    finish_setup_failure,
+    finish_staging_failure,
     install_signal_stop,
+    record_manifest_cache,
+    record_manifest_request,
     resolve_command_deadline,
     resolve_request_deadline,
-    staging_status,
+    start_manifest,
     write_manifest,
 };
 use crate::{
     CliError,
-    cli::CompareCommand,
+    cli::{CompareCommand, RunOverrides},
     cli_args::{
         CompareArmSource,
         CompareArmSpec,
@@ -47,13 +59,57 @@ use crate::{
 /// For example, two arms named `baseline` and `candidate` run in the order
 /// A/B, B/A, A/B, B/A, A/B for five pairs on one instance.
 pub(crate) async fn exec_compare(command: CompareCommand) -> Result<i32, CliError> {
-    compare_command(command).await
+    let signals = Cancellation::new();
+    install_signal_stop(&signals);
+    compare_command_with(command, &CliSeams::production(signals)).await
+}
+
+/// Runs the comparison workflow with its external dependencies supplied.
+///
+/// The manifest exists before any fallible setup, so a configuration, backend,
+/// lifetime or sync failure still leaves a failure record when the destination
+/// is writable. Its request section stays absent until the request has been
+/// built.
+///
+/// # Errors
+///
+/// Returns the first failure from request construction, arm validation,
+/// staging, the schedule or teardown.
+pub(crate) async fn compare_command_with(
+    args: CompareCommand,
+    seams: &CliSeams<'_>,
+) -> Result<i32, CliError> {
+    let prepared = prepare_compare(args, seams)?;
+    dispatch_compare(prepared, seams).await
+}
+
+/// The backend, request, syncer and validated arms a comparison dispatches with.
+struct PreparedCompare {
+    /// The backend adapter.
+    backend: ScalewayBackend,
+    /// The request that will create the instance.
+    request: InstanceRequest,
+    /// The syncer bounded by the declared lifetime.
+    syncer: Syncer<DeadlineCommandRunner>,
+    /// The request expiry resolved once before staging.
+    request_deadline: Option<std::time::Instant>,
+    /// Number of alternating pairs.
+    pairs: u32,
+    /// Validated arm specifications.
+    arm_specs: Vec<CompareArmSpec>,
+    /// Repository used to resolve `--ref` arms.
+    repository: Utf8PathBuf,
+    /// The rendered remote command.
+    remote_command: String,
+    /// Path the manifest is written to.
+    manifest_path: String,
+    /// The manifest to update.
+    manifest: RunManifest,
+    /// The command the manifest records.
+    command: Vec<String>,
 }
 
 /// Validates the command and arm set the comparison was asked to run.
-///
-/// Kept apart from [`compare_command`] so every pre-provisioning rejection is
-/// funnelled through one failure record.
 fn validated_arms(args: &CompareCommand) -> Result<(u32, Vec<CompareArmSpec>), CliError> {
     validate_command_args(&args.command)?;
     let pairs = validate_compare_pairs(args.pairs)?;
@@ -61,101 +117,129 @@ fn validated_arms(args: &CompareCommand) -> Result<(u32, Vec<CompareArmSpec>), C
     Ok((pairs, arms))
 }
 
-/// Records a pre-provisioning failure and returns the error to report.
+/// Builds the request, manifest, bounded syncer and validated arms.
 ///
-/// The manifest is written before the error is returned, so a rejected
-/// comparison leaves the failure record the plan promises.
-fn finish_failed_manifest(
-    path: &str,
-    manifest: &mut RunManifest,
-    err: CliError,
-    clock: &dyn mriya::provenance::Clock,
-) -> CliError {
-    manifest.set_outcome_at(
-        mriya::provenance::OutcomeRecord::new(
-            mriya::provenance::RunStatus::Failed,
-            None,
-            Some(err.to_string()),
-        ),
-        clock.now_rfc3339(),
-    );
-    match write_manifest(path, manifest) {
-        Ok(()) => err,
-        Err(manifest_err) => CliError::Manifest(format!(
-            "{err}; additionally, the manifest could not be written: {manifest_err}"
-        )),
-    }
-}
-
-/// Records a staging failure and returns the error to report.
-///
-/// Reading the status from the staging error keeps the manifest outcome and
-/// the returned error in agreement.
-fn finish_staging_failure(
-    path: &str,
-    manifest: &mut RunManifest,
-    err: &mriya::provenance::ProvenanceError,
-    clock: &dyn mriya::provenance::Clock,
-) -> CliError {
-    manifest.set_outcome_at(
-        mriya::provenance::OutcomeRecord::new(
-            staging_status(err),
-            None,
-            Some(String::from(STAGING_FAILED_MESSAGE)),
-        ),
-        clock.now_rfc3339(),
-    );
-    let cli_err = CliError::Provenance(err.to_string());
-    match write_manifest(path, manifest) {
-        Ok(()) => cli_err,
-        Err(manifest_err) => CliError::Manifest(format!(
-            "{cli_err}; additionally, the manifest could not be written: {manifest_err}"
-        )),
-    }
-}
-
-/// Stages both arms, runs the alternating schedule on one instance, and writes
-/// the comparison manifest.
-pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliError> {
-    let clock = &mriya::provenance::SYSTEM_CLOCK;
-    let run_ids = &mriya::provenance::SYSTEM_RUN_IDS;
-    let (backend, request) = build_backend_and_request(&args.overrides)?;
-    let request_deadline = resolve_request_deadline(&request, clock)?;
-    let command_deadline = resolve_command_deadline(request_deadline, clock)?;
-    let syncer = build_syncer_with_deadline(command_deadline)?;
-    // The manifest exists before the command, arm set and source are
-    // validated, so every one of those failures still leaves a record.
-    let mut manifest = RunManifest::new_at(
-        request
-            .run_id
-            .clone()
-            .unwrap_or_else(|| run_ids.next_run_id()),
-        ManifestMode::Compare,
-        RequestRecord::from_request(&request, |kind| backend.volume_type_name(kind)),
-        clock.now_rfc3339(),
-    );
-    let cache = syncer.config().cache_settings(request.volume_id.clone());
-    RunRecorder::new(&mut manifest, args.command.clone()).record_request(
-        &request,
-        &cache,
-        |kind| backend.volume_type_name(kind),
+/// Every fallible setup step records a safe failure outcome in the manifest,
+/// then returns the original CLI diagnostic.
+fn prepare_compare(
+    args: CompareCommand,
+    seams: &CliSeams<'_>,
+) -> Result<PreparedCompare, CliError> {
+    let mut manifest = start_manifest(ManifestMode::Compare, seams.clock, seams.run_ids);
+    let (backend, request) =
+        build_compare_request(&args.overrides, seams, &args.manifest, &mut manifest)?;
+    let (request_deadline, command_deadline) =
+        resolve_compare_deadlines(&request, seams, &args.manifest, &mut manifest)?;
+    let sync_config = seams
+        .config
+        .sync()
+        .map_err(|err| finish_setup_failure(&args.manifest, &mut manifest, err, seams.clock))?;
+    let syncer = build_syncer_from_config(sync_config, command_deadline)
+        .map_err(|err| finish_setup_failure(&args.manifest, &mut manifest, err, seams.clock))?;
+    record_manifest_cache(
+        &mut manifest,
+        &CacheInputs {
+            request: &request,
+            backend: &backend,
+            syncer: &syncer,
+            command: &args.command,
+        },
     );
     let (pairs, arm_specs) = validated_arms(&args)
-        .map_err(|err| finish_failed_manifest(&args.manifest, &mut manifest, err, clock))?;
-    let repository = Utf8PathBuf::from(&args.repo);
-    let remote_command = render_remote_command(&args.command);
-    let staged = stage_compare_arms(&arm_specs, &syncer, &repository, &mut manifest)
-        .map_err(|err| finish_staging_failure(&args.manifest, &mut manifest, &err, clock))?;
+        .map_err(|err| finish_setup_failure(&args.manifest, &mut manifest, err, seams.clock))?;
+    Ok(PreparedCompare {
+        backend,
+        request,
+        syncer,
+        request_deadline,
+        pairs,
+        arm_specs,
+        repository: Utf8PathBuf::from(&args.repo),
+        remote_command: render_remote_command(&args.command),
+        manifest_path: args.manifest,
+        manifest,
+        command: args.command,
+    })
+}
 
-    let cancellation = Cancellation::new();
-    install_signal_stop(&cancellation);
-    let gate = RunGate::new(syncer.command_deadline(), Some(cancellation));
+/// Loads configuration and builds the backend and request for a comparison.
+fn build_compare_request(
+    overrides: &RunOverrides,
+    seams: &CliSeams<'_>,
+    manifest_path: &str,
+    manifest: &mut RunManifest,
+) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
+    let scaleway_config = seams
+        .config
+        .scaleway()
+        .map_err(|err| finish_setup_failure(manifest_path, manifest, err, seams.clock))?;
+    let (backend, request) = build_backend_and_request_with(
+        &scaleway_config,
+        overrides,
+        &RequestSeams {
+            env: seams.env.as_ref(),
+            clock: seams.clock,
+            run_ids: seams.run_ids,
+        },
+    )
+    .map_err(|err| finish_setup_failure(manifest_path, manifest, err, seams.clock))?;
+    record_manifest_request(manifest, &request, &backend);
+    Ok((backend, request))
+}
+
+/// Resolves the request and command deadlines once for the comparison.
+fn resolve_compare_deadlines(
+    request: &InstanceRequest,
+    seams: &CliSeams<'_>,
+    manifest_path: &str,
+    manifest: &mut RunManifest,
+) -> Result<(Option<std::time::Instant>, std::time::Instant), CliError> {
+    let request_deadline = resolve_request_deadline(request, seams.clock)
+        .map_err(|err| finish_setup_failure(manifest_path, manifest, err, seams.clock))?;
+    let command_deadline = resolve_command_deadline(request_deadline, seams.clock)
+        .map_err(|err| finish_setup_failure(manifest_path, manifest, err, seams.clock))?;
+    Ok((request_deadline, command_deadline))
+}
+
+/// Stages both arms, runs the alternating schedule and writes the manifest.
+async fn dispatch_compare(
+    prepared: PreparedCompare,
+    seams: &CliSeams<'_>,
+) -> Result<i32, CliError> {
+    let PreparedCompare {
+        backend,
+        request,
+        syncer,
+        request_deadline,
+        pairs,
+        arm_specs,
+        repository,
+        remote_command,
+        manifest_path,
+        mut manifest,
+        command,
+    } = prepared;
+    let staged = match stage_compare_arms(&arm_specs, &syncer, &repository, &mut manifest) {
+        Ok(staged) => staged,
+        Err(err) => {
+            return Err(finish_staging_failure(
+                &manifest_path,
+                &mut manifest,
+                &err,
+                seams.clock,
+            ));
+        }
+    };
+    let gate = RunGate::new(syncer.command_deadline(), Some(seams.signals.clone()))
+        .with_shared_monotonic_clock(Arc::clone(&seams.monotonic));
     let orchestrator = RunOrchestrator::new(backend, syncer)
-        .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
+        .with_reporter(Arc::new(StderrReporter::new(std::io::stderr())))
         .with_gate(gate)
-        .with_request_deadline(request_deadline);
+        .with_request_deadline(request_deadline)
+        .with_shared_env(Arc::clone(&seams.env))
+        .with_clock(seams.clock);
     let result = {
-        let mut recorder = RunRecorder::new(&mut manifest, args.command.clone());
+        let mut recorder = RunRecorder::new(&mut manifest, command);
         orchestrator
             .execute_paired(
                 &PairedRequest {
@@ -169,7 +253,7 @@ pub(crate) async fn compare_command(args: CompareCommand) -> Result<i32, CliErro
             .await
     };
     drop(staged);
-    let written = write_manifest(&args.manifest, &manifest);
+    let written = write_manifest(&manifest_path, &manifest);
     match (result, written) {
         (Ok(outcome), Ok(())) => Ok(outcome.exit_code),
         (Err(err), Ok(())) => Err(err.into()),
@@ -213,120 +297,5 @@ fn stage_compare_arms<R: mriya::sync::CommandRunner>(
 }
 
 #[cfg(test)]
-mod tests {
-    //! Staging facts and partial manifests for a comparison.
-
-    use camino::Utf8PathBuf;
-    use mriya::{
-        RunManifest,
-        provenance::{ManifestMode, RequestRecord},
-        sync::{SyncConfig, Syncer},
-        test_support::ScriptedRunner,
-    };
-
-    use super::stage_compare_arms;
-    use crate::cli_args::{CompareArmSource, CompareArmSpec};
-
-    /// Builds a syncer over a scripted runner.
-    fn syncer(runner: ScriptedRunner) -> Syncer<ScriptedRunner> {
-        let config = SyncConfig {
-            rsync_bin: String::from("rsync"),
-            ssh_bin: String::from("ssh"),
-            ssh_user: String::from("ubuntu"),
-            remote_path: String::from("/remote/path"),
-            ssh_batch_mode: true,
-            ssh_strict_host_key_checking: false,
-            ssh_known_hosts_file: String::from("/dev/null"),
-            ssh_identity_file: None,
-            volume_mount_path: String::from("/mriya"),
-            route_build_caches: false,
-            create_cache_directories: false,
-        };
-        Syncer::new(config, runner).expect("the syncer should build")
-    }
-
-    fn manifest() -> RunManifest {
-        let request = RequestRecord {
-            image_label: String::from("ubuntu"),
-            instance_type: String::from("DEV1-S"),
-            zone: String::from("fr-par-1"),
-            architecture: String::from("x86_64"),
-            cache_volume_id: None,
-            boot_volume_type: None,
-            boot_volume_size_gb: None,
-            cloud_init_requested: false,
-            run_id: Some(String::from("run-1")),
-            expires_at_unix_seconds: None,
-        };
-        RunManifest::new_at(
-            "run-1",
-            ManifestMode::Compare,
-            request,
-            String::from("2026-01-01T00:00:00Z"),
-        )
-    }
-
-    /// Queues the nine runner calls one working-tree stage makes.
-    fn queue_stage(runner: &ScriptedRunner) {
-        for _ in 0..9 {
-            runner.push_success();
-        }
-    }
-
-    fn source(name: &str, path: &camino::Utf8Path) -> CompareArmSpec {
-        CompareArmSpec {
-            name: String::from(name),
-            source: CompareArmSource::WorkingTree(path.to_path_buf()),
-        }
-    }
-
-    #[test]
-    fn every_staged_arm_is_recorded_with_its_name() {
-        let first_dir = tempfile::TempDir::new().expect("the first tree");
-        let second_dir = tempfile::TempDir::new().expect("the second tree");
-        let first = Utf8PathBuf::from_path_buf(first_dir.path().to_path_buf()).expect("UTF-8");
-        let second = Utf8PathBuf::from_path_buf(second_dir.path().to_path_buf()).expect("UTF-8");
-        let runner = ScriptedRunner::new();
-        queue_stage(&runner);
-        queue_stage(&runner);
-        let syncer = syncer(runner);
-        let mut manifest = manifest();
-        let arms = [source("baseline", &first), source("candidate", &second)];
-
-        let staged = stage_compare_arms(&arms, &syncer, camino::Utf8Path::new("."), &mut manifest)
-            .expect("both arms should stage");
-
-        assert_eq!(staged.len(), 2);
-        assert_eq!(manifest.sources.len(), 2);
-        let names = manifest
-            .sources
-            .iter()
-            .filter_map(|source| source.arm.as_deref())
-            .collect::<Vec<_>>();
-        assert_eq!(names, vec!["baseline", "candidate"]);
-    }
-
-    #[test]
-    fn a_failed_second_arm_keeps_the_first_arm_facts() {
-        let first_dir = tempfile::TempDir::new().expect("the first tree");
-        let first = Utf8PathBuf::from_path_buf(first_dir.path().to_path_buf()).expect("UTF-8");
-        let runner = ScriptedRunner::new();
-        queue_stage(&runner);
-        let syncer = syncer(runner);
-        let mut manifest = manifest();
-        let arms = [
-            source("baseline", &first),
-            source("candidate", camino::Utf8Path::new("/missing/candidate")),
-        ];
-
-        let err = stage_compare_arms(&arms, &syncer, camino::Utf8Path::new("."), &mut manifest)
-            .expect_err("a missing source must fail staging");
-
-        assert!(err.to_string().contains("candidate") || err.to_string().contains("missing"));
-        assert_eq!(manifest.sources.len(), 1);
-        assert_eq!(
-            manifest.sources.first().and_then(|s| s.arm.as_deref()),
-            Some("baseline")
-        );
-    }
-}
+#[path = "compare_tests.rs"]
+mod tests;

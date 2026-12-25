@@ -1,5 +1,10 @@
 //! Compare validation and wrapper-classification tests.
 
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
 use camino::Utf8Path;
 use rstest::rstest;
 
@@ -15,7 +20,9 @@ use super::{
 };
 use crate::{
     backend::InstanceRequest,
-    sync::{RemoteCommandOutput, WrapperChannel, WrapperOutcome},
+    run::{MonotonicClock, RunGate, RunOrchestrator, RunStop},
+    sync::{RemoteCommandOutput, SyncConfig, Syncer, WrapperChannel, WrapperOutcome},
+    test_support::ScriptedRunner,
 };
 
 /// Builds a remote result and the channel that produced it.
@@ -271,4 +278,57 @@ fn deadline_capability_rejects_a_runner_that_ignores_the_bound(
     } else {
         assert!(result.is_ok(), "{result:?}");
     }
+}
+
+/// A monotonic source fixed at one instant.
+#[derive(Debug)]
+struct FixedMonotonic(Instant);
+
+impl MonotonicClock for FixedMonotonic {
+    fn now(&self) -> Instant { self.0 }
+}
+
+/// Builds an orchestrator whose gate reads a fixed monotonic instant.
+fn orchestrator_at(
+    now: Instant,
+    deadline: Option<Instant>,
+) -> RunOrchestrator<crate::run::phases_tests::UnusedBackend, ScriptedRunner> {
+    let config = SyncConfig {
+        rsync_bin: String::from("rsync"),
+        ssh_bin: String::from("ssh"),
+        ssh_user: String::from("ubuntu"),
+        remote_path: String::from("/remote/path"),
+        ssh_batch_mode: true,
+        ssh_strict_host_key_checking: false,
+        ssh_known_hosts_file: String::from("/dev/null"),
+        ssh_identity_file: None,
+        volume_mount_path: String::from("/mriya"),
+        route_build_caches: false,
+        create_cache_directories: false,
+    };
+    let syncer = Syncer::new(config, ScriptedRunner::new()).expect("the syncer should build");
+    let gate =
+        RunGate::new(deadline, None).with_shared_monotonic_clock(Arc::new(FixedMonotonic(now)));
+    RunOrchestrator::new(crate::run::phases_tests::UnusedBackend, syncer).with_gate(gate)
+}
+
+#[test]
+fn stop_now_reads_the_gate_monotonic_clock() {
+    let now = Instant::now();
+    let future = now + Duration::from_secs(30);
+    let past = now
+        .checked_sub(Duration::from_secs(1))
+        .expect("a past instant");
+
+    let before = orchestrator_at(now, None);
+    assert_eq!(
+        before.stop_now(Some(future)),
+        None,
+        "a deadline in the future must not stop at the fixed instant"
+    );
+    assert_eq!(
+        before.stop_now(Some(past)),
+        Some(RunStop::Expired),
+        "a deadline in the past must stop at the fixed instant"
+    );
 }

@@ -64,9 +64,10 @@ impl StagedSource {
 
 /// Stages a working tree by copying it through the configured syncer.
 ///
-/// The copy uses the same `.gitignore` filter and `.git/` exclusion as an
-/// ordinary remote sync, so the staged tree contains the files a run would have
-/// sent. Git identity is read from the original source, before staging, because
+/// The copy uses the same `.gitignore` filter and `.git` exclusion (matching
+/// both a `.git` directory and a linked worktree's `.git` file) as an ordinary
+/// remote sync, so the staged tree contains the files a run would have sent.
+/// Git identity is read from the original source, before staging, because
 /// `.git` is deliberately absent from the copy.
 ///
 /// # Errors

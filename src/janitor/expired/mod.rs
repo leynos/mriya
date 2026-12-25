@@ -19,7 +19,7 @@ mod removal;
 mod summary;
 
 use reclaim::ReclaimContext;
-use summary::{SweepCounts, SweepRemainder};
+use summary::{SweepCounts, SweepFailure, SweepRemainder};
 
 use super::{
     EXPIRY_TAG_PREFIX,
@@ -109,12 +109,12 @@ impl<R: CommandRunner> Janitor<R> {
     /// Re-lists survivors and reclaims any residual roots or orphan volumes.
     ///
     /// Returns the remaining expired server labels, the remaining volume
-    /// labels, the matched volume count, and the deleted volume count.
+    /// entries, the matched volume count, and the deleted volume count.
     fn reclaim_remainder(
         &self,
         now_unix_seconds: u64,
         root_volumes: &BTreeMap<String, Option<String>>,
-    ) -> Result<(Vec<String>, Vec<String>, usize, usize), JanitorError> {
+    ) -> Result<(Vec<String>, Vec<SweepFailure>, usize, usize), JanitorError> {
         let after = self.list_servers()?;
         let remaining_servers = expired_labels(&after, now_unix_seconds);
         // A tagged root can belong to any surviving Mriya server, not only an
@@ -146,9 +146,18 @@ impl<R: CommandRunner> Janitor<R> {
     ) -> Result<SweepSummary, JanitorError> {
         let (attached, inventory_failures) = self.attached_volumes(servers);
         if !inventory_failures.is_empty() {
+            let resource_ids = inventory_failures
+                .iter()
+                .filter_map(|failure| failure.resource.clone())
+                .collect::<Vec<_>>();
+            let message = inventory_failures
+                .iter()
+                .map(|failure| failure.message.clone())
+                .collect::<Vec<_>>()
+                .join("; ");
             return Err(JanitorError::NotClean {
-                resource_ids: Vec::new(),
-                message: inventory_failures.join("; "),
+                resource_ids,
+                message,
             });
         }
         let matched_volumes = self.count_expired_orphans(now_unix_seconds, &attached)?;

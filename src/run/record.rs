@@ -109,7 +109,8 @@ impl<'a> RunRecorder<'a> {
         // The same constructor the CLI uses before staging, so a manifest
         // written after a staging failure and one written by the orchestrator
         // cannot disagree about the submitted request.
-        self.manifest.request = RequestRecord::from_request(request, volume_type_name);
+        self.manifest
+            .set_request(RequestRecord::from_request(request, volume_type_name));
         self.manifest.cache = Some(CacheRecord {
             volume_id: cache.volume_id.clone(),
             mount_path: cache.mount_path.clone(),

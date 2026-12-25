@@ -41,6 +41,27 @@ fn is_test_only(path: &Utf8Path) -> bool {
         .all(|expected| components.next().map(|part| part.as_str()) == Some(*expected))
 }
 
+/// Returns the module path of a provenance source file, excluding the crate
+/// root.
+///
+/// For example, `src/provenance/mod.rs` is `["provenance"]` and
+/// `src/provenance/child/mod.rs` is `["provenance", "child"]`.
+fn module_path(path: &Utf8Path) -> Vec<String> {
+    let mut segments = path
+        .components()
+        .map(|component| component.as_str().to_owned())
+        .collect::<Vec<_>>();
+    // Drop the `src` directory and the file name.
+    segments.remove(0);
+    let file = segments.pop().unwrap_or_default();
+    if file != "mod.rs"
+        && let Some(stem) = file.strip_suffix(".rs")
+    {
+        segments.push(stem.to_owned());
+    }
+    segments
+}
+
 /// Lists production provenance files that name a forbidden adapter module.
 fn violations(root: &Dir) -> io::Result<Vec<String>> {
     let mut files = Vec::new();
@@ -54,7 +75,9 @@ fn violations(root: &Dir) -> io::Result<Vec<String>> {
         if is_test_only(&path) {
             continue;
         }
-        let names = scanner::forbidden_in(&root.read_to_string(&path)?);
+        let module = module_path(&path);
+        let module_refs = module.iter().map(String::as_str).collect::<Vec<_>>();
+        let names = scanner::forbidden_in(&root.read_to_string(&path)?, &module_refs);
         if !names.is_empty() {
             found.push(format!("{path}: {names:?}"));
         }
@@ -90,6 +113,26 @@ fn provenance_does_not_depend_on_adapter_modules() {
 #[case::janitor_grouped("use crate::{janitor::Janitor};", vec!["crate::janitor"])]
 #[case::cli_ungrouped("use crate::cli::Cli;", vec!["crate::cli"])]
 #[case::cli_grouped("use crate::{cli::Cli};", vec!["crate::cli"])]
+#[case::raw_sync_ungrouped("use crate::r#sync::CommandRunner;", vec!["crate::sync"])]
+#[case::raw_sync_grouped("use crate::{r#sync::CommandRunner};", vec!["crate::sync"])]
+#[case::raw_scaleway_ungrouped(
+    "use crate::r#scaleway::Backend;",
+    vec!["crate::scaleway"]
+)]
+#[case::raw_scaleway_grouped(
+    "use crate::{r#scaleway::Backend};",
+    vec!["crate::scaleway"]
+)]
+#[case::raw_janitor_ungrouped("use crate::r#janitor::Janitor;", vec!["crate::janitor"])]
+#[case::raw_janitor_grouped("use crate::{r#janitor::Janitor};", vec!["crate::janitor"])]
+#[case::raw_cli_ungrouped("use crate::r#cli::Cli;", vec!["crate::cli"])]
+#[case::raw_cli_grouped("use crate::{r#cli::Cli};", vec!["crate::cli"])]
+#[case::root_super_sync("use super::sync::CommandRunner;", vec!["crate::sync"])]
+#[case::root_super_grouped("use super::{sync::CommandRunner};", vec!["crate::sync"])]
+#[case::root_super_scaleway("use super::scaleway::Backend;", vec!["crate::scaleway"])]
+#[case::root_super_janitor("use super::janitor::Janitor;", vec!["crate::janitor"])]
+#[case::root_super_cli("use super::cli::Cli;", vec!["crate::cli"])]
+#[case::root_permitted_super("use super::provenance::Clock;", vec![])]
 #[case::nested_groups(
     "use crate::{scaleway::{Backend, Config}, sync::Syncer};",
     vec!["crate::sync", "crate::scaleway"]
@@ -102,7 +145,34 @@ fn provenance_does_not_depend_on_adapter_modules() {
 #[case::string_literal("const TEXT: &str = \"use crate::janitor::Janitor;\";", vec![])]
 #[case::raw_string("const TEXT: &str = r#\"crate::scaleway\"#;", vec![])]
 fn the_scan_catches_adapter_imports(#[case] source: &str, #[case] expected: Vec<&str>) {
-    assert_eq!(scanner::forbidden_in(source), expected);
+    assert_eq!(scanner::forbidden_in(source, &["provenance"]), expected);
+}
+
+#[rstest]
+#[case::child_super_one_level("use super::sync::CommandRunner;", vec![])]
+#[case::child_super_two_levels(
+    "use super::super::sync::CommandRunner;",
+    vec!["crate::sync"]
+)]
+#[case::child_super_two_levels_scaleway(
+    "use super::super::r#scaleway::Backend;",
+    vec!["crate::scaleway"]
+)]
+#[case::child_permitted_same_module("use super::helper::Thing;", vec![])]
+#[case::child_inline_ancestor(
+    "fn run() { let _ = super::super::janitor::process(); }",
+    vec!["crate::janitor"]
+)]
+fn the_scan_resolves_ancestor_paths_in_a_child_module(
+    #[case] source: &str,
+    #[case] expected: Vec<&str>,
+) {
+    // A child module `provenance::child` reaches the crate root with two
+    // `super` segments; one `super` reaches `provenance` itself.
+    assert_eq!(
+        scanner::forbidden_in(source, &["provenance", "child"]),
+        expected
+    );
 }
 
 #[test]

@@ -109,7 +109,7 @@ impl ScalewayBackend {
     /// fails validation.
     pub fn new_with_env(
         config: ScalewayConfig,
-        env: &impl mockable::Env,
+        env: &(impl mockable::Env + ?Sized),
     ) -> Result<Self, ScalewayBackendError> {
         Self::new_with_test_run_id(config, env.string(TEST_RUN_ID_ENV))
     }
@@ -195,7 +195,7 @@ impl ScalewayBackend {
     /// fails.
     pub fn default_request_with_env(
         &self,
-        env: &impl mockable::Env,
+        env: &(impl mockable::Env + ?Sized),
     ) -> Result<InstanceRequest, ScalewayBackendError> {
         self.config
             .as_request_with_env(env)

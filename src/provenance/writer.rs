@@ -12,17 +12,46 @@ use uuid::Uuid;
 
 use super::{ProvenanceError, RunManifest};
 
+/// Flushes a directory entry after a rename, when the platform supports it.
+///
+/// Kept as a function pointer so the failure policy and its tests read the
+/// same boundary: production installs `sync_directory_entry`, while a test
+/// can inject a filesystem error or an unsupported-platform error.
+type DirectorySync = fn(&cap_std::fs_utf8::Dir) -> std::io::Result<()>;
+
 /// Writes a manifest atomically with owner-only permissions.
 #[derive(Clone, Debug)]
 pub struct ManifestWriter {
     /// Destination path.
     path: Utf8PathBuf,
+    /// Directory-sync operation used after the rename.
+    directory_sync: DirectorySync,
 }
 
 impl ManifestWriter {
     /// Creates a writer for `path`.
     #[must_use]
-    pub fn new(path: impl Into<Utf8PathBuf>) -> Self { Self { path: path.into() } }
+    pub fn new(path: impl Into<Utf8PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            directory_sync: sync_directory_entry,
+        }
+    }
+
+    /// Creates a writer with an injected directory-sync operation.
+    ///
+    /// Test-only seam: production callers use [`ManifestWriter::new`], while
+    /// tests inject a failing or unsupported sync to prove the error boundary.
+    #[cfg(test)]
+    pub(super) fn new_with_directory_sync(
+        path: impl Into<Utf8PathBuf>,
+        directory_sync: DirectorySync,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            directory_sync,
+        }
+    }
 
     /// Returns the destination path.
     #[must_use]
@@ -39,7 +68,7 @@ impl ManifestWriter {
     ///
     /// Returns [`ProvenanceError::Manifest`] when the destination directory
     /// cannot be opened, the document cannot be serialized, or the write,
-    /// sync, or rename fails.
+    /// sync, rename or supported directory sync fails.
     pub fn write(&self, manifest: &RunManifest) -> Result<(), ProvenanceError> {
         let parent = self
             .path
@@ -98,11 +127,17 @@ impl ManifestWriter {
                 }
             })?;
         // The rename is atomic, but the new directory entry is only durable
-        // once the directory itself is synced. A platform that cannot sync a
-        // directory still returns success here; the write is complete on
-        // every platform and crash durability is best effort where unsupported.
-        sync_directory(&directory);
-        Ok(())
+        // once the directory itself is synced. A platform that reports the
+        // operation as unsupported still succeeds; any other sync failure is
+        // returned because crash durability was not established.
+        match (self.directory_sync)(&directory) {
+            Ok(()) => Ok(()),
+            Err(err) if directory_sync_unsupported(&err) => Ok(()),
+            Err(err) => Err(ProvenanceError::Manifest {
+                path: self.path.clone(),
+                message: format!("could not sync the directory entry: {err}"),
+            }),
+        }
     }
 }
 
@@ -174,18 +209,26 @@ impl RunIdSource for RandomRunIds {
 /// The process-wide random run identifier source.
 pub static SYSTEM_RUN_IDS: RandomRunIds = RandomRunIds;
 
-/// Flushes the directory entry after a rename, ignoring platforms without it.
+/// Flushes the directory entry after a rename.
 #[cfg(unix)]
-fn sync_directory(directory: &cap_std::fs_utf8::Dir) {
+fn sync_directory_entry(directory: &cap_std::fs_utf8::Dir) -> std::io::Result<()> {
     // A directory is opened as a file handle to reach `fsync` on the entry.
-    // The failure is deliberately ignored: the write itself has already
-    // succeeded, and a platform that refuses to sync a directory is no worse
-    // off than before the call.
-    if let Ok(handle) = directory.open(".") {
-        drop(handle.sync_all());
-    }
+    directory.open(".")?.sync_all()
 }
 
 /// Non-Unix platforms have no directory fsync.
 #[cfg(not(unix))]
-fn sync_directory(_directory: &cap_std::fs_utf8::Dir) {}
+fn sync_directory_entry(_directory: &cap_std::fs_utf8::Dir) -> std::io::Result<()> { Ok(()) }
+
+/// Reports whether a directory-sync failure means the platform cannot sync it.
+///
+/// Some filesystems refuse `fsync` on a directory with `EINVAL` or
+/// `ENOTSUP`; `std` maps the latter to `Unsupported`. Those are treated as
+/// an absent capability, while any other error is an actual durability
+/// failure the caller must see.
+fn directory_sync_unsupported(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+    )
+}

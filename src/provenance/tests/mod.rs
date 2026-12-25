@@ -10,6 +10,7 @@ use crate::sync::{ProcessCommandRunner, SyncConfig, Syncer};
 
 mod digest;
 mod git;
+mod git_metadata;
 mod manifest;
 mod ref_errors;
 mod ref_paths;

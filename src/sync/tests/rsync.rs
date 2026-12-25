@@ -6,7 +6,13 @@ use camino::Utf8Path;
 use rstest::rstest;
 use tempfile::TempDir;
 
-use super::{super::*, fixtures::base_config};
+use super::{
+    super::{
+        transfer::{RsyncFilter, RsyncTransfer},
+        *,
+    },
+    fixtures::base_config,
+};
 use crate::test_support::ScriptedRunner;
 
 /// The options every sync passes before its operands.
@@ -15,7 +21,7 @@ const COMMON_OPTIONS: [&str; 5] = [
     "--delete",
     "--filter=:- .gitignore",
     "--exclude",
-    ".git/",
+    ".git",
 ];
 
 /// Builds the complete local argv the builder must produce.
@@ -84,6 +90,36 @@ fn build_rsync_args_local_pins_complete_argv(base_config: SyncConfig) {
         args,
         expected_local_args(&source, "/tmp/dst"),
         "the local argv must keep every option before the terminator"
+    );
+}
+
+#[rstest]
+fn build_rsync_args_exact_deletes_excluded_destination_metadata(base_config: SyncConfig) {
+    let syncer = syncer_without_identity(base_config);
+    let (_source_dir, source) = utf8_temp_dir();
+    let destination = SyncDestination::Local {
+        path: Utf8PathBuf::from("/tmp/dst"),
+    };
+    let transfer = RsyncTransfer::new(&source, &destination, RsyncFilter::Exact);
+
+    let args = syncer
+        .build_rsync_args_with_filter(&transfer, &mockable::DefaultEnv)
+        .expect("args should build");
+
+    assert_eq!(
+        args,
+        vec![
+            OsString::from("-az"),
+            OsString::from("--delete"),
+            OsString::from("--checksum"),
+            OsString::from("--delete-excluded"),
+            OsString::from("--exclude"),
+            OsString::from(".git"),
+            OsString::from("--"),
+            OsString::from(format!("{source}/")),
+            OsString::from("/tmp/dst"),
+        ],
+        "an exact transfer must remove excluded destination metadata and exclude .git files too"
     );
 }
 

@@ -219,7 +219,7 @@ where
                 });
             }
             if index + 1 == resources.arms.len() {
-                recorder.record_synced(self.clock);
+                recorder.record_synced(self.clock.as_ref());
             }
         }
         Ok(())

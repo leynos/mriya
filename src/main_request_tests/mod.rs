@@ -6,10 +6,13 @@
 //! supplying both the configuration and the environment so no test reads or
 //! mutates the process environment.
 
-use mriya::{BootVolumeRequest, BootVolumeType};
+use mriya::{BootVolumeRequest, BootVolumeType, InstanceRequest, ScalewayConfig};
 
 use super::*;
-use crate::commands::RequestSeams;
+use crate::{
+    cli::Cli,
+    commands::{RequestSeams, build_backend_and_request_with},
+};
 
 mod provenance;
 

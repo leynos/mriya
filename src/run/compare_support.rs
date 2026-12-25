@@ -330,7 +330,9 @@ where
         match self.resolved_request_deadline {
             super::SuppliedRequestDeadline::ResolvedNone => Ok(None),
             super::SuppliedRequestDeadline::Resolved(deadline) => Ok(Some(deadline)),
-            super::SuppliedRequestDeadline::Unresolved => request_deadline(request, self.clock),
+            super::SuppliedRequestDeadline::Unresolved => {
+                request_deadline(request, self.clock.as_ref())
+            }
         }
     }
 
@@ -345,7 +347,7 @@ where
             return Some(stop);
         }
         deadline
-            .filter(|limit| Instant::now() >= *limit)
+            .filter(|limit| self.gate.now() >= *limit)
             .map(|_| RunStop::Expired)
     }
 }

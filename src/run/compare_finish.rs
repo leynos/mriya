@@ -41,7 +41,7 @@ where
             .await;
         recorder.finish(
             crate::provenance::OutcomeRecord::new(report.stop.status(), Some(1), Some(message)),
-            self.clock,
+            self.clock.as_ref(),
         );
         PairedOutcome { exit_code: 1 }
     }
@@ -55,14 +55,14 @@ where
     ) -> Result<PairedOutcome, RunError<B::Error>> {
         match self.teardown_observed(resources.handle.clone()).await {
             Ok(()) => {
-                recorder.record_teardown(true, None, self.clock);
+                recorder.record_teardown(true, None, self.clock.as_ref());
                 recorder.finish(
                     crate::provenance::OutcomeRecord::new(
                         RunStatus::CommandFailed,
                         Some(exit_code),
                         None,
                     ),
-                    self.clock,
+                    self.clock.as_ref(),
                 );
                 Ok(PairedOutcome { exit_code })
             }
@@ -77,7 +77,7 @@ where
                 // on stderr; the manifest carries a fixed note.
                 super::teardown_note::report_teardown_failure(&source);
                 let note = String::from(crate::run::error::TEARDOWN_FAILED_NOTE);
-                recorder.record_teardown(false, Some(note.clone()), self.clock);
+                recorder.record_teardown(false, Some(note.clone()), self.clock.as_ref());
                 let message = format!(
                     concat!(
                         "the workload exited with status {exit_code}; additionally, ",
@@ -92,7 +92,7 @@ where
                         Some(exit_code),
                         Some(message),
                     ),
-                    self.clock,
+                    self.clock.as_ref(),
                 );
                 // The workload's own exit status survives the teardown
                 // failure, so the CLI can report it beside the infrastructure
@@ -125,7 +125,7 @@ where
             .await?;
         recorder.finish(
             crate::provenance::OutcomeRecord::new(RunStatus::Completed, Some(0), None),
-            self.clock,
+            self.clock.as_ref(),
         );
         Ok(PairedOutcome { exit_code: 0 })
     }
@@ -138,7 +138,7 @@ where
     ) -> Result<(), RunError<B::Error>> {
         match self.teardown_observed(handle).await {
             Ok(()) => {
-                recorder.record_teardown(true, None, self.clock);
+                recorder.record_teardown(true, None, self.clock.as_ref());
                 Ok(())
             }
             Err(err) => {
@@ -146,7 +146,7 @@ where
                 recorder.record_teardown(
                     false,
                     Some(String::from(crate::run::error::TEARDOWN_FAILED_NOTE)),
-                    self.clock,
+                    self.clock.as_ref(),
                 );
                 recorder.finish(
                     crate::provenance::OutcomeRecord::new(
@@ -154,7 +154,7 @@ where
                         None,
                         Some(err.manifest_message()),
                     ),
-                    self.clock,
+                    self.clock.as_ref(),
                 );
                 Err(err)
             }

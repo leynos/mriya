@@ -35,7 +35,35 @@ impl IsolatedCompare {
 pub fn isolated_compare_command(
     environment: &crate::isolated_cli::RunEnvironment<'_>,
 ) -> anyhow::Result<IsolatedCompare> {
-    let (command, isolation) = crate::isolated_cli::isolated_base_command(environment, "compare")?;
+    isolated_compare_command_with_selector(environment, None)
+}
+
+/// Creates an isolated `mriya compare` command whose `MRIYA_CONFIG_PATH` names
+/// `selector`.
+///
+/// `Some` replaces the valid empty fixture file with a caller-chosen path, so
+/// a suite can exercise a selector that must fail before provisioning. `None`
+/// keeps the fixture file.
+///
+/// # Errors
+///
+/// Returns an error when the binary cannot be built or an isolation directory
+/// cannot be created.
+pub fn isolated_compare_command_with_selector(
+    environment: &crate::isolated_cli::RunEnvironment<'_>,
+    selector: Option<&std::ffi::OsStr>,
+) -> anyhow::Result<IsolatedCompare> {
+    let (mut command, isolation) =
+        crate::isolated_cli::isolated_base_command(environment, "compare")?;
+    if let Some(path) = selector {
+        command.env("MRIYA_CONFIG_PATH", path);
+    }
+    if let Some(home) = environment.home {
+        command.env("HOME", home);
+    }
+    for (key, value) in environment.variables {
+        command.env(key, value);
+    }
     Ok(IsolatedCompare {
         command,
         _isolation: isolation,

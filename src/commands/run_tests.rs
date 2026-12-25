@@ -27,11 +27,10 @@ use super::{
     ManifestInputs,
     finish_recorded_run,
     manifest_for,
-    record_cli_failure,
     staging_failure,
     with_staged_source,
 };
-use crate::CliError;
+use crate::{CliError, commands::record_cli_failure};
 
 /// A submitted-request section with the required fields.
 fn request() -> RequestRecord {
@@ -233,7 +232,7 @@ fn a_run_manifest_uses_the_injected_clock_for_creation_and_finish() {
         &request,
         &backend,
         &syncer,
-        ManifestInputs {
+        &ManifestInputs {
             command: vec![String::from("echo"), String::from("ok")],
             clock: &FixedClock,
             run_ids: &FixedRunIds("run-fixed"),

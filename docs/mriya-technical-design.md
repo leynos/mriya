@@ -555,10 +555,10 @@ and recorded in a versioned JSON manifest.
 
 - **Staging.** A recorded run copies the working tree into a private (`0700`)
   temporary directory through the configured `rsync` with the same `.gitignore`
-  filter and `.git/` exclusion an ordinary sync uses. A ref arm is resolved with
-  `git rev-parse --verify --end-of-options`, materialized with `git archive`
-  and `tar -xf`, and refused when the commit declares submodules. A staged
-  working tree is a copy, not a point-in-time snapshot.
+  filter and `.git` exclusion an ordinary sync uses. A ref arm is resolved with
+  `git rev-parse --verify --end-of-options`, materialized with `git archive` and
+  `tar -xf`, and refused when the commit declares submodules. A staged working
+  tree is a copy, not a point-in-time snapshot.
 - **Canonical digest.** The staged tree is walked without following symlinks.
   Entries are sorted by raw path bytes and encoded as JSON; the digest is
   SHA-256 over that encoding. Each entry records its kind, Unix mode, size, the
@@ -569,12 +569,15 @@ and recorded in a versioned JSON manifest.
   inputs. The encoding is lossless on Unix. On other platforms,
   `src/provenance/path.rs` falls back to `to_string_lossy()`, so distinct
   invalid-Unicode names can collapse to one text path and share digest input.
-- **Exact transfer.** The staged tree is sent with `rsync -az --delete`,
-  `.git/` excluded, and **no** `.gitignore` filter: the tree is already the
-  filtered result, and re-filtering could drop a committed file that
-  `git archive` legitimately produced. The remote command exports
-  `MRIYA_SOURCE_COMMIT`, `MRIYA_SOURCE_DIRTY` and `MRIYA_SOURCE_DIGEST` before
-  changing directory.
+- **Exact transfer.** The staged tree is sent with
+  `rsync -az --delete --checksum --delete-excluded`, `.git` excluded (matching
+  both a `.git` directory and a linked worktree's `.git` file), and **no**
+  `.gitignore` filter: the tree is already the filtered result, and
+  re-filtering could drop a committed file that `git archive` legitimately
+  produced. `--delete-excluded` also removes `.git` metadata already at the
+  destination, so the guest sees only the staged tree. The remote command
+  exports `MRIYA_SOURCE_COMMIT`, `MRIYA_SOURCE_DIRTY` and `MRIYA_SOURCE_DIGEST`
+  before changing directory.
 - **Manifest contract.** `RunManifest` is versioned by `schema` (currently
   `1`) and consists of a submitted-request section, one source record per arm,
   and nullable instance, host, cache, cloud-init and teardown sections. It
@@ -586,16 +589,23 @@ and recorded in a versioned JSON manifest.
   exactly one commit and digest. The command vector is stored verbatim, so a
   secret must not be passed as a command argument; configuration values,
   secrets embedded in configuration, and command output are excluded, and
-  cloud-init is represented by a digest and length. The writer sets a `0600`
-  temporary file, syncs it, and renames it into place, so a reader sees a
-  complete document or the previous one.
+  cloud-init is represented by a digest and length. On Unix the writer sets a
+  `0600` temporary file, syncs it, renames it into place and syncs the
+  directory entry, so a reader sees a complete document or the previous one; on
+  Windows it uses default filesystem permissions and sets no private ACL, so
+  the destination directory must be owner-restricted. A directory-sync failure
+  is reported unless the platform reports directory syncing as unsupported.
 - **One-VM comparison.** `mriya compare` stages two named arms, provisions one
   instance, transfers each arm once to `<remote_path>/<arm>`, and runs an
   alternating schedule (odd rounds A/B, even rounds B/A) for at least five
   pairs. The first non-zero exit stops the schedule; teardown then runs and the
   workload's status becomes the command status. `CARGO_TARGET_DIR` is scoped
   per arm when cache routing is active, while other caches remain shared, and
-  the manifest records that fact.
+  the manifest records that fact. A multi-step session mode was considered and
+  rejected for this feature: a single process owns the instance from creation
+  to teardown, so an abandoned session cannot outlive its bounded lifetime
+  without a separate janitor sweep. The design direction is recorded in the
+  issue's plan comment.
 - **Lifetime model.** `max_lifetime_minutes` (default 120, valid 1–1440) is
   resolved before provisioning. The run identifier and expiry are sent as
   `mriya-run-<id>` and `mriya-expires-<unix-seconds>` tags. The local process
@@ -652,9 +662,17 @@ design anticipates others (Hetzner, DigitalOcean, AWS, etc.) in later versions.
 classDiagram
     class Backend {
         <<trait>>
-        +create(request InstanceRequest) Result~InstanceHandle, Error~
-        +wait_for_ready(handle InstanceHandle) Result~InstanceNetworking, Error~
-        +destroy(handle InstanceHandle) Result~(), Error~
+        +type Error
+        +volume_type_name(volume_type BootVolumeType) String
+        +preflight(request InstanceRequest) BackendFuture~BootVolumePlan, Error~
+        +create(request InstanceRequest) BackendFuture~InstanceHandle, Error~
+        +wait_for_ready(handle InstanceHandle) BackendFuture~InstanceNetworking, Error~
+        +destroy(handle InstanceHandle) BackendFuture~(), Error~
+    }
+
+    class BackendFuture {
+        <<type alias>>
+        Pin~Box~dyn Future~Output = Result~T, E~~ + Send + 'a~~
     }
 
     class InstanceRequest {
@@ -664,6 +682,11 @@ classDiagram
         +String project_id
         +Option~String~ organisation_id
         +String architecture
+        +Option~String~ volume_id
+        +BootVolumeRequest boot_volume
+        +Option~String~ cloud_init_user_data
+        +Option~String~ run_id
+        +Option~u64~ expires_at_unix_seconds
         +validate() Result~(), BackendError~
         +builder() InstanceRequestBuilder
     }
@@ -682,12 +705,19 @@ classDiagram
         +project_id(value String) InstanceRequestBuilder
         +organisation_id(value Option~String~) InstanceRequestBuilder
         +architecture(value String) InstanceRequestBuilder
+        +volume_id(value Option~String~) InstanceRequestBuilder
+        +boot_volume(value BootVolumeRequest) InstanceRequestBuilder
+        +cloud_init_user_data(value Option~String~) InstanceRequestBuilder
+        +run_id(value Option~String~) InstanceRequestBuilder
+        +expires_at_unix_seconds(value Option~u64~) InstanceRequestBuilder
         +build() Result~InstanceRequest, BackendError~
     }
 
     class InstanceHandle {
         +String id
         +String zone
+        +Option~BootVolumeAllocation~ boot_volume
+        +Option~ProvisionedDetails~ provisioned
     }
 
     class InstanceNetworking {
@@ -695,9 +725,35 @@ classDiagram
         +u16 ssh_port
     }
 
+    class BootVolumeRequest {
+        +Option~BootVolumeType~ volume_type
+        +Option~u32~ size_gb
+        +validate() Result~(), BootVolumeError~
+    }
+
+    class BootVolumePlan {
+        +BootVolumeType volume_type
+        +u64 size_bytes
+        +CompatibilityDefault compatibility
+    }
+
+    class BootVolumeAllocation {
+        +String id
+        +BootVolumeType volume_type
+        +Option~u64~ size_bytes
+    }
+
+    class ProvisionedDetails {
+        +Option~String~ submitted_image_id
+        +Option~String~ provider_image_id
+        +Option~String~ provider_image_name
+        +Option~String~ reported_commercial_type
+    }
+
     class BackendError {
         <<enum>>
         +Validation(String)
+        +InvalidValue(String)
     }
 
     class ScalewayConfig {
@@ -766,8 +822,15 @@ classDiagram
     }
 
     Backend <|.. ScalewayBackend
-    BackendError <.. InstanceRequest : returns
+    Backend ..> BackendFuture : returns
+    Backend ..> BootVolumePlan : preflight
+    Backend ..> InstanceHandle : create
+    Backend ..> InstanceNetworking : wait_for_ready
+    InstanceRequest --> BootVolumeRequest : holds
     InstanceRequestBuilder --> InstanceRequest : builds
+    InstanceHandle --> BootVolumeAllocation : holds
+    InstanceHandle --> ProvisionedDetails : holds
+    BackendError <.. InstanceRequest : returns
     ConfigError <.. ScalewayConfig : returns
     ScalewayConfig --> InstanceRequest : builds
     ScalewayConfig --> ConfigError : uses
@@ -784,28 +847,56 @@ classDiagram
 ```
 <!-- markdownlint-enable MD013 -->
 
-**`Backend` Trait – Minimal Interface:** At v0, the trait can be very simple,
-focusing on the VM lifecycle:
+**`Backend` Trait – Minimal Interface:** The trait covers the VM lifecycle and
+the boot-volume plan a manifest records. Every operation returns a boxed,
+`Send` future (`BackendFuture`) so one trait can be implemented by an HTTP
+adapter without leaking its client type:
 
 ```rust
-trait Backend {
-    fn create_vm(&self, opts: CreateOpts) -> Result<InstanceHandle>;
-    fn wait_for_ssh(&self, handle: &InstanceHandle) -> Result<IpAddr>;
-    fn destroy_vm(&self, handle: InstanceHandle) -> Result<()>;
+pub trait Backend {
+    type Error: std::error::Error + Send + Sync + 'static;
+
+    fn volume_type_name(&self, volume_type: BootVolumeType) -> String {
+        volume_type.label().to_owned()
+    }
+
+    fn preflight<'a>(
+        &'a self,
+        request: &'a InstanceRequest,
+    ) -> BackendFuture<'a, BootVolumePlan, Self::Error>;
+
+    fn create<'a>(
+        &'a self,
+        request: &'a InstanceRequest,
+    ) -> BackendFuture<'a, InstanceHandle, Self::Error>;
+
+    fn wait_for_ready<'a>(
+        &'a self,
+        handle: &'a InstanceHandle,
+    ) -> BackendFuture<'a, InstanceNetworking, Self::Error>;
+
+    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error>;
 }
 ```
 
-- `create_vm` should provision a new VM instance and return an `InstanceHandle`
-  (which might include the instance ID or other metadata like volume IDs, plus
-  the chosen SSH login user and possibly an initial public IP).
+- `volume_type_name` names a boot-volume kind in the provider's vocabulary so
+  a manifest records the provider's own identifier (`l_ssd` for Scaleway)
+  without the run layer depending on a specific backend.
 
-- `wait_for_ssh` will block until the instance is reachable via SSH on its
-  public IP, returning the IP (and possibly ensuring the SSH service is up).
-  This could be implemented by polling the instance status via API and/or
-  attempting socket connections on port 22.
+- `preflight` resolves and validates the boot-volume plan without creating a
+  billable resource. It is advisory: `create` applies the same rules again on
+  its own inputs, and a standalone `create` never depends on a prior
+  `preflight`. The resolved plan is what a manifest records.
 
-- `destroy_vm` tears down the instance (deleting it and freeing any allocated
-  resources like IPs).
+- `create` provisions a new instance and returns an `InstanceHandle` carrying
+  the instance ID, zone, the reported `boot_volume` and the `provisioned`
+  provider details observed at create time.
+
+- `wait_for_ready` blocks until the instance accepts TCP connections on its SSH
+  port. It is a reachability pre-gate, not proof of SSH authentication: the
+  orchestrator follows it with an authenticated probe as the configured user.
+
+- `destroy` tears down the instance and ensures no provider resources remain.
 
 Each backend implementation (Scaleway, Hetzner, etc.) will encapsulate the
 provider-specific logic for these steps. For example, Scaleway’s `create_vm`

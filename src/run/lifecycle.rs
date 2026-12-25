@@ -111,7 +111,7 @@ where
             active.record_created(
                 &handle,
                 |kind| self.backend.volume_type_name(kind),
-                self.clock,
+                self.clock.as_ref(),
             );
         }
 
@@ -143,7 +143,7 @@ where
                     let note = teardown_error
                         .as_ref()
                         .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
-                    active.record_teardown(note.is_none(), note, self.clock);
+                    active.record_teardown(note.is_none(), note, self.clock.as_ref());
                 }
                 Err(error.with_teardown_note(teardown_error.as_ref()))
             }
@@ -213,7 +213,7 @@ where
         // Readiness is a fact the moment the wait succeeds, so it is recorded
         // before a stop check or the probe can delay it.
         if let Some(active) = recorder.as_deref_mut() {
-            active.record_ready(self.clock);
+            active.record_ready(self.clock.as_ref());
         }
         if let Some(stop) = self.gate.stop() {
             return Err(stop.into_error(stop.message("after readiness")));

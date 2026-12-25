@@ -173,7 +173,7 @@ impl ScalewayConfig {
     /// Returns [`ConfigError`] when validation fails.
     pub fn as_request_with_env(
         &self,
-        env: &impl mockable::Env,
+        env: &(impl mockable::Env + ?Sized),
     ) -> Result<InstanceRequest, ConfigError> {
         self.validate_required_fields()?;
         let cloud_init_user_data = self.resolve_cloud_init_user_data(env)?;
@@ -239,7 +239,7 @@ impl ScalewayConfig {
     /// [`ConfigError::CloudInit`] instead of silently preferring one.
     fn resolve_cloud_init_user_data(
         &self,
-        env: &impl mockable::Env,
+        env: &(impl mockable::Env + ?Sized),
     ) -> Result<Option<String>, ConfigError> {
         resolve_cloud_init_user_data_with_env(
             self.cloud_init_user_data.as_deref(),

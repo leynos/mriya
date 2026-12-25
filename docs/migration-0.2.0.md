@@ -311,7 +311,14 @@ let output = RemoteCommandOutput {
   `PairedRequest`, `PairedArm`, `PairedOutcome`, `RunGate`, `RunStop`,
   `Cancellation`, `request_deadline`, `RequestDeadlineError` and
   `DEFAULT_COMMAND_LIFETIME`, with `default_command_deadline` beside
-  `request_deadline`.
+  `request_deadline`. `RunGate` accepts an injected `MonotonicClock`
+  (`with_monotonic_clock` or `with_shared_monotonic_clock`) and exposes `now`
+  and `stop_at`, and `Clock` gains a defaulted `now_instant` method.
+  `RunManifest` gains `new_partial` and `set_request`, and `request` is now
+  optional so an early setup failure can be recorded before the request is
+  built. `ManifestWriter` reports supported directory-sync failures rather than
+  discarding them. `RunOrchestrator::with_clock` and `with_env` accept the same
+  types as before; `with_shared_clock` and `with_shared_env` add shared handles.
 
 ### Structural teardown changes `RunError`
 

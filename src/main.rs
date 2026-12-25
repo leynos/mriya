@@ -5,8 +5,6 @@
 //! tears the instance down. The `run` subcommand preserves remote exit codes
 //! locally and reports errors on stderr with meaningful exit statuses.
 
-#[cfg(test)]
-use std::{future::Future, pin::Pin};
 use std::{
     io::{self, Write},
     process,
@@ -14,8 +12,6 @@ use std::{
 
 use clap::Parser;
 use thiserror::Error;
-#[cfg(test)]
-use tokio::sync::Mutex;
 
 mod cli;
 mod cli_args;
@@ -30,20 +26,8 @@ mod main_tests;
 mod test_backdoors;
 
 use cli::Cli;
-#[cfg(test)]
-use cli::{RunCommand, RunOverrides};
-#[cfg(test)]
-use cli_args::{parse_override, render_remote_command, validate_command_args};
-#[cfg(test)]
-use commands::{
-    apply_instance_overrides_with,
-    build_backend_and_request,
-    build_backend_and_request_with,
-};
 use commands::{exec_compare, exec_init, exec_run};
 use mriya::{InitError, RunError, ScalewayBackendError};
-#[cfg(test)]
-use mriya::{InstanceRequest, ScalewayConfig};
 
 /// Failure modes of a CLI invocation, each rendered as one line on stderr.
 ///
@@ -145,18 +129,3 @@ fn report_error(err: &CliError) { write_error(io::stderr(), err); }
 /// writer that fails consumes the error instead of panicking, so the caller
 /// still reports the original failure and exits 1.
 fn write_error(mut target: impl Write, err: &CliError) { writeln!(target, "{err}").ok(); }
-
-/// Test-only override that intercepts `mriya run` dispatch.
-///
-/// Compiled only for unit tests, never into a binary. A test installs a hook
-/// through `main_tests::dispatch_with_hook`, which sets it before the call and
-/// clears it afterwards so one test cannot leak its hook into another; the
-/// static starts as `None` and no production code reads it.
-#[cfg(test)]
-type RunHook =
-    dyn Fn(RunCommand) -> Pin<Box<dyn Future<Output = Result<i32, CliError>> + Send>> + Send + Sync;
-
-#[cfg(test)]
-static RUN_COMMAND_HOOK: Mutex<Option<Box<RunHook>>> = Mutex::const_new(None);
-// weave: run 'weave explain src/main.rs' for per-hunk detail, 'weave check' to verify your
-// resolution

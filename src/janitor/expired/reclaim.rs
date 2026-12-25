@@ -13,6 +13,7 @@ use super::{
     expiry_second,
     run_tag,
     server_label,
+    summary::SweepFailure,
     volume_label,
 };
 use crate::{janitor::has_tag, sync::CommandRunner};
@@ -49,8 +50,8 @@ impl<R: CommandRunner> Janitor<R> {
     pub(super) fn reclaim_and_report(
         &self,
         context: &ReclaimContext<'_>,
-        inventory_failures: &[String],
-    ) -> Result<(Vec<String>, usize, usize), JanitorError> {
+        inventory_failures: &[SweepFailure],
+    ) -> Result<(Vec<SweepFailure>, usize, usize), JanitorError> {
         let local = self.list_local_volumes()?;
         let block = self.list_volumes()?;
         let targets = local
@@ -74,11 +75,14 @@ impl<R: CommandRunner> Janitor<R> {
             };
             match deleted {
                 Ok(_) => deleted_volumes += 1,
-                Err(err) => failures.push(format!(
-                    "{} (run {}): could not delete the residual root: {err}",
-                    volume_label(volume),
-                    owning_run(context.roots, volume)
-                )),
+                Err(err) => failures.push(SweepFailure {
+                    resource: Some(volume_label(volume)),
+                    message: format!(
+                        "{} (run {}): could not delete the residual root: {err}",
+                        volume_label(volume),
+                        owning_run(context.roots, volume)
+                    ),
+                }),
             }
         }
 
@@ -92,7 +96,10 @@ impl<R: CommandRunner> Janitor<R> {
             .filter(|volume| self.is_reclaimable(context, volume))
             .map(|volume| {
                 let run = owning_run(context.roots, volume);
-                format!("{} (run {run})", volume_label(volume))
+                SweepFailure {
+                    resource: Some(volume_label(volume)),
+                    message: format!("{} (run {run})", volume_label(volume)),
+                }
             })
             .collect::<Vec<_>>();
         remaining.append(&mut failures);
@@ -125,7 +132,7 @@ impl<R: CommandRunner> Janitor<R> {
     pub(super) fn attached_volumes(
         &self,
         servers: &[ScwServer],
-    ) -> (BTreeSet<String>, Vec<String>) {
+    ) -> (BTreeSet<String>, Vec<SweepFailure>) {
         let mut attached = BTreeSet::new();
         let mut failures = Vec::new();
         for server in servers {
@@ -134,10 +141,13 @@ impl<R: CommandRunner> Janitor<R> {
                     attached.extend(volumes.root);
                     attached.extend(volumes.non_root);
                 }
-                Err(err) => failures.push(format!(
-                    "{}: could not read attached volumes: {err}",
-                    server_label(server)
-                )),
+                Err(err) => failures.push(SweepFailure {
+                    resource: Some(server_label(server)),
+                    message: format!(
+                        "{}: could not read attached volumes: {err}",
+                        server_label(server)
+                    ),
+                }),
             }
         }
         (attached, failures)

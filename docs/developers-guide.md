@@ -867,7 +867,21 @@ boundary exists, rather than restating that map.
   read fails closed as expired rather than removing the bound. The request's
   absolute expiry is converted to a monotonic deadline in one place,
   `request_deadline` (`src/run/deadline.rs`), which the CLI and the comparison
-  both call.
+  both call. `Clock::now_instant` supplies the monotonic base that conversion
+  measures from, defaulting to `Instant::now`; a test clock can override it so
+  a deadline is deterministic. `RunGate` compares its deadline against an
+  injected `MonotonicClock` (`src/run/gate.rs`), defaulting to
+  `SystemMonotonicClock`; `RunGate::stop_at` checks a supplied instant and the
+  gate tests use a fixed source so no test sleeps or reads real time.
+
+- The CLI command workflows take their dependencies through `CliSeams`
+  (`src/commands/seams.rs`): the environment, wall and monotonic clocks,
+  run-identifier source, signal flag and a `ConfigLoader` port. `exec_run` and
+  `exec_compare` are the composition roots that install the signal listener and
+  supply the production seams; the preparation and dispatch functions they call
+  read nothing ambient, and `tests/feature_gate_contract.rs` fails if either
+  workflow names `SYSTEM_CLOCK`, `SYSTEM_RUN_IDS`, `DefaultEnv` or
+  `load_without_cli_args`.
 
 - `ManifestWriter` (`src/provenance/writer.rs`) is the only boundary that
   writes a manifest: on Unix it writes the document to a private temporary file

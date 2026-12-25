@@ -68,7 +68,7 @@ pub(super) fn earliest_deadline(
 /// [`RequestDeadlineError::Unrepresentable`] when the default lifetime cannot
 /// be represented as a monotonic instant.
 pub fn default_command_deadline(clock: &dyn Clock) -> Result<Instant, RequestDeadlineError> {
-    default_command_deadline_at(clock, Instant::now())
+    default_command_deadline_at(clock, clock.now_instant())
 }
 
 /// Resolves the fallback deadline as measured from `now`.
@@ -123,24 +123,34 @@ pub fn request_deadline(
     request: &InstanceRequest,
     clock: &dyn Clock,
 ) -> Result<Option<Instant>, RequestDeadlineError> {
+    request_deadline_at(request, clock, clock.now_instant())
+}
+
+/// Converts the request's absolute expiry into a monotonic deadline measured
+/// from `now`.
+///
+/// Kept separate from [`request_deadline`] so a test can fix the monotonic
+/// base and assert the exact resulting deadline.
+fn request_deadline_at(
+    request: &InstanceRequest,
+    clock: &dyn Clock,
+    now: Instant,
+) -> Result<Option<Instant>, RequestDeadlineError> {
     let Some(expires_at) = request.expires_at_unix_seconds else {
         return Ok(None);
     };
-    let now = Duration::from_secs(clock.now_unix_seconds()?);
+    let now_unix = Duration::from_secs(clock.now_unix_seconds()?);
     let declared = Duration::from_secs(expires_at);
-    if declared <= now {
+    if declared <= now_unix {
         // A declaration that is already past must read as expired, not be
         // rounded up into a fresh one-second budget.
-        let past = Instant::now()
-            .checked_sub(Duration::from_secs(1))
-            .unwrap_or_else(Instant::now);
+        let past = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
         return Ok(Some(past));
     }
     let remaining = declared
-        .checked_sub(now)
+        .checked_sub(now_unix)
         .ok_or(RequestDeadlineError::Unrepresentable)?;
-    Instant::now()
-        .checked_add(remaining)
+    now.checked_add(remaining)
         .map(Some)
         .ok_or(RequestDeadlineError::Unrepresentable)
 }

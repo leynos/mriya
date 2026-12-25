@@ -25,10 +25,10 @@ use crate::{
 /// Error type for the backend double; the cloud-init wait never calls it.
 #[derive(Debug, Error)]
 #[error("unused in the cloud-init test")]
-struct UnusedBackendError;
+pub(super) struct UnusedBackendError;
 
 /// Backend double whose methods are never reached by `wait_for_cloud_init`.
-struct UnusedBackend;
+pub(super) struct UnusedBackend;
 
 impl Backend for UnusedBackend {
     type Error = UnusedBackendError;

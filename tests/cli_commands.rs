@@ -231,42 +231,24 @@ fn compare_reports_a_manifest_write_failure_with_the_command_error() {
 }
 
 #[test]
-fn run_writes_a_schema_one_manifest_through_the_binary() {
+fn compare_records_an_invalid_lifetime_as_a_failure_manifest() {
+    let directory = TempDir::new().expect("a source directory");
     let (_manifest_dir, manifest_path, manifest_text) = manifest_path();
-    let environment = environment();
-    let run = isolated_cli::isolated_run_command(&environment)
-        .expect("the isolated run command should be created");
-    let captured = isolated_cli::CliOutput::from_process_output(
-        run.execute(&["--manifest", &manifest_text])
-            .expect("the isolated run should complete"),
-    );
+    let source = format!("arm={}", path_text(&directory));
 
-    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
-    let manifest = read_manifest(&manifest_path);
-    assert_eq!(manifest.schema, 1);
-    assert_eq!(manifest.mode, ManifestMode::Run);
-    assert_eq!(manifest.outcome.status, RunStatus::Failed);
-    assert!(
-        manifest
-            .outcome
-            .message
-            .as_deref()
-            .is_some_and(|message| message.contains("control characters")),
-        "outcome: {:?}",
-        manifest.outcome
-    );
-}
-
-#[test]
-fn run_rejects_an_invalid_lifetime_without_writing_a_manifest() {
-    let (_manifest_dir, manifest_path, manifest_text) = manifest_path();
-    let environment = environment();
-    let run = isolated_cli::isolated_run_command(&environment)
-        .expect("the isolated run command should be created");
-    let captured = isolated_cli::CliOutput::from_process_output(
-        run.execute(&["--manifest", &manifest_text, "--max-lifetime-minutes", "0"])
-            .expect("the isolated run should complete"),
-    );
+    let captured = run_compare(&[
+        "--source",
+        &source,
+        "--source",
+        &source,
+        "--manifest",
+        &manifest_text,
+        "--max-lifetime-minutes",
+        "0",
+        "--",
+        "echo",
+        "ok",
+    ]);
 
     assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
     assert!(
@@ -274,13 +256,132 @@ fn run_rejects_an_invalid_lifetime_without_writing_a_manifest() {
         "stderr: {}",
         captured.stderr
     );
-    assert!(captured.stdout.is_empty(), "stdout: {}", captured.stdout);
-    let parent = manifest_path.parent().expect("the manifest has a parent");
-    let name = manifest_path
-        .file_name()
-        .expect("the manifest has a file name");
+    let manifest = read_manifest(&manifest_path);
+    assert_eq!(manifest.mode, ManifestMode::Compare);
+    assert_eq!(manifest.outcome.status, RunStatus::Failed);
     assert!(
-        !directory_for(parent).exists(name),
-        "a run rejected before manifest creation must not write a manifest"
+        manifest
+            .outcome
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("must be between 1 and 1440")),
+        "outcome: {:?}",
+        manifest.outcome
+    );
+    assert!(manifest.request.is_none());
+}
+
+#[test]
+fn run_records_a_missing_config_selector_as_a_failure_manifest() {
+    let (_manifest_dir, manifest_path, manifest_text) = manifest_path();
+    let environment = environment();
+    let directory = TempDir::new().expect("a directory");
+    let missing = directory.path().join("missing.toml");
+    let run =
+        isolated_cli::isolated_run_command_with_selector(&environment, Some(missing.as_os_str()))
+            .expect("the isolated run command should be created");
+    let captured = isolated_cli::CliOutput::from_process_output(
+        run.execute(&["--manifest", &manifest_text])
+            .expect("the isolated run should complete"),
+    );
+
+    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
+    assert!(
+        captured
+            .stderr
+            .contains("required configuration file not found"),
+        "stderr: {}",
+        captured.stderr
+    );
+    let manifest = read_manifest(&manifest_path);
+    assert_eq!(manifest.outcome.status, RunStatus::Failed);
+    assert!(
+        manifest
+            .outcome
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("configuration error")),
+        "outcome: {:?}",
+        manifest.outcome
+    );
+    assert!(manifest.request.is_none());
+}
+
+#[test]
+fn compare_records_a_missing_config_selector_as_a_failure_manifest() {
+    let directory = TempDir::new().expect("a directory");
+    let (_manifest_dir, manifest_path, manifest_text) = manifest_path();
+    let missing = directory.path().join("missing.toml");
+    let source = format!("arm={}", path_text(&directory));
+    let environment = environment();
+    let compare = isolated_compare::isolated_compare_command_with_selector(
+        &environment,
+        Some(missing.as_os_str()),
+    )
+    .expect("the isolated compare command should be created");
+    let captured = isolated_cli::CliOutput::from_process_output(
+        compare
+            .execute(&[
+                "--source",
+                &source,
+                "--source",
+                &source,
+                "--manifest",
+                &manifest_text,
+                "--",
+                "echo",
+                "ok",
+            ])
+            .expect("the isolated compare should complete"),
+    );
+
+    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
+    assert!(
+        captured
+            .stderr
+            .contains("required configuration file not found"),
+        "stderr: {}",
+        captured.stderr
+    );
+    let manifest = read_manifest(&manifest_path);
+    assert_eq!(manifest.mode, ManifestMode::Compare);
+    assert_eq!(manifest.outcome.status, RunStatus::Failed);
+    assert!(
+        manifest
+            .outcome
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("configuration error")),
+        "outcome: {:?}",
+        manifest.outcome
+    );
+    assert!(manifest.request.is_none());
+}
+
+#[test]
+fn cli_commands_binary_ignores_retired_fake_controls() {
+    let controls = [
+        ("MRIYA_FAKE_RUN_ENABLE", "1"),
+        ("MRIYA_FAKE_RUN_MODE", "exit-7"),
+    ];
+    let environment = isolated_cli::RunEnvironment {
+        default_instance_type: test_constants::DEFAULT_INSTANCE_TYPE,
+        default_image: isolated_cli::DEFAULT_IMAGE_LABEL,
+        home: None,
+        variables: &controls,
+    };
+    let run = isolated_cli::isolated_run_command(&environment)
+        .expect("the isolated mriya command should be created");
+    let output = run
+        .execute(&[])
+        .expect("the isolated mriya run should complete");
+    let captured = isolated_cli::CliOutput::from_process_output(output);
+
+    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
+    assert!(captured.stdout.is_empty(), "stdout: {}", captured.stdout);
+    assert!(
+        !captured.stderr.contains("fake-stdout"),
+        "a retired fake control must not print fake output: {}",
+        captured.stderr
     );
 }

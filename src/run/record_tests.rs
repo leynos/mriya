@@ -97,14 +97,12 @@ mod tests {
             recorder.record_request(&request, &cache_settings(), provider_name);
         }
 
-        assert_eq!(manifest.request.instance_type, "DEV1-S");
-        assert_eq!(manifest.request.boot_volume_type.as_deref(), Some("l_ssd"));
-        assert_eq!(manifest.request.boot_volume_size_gb, Some(20));
-        assert_eq!(manifest.request.run_id.as_deref(), Some("run-1"));
-        assert_eq!(
-            manifest.request.expires_at_unix_seconds,
-            Some(1_800_000_000)
-        );
+        let recorded = manifest.request.as_ref().expect("the recorded request");
+        assert_eq!(recorded.instance_type, "DEV1-S");
+        assert_eq!(recorded.boot_volume_type.as_deref(), Some("l_ssd"));
+        assert_eq!(recorded.boot_volume_size_gb, Some(20));
+        assert_eq!(recorded.run_id.as_deref(), Some("run-1"));
+        assert_eq!(recorded.expires_at_unix_seconds, Some(1_800_000_000));
         let cache = manifest.cache.as_ref().expect("the cache record");
         assert_eq!(cache.volume_id.as_deref(), Some("vol-cache"));
         let cloud_init = manifest.cloud_init.as_ref().expect("the cloud-init record");

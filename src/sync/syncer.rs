@@ -19,14 +19,8 @@ use mockable::{DefaultEnv, Env};
 use super::{
     WrapperOutcome,
     config::SyncConfig,
-    transfer::RsyncTree,
-    types::{
-        CommandOutput,
-        CommandRunner,
-        ProcessCommandRunner,
-        RemoteCommandOutput,
-        SyncDestination,
-    },
+    transfer::{RsyncTree, classify_transfer},
+    types::{CommandRunner, ProcessCommandRunner, RemoteCommandOutput, SyncDestination},
 };
 use crate::{backend::InstanceNetworking, provenance::SourceEnvironment, sync::SyncError};
 
@@ -239,10 +233,13 @@ impl<R: CommandRunner> Syncer<R> {
 
     /// Transfers a staged tree exactly, reading `HOME` from `env`.
     ///
-    /// The transfer keeps archive semantics and `--delete`, excludes `.git/`,
-    /// and deliberately omits the `.gitignore` filter: the staged tree is
-    /// already the filtered result, so applying the filter again could drop a
-    /// file that a `git archive` arm legitimately contains.
+    /// The transfer keeps archive semantics, `--delete` and
+    /// `--delete-excluded`, excludes `.git` (matching both a directory and a
+    /// linked worktree's `.git` file), and deliberately omits the `.gitignore`
+    /// filter: the staged tree is already the filtered result, so applying the
+    /// filter again could drop a file that a `git archive` arm legitimately
+    /// contains. `--delete-excluded` also removes `.git` metadata already at
+    /// the destination, so the guest sees only the staged tree.
     ///
     /// # Errors
     ///
@@ -354,22 +351,6 @@ impl<R: CommandRunner> Syncer<R> {
             path,
         }
     }
-}
-
-/// Turns a completed rsync call into a sync result.
-fn classify_transfer(rsync_bin: &str, output: &CommandOutput) -> Result<(), SyncError> {
-    if output.is_success() {
-        return Ok(());
-    }
-    let status_text = output
-        .code
-        .map_or_else(|| String::from("unknown"), |code| code.to_string());
-    Err(SyncError::CommandFailure {
-        program: rsync_bin.to_owned(),
-        status: output.code,
-        status_text,
-        stderr: output.stderr.clone(),
-    })
 }
 
 impl<R: CommandRunner> crate::provenance::SourceSyncer for Syncer<R> {

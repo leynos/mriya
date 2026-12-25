@@ -63,7 +63,7 @@ where
             }
         };
         if let Some(active) = recorder {
-            active.record_teardown(note.is_none(), note.clone(), self.clock);
+            active.record_teardown(note.is_none(), note.clone(), self.clock.as_ref());
         }
         crate::teardown::append_teardown_note(err.to_string(), note.as_ref())
     }
@@ -95,7 +95,7 @@ where
         };
         if let Some(active) = recorder {
             let manifest_note = note.map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
-            active.record_teardown(manifest_note.is_none(), manifest_note, self.clock);
+            active.record_teardown(manifest_note.is_none(), manifest_note, self.clock.as_ref());
         }
         error.with_teardown_note(note)
     }

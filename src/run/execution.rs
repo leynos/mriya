@@ -140,7 +140,7 @@ where
             let message = stop.message("before provisioning");
             recorder.finish(
                 crate::provenance::OutcomeRecord::new(stop.status(), None, Some(message.clone())),
-                self.clock,
+                self.clock.as_ref(),
             );
             return Err(stop.into_error(message));
         }
@@ -157,7 +157,7 @@ where
                 };
                 recorder.finish(
                     crate::provenance::OutcomeRecord::new(status, exit_code, None),
-                    self.clock,
+                    self.clock.as_ref(),
                 );
                 Ok(observed.output)
             }
@@ -169,7 +169,7 @@ where
                         err.exit_code(),
                         Some(err.manifest_message()),
                     ),
-                    self.clock,
+                    self.clock.as_ref(),
                 );
                 Err(err)
             }
@@ -226,7 +226,7 @@ where
             let note = teardown_error
                 .as_ref()
                 .map(|_| String::from(crate::run::error::TEARDOWN_FAILED_NOTE));
-            active.record_teardown(note.is_none(), note, self.clock);
+            active.record_teardown(note.is_none(), note, self.clock.as_ref());
         }
         error.with_teardown_note(teardown_error.as_ref())
     }
@@ -241,7 +241,7 @@ where
         match self.teardown_observed(handle).await {
             Ok(()) => {
                 if let Some(active) = recorder.as_deref_mut() {
-                    active.record_teardown(true, None, self.clock);
+                    active.record_teardown(true, None, self.clock.as_ref());
                 }
                 Ok(observed)
             }
@@ -255,7 +255,7 @@ where
                 super::teardown_note::report_teardown_failure(&source);
                 let note = String::from(crate::run::error::TEARDOWN_FAILED_NOTE);
                 if let Some(active) = recorder {
-                    active.record_teardown(false, Some(note), self.clock);
+                    active.record_teardown(false, Some(note), self.clock.as_ref());
                 }
                 Err(RunError::Teardown {
                     completed: Some(Box::new(observed)),

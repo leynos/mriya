@@ -12,15 +12,16 @@ use mockable::Env;
 use super::{
     SyncError,
     syncer::Syncer,
-    types::{CommandRunner, SyncDestination},
+    types::{CommandOutput, CommandRunner, SyncDestination},
 };
 
 /// Which filter policy an rsync transfer applies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RsyncFilter {
-    /// Apply the source's `.gitignore` filter and exclude `.git/`.
+    /// Apply the source's `.gitignore` filter and exclude `.git` metadata.
     GitIgnore,
-    /// Transfer the staged tree exactly, excluding only `.git/`.
+    /// Transfer the staged tree exactly, excluding `.git` metadata and
+    /// deleting excluded entries already at the destination.
     Exact,
 }
 
@@ -32,6 +33,14 @@ impl RsyncFilter {
             Self::Exact => None,
         }
     }
+
+    /// Returns whether excluded destination entries must also be deleted.
+    ///
+    /// An exact transfer promises that the destination matches the staged
+    /// tree the digest describes. An excluded entry already at the
+    /// destination, such as a `.git` directory left by an earlier step, would
+    /// otherwise survive the transfer and be visible to the workload.
+    const fn deletes_excluded(self) -> bool { matches!(self, Self::Exact) }
 }
 
 /// Which tree policy one transfer applies.
@@ -138,8 +147,14 @@ impl<R: CommandRunner> Syncer<R> {
             // compare contents rather than trust the quick check.
             args.push(OsString::from("--checksum"));
         }
+        if filter.deletes_excluded() {
+            args.push(OsString::from("--delete-excluded"));
+        }
+        // Without a trailing slash the pattern matches a `.git` file as well
+        // as a directory. A linked Git worktree has a `.git` file that names
+        // the local Git directory, and it must be excluded just like `.git/`.
         args.push(OsString::from("--exclude"));
-        args.push(OsString::from(".git/"));
+        args.push(OsString::from(".git"));
 
         // `--` must follow every option and option value: an earlier
         // terminator would make rsync read the remaining flags as operands.
@@ -174,4 +189,20 @@ impl<R: CommandRunner> Syncer<R> {
 
         Ok(args)
     }
+}
+
+/// Turns a completed rsync call into a sync result.
+pub(super) fn classify_transfer(rsync_bin: &str, output: &CommandOutput) -> Result<(), SyncError> {
+    if output.is_success() {
+        return Ok(());
+    }
+    let status_text = output
+        .code
+        .map_or_else(|| String::from("unknown"), |code| code.to_string());
+    Err(SyncError::CommandFailure {
+        program: rsync_bin.to_owned(),
+        status: output.code,
+        status_text,
+        stderr: output.stderr.clone(),
+    })
 }

@@ -5,7 +5,10 @@
 //! command the syncer actually sends over SSH, so removing
 //! `with_staged_source` from the production path makes the test fail.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::Arc,
+};
 
 use mriya::{
     Backend,
@@ -228,12 +231,13 @@ fn run_recorded_exports_the_staged_source_identity_to_the_workload() {
         gate: RunGate::new(None, None),
         source: &source,
         remote_command: "echo ok",
+        env: Arc::new(mockable::DefaultEnv),
+        clock: &FixedClock,
     };
     let recorded = RecordedRun {
         manifest_path: manifest_path.as_str(),
         command: &[String::from("echo"), String::from("ok")],
         manifest: initial_manifest,
-        clock: &FixedClock,
     };
 
     let exit_code = tokio::runtime::Runtime::new()

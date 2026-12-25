@@ -196,6 +196,56 @@ fn writing_over_a_directory_is_refused_and_leaves_no_temporary_file() {
     );
 }
 
+/// A directory-sync stand-in that reports a real filesystem failure.
+fn failing_directory_sync(_directory: &cap_std::fs_utf8::Dir) -> std::io::Result<()> {
+    Err(std::io::Error::other("simulated directory sync failure"))
+}
+
+/// A directory-sync stand-in for a platform that does not support it.
+fn unsupported_directory_sync(_directory: &cap_std::fs_utf8::Dir) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "directory sync is unsupported",
+    ))
+}
+
+#[test]
+fn a_directory_sync_failure_is_reported_and_the_manifest_is_renamed() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("manifest.json");
+    let writer = ManifestWriter::new_with_directory_sync(path.clone(), failing_directory_sync);
+
+    let err = writer
+        .write(&manifest())
+        .expect_err("a real directory sync failure must be reported");
+
+    assert!(matches!(
+        err,
+        crate::provenance::ProvenanceError::Manifest { .. }
+    ));
+    assert!(
+        err.to_string().contains("simulated directory sync failure"),
+        "the failure must carry the sync error: {err}"
+    );
+    assert!(
+        path.exists(),
+        "the rename happened before the directory sync, so the document remains readable"
+    );
+}
+
+#[test]
+fn an_unsupported_directory_sync_still_succeeds() {
+    let dir = temp_dir();
+    let path = utf8(&dir).join("manifest.json");
+    let writer = ManifestWriter::new_with_directory_sync(path.clone(), unsupported_directory_sync);
+
+    writer
+        .write(&manifest())
+        .expect("an unsupported directory sync is treated as absent capability");
+
+    assert!(path.exists(), "the document must still be written");
+}
+
 #[test]
 fn finishing_a_manifest_records_a_completion_time() {
     let mut manifest = manifest();
