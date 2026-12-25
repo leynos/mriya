@@ -63,6 +63,13 @@ pub struct InitRequest {
     pub volume: VolumeRequest,
     /// Instance request used to format the volume.
     pub instance_request: InstanceRequest,
+    /// Mriya-generated cloud-init user-data for the helper instance.
+    ///
+    /// This is separate from caller-supplied user-data, which `init` never
+    /// forwards to the formatter. The ephemeral SSH access mode places its
+    /// key-installation script here so the helper can authenticate before
+    /// formatting; `None` sends no user-data to the helper.
+    pub helper_user_data: Option<String>,
     /// Whether to overwrite any existing configured volume ID.
     pub overwrite_existing_volume_id: bool,
     /// Volume ID the resolved configuration supplied, if any.
@@ -93,6 +100,7 @@ impl InitRequest {
         Self {
             volume,
             instance_request,
+            helper_user_data: None,
             overwrite_existing_volume_id,
             configured_volume_id: None,
             volume_id_source,
@@ -169,6 +177,7 @@ impl InitRequest {
         Ok(Self {
             volume,
             instance_request,
+            helper_user_data: None,
             overwrite_existing_volume_id: inputs.overwrite_existing_volume_id,
             configured_volume_id,
             volume_id_source: source,

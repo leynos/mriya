@@ -67,6 +67,11 @@ pub(super) struct StubApi {
     /// volume after the create response reaches the same stub without a second
     /// listener.
     pub(super) block_base_url: String,
+    /// Base URL for the IAM API on the same listener.
+    ///
+    /// The IAM base carries no path prefix, because the listing path starts
+    /// with `/iam/v1alpha1`.
+    pub(super) iam_base_url: String,
     state: Arc<StubState>,
     /// Number of replies in the original script, so `finish` can require every
     /// exchange without depending on the now-empty queue.
@@ -146,6 +151,7 @@ impl StubApi {
         Ok(Self {
             base_url: format!("http://{address}/instance/v1{suffix}"),
             block_base_url: format!("http://{address}/block/v1{suffix}"),
+            iam_base_url: format!("http://{address}"),
             state,
             script_len,
             task: Some(task),

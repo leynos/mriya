@@ -111,13 +111,25 @@ impl ScriptedRunner {
     }
 
     /// Pushes a specific exit code ahead of every response already queued.
-    pub fn push_front_exit_code(&self, code: i32) {
+    pub fn push_front_exit_code(&self, code: i32) { self.push_front_output(Some(code), "", ""); }
+
+    /// Pushes an explicit command output ahead of every response queued.
+    ///
+    /// Mirrors [`ScriptedRunner::push_output`] at the front of the queue, so a
+    /// scenario can place a failure with its own stderr before a fixture's
+    /// queued success.
+    pub fn push_front_output(
+        &self,
+        code: Option<i32>,
+        stdout: impl Into<String>,
+        stderr: impl Into<String>,
+    ) {
         self.responses
             .borrow_mut()
             .push_front(Ok(crate::sync::CommandOutput {
-                code: Some(code),
-                stdout: String::new(),
-                stderr: String::new(),
+                code,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
             }));
     }
 

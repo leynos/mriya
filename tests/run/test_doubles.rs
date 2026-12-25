@@ -18,6 +18,7 @@ use mriya::{
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ProjectKeyStatus,
     RootVolume,
     VolumeBackend,
     VolumeHandle,
@@ -73,11 +74,15 @@ struct State {
     failures: Failures,
     wait_delay: Option<Duration>,
     preflight_calls: u32,
+    status_calls: u32,
+    instance_creates: u32,
     destroy_calls: u32,
     detach_calls: u32,
     destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
     record_boot_volume: bool,
+    status: Option<ProjectKeyStatus>,
+    created_request: Option<InstanceRequest>,
 }
 
 impl ScriptedBackend {
@@ -118,6 +123,43 @@ impl ScriptedBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .preflight_calls
+    }
+
+    /// Scripts the result `project_ssh_key_status` returns.
+    ///
+    /// The default is [`ProjectKeyStatus::Present`] with one key, so existing
+    /// scenarios pass the `project-key` gate unchanged.
+    pub fn with_project_key_status(&self, status: ProjectKeyStatus) -> &Self {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status = Some(status);
+        self
+    }
+
+    /// Returns how many times `project_ssh_key_status` was called.
+    pub fn status_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status_calls
+    }
+
+    /// Returns how many instances were created.
+    pub fn instance_creates(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .instance_creates
+    }
+
+    /// Returns the request the last instance create received.
+    pub fn created_request(&self) -> Option<InstanceRequest> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .created_request
+            .clone()
     }
 
     /// Makes the scripted backend fail a cache detach.
@@ -205,15 +247,18 @@ impl Backend for ScriptedBackend {
 
     fn create<'a>(
         &'a self,
-        _request: &'a InstanceRequest,
+        request: &'a InstanceRequest,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async move {
-            let record = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .record_boot_volume;
-            let plan = scripted_plan();
+            let (record, plan) = {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.instance_creates += 1;
+                state.created_request = Some(request.clone());
+                (state.record_boot_volume, scripted_plan())
+            };
             Ok(InstanceHandle {
                 id: String::from("scripted-id"),
                 zone: String::from("test-zone"),
@@ -256,6 +301,20 @@ impl Backend for ScriptedBackend {
 
     fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
         Box::pin(async move { self.record_destroy(handle.id) })
+    }
+
+    fn project_ssh_key_status(&self) -> BackendFuture<'_, ProjectKeyStatus, Self::Error> {
+        Box::pin(async move {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.status_calls += 1;
+            Ok(state
+                .status
+                .clone()
+                .unwrap_or(ProjectKeyStatus::Present { count: 1 }))
+        })
     }
 }
 

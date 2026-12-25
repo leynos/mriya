@@ -109,6 +109,12 @@ impl Backend for ScriptedBackend {
             }
         })
     }
+
+    fn project_ssh_key_status(&self) -> BackendFuture<'_, mriya::ProjectKeyStatus, Self::Error> {
+        // The observation scenarios exercise the ordinary project-key route,
+        // so the double reports an enabled key and lets the run proceed.
+        Box::pin(async { Ok(mriya::ProjectKeyStatus::Present { count: 1 }) })
+    }
 }
 
 /// A command runner that returns scripted exit codes in order.

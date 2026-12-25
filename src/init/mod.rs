@@ -155,6 +155,7 @@ where
     /// configuration updates fail.
     pub async fn execute(&self, request: &InitRequest) -> Result<InitOutcome, InitError<B::Error>> {
         self.ensure_configurable(request)?;
+        self.check_ssh_access().await?;
 
         // Reject an impossible boot-storage combination before creating the
         // cache volume, so a preflight refusal costs no volume. A failure
@@ -177,7 +178,9 @@ where
 
         let mut instance_request = request.instance_request.clone();
         instance_request.volume_id = Some(volume.id.clone());
-        instance_request.cloud_init_user_data = None;
+        // Caller-supplied user-data is never forwarded to the formatter helper;
+        // only Mriya's own access payload may travel on this request.
+        instance_request.cloud_init_user_data = request.helper_user_data.clone();
 
         let handle = self
             .backend
@@ -213,6 +216,25 @@ where
         Ok(InitOutcome {
             volume_id: volume.id,
             config_path,
+        })
+    }
+
+    /// Refuses before allocation when the configured SSH access route cannot
+    /// be confirmed.
+    ///
+    /// The check runs after the existing-volume guard and before the cache
+    /// volume is created, so a refusal leaves no billable resource. In
+    /// `project-key` mode the backend is asked for the project's enabled key
+    /// state; `ephemeral` and `external` skip the query. Local prerequisites
+    /// such as a readable identity file are checked by the CLI preparation
+    /// before the orchestrator is constructed.
+    async fn check_ssh_access(&self) -> Result<(), InitError<B::Error>> {
+        crate::ssh_access::check_project_keys(self.syncer.ssh_access(), || {
+            self.backend.project_ssh_key_status()
+        })
+        .await
+        .map_err(|refusal| InitError::SshAccess {
+            error: crate::ssh_access::SshAccessError::Refused(refusal),
         })
     }
 

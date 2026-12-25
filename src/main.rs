@@ -46,13 +46,16 @@ use mriya::{
 #[cfg(test)]
 use test_backdoors::{run_fake_outcome, select_fake_outcome};
 
+mod cli_access;
 mod cli_args;
 #[cfg(test)]
 mod main_request_tests;
 #[cfg(test)]
 mod main_tests;
 
-use cli_args::{parse_override, render_remote_command, validate_command_args};
+#[cfg(test)]
+use cli_args::parse_override;
+use cli_args::{apply_instance_overrides_with, render_remote_command, validate_command_args};
 
 /// Failure modes of a CLI invocation, each rendered as one line on stderr.
 ///
@@ -95,6 +98,9 @@ enum CliError {
     /// The `init` workflow failed.
     #[error("init failed: {0}")]
     Init(#[from] InitError<ScalewayBackendError>),
+    /// SSH access preparation failed before any billable operation.
+    #[error("SSH access error: {0}")]
+    SshAccess(#[from] mriya::ssh_access::SshAccessError),
 }
 
 fn main() {
@@ -182,11 +188,16 @@ async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         }
     }
 
-    let (backend, request) = build_backend_and_request(&args)?;
-
+    let env = cli_access::default_env();
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let syncer = Syncer::new(sync_config, StreamingCommandRunner)
+    let prepared = cli_access::prepare_access(&sync_config, &env)?;
+
+    let (backend, mut request) = build_backend_and_request(&args)?;
+    prepared
+        .apply_run_user_data(&mut request)
+        .map_err(CliError::SshAccess)?;
+    let syncer = Syncer::from_prepared(prepared.config().clone(), StreamingCommandRunner)
         .map_err(|err| CliError::Sync(err.to_string()))?;
 
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
@@ -197,9 +208,11 @@ async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
     validate_command_args(&args.command)?;
     let remote_command = render_remote_command(&args.command);
-    let output = orchestrator
+    let result = orchestrator
         .execute(&request, &source, &remote_command)
-        .await?;
+        .await;
+    cli_access::close_access(prepared, &mut io::stderr());
+    let output = result?;
 
     output.exit_code.ok_or(CliError::MissingExitCode)
 }
@@ -220,10 +233,12 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
         InitConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
+    let env = cli_access::default_env();
+    let prepared = cli_access::prepare_access(&sync_config, &env)?;
 
     let backend = ScalewayBackend::new(scaleway_config.clone())
         .map_err(|err| CliError::Backend(err.to_string()))?;
-    let syncer = Syncer::new(sync_config, StreamingCommandRunner)
+    let syncer = Syncer::from_prepared(prepared.config().clone(), StreamingCommandRunner)
         .map_err(|err| CliError::Sync(err.to_string()))?;
 
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
@@ -234,7 +249,7 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
     // The environment overrides any file value on every run, so the request
     // records it separately; `init` refuses to replace it even with `--force`.
     let scan = ortho_config::process_scan_env_source();
-    let request = request_from_loaded_config(
+    let mut request = request_from_loaded_config(
         InitRequestInputs {
             scaleway: &scaleway_config,
             init_config: &init_config,
@@ -244,10 +259,13 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
         scan.as_ref(),
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
+    request.helper_user_data = prepared.helper_user_data().map_err(CliError::SshAccess)?;
 
     let orchestrator = InitOrchestrator::new(backend, syncer, ConfigStore::new())
         .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
-    let outcome = orchestrator.execute(&request).await?;
+    let result = orchestrator.execute(&request).await;
+    cli_access::close_access(prepared, &mut io::stderr());
+    let outcome = result?;
 
     writeln!(
         io::stdout(),
@@ -298,80 +316,6 @@ fn build_backend_and_request_with(
         .map_err(|err| CliError::Backend(err.to_string()))?;
     apply_instance_overrides_with(&mut request, args, env)?;
     Ok((backend, request))
-}
-
-/// Applies `--instance-type`, `--image`, and cloud-init flags to `request`.
-///
-/// Only flags that were supplied change the request. The cloud-init flags
-/// replace any user-data from configuration.
-///
-/// For example, passing only `--image` changes the image label and leaves the
-/// instance type untouched, while `--instance-type "  "` returns
-/// [`CliError::InvalidOverride`] naming that flag.
-fn apply_instance_overrides_with(
-    request: &mut InstanceRequest,
-    args: &RunCommand,
-    env: &impl mockable::Env,
-) -> Result<(), CliError> {
-    if let Some(instance_type) = args.instance_type.as_deref() {
-        request.instance_type = parse_override("--instance-type", instance_type)?;
-    }
-
-    if let Some(image) = args.image.as_deref() {
-        request.image_label = parse_override("--image", image)?;
-    }
-
-    if args.cloud_init.is_some() || args.cloud_init_file.is_some() {
-        request.cloud_init_user_data = resolve_cloud_init_for_run_with(args, env)?;
-    }
-
-    Ok(())
-}
-
-/// Resolves the cloud-init flags into user-data, rewording each failure in
-/// terms of the CLI flag names.
-///
-/// A `~/` path expands through `env`, so the caller controls where `HOME`
-/// comes from. For example, `--cloud-init "#cloud-config"` yields that
-/// payload, while passing both `--cloud-init` and `--cloud-init-file` returns
-/// [`CliError::InvalidCloudInit`] naming both flags.
-fn resolve_cloud_init_for_run_with(
-    args: &RunCommand,
-    env: &impl mockable::Env,
-) -> Result<Option<String>, CliError> {
-    mriya::cloud_init::resolve_cloud_init_user_data_with_env(
-        args.cloud_init.as_deref(),
-        args.cloud_init_file.as_deref(),
-        env,
-    )
-    .map_err(|err| match err {
-        mriya::cloud_init::CloudInitError::BothProvided => CliError::InvalidCloudInit(
-            String::from("provide only one of --cloud-init or --cloud-init-file"),
-        ),
-        mriya::cloud_init::CloudInitError::InlineEmpty => {
-            CliError::InvalidCloudInit(String::from("--cloud-init must not be empty or whitespace"))
-        }
-        mriya::cloud_init::CloudInitError::FilePathEmpty => CliError::InvalidCloudInit(
-            String::from("--cloud-init-file must not be empty or whitespace"),
-        ),
-        mriya::cloud_init::CloudInitError::FileEmpty => {
-            CliError::InvalidCloudInit(String::from("--cloud-init-file must not be empty"))
-        }
-        mriya::cloud_init::CloudInitError::FileRead { path, message } => {
-            CliError::InvalidCloudInit(format!(
-                "failed to read --cloud-init-file {path}: {message}"
-            ))
-        }
-        mriya::cloud_init::CloudInitError::HomeUnavailable { path } => {
-            CliError::InvalidCloudInit(format!(
-                concat!(
-                    "cannot expand --cloud-init-file {path}: HOME is set to a value that is ",
-                    "not valid UTF-8; set HOME to a UTF-8 directory or pass an absolute path"
-                ),
-                path = path
-            ))
-        }
-    })
 }
 
 /// Writes `err` to standard error.

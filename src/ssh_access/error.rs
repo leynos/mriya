@@ -112,6 +112,20 @@ pub enum SshAccessError {
     /// The sync configuration refused the access preparation.
     #[error(transparent)]
     InvalidConfig(#[from] crate::sync::SyncError),
+    /// The configured SSH identity file is missing or unreadable.
+    #[error(
+        "cannot read SSH identity file `{path}`: {message}; fix the path, set \
+         MRIYA_SYNC_SSH_ACCESS=ephemeral, or configure a readable ssh_identity_file"
+    )]
+    IdentityFile {
+        /// Path that was checked, after `~/` expansion.
+        path: String,
+        /// Why the file could not be read.
+        message: String,
+    },
+    /// The pre-allocation gate refused the configured access mode.
+    #[error("{0}")]
+    Refused(#[from] SshAccessRefusal),
     /// The ephemeral key's temporary directory could not be removed.
     #[error("failed to remove the ephemeral SSH key directory: {message}")]
     Cleanup {

@@ -7,7 +7,15 @@
 
 use std::time::Duration;
 
-use mriya::{AccessReadinessFailure, ObservedRun, RemoteCommandOutput, RunError, sync::SyncError};
+use mriya::{
+    AccessReadinessFailure,
+    ObservedRun,
+    RemoteCommandOutput,
+    RunError,
+    SshAccessError,
+    SshAccessRefusal,
+    sync::SyncError,
+};
 use rstest::rstest;
 use thiserror::Error;
 
@@ -36,6 +44,12 @@ fn readiness_cases() -> Vec<(RunError<StubError>, &'static str)> {
     );
 
     vec![
+        (
+            RunError::SshAccess {
+                error: SshAccessError::Refused(SshAccessRefusal::NoProjectKeys),
+            },
+            "no project SSH key is registered",
+        ),
         (
             RunError::Provision(StubError::Stub),
             "failed to create instance",

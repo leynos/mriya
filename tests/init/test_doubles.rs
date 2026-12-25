@@ -1,24 +1,19 @@
 //! Test doubles for init workflow scenarios.
 
-use std::{
-    net::{IpAddr, Ipv4Addr},
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use mriya::{
-    Backend,
-    BootVolumePlan,
-    BootVolumeType,
-    CompatibilityDefault,
     InstanceHandle,
-    InstanceNetworking,
     InstanceRequest,
+    ProjectKeyStatus,
     VolumeBackend,
     VolumeHandle,
     VolumeRequest,
     backend::BackendFuture,
 };
 use thiserror::Error;
+
+mod backend;
 
 /// Scripted backend that simulates volume and instance lifecycle operations.
 #[derive(Clone, Debug)]
@@ -63,10 +58,15 @@ struct State {
     failures: Failures,
     wait_delay: Option<std::time::Duration>,
     preflight_calls: u32,
+    status_calls: u32,
+    instance_creates: u32,
     create_volume_calls: u32,
     destroy_calls: u32,
     destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
+    status: Option<ProjectKeyStatus>,
+    preflight_request: Option<InstanceRequest>,
+    created_request: Option<InstanceRequest>,
 }
 
 #[derive(Clone)]
@@ -144,6 +144,52 @@ impl ScriptedVolumeBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .preflight_calls
+    }
+
+    /// Scripts the result `project_ssh_key_status` returns.
+    ///
+    /// The default is [`ProjectKeyStatus::Present`] with one key, so existing
+    /// scenarios pass the `project-key` gate unchanged.
+    pub fn with_project_key_status(&self, status: ProjectKeyStatus) -> &Self {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status = Some(status);
+        self
+    }
+
+    /// Returns how many times `project_ssh_key_status` was called.
+    pub fn status_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status_calls
+    }
+
+    /// Returns how many instances were created.
+    pub fn instance_creates(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .instance_creates
+    }
+
+    /// Returns the request the last preflight received.
+    pub fn preflight_request(&self) -> Option<InstanceRequest> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .preflight_request
+            .clone()
+    }
+
+    /// Returns the request the last instance create received.
+    pub fn created_request(&self) -> Option<InstanceRequest> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .created_request
+            .clone()
     }
 
     pub fn create_volume_calls(&self) -> u32 {
@@ -237,101 +283,6 @@ pub enum ScriptedVolumeBackendError {
     Destroy,
     #[error("{0}")]
     Lock(String),
-}
-
-impl Backend for ScriptedVolumeBackend {
-    type Error = ScriptedVolumeBackendError;
-
-    /// Reports a fixed local plan. The init scenarios care about ordering and
-    /// failure classification, not storage details, so one plan serves them
-    /// all; the backend's own tests assert resolution.
-    fn preflight<'a>(
-        &'a self,
-        _request: &'a InstanceRequest,
-    ) -> BackendFuture<'a, BootVolumePlan, Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "preflight",
-                failure_mode: FailureMode::Preflight,
-                error: ScriptedVolumeBackendError::Preflight,
-            },
-            |state| {
-                state.preflight_calls += 1;
-            },
-            || {
-                BootVolumePlan::new(
-                    BootVolumeType::Local,
-                    20_000_000_000,
-                    CompatibilityDefault::default(),
-                )
-            },
-        )
-    }
-
-    fn create<'a>(
-        &'a self,
-        _request: &'a InstanceRequest,
-    ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "create",
-                failure_mode: FailureMode::Provision,
-                error: ScriptedVolumeBackendError::Provision,
-            },
-            |_| {},
-            || InstanceHandle {
-                id: String::from("instance-123"),
-                zone: String::from("test-zone"),
-                boot_volume: None,
-            },
-        )
-    }
-
-    fn wait_for_ready<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-    ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
-        Box::pin(async move {
-            let delay = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .wait_delay;
-            if let Some(pause) = delay {
-                // The caller drives a paused clock, so this models TCP time
-                // without slowing the suite.
-                tokio::time::sleep(pause).await;
-            }
-            self.run_operation(
-                OperationSpec {
-                    context: "wait_for_ready",
-                    failure_mode: FailureMode::Wait,
-                    error: ScriptedVolumeBackendError::Wait,
-                },
-                |_| {},
-                || InstanceNetworking {
-                    public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-                    ssh_port: 22,
-                },
-            )
-            .await
-        })
-    }
-
-    fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "destroy",
-                failure_mode: FailureMode::Destroy,
-                error: ScriptedVolumeBackendError::Destroy,
-            },
-            move |state| {
-                state.destroy_calls += 1;
-                state.destroyed_ids.push(handle.id);
-            },
-            || (),
-        )
-    }
 }
 
 impl VolumeBackend for ScriptedVolumeBackend {

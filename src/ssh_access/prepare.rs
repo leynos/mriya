@@ -265,9 +265,9 @@ mod tests {
         prepared.close().expect("close removes the directory");
     }
 
-    /// Applying user-data with a recognised payload wraps it in multipart.
+    /// Applying user-data with a recognized payload wraps it in multipart.
     #[test]
-    fn applying_with_a_recognised_payload_wraps_it_in_multipart() {
+    fn applying_with_a_recognized_payload_wraps_it_in_multipart() {
         let config = SyncConfig {
             ssh_access: SshAccessMode::Ephemeral,
             ..base_config()
@@ -277,7 +277,7 @@ mod tests {
 
         prepared
             .apply_run_user_data(&mut request)
-            .expect("recognised payload composes");
+            .expect("recognized payload composes");
 
         let composed = request
             .cloud_init_user_data

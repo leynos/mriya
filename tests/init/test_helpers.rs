@@ -14,6 +14,7 @@ use thiserror::Error;
 use super::{memory_config_store::MemoryConfigStore, test_doubles::ScriptedVolumeBackend};
 use crate::{
     size_constants::BYTES_PER_GB,
+    ssh_access_support::fixture_home,
     sync_config::sync_config,
     test_constants::DEFAULT_INSTANCE_TYPE,
 };
@@ -27,11 +28,22 @@ pub struct InitContext {
     pub config_store: MemoryConfigStore,
     /// Readiness budget override for the authenticated SSH gate.
     pub access_readiness: Option<AccessReadiness>,
+    /// Whether this scenario injects an ephemeral key-generation failure.
+    pub key_generation_fails: bool,
+    /// Path of a prepared ephemeral private key, when one was generated.
+    ///
+    /// The preparation step records it before closing the guard so a scenario
+    /// can assert the directory was removed after teardown.
+    pub ephemeral_key_path: Option<String>,
+    /// Temporary home whose `.ssh/id_ed25519` backs the fixture identity.
+    pub identity_home: String,
+    pub(crate) identity_home_tmp: std::sync::Arc<tempfile::TempDir>,
     pub outcome: Option<InitResult>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InitFailureKind {
+    SshAccess,
     Volume,
     Provision,
     Wait,
@@ -82,6 +94,7 @@ pub fn build_init_context() -> Result<InitContext, InitTestError> {
 
     let volume = VolumeRequest::new("mriya-test-cache", 10 * BYTES_PER_GB, "fr-par-1", "project");
 
+    let (identity_home_tmp, identity_home) = fixture_home().map_err(InitTestError::Fixture)?;
     let runner = ScriptedRunner::new();
     // The authenticated readiness gate runs before the format command, so its
     // successful probe is always the first scripted response.
@@ -94,6 +107,10 @@ pub fn build_init_context() -> Result<InitContext, InitTestError> {
         request: InitRequest::new(volume, instance_request, false, mriya::VolumeIdSource::None),
         config_store: MemoryConfigStore::new(),
         access_readiness: None,
+        key_generation_fails: false,
+        ephemeral_key_path: None,
+        identity_home,
+        identity_home_tmp,
         outcome: None,
     })
 }

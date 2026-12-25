@@ -1,13 +1,15 @@
 //! Backend abstraction for provisioning disposable compute instances.
 
-use std::{future::Future, net::IpAddr, pin::Pin};
+use std::net::IpAddr;
 
+pub use contract::{BackendFuture, ProjectKeyStatus};
 use thiserror::Error;
 
 use crate::{
     boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeRequest},
     cloud_init,
 };
+mod contract;
 
 /// Parameters required to create a new instance.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -254,9 +256,6 @@ pub enum BackendError {
     Validation(String),
 }
 
-/// Future returned by backend operations.
-pub type BackendFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
-
 /// Minimal interface implemented by cloud backends.
 pub trait Backend {
     /// Provider specific error type returned by the backend.
@@ -352,4 +351,29 @@ pub trait Backend {
     /// from the provider's listing, while a provider rejection returns its
     /// error so the caller can report a possible leak.
     fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error>;
+
+    /// Reports whether the provider holds an enabled project SSH key.
+    ///
+    /// This is a read-only, advisory query, like [`Backend::preflight`]. The
+    /// orchestrators call it before any billable operation in `project-key`
+    /// mode. A backend that cannot answer the query returns
+    /// [`ProjectKeyStatus::Unknown`]; the default implementation does so with
+    /// the reason `"not supported by this backend"`, so a backend that has no
+    /// key listing keeps compiling and the gate treats the state as
+    /// unconfirmed rather than empty.
+    ///
+    /// `Present` proves only that the provider holds at least one enabled key.
+    /// It does not prove that the key reaches the instance or that the local
+    /// SSH client holds the matching private key.
+    ///
+    /// For example, a Scaleway backend with `SSHKeysReadOnly` returns
+    /// `Present { count: 1 }` for a project with one enabled key and `Empty`
+    /// for a project with none, while a restricted API key returns `Unknown`.
+    fn project_ssh_key_status(&self) -> BackendFuture<'_, ProjectKeyStatus, Self::Error> {
+        Box::pin(async {
+            Ok(ProjectKeyStatus::Unknown {
+                reason: String::from("not supported by this backend"),
+            })
+        })
+    }
 }

@@ -8,7 +8,7 @@
 
 use shell_escape::unix::escape;
 
-use crate::CliError;
+use crate::{CliError, cli::RunCommand};
 
 /// Trims `value`, rejecting it when nothing remains.
 ///
@@ -66,4 +66,78 @@ pub(crate) fn validate_command_args(args: &[String]) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+/// Applies `--instance-type`, `--image`, and cloud-init flags to `request`.
+///
+/// Only flags that were supplied change the request. The cloud-init flags
+/// replace any user-data from configuration.
+///
+/// For example, passing only `--image` changes the image label and leaves the
+/// instance type untouched, while `--instance-type "  "` returns
+/// [`CliError::InvalidOverride`] naming that flag.
+pub(crate) fn apply_instance_overrides_with(
+    request: &mut mriya::InstanceRequest,
+    args: &RunCommand,
+    env: &impl mockable::Env,
+) -> Result<(), CliError> {
+    if let Some(instance_type) = args.instance_type.as_deref() {
+        request.instance_type = parse_override("--instance-type", instance_type)?;
+    }
+
+    if let Some(image) = args.image.as_deref() {
+        request.image_label = parse_override("--image", image)?;
+    }
+
+    if args.cloud_init.is_some() || args.cloud_init_file.is_some() {
+        request.cloud_init_user_data = resolve_cloud_init_for_run_with(args, env)?;
+    }
+
+    Ok(())
+}
+
+/// Resolves the cloud-init flags into user-data, rewording each failure in
+/// terms of the CLI flag names.
+///
+/// A `~/` path expands through `env`, so the caller controls where `HOME`
+/// comes from. For example, `--cloud-init "#cloud-config"` yields that
+/// payload, while passing both `--cloud-init` and `--cloud-init-file` returns
+/// [`CliError::InvalidCloudInit`] naming both flags.
+fn resolve_cloud_init_for_run_with(
+    args: &RunCommand,
+    env: &impl mockable::Env,
+) -> Result<Option<String>, CliError> {
+    mriya::cloud_init::resolve_cloud_init_user_data_with_env(
+        args.cloud_init.as_deref(),
+        args.cloud_init_file.as_deref(),
+        env,
+    )
+    .map_err(|err| match err {
+        mriya::cloud_init::CloudInitError::BothProvided => CliError::InvalidCloudInit(
+            String::from("provide only one of --cloud-init or --cloud-init-file"),
+        ),
+        mriya::cloud_init::CloudInitError::InlineEmpty => {
+            CliError::InvalidCloudInit(String::from("--cloud-init must not be empty or whitespace"))
+        }
+        mriya::cloud_init::CloudInitError::FilePathEmpty => CliError::InvalidCloudInit(
+            String::from("--cloud-init-file must not be empty or whitespace"),
+        ),
+        mriya::cloud_init::CloudInitError::FileEmpty => {
+            CliError::InvalidCloudInit(String::from("--cloud-init-file must not be empty"))
+        }
+        mriya::cloud_init::CloudInitError::FileRead { path, message } => {
+            CliError::InvalidCloudInit(format!(
+                "failed to read --cloud-init-file {path}: {message}"
+            ))
+        }
+        mriya::cloud_init::CloudInitError::HomeUnavailable { path } => {
+            CliError::InvalidCloudInit(format!(
+                concat!(
+                    "cannot expand --cloud-init-file {path}: HOME is set to a value that is ",
+                    "not valid UTF-8; set HOME to a UTF-8 directory or pass an absolute path"
+                ),
+                path = path
+            ))
+        }
+    })
 }

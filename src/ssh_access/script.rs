@@ -18,7 +18,7 @@ use shell_escape::unix::escape;
 const SHELL: &str = "#!/bin/sh";
 /// Fail-fast preamble shared by every rendered script.
 const PREAMBLE: &str = "set -eu";
-/// Marker used to recognise an already-installed key so a re-run is harmless.
+/// Marker used to recognize an already-installed key so a re-run is harmless.
 const INSTALLED_MARKER: &str = "mriya ephemeral key already installed";
 
 /// Accounts the key script installs the public key for.

@@ -1,5 +1,6 @@
 //! Init module behavioural test suite.
 
+mod access_steps;
 mod bdd_steps;
 mod env_format;
 mod memory_config_store;

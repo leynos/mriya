@@ -30,9 +30,11 @@ pub(crate) use mount_outcome::CacheMountOutcome;
 pub use readiness::{
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,
+    ProbeFailureKind,
     SshReadinessError,
     SshReadinessPolicy,
     SshReadinessTimeout,
+    classify_probe,
 };
 pub(crate) use remote_command::mount_cache_command;
 pub use remote_command::{CACHE_SUBDIRECTORIES, create_cache_directories_command};

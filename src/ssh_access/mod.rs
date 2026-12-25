@@ -27,12 +27,16 @@
 //! ```
 
 mod error;
+mod gate;
+mod identity;
 mod key;
 mod prepare;
 mod script;
 mod user_data;
 
 pub use error::{SshAccessError, SshAccessRefusal};
+pub use gate::{check_project_keys, enforce_access};
+pub use identity::check_identity_file;
 pub use key::EphemeralKey;
 pub use prepare::{PreparedAccess, prepare, prepare_with};
 pub use script::{KeyAccounts, render_install_script};

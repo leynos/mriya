@@ -209,3 +209,104 @@ Feature: Remote execution via mriya run
     And the run error includes a teardown failure note
     And the run error reports that the instance was retained
     And the instance is retained
+
+  Scenario: Refuse a project-key run when the project has no SSH keys
+    Given a ready backend and sync pipeline
+    And the project key listing is empty
+    When I orchestrate a remote run for "cargo test"
+    Then the run error is an SSH access failure
+    And the run error is exactly the no-project-keys refusal
+    And no instance is created
+    And no teardown is attempted
+
+  Scenario: Refuse a project-key run when the key listing is forbidden
+    Given a ready backend and sync pipeline
+    And the project key listing is forbidden
+    When I orchestrate a remote run for "cargo test"
+    Then the run error is an SSH access failure
+    And the run error is exactly the unconfirmed-listing refusal
+    And the run error does not claim the project has no keys
+    And no instance is created
+    And no teardown is attempted
+
+  Scenario: Refuse a run before allocation when the identity file is missing
+    Given a ready backend and sync pipeline
+    And the configured SSH identity file is missing
+    When I orchestrate a remote run with the prepared SSH access
+    Then the run error is an SSH access failure
+    And the run error is exactly the missing-identity refusal
+    And no instance is created
+
+  Scenario: Refuse an ephemeral run before allocation when key generation fails
+    Given a ready backend and sync pipeline
+    And the SSH access mode is "ephemeral"
+    And ephemeral key generation fails
+    When I orchestrate a remote run with the prepared SSH access
+    Then the run error is an SSH access failure
+    And the run error is exactly the key-generation failure
+    And no instance is created
+
+  Scenario: Refuse an ephemeral run when cloud-init user-data cannot be composed
+    Given a ready backend and sync pipeline
+    And the SSH access mode is "ephemeral"
+    And cloud-init user data is unsupported plain text
+    When I orchestrate a remote run with the prepared SSH access
+    Then the run error is an SSH access failure
+    And the run error is exactly the user-data composition refusal
+    And no instance is created
+
+  Scenario: External SSH access skips the project-key query and proceeds
+    Given a ready backend and sync pipeline
+    And the SSH access mode is "external"
+    And the scripted runner returns exit code "0"
+    When I orchestrate a remote run with the prepared SSH access
+    Then the run result exit code is "0"
+    And the project key status was not queried
+    And the instance is created exactly once
+    And the instance is destroyed exactly once
+
+  Scenario: Ephemeral SSH access installs the script alone and removes the key
+    Given a ready backend and sync pipeline
+    And the SSH access mode is "ephemeral"
+    And cloud-init is already finished
+    And the scripted runner returns exit code "0"
+    When I orchestrate a remote run with the prepared SSH access
+    Then the run result exit code is "0"
+    And the project key status was not queried
+    And the instance is created exactly once
+    And the created instance request carries the key-installation script
+    And the ephemeral key directory is removed after teardown
+
+  Scenario: Ephemeral SSH access composes cloud-config into multipart user-data
+    Given a ready backend and sync pipeline
+    And the SSH access mode is "ephemeral"
+    And cloud-init user data is a cloud-config document
+    And cloud-init is already finished
+    And the scripted runner returns exit code "0"
+    When I orchestrate a remote run with the prepared SSH access
+    Then the run result exit code is "0"
+    And the project key status was not queried
+    And the created instance request carries composed multipart user-data
+    And the ephemeral key directory is removed after teardown
+
+  Scenario: Give actionable guidance when SSH authentication is refused
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And a short SSH readiness policy
+    And SSH authentication is refused with a publickey denial
+    When I orchestrate a remote run for "cargo test"
+    Then the run error is an SSH readiness failure
+    And the run error names the configured user and identity
+    And the run error gives authentication guidance
+    And no files are synced and no remote command runs
+    And no cache mount is attempted
+    And the instance is destroyed exactly once
+
+  Scenario: Classify a non-publickey SSH failure as a connection failure
+    Given a ready backend and sync pipeline
+    And a short SSH readiness policy
+    And SSH authentication fails with a connection refusal
+    When I orchestrate a remote run for "cargo test"
+    Then the run error is an SSH readiness failure
+    And the run error classifies the probe as a connection failure
+    And the instance is destroyed exactly once

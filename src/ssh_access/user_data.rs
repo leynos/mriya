@@ -2,10 +2,10 @@
 //!
 //! With no user payload, the key script is sent alone, which is the
 //! single-part form the live test verified. When the operator already supplies
-//! a single-part payload with a recognised prefix (`#!`, `#cloud-config`,
+//! a single-part payload with a recognized prefix (`#!`, `#cloud-config`,
 //! `#cloud-boothook` or `#include`), the script and the payload are wrapped in
 //! a MIME `multipart/mixed` document with the key part first. A payload that is
-//! already MIME, or has an unrecognised prefix, is refused with guidance rather
+//! already MIME, or has an unrecognized prefix, is refused with guidance rather
 //! than guessed at.
 
 use std::fmt::Write as _;
@@ -35,13 +35,13 @@ const BOUNDARY_RANDOM_BYTES: usize = 24;
 /// pathological input from looping forever.
 const BOUNDARY_ATTEMPTS: usize = 8;
 
-/// Single-part prefixes cloud-init recognises, in addition to `#!`.
-const RECOGNISED_PREFIXES: [&str; 3] = ["#cloud-config", "#cloud-boothook", "#include"];
+/// Single-part prefixes cloud-init recognizes, in addition to `#!`.
+const RECOGNIZED_PREFIXES: [&str; 3] = ["#cloud-config", "#cloud-boothook", "#include"];
 
 /// Composes `key_script` with the optional user payload.
 ///
 /// - No user payload: returns `key_script` alone.
-/// - A single-part payload with a recognised prefix: returns a `multipart/mixed` document whose
+/// - A single-part payload with a recognized prefix: returns a `multipart/mixed` document whose
 ///   first part is the key script and whose second part is the payload verbatim.
 /// - Anything else: returns [`SshAccessError::UserDataComposition`] telling the operator to add the
 ///   key script to their own multipart document or choose another access mode.
@@ -62,7 +62,7 @@ const RECOGNISED_PREFIXES: [&str; 3] = ["#cloud-config", "#cloud-boothook", "#in
 ///     compose_user_data(script, None).expect("script alone"),
 ///     script
 /// );
-/// let combined = compose_user_data(script, Some("#cloud-config\n")).expect("recognised payload");
+/// let combined = compose_user_data(script, Some("#cloud-config\n")).expect("recognized payload");
 /// assert!(combined.starts_with("Content-Type: multipart/mixed; boundary="));
 /// ```
 pub fn compose_user_data(
@@ -73,7 +73,7 @@ pub fn compose_user_data(
         return Ok(key_script.to_owned());
     };
 
-    if !is_recognised_single_part(payload) {
+    if !is_recognized_single_part(payload) {
         return Err(SshAccessError::UserDataComposition {
             reason: describe_unsupported_payload(payload),
         });
@@ -84,15 +84,15 @@ pub fn compose_user_data(
 }
 
 /// Returns whether `payload` is a single-part document cloud-init accepts.
-fn is_recognised_single_part(payload: &str) -> bool {
+fn is_recognized_single_part(payload: &str) -> bool {
     payload.starts_with("#!")
-        || RECOGNISED_PREFIXES
+        || RECOGNIZED_PREFIXES
             .iter()
             .any(|prefix| payload.starts_with(prefix))
 }
 
 /// Describes why `payload` cannot be wrapped, distinguishing MIME from an
-/// unrecognised prefix so the operator knows what to change.
+/// unrecognized prefix so the operator knows what to change.
 fn describe_unsupported_payload(payload: &str) -> String {
     if payload.contains("Content-Type: multipart/") || payload.starts_with("Content-Type:") {
         String::from(
@@ -213,14 +213,14 @@ mod tests {
         assert_eq!(composed, SCRIPT);
     }
 
-    /// Each recognised prefix is wrapped in a multipart document.
+    /// Each recognized prefix is wrapped in a multipart document.
     #[rstest::rstest]
     #[case::shebang("#!/bin/sh\necho user\n")]
     #[case::cloud_config("#cloud-config\npackages:\n  - jq\n")]
     #[case::cloud_boothook("#cloud-boothook\n#!/bin/sh\necho boot\n")]
     #[case::include("#include\nhttps://example.invalid/user-data\n")]
-    fn recognised_prefixes_are_wrapped_in_multipart(#[case] payload: &str) {
-        let composed = compose_user_data(SCRIPT, Some(payload)).expect("recognised payload");
+    fn recognized_prefixes_are_wrapped_in_multipart(#[case] payload: &str) {
+        let composed = compose_user_data(SCRIPT, Some(payload)).expect("recognized payload");
 
         assert!(
             composed.starts_with("Content-Type: multipart/mixed; boundary=mriya--"),
@@ -241,7 +241,7 @@ mod tests {
     #[test]
     fn the_key_part_is_first_and_sorts_first() {
         let payload = "#cloud-config\npackages: [jq]\n";
-        let composed = compose_user_data(SCRIPT, Some(payload)).expect("recognised payload");
+        let composed = compose_user_data(SCRIPT, Some(payload)).expect("recognized payload");
 
         let key_at = composed.find(KEY_PART_FILENAME).expect("key part");
         let user_at = composed.find(USER_PART_FILENAME).expect("user part");
@@ -270,11 +270,11 @@ mod tests {
         );
     }
 
-    /// An unrecognised payload is refused with the recognised prefixes listed.
+    /// An unrecognized payload is refused with the recognized prefixes listed.
     #[test]
-    fn an_unrecognised_payload_is_refused() {
+    fn an_unrecognized_payload_is_refused() {
         let error = compose_user_data(SCRIPT, Some("just some text\n"))
-            .expect_err("unrecognised payload must be refused");
+            .expect_err("unrecognized payload must be refused");
 
         let message = error.to_string();
         assert!(message.contains("#cloud-config"), "{message}");
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn the_generated_boundary_is_absent_from_the_payload() {
         let payload = "#cloud-config\n# mriya--not-a-boundary\n";
-        let composed = compose_user_data(SCRIPT, Some(payload)).expect("recognised payload");
+        let composed = compose_user_data(SCRIPT, Some(payload)).expect("recognized payload");
         let boundary_line = composed
             .lines()
             .next()
@@ -305,7 +305,7 @@ mod tests {
         #[test]
         fn the_user_payload_survives_byte_for_byte(payload in "#cloud-config\n[\\x20-\\x7e\\n]{0,400}") {
             let composed = compose_user_data(SCRIPT, Some(&payload))
-                .expect("a recognised payload should compose");
+                .expect("a recognized payload should compose");
             let boundary_line = composed
                 .lines()
                 .next()

@@ -35,6 +35,7 @@ pub use backend::{
     InstanceNetworking,
     InstanceRequest,
     InstanceRequestBuilder,
+    ProjectKeyStatus,
 };
 pub use boot_volume::{
     BootVolumeAllocation,

@@ -12,6 +12,55 @@ use thiserror::Error;
 use super::super::{RemoteCommandOutput, SyncError};
 use crate::readiness::AccessReadinessFailure;
 
+/// Why a completed SSH probe did not authenticate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProbeFailureKind {
+    /// The server refused the offered key (`Permission denied (publickey`).
+    PermissionDenied,
+    /// `ssh` exited 255 without a publickey denial, such as a refused
+    /// connection or a transport timeout.
+    Connection,
+    /// Another exit status, or no exit status at all.
+    Other,
+}
+
+impl fmt::Display for ProbeFailureKind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::PermissionDenied => "the SSH server refused the key",
+            Self::Connection => "SSH could not connect to the instance",
+            Self::Other => "the probe failed",
+        })
+    }
+}
+
+/// Classifies a completed probe from its exit status and stderr.
+///
+/// The classifier is pure so its contract can be tested without a runner. A
+/// publickey denial is recognized wherever it appears in stderr, because `ssh`
+/// may print a banner before it. Every other exit 255 is a connection failure,
+/// since `ssh` uses 255 for transport errors as well as refusals.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::sync::readiness::ProbeFailureKind;
+///
+/// let refusal = "Permission denied (publickey).\r\n";
+/// // The classifier is used internally by the readiness gate.
+/// # let _ = (ProbeFailureKind::PermissionDenied, refusal);
+/// ```
+#[must_use]
+pub fn classify_probe(status: Option<i32>, stderr: &str) -> ProbeFailureKind {
+    if stderr.contains("Permission denied (publickey") {
+        ProbeFailureKind::PermissionDenied
+    } else if status == Some(255) {
+        ProbeFailureKind::Connection
+    } else {
+        ProbeFailureKind::Other
+    }
+}
+
 /// Everything a readiness timeout reports about what was tried.
 ///
 /// This is one struct rather than an enum's fields because it is the payload of
@@ -39,6 +88,10 @@ pub struct SshReadinessTimeout {
     pub attempts: u32,
     /// The last completed failure, or a phrase when none completed.
     pub last_probe: String,
+    /// The last non-empty stderr line of the last completed probe, if any.
+    pub last_stderr_line: String,
+    /// Why the last completed probe failed.
+    pub kind: ProbeFailureKind,
     /// A cleanup warning from the runner, empty when there is none.
     ///
     /// A non-empty value means a probe reached its deadline but its process
@@ -51,16 +104,25 @@ impl fmt::Display for SshReadinessTimeout {
         write!(
             formatter,
             "SSH authentication as {user}@{host}:{port} using {identity} did not succeed: \
-             the gate ran for {elapsed:?} of its {timeout:?} budget after {attempts} \
-             attempt(s); last probe: {last_probe}{cleanup_warning}",
+             {kind}; the gate ran for {elapsed:?} of its {timeout:?} budget after {attempts} \
+             attempt(s); last probe: {last_probe}{stderr}{cleanup_warning}. Check that the \
+             matching private key is available locally, set \
+             `MRIYA_SYNC_SSH_ACCESS=ephemeral`, or check `ssh_user`; a restricted API key \
+             cannot list or add project keys.",
             user = self.user,
             host = self.host,
             port = self.port,
             identity = self.identity,
+            kind = self.kind,
             elapsed = self.elapsed,
             timeout = self.timeout,
             attempts = self.attempts,
             last_probe = self.last_probe,
+            stderr = if self.last_stderr_line.is_empty() {
+                String::new()
+            } else {
+                format!("; last stderr: {}", self.last_stderr_line)
+            },
             cleanup_warning = self.cleanup_warning
         )
     }
@@ -118,15 +180,30 @@ pub(super) struct ProbeFailure {
     pub(super) status: Option<i32>,
     /// Trimmed standard error from the probe.
     pub(super) stderr: String,
+    /// Classification of the failure.
+    pub(super) kind: ProbeFailureKind,
 }
 
 impl ProbeFailure {
     /// Reduces a completed probe to the status and stderr a timeout reports.
     pub(super) fn from_output(output: &RemoteCommandOutput) -> Self {
+        let stderr = output.stderr.trim().to_owned();
         Self {
             status: output.exit_code,
-            stderr: output.stderr.trim().to_owned(),
+            kind: classify_probe(output.exit_code, &stderr),
+            stderr,
         }
+    }
+
+    /// Returns the last non-empty stderr line, or an empty string.
+    fn last_stderr_line(&self) -> String {
+        self.stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("")
+            .to_owned()
     }
 }
 
@@ -177,6 +254,19 @@ impl ReadinessOutcome {
         target: &ReadinessTarget,
         elapsed: Duration,
     ) -> SshReadinessError {
+        let last_stderr_line = self
+            .last_probe
+            .as_ref()
+            .map(ProbeFailure::last_stderr_line)
+            .unwrap_or_default();
+        let kind = self
+            .last_probe
+            .as_ref()
+            .map_or(ProbeFailureKind::Other, |probe| probe.kind);
+        let last_probe = self.last_probe.map_or_else(
+            || String::from("no completed probe"),
+            |probe| probe.to_string(),
+        );
         SshReadinessError::Timeout(Box::new(SshReadinessTimeout {
             user: target.user.clone(),
             host: target.host.clone(),
@@ -185,10 +275,9 @@ impl ReadinessOutcome {
             timeout: target.timeout,
             elapsed,
             attempts: self.attempts,
-            last_probe: self.last_probe.map_or_else(
-                || String::from("no completed probe"),
-                |probe| probe.to_string(),
-            ),
+            last_probe,
+            last_stderr_line,
+            kind,
             cleanup_warning: self.cleanup_warning,
         }))
     }

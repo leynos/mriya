@@ -167,3 +167,81 @@ fn scenario_missing_remote_status_on_teardown_failure(run_context_result: RunCon
 fn scenario_sync_failure_with_failed_detach(run_context_result: RunContextResult) {
     drop(run_context_result);
 }
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Refuse a project-key run when the project has no SSH keys"
+)]
+fn scenario_run_refuses_empty_project_keys(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Refuse a project-key run when the key listing is forbidden"
+)]
+fn scenario_run_refuses_forbidden_key_listing(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Refuse a run before allocation when the identity file is missing"
+)]
+fn scenario_run_refuses_missing_identity(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Refuse an ephemeral run before allocation when key generation fails"
+)]
+fn scenario_run_refuses_key_generation_failure(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Refuse an ephemeral run when cloud-init user-data cannot be composed"
+)]
+fn scenario_run_refuses_user_data_composition(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "External SSH access skips the project-key query and proceeds"
+)]
+fn scenario_run_external_access(run_context_result: RunContextResult) { drop(run_context_result); }
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Ephemeral SSH access installs the script alone and removes the key"
+)]
+fn scenario_run_ephemeral_script_alone(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Ephemeral SSH access composes cloud-config into multipart user-data"
+)]
+fn scenario_run_ephemeral_multipart(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Give actionable guidance when SSH authentication is refused"
+)]
+fn scenario_ssh_readiness_guidance(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Classify a non-publickey SSH failure as a connection failure"
+)]
+fn scenario_ssh_readiness_connection_failure(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}

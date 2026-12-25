@@ -9,7 +9,12 @@ use std::fmt::Display;
 use thiserror::Error;
 
 use super::ObservedRun;
-use crate::{readiness::AccessReadinessFailure, sync::SyncError, teardown::append_teardown_note};
+use crate::{
+    readiness::AccessReadinessFailure,
+    ssh_access::SshAccessError,
+    sync::SyncError,
+    teardown::append_teardown_note,
+};
 
 /// Errors surfaced while performing a remote run.
 #[derive(Debug, Error)]
@@ -17,6 +22,14 @@ pub enum RunError<BackendError>
 where
     BackendError: std::error::Error + 'static,
 {
+    /// Raised when the configured SSH access route cannot be prepared or
+    /// confirmed before any billable operation.
+    #[error("{error}")]
+    SshAccess {
+        /// Why the pre-allocation SSH access prerequisite or gate refused the
+        /// route.
+        error: SshAccessError,
+    },
     /// Raised when provisioning a new instance fails.
     #[error("failed to create instance: {0}")]
     Provision(#[source] BackendError),
@@ -190,6 +203,7 @@ where
             | Self::Mount { message, .. }
             | Self::CacheMount { message }
             | Self::Remote { message, .. } => message.clone(),
+            Self::SshAccess { error } => error.to_string(),
             provision @ Self::Provision(_) => provision.to_string(),
             teardown @ Self::Teardown { .. } => teardown.to_string(),
         }
@@ -210,6 +224,7 @@ where
             Self::Mount { source, .. } => Self::Mount { message, source },
             Self::CacheMount { .. } => Self::CacheMount { message },
             Self::Remote { source, .. } => Self::Remote { message, source },
+            access @ Self::SshAccess { .. } => access,
             provision @ Self::Provision(_) => provision,
             teardown @ Self::Teardown { .. } => teardown,
         }

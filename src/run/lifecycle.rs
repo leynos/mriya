@@ -76,6 +76,7 @@ where
         source: &Utf8Path,
         remote_command: &str,
     ) -> Result<(InstanceHandle, ObservedRun), RunError<B::Error>> {
+        self.check_ssh_access().await?;
         let handle = self
             .observe_async(PhaseKind::Allocate, self.backend.create(request))
             .await
@@ -101,6 +102,25 @@ where
                 |teardown_failure, error| error.with_teardown_note(teardown_failure),
                 |impossible: Infallible, _error| match impossible {},
             )
+        })
+    }
+
+    /// Refuses before allocation when the configured SSH access route cannot
+    /// be confirmed.
+    ///
+    /// In `project-key` mode the backend is asked for the project's enabled
+    /// key state; `ephemeral` and `external` skip that query entirely. A
+    /// confirmed empty listing or an unconfirmed state stops the run before
+    /// `backend.create`, so no billable instance exists. Local prerequisites
+    /// such as a readable identity file are checked by the CLI preparation
+    /// before the orchestrator is constructed.
+    async fn check_ssh_access(&self) -> Result<(), RunError<B::Error>> {
+        crate::ssh_access::check_project_keys(self.syncer.ssh_access(), || {
+            self.backend.project_ssh_key_status()
+        })
+        .await
+        .map_err(|refusal| RunError::SshAccess {
+            error: crate::ssh_access::SshAccessError::Refused(refusal),
         })
     }
 

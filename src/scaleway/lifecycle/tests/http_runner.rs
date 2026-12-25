@@ -78,6 +78,7 @@ where
     let stub = StubApi::start_with_style(replies, style).await?;
     backend.instance_api_base.clone_from(&stub.base_url);
     backend.block_api_base.clone_from(&stub.block_base_url);
+    backend.iam_api_base.clone_from(&stub.iam_base_url);
     let result = tokio::time::timeout(Duration::from_secs(2), call(&backend))
         .await
         .context("lifecycle call exceeded its test bound")?;

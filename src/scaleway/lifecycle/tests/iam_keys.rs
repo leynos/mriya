@@ -1,0 +1,254 @@
+//! Loopback tests for the IAM project SSH-key listing.
+//!
+//! Every case scripts one or more replies, asserts the exact request the
+//! provider would have received (method, path, query and token), and
+//! classifies the result. Failures must never produce `Empty`.
+
+use anyhow::{Context, Result, bail};
+use rstest::rstest;
+
+use super::{
+    backend_fixture,
+    http_stub::{CapturedRequest, Reply, RequestHeader, request_url, with_stub},
+};
+use crate::{backend::ProjectKeyStatus, scaleway::ScalewayBackend};
+
+/// One page of enabled keys with the given total count.
+fn enabled_page(count: usize, total: u64) -> Reply {
+    let keys = (0..count)
+        .map(|index| {
+            format!(
+                r#"{{"id":"key-{index}","name":"k{index}","disabled":false,"public_key":"ssh-ed25519 AAAA secret-material"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    Reply::new(
+        200,
+        format!(r#"{{"ssh_keys":[{keys}],"total_count":{total}}}"#),
+    )
+}
+
+/// One page of disabled keys with the given total count.
+fn disabled_page(count: usize, total: u64) -> Reply {
+    let keys = (0..count)
+        .map(|index| {
+            format!(
+                r#"{{"id":"off-{index}","name":"off{index}","disabled":true,"public_key":"ssh-ed25519 BBBB secret-material"}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    Reply::new(
+        200,
+        format!(r#"{{"ssh_keys":[{keys}],"total_count":{total}}}"#),
+    )
+}
+
+/// Calls `project_key_status` against a scripted backend.
+async fn status(
+    backend: ScalewayBackend,
+    replies: Vec<Reply>,
+) -> Result<(ProjectKeyStatus, Vec<String>)> {
+    let (result, requests) = with_stub(backend, replies, async |backend| {
+        Ok(backend.project_key_status().await)
+    })
+    .await?;
+    let status = result?;
+    Ok((status, requests))
+}
+
+/// Asserts a captured request targets the IAM SSH-key listing with the
+/// documented query and token.
+fn assert_iam_listing_request(request: &str, page: u32) -> Result<()> {
+    assert!(
+        request.starts_with("GET /iam/v1alpha1/ssh-keys?"),
+        "unexpected request line: {request}"
+    );
+    let url = request_url(request)?;
+    assert_eq!(url.path(), "/iam/v1alpha1/ssh-keys");
+    let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(query.get("project_id").map(|v| v.as_ref()), Some("proj"));
+    assert_eq!(query.get("disabled").map(|v| v.as_ref()), Some("false"));
+    assert_eq!(query.get("page_size").map(|v| v.as_ref()), Some("100"));
+    let expected_page = page.to_string();
+    assert_eq!(
+        query.get("page").map(|v| v.as_ref()),
+        Some(expected_page.as_str()),
+        "page query"
+    );
+    assert_eq!(
+        CapturedRequest(request).header(RequestHeader::AuthToken),
+        Some("dummy")
+    );
+    Ok(())
+}
+
+/// One enabled key yields `Present { count: 1 }`.
+#[rstest]
+#[tokio::test]
+async fn one_enabled_key_is_present(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (status, requests) = status(backend_fixture, vec![enabled_page(1, 1)]).await?;
+
+    assert_eq!(status, ProjectKeyStatus::Present { count: 1 });
+    assert_iam_listing_request(&requests[0], 1)?;
+    Ok(())
+}
+
+/// Only disabled keys yield `Empty` once the listing is complete.
+#[rstest]
+#[tokio::test]
+async fn disabled_only_keys_are_empty(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (status, requests) = status(backend_fixture, vec![disabled_page(2, 2)]).await?;
+
+    assert_eq!(status, ProjectKeyStatus::Empty);
+    assert_iam_listing_request(&requests[0], 1)?;
+    Ok(())
+}
+
+/// An empty listing yields `Empty`.
+#[rstest]
+#[tokio::test]
+async fn an_empty_listing_is_empty(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (status, _) = status(
+        backend_fixture,
+        vec![Reply::new(200, r#"{"ssh_keys":[],"total_count":0}"#)],
+    )
+    .await?;
+
+    assert_eq!(status, ProjectKeyStatus::Empty);
+    Ok(())
+}
+
+/// Two pages are followed until the collected count reaches `total_count`.
+#[rstest]
+#[tokio::test]
+async fn two_pages_are_followed_to_the_total(backend_fixture: ScalewayBackend) -> Result<()> {
+    // The first page is full with disabled keys; the second carries one
+    // disabled key and one enabled key, proving pagination continues past a
+    // full page of disabled entries.
+    let first = disabled_page(100, 102);
+    let second = Reply::new(
+        200,
+        format!(
+            r#"{{"ssh_keys":[{},{{"id":"on","disabled":false}}],"total_count":102}}"#,
+            (0..1)
+                .map(|_| r#"{"id":"off-100","disabled":true}"#.to_owned())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    );
+    let (status, requests) = status(backend_fixture, vec![first, second]).await?;
+
+    assert_eq!(
+        status,
+        ProjectKeyStatus::Present { count: 1 },
+        "the enabled key on page 2 must be found"
+    );
+    assert_eq!(requests.len(), 2, "two pages must be requested");
+    assert_iam_listing_request(&requests[0], 1)?;
+    assert_iam_listing_request(&requests[1], 2)?;
+    Ok(())
+}
+
+/// A 403 `permissions_denied` listing is `Unknown` naming the permission set,
+/// never `Empty`.
+#[rstest]
+#[tokio::test]
+async fn a_forbidden_listing_is_unknown_naming_the_permission_set(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let forbidden = Reply::new(
+        403,
+        r#"{"type":"permissions_denied","message":"insufficient permissions"}"#,
+    );
+    let (status, requests) = status(backend_fixture, vec![forbidden]).await?;
+
+    let ProjectKeyStatus::Unknown { reason } = status else {
+        bail!("a forbidden listing must be Unknown, got {status:?}");
+    };
+    assert!(reason.contains("SSHKeysReadOnly"), "{reason}");
+    assert!(reason.contains("permissions_denied"), "{reason}");
+    assert!(reason.contains("insufficient permissions"), "{reason}");
+    assert!(!reason.contains("no project keys"), "{reason}");
+    assert_iam_listing_request(&requests[0], 1)?;
+    Ok(())
+}
+
+/// A 500 response is `Unknown`, never `Empty`.
+#[rstest]
+#[tokio::test]
+async fn a_server_error_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (status, _) = status(
+        backend_fixture,
+        vec![Reply::new(
+            500,
+            r#"{"type":"internal_error","message":"boom"}"#,
+        )],
+    )
+    .await?;
+
+    match status {
+        ProjectKeyStatus::Unknown { reason } => {
+            assert!(reason.contains("HTTP 500"), "{reason}");
+        }
+        other => bail!("a 500 must be Unknown, got {other:?}"),
+    }
+    Ok(())
+}
+
+/// An undecodable body is `Unknown`, never `Empty`.
+#[rstest]
+#[tokio::test]
+async fn an_undecodable_body_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (status, _) = status(backend_fixture, vec![Reply::new(200, "this is not JSON")]).await?;
+
+    match status {
+        ProjectKeyStatus::Unknown { reason } => {
+            assert!(reason.contains("decoded"), "{reason}");
+        }
+        other => bail!("an undecodable body must be Unknown, got {other:?}"),
+    }
+    Ok(())
+}
+
+/// A short page that claims a larger `total_count` is inconsistent and must be
+/// `Unknown`, never `Empty`.
+#[rstest]
+#[tokio::test]
+async fn a_short_page_before_the_total_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (status, _) = status(backend_fixture, vec![disabled_page(1, 5)]).await?;
+
+    match status {
+        ProjectKeyStatus::Unknown { reason } => {
+            assert!(reason.contains("short page"), "{reason}");
+        }
+        other => bail!("an inconsistent page count must be Unknown, got {other:?}"),
+    }
+    Ok(())
+}
+
+/// A transport failure is `Unknown`, never `Empty`.
+#[rstest]
+#[tokio::test]
+async fn a_transport_failure_is_unknown(mut backend_fixture: ScalewayBackend) -> Result<()> {
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let closer = tokio::spawn(async move {
+        let _connection = listener.accept().await;
+    });
+    backend_fixture.iam_api_base = format!("http://{address}");
+
+    let status = backend_fixture.project_key_status().await;
+    closer.await.context("closer task")?;
+
+    match status {
+        ProjectKeyStatus::Unknown { reason } => {
+            assert!(reason.contains("could not be read"), "{reason}");
+        }
+        other => bail!("a transport failure must be Unknown, got {other:?}"),
+    }
+    Ok(())
+}

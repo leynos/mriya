@@ -8,6 +8,7 @@ use crate::{
     config::ConfigError,
     config_store::ConfigStoreError,
     readiness::AccessReadinessFailure,
+    ssh_access::SshAccessError,
     sync::SyncError,
     teardown::append_teardown_note,
 };
@@ -94,6 +95,14 @@ where
          volume ID; build it with InitRequest::from_config_with_source or record the environment source"
     )]
     FileVolumeIdSourceWithoutId,
+    /// Raised when the configured SSH access route cannot be prepared or
+    /// confirmed before any billable operation.
+    #[error("{error}")]
+    SshAccess {
+        /// Why the pre-allocation SSH access prerequisite or gate refused the
+        /// route.
+        error: SshAccessError,
+    },
     /// Raised when volume creation fails.
     #[error("failed to create volume: {0}")]
     Volume(#[source] BackendError),
@@ -176,6 +185,7 @@ where
             | Self::BlankVolumeIdSource { .. }
             | Self::FileVolumeAlreadyConfigured { .. }
             | Self::FileVolumeIdSourceWithoutId
+            | Self::SshAccess { .. }
             | Self::Volume(_)
             | Self::Provision(_)
             | Self::Teardown(_)) => other.to_string(),
@@ -197,6 +207,7 @@ where
             | Self::BlankVolumeIdSource { .. }
             | Self::FileVolumeAlreadyConfigured { .. }
             | Self::FileVolumeIdSourceWithoutId
+            | Self::SshAccess { .. }
             | Self::Volume(_)
             | Self::Provision(_)
             | Self::Teardown(_)) => other,

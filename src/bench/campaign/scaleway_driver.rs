@@ -44,7 +44,7 @@ use crate::{
     },
     janitor::{DEFAULT_SCW_BIN, Janitor, JanitorConfig},
     scaleway::ScalewayBackend,
-    sync::{DeadlineCommandRunner, SyncConfig},
+    sync::{DeadlineCommandRunner, SshAccessMode, SyncConfig},
 };
 
 /// An error the driver reports as a message, because the campaign stops anyway.
@@ -96,11 +96,30 @@ impl ScalewayDriver {
             .map_err(|err| format!("Scaleway configuration: {err}"))?;
         let sync_config = SyncConfig::load_without_cli_args()
             .map_err(|err| format!("sync configuration: {err}"))?;
-        Ok(Self {
+        let driver = Self {
             config,
             sync_config,
             scw_bin: String::from(DEFAULT_SCW_BIN),
-        })
+        };
+        driver.ensure_supported_access()?;
+        Ok(driver)
+    }
+
+    /// Rejects an SSH access mode benchmark campaigns cannot support.
+    ///
+    /// The ephemeral mode generates and injects a per-invocation key, which a
+    /// paid campaign does not manage: each attempt is timed against a stable
+    /// project-key route, and the campaign has no key guard to close. Refuse
+    /// the mode with an actionable message rather than silently benchmarking a
+    /// different route.
+    pub(super) fn ensure_supported_access(&self) -> DriverResult<()> {
+        if self.sync_config.ssh_access == SshAccessMode::Ephemeral {
+            return Err(String::from(
+                "ssh_access = ephemeral is not supported for benchmark campaigns; \
+                 set MRIYA_SYNC_SSH_ACCESS=project-key or external",
+            ));
+        }
+        Ok(())
     }
 
     /// Builds a backend whose resources carry the campaign's own tag.

@@ -65,6 +65,36 @@ fn ssh_authentication_always_fails(
     Ok(Ok(run_context))
 }
 
+#[given("SSH authentication is refused with a publickey denial")]
+fn ssh_authentication_publickey_denied(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    const FAILURES: u32 = 64;
+    for _ in 0..FAILURES {
+        run_context
+            .runner
+            .push_front_output(Some(255), "", "Permission denied (publickey).\n");
+    }
+    Ok(Ok(run_context))
+}
+
+#[given("SSH authentication fails with a connection refusal")]
+fn ssh_authentication_connection_refused(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let run_context = run_context_result?;
+    const FAILURES: u32 = 64;
+    for _ in 0..FAILURES {
+        run_context.runner.push_front_output(
+            Some(255),
+            "",
+            "ssh: connect to host 127.0.0.1 port 22: Connection refused\n",
+        );
+    }
+    Ok(Ok(run_context))
+}
+
 #[then("the run error is an SSH readiness failure")]
 fn ssh_readiness_failure(run_context_result: &RunContextResult) -> Result<(), StepError> {
     assert_failure_kind(run_context_result, RunFailureKind::SshReadiness)
@@ -161,4 +191,28 @@ fn no_cache_mount(run_context_result: &RunContextResult) -> Result<(), StepError
         )));
     }
     Ok(())
+}
+
+#[then("the run error gives authentication guidance")]
+fn ssh_readiness_gives_guidance(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    for fragment in [
+        "Permission denied (publickey",
+        "matching private key is available locally",
+        "MRIYA_SYNC_SSH_ACCESS=ephemeral",
+        "check `ssh_user`",
+        "restricted API key cannot list or add project keys",
+    ] {
+        assert_failure_contains(run_context, fragment)?;
+    }
+    Ok(())
+}
+
+#[then("the run error classifies the probe as a connection failure")]
+fn ssh_readiness_connection_failure(
+    run_context_result: &RunContextResult,
+) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    assert_failure_contains(run_context, "SSH could not connect to the instance")?;
+    assert_failure_contains(run_context, "Connection refused")
 }

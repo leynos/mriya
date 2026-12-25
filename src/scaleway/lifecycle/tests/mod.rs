@@ -112,6 +112,7 @@ fn backend_fixture() -> ScalewayBackend {
     ScalewayBackend {
         instance_api_base: String::from("http://127.0.0.1:9/instance/v1"),
         block_api_base: String::from("http://127.0.0.1:9/block/v1"),
+        iam_api_base: String::from("http://127.0.0.1:9"),
         config: dummy_config(),
         test_run_id: None,
         ssh_port: DEFAULT_SSH_PORT,
@@ -325,6 +326,8 @@ mod instances;
 mod instances_observation;
 
 mod instances_sbs;
+
+mod iam_keys;
 
 mod network;
 
