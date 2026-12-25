@@ -291,13 +291,13 @@ comparison, the instance is torn down, and the workload's status is returned.
 When cache routing is active, `CARGO_TARGET_DIR` is scoped per arm while the
 other caches remain shared; the manifest records that cache configuration. Each
 arm destination is resolved on the guest before the cache is mounted, and
-revalidated after the mount and before each transfer, even when no cache volume
-is attached. Two arms that resolve to the same directory or nested directories,
-including through `..` or a remote symlink, are refused before any transfer, so
-the second transfer cannot overwrite the first arm's files. When a cache volume
-is attached, an arm or remote path that overlaps the cache mount is likewise
-refused before any transfer, so the retained cache is not pruned by an exact
-transfer.
+revalidated after the mount and before either transfer, even when no cache
+volume is attached. Two arms that resolve to the same directory or nested
+directories, including through `..` or a remote symlink, are refused before any
+transfer, so the second transfer cannot overwrite the first arm's files. When a
+cache volume is attached, an arm or remote path that overlaps the cache mount
+is likewise refused before any transfer, so the retained cache is not pruned by
+an exact transfer.
 
 ### Bounded lifetimes
 
