@@ -53,6 +53,7 @@ impl ErrorReply {
     ErrorReply::Structured(404, r#"{"type":"denied","message":"no such volume"}"#),
     Ok(r#"status 404: {"type":"denied","message":"no such volume"}"#)
 )]
+#[case::non_json_client(ErrorReply::Text(400, "bad request"), Ok("status 400: bad request"))]
 #[case::non_json(ErrorReply::Text(500, "boom"), Ok("status 500: boom"))]
 #[case::empty(ErrorReply::Empty(404), Ok("status 404: "))]
 #[case::redirect(ErrorReply::Text(302, "moved"), Ok("status 302: moved"))]

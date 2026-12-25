@@ -1,9 +1,9 @@
 //! Attachment cleanup and Block Storage transport cases.
 //!
 //! A real attachment PATCH through `finish_created_server` decides whether the
-//! server may be deleted: a 4xx permits cleanup, while 5xx, final 3xx,
-//! withheld and truncated-error responses retain the server. Block Storage
-//! transport and body-read failures map to `Provider`.
+//! server may be deleted: any 4xx permits cleanup, even with a truncated error
+//! body, while a 5xx, final 3xx or withheld response retains the server. Block
+//! Storage transport and body-read failures map to `Provider`.
 
 use std::time::Duration;
 

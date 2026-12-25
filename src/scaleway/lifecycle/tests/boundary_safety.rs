@@ -40,12 +40,13 @@ async fn create_error(backend: ScalewayBackend, reply: Reply) -> Result<Scaleway
     Ok(result.expect_err("a rejection must fail the create"))
 }
 
-/// Scenario: a readable create 5xx is a definite rejection, not an uncertain
-/// allocation.
+/// Scenario: a readable create 5xx is classified as a rejection, not an
+/// uncertain allocation.
 ///
 /// Invariant: the create wrapper reports `Rejected` and the lifecycle sink
-/// emits no `AllocationUncertain` event, because the provider refused the
-/// request outright.
+/// emits no `AllocationUncertain` event. A readable 5xx does not prove the
+/// provider left no server behind; this is the retained policy recorded in ADR
+/// 0003.
 #[rstest]
 #[tokio::test]
 async fn a_readable_create_5xx_emits_no_uncertain_event(
