@@ -1,9 +1,10 @@
 //! Lifecycle-event and resource-safety cases for create and volume operations.
 //!
-//! Readable rejections are definite refusals with no uncertain-allocation
-//! event, while malformed, truncated, and unreadable responses must preserve
-//! the recovered identity or emit uncertainty so a benchmark can sweep
-//! leftovers.
+//! The retained classification policy treats readable non-2xx create responses
+//! as `Rejected` with no uncertain-allocation event; that policy does not prove
+//! the provider refused the request, so a malformed, truncated or unreadable
+//! response must still preserve the recovered identity or emit uncertainty so
+//! a benchmark can sweep leftovers.
 
 use std::sync::Arc;
 
