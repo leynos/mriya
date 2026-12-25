@@ -268,6 +268,8 @@ fn run_failure_kind(err: &mriya::RunError<ScriptedBackendError>) -> RunFailureKi
         mriya::RunError::Teardown { .. } => RunFailureKind::Teardown,
         mriya::RunError::WrapperFailed { .. }
         | mriya::RunError::InvalidCompare { .. }
+        | mriya::RunError::InvalidDestination { .. }
+        | mriya::RunError::DeadlineUnresolved { .. }
         | mriya::RunError::Interrupted { .. }
         | mriya::RunError::Expired { .. } => RunFailureKind::Other,
     }

@@ -149,6 +149,7 @@ Feature: Paired comparison on one VM
     And the comparison request has a future deadline
     And the comparison clock cannot be read
     When I run a five-pair comparison for "echo ok"
-    Then the comparison exit code is "1"
-    And the manifest status is "expired"
+    Then the comparison failed
+    And the comparison error mentions "clock unreadable"
+    And the manifest status is "failed"
     And no instance was created or destroyed

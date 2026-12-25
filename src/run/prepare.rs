@@ -49,6 +49,13 @@ where
         recorder: Option<&mut RunRecorder<'_>>,
     ) -> Result<(), RunError<B::Error>> {
         check_gate(&self.gate, "before preparing the instance")?;
+        // An exact transfer deletes entries the source does not contain, so
+        // resolve the destination on the guest before the cache is mounted or
+        // anything is transferred. A rejected destination leaves the cache
+        // intact and the provisioned scope tears the instance down.
+        if phase.sync_exact && phase.request.volume_id.is_some() {
+            self.validate_resolved_destination(phase.networking, phase.request)?;
+        }
         self.mount_volume_if_needed(phase.networking, phase.request)?;
         check_gate(&self.gate, "before synchronization")?;
         let destination = self.syncer.destination_for(phase.networking);

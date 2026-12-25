@@ -12,7 +12,6 @@ use super::{
     ArmDestinations,
     authenticated_outcome,
     earliest_deadline,
-    paths_overlap,
     validate_arm_destinations,
     validate_arms,
     validate_deadline_capability,
@@ -44,8 +43,11 @@ fn classify(code: Option<i32>, stderr: &str, wrapper: WrapperOutcome) -> Wrapper
 /// Returns the message of an invalid-comparison error.
 fn invalid_message(result: Result<(), crate::run::RunError<std::io::Error>>) -> String {
     match result {
-        Err(crate::run::RunError::InvalidCompare { message }) => message,
-        other => panic!("expected an invalid comparison, got {other:?}"),
+        Err(
+            crate::run::RunError::InvalidCompare { message }
+            | crate::run::RunError::InvalidDestination { message },
+        ) => message,
+        other => panic!("expected an invalid comparison or destination, got {other:?}"),
     }
 }
 
@@ -106,9 +108,12 @@ fn classification_uses_the_authenticated_wrapper(
 #[case::mount_below_arm("/mriya/cargo", "/mriya", true)]
 #[case::sibling("/mriya", "/work", false)]
 #[case::shared_prefix("/mriya", "/mriya-other", false)]
+#[case::parent_component_up("/tmp/../mriya/baseline", "/mriya", true)]
+#[case::parent_component_down("/mriya/../work", "/mriya", false)]
+#[case::curdir_component("/mriya/./cargo", "/mriya", true)]
 fn overlap_is_component_wise(#[case] first: &str, #[case] second: &str, #[case] expected: bool) {
     assert_eq!(
-        paths_overlap(Utf8Path::new(first), Utf8Path::new(second)),
+        crate::sync::paths_overlap(Utf8Path::new(first), Utf8Path::new(second)),
         expected
     );
 }
@@ -140,6 +145,9 @@ fn arm_validation_accepts_two_distinct_safe_names() {
 #[case::arm_below_mount("/mriya", "/mriya/baseline", true)]
 #[case::arm_at_mount("/mriya", "/mriya", true)]
 #[case::sibling_outside("/mriya", "/work/baseline", false)]
+#[case::arm_below_mount_via_parent("/mriya", "/tmp/../mriya/baseline", true)]
+#[case::arm_at_mount_via_parent("/mriya", "/tmp/../mriya", true)]
+#[case::mount_below_arm("/mriya/baseline", "/mriya", true)]
 fn arm_destinations_may_not_overlap_the_cache_mount(
     #[case] mount: &str,
     #[case] remote_path: &str,

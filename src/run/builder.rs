@@ -141,6 +141,8 @@ impl std::fmt::Debug for BorrowedClock {
 impl crate::provenance::Clock for BorrowedClock {
     fn now_rfc3339(&self) -> String { self.0.now_rfc3339() }
 
+    fn now_instant(&self) -> std::time::Instant { self.0.now_instant() }
+
     fn now_unix_seconds(&self) -> Result<u64, crate::provenance::ClockError> {
         self.0.now_unix_seconds()
     }

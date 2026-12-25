@@ -289,7 +289,11 @@ the order is A/B, B/A, A/B, B/A, A/B. Each arm is transferred once into
 and arm and recorded in the manifest. The first non-zero exit stops the
 comparison, the instance is torn down, and the workload's status is returned.
 When cache routing is active, `CARGO_TARGET_DIR` is scoped per arm while the
-other caches remain shared; the manifest records that cache configuration.
+other caches remain shared; the manifest records that cache configuration. When
+a cache volume is attached, each arm destination is resolved on the guest
+before the cache is mounted; an arm or remote path that overlaps the cache
+mount, including through `..` or a remote symlink, is refused before any
+transfer, so the retained cache is not pruned by an exact transfer.
 
 ### Bounded lifetimes
 
@@ -319,6 +323,10 @@ or `interrupted` in the manifest. Each remote invocation is additionally
 bounded in the guest with `timeout` for the remaining lifetime. A process that
 is killed outright cannot run that path, which is why the tags exist: the
 externally scheduled janitor is the backstop.
+
+If the clock cannot be read while resolving a request expiry, the comparison
+still fails closed before provisioning. It is returned and recorded as a failed
+run naming the clock or deadline problem, rather than as an expiry.
 
 ## Boot volume
 
@@ -679,6 +687,13 @@ Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has
 no filesystem — the run continues without the cache, which allows graceful
 degradation for first-time setups.
+
+A recorded run's exact transfer deletes remote entries the staged tree does not
+contain. Before the cache is mounted, Mriya rejects a transfer destination that
+equals or sits inside the configured cache mount, after normalizing `..`
+components and resolving the paths on the guest, so a remote symlink cannot
+route the transfer into the retained cache. A rejected destination fails before
+any mount or transfer, leaving the cache intact.
 
 The mount is followed by two independent steps, each with its own setting:
 

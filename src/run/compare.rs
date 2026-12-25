@@ -15,7 +15,6 @@ use super::{
     RunError,
     RunOrchestrator,
     RunRecorder,
-    RunStop,
     compare_invocation::InvocationExecution,
     compare_support::{
         ArmDestinations,
@@ -77,15 +76,25 @@ where
         spec: &PairedRequest<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        let Ok(request_deadline) = self.resolve_request_deadline(spec.request) else {
-            return Ok(record_stop_without_instance(
-                recorder,
-                StopReport {
-                    stop: RunStop::Expired,
-                    stage: "before provisioning",
-                },
-                self.clock.as_ref(),
-            ));
+        let request_deadline = match self.resolve_request_deadline(spec.request) {
+            Ok(deadline) => deadline,
+            Err(err) => {
+                // A clock or deadline failure is not an expiry: the comparison
+                // still fails closed before provisioning, but the operator and
+                // the manifest can tell a broken clock from a declared bound.
+                let error = RunError::DeadlineUnresolved {
+                    message: err.to_string(),
+                };
+                recorder.finish(
+                    crate::provenance::OutcomeRecord::new(
+                        error.status(),
+                        None,
+                        Some(error.manifest_message()),
+                    ),
+                    self.clock.as_ref(),
+                );
+                return Err(error);
+            }
         };
         let deadline = earliest_deadline(self.gate.deadline(), request_deadline);
         self.validate_paired(spec, recorder, deadline)?;

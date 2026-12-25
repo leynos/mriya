@@ -204,6 +204,14 @@ provisioning) that will guide subsequent optimizations.
   sequentially: root at `/dev/vda`, first additional volume at `/dev/vdb`.
 - Add `volume_mount_path` to `SyncConfig` (default `/mriya`) to allow
   customization of where the cache volume is mounted.
+- Reject an exact-transfer destination that equals or nests inside the cache
+  mount before the cache is mounted or any tree is transferred. The configured
+  destination and mount are normalized lexically before provisioning, and both
+  are resolved on the guest with `realpath -m` after readiness; comparison arm
+  directories are checked the same way. A rejected destination leaves the
+  retained cache intact. An exact rsync transfer deletes entries the staged
+  tree does not contain, so this check is what keeps a recorded run or a
+  comparison from pruning the cache.
 - Volume ID flows through the configuration layer (`ScalewayConfig`) to
   `InstanceRequest` and is processed during the create flow, before the
   instance is powered on.

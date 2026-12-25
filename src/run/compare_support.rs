@@ -205,9 +205,9 @@ pub(super) struct ArmDestinations<'a> {
 /// Rejects an arm destination that overlaps the mounted cache volume.
 ///
 /// An exact transfer deletes remote entries the arm does not contain, so an
-/// arm directory inside the cache mount would prune the retained cache. The
-/// caller passes the destination values, so validation does not depend on the
-/// sync adapter's configuration type.
+/// arm directory inside the cache mount would prune the retained cache. Paths
+/// are normalized before comparison, so `..` components cannot disguise an
+/// overlap; the guest-side resolution happens later, before the mount.
 pub(super) fn validate_arm_destinations<E>(
     destinations: ArmDestinations<'_>,
     request: &InstanceRequest,
@@ -225,8 +225,8 @@ where
     } = destinations;
     for arm in arm_names {
         let destination = remote_path.join(arm);
-        if paths_overlap(cache_mount, &destination) {
-            return Err(RunError::InvalidCompare {
+        if crate::sync::paths_overlap(cache_mount, &destination) {
+            return Err(RunError::InvalidDestination {
                 message: format!(
                     concat!(
                         "arm `{arm}` would transfer to {destination}, which overlaps the cache ",
@@ -240,11 +240,6 @@ where
         }
     }
     Ok(())
-}
-
-/// Reports whether one path equals or contains the other.
-fn paths_overlap(first: &camino::Utf8Path, second: &camino::Utf8Path) -> bool {
-    first == second || first.starts_with(second) || second.starts_with(first)
 }
 
 /// Rejects a comparison whose syncer deadline outlives the invocation bound.

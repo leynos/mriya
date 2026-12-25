@@ -12,6 +12,9 @@ use std::{
 };
 
 mod builder;
+#[cfg(test)]
+#[path = "builder_tests.rs"]
+mod builder_tests;
 mod compare;
 mod compare_finish;
 mod compare_invocation;
@@ -19,6 +22,7 @@ mod compare_prepare;
 mod compare_support;
 mod compare_teardown;
 mod deadline;
+mod destination;
 mod error;
 mod execution;
 mod gate;

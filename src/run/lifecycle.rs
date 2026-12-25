@@ -102,6 +102,12 @@ where
         if let Some(stop) = self.gate.stop() {
             return Err(stop.into_error(stop.message("before provisioning")));
         }
+        if inputs.staged {
+            super::destination::validate_recorded_destination::<B::Error>(
+                inputs.request,
+                self.syncer.config(),
+            )?;
+        }
         let handle = self
             .observe_async(PhaseKind::Allocate, self.backend.create(inputs.request))
             .await

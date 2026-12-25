@@ -5,6 +5,7 @@
 mod config;
 mod host_probe;
 mod mount_outcome;
+mod paths;
 mod readiness;
 mod remote_command;
 mod ssh;
@@ -30,6 +31,7 @@ pub use host_probe::{
     probe_host_with_env,
 };
 pub(crate) use mount_outcome::CacheMountOutcome;
+pub(crate) use paths::paths_overlap;
 pub use readiness::{
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,

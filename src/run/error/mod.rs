@@ -140,6 +140,27 @@ where
         /// What about the arm set is unusable.
         message: String,
     },
+    /// Raised when an exact transfer would reach the mounted cache volume.
+    ///
+    /// An exact transfer deletes entries the source does not contain, so a
+    /// destination overlapping the cache mount would prune the retained
+    /// cache. The check runs before the mount and the transfer, so a rejected
+    /// destination leaves the cache intact.
+    #[error("invalid destination: {message}")]
+    InvalidDestination {
+        /// Which destination overlaps the cache or could not be resolved.
+        message: String,
+    },
+    /// Raised when a request's declared expiry cannot be resolved to a
+    /// deadline.
+    ///
+    /// A clock or representation failure keeps the run fail-closed, but is
+    /// reported and recorded as a failure rather than disguised as an expiry.
+    #[error("request deadline could not be resolved: {message}")]
+    DeadlineUnresolved {
+        /// Why the expiry could not be resolved.
+        message: String,
+    },
     /// Raised when a termination signal stopped the run.
     #[error("run interrupted: {message}")]
     Interrupted {
@@ -163,7 +184,7 @@ pub(crate) const WRAPPER_FAILED_REASON: &str =
 pub(crate) const TEARDOWN_FAILED_NOTE: &str = "the instance may still exist";
 
 pub(crate) use manifest_note::sync_problem;
-use manifest_note::without_teardown_note;
+use manifest_note::{teardown_manifest_message, teardown_status_note, without_teardown_note};
 
 impl<BackendError> RunError<BackendError>
 where
@@ -239,7 +260,9 @@ where
             | Self::Remote { .. }
             | Self::Teardown { .. }
             | Self::WrapperFailed { .. }
-            | Self::InvalidCompare { .. } => RunStatus::Failed,
+            | Self::InvalidCompare { .. }
+            | Self::InvalidDestination { .. }
+            | Self::DeadlineUnresolved { .. } => RunStatus::Failed,
         }
     }
 
@@ -268,6 +291,8 @@ where
             Self::BootstrapTimeout { message }
             | Self::WrapperFailed { message }
             | Self::InvalidCompare { message }
+            | Self::InvalidDestination { message }
+            | Self::DeadlineUnresolved { message }
             | Self::Interrupted { message }
             | Self::Expired { message } => without_teardown_note(message),
             Self::Provisioning { source, .. } => {
@@ -317,6 +342,8 @@ where
             | Self::Remote { message, .. }
             | Self::WrapperFailed { message }
             | Self::InvalidCompare { message }
+            | Self::InvalidDestination { message }
+            | Self::DeadlineUnresolved { message }
             | Self::Interrupted { message }
             | Self::Expired { message } => message.clone(),
             provision @ Self::Provision(_) => provision.to_string(),
@@ -341,45 +368,14 @@ where
             Self::Remote { source, .. } => Self::Remote { message, source },
             Self::WrapperFailed { .. } => Self::WrapperFailed { message },
             Self::InvalidCompare { .. } => Self::InvalidCompare { message },
+            Self::InvalidDestination { .. } => Self::InvalidDestination { message },
+            Self::DeadlineUnresolved { .. } => Self::DeadlineUnresolved { message },
             Self::Interrupted { .. } => Self::Interrupted { message },
             Self::Expired { .. } => Self::Expired { message },
             provision @ Self::Provision(_) => provision,
             teardown @ Self::Teardown { .. } => teardown,
         }
     }
-}
-
-/// Describes a teardown failure without provider text.
-///
-/// The remote exit status is safe to record; the provider's error text is not,
-/// because it can carry request identifiers or credentials.
-fn teardown_manifest_message(completed: Option<&ObservedRun>) -> String {
-    completed.map_or_else(
-        || String::from("instance teardown failed"),
-        |run| {
-            run.output.exit_code.map_or_else(
-                || String::from("instance teardown failed after the workload"),
-                |code| {
-                    format!("instance teardown failed after the workload exited with status {code}")
-                },
-            )
-        },
-    )
-}
-
-/// Describes the status a completed workload reported.
-///
-/// A teardown failure after a completed workload keeps the status visible even
-/// though the CLI exits 1. An absent status uses the same wording as
-/// `CliError::MissingExitCode`, so the two paths cannot describe the same
-/// condition differently.
-fn teardown_status_note(completed: Option<&ObservedRun>) -> String {
-    completed.map_or_else(String::new, |run| {
-        run.output.exit_code.map_or_else(
-            || String::from(" (remote command terminated without an exit status)"),
-            |code| format!(" (remote command exited with status {code})"),
-        )
-    })
 }
 
 #[cfg(test)]

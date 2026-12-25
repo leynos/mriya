@@ -112,6 +112,10 @@ needs. The rest of this section records the resulting ownership.
   `src/run/builder.rs` orchestrator construction, and `src/run/observation.rs`
   the observer seam.
 
+- `src/run/destination.rs` rejects exact-transfer destinations that overlap the
+  mounted cache: lexically before provisioning, and against the guest-resolved
+  paths after readiness and before the mount.
+
 - `src/run/error/mod.rs` holds `RunError`, the shared failure vocabulary.
   `src/run/mount/` owns cache mounting: `mod.rs` mounts and observes the phase,
   and `classification.rs` translates the sync adapter's typed outcome.
@@ -130,8 +134,10 @@ needs. The rest of this section records the resulting ownership.
   construction, identity expansion, and the guest wrapper cannot drift.
   `src/sync/ssh/args.rs` builds the argument list and the environment-injected
   identity expansion; the optional deadline travels through `SshCall`.
-  `Syncer::mount_cache` also lives here, so the cache-mount payload, its
-  execution, and its typed classification stay in the adapter.
+  `src/sync/paths.rs` normalizes configured paths and resolves them on the
+  guest with `realpath` before a mount or transfer. `Syncer::mount_cache` also
+  lives here, so the cache-mount payload, its execution, and its typed
+  classification stay in the adapter.
 
 - `src/sync/remote_command/mod.rs` owns the bounded wrapper channel and the
   classification of its output. `src/sync/remote_command/build.rs` builds the

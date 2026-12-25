@@ -186,6 +186,20 @@ fn stop_and_wrapper_cases() -> Vec<Case> {
             status: RunStatus::Failed,
             fragment: "could not start",
         },
+        Case {
+            error: RunError::InvalidDestination {
+                message: String::from("overlaps the cache mount"),
+            },
+            status: RunStatus::Failed,
+            fragment: "overlaps the cache mount",
+        },
+        Case {
+            error: RunError::DeadlineUnresolved {
+                message: String::from("clock unreadable"),
+            },
+            status: RunStatus::Failed,
+            fragment: "clock unreadable",
+        },
     ]
 }
 
@@ -260,6 +274,18 @@ fn a_stop_keeps_provider_teardown_text_out_of_the_manifest() {
                 message: String::from("arm set"),
             },
             "arm set",
+        ),
+        (
+            RunError::<BackendError>::InvalidDestination {
+                message: String::from("destination set"),
+            },
+            "destination set",
+        ),
+        (
+            RunError::<BackendError>::DeadlineUnresolved {
+                message: String::from("deadline set"),
+            },
+            "deadline set",
         ),
     ] {
         let noted = error.with_teardown_note(Some(&"provider api-key secret-123"));

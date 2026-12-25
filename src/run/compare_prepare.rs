@@ -36,6 +36,9 @@ where
     ) -> Result<(), RunError<B::Error>> {
         self.check_paired_gate(resources, recorder, "before mounting the cache")
             .await?;
+        let destination_check = self.validate_comparison_destinations(resources, request);
+        self.or_fail_paired(resources, recorder, destination_check)
+            .await?;
         self.or_fail_paired(
             resources,
             recorder,
