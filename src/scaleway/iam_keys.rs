@@ -8,7 +8,10 @@
 
 use crate::{
     backend::ProjectKeyStatus,
-    scaleway::{ScalewayBackend, lifecycle::PAGE_SIZE},
+    scaleway::{
+        ScalewayBackend,
+        lifecycle::{PAGE_SIZE, SshKeyPage},
+    },
 };
 
 /// Upper bound on pages followed before the listing is declared inconsistent.
@@ -19,18 +22,21 @@ use crate::{
 const MAX_PAGES: u32 = 100;
 
 impl ScalewayBackend {
-    /// Classifies the project's enabled SSH keys for the pre-allocation gate.
+    /// Classifies the enabled SSH keys of `project_id` for the pre-allocation gate.
     ///
     /// Follows pages until the number of keys collected reaches `total_count`,
     /// filtering out entries whose `disabled` flag is true. Returns
-    /// [`ProjectKeyStatus::Empty`] only when every page decoded and no enabled
-    /// key was seen. Any forbidden, unavailable, undecodable or inconsistent
-    /// response yields [`ProjectKeyStatus::Unknown`].
-    pub(in crate::scaleway) async fn project_key_status(&self) -> ProjectKeyStatus {
-        let project_id = self.config.default_project_id.as_str();
+    /// [`ProjectKeyStatus::Empty`] only when every page decoded with a
+    /// consistent total and no enabled key was seen. Any forbidden, unavailable,
+    /// undecodable or inconsistent response yields [`ProjectKeyStatus::Unknown`].
+    pub(in crate::scaleway) async fn project_key_status(
+        &self,
+        project_id: &str,
+    ) -> ProjectKeyStatus {
         let mut collected: u64 = 0;
         let mut enabled: usize = 0;
         let mut page_number: u32 = 1;
+        let mut expected_total: Option<u64> = None;
 
         loop {
             let page = match self.list_project_ssh_keys(project_id, page_number).await {
@@ -41,55 +47,125 @@ impl ScalewayBackend {
                     };
                 }
             };
+            let total = match consistent_total(expected_total, &page, page_number) {
+                Ok(total) => total,
+                Err(reason) => return ProjectKeyStatus::Unknown { reason },
+            };
+            expected_total = Some(total);
 
-            let enabled_on_page = page.ssh_keys.iter().filter(|key| !key.disabled).count();
-            enabled += enabled_on_page;
+            enabled += page.ssh_keys.iter().filter(|key| !key.disabled).count();
             if enabled > 0 {
                 // Once one enabled key is seen the gate is satisfied; there is
                 // no need to read further pages.
                 return ProjectKeyStatus::Present { count: enabled };
             }
 
-            // An empty page before `total_count` was reached is inconsistent;
-            // no further page can carry the keys the provider counted.
-            if page.ssh_keys.is_empty() && page.total_count > 0 {
-                return ProjectKeyStatus::Unknown {
-                    reason: format!(
-                        "the project SSH key listing returned an empty page {page_number} \
-                         before reaching total_count {}",
-                        page.total_count
-                    ),
-                };
+            match classify_progress(&ListingCursor {
+                collected,
+                page: &page,
+                page_number,
+                total,
+            }) {
+                PageProgress::Continue => {
+                    collected += page.ssh_keys.len() as u64;
+                    page_number += 1;
+                }
+                PageProgress::Empty => return ProjectKeyStatus::Empty,
+                PageProgress::Unknown(reason) => return ProjectKeyStatus::Unknown { reason },
             }
-            if page.ssh_keys.is_empty() {
-                return ProjectKeyStatus::Empty;
-            }
-
-            collected += page.ssh_keys.len() as u64;
-            if collected >= page.total_count {
-                return ProjectKeyStatus::Empty;
-            }
-            if page_number >= MAX_PAGES {
-                return ProjectKeyStatus::Unknown {
-                    reason: format!(
-                        "the project SSH key listing exceeded {MAX_PAGES} pages without \
-                         reaching total_count {}",
-                        page.total_count
-                    ),
-                };
-            }
-            // A page that held fewer entries than requested while the provider
-            // still claims more keys cannot be followed to a consistent end.
-            if page.ssh_keys.len() < PAGE_SIZE as usize {
-                return ProjectKeyStatus::Unknown {
-                    reason: format!(
-                        "the project SSH key listing returned a short page {page_number} \
-                         before reaching total_count {}",
-                        page.total_count
-                    ),
-                };
-            }
-            page_number += 1;
         }
     }
+}
+
+/// What one disabled-only page implies for the rest of the listing.
+enum PageProgress {
+    /// More keys may follow on the next page.
+    Continue,
+    /// The listing is complete with no enabled key.
+    Empty,
+    /// The listing cannot be trusted to reach a consistent end.
+    Unknown(String),
+}
+
+/// Checks `page`'s total against the first page's total and returns the
+/// agreed total.
+///
+/// A provider that changes `total_count` between pages is inconsistent, so
+/// the listing yields `Unknown` rather than `Empty`.
+fn consistent_total(
+    expected_total: Option<u64>,
+    page: &SshKeyPage,
+    page_number: u32,
+) -> Result<u64, String> {
+    match expected_total {
+        Some(total) if page.total_count != total => Err(format!(
+            "the project SSH key listing changed total_count from {total} to {} \
+             on page {page_number}",
+            page.total_count
+        )),
+        Some(total) => Ok(total),
+        None => Ok(page.total_count),
+    }
+}
+
+/// One page's position in the paged listing.
+struct ListingCursor<'a> {
+    /// Keys collected before this page.
+    collected: u64,
+    /// The page being classified.
+    page: &'a SshKeyPage,
+    /// One-based page number.
+    page_number: u32,
+    /// Agreed total count from the first page.
+    total: u64,
+}
+
+/// Classifies a page whose entries were all disabled.
+///
+/// An empty page, a collected count above the agreed total, a page beyond the
+/// page budget, or a short page that claims more keys all make the listing
+/// inconsistent and yield `Unknown`. A listing reaching its agreed total with
+/// no enabled key yields `Empty`.
+fn classify_progress(cursor: &ListingCursor<'_>) -> PageProgress {
+    let ListingCursor {
+        collected,
+        page,
+        page_number,
+        total,
+    } = *cursor;
+    let page_size = PAGE_SIZE;
+    let page_len = page.ssh_keys.len() as u64;
+    if page_len == 0 {
+        return if total > 0 {
+            PageProgress::Unknown(format!(
+                "the project SSH key listing returned an empty page {page_number} \
+                 before reaching total_count {total}"
+            ))
+        } else {
+            PageProgress::Empty
+        };
+    }
+    let next_collected = collected + page_len;
+    if next_collected > total {
+        return PageProgress::Unknown(format!(
+            "the project SSH key listing returned {next_collected} keys across pages \
+             for a total_count of {total}"
+        ));
+    }
+    if next_collected == total {
+        return PageProgress::Empty;
+    }
+    if page_number >= MAX_PAGES {
+        return PageProgress::Unknown(format!(
+            "the project SSH key listing exceeded {MAX_PAGES} pages without \
+             reaching total_count {total}"
+        ));
+    }
+    if page_len < u64::from(page_size) {
+        return PageProgress::Unknown(format!(
+            "the project SSH key listing returned a short page {page_number} \
+             before reaching total_count {total}"
+        ));
+    }
+    PageProgress::Continue
 }

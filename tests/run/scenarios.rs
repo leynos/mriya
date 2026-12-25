@@ -178,6 +178,14 @@ fn scenario_run_refuses_empty_project_keys(run_context_result: RunContextResult)
 
 #[scenario(
     path = "tests/features/run.feature",
+    name = "Check the project the run request targets for SSH keys"
+)]
+fn scenario_run_checks_requested_project_for_keys(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
     name = "Refuse a project-key run when the key listing is forbidden"
 )]
 fn scenario_run_refuses_forbidden_key_listing(run_context_result: RunContextResult) {

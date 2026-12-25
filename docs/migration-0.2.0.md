@@ -153,7 +153,11 @@ The `ephemeral` mode cannot be combined with `ssh_identity_file`; such a
 configuration is rejected before allocation. The new `ssh_identities_only`
 setting (environment `MRIYA_SYNC_SSH_IDENTITIES_ONLY`) adds
 `-o IdentitiesOnly=yes` when true and defaults to false; `ephemeral` enables it
-for the generated key.
+for the generated key and also passes `-F none` so OpenSSH configuration files
+cannot add another identity. When an operator payload is combined with the key
+script, each accepted prefix gets the MIME type cloud-init routes to its
+handler; a payload that is already a MIME document is refused with guidance to
+use `external` with a matching local identity.
 
 A configured `ssh_identity_file` is now expanded through `HOME` and checked for
 readability before allocation as well, for both commands. A missing or
@@ -253,10 +257,11 @@ recommendation.
 - `RunError` and `InitError` gain `SshAccess { error: SshAccessError }` for a
   pre-allocation SSH access prerequisite or gate failure. Add match arms to
   exhaustive matches.
-- `Backend` gains `project_ssh_key_status(&self)`, returning the new
-  `ProjectKeyStatus` (`Present { count }`, `Empty`, or `Unknown { reason }`).
-  The provided implementation returns `Unknown` with the reason "not supported
-  by this backend", so existing implementations compile and are treated as
+- `Backend` gains `project_ssh_key_status(&self, project_id: &str)`,
+  returning the new `ProjectKeyStatus` (`Present { count }`, `Empty`, or
+  `Unknown { reason }`) for the project the request targets. The provided
+  implementation returns `Unknown` with the reason "not supported by this
+  backend", so an implementation that does not override it is treated as
   unconfirmed by the gate. `mriya::ProjectKeyStatus` is re-exported at the
   crate root.
 - `mriya::ssh_access` is new. It exposes `SshAccessError`, `SshAccessRefusal`,

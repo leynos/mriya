@@ -151,7 +151,7 @@ impl StubApi {
         Ok(Self {
             base_url: format!("http://{address}/instance/v1{suffix}"),
             block_base_url: format!("http://{address}/block/v1{suffix}"),
-            iam_base_url: format!("http://{address}"),
+            iam_base_url: format!("http://{address}{suffix}"),
             state,
             script_len,
             task: Some(task),

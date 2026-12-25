@@ -81,7 +81,8 @@ fn composition_refusal(run_context_result: &RunContextResult) -> Result<(), Step
         &SshAccessError::UserDataComposition {
             reason: String::from(
                 "the configured user-data does not start with `#!`, `#cloud-config`, \
-                 `#cloud-boothook` or `#include`",
+                 `#cloud-boothook` or `#include`; set MRIYA_SYNC_SSH_ACCESS=external with a \
+                 matching local ssh_identity_file to use it with a manually managed key",
             ),
         },
     )
@@ -123,6 +124,18 @@ fn no_teardown_attempted(run_context_result: &RunContextResult) -> Result<(), St
         Err(StepError::Assertion(format!(
             "expected no destroy calls, got {destroys}"
         )))
+    }
+}
+
+#[then("the project key status was queried for the requested project")]
+fn status_queried_for_project(run_context_result: &RunContextResult) -> Result<(), StepError> {
+    let run_context = context(run_context_result)?;
+    let expected = run_context.request.project_id.clone();
+    match run_context.backend.status_project() {
+        Some(project) if project == expected => Ok(()),
+        other => Err(StepError::Assertion(format!(
+            "expected the project key status query to use {expected:?}, got {other:?}"
+        ))),
     }
 }
 
@@ -171,9 +184,18 @@ fn key_directory_removed(run_context_result: &RunContextResult) -> Result<(), St
             "expected an ephemeral key path",
         )));
     };
+    let Some(directory) = key_path.parent() else {
+        return Err(StepError::Assertion(format!(
+            "the ephemeral key path {key_path} has no parent directory"
+        )));
+    };
     if key_path.exists() {
         Err(StepError::Assertion(format!(
             "the ephemeral key {key_path} must be removed after teardown"
+        )))
+    } else if directory.exists() {
+        Err(StepError::Assertion(format!(
+            "the ephemeral key directory {directory} must be removed after teardown"
         )))
     } else {
         Ok(())

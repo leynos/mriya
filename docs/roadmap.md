@@ -135,13 +135,14 @@ turned into a new unticked task or a reversed tick.
   ([issue #180](https://github.com/leynos/mriya/issues/180)).
   - Evidence, 25 December 2026: the `ssh_access` modes (`project-key`,
     `ephemeral`, `external`), the three-state `ProjectKeyStatus`, the
-    pre-allocation gate in both orchestrators, the IAM key listing and its
-    loopback classification tests, the ephemeral key guard, the rendered
-    key-installation script, and the multipart user-data composer are covered
-    by unit and behavioural tests. Scripted scenarios assert zero instance and
-    volume creates for an empty or forbidden listing, a missing identity file,
-    a key-generation failure, and a composition failure, and assert that
-    `ephemeral` and `external` make no status request. The published script
+    pre-allocation gate in both orchestrators against the request's project,
+    the IAM key listing and its loopback classification tests, the ephemeral
+    key guard, the rendered key-installation script, and the MIME-typed
+    multipart user-data composer are covered by unit and behavioural tests.
+    Scripted scenarios assert zero instance and volume creates for an empty or
+    forbidden listing, a missing identity file, a key-generation failure, and
+    a composition failure, and assert that `ephemeral` and `external` make no
+    status request. The published script
     example is checked locally against the renderer and `sh -n`. The opt-in
     live scenario for ephemeral `ubuntu` and `root` authentication was added
     but has not been run because no Scaleway credentials were available in this

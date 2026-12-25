@@ -110,7 +110,10 @@ impl Backend for ScriptedBackend {
         })
     }
 
-    fn project_ssh_key_status(&self) -> BackendFuture<'_, mriya::ProjectKeyStatus, Self::Error> {
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        _project_id: &'a str,
+    ) -> BackendFuture<'a, mriya::ProjectKeyStatus, Self::Error> {
         // The observation scenarios exercise the ordinary project-key route,
         // so the double reports an enabled key and lets the run proceed.
         Box::pin(async { Ok(mriya::ProjectKeyStatus::Present { count: 1 }) })

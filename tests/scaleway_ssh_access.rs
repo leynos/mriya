@@ -147,13 +147,18 @@ enum LiveStepError {
     Run(String),
 }
 
-/// Maps a run error to a live step error, promoting `permissions_denied`.
+/// Maps a run error to a live step error, promoting a create refusal only.
+///
+/// `RunError::Provision` is the variant `execute_phases` returns when
+/// `backend.create` fails. A `permissions_denied` that arrives later, from
+/// work or teardown, is a real failure rather than a missing-permission skip,
+/// because an instance may already exist and be billing.
 fn map_run_error<BackendError>(error: &mriya::RunError<BackendError>) -> LiveStepError
 where
     BackendError: std::fmt::Display + std::error::Error + 'static,
 {
     let message = error.to_string();
-    if message.contains("permissions_denied") {
+    if matches!(error, mriya::RunError::Provision(_)) && message.contains("permissions_denied") {
         LiveStepError::PermissionsDenied(message)
     } else {
         LiveStepError::Run(message)

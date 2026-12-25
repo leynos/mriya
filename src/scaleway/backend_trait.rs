@@ -90,8 +90,11 @@ impl Backend for ScalewayBackend {
         })
     }
 
-    fn project_ssh_key_status(&self) -> BackendFuture<'_, ProjectKeyStatus, Self::Error> {
-        Box::pin(async move { Ok(self.project_key_status().await) })
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BackendFuture<'a, ProjectKeyStatus, Self::Error> {
+        Box::pin(async move { Ok(self.project_key_status(project_id).await) })
     }
 }
 

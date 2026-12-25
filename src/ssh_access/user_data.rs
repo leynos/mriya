@@ -18,8 +18,14 @@ use super::SshAccessError;
 const MULTIPART_TYPE: &str = "multipart/mixed";
 /// Media type of the key script part.
 const SHELL_TYPE: &str = "text/x-shellscript";
-/// Media type of an arbitrary user payload part.
-const USER_DATA_TYPE: &str = "text/cloud-config";
+/// Media type cloud-init expects for a `#!/bin/...` script payload.
+const SHELL_USER_TYPE: &str = "text/x-shellscript";
+/// Media type cloud-init expects for a `#cloud-config` payload.
+const CLOUD_CONFIG_TYPE: &str = "text/cloud-config";
+/// Media type cloud-init expects for a `#cloud-boothook` payload.
+const CLOUD_BOOKHOOK_TYPE: &str = "text/cloud-boothook";
+/// Media type cloud-init expects for an `#include` payload.
+const INCLUDE_URL_TYPE: &str = "text/x-include-url";
 /// File name of the key script part.
 ///
 /// The name sorts before the user part's name in the `multipart/mixed`
@@ -35,16 +41,27 @@ const BOUNDARY_RANDOM_BYTES: usize = 24;
 /// pathological input from looping forever.
 const BOUNDARY_ATTEMPTS: usize = 8;
 
-/// Single-part prefixes cloud-init recognizes, in addition to `#!`.
-const RECOGNIZED_PREFIXES: [&str; 3] = ["#cloud-config", "#cloud-boothook", "#include"];
+/// Single-part prefixes cloud-init recognizes, paired with the MIME type its
+/// part must carry so the handler that understands the prefix receives it.
+///
+/// `#!` is checked separately because cloud-init treats any shebang as a
+/// shell script. When the multipart document labels a `#!` payload as
+/// `text/cloud-config`, cloud-init preserves the explicit type and hands the
+/// script to its YAML handler instead of running it.
+const RECOGNIZED_PREFIXES: [(&str, &str); 3] = [
+    ("#cloud-config", CLOUD_CONFIG_TYPE),
+    ("#cloud-boothook", CLOUD_BOOKHOOK_TYPE),
+    ("#include", INCLUDE_URL_TYPE),
+];
 
 /// Composes `key_script` with the optional user payload.
 ///
 /// - No user payload: returns `key_script` alone.
 /// - A single-part payload with a recognized prefix: returns a `multipart/mixed` document whose
-///   first part is the key script and whose second part is the payload verbatim.
-/// - Anything else: returns [`SshAccessError::UserDataComposition`] telling the operator to add the
-///   key script to their own multipart document or choose another access mode.
+///   first part is the key script and whose second part is the payload verbatim, labelled with the
+///   MIME type cloud-init routes to that prefix.
+/// - Anything else: returns [`SshAccessError::UserDataComposition`] explaining that a manually
+///   managed payload requires the `external` mode and a matching local identity.
 ///
 /// # Errors
 ///
@@ -73,36 +90,51 @@ pub fn compose_user_data(
         return Ok(key_script.to_owned());
     };
 
-    if !is_recognized_single_part(payload) {
+    let Some(user_content_type) = recognized_mime_type(payload) else {
         return Err(SshAccessError::UserDataComposition {
             reason: describe_unsupported_payload(payload),
         });
-    }
+    };
 
     let boundary = fresh_boundary(payload, key_script)?;
-    Ok(render_multipart(&boundary, key_script, payload))
+    Ok(render_multipart(
+        &boundary,
+        key_script,
+        (payload, user_content_type),
+    ))
 }
 
-/// Returns whether `payload` is a single-part document cloud-init accepts.
-fn is_recognized_single_part(payload: &str) -> bool {
-    payload.starts_with("#!")
-        || RECOGNIZED_PREFIXES
-            .iter()
-            .any(|prefix| payload.starts_with(prefix))
+/// Returns the MIME type for `payload` when it is a single-part document
+/// cloud-init accepts, or `None` when it is not.
+fn recognized_mime_type(payload: &str) -> Option<&'static str> {
+    if payload.starts_with("#!") {
+        return Some(SHELL_USER_TYPE);
+    }
+    RECOGNIZED_PREFIXES
+        .iter()
+        .find_map(|(prefix, content_type)| payload.starts_with(prefix).then_some(*content_type))
 }
 
 /// Describes why `payload` cannot be wrapped, distinguishing MIME from an
 /// unrecognized prefix so the operator knows what to change.
+///
+/// A manually maintained MIME document fails here because any `ephemeral`
+/// composition attempt expects to build the multipart wrapper itself; adding
+/// the key script alone would leave the same MIME payload that fails the next
+/// attempt. The guidance therefore names the access mode and identity a
+/// manually managed document needs.
 fn describe_unsupported_payload(payload: &str) -> String {
     if payload.contains("Content-Type: multipart/") || payload.starts_with("Content-Type:") {
         String::from(
-            "the configured user-data is already a MIME document; add the key-installation \
-             script to that document as its first part",
+            "the configured user-data is already a MIME document; to manage it manually, \
+             install the key-installation script as its first part and set \
+             MRIYA_SYNC_SSH_ACCESS=external with a matching local ssh_identity_file",
         )
     } else {
         String::from(
             "the configured user-data does not start with `#!`, `#cloud-config`, \
-             `#cloud-boothook` or `#include`",
+             `#cloud-boothook` or `#include`; set MRIYA_SYNC_SSH_ACCESS=external with a \
+             matching local ssh_identity_file to use it with a manually managed key",
         )
     }
 }
@@ -138,7 +170,7 @@ fn random_boundary() -> Result<String, SshAccessError> {
 }
 
 /// Renders the `multipart/mixed` document with the key part first.
-fn render_multipart(boundary: &str, key_script: &str, payload: &str) -> String {
+fn render_multipart(boundary: &str, key_script: &str, user_part: (&str, &'static str)) -> String {
     let mut document = String::new();
     write!(
         document,
@@ -154,12 +186,13 @@ fn render_multipart(boundary: &str, key_script: &str, payload: &str) -> String {
         },
         key_script,
     );
+    let (payload, user_content_type) = user_part;
     push_part(
         &mut document,
         boundary,
         &PartSpec {
             filename: USER_PART_FILENAME,
-            content_type: USER_DATA_TYPE,
+            content_type: user_content_type,
         },
         payload,
     );
@@ -213,13 +246,17 @@ mod tests {
         assert_eq!(composed, SCRIPT);
     }
 
-    /// Each recognized prefix is wrapped in a multipart document.
+    /// Each recognized prefix is wrapped in a multipart document with the
+    /// MIME type cloud-init routes to the handler for that prefix.
     #[rstest::rstest]
-    #[case::shebang("#!/bin/sh\necho user\n")]
-    #[case::cloud_config("#cloud-config\npackages:\n  - jq\n")]
-    #[case::cloud_boothook("#cloud-boothook\n#!/bin/sh\necho boot\n")]
-    #[case::include("#include\nhttps://example.invalid/user-data\n")]
-    fn recognized_prefixes_are_wrapped_in_multipart(#[case] payload: &str) {
+    #[case::shebang("#!/bin/sh\necho user\n", "text/x-shellscript")]
+    #[case::cloud_config("#cloud-config\npackages:\n  - jq\n", "text/cloud-config")]
+    #[case::cloud_boothook("#cloud-boothook\n#!/bin/sh\necho boot\n", "text/cloud-boothook")]
+    #[case::include("#include\nhttps://example.invalid/user-data\n", "text/x-include-url")]
+    fn recognized_prefixes_are_wrapped_in_multipart(
+        #[case] payload: &str,
+        #[case] expected_type: &str,
+    ) {
         let composed = compose_user_data(SCRIPT, Some(payload)).expect("recognized payload");
 
         assert!(
@@ -231,6 +268,12 @@ mod tests {
             "{composed}"
         );
         assert!(composed.contains("filename=\"01-user-data\""), "{composed}");
+        assert!(
+            composed.contains(&format!(
+                "Content-Type: {expected_type}; name=\"{USER_PART_FILENAME}\""
+            )),
+            "the user part must carry {expected_type}: {composed}"
+        );
         assert!(
             composed.ends_with("--\n"),
             "the closing boundary ends the document"
@@ -261,12 +304,16 @@ mod tests {
 
         let message = error.to_string();
         assert!(
-            message.contains("add the key-installation script to that document"),
-            "the error must tell the operator to extend their MIME document: {message}"
+            message.contains("install the key-installation script as its first part"),
+            "the error must tell the operator how to manage the MIME document: {message}"
         );
         assert!(
-            message.contains("MRIYA_SYNC_SSH_ACCESS"),
-            "the error must name the alternative modes: {message}"
+            message.contains("MRIYA_SYNC_SSH_ACCESS=external"),
+            "the error must name the external access mode: {message}"
+        );
+        assert!(
+            message.contains("ssh_identity_file"),
+            "the error must name the matching local identity: {message}"
         );
     }
 
@@ -280,7 +327,10 @@ mod tests {
         assert!(message.contains("#cloud-config"), "{message}");
         assert!(message.contains("#cloud-boothook"), "{message}");
         assert!(message.contains("#include"), "{message}");
-        assert!(message.contains("MRIYA_SYNC_SSH_ACCESS"), "{message}");
+        assert!(
+            message.contains("MRIYA_SYNC_SSH_ACCESS=external"),
+            "{message}"
+        );
     }
 
     /// The generated boundary does not occur in the payload or the script.
@@ -312,7 +362,7 @@ mod tests {
                 .and_then(|line| line.split("boundary=").nth(1))
                 .expect("the header names a boundary");
             let expected_part = format!(
-                "--{boundary_line}\nContent-Type: {USER_DATA_TYPE}; name=\"{USER_PART_FILENAME}\"\n\
+                "--{boundary_line}\nContent-Type: {CLOUD_CONFIG_TYPE}; name=\"{USER_PART_FILENAME}\"\n\
                  Content-Transfer-Encoding: 8bit\n\
                  Content-Disposition: attachment; filename=\"{USER_PART_FILENAME}\"\n\n{payload}"
             );

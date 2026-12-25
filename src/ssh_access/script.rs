@@ -7,8 +7,11 @@
 //! rendered here and documented in the user guide.
 //!
 //! The script is generated from a public key line and a list of accounts. It
-//! uses only POSIX `sh` builtins plus `getent`, `mkdir`, `chmod`, `chown` and
-//! `grep`, which every Ubuntu cloud image provides.
+//! uses only POSIX `sh` builtins plus `getent`, `mkdir`, `chmod`, `chown`,
+//! `grep`, `cut` and `tail`, which every Ubuntu cloud image provides. The
+//! `tail -c 1` check detects an `authorized_keys` file whose last line has no
+//! trailing newline, so a newly appended key cannot become part of a comment
+//! line that OpenSSH ignores.
 
 use std::borrow::Cow;
 
@@ -60,7 +63,8 @@ impl KeyAccounts {
 /// - resolves each account's home directory through `getent passwd`;
 /// - exits non-zero with a message when an account does not exist;
 /// - creates `.ssh` with mode `700`;
-/// - appends the public key line only if it is not already present;
+/// - appends the public key line only if it is not already present, adding a separating newline
+///   first when the file lacks one;
 /// - sets `authorized_keys` to mode `600`;
 /// - changes the owner of `.ssh` and `authorized_keys` to the account.
 ///
@@ -111,6 +115,9 @@ fn render_account_block(account: &str, escaped_key: &str) -> String {
             "chmod 700 \"$ssh_dir\"\n",
             "touch \"$authorized_keys\"\n",
             "if ! grep -qxF {key} \"$authorized_keys\"; then\n",
+            "  if [ -s \"$authorized_keys\" ] && [ -n \"$(tail -c 1 \"$authorized_keys\")\" ]; then\n",
+            "    printf '\\n' >> \"$authorized_keys\"\n",
+            "  fi\n",
             "  printf '%s\\n' {key} >> \"$authorized_keys\"\n",
             "else\n",
             "  echo \"mriya: {marker}\"\n",
@@ -224,5 +231,116 @@ mod tests {
     fn an_empty_user_renders_only_root() {
         assert_eq!(KeyAccounts::for_user("  ").accounts(), ["root"]);
         assert_eq!(KeyAccounts::for_user("").accounts(), ["root"]);
+    }
+
+    /// Runs the rendered script for `root` against a sandboxed home whose
+    /// `authorized_keys` starts with `initial`.
+    ///
+    /// `getent` and `chown` are stubbed because the test must neither read the
+    /// host's account database nor require root; every other command is the
+    /// real one, so the shell logic is actually exercised.
+    fn run_script_with_authorized_keys(initial: &str) -> (String, String) {
+        use std::process::Command;
+
+        use cap_std::{
+            ambient_authority,
+            fs::{Permissions, PermissionsExt as _},
+            fs_utf8::Dir,
+        };
+        use tempfile::TempDir;
+
+        const GETENT_STUB: &str = concat!(
+            "#!/bin/sh\n",
+            "if [ \"$1\" = passwd ] && [ \"$2\" = root ]; then\n",
+            "  printf 'root:x:0:0:root:%s:/bin/sh\\n' \"$MRIYA_TEST_HOME\"\n",
+            "  exit 0\n",
+            "fi\n",
+            "exit 2\n",
+        );
+        const CHOWN_STUB: &str = "#!/bin/sh\nexit 0\n";
+
+        let sandbox = TempDir::new().expect("sandbox");
+        let root = camino::Utf8Path::from_path(sandbox.path()).expect("utf-8 sandbox");
+        let dir = Dir::open_ambient_dir(root, ambient_authority()).expect("open sandbox");
+        dir.create_dir("bin").expect("bin");
+        dir.create_dir_all("home/.ssh").expect("home");
+        for (name, body) in [("bin/getent", GETENT_STUB), ("bin/chown", CHOWN_STUB)] {
+            dir.write(name, body).expect("write stub");
+            dir.set_permissions(name, Permissions::from_mode(0o755))
+                .expect("make stub executable");
+        }
+        dir.write("home/.ssh/authorized_keys", initial)
+            .expect("write authorized_keys");
+        dir.write(
+            "script.sh",
+            render_install_script(KEY, &KeyAccounts::for_user("root")),
+        )
+        .expect("write script");
+
+        let path = format!(
+            "{}:{}",
+            root.join("bin"),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = Command::new("/bin/sh")
+            .arg(root.join("script.sh"))
+            .env("PATH", path)
+            .env("MRIYA_TEST_HOME", root.join("home"))
+            .output()
+            .expect("script should run");
+        assert!(
+            output.status.success(),
+            "script failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let contents = dir
+            .read_to_string("home/.ssh/authorized_keys")
+            .expect("read authorized_keys");
+        (
+            contents,
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    }
+
+    /// An empty `authorized_keys` receives the key with no leading blank line.
+    #[test]
+    fn an_empty_authorized_keys_gains_only_the_key() {
+        let (contents, stdout) = run_script_with_authorized_keys("");
+
+        assert_eq!(contents, format!("{KEY}\n"));
+        assert!(!stdout.contains(INSTALLED_MARKER), "{stdout}");
+    }
+
+    /// A file whose last entry already has a newline gains a new line, not an
+    /// extra separator.
+    #[test]
+    fn a_newline_terminated_entry_is_followed_by_the_key_on_its_own_line() {
+        let (contents, _) = run_script_with_authorized_keys("ssh-ed25519 AAAA existing\n");
+
+        assert_eq!(contents, format!("ssh-ed25519 AAAA existing\n{KEY}\n"));
+    }
+
+    /// A file without a final newline gets a separator before the key, so the
+    /// key never becomes part of the previous comment line.
+    #[test]
+    fn a_missing_final_newline_gets_a_separator_before_the_key() {
+        let (contents, _) = run_script_with_authorized_keys("# comment without newline");
+
+        assert_eq!(
+            contents,
+            format!("# comment without newline\n{KEY}\n"),
+            "a key appended to a comment line would be ignored by OpenSSH"
+        );
+    }
+
+    /// Re-running the script on an installed file leaves it unchanged and
+    /// reports the marker.
+    #[test]
+    fn an_already_installed_key_is_not_appended_again() {
+        let initial = format!("{KEY}\n");
+        let (contents, stdout) = run_script_with_authorized_keys(&initial);
+
+        assert_eq!(contents, initial);
+        assert!(stdout.contains(INSTALLED_MARKER), "{stdout}");
     }
 }

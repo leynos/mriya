@@ -72,6 +72,16 @@ pub(super) fn assert_exact_failure(
     }
 }
 
+#[given("the run request targets project \"{project}\"")]
+fn request_project(
+    run_context_result: RunContextResult,
+    project: String,
+) -> Result<RunContextResult, StepError> {
+    let mut run_context = run_context_result?;
+    run_context.request.project_id = project;
+    Ok(Ok(run_context))
+}
+
 #[given("the project key listing is empty")]
 fn project_keys_empty(run_context_result: RunContextResult) -> Result<RunContextResult, StepError> {
     let run_context = run_context_result?;

@@ -455,17 +455,23 @@ The following decisions close that gap for both `mriya run` and `mriya init`.
 - **User-data composition:** with no user payload the key script is sent alone;
   with a single-part payload starting `#!`, `#cloud-config`, `#cloud-boothook`,
   or `#include` the script and payload are wrapped in `multipart/mixed` with
-  the key part first and a filename that sorts before the user part. An
-  existing MIME document or an unrecognized prefix is refused with guidance.
-- **Pre-allocation gate:** `Backend::project_ssh_key_status` returns a
-  three-state `ProjectKeyStatus`: `Present { count }`, `Empty`, or
-  `Unknown { reason }`. The Scaleway implementation pages through
-  `GET /iam/v1alpha1/ssh-keys` with `project_id`, `disabled=false`, `page`, and
-  `page_size=100`, filters disabled keys, and returns `Empty` only after every
-  page decoded with no enabled key. Forbidden, unavailable, undecodable, or
-  inconsistent responses return `Unknown` and never `Empty`. The run and init
-  orchestrators check `project-key` mode before any billable operation;
-  `ephemeral` and `external` make no status request.
+  the key part first and a filename that sorts before the user part. The user
+  part carries the MIME type cloud-init routes to the prefix's handler:
+  `text/x-shellscript`, `text/cloud-config`, `text/cloud-boothook`, or
+  `text/x-include-url`. An existing MIME document or an unrecognized prefix is
+  refused with guidance; a manual MIME document requires `external` and a
+  matching local identity.
+- **Pre-allocation gate:** `Backend::project_ssh_key_status(&self, project_id)`
+  returns a three-state `ProjectKeyStatus`: `Present { count }`, `Empty`, or
+  `Unknown { reason }` for the project the request targets. The Scaleway
+  implementation pages through `GET /iam/v1alpha1/ssh-keys` with `project_id`,
+  `disabled=false`, `page`, and `page_size=100`, filters disabled keys, and
+  returns `Empty` only after every page decoded with a consistent total and no
+  enabled key. Forbidden, unavailable, undecodable, or inconsistent responses
+  (including a changed `total_count` or more keys than the total) return
+  `Unknown` and never `Empty`. The run and init orchestrators check
+  `project-key` mode before any billable operation; `ephemeral` and `external`
+  make no status request.
 - **Refusal vocabulary:** `SshAccessRefusal::NoProjectKeys` states that no
   project key is registered and names the fixes. `AccessUnconfirmed { reason }`
   quotes the reason and names `MRIYA_SYNC_SSH_ACCESS=ephemeral`, granting
@@ -474,9 +480,9 @@ The following decisions close that gap for both `mriya run` and `mriya init`.
 - **Identity file check and identity isolation:** a configured
   `ssh_identity_file` is expanded through the injected `HOME` and checked for
   readability before the gate and allocation. `ephemeral` sets
-  `ssh_identities_only`, so every SSH and rsync call presents only the
-  generated key with `-o IdentitiesOnly=yes`; the rsync `--rsh` identity path
-  is shell-escaped.
+  `ssh_identities_only` and adds `-F none`, so every SSH and rsync call ignores
+  OpenSSH configuration files and presents only the generated key with
+  `-o IdentitiesOnly=yes`; the rsync `--rsh` identity path is shell-escaped.
 - **Key lifetime:** `EphemeralKey` generates an Ed25519 pair with the `ssh-key`
   crate, writes the private key into a private temporary directory under the
   system temporary directory with Unix modes `0700`/`0600`, redacts `Debug`,
@@ -861,7 +867,8 @@ differences:
   probe verified for `root` and `ubuntu`). The `AUTHORIZED_KEY` tag route is
   documented but remains untested. The `Backend` trait carries the prepared
   user-data script on the request and exposes the read-only
-  `project_ssh_key_status` query for the gate.
+  `project_ssh_key_status` query for the gate, scoped to the request's project
+  identifier.
 
 - **Instance Identification & Networking:** After creating an instance, we need
   its IP address for SSH. Some APIs (like AWS) may return the IP only once the
@@ -1945,8 +1952,9 @@ pair. We give flexibility:
   per invocation, installs the public key through a first-boot shell script
   delivered as user-data (not a cloud-config `ssh_authorized_keys` section,
   which failed for `root` in the live probe), presents only the generated key
-  with `IdentitiesOnly=yes`, and removes the temporary private key after
-  teardown. The key dies with the VM's lifetime and is not reused elsewhere.
+  with `IdentitiesOnly=yes` and `-F none`, and removes the temporary private
+  key after teardown. The key dies with the VM's lifetime and is not reused
+  elsewhere.
 
 **Cloud Resource Cleanup on Failure:** Failures can happen at any step – we
 ensure that we don’t leak resources:

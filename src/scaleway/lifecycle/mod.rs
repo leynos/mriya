@@ -27,7 +27,7 @@ mod wait;
 pub(super) use boot_capture::CreateFailure;
 pub(super) use boot_capture::{CreatedInstance, ResolvedBoot};
 pub(super) use create::CreatedServer;
-pub(super) use iam::PAGE_SIZE;
+pub(super) use iam::{PAGE_SIZE, SshKeyPage};
 pub(super) use wait::ShutdownOutcome;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};

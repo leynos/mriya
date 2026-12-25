@@ -100,10 +100,15 @@ pub enum SshAccessError {
         message: String,
     },
     /// The user-data payload could not be combined with the key script.
+    ///
+    /// A manually maintained MIME document cannot be merged automatically:
+    /// keeping `ephemeral` after adding the key script by hand would fail the
+    /// same composition check on the next attempt, so the guidance names the
+    /// access mode and local identity a manual document needs.
     #[error(
         "cannot combine the ephemeral SSH key with the configured cloud-init user-data: \
-         {reason}; add the key-installation script to your own multipart user-data document, \
-         or set MRIYA_SYNC_SSH_ACCESS to project-key or external"
+         {reason}; set MRIYA_SYNC_SSH_ACCESS=project-key or external if the key is \
+         managed another way"
     )]
     UserDataComposition {
         /// Why the payload could not be wrapped.

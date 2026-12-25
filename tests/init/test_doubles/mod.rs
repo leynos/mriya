@@ -65,6 +65,7 @@ struct State {
     destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
     status: Option<ProjectKeyStatus>,
+    status_project: Option<String>,
     preflight_request: Option<InstanceRequest>,
     created_request: Option<InstanceRequest>,
 }
@@ -156,6 +157,16 @@ impl ScriptedVolumeBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .status = Some(status);
         self
+    }
+
+    /// Returns the project identifier the last `project_ssh_key_status` call
+    /// received, if any.
+    pub fn status_project(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status_project
+            .clone()
     }
 
     /// Returns how many times `project_ssh_key_status` was called.

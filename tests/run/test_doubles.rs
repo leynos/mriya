@@ -82,6 +82,7 @@ struct State {
     events: Vec<&'static str>,
     record_boot_volume: bool,
     status: Option<ProjectKeyStatus>,
+    status_project: Option<String>,
     created_request: Option<InstanceRequest>,
 }
 
@@ -135,6 +136,16 @@ impl ScriptedBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .status = Some(status);
         self
+    }
+
+    /// Returns the project identifier the last `project_ssh_key_status` call
+    /// received, if any.
+    pub fn status_project(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status_project
+            .clone()
     }
 
     /// Returns how many times `project_ssh_key_status` was called.
@@ -303,13 +314,18 @@ impl Backend for ScriptedBackend {
         Box::pin(async move { self.record_destroy(handle.id) })
     }
 
-    fn project_ssh_key_status(&self) -> BackendFuture<'_, ProjectKeyStatus, Self::Error> {
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BackendFuture<'a, ProjectKeyStatus, Self::Error> {
+        let target_project = project_id.to_owned();
         Box::pin(async move {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.status_calls += 1;
+            state.status_project = Some(target_project);
             Ok(state
                 .status
                 .clone()

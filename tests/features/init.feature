@@ -136,6 +136,7 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "ssh-access"
     And the init error is exactly the no-project-keys refusal
+    And the init project key status was queried for the requested project
     And no helper instance is created
     And the volume is not created
 

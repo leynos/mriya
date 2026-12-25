@@ -41,6 +41,15 @@ impl fmt::Display for ProbeFailureKind {
 /// may print a banner before it. Every other exit 255 is a connection failure,
 /// since `ssh` uses 255 for transport errors as well as refusals.
 ///
+/// # Parameters
+/// - `status`: the probe's exit status, or `None` when the process ended without one.
+/// - `stderr`: the probe's captured standard error text.
+///
+/// # Returns
+/// [`ProbeFailureKind::PermissionDenied`] when `stderr` contains a publickey
+/// denial, [`ProbeFailureKind::Connection`] for any other exit status 255, and
+/// [`ProbeFailureKind::Other`] otherwise.
+///
 /// # Examples
 ///
 /// ```

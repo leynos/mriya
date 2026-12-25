@@ -219,6 +219,15 @@ Feature: Remote execution via mriya run
     And no instance is created
     And no teardown is attempted
 
+  Scenario: Check the project the run request targets for SSH keys
+    Given a ready backend and sync pipeline
+    And the run request targets project "other-project"
+    And the project key listing is empty
+    When I orchestrate a remote run for "cargo test"
+    Then the project key status was queried for the requested project
+    And the run error is an SSH access failure
+    And no instance is created
+
   Scenario: Refuse a project-key run when the key listing is forbidden
     Given a ready backend and sync pipeline
     And the project key listing is forbidden

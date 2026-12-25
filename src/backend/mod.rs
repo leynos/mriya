@@ -3,227 +3,12 @@
 use std::net::IpAddr;
 
 pub use contract::{BackendFuture, ProjectKeyStatus};
+pub use request::{InstanceRequest, InstanceRequestBuilder};
 use thiserror::Error;
 
-use crate::{
-    boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeRequest},
-    cloud_init,
-};
+use crate::boot_volume::{BootVolumeAllocation, BootVolumePlan};
 mod contract;
-
-/// Parameters required to create a new instance.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InstanceRequest {
-    /// Human readable label used for the boot image. The backend resolves this
-    /// to a provider specific image identifier.
-    pub image_label: String,
-    /// Commercial type or flavour to request (for example `DEV1-S`).
-    pub instance_type: String,
-    /// Target availability zone (for example `fr-par-1`).
-    pub zone: String,
-    /// Project identifier used for billing and ownership.
-    pub project_id: String,
-    /// Optional organization identifier used only to filter the project-scoped
-    /// image lookup.
-    ///
-    /// Create requests never send it: the Instances API accepts precisely one
-    /// of `project` and `organization`, and rejects a body containing both.
-    /// The project identifier alone selects the scope for created instances.
-    pub organisation_id: Option<String>,
-    /// CPU architecture requested for the instance.
-    pub architecture: String,
-    /// Optional volume ID to attach for persistent storage.
-    ///
-    /// This is the retained cache volume. It is never the boot volume: the
-    /// boot disk is described by [`InstanceRequest::boot_volume`].
-    pub volume_id: Option<String>,
-    /// Boot-storage settings for the instance's root volume.
-    ///
-    /// Unset settings follow the backend's documented compatibility default,
-    /// which the resolved [`BootVolumePlan`] records.
-    pub boot_volume: BootVolumeRequest,
-    /// Optional cloud-init user-data payload (cloud-config YAML or script).
-    ///
-    /// When provided, the backend passes the blob through to the provider so
-    /// cloud-init can provision packages and other system configuration before
-    /// the remote command begins.
-    pub cloud_init_user_data: Option<String>,
-}
-
-impl InstanceRequest {
-    /// Starts a builder for an [`InstanceRequest`].
-    #[must_use]
-    pub fn builder() -> InstanceRequestBuilder { InstanceRequestBuilder::new() }
-
-    /// Validates the request, returning a descriptive error when a required
-    /// field is missing.
-    ///
-    /// The required fields are checked in a fixed order, so a request with
-    /// several problems reports the first one by name rather than an
-    /// arbitrary one. For example, an empty image label and an empty zone
-    /// report `image_label`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::Validation`] when any required string field is
-    /// empty, when the boot size is zero, or when the cloud-init payload is
-    /// not valid user-data.
-    pub fn validate(&self) -> Result<(), BackendError> {
-        let required = [
-            ("image_label", self.image_label.as_str()),
-            ("instance_type", self.instance_type.as_str()),
-            ("zone", self.zone.as_str()),
-            ("project_id", self.project_id.as_str()),
-            ("architecture", self.architecture.as_str()),
-        ];
-        for (field, value) in required {
-            if value.is_empty() {
-                return Err(BackendError::Validation(field.to_owned()));
-            }
-        }
-        self.validate_optional_fields()
-    }
-
-    /// Validates the settings that are allowed to be absent.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::Validation`] when a supplied boot size is zero,
-    /// or when a supplied cloud-init payload is not valid user-data.
-    fn validate_optional_fields(&self) -> Result<(), BackendError> {
-        self.boot_volume
-            .validate()
-            .map_err(|_| BackendError::Validation(String::from("boot_volume_size_gb")))?;
-        if let Some(payload) = self.cloud_init_user_data.as_deref()
-            && cloud_init::validate_payload(payload).is_err()
-        {
-            return Err(BackendError::Validation(String::from(
-                "cloud_init_user_data",
-            )));
-        }
-        Ok(())
-    }
-}
-
-/// Builder for [`InstanceRequest`] that defers trimming and validation to
-/// construction.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct InstanceRequestBuilder {
-    /// Image label; trimmed on build.
-    image_label: String,
-    /// Instance type; trimmed on build.
-    instance_type: String,
-    /// Availability zone; trimmed on build.
-    zone: String,
-    /// Project identifier; trimmed on build.
-    project_id: String,
-    /// Optional organization identifier, used only for image lookup; trimmed
-    /// on build when present.
-    organisation_id: Option<String>,
-    /// CPU architecture; trimmed on build.
-    architecture: String,
-    /// Optional cache volume ID; trimmed on build when present.
-    volume_id: Option<String>,
-    /// Boot-storage settings; carried through unchanged.
-    boot_volume: BootVolumeRequest,
-    /// Optional cloud-init payload; kept verbatim, with no trimming.
-    cloud_init_user_data: Option<String>,
-}
-
-impl InstanceRequestBuilder {
-    /// Creates an empty builder; fields must be populated before build.
-    #[must_use]
-    pub fn new() -> Self { Self::default() }
-
-    /// Sets the image label.
-    #[must_use]
-    pub fn image_label(mut self, value: impl Into<String>) -> Self {
-        self.image_label = value.into();
-        self
-    }
-
-    /// Sets the instance type.
-    #[must_use]
-    pub fn instance_type(mut self, value: impl Into<String>) -> Self {
-        self.instance_type = value.into();
-        self
-    }
-
-    /// Sets the availability zone.
-    #[must_use]
-    pub fn zone(mut self, value: impl Into<String>) -> Self {
-        self.zone = value.into();
-        self
-    }
-
-    /// Sets the project identifier.
-    #[must_use]
-    pub fn project_id(mut self, value: impl Into<String>) -> Self {
-        self.project_id = value.into();
-        self
-    }
-
-    /// Sets the optional organization identifier, which filters the
-    /// project-scoped image lookup and is never sent in a create request.
-    #[must_use]
-    pub fn organisation_id(mut self, value: Option<String>) -> Self {
-        self.organisation_id = value;
-        self
-    }
-
-    /// Sets the architecture.
-    #[must_use]
-    pub fn architecture(mut self, value: impl Into<String>) -> Self {
-        self.architecture = value.into();
-        self
-    }
-
-    /// Sets the optional volume ID for persistent storage.
-    #[must_use]
-    pub fn volume_id(mut self, value: Option<String>) -> Self {
-        self.volume_id = value;
-        self
-    }
-
-    /// Sets the boot-storage settings for the instance's root volume.
-    ///
-    /// For example, a builder given a 20 GB local request sends that plan,
-    /// while one given [`BootVolumeRequest::default`] accepts the backend's
-    /// compatibility default.
-    #[must_use]
-    pub const fn boot_volume(mut self, value: BootVolumeRequest) -> Self {
-        self.boot_volume = value;
-        self
-    }
-
-    /// Sets optional cloud-init user-data content.
-    #[must_use]
-    pub fn cloud_init_user_data(mut self, value: Option<String>) -> Self {
-        self.cloud_init_user_data = value;
-        self
-    }
-
-    /// Builds and validates the [`InstanceRequest`], trimming string inputs.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BackendError::Validation`] when any required field is empty.
-    pub fn build(self) -> Result<InstanceRequest, BackendError> {
-        let request = InstanceRequest {
-            image_label: self.image_label.trim().to_owned(),
-            instance_type: self.instance_type.trim().to_owned(),
-            zone: self.zone.trim().to_owned(),
-            project_id: self.project_id.trim().to_owned(),
-            organisation_id: self.organisation_id.map(|value| value.trim().to_owned()),
-            architecture: self.architecture.trim().to_owned(),
-            volume_id: self.volume_id.map(|value| value.trim().to_owned()),
-            boot_volume: self.boot_volume,
-            cloud_init_user_data: self.cloud_init_user_data,
-        };
-        request.validate()?;
-        Ok(request)
-    }
-}
+mod request;
 
 /// Handle returned by a backend once an instance has been created.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -356,20 +141,44 @@ pub trait Backend {
     ///
     /// This is a read-only, advisory query, like [`Backend::preflight`]. The
     /// orchestrators call it before any billable operation in `project-key`
-    /// mode. A backend that cannot answer the query returns
-    /// [`ProjectKeyStatus::Unknown`]; the default implementation does so with
-    /// the reason `"not supported by this backend"`, so a backend that has no
-    /// key listing keeps compiling and the gate treats the state as
-    /// unconfirmed rather than empty.
+    /// mode, always for the project the request targets. A backend that cannot
+    /// answer the query, including one that does not support the listing,
+    /// returns `Ok(ProjectKeyStatus::Unknown { reason })`; the default
+    /// implementation does so with the reason `"not supported by this
+    /// backend"`, so a backend that has no key listing keeps compiling and the
+    /// gate treats the state as unconfirmed rather than empty.
     ///
     /// `Present` proves only that the provider holds at least one enabled key.
     /// It does not prove that the key reaches the instance or that the local
     /// SSH client holds the matching private key.
     ///
+    /// # Parameters
+    /// - `project_id`: the provider project the request targets. It is the same identifier `create`
+    ///   sends, so the gate checks the project that would be billed rather than a configured
+    ///   default that may differ.
+    ///
+    /// # Returns
+    /// `Present { count }` when at least one enabled key exists, `Empty` only
+    /// when the provider confirmed there are none, and `Unknown { reason }` for
+    /// every failure or inconsistency, including a backend that does not
+    /// support the query.
+    ///
+    /// # Errors
+    /// Returns the backend's error only when the failure prevents the query
+    /// from producing a status at all, such as a misconfiguration discovered at
+    /// call time. A provider refusal, transport failure or decoding failure is
+    /// reported as `Ok(ProjectKeyStatus::Unknown { reason })`, because the
+    /// gate's contract is a three-state answer and never treats an
+    /// unconfirmable listing as empty.
+    ///
     /// For example, a Scaleway backend with `SSHKeysReadOnly` returns
     /// `Present { count: 1 }` for a project with one enabled key and `Empty`
     /// for a project with none, while a restricted API key returns `Unknown`.
-    fn project_ssh_key_status(&self) -> BackendFuture<'_, ProjectKeyStatus, Self::Error> {
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BackendFuture<'a, ProjectKeyStatus, Self::Error> {
+        let _ = project_id;
         Box::pin(async {
             Ok(ProjectKeyStatus::Unknown {
                 reason: String::from("not supported by this backend"),

@@ -155,7 +155,8 @@ where
     /// configuration updates fail.
     pub async fn execute(&self, request: &InitRequest) -> Result<InitOutcome, InitError<B::Error>> {
         self.ensure_configurable(request)?;
-        self.check_ssh_access().await?;
+        self.check_ssh_access(&request.instance_request.project_id)
+            .await?;
 
         // Reject an impossible boot-storage combination before creating the
         // cache volume, so a preflight refusal costs no volume. A failure
@@ -228,9 +229,9 @@ where
     /// state; `ephemeral` and `external` skip the query. Local prerequisites
     /// such as a readable identity file are checked by the CLI preparation
     /// before the orchestrator is constructed.
-    async fn check_ssh_access(&self) -> Result<(), InitError<B::Error>> {
+    async fn check_ssh_access(&self, project_id: &str) -> Result<(), InitError<B::Error>> {
         crate::ssh_access::check_project_keys(self.syncer.ssh_access(), || {
-            self.backend.project_ssh_key_status()
+            self.backend.project_ssh_key_status(project_id)
         })
         .await
         .map_err(|refusal| InitError::SshAccess {

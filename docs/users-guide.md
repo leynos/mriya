@@ -41,6 +41,8 @@ automatic discovery. For the 0.2.0 migration steps for this behaviour, see
 
 Example `mriya.toml`:
 
+<!-- tested-example: users-config-example -->
+
 ```toml
 secret_key = "scw-secret-key-here"
 default_project_id = "11111111-2222-3333-4444-555555555555"
@@ -115,19 +117,21 @@ route with `MRIYA_SYNC_SSH_ACCESS` or the root-level `ssh_access` key in
 `mriya.toml`. The default is `project-key`.
 
 - `project-key` — authenticate with an SSH key already registered on the
-  Scaleway project and the matching private key locally or in your SSH agent.
-  Before any billable operation, Mriya asks the Scaleway IAM API whether the
-  project has at least one enabled key. Finding one proves only that the
-  provider holds a key; it does not prove the key reaches the instance or that
-  the local SSH client has the matching private key.
+  Scaleway project and the matching private key held locally or in the local
+  SSH agent. Before any billable operation, Mriya asks the Scaleway IAM API
+  whether the project has at least one enabled key. Finding one proves only
+  that the provider holds a key; it does not prove the key reaches the instance
+  or that the local SSH client has the matching private key.
 - `ephemeral` — Mriya generates a per-invocation Ed25519 key pair before
   allocation, installs the public key through a first-boot shell script in the
-  instance's cloud-init user-data, and presents only the generated private key
-  with `IdentitiesOnly=yes`. The temporary private key is removed after
+  instance's cloud-init user-data, and presents only the generated private key.
+  The call ignores OpenSSH configuration files with `-F none` and sets
+  `IdentitiesOnly=yes`, so neither the operator's SSH configuration nor agent
+  identities can join the attempt. The temporary private key is removed after
   teardown. This route needs no registered project key and no IAM permission.
-- `external` — you install keys another way, for example in a custom image or
-  your own cloud-init user-data. Mriya skips the project-key listing and lets
-  `ssh` use `ssh_identity_file` or its default identities.
+- `external` — the operator installs keys another way, for example in a custom
+  image or their own cloud-init user-data. Mriya skips the project-key listing
+  and lets `ssh` use `ssh_identity_file` or its default identities.
 
 `ssh_identities_only` (environment `MRIYA_SYNC_SSH_IDENTITIES_ONLY`) adds
 `-o IdentitiesOnly=yes` to every SSH and rsync call when set to `true`. It
@@ -165,7 +169,7 @@ exists. Set `MRIYA_SYNC_SSH_ACCESS=ephemeral`, set
 The gate introduces a behaviour change for restricted API keys: a key that
 previously worked because a project SSH key was registered now fails the default
 `project-key` gate unless it can list keys. Set
-`MRIYA_SYNC_SSH_ACCESS=external` (when you install keys yourself) or grant
+`MRIYA_SYNC_SSH_ACCESS=external` (when the operator installs keys) or grant
 `SSHKeysReadOnly`. This change is also recorded in
 [Migrating to 0.2.0](migration-0.2.0.md#ssh-access-gate-and-identity-checks).
 
@@ -179,7 +183,7 @@ unreadable file fails with a message naming the expanded path and suggesting
 that is not a regular file, such as a directory, is refused the same way.
 
 In `ephemeral` mode the generated key path replaces `ssh_identity_file` for
-that invocation only; the configuration you loaded is not rewritten.
+that invocation only; the loaded configuration is not rewritten.
 
 ### Ephemeral user-data composition
 
@@ -200,9 +204,13 @@ power-on:
   in a `multipart/mixed` document. The key-installation script is the first
   part and its filename sorts before the user part.
 - A payload that is already a MIME document, or starts with anything else, is
-  refused before allocation with guidance to add the key-installation script to
-  your own multipart document or choose another access mode. Mriya does not
-  guess at nested MIME structure.
+  refused before allocation. The guidance states that a manually maintained
+  multipart document needs the key-installation script installed as its first
+  part, `MRIYA_SYNC_SSH_ACCESS=external`, and a matching local
+  `ssh_identity_file`; Mriya does not guess at nested MIME structure. Each
+  accepted prefix is labelled with the MIME type cloud-init routes to its
+  handler: `text/x-shellscript`, `text/cloud-config`, `text/cloud-boothook`, or
+  `text/x-include-url`.
 
 The composed payload also triggers the existing cloud-init wait, so the remote
 command starts only after cloud-init reports completion.
@@ -228,15 +236,17 @@ removed; delete it by hand.
 
 The following permission sets are sufficient for the workflows described in
 this guide. The mapping from endpoints to permission sets is derived from
-Scaleway's permission-set descriptions, not tested operation by operation;
-confirm it against your account and current provider documentation.
+Scaleway's permission-set descriptions, not tested operation by operation; the
+operator should confirm it against the account and current provider
+documentation.
 
-| Workflow and endpoint                                                                                                                | Permission set                                                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| Create, power on, and delete instances; upload user-data through `PATCH /instance/v1/zones/{zone}/servers/{id}/user_data/cloud-init` | `InstancesServerCreate`, `InstancesServerWrite`, `InstancesServerStart`, `InstancesServerDelete`, or `InstancesFullAccess` |
-| Create, attach, detach, and delete cache volumes                                                                                     | `BlockStorageFullAccess`                                                                                                   |
-| List project SSH keys for the default `project-key` gate (`GET /iam/v1alpha1/ssh-keys`)                                              | `SSHKeysReadOnly`                                                                                                          |
-| Register a project SSH key in the Scaleway console or with the Scaleway CLI                                                          | `SSHKeysFullAccess`                                                                                                        |
+| Workflow and endpoint                                                                                                                | Permission set                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Create, power on, and delete instances; upload user-data through `PATCH /instance/v1/zones/{zone}/servers/{id}/user_data/cloud-init` | `InstancesServerCreate`, `InstancesServerWrite`, `InstancesServerStart`, `InstancesServerDelete`, `InstancesServerRead`, `InstancesServerList`, or `InstancesFullAccess` |
+| Resolve the image metadata during preflight (`GET /instance/v1/zones/{zone}/images`)                                                 | `InstancesImageRead`, or `InstancesFullAccess`                                                                                                                           |
+| Create, attach, detach, and delete cache volumes                                                                                     | `BlockStorageFullAccess`                                                                                                                                                 |
+| List project SSH keys for the default `project-key` gate (`GET /iam/v1alpha1/ssh-keys`)                                              | `SSHKeysReadOnly`                                                                                                                                                        |
+| Register a project SSH key in the Scaleway console or with the Scaleway CLI                                                          | `SSHKeysFullAccess`                                                                                                                                                      |
 
 _Table 1: Scaleway IAM permission sets needed by Mriya workflows._
 
@@ -264,11 +274,10 @@ directory exists, and `root` avoids the cache ownership problems described under
 [Persistent cache volume](#persistent-cache-volume). The example `mriya.toml`
 above uses `root` for this reason.
 
-If you set `ssh_user = ubuntu`, either grant `ubuntu` write access to the cache
-mount point and each cache subdirectory, or set
-`MRIYA_SYNC_ROUTE_BUILD_CACHES=false` and place caches manually. The ephemeral
-key script installs the key for `ubuntu` as well as `root`, so login works for
-either account.
+If `ssh_user = ubuntu`, either grant `ubuntu` write access to the cache mount
+point and each cache subdirectory, or set `MRIYA_SYNC_ROUTE_BUILD_CACHES=false`
+and place caches manually. The ephemeral key script installs the key for
+`ubuntu` as well as `root`, so login works for either account.
 
 ### Routes that are not recommended
 
@@ -308,6 +317,9 @@ mkdir -p "$ssh_dir"
 chmod 700 "$ssh_dir"
 touch "$authorized_keys"
 if ! grep -qxF 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyMaterial mriya-ephemeral-1234' "$authorized_keys"; then
+  if [ -s "$authorized_keys" ] && [ -n "$(tail -c 1 "$authorized_keys")" ]; then
+    printf '\n' >> "$authorized_keys"
+  fi
   printf '%s\n' 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyMaterial mriya-ephemeral-1234' >> "$authorized_keys"
 else
   echo "mriya: mriya ephemeral key already installed"
@@ -386,6 +398,8 @@ exits with code 1 and reports the missing status.
 To override the Scaleway instance type or image for a single run, pass
 `--instance-type` and/or `--image`:
 
+<!-- tested-example: users-run-instance-override -->
+
 ```bash
 mriya run --instance-type DEV1-M --image "Ubuntu 24.04 Noble Numbat" -- cargo test
 ```
@@ -425,6 +439,8 @@ Set the boot volume through the environment:
 - `SCW_BOOT_VOLUME_SIZE_GB` — capacity in **decimal gigabytes** (10^9 bytes).
 
 The matching root-level keys in `mriya.toml` set the same values:
+
+<!-- tested-example: users-boot-volume-config -->
 
 ```toml
 boot_volume_type = "l_ssd"
@@ -475,6 +491,8 @@ the image root and 10 GB. A named type is never replaced by the other type.
 Each defaulted setting is recorded and printed with its own reason, so a
 profile that meant to be explicit can see that it was not and why:
 
+<!-- tested-example: users-boot-volume-default-report -->
+
 ```text
 boot volume: l_ssd 40 GB (40000000000 bytes) [compatibility default: type, size (local available; type maximum)]
 cache volume: none
@@ -505,6 +523,8 @@ counted there, so Mriya applies it to local storage alone.
 A request that names a size and type is never silently adjusted. A refusal
 names the setting to change, for example:
 
+<!-- tested-example: users-boot-volume-range-refusal -->
+
 ```text
 boot volume of 41000000000 bytes is outside the 20000000000..=40000000000
 byte range instance type 'DEV1-S' accepts for l_ssd; set
@@ -515,6 +535,8 @@ SCW_BOOT_VOLUME_SIZE_GB inside that range
 
 After the instance exists and before readiness checks begin, both `mriya run`
 and `mriya init` print two separate lines to standard error:
+
+<!-- tested-example: users-allocation-report -->
 
 ```text
 boot volume: vol-root l_ssd 20 GB (20000000000 bytes) [configured]
@@ -543,11 +565,15 @@ first-boot provisioning before the remote command starts.
 
 Provide user-data either inline or via a local file:
 
+<!-- tested-example: users-cloud-init-file -->
+
 ```bash
 mriya run --cloud-init-file ./cloud-init.yml -- jq --version
 ```
 
 Or inline (handy for short scripts):
+
+<!-- tested-example: users-cloud-init-inline -->
 
 ```bash
 mriya run --cloud-init "#!/bin/sh\necho ready" -- sh -lc 'echo ok'
@@ -555,6 +581,8 @@ mriya run --cloud-init "#!/bin/sh\necho ready" -- sh -lc 'echo ok'
 
 A file path starting with `~/` is expanded through `HOME` before the file is
 read:
+
+<!-- tested-example: users-cloud-init-tilde -->
 
 ```bash
 mriya run --cloud-init-file '~/cloud-init.yml' -- jq --version
@@ -976,6 +1004,8 @@ Other tests in the suite do use the network stack, but only against loopback
 servers and local files: the Scaleway request tests point the backend at a stub
 HTTP server on the loopback interface, and the sync tests copy files locally.
 No test contacts a cloud provider unless the live suite is enabled.
+
+<!-- tested-example: users-scaleway-test -->
 
 ```bash
 make scaleway-test
@@ -1409,6 +1439,8 @@ separate because it creates real servers of the shapes you name.
 List the cases in `MRIYA_TEST_BOOT_CASES` as
 `instance_type:volume_type:size_gb` triples separated by semicolons, then run:
 
+<!-- tested-example: users-scaleway-boot-test -->
+
 ```bash
 MRIYA_TEST_BOOT_CASES='DEV1-S:l_ssd:20;DEV1-S:sbs_volume:20' \
   make scaleway-boot-test
@@ -1433,6 +1465,8 @@ by its captured identifier and prints a note pointing at issue #154, which
 tracks ownership-aware boot-volume cleanup. Cleanup failures are reported
 separately from assertion failures, and the run ends with an executed-case
 summary.
+
+<!-- tested-example: users-scaleway-boot-summary -->
 
 ```text
 boot-volume live check: 2 case(s) executed, 0 assertion failure(s), 0 cleanup error(s)
@@ -1460,6 +1494,8 @@ prefix's `bin` first on `PATH`, so every Make target uses the pinned release; a
 bare `cargo build` outside Make needs the same directory on `PATH`. The example
 reads the variable the Makefile reads, so it follows an override:
 
+<!-- tested-example: users-build-path -->
+
 ```bash
 export PATH="${BUILD_TOOLS_PREFIX:-$HOME/.local}/bin:$PATH"
 ```
@@ -1468,6 +1504,8 @@ A release build (`make release`) needs neither `mold` nor the preflight. It
 assigns its own `RUSTFLAGS`, which displaces the configuration's flags, so a
 shipped artefact keeps the platform linker. To build with the platform linker
 directly, assign an empty `RUSTFLAGS`:
+
+<!-- tested-example: users-release-platform-linker -->
 
 ```bash
 RUSTFLAGS="" cargo build --release
@@ -1480,6 +1518,8 @@ The crate exposes the same behaviour the binary uses, so a program can expand a
 entry point that reads the environment has two forms: the default one reads the
 real process environment, and a `_with_env` counterpart takes any
 `mockable::Env` so your own tests can inject a value.
+
+<!-- tested-example: users-library-tilde -->
 
 ```rust
 use mriya::sync::{expand_tilde, expand_tilde_with_home, home_from_env};

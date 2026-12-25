@@ -144,11 +144,10 @@ fn provision_with_cloud_init_and_run(
         Err(mriya::RunError::SshAccess { error }) => {
             skip!("SSH access refused: {}", error)
         }
-        Err(error) if error.to_string().contains("permissions_denied") => {
-            skip!(
-                "permissions denied during cloud-init provisioning: {}",
-                error
-            )
+        Err(ref error @ mriya::RunError::Provision(_))
+            if error.to_string().contains("permissions_denied") =>
+        {
+            skip!("permissions denied during instance create: {}", error)
         }
         other => other,
     }

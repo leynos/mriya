@@ -45,17 +45,26 @@ fn disabled_page(count: usize, total: u64) -> Reply {
     )
 }
 
-/// Calls `project_key_status` against a scripted backend.
-async fn status(
+/// Calls `project_key_status` for `project_id` against a scripted backend.
+async fn status_for(
     backend: ScalewayBackend,
+    project_id: &str,
     replies: Vec<Reply>,
 ) -> Result<(ProjectKeyStatus, Vec<String>)> {
     let (result, requests) = with_stub(backend, replies, async |stub_backend| {
-        Ok(stub_backend.project_key_status().await)
+        Ok(stub_backend.project_key_status(project_id).await)
     })
     .await?;
     let status = result?;
     Ok((status, requests))
+}
+
+/// Calls `project_key_status` for the backend fixture's configured project.
+async fn status(
+    backend: ScalewayBackend,
+    replies: Vec<Reply>,
+) -> Result<(ProjectKeyStatus, Vec<String>)> {
+    status_for(backend, "proj", replies).await
 }
 
 /// Returns the captured request at `index`, or an error when it was not made.
@@ -255,6 +264,65 @@ async fn a_short_page_before_the_total_is_unknown(backend_fixture: ScalewayBacke
     Ok(())
 }
 
+/// A page whose total differs from the first page is inconsistent and must be
+/// `Unknown`, never `Empty`.
+#[rstest]
+#[tokio::test]
+async fn a_changed_total_across_pages_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
+    let first = disabled_page(100, 101);
+    let second = disabled_page(1, 100);
+    let (status, requests) = status(backend_fixture, vec![first, second]).await?;
+
+    match status {
+        ProjectKeyStatus::Unknown { reason } => {
+            assert!(reason.contains("changed total_count"), "{reason}");
+        }
+        other => bail!("a changed total must be Unknown, got {other:?}"),
+    }
+    assert_eq!(requests.len(), 2, "both pages must be requested");
+    Ok(())
+}
+
+/// A listing that returns more keys than its `total_count` is inconsistent and
+/// must be `Unknown`, never `Empty`.
+#[rstest]
+#[tokio::test]
+async fn more_keys_than_total_count_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
+    // `disabled_page(2, 1)` has two entries and claims one total.
+    let (status, _) = status(backend_fixture, vec![disabled_page(2, 1)]).await?;
+
+    match status {
+        ProjectKeyStatus::Unknown { reason } => {
+            assert!(reason.contains("across pages"), "{reason}");
+        }
+        other => bail!("a collected count above total_count must be Unknown, got {other:?}"),
+    }
+    Ok(())
+}
+
+/// The listing uses the requested project identifier, not the configured
+/// default, so the gate checks the project the request would bill.
+#[rstest]
+#[tokio::test]
+async fn the_listing_uses_the_requested_project(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (status, requests) =
+        status_for(backend_fixture, "other-project", vec![enabled_page(1, 1)]).await?;
+
+    assert_eq!(status, ProjectKeyStatus::Present { count: 1 });
+    let request = request_at(&requests, 0)?;
+    let url = request_url(request)?;
+    let query: std::collections::HashMap<String, String> = url
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    assert_eq!(
+        query.get("project_id").map(String::as_str),
+        Some("other-project"),
+        "the requested project must be sent: {query:?}"
+    );
+    Ok(())
+}
+
 /// A transport failure is `Unknown`, never `Empty`.
 #[rstest]
 #[tokio::test]
@@ -268,7 +336,7 @@ async fn a_transport_failure_is_unknown(mut backend_fixture: ScalewayBackend) ->
     });
     backend_fixture.iam_api_base = format!("http://{address}");
 
-    let status = backend_fixture.project_key_status().await;
+    let status = backend_fixture.project_key_status("proj").await;
     closer.await.context("closer task")?;
 
     match status {

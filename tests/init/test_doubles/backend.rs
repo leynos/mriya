@@ -119,13 +119,18 @@ impl Backend for ScriptedVolumeBackend {
         )
     }
 
-    fn project_ssh_key_status(&self) -> BackendFuture<'_, ProjectKeyStatus, Self::Error> {
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BackendFuture<'a, ProjectKeyStatus, Self::Error> {
+        let target_project = project_id.to_owned();
         Box::pin(async move {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.status_calls += 1;
+            state.status_project = Some(target_project);
             Ok(state
                 .status
                 .clone()

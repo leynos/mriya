@@ -118,6 +118,14 @@ impl ScriptedRunner {
     /// Mirrors [`ScriptedRunner::push_output`] at the front of the queue, so a
     /// scenario can place a failure with its own stderr before a fixture's
     /// queued success.
+    ///
+    /// # Parameters
+    /// - `code`: exit status the command reports, or `None` to model termination without a status.
+    /// - `stdout`: standard output text for the command.
+    /// - `stderr`: standard error text for the command.
+    ///
+    /// # Returns
+    /// Nothing; the response is queued ahead of every existing entry.
     pub fn push_front_output(
         &self,
         code: Option<i32>,
