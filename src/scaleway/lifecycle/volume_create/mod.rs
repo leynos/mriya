@@ -6,10 +6,12 @@
 
 mod models;
 
+use reqwest::Method;
+
 use self::models::{CreateVolumeRequest, CreateVolumeResponse, ScalewayVolume, VOLUME_TYPE_BLOCK};
 use super::{
-    api::{Operation, classify_error, request_error},
     create::CreateReply,
+    http::{FailureBody, ProviderFailure, decode_json, read_body_keeping_partial},
 };
 use crate::{
     ownership::{
@@ -54,6 +56,13 @@ struct VolumeCreateResponse<'a> {
 impl ScalewayBackend {
     /// Creates a new Block Storage volume and records it as owned.
     ///
+    /// A readable 4xx answer is a definite refusal and clears the in-flight
+    /// marker. A 3xx or 5xx answer, an unreadable or undecodable success body,
+    /// or a transport failure after the request was sent is reconciled by
+    /// allocation tag; an unresolved reconciliation reports
+    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] and emits an
+    /// `AllocationUncertain` lifecycle event.
+    ///
     /// # Errors
     ///
     /// Returns [`ScalewayBackendError::Validation`] when the request's zone or
@@ -88,6 +97,9 @@ impl ScalewayBackend {
         let handle = match self.create_or_reconcile_volume(request, ledger).await {
             Ok(handle) => handle,
             Err(error @ ScalewayBackendError::AllocationOutcomeUnknown { .. }) => {
+                if let ScalewayBackendError::AllocationOutcomeUnknown { detail, .. } = &error {
+                    self.report_allocation_uncertain(&ledger.scope(), detail);
+                }
                 ledger.mark_outcome_unknown_tolerant();
                 return Err(error);
             }
@@ -112,6 +124,12 @@ impl ScalewayBackend {
         if ledger.clear_pending_create().is_err() {
             ledger.mark_outcome_unknown_tolerant();
         }
+        self.notify_lifecycle(&crate::bench::lifecycle::LifecycleEvent::ResourceCreated {
+            provider: String::from(crate::scaleway::backend_impl::PROVIDER_NAME),
+            resource_id: handle.id.clone(),
+            location: request.zone.clone(),
+            product: String::from("block-storage"),
+        });
         Ok(handle)
     }
 
@@ -123,7 +141,7 @@ impl ScalewayBackend {
     ) -> Result<VolumeHandle, ScalewayBackendError> {
         let tag = ledger.tag();
         let scope = ledger.scope();
-        let url = self.instance_zone_url(&request.zone, "volumes");
+        let url = self.instance_url(&format!("/zones/{}/volumes", request.zone));
         let payload = CreateVolumeRequest {
             name: request.name.clone(),
             size: request.size_bytes,
@@ -132,10 +150,7 @@ impl ScalewayBackend {
             tags: Self::volume_tags(self.test_run_id.as_deref(), Some(tag.as_str())),
         };
 
-        let request_body = self
-            .authorized(self.http_client.post(&url))
-            .json(&payload)
-            .timeout(super::HTTP_TIMEOUT);
+        let request_body = self.request(Method::POST, &url).json(&payload);
         let call = VolumeCreateCall {
             request,
             request_body,
@@ -160,9 +175,10 @@ impl ScalewayBackend {
     /// Sends the create request, reconciling an unreachable or unreadable
     /// response by allocation tag.
     ///
-    /// A definitive client rejection stays a rejection even when its body is
-    /// unreadable, because the provider decided and the allocation cannot
-    /// exist.
+    /// A connect failure or timeout is reported as a provider request failure
+    /// without reconciliation. Any other send failure is ambiguous and
+    /// reconciled by tag. A 4xx rejection with an unreadable body stays a
+    /// rejection because the status itself is the provider's definite refusal.
     async fn create_volume_response(
         &self,
         call: VolumeCreateCall<'_>,
@@ -175,8 +191,10 @@ impl ScalewayBackend {
         } = call;
         let response = match request_body.send().await {
             Ok(response) => response,
-            Err(error) if error.is_connect() => {
-                return Err(request_error(Operation("create volume"), &error));
+            Err(error) if error.is_connect() || error.is_timeout() => {
+                return Err(ScalewayBackendError::Provider {
+                    message: format!("Request: {error}"),
+                });
             }
             Err(error) => {
                 return self
@@ -187,25 +205,22 @@ impl ScalewayBackend {
         };
 
         let status = response.status();
-        match response.bytes().await {
-            Ok(body) => Ok(CreateReply::Received {
-                status,
-                body: body.to_vec(),
-            }),
-            Err(error) if status.is_client_error() => {
+        let (body, read_error) = read_body_keeping_partial(response).await;
+        match read_error {
+            None => Ok(CreateReply::Received { status, body }),
+            Some(error) if status.is_client_error() => {
                 Err(ScalewayBackendError::VolumeCreateFailed {
                     name: request.name.clone(),
                     zone: request.zone.clone(),
-                    message: classify_error(
-                        Operation("create volume"),
-                        status,
-                        format!("response body could not be read: {error}").as_bytes(),
-                    )
-                    .to_string(),
+                    message: ProviderFailure {
+                        status: status.as_u16(),
+                        body: FailureBody::Unreadable(error),
+                    }
+                    .render(),
                 })
             }
-            Err(error) => self
-                .reconcile_created_volume(tag, scope, &error.to_string())
+            Some(error) => self
+                .reconcile_created_volume(tag, scope, &error)
                 .await
                 .map(CreateReply::Reconciled),
         }
@@ -225,7 +240,7 @@ impl ScalewayBackend {
             body,
         } = response;
         if status.is_success() {
-            return match serde_json::from_slice::<CreateVolumeResponse>(body) {
+            return match decode_json::<CreateVolumeResponse>(body) {
                 Ok(parsed) if parsed.volume.id.trim().is_empty() => {
                     // A handle without an identifier cannot be cleaned up by
                     // ID, so treat it like an unreadable success and look the
@@ -249,8 +264,11 @@ impl ScalewayBackend {
             return Err(ScalewayBackendError::VolumeCreateFailed {
                 name: request.name.clone(),
                 zone: request.zone.clone(),
-                message: classify_error(Operation("create volume"), status, text.as_bytes())
-                    .to_string(),
+                message: ProviderFailure {
+                    status: status.as_u16(),
+                    body: FailureBody::Readable(text),
+                }
+                .render(),
             });
         }
 

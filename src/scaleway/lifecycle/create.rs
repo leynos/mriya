@@ -19,16 +19,16 @@
 //! so reconciliation lists by tag and either recovers the server or reports
 //! that the outcome is unknown.
 //!
-//! The response is decoded with a local model rather than the SDK's
-//! `ScalewayInstance`. That type requires every volume entry to carry a
-//! `name` and a numeric `size`, but an SBS root entry omits `name` and reports
-//! `size: null`. The local model requires only the server fields lifecycle
-//! decisions read, and keeps volume entries as raw JSON until a caller selects
-//! the one it needs.
+//! The response is decoded with a local model rather than a rigid provider
+//! server type. A full schema that requires every volume entry to carry a
+//! `name` and a numeric `size` fails on an SBS root entry, which omits `name`
+//! and reports `size: null`. The local model requires only the server fields
+//! lifecycle decisions read, and keeps volume entries as raw JSON until a
+//! caller selects the one it needs.
 
 use std::collections::HashMap;
 
-use scaleway_rs::ScalewayApiError;
+use reqwest::Method;
 
 pub(in crate::scaleway) use super::create_models::{
     CreateServerResponse,
@@ -39,10 +39,10 @@ pub(in crate::scaleway) use super::create_models::{
 use super::{
     super::{ScalewayBackend, ScalewayBackendError},
     InstanceSnapshot,
-    api::{Operation, classify_error, request_error},
     boot_capture::ResolvedBoot,
     create_request::{CreateBootVolume, CreateServerRequest},
     create_response::CreateRecovery,
+    http::{FailureBody, ProviderFailure, ResponseError, read_body_keeping_partial},
 };
 use crate::{backend::InstanceRequest, ownership::ResourceLedger, scaleway::types::Zone};
 
@@ -166,7 +166,7 @@ impl ScalewayBackend {
             scope: &scope,
             ledger,
         };
-        let url = self.instance_zone_url(&request.zone, "servers");
+        let url = self.instance_url(&format!("/zones/{}/servers", request.zone));
         let name = format!("mriya-{}", tag.suffix());
         let tags = Self::instance_tags(self.test_run_id.as_deref(), Some(tag.as_str()));
         let mut volumes = HashMap::new();
@@ -185,10 +185,7 @@ impl ScalewayBackend {
             volumes,
         };
 
-        let request_body = self
-            .authorized(self.http_client.post(&url))
-            .json(&payload)
-            .timeout(super::HTTP_TIMEOUT);
+        let request_body = self.request(Method::POST, &url).json(&payload);
         let (status, body) = match self.create_server_response(&recovery, request_body).await? {
             CreateReply::Received { status, body } => (status, body),
             CreateReply::Reconciled(server) => return Ok(server),
@@ -205,9 +202,10 @@ impl ScalewayBackend {
     /// Sends the create request, reconciling an unreachable or unreadable
     /// response by allocation tag.
     ///
-    /// A definitive client rejection stays a rejection even when its body is
-    /// unreadable, because the provider decided and the allocation cannot
-    /// exist.
+    /// A connect failure or timeout reports a provider request failure without
+    /// reconciliation, because no response arrived to classify. Any other send
+    /// failure, such as a connection closed after the request was sent, is
+    /// ambiguous and reconciled by tag.
     async fn create_server_response(
         &self,
         recovery: &CreateRecovery<'_>,
@@ -215,8 +213,10 @@ impl ScalewayBackend {
     ) -> Result<CreateReply<CreatedServer>, ScalewayBackendError> {
         let response = match request_body.send().await {
             Ok(response) => response,
-            Err(error) if error.is_connect() => {
-                return Err(request_error(Operation("create server"), &error));
+            Err(error) if error.is_connect() || error.is_timeout() => {
+                return Err(ScalewayBackendError::Provider {
+                    message: format!("Request: {error}"),
+                });
             }
             Err(error) => {
                 return super::reconcile_create::reconcile_created_server(
@@ -234,17 +234,9 @@ impl ScalewayBackend {
         };
 
         let status = response.status();
-        let (body, read_error) = Self::read_body(response).await;
+        let (body, read_error) = read_body_keeping_partial(response).await;
         match read_error {
             None => Ok(CreateReply::Received { status, body }),
-            Some(error) if status.is_client_error() => Err(ScalewayBackendError::Rejected {
-                message: classify_error(
-                    Operation("create server"),
-                    status,
-                    format!("response body could not be read: {error}").as_bytes(),
-                )
-                .to_string(),
-            }),
             Some(error) if status.is_success() && !body.is_empty() => {
                 // Bytes already received may name the server even though the
                 // document is incomplete, so the identifier scan runs over
@@ -255,6 +247,19 @@ impl ScalewayBackend {
                 self.finish_interrupted_create_response(recovery, &body, &error)
                     .await
                     .map(CreateReply::Reconciled)
+            }
+            Some(error) if status.is_client_error() => {
+                // The provider made a definite refusal, but its body could not
+                // be read. It is an unreadable rejection, not a rollback
+                // target, so report a provider failure carrying the status and
+                // the read detail.
+                Err(Self::create_status_error(
+                    recovery.request,
+                    ProviderFailure {
+                        status: status.as_u16(),
+                        body: FailureBody::Unreadable(error),
+                    },
+                ))
             }
             Some(error) => {
                 // A non-success status, or a success that carried no bytes,
@@ -267,7 +272,7 @@ impl ScalewayBackend {
                     super::reconcile_create::ReconcileTarget {
                         tag: recovery.tag,
                         scope: recovery.scope,
-                        detail: error.clone(),
+                        detail: error,
                     },
                 )
                 .await
@@ -276,19 +281,46 @@ impl ScalewayBackend {
         }
     }
 
-    /// Reads a response body, keeping every byte received before a failure.
-    ///
-    /// `Response::bytes` discards whatever arrived before an interrupted read,
-    /// which would lose a server identifier that had already been received. The
-    /// chunk loop keeps those bytes and reports the failure separately.
-    async fn read_body(mut response: reqwest::Response) -> (Vec<u8>, Option<String>) {
-        let mut body = Vec::new();
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-                Ok(None) => return (body, None),
-                Err(error) => return (body, Some(error.to_string())),
+    /// Maps a create transport or non-2xx failure to the create error variant.
+    pub(super) fn create_response_error(
+        request: &InstanceRequest,
+        error: ResponseError,
+    ) -> ScalewayBackendError {
+        match error {
+            ResponseError::Transport(detail) => ScalewayBackendError::Provider {
+                message: format!("Request: {detail}"),
+            },
+            ResponseError::Status(failure) => Self::create_status_error(request, failure),
+        }
+    }
+
+    /// Maps a non-2xx create response, checking whether it names the instance
+    /// type before falling back to a definite rejection.
+    fn create_status_error(
+        request: &InstanceRequest,
+        failure: ProviderFailure,
+    ) -> ScalewayBackendError {
+        if failure
+            .api_error()
+            .is_some_and(|api| api.identifies_instance_type(request))
+        {
+            return ScalewayBackendError::InstanceTypeUnavailable {
+                instance_type: request.instance_type.clone(),
+                zone: request.zone.clone(),
+            };
+        }
+        Self::create_rejection_error(failure)
+    }
+
+    /// Classifies a create rejection whose body was readable as `Rejected`,
+    /// keeping an unreadable body as an uncertain provider failure.
+    fn create_rejection_error(failure: ProviderFailure) -> ScalewayBackendError {
+        if failure.readable_body().is_some() {
+            ScalewayBackendError::Rejected {
+                message: failure.render(),
             }
+        } else {
+            failure.into_provider()
         }
     }
 
@@ -313,18 +345,13 @@ impl ScalewayBackend {
             // The type classifier is consulted here, and only here, so a 5xx
             // body that happens to name the commercial type cannot bypass
             // reconciliation.
-            if let Ok(api_err) = serde_json::from_slice::<ScalewayApiError>(body)
-                && Self::is_instance_type_error(&api_err, recovery.request)
-            {
-                return Err(ScalewayBackendError::InstanceTypeUnavailable {
-                    instance_type: recovery.request.instance_type.clone(),
-                    zone: recovery.request.zone.clone(),
-                });
-            }
-            return Err(ScalewayBackendError::Rejected {
-                message: classify_error(Operation("create server"), status, text.as_bytes())
-                    .to_string(),
-            });
+            return Err(Self::create_response_error(
+                recovery.request,
+                ResponseError::Status(ProviderFailure {
+                    status: status.as_u16(),
+                    body: FailureBody::Readable(text),
+                }),
+            ));
         }
         super::reconcile_create::reconcile_created_server(
             self,
@@ -332,7 +359,7 @@ impl ScalewayBackend {
             super::reconcile_create::ReconcileTarget {
                 tag: recovery.tag,
                 scope: recovery.scope,
-                detail: text.clone(),
+                detail: text,
             },
         )
         .await

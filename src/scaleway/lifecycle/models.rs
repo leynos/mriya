@@ -1,6 +1,6 @@
 //! Local response models for the provider payloads mriya reads.
 //!
-//! The SDK's `ScalewayInstance` requires about thirty fields with no defaults,
+//! A rigid provider server type requires about thirty fields with no defaults,
 //! so it cannot decode a partial response and cannot express the identity
 //! checks cleanup needs. These models keep only what the lifecycle reads, give
 //! every optional field a default, and are the single place that knows how a

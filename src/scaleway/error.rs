@@ -1,6 +1,5 @@
 //! Error types for the Scaleway backend.
 
-use scaleway_rs::ScalewayError;
 use thiserror::Error;
 
 pub use super::{
@@ -301,7 +300,8 @@ pub enum ScalewayBackendError {
     /// create returning this variant may still have allocated a resource.
     #[error("provider error: {message}")]
     Provider {
-        /// Message returned by the provider SDK.
+        /// Provider error detail, whether produced by the lifecycle HTTP
+        /// boundary or another provider boundary.
         message: String,
     },
     /// The provider answered and rejected the request.
@@ -363,18 +363,6 @@ pub enum ScalewayBackendError {
         /// Zone where lookup was attempted.
         zone: String,
     },
-}
-
-/// Details of an image whose root volume cannot back a boot volume.
-///
-/// Kept separate from the error enum so the enum stays small enough to travel
-/// by value; see `ScalewayBackendError::ImageStorageIncompatible`.
-impl From<ScalewayError> for ScalewayBackendError {
-    fn from(value: ScalewayError) -> Self {
-        Self::Provider {
-            message: value.to_string(),
-        }
-    }
 }
 
 impl From<BackendError> for ScalewayBackendError {

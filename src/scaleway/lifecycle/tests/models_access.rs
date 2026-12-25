@@ -1,7 +1,7 @@
 //! Accessors on the local provider response models.
 //!
 //! These models exist so a partial provider payload can be decoded and read
-//! with identity checks the SDK type cannot express. Each case hands the model
+//! with identity checks a rigid provider type cannot express. Each case hands the model
 //! the shape the provider sends, including the fields it omits.
 
 use rstest::rstest;

@@ -1,5 +1,6 @@
 //! Scaleway backend implementation of the instance lifecycle.
 
+mod api_error;
 mod backend_impl;
 mod boot_volume_mismatch;
 mod cleanup;
@@ -41,8 +42,9 @@ pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider
 /// Backend that provisions instances through the Scaleway Instances API.
 #[derive(Clone)]
 pub struct ScalewayBackend {
-    /// Base URL for the Instances API calls made by direct HTTP request.
-    /// Overridable within the crate so tests can target a loopback server.
+    /// Base URL for the Instances API calls made through the lifecycle HTTP
+    /// boundary. Overridable within the crate so tests can target a loopback
+    /// server.
     instance_api_base: String,
     /// Base URL for the Block Storage API, used to read an SBS root volume's
     /// size. Overridable within the crate for the same reason.

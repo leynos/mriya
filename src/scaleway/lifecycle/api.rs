@@ -1,7 +1,8 @@
 //! HTTP support for Mriya's direct Scaleway requests.
 //!
-//! `lifecycle/http.rs` retains its own request helpers for the SDK-backed
-//! calls, while this module serves the direct requests. The base URLs are
+//! `lifecycle/http.rs` owns the shared request builder and error-detail
+//! helpers, while this module classifies the direct ownership requests so
+//! 401 and 403 become `AccessDenied` and 404 becomes `NotFound`. The base URLs are
 //! fields on the backend rather than constants so a test can point the whole
 //! lifecycle at a loopback server. Every request is bounded by the shared
 //! per-request timeout, and a non-success status on a direct request is
@@ -157,10 +158,9 @@ where
 }
 
 use reqwest::{RequestBuilder, Response, StatusCode};
-use scaleway_rs::ScalewayApiError;
 use serde::de::DeserializeOwned;
 
-use super::super::{ScalewayBackend, ScalewayBackendError};
+use super::super::{ScalewayBackend, ScalewayBackendError, api_error::ApiErrorBody};
 
 /// Adds the operation name to a transport-level request failure.
 ///
@@ -180,9 +180,12 @@ pub(in crate::scaleway) fn request_error(
 /// For example, `{"type":"denied","message":"no access"}` yields
 /// `denied - no access`, while a non-JSON body is returned trimmed.
 pub(in crate::scaleway) fn provider_message(body: &[u8]) -> String {
-    serde_json::from_slice::<ScalewayApiError>(body).map_or_else(
-        |_| String::from_utf8_lossy(body).trim().to_owned(),
-        |error| format!("{} - {}", error.etype, error.message),
+    ApiErrorBody::parse(body).map_or_else(
+        || String::from_utf8_lossy(body).trim().to_owned(),
+        |error| match error.structured() {
+            Some((error_type, message)) => format!("{error_type} - {message}"),
+            None => String::from_utf8_lossy(body).trim().to_owned(),
+        },
     )
 }
 
@@ -267,12 +270,12 @@ pub(in crate::scaleway) async fn checked_json<T: DeserializeOwned>(
 impl ScalewayBackend {
     /// Builds an Instances API URL for `zone` and a path suffix.
     pub(in crate::scaleway) fn instance_zone_url(&self, zone: &str, suffix: &str) -> String {
-        format!("{}/zones/{zone}/{suffix}", self.instance_api_base)
+        super::http::join_url(&self.instance_api_base, &format!("/zones/{zone}/{suffix}"))
     }
 
     /// Builds a Block Storage API URL for `zone` and a path suffix.
     pub(in crate::scaleway) fn block_zone_url(&self, zone: &str, suffix: &str) -> String {
-        format!("{}/zones/{zone}/{suffix}", self.block_api_base)
+        super::http::join_url(&self.block_api_base, &format!("/zones/{zone}/{suffix}"))
     }
 
     /// Adds the authentication header every provider call needs.

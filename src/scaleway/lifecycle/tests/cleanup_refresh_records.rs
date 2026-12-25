@@ -124,7 +124,10 @@ async fn an_unresolved_refresh_only_root_stops_before_deletion(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let ledger = server_only_ledger();
-    let replies = vec![Reply::new(403, "denied")];
+    let replies = vec![
+        Reply::new(403, "denied"),
+        Reply::new(200, SERVER_WITHOUT_MAP),
+    ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
     let failure = result.expect_err("an unresolved reported root cannot be left behind");

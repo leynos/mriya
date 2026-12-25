@@ -1,6 +1,6 @@
 //! Response models for the create call and the boot entry they report.
 //!
-//! The SDK's `ScalewayInstance` requires every volume entry to carry a `name`
+//! A rigid provider server type requires every volume entry to carry a `name`
 //! and a numeric `size`, but an SBS root entry omits `name` and reports
 //! `size: null`. These models require only the fields lifecycle decisions read,
 //! and keep volume entries raw until a caller selects the one it needs.

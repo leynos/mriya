@@ -23,7 +23,7 @@ use crate::{
 /// Represents a successful provider response with no listed instances.
 fn empty_list() -> Reply { Reply::new(200, String::from("{\"servers\":[]}")) }
 
-/// Loads the complete server response fixture expected by the Scaleway SDK.
+/// Loads the complete server response fixture modelled on the provider shape.
 fn listed_instance() -> Reply {
     Reply::new(
         200,
@@ -284,7 +284,7 @@ async fn fetch_instance_preserves_provider_errors(
     backend_fixture.instance_api_base.clone_from(&stub.base_url);
     let result = backend_fixture.fetch_instance(&handle).await;
     assert!(
-        matches!(result, Err(ScalewayBackendError::Provider { ref message }) if message == "Api: denied - no access"),
+        matches!(result, Err(ScalewayBackendError::Provider { ref message }) if message == "Api: denied - no access (status 403)"),
         "{result:?}"
     );
     assert_eq!(stub.finish().await?.len(), 1);

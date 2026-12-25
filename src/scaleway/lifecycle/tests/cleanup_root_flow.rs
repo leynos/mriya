@@ -152,6 +152,8 @@ async fn a_failed_root_family_lookup_stays_unknown_until_a_later_cleanup_verifie
             r#"{"volume":{"id":"original-root","volume_type":"l_ssd","zone":"zone"}}"#,
         ),
         Reply::new(403, "denied"),
+        // The blocked server is still checked for a safe power-off.
+        Reply::new(200, SERVER_WITH_REPLACEMENT),
     ];
 
     let (first, first_requests) = cleanup_with(backend_fixture, &ledger, first_replies).await?;

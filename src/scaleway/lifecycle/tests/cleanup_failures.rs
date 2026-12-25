@@ -173,7 +173,12 @@ async fn an_unrecordable_attachment_names_the_server_as_residual(
     let ledger =
         ResourceLedger::with_sink(AllocationScope::new("zone", "proj"), Arc::new(FailingSink));
     ledger.record_tolerant(ResourceRef::server("srv-1", "zone"), Disposition::Owned);
-    let replies = vec![Reply::new(200, SERVER_WITH_CACHE)];
+    let replies = vec![
+        Reply::new(200, SERVER_WITH_CACHE),
+        // The failed write leaves the first planned volume in memory, and the
+        // final preservation check still verifies it through the provider.
+        Reply::new(200, ROOT_VOLUME),
+    ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
     let failure = result.expect_err("an unwritable classification is residue");

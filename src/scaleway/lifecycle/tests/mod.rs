@@ -47,8 +47,6 @@ async fn power_on_if_needed_errors_when_not_allowed(
 
 mod block_volumes;
 
-mod boot_plan;
-
 mod boot_plan_defaults;
 
 mod cache_family;
@@ -67,8 +65,25 @@ mod cleanup_flow;
 
 mod cleanup_ips_flow;
 
-mod cleanup_reconcile;
-mod cleanup_reconcile_volume;
+mod boundary_http;
+
+mod boundary_cleanup;
+
+mod boundary_errors;
+
+mod boundary_patch_errors;
+
+mod boundary_paths;
+
+mod boundary_properties;
+
+mod boundary_read_errors;
+
+mod boundary_safety;
+
+mod boundary_timeouts;
+
+mod boot_plan;
 
 mod cleanup_record_family;
 
@@ -139,6 +154,12 @@ mod image;
 mod wait;
 
 mod fake_api;
+
+mod http_reply;
+
+mod http_request;
+
+mod http_runner;
 
 mod http_stub;
 

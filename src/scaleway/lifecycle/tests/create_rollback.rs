@@ -146,7 +146,7 @@ async fn a_rejected_upload_rolls_back_the_server(backend_fixture: ScalewayBacken
         result.expect_err("a rejected upload must fail"),
         ScalewayBackendError::UserDataFailed {
             instance_id: String::from("srv-1"),
-            message: String::from(r#"{"message":"invalid user data"}"#),
+            message: String::from(r#"status 400: {"message":"invalid user data"}"#),
         }
     );
 

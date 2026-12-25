@@ -29,7 +29,7 @@ pub(super) fn attached_instance() -> Reply {
 }
 
 /// The instance fixture after the cache at index `"1"` was detached.
-fn detached_instance() -> Result<Reply> {
+pub(super) fn detached_instance() -> Result<Reply> {
     let mut instance: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/detach-instance.json"))
             .context("detach fixture is not JSON")?;
@@ -175,7 +175,7 @@ async fn detach_volume_reports_a_rejected_instance_read(
     assert_eq!(
         error,
         ScalewayBackendError::Provider {
-            message: String::from("Api: denied - no such volume"),
+            message: String::from("Api: denied - no such volume (status 404)"),
         }
     );
     assert_eq!(requests.len(), 1, "no PATCH may follow a rejected read");

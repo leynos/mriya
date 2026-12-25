@@ -1,7 +1,7 @@
 //! Tests for the create workflow that follows image resolution.
 //!
 //! These cases drive the extracted workflow directly, so the order of the
-//! provider calls is observable without the SDK's image lookup. The contract
+//! provider calls is observable without repeating the image lookup. The contract
 //! is: create, upload user-data when configured, attach the cache volume, then
 //! power on. Rollback cases live in the sibling `create_rollback` module.
 

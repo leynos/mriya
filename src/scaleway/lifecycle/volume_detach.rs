@@ -18,10 +18,11 @@ impl ScalewayBackend {
     ///
     /// The instance is re-read first so the replacement payload keeps whatever
     /// the provider currently reports at index `"0"`. Reading through the
-    /// backend's own HTTP boundary, rather than the SDK helper, lets callers
-    /// substitute a loopback API. Both reads must return the server named by
-    /// `handle` within `project_id`; a different identity or contradicting
-    /// scope is rejected before the PATCH or before the detach is accepted.
+    /// shared lifecycle HTTP boundary lets callers substitute a loopback API
+    /// and apply the common timeout and error detail. Both reads must return
+    /// the server named by `handle` within `project_id`; a different identity
+    /// or contradicting scope is rejected before the PATCH or before the detach
+    /// is accepted.
     ///
     /// After the PATCH the instance is read again and the returned attachment
     /// map must prove `volume_id` is no longer attached. A caller that deletes

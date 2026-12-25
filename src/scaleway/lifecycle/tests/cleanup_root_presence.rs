@@ -51,6 +51,17 @@ fn instance_root_present(root: &str) -> Reply {
     )
 }
 
+/// A stopped server for the presence read a blocked teardown performs.
+fn stopped_server() -> Reply {
+    Reply::new(
+        200,
+        concat!(
+            r#"{"server":{"id":"srv-1","zone":"zone","project":"proj","state":"stopped","#,
+            r#""tags":[],"allowed_actions":[],"volumes":{}}}"#,
+        ),
+    )
+}
+
 /// Scenario: the Block Storage GET answers 404 while its listing still finds
 /// the root.
 ///
@@ -121,7 +132,7 @@ async fn an_instance_presence_failure_keeps_the_root_unresolved_and_blocks_delet
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let ledger = server_ledger_with_reported_root("original-root");
-    let replies = vec![Reply::new(403, "denied")];
+    let replies = vec![Reply::new(403, "denied"), stopped_server()];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;
     let failure = result.expect_err("a denied presence read leaves the root unresolved");
@@ -137,7 +148,11 @@ async fn an_instance_presence_failure_keeps_the_root_unresolved_and_blocks_delet
         ledger.has_unknown_outcome(),
         "the journal must stay unknown"
     );
-    assert_eq!(requests.len(), 1, "only the denied Instances read runs");
+    assert_eq!(
+        requests.len(),
+        2,
+        "the denied Instances read and the blocked-server presence check run"
+    );
     assert!(
         !requests
             .iter()
@@ -161,6 +176,7 @@ async fn a_block_presence_failure_keeps_the_root_unresolved_and_blocks_delete(
     let replies = vec![
         instance_root_present("original-root"),
         Reply::new(403, "denied"),
+        stopped_server(),
     ];
 
     let (result, requests) = cleanup_with(backend_fixture, &ledger, replies).await?;

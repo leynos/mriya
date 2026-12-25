@@ -12,7 +12,12 @@
 //! call runs, which is what makes a failed upload safe to roll back by
 //! deleting the server.
 
-use super::super::{ScalewayBackend, ScalewayBackendError};
+use reqwest::Method;
+
+use super::{
+    super::{ScalewayBackend, ScalewayBackendError},
+    http::{ResponseError, checked_response},
+};
 use crate::backend::InstanceHandle;
 
 /// Key the provider stores cloud-init user-data under.
@@ -54,40 +59,26 @@ impl ScalewayBackend {
         handle: &InstanceHandle,
         user_data: &str,
     ) -> Result<(), ScalewayBackendError> {
-        let url = format!(
-            "{}/zones/{}/servers/{}/user_data/{CLOUD_INIT_KEY}",
-            self.instance_api_base, handle.zone, handle.id,
-        );
+        let url = self.instance_url(&format!(
+            "/zones/{}/servers/{}/user_data/{CLOUD_INIT_KEY}",
+            handle.zone, handle.id,
+        ));
 
-        let response = self
-            .http_client
-            .patch(&url)
-            .header("X-Auth-Token", &self.config.secret_key)
-            .header("Content-Type", "text/plain")
-            .timeout(super::HTTP_TIMEOUT)
-            .body(user_data.to_owned())
-            .send()
-            .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
-
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
+        let result = checked_response(
+            self.request(Method::PATCH, &url)
+                .header("Content-Type", "text/plain")
+                .body(user_data.to_owned()),
+        )
+        .await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(ResponseError::Transport(detail)) => Err(ScalewayBackendError::Provider {
+                message: format!("Request: {detail}"),
+            }),
+            Err(ResponseError::Status(failure)) => Err(ScalewayBackendError::UserDataFailed {
+                instance_id: handle.id.clone(),
+                message: failure.render(),
+            }),
         }
-
-        let body = response.text().await.unwrap_or_default();
-        // An empty rejection still has to tell an operator what happened, so
-        // the status stands in for the absent response text.
-        let message = if body.is_empty() {
-            format!("the provider reported {status} with no response body")
-        } else {
-            body
-        };
-        Err(ScalewayBackendError::UserDataFailed {
-            instance_id: handle.id.clone(),
-            message,
-        })
     }
 }

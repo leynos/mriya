@@ -709,15 +709,19 @@ they are part of the configuration surface users already have on disk.
   cancelled future, a panic, or a process signal can end the scope before
   cleanup runs; the journal then lets `mriya recover` reconcile the run.
 
-Each API request to read or list instances, create a server or volume, power an
-instance on, attach or detach a volume, or delete an instance has a 30-second
+Every Scaleway API request — including product-catalogue and image lookup,
+instance reads and lists, server or volume creation, cloud-init user-data
+upload, power-on, volume attach or detach, and deletion — has a 30-second
 timeout. That includes the instance read `mriya init` performs before it
 detaches the volume, so a hung provider cannot leave the command waiting
 indefinitely. If a request times out, Mriya reports a provider error; check
 connectivity to the Scaleway API and the instance's actual state before
 retrying, as the request may have reached Scaleway even though its response did
-not arrive. Image lookup is the exception: it goes through the Scaleway SDK,
-which applies no such bound.
+not arrive. A rejected provider response includes the HTTP status and the
+response body when it is readable, or an explicit unreadable-body detail when
+it is not. A server or cache-volume create that receives a 3xx or 5xx response,
+or a body that cannot be read, is reconciled by the run's allocation tag before
+it is reported as an unknown outcome.
 
 The 300-second public-IP deadline, the 300-second TCP readiness deadline and
 the 600-second cloud-init deadline are polling settings, not guarantees about
@@ -1505,8 +1509,9 @@ you need to tell those two cases apart or report the cause; the error type
 implements `std::error::Error`, so `?` propagates it in a program whose error
 type accepts it. Everything to change when upgrading a dependent is listed in
 [Migrating to 0.2.0](migration-0.2.0.md), including the root-level
-configuration shape, the `mriya init` volume-ID rules, and the library API
-changes introduced by the volume-ID source type.
+configuration shape, the `mriya init` volume-ID rules, the library API changes
+introduced by the volume-ID source type, and the removal of the Scaleway SDK
+error conversion and its effect on `ScalewayBackendError::Provider` messages.
 
 [^1]: Scaleway, "Billing FAQ",
     <https://www.scaleway.com/en/docs/billing/faq/>, reviewed 9 September 2025.

@@ -95,6 +95,25 @@ fn untyped_root_create_response() -> Reply {
     )
 }
 
+/// A stopped server matching the untyped create fixture.
+fn stopped_untyped_server() -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
+            "server": {
+                "id": "srv-untyped",
+                "zone": REQUEST_ZONE,
+                "project": "proj",
+                "state": "stopped",
+                "tags": [],
+                "allowed_actions": [],
+                "volumes": {}
+            }
+        })
+        .to_string(),
+    )
+}
+
 /// Observes the root volume presence read and signals once it arrived.
 fn signal_on_root_read() -> (RequestObserver, oneshot::Receiver<()>) {
     let (ready_tx, receiver) = oneshot::channel();
@@ -193,6 +212,7 @@ async fn cancelling_family_resolution_keeps_the_reported_root_evidence(
 
     let cleanup_replies = vec![
         Reply::new(403, String::from(r#"{"message":"denied"}"#)),
+        stopped_untyped_server(),
         Reply::new(404, String::from("gone")),
         Reply::new(200, String::from(r#"{"ips":[]}"#)),
     ];
@@ -215,7 +235,11 @@ async fn cancelling_family_resolution_keeps_the_reported_root_evidence(
         !requests.iter().any(|sent| sent.starts_with("DELETE ")),
         "the server must not be deleted while its root is unverified: {requests:?}"
     );
-    assert_eq!(requests.len(), 3, "root read and IP checks run");
+    assert_eq!(
+        requests.len(),
+        4,
+        "root read, blocked-server presence, and IP checks run"
+    );
     Ok(())
 }
 

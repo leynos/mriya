@@ -25,7 +25,7 @@ use crate::{
 };
 
 /// A local root volume, the historical case.
-fn local_root() -> RootVolume {
+pub(super) fn local_root() -> RootVolume {
     RootVolume {
         id: String::from("vol-root"),
         volume_type: BootVolumeType::Local,
@@ -185,7 +185,7 @@ impl Rejection {
             Self::Create => ScalewayBackendError::VolumeCreateFailed {
                 name: String::from("cache"),
                 zone: String::from("zone"),
-                message: String::from("create volume returned not found: denied - no such volume"),
+                message: format!("status 404: {}", rejected().body),
             },
         }
     }

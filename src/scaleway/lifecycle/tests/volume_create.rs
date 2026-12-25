@@ -201,7 +201,7 @@ async fn a_connection_failure_is_not_reconciled(
     let ScalewayBackendError::Provider { message } = &error else {
         anyhow::bail!("a connection failure must be a provider error: {error:?}");
     };
-    assert!(message.contains("create volume: Request:"), "{message}");
+    assert!(message.starts_with("Request:"), "{message}");
     assert!(matches!(ledger.entries().as_slice(), []));
     Ok(())
 }
