@@ -4,7 +4,10 @@
 //! both the seam workflow tests and the monotonic stop tests, so they live in
 //! one module rather than being duplicated.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
 
 use camino::Utf8PathBuf;
 use mriya::{
@@ -21,13 +24,37 @@ use crate::{
     commands::{CliSeams, seams::ConfigLoader},
 };
 
+/// The Unix second [`FixedClock`] reports.
+pub(super) const FIXED_UNIX_SECONDS: u64 = 1_700_000_000;
+
+/// The monotonic instant the fixed clock and gate read.
+///
+/// Kept well away from any real `Instant::now()` so a workflow that ignores
+/// its injected clock produces a visibly different deadline instead of
+/// passing by coincidence. The first call fixes the value for the process so
+/// every seam in one test reads the same instant.
+pub(super) fn fixed_now() -> Instant {
+    *FIXED_NOW.get_or_init(|| Instant::now() + Duration::from_hours(24))
+}
+
 /// A fixed wall clock used by every seam test.
-pub(super) struct FixedClock;
+///
+/// Both wall and monotonic reads are fixed, so a workflow that computes a
+/// deadline must use these values rather than the process clock.
+#[derive(Debug)]
+pub(super) struct FixedClock(Instant);
+
+impl FixedClock {
+    /// Creates a clock whose monotonic read is `now`.
+    pub(super) const fn at(now: Instant) -> Self { Self(now) }
+}
 
 impl Clock for FixedClock {
     fn now_rfc3339(&self) -> String { String::from("2026-03-04T05:06:07Z") }
 
-    fn now_unix_seconds(&self) -> Result<u64, ClockError> { Ok(1_700_000_000) }
+    fn now_unix_seconds(&self) -> Result<u64, ClockError> { Ok(FIXED_UNIX_SECONDS) }
+
+    fn now_instant(&self) -> Instant { self.0 }
 }
 
 /// A run-identifier source returning one fixed value.
@@ -39,10 +66,15 @@ impl RunIdSource for FixedRunIds {
 
 /// A monotonic clock fixed at one instant.
 #[derive(Debug)]
-pub(super) struct FixedMonotonicClock;
+pub(super) struct FixedMonotonicClock(Instant);
+
+impl FixedMonotonicClock {
+    /// Creates a monotonic clock fixed at `now`.
+    pub(super) const fn at(now: Instant) -> Self { Self(now) }
+}
 
 impl MonotonicClock for FixedMonotonicClock {
-    fn now(&self) -> std::time::Instant { std::time::Instant::now() }
+    fn now(&self) -> Instant { self.0 }
 }
 
 /// A configuration loader whose three answers are fixed by the test.
@@ -136,13 +168,22 @@ pub(super) fn request_env() -> Arc<dyn mockable::Env> {
     Arc::new(env)
 }
 
+/// The one fixed monotonic instant every seam test shares.
+static FIXED_NOW: OnceLock<Instant> = OnceLock::new();
+
+/// The one fixed wall clock every seam test shares.
+static FIXED_CLOCK: OnceLock<FixedClock> = OnceLock::new();
+
+/// Returns the process-wide fixed clock.
+fn fixed_clock() -> &'static FixedClock { FIXED_CLOCK.get_or_init(|| FixedClock::at(fixed_now())) }
+
 /// Builds seams with the fixed clock, run identifier and loader.
 pub(super) fn seams_with_env(loader: &FixedLoader, env: Arc<dyn mockable::Env>) -> CliSeams<'_> {
     CliSeams {
         env,
-        clock: &FixedClock,
+        clock: fixed_clock(),
         run_ids: &FixedRunIds,
-        monotonic: Arc::new(FixedMonotonicClock),
+        monotonic: Arc::new(FixedMonotonicClock::at(fixed_now())),
         signals: Cancellation::new(),
         config: loader,
     }

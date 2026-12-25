@@ -137,7 +137,10 @@ fresh remote that has no `.gitignore` yet can lose a pre-existing `target/`
 before the filter that protects it arrives. Once both sides hold the same
 `.gitignore`, ignored cache paths are preserved within that VM. Persisting
 build outputs *across* runs also needs the cache volume, because each run uses
-a fresh VM. The `.git` directory is excluded from transfer.
+a fresh VM. `.git` metadata is excluded from transfer: the pattern matches both
+a `.git` directory and the `.git` file a linked Git worktree carries, so
+neither reaches the guest. An ordinary run never deletes `.git` metadata
+already at the destination.
 
 Remote commands execute through the system `ssh` client, and Mriya mirrors the
 remote exit code when teardown succeeds. If `cargo test` fails remotely with
@@ -248,8 +251,10 @@ shell:
 - `MRIYA_SOURCE_DIGEST` — the staged tree digest.
 
 Staging is a copy, not a point-in-time snapshot: an edit made between staging
-and transfer is not included. Submodule refs are refused for `compare`; the
-ordinary run path is unchanged when `--manifest` is absent.
+and transfer is not included. Submodule refs are refused for `compare`. When
+`--manifest` is absent the ordinary run path still performs one filtered
+transfer and writes no manifest; the `.git` exclusion described under
+[File sync semantics](#file-sync-semantics) applies to both paths.
 
 ### Paired comparison on one VM
 

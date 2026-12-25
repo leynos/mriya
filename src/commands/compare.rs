@@ -84,7 +84,7 @@ pub(crate) async fn compare_command_with(
 }
 
 /// The backend, request, syncer and validated arms a comparison dispatches with.
-struct PreparedCompare {
+pub(super) struct PreparedCompare {
     /// The backend adapter.
     backend: ScalewayBackend,
     /// The request that will create the instance.
@@ -117,11 +117,21 @@ fn validated_arms(args: &CompareCommand) -> Result<(u32, Vec<CompareArmSpec>), C
     Ok((pairs, arms))
 }
 
+impl PreparedCompare {
+    /// Returns the request and command deadlines the prepared comparison uses.
+    #[cfg(test)]
+    pub(super) const fn deadlines(
+        &self,
+    ) -> (Option<std::time::Instant>, Option<std::time::Instant>) {
+        (self.request_deadline, self.syncer.command_deadline())
+    }
+}
+
 /// Builds the request, manifest, bounded syncer and validated arms.
 ///
 /// Every fallible setup step records a safe failure outcome in the manifest,
 /// then returns the original CLI diagnostic.
-fn prepare_compare(
+pub(super) fn prepare_compare(
     args: CompareCommand,
     seams: &CliSeams<'_>,
 ) -> Result<PreparedCompare, CliError> {

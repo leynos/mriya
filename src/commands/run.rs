@@ -93,7 +93,7 @@ pub(crate) async fn run_command_with(
 }
 
 /// The backend, request, syncer and gate a prepared run dispatches with.
-struct PreparedRun {
+pub(super) struct PreparedRun {
     /// The backend adapter.
     backend: ScalewayBackend,
     /// The request that will create the instance.
@@ -114,11 +114,23 @@ struct PreparedRun {
     manifest: Option<RunManifest>,
 }
 
+impl PreparedRun {
+    /// Returns the gate deadline the prepared run uses.
+    #[cfg(test)]
+    pub(super) const fn gate_deadline(&self) -> Option<std::time::Instant> { self.gate.deadline() }
+
+    /// Returns the command deadline the prepared syncer uses.
+    #[cfg(test)]
+    pub(super) const fn command_deadline(&self) -> Option<std::time::Instant> {
+        self.syncer.command_deadline()
+    }
+}
+
 /// Builds the request, manifest and bounded syncer for one run.
 ///
 /// Every fallible setup step records a safe failure outcome in the manifest
 /// when one was requested, then returns the original CLI diagnostic.
-fn prepare_run(args: RunCommand, seams: &CliSeams<'_>) -> Result<PreparedRun, CliError> {
+pub(super) fn prepare_run(args: RunCommand, seams: &CliSeams<'_>) -> Result<PreparedRun, CliError> {
     let mut setup = SetupRecord::start(
         args.manifest.clone(),
         ManifestMode::Run,

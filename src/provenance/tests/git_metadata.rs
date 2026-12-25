@@ -122,6 +122,30 @@ fn an_ordinary_sync_keeps_its_destination_git_policy() {
 }
 
 #[test]
+fn an_ordinary_sync_does_not_transfer_a_source_git_file() {
+    let source = temp_dir();
+    write(source.path(), "keep.txt", "keep");
+    write(source.path(), ".git", "gitdir: /somewhere/else");
+    let destination = temp_dir();
+    let source_path = utf8(&source);
+    let destination_path = utf8(&destination);
+
+    real_syncer()
+        .sync_with_env(
+            &source_path,
+            &local_destination(&destination_path),
+            &DefaultEnv,
+        )
+        .expect("the ordinary sync should succeed");
+
+    assert_eq!(read(destination.path(), "keep.txt"), "keep");
+    assert!(
+        !destination.path().join(".git").exists(),
+        "a source .git file must be excluded by the ordinary sync too"
+    );
+}
+
+#[test]
 fn an_exact_transfer_removes_a_destination_git_file() {
     let source = temp_dir();
     write(source.path(), "keep.txt", "keep");

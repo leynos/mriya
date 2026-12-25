@@ -155,6 +155,15 @@ Three features arrive beside the lifetime bound:
 - [`mriya-janitor --expired`](users-guide.md#expiry-sweep) runs the expiry
   sweep, and `--dry-run` reports its matches without deleting anything.
 
+### Ordinary syncs exclude a `.git` file
+
+The rsync `--exclude` pattern is now `.git` rather than `.git/`, so an ordinary
+`mriya run` excludes a linked worktree's `.git` file as well as a `.git`
+directory. No `.git` metadata reaches the guest on either path. An ordinary
+sync still never deletes `.git` metadata already at the destination; only a
+recorded run's exact transfer removes excluded destination metadata with
+`--delete-excluded`.
+
 ## Library API changes
 
 - `mriya::init::InitRequest` can no longer be built with a struct literal

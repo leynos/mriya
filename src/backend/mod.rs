@@ -180,13 +180,17 @@ pub trait Backend {
         handle: &'a InstanceHandle,
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error>;
 
-    /// Destroys the instance and ensures no provider resources remain.
+    /// Destroys the instance and verifies that the server has disappeared.
+    ///
+    /// The cleanup contract covers the instance itself. Attached storage,
+    /// public IP addresses and other attached resources are not inventoried
+    /// here; broader ownership-aware cleanup is tracked separately in #154.
     ///
     /// # Parameters
     /// - `handle`: the instance to destroy.
     ///
     /// # Returns
-    /// `Ok(())` once the instance is gone.
+    /// `Ok(())` once the instance is gone from the provider's listing.
     ///
     /// # Errors
     /// Returns the backend's provider error when deletion or its verification

@@ -5,10 +5,15 @@
 //! any read, so a test that reaches setup or dispatch with an unexpected
 //! lookup fails rather than silently falling back to the process environment.
 
+use std::time::Duration;
+
 use camino::Utf8PathBuf;
 use rstest::rstest;
 
-use super::{compare::compare_command_with, run::run_command_with};
+use super::{
+    compare::{compare_command_with, prepare_compare},
+    run::{prepare_run, run_command_with},
+};
 use crate::CliError;
 
 #[path = "command_seam_support.rs"]
@@ -17,6 +22,7 @@ mod support;
 use support::{
     FixedLoader,
     compare_command,
+    fixed_now,
     read_manifest,
     request_env,
     run_command,
@@ -222,5 +228,83 @@ fn a_missing_working_directory_still_records_a_failure_manifest() {
             .is_some_and(|message| message.contains("no working directory")),
         "outcome: {:?}",
         manifest.outcome
+    );
+}
+
+/// A loader that answers both configurations and the working directory.
+fn valid_loader() -> FixedLoader {
+    FixedLoader {
+        scaleway: Ok(scaleway_config()),
+        sync: Ok(sync_config()),
+        directory: Ok(Utf8PathBuf::from(".")),
+    }
+}
+
+/// The deadline two hours after the fixed monotonic instant.
+///
+/// The request lifetime is the configured 120 minutes, applied from the fixed
+/// Unix second, so the resolved monotonic deadline lands exactly two hours
+/// after the injected instant. A workflow that read the real monotonic clock
+/// would differ by the fixed offset in [`fixed_now`].
+fn expected_deadline() -> std::time::Instant { fixed_now() + Duration::from_hours(2) }
+
+/// Which command workflow a deadline test prepares.
+#[derive(Clone, Copy, Debug)]
+enum DeadlineCommand {
+    Run,
+    Compare,
+}
+
+/// Writes a fresh manifest path and returns it alongside the temporary
+/// directory that owns it.
+fn manifest_destination() -> (tempfile::TempDir, String) {
+    let directory = tempfile::TempDir::new().expect("a temporary directory");
+    let path = directory.path().join("manifest.json");
+    let text = path.to_str().expect("a UTF-8 path").to_owned();
+    (directory, text)
+}
+
+/// Prepares `command` with the injected seams and returns its resolved
+/// command deadline and gate deadline.
+fn prepare_deadlines(
+    command: DeadlineCommand,
+) -> (Option<std::time::Instant>, Option<std::time::Instant>) {
+    let loader = valid_loader();
+    let seams = seams_with_env(&loader, request_env());
+    let (_directory, manifest_text) = manifest_destination();
+    match command {
+        DeadlineCommand::Run => {
+            let prepared = prepare_run(
+                run_command(Some(&manifest_text), vec!["echo", "ok"]),
+                &seams,
+            )
+            .expect("a valid configuration should prepare the run");
+            (prepared.command_deadline(), prepared.gate_deadline())
+        }
+        DeadlineCommand::Compare => {
+            let prepared =
+                prepare_compare(compare_command(&manifest_text, vec!["echo", "ok"]), &seams)
+                    .expect("a valid configuration should prepare the comparison");
+            let (request_deadline, command_deadline) = prepared.deadlines();
+            (command_deadline, request_deadline)
+        }
+    }
+}
+
+#[rstest]
+#[case::run(DeadlineCommand::Run)]
+#[case::compare(DeadlineCommand::Compare)]
+fn deadlines_come_from_the_injected_monotonic_clock(#[case] command: DeadlineCommand) {
+    let (command_deadline, gate_deadline) = prepare_deadlines(command);
+
+    assert_eq!(
+        command_deadline,
+        Some(expected_deadline()),
+        "the syncer and runner deadline must start from the injected instant"
+    );
+    assert_eq!(
+        gate_deadline,
+        Some(expected_deadline()),
+        "the request and gate deadline must start from the injected instant"
     );
 }

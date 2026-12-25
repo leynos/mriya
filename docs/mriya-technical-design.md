@@ -153,8 +153,10 @@ provisioning) that will guide subsequent optimizations.
 
 ### Directory sync decision (December 2025)
 
-- Adopt `rsync -az --delete --filter=":- .gitignore" --exclude .git/` so Git
-  ignore rules apply to both transfer and deletion. Ignored caches (for example
+- Adopt `rsync -az --delete --filter=":- .gitignore" --exclude .git` so Git
+  ignore rules apply to both transfer and deletion. The pattern matches both a
+  `.git` directory and a linked worktree's `.git` file, so neither is
+  transferred or deleted at the destination. Ignored caches (for example
   `target/`) are left intact on the remote to enable incremental builds.
 - Wrap rsync and SSH execution in a `Syncer` orchestration layer that returns
   the remote command’s exit code unchanged, allowing the CLI to mirror the
@@ -896,7 +898,10 @@ pub trait Backend {
   port. It is a reachability pre-gate, not proof of SSH authentication: the
   orchestrator follows it with an authenticated probe as the configured user.
 
-- `destroy` tears down the instance and ensures no provider resources remain.
+- `destroy` tears down the instance and verifies that the server has
+  disappeared from the provider's listing. It does not inventory attached
+  storage or public IP addresses; broader ownership-aware cleanup is tracked in
+  #154.
 
 Each backend implementation (Scaleway, Hetzner, etc.) will encapsulate the
 provider-specific logic for these steps. For example, Scaleway’s `create_vm`
