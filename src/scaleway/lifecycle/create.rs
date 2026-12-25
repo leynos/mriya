@@ -14,12 +14,12 @@
 //! attached to a cache volume or powered on. The `user_data` lifecycle module
 //! owns that call.
 //!
-//! The response is decoded with a local model rather than the SDK's
-//! `ScalewayInstance`. That type requires every volume entry to carry a
-//! `name` and a numeric `size`, but an SBS root entry omits `name` and reports
-//! `size: null`. The local model requires only the server fields lifecycle
-//! decisions read, and keeps volume entries as raw JSON until a caller selects
-//! the one it needs.
+//! The response is decoded with a local model rather than a rigid provider
+//! server type. A full schema that requires every volume entry to carry a
+//! `name` and a numeric `size` fails on an SBS root entry, which omits `name`
+//! and reports `size: null`. The local model requires only the server fields
+//! lifecycle decisions read, and keeps volume entries as raw JSON until a
+//! caller selects the one it needs.
 
 use std::collections::HashMap;
 
@@ -31,7 +31,7 @@ use super::{
     super::{ScalewayBackend, ScalewayBackendError},
     InstanceSnapshot,
     create_request::{CreateBootVolume, CreateServerRequest},
-    http::{ResponseError, checked_response, read_body_keeping_partial},
+    http::{ProviderFailure, ResponseError, checked_response, read_body_keeping_partial},
 };
 use crate::{
     backend::InstanceRequest,
@@ -293,23 +293,37 @@ impl ScalewayBackend {
             ResponseError::Transport(detail) => ScalewayBackendError::Provider {
                 message: format!("Request: {detail}"),
             },
-            ResponseError::Status(failure) => {
-                if failure
-                    .api_error()
-                    .is_some_and(|api| api.identifies_instance_type(request))
-                {
-                    return ScalewayBackendError::InstanceTypeUnavailable {
-                        instance_type: request.instance_type.clone(),
-                        zone: request.zone.clone(),
-                    };
-                }
-                match failure.readable_body() {
-                    Some(_) => ScalewayBackendError::Rejected {
-                        message: failure.render(),
-                    },
-                    None => failure.into_provider(),
-                }
+            ResponseError::Status(failure) => Self::create_status_error(request, failure),
+        }
+    }
+
+    /// Maps a non-2xx create response, checking whether it names the instance
+    /// type before falling back to a definite rejection.
+    fn create_status_error(
+        request: &InstanceRequest,
+        failure: ProviderFailure,
+    ) -> ScalewayBackendError {
+        if failure
+            .api_error()
+            .is_some_and(|api| api.identifies_instance_type(request))
+        {
+            return ScalewayBackendError::InstanceTypeUnavailable {
+                instance_type: request.instance_type.clone(),
+                zone: request.zone.clone(),
+            };
+        }
+        Self::create_rejection_error(failure)
+    }
+
+    /// Classifies a create rejection whose body was readable as `Rejected`,
+    /// keeping an unreadable body as an uncertain provider failure.
+    fn create_rejection_error(failure: ProviderFailure) -> ScalewayBackendError {
+        if failure.readable_body().is_some() {
+            ScalewayBackendError::Rejected {
+                message: failure.render(),
             }
+        } else {
+            failure.into_provider()
         }
     }
 }
