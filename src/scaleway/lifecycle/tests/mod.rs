@@ -122,6 +122,8 @@ mod create_legacy_contradiction;
 
 mod create_fixtures;
 
+mod create_failure_ips;
+
 mod create_flow;
 
 mod create_flow_observed;
