@@ -162,10 +162,14 @@ pub(super) struct BodyReadFailure {
 }
 
 impl BodyReadFailure {
-    /// Maps a failed body read to a provider error with the `Request:` prefix.
+    /// Maps a failed body read to a provider error with the `Request:` prefix
+    /// and the response status.
     pub(super) fn into_provider(self) -> ScalewayBackendError {
         ScalewayBackendError::Provider {
-            message: format!("Request: {}", self.detail),
+            message: format!(
+                "Request: status {}: response body unreadable: {}",
+                self.status, self.detail
+            ),
         }
     }
 }

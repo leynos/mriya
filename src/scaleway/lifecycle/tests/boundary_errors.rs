@@ -254,10 +254,25 @@ impl PatchCase {
     reply: ErrorReply::Structured(404, r#"{"type":"denied","message":"no such volume"}"#),
     body: r#"{"type":"denied","message":"no such volume"}"#,
 })]
+#[case::detach_non_json(PatchCase {
+    direction: PatchDirection::Detach,
+    reply: ErrorReply::Text(400, "bad patch"),
+    body: "bad patch",
+})]
+#[case::detach_empty(PatchCase {
+    direction: PatchDirection::Detach,
+    reply: ErrorReply::Empty(400),
+    body: "",
+})]
 #[case::detach_server_error(PatchCase {
     direction: PatchDirection::Detach,
     reply: ErrorReply::Text(500, "boom"),
     body: "boom",
+})]
+#[case::detach_redirect(PatchCase {
+    direction: PatchDirection::Detach,
+    reply: ErrorReply::Text(302, "moved"),
+    body: "moved",
 })]
 #[tokio::test]
 async fn attach_and_detach_keep_status_and_body(

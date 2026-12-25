@@ -43,12 +43,14 @@ fn cache_request() -> InstanceRequest {
 /// Scenario: an attachment PATCH that succeeds, or fails with a client error,
 /// permits cleanup.
 ///
-/// Invariant: a real 4xx PATCH through `finish_created_server` marks the server
-/// for cleanup and `clean_up_after_failed_create` issues the DELETE, while a
-/// 5xx, final 3xx, withheld response or truncated 5xx error body retains the
-/// server and sends no DELETE.
+/// Invariant: the HTTP status decides cleanup, even when the error body cannot
+/// be read. A real 4xx PATCH through `finish_created_server`, readable or
+/// truncated, marks the server for cleanup and `clean_up_after_failed_create`
+/// issues the DELETE, while a 5xx, final 3xx, withheld response or truncated
+/// 5xx error body retains the server and sends no DELETE.
 #[rstest]
 #[case::client_error(Reply::new(409, "conflict"), true)]
+#[case::truncated_client_error(truncated_error(409), true)]
 #[case::server_error(Reply::new(500, "boom"), false)]
 #[case::redirect(Reply::new(302, "moved"), false)]
 #[case::truncated_server_error(truncated_error(503), false)]

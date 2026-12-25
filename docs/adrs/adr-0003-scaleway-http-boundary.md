@@ -109,7 +109,10 @@ to diagnose in production.
 - `patch_instance_volumes` uses `instance_url` and does not read a 2xx body.
   Rejections map to `VolumeAttachmentFailed` or `VolumeDetachFailed` with the
   numeric status and the body or unreadable-body detail; transport failures
-  remain `Provider`. The 400–499 cleanup rule in `boot_capture.rs` is unchanged.
+  remain `Provider`. The 400–499 cleanup rule in `boot_capture.rs` is
+  unchanged, and the numeric HTTP status is the deciding signal even when the
+  error body could not be read: a truncated 4xx still permits cleanup, while a
+  truncated 5xx retains the server.
 - `read_block_volume` uses `block_url`. Transport or body-read failures map
   to `Provider`; non-2xx responses map to `BlockVolumeReadFailed` with the
   common rendering; malformed 2xx responses map to `BlockVolumeReadFailed` with
@@ -125,6 +128,14 @@ to diagnose in production.
   carry the numeric status field and either the readable body text or
   `response body unreadable: {detail}` in their message, and no longer silently
   become an empty message when the body cannot be read.
+- An unreadable 2xx response maps to `Provider` with the `Request:` prefix, the
+  status, and the body-read detail, so the status survives even when the body
+  could not be read. A structured provider failure rendered through
+  `ProviderFailure::into_provider` keeps the status and the type/message pair;
+  its extra diagnostic fields (`resource`, `resource_id`) remain available on
+  `ApiErrorBody` for classification but are not repeated in that rendering,
+  while `InstanceTypeUnavailable` names the requested type and zone without
+  repeating the provider body.
 - A readable create 5xx stays `Rejected` rather than being reclassified as an
   uncertain `Provider` failure. It emits no `AllocationUncertain` event.
   Reclassifying that policy is outside this decision.

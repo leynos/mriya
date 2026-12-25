@@ -8,7 +8,13 @@ use reqwest::Method;
 use rstest::rstest;
 use tokio::net::TcpListener;
 
-use super::super::http::{FailureBody, ProviderFailure, checked_response, join_url};
+use super::super::http::{
+    BodyReadFailure,
+    FailureBody,
+    ProviderFailure,
+    checked_response,
+    join_url,
+};
 use crate::{
     ScalewayConfig,
     scaleway::{ScalewayBackend, ScalewayBackendError, lifecycle::HTTP_TIMEOUT},
@@ -64,6 +70,43 @@ fn structured_failure_renders_as_api_error() {
         ScalewayBackendError::Provider {
             message: String::from("Api: denied - no access (status 403)"),
         }
+    );
+}
+
+/// An unreadable 2xx body keeps its status and the body-read detail.
+#[test]
+fn body_read_failure_names_status_and_detail() {
+    let error = BodyReadFailure {
+        status: 201,
+        detail: String::from("connection reset"),
+    }
+    .into_provider();
+    assert_eq!(
+        error,
+        ScalewayBackendError::Provider {
+            message: String::from(
+                "Request: status 201: response body unreadable: connection reset"
+            ),
+        }
+    );
+}
+
+/// The request builder itself applies the shared deadline and token, so the
+/// per-request timeout does not depend on the client's own timeout.
+#[test]
+fn request_builder_carries_the_shared_deadline_and_token() {
+    let backend = timeout_backend("127.0.0.1:0".parse().expect("loopback address"));
+    let request = backend
+        .request(Method::GET, "http://127.0.0.1:0/")
+        .build()
+        .expect("a valid URL should build a request");
+    assert_eq!(request.timeout(), Some(&HTTP_TIMEOUT));
+    assert_eq!(
+        request
+            .headers()
+            .get("X-Auth-Token")
+            .and_then(|value| value.to_str().ok()),
+        Some("dummy")
     );
 }
 

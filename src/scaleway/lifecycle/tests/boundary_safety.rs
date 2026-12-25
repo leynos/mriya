@@ -72,23 +72,32 @@ async fn a_readable_create_5xx_emits_no_uncertain_event(
 /// uncertainty event.
 ///
 /// Invariant: the workflow stops after the create POST and never emits a
-/// resource-created or uncertain-allocation event.
+/// resource-created or uncertain-allocation event, including for a readable
+/// 5xx response.
 #[rstest]
+#[case::client_error(400, r#"{"type":"denied","message":"bad image"}"#, "status 400: ")]
+#[case::server_error(503, "upstream unavailable", "status 503: upstream unavailable")]
 #[tokio::test]
 async fn a_readable_create_rejection_does_not_emit_a_lifecycle_event(
     backend_fixture: ScalewayBackend,
+    #[case] status: u16,
+    #[case] body: &'static str,
+    #[case] expected_message: &'static str,
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         super::create_flow::catalogue_reply(),
         super::create_flow::image_page(),
         super::create_flow::empty_image_page(),
-        Reply::new(400, r#"{"type":"denied","message":"bad image"}"#),
+        Reply::new(status, body),
     ];
     let (result, _, events) = run_create(backend_fixture, replies, sink).await?;
     assert!(
-        matches!(result, Err(ScalewayBackendError::Rejected { .. })),
-        "expected Rejected, got {result:?}"
+        matches!(
+            result,
+            Err(ScalewayBackendError::Rejected { ref message }) if message.starts_with(expected_message)
+        ),
+        "expected Rejected with {expected_message:?}, got {result:?}"
     );
     assert!(
         events.is_empty(),

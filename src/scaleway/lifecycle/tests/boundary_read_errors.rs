@@ -54,6 +54,7 @@ impl ErrorReply {
     Ok(r#"status 404: {"type":"denied","message":"no such volume"}"#)
 )]
 #[case::non_json(ErrorReply::Text(500, "boom"), Ok("status 500: boom"))]
+#[case::empty(ErrorReply::Empty(404), Ok("status 404: "))]
 #[case::redirect(ErrorReply::Text(302, "moved"), Ok("status 302: moved"))]
 #[case::truncated(
     ErrorReply::Truncated(500),
