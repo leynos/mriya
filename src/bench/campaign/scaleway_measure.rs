@@ -262,10 +262,10 @@ fn probe_stdout_for_measurement(
     truncated: bool,
 ) -> Result<String, super::ports::AttemptFailure> {
     if truncated {
-        return Err(super::ports::AttemptFailure::without_resources(
-            "the pre-workload probe output exceeded the capture limit and was truncated, so the \
-             probe report could not be read",
-        ));
+        return Err(super::ports::AttemptFailure::without_resources(concat!(
+            "the pre-workload probe output exceeded the capture limit and was truncated, ",
+            "so the probe report could not be read",
+        )));
     }
     probe_stdout.ok_or_else(|| {
         super::ports::AttemptFailure::without_resources("the pre-workload probe produced no output")

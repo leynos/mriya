@@ -48,8 +48,10 @@ impl CommandRunner for HookOutputRunner {
 /// run so a complete-output consumer can reject it, and the workload output
 /// stays separate from it.
 #[rstest]
-fn a_truncated_pre_hook_capture_is_reported_on_the_observed_run(fixture: Result<Fixture>) {
-    let workspace = fixture.expect("a fixture");
+fn a_truncated_pre_hook_capture_is_reported_on_the_observed_run(
+    fixture: Result<Fixture>,
+) -> Result<()> {
+    let workspace = fixture?;
     let runner = HookOutputRunner {
         program: workspace.config.ssh_bin.clone(),
         hook_command: String::from("probe"),
@@ -65,20 +67,27 @@ fn a_truncated_pre_hook_capture_is_reported_on_the_observed_run(fixture: Result<
             ..CommandOutput::default()
         },
     };
-    let syncer = Syncer::new(workspace.config.clone(), runner).expect("a syncer");
+    let syncer = Syncer::new(workspace.config.clone(), runner).context("a syncer")?;
     let orchestrator =
         RunOrchestrator::new(ScriptedBackend::default(), syncer).with_pre_workload_command("probe");
 
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let request = request(None).expect("a valid instance request");
+    let runtime = tokio::runtime::Runtime::new().context("a runtime")?;
+    let request = request(None)?;
     let observed = runtime
         .block_on(async {
             orchestrator
                 .execute_observed(&request, &workspace.source, "cargo test")
                 .await
         })
-        .expect("a hook that exits 0 should still complete");
+        .map_err(|error| anyhow::anyhow!("a hook that exits 0 should still complete: {error}"))?;
 
+    assert_observed_capture(&observed);
+    Ok(())
+}
+
+/// Checks the hook capture is marked truncated and kept separate from the
+/// workload output.
+fn assert_observed_capture(observed: &mriya::ObservedRun) {
     assert_eq!(observed.pre_stdout.as_deref(), Some("tail"));
     assert!(
         observed.pre_stdout_truncated,
