@@ -175,6 +175,41 @@ fn the_scan_resolves_ancestor_paths_in_a_child_module(
     );
 }
 
+#[rstest]
+#[case::inline_child_super(
+    "mod child { use super::super::sync::CommandRunner; }",
+    vec!["crate::sync"]
+)]
+#[case::inline_child_grouped(
+    "mod child { use super::super::{sync::CommandRunner}; }",
+    vec!["crate::sync"]
+)]
+#[case::inline_child_inline_path(
+    "mod child { fn run() { let _ = super::super::janitor::process(); } }",
+    vec!["crate::janitor"]
+)]
+#[case::inline_nested_child(
+    "mod outer { mod inner { use super::super::super::scaleway::Backend; } }",
+    vec!["crate::scaleway"]
+)]
+#[case::inline_child_permitted_ancestor(
+    "mod child { use super::super::provenance::Clock; }",
+    vec![]
+)]
+#[case::inline_child_permitted_peer("mod child { use super::helper::Thing; }", vec![])]
+#[case::inline_child_crate_path(
+    "mod child { use crate::cli::Cli; }",
+    vec!["crate::cli"]
+)]
+fn the_scan_resolves_ancestor_paths_in_an_inline_module(
+    #[case] source: &str,
+    #[case] expected: Vec<&str>,
+) {
+    // An inline `mod child { ... }` adds one segment below the file's own
+    // module, so its `super::super` reaches the crate root.
+    assert_eq!(scanner::forbidden_in(source, &["provenance"]), expected);
+}
+
 #[test]
 fn the_test_only_exemption_requires_the_tests_directory() {
     assert!(is_test_only(Utf8Path::new("src/provenance/tests/mod.rs")));

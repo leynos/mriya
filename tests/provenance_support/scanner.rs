@@ -10,10 +10,13 @@
 
 #[path = "scanner/path_resolver.rs"]
 mod path_resolver;
+#[path = "scanner/scopes.rs"]
+mod scopes;
 #[path = "scanner/tokenizer.rs"]
 mod tokenizer;
 
 pub(super) use path_resolver::forbidden_path;
+use scopes::effective_modules;
 use tokenizer::{Token, tokenize};
 
 /// The forbidden adapter modules and the labels this guard reports.
@@ -150,15 +153,19 @@ fn parse_use_group(
     prefix.truncate(base);
 }
 
-/// Returns every path imported by `use` declarations in `tokens`.
-fn imported_paths(tokens: &[Token]) -> Vec<Vec<String>> {
+/// Returns every path imported by `use` declarations in `tokens`, paired with
+/// the index of the `use` token that declares it.
+fn imported_paths(tokens: &[Token]) -> Vec<(usize, Vec<String>)> {
     let mut paths = Vec::new();
     let mut prefix = Vec::new();
     let mut cursor = 0;
     while cursor < tokens.len() {
         if matches!(tokens.get(cursor), Some(Token::Ident(word)) if word == "use") {
+            let declaration = cursor;
             cursor += 1;
-            parse_use_tree(tokens, &mut cursor, &mut prefix, &mut paths);
+            let mut declared = Vec::new();
+            parse_use_tree(tokens, &mut cursor, &mut prefix, &mut declared);
+            paths.extend(declared.into_iter().map(|path| (declaration, path)));
         }
         cursor += 1;
     }
@@ -214,15 +221,16 @@ pub(super) fn forbidden_in(source: &str, module_path: &[&str]) -> Vec<&'static s
         .map(|segment| (*segment).to_owned())
         .collect::<Vec<_>>();
     let tokens = tokenize(source);
+    let modules = effective_modules(&tokens, &module);
     let mut found = imported_paths(&tokens)
         .iter()
-        .filter_map(|path| forbidden_path(path, &module))
+        .filter_map(|(index, path)| forbidden_path(path, modules.get(*index)?))
         .collect::<Vec<_>>();
     found.extend(
         tokens
             .iter()
             .enumerate()
-            .filter_map(|(index, _)| forbidden_at(&tokens, index, &module)),
+            .filter_map(|(index, _)| forbidden_at(&tokens, index, modules.get(index)?)),
     );
     FORBIDDEN
         .iter()
