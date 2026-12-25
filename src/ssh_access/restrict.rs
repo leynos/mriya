@@ -126,12 +126,13 @@ fn restrict_windows_file(path: &std::path::Path) -> Result<(), SshAccessError> {
 /// Returns the current account's security identifier for `icacls`.
 ///
 /// A SID is pure ASCII (`S-1-5-21-...`), so resolving it avoids the code-page
-/// ambiguity of a localised account name such as `DESKTOP\jörg` that
-/// `from_utf8_lossy` could corrupt into a different, unresolvable grant.
+/// ambiguity of an account name written in another language such as
+/// `DESKTOP\jörg` that `from_utf8_lossy` could corrupt into a different,
+/// unresolvable grant.
 #[cfg(windows)]
 fn current_sid() -> Result<String, String> {
     let output = std::process::Command::new("whoami")
-        .args(["/user", "/fo", "csv", "/nh"])
+        .args(["/user", "/format", "csv", "/nh"])
         .output()
         .map_err(|err| format!("whoami could not start: {err}"))?;
     if !output.status.success() {
