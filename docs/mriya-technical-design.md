@@ -678,11 +678,14 @@ sequenceDiagram
   live owner is never migrated. Hidden backup and staging artefacts left by an
   interrupted rename-aside publication are still listed as the logical journal,
   and the next claim promotes the staged barrier or restores the backup before
-  replay. An older recovery already inside cleanup cannot be stopped by the
-  barrier, so the user guide documents the operator quiescence procedure
-  required before a mixed-version recovery and on hosts without atomic
-  exchange. The live inventory scenarios compare provider listings around a run
-  but have no recorded executed result.
+  replay. Obsolete artefacts are renamed to a retired name that listing and
+  repair ignore before deletion, and settlement retires them before removing
+  the logical journal, so a failed deletion cannot restore an old record. An
+  older recovery already inside cleanup cannot be stopped by the barrier, so
+  the user guide documents the operator quiescence procedure required before a
+  mixed-version recovery and on hosts without atomic exchange. The live
+  inventory scenarios compare provider listings around a run but have no
+  recorded executed result.
 - **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
   shared by run and init. `RunError::Mount { message, source }` reports a mount
   invocation failure, and `RunError::Teardown { completed, source, warnings }`

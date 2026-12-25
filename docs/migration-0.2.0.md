@@ -299,10 +299,13 @@ exit, and on a platform or filesystem without atomic exchange keep older
 recoveries stopped throughout. If the fallback publication is interrupted
 between renaming the old file aside and moving the barrier into place, the next
 journal listing still reports the logical journal, and the next recovery
-promotes the staged barrier or restores the backup before replaying. A current
-recovery also verifies the legacy fence before cleanup; if it reports a missing
-or replaced fence, or refuses a legacy or malformed claim file, confirm no
-older or current recovery is running, remove the named file, and retry.
+promotes the staged barrier or restores the backup before replaying. Leftover
+backup and staging artefacts are renamed to a retired name that listings and
+repair ignore before deletion, and settlement retires them before removing the
+logical journal, so a failed deletion cannot restore an old record later. A
+current recovery also verifies the legacy fence before cleanup; if it reports a
+missing or replaced fence, or refuses a legacy or malformed claim file, confirm
+no older or current recovery is running, remove the named file, and retry.
 
 Cancellation uses the same path: `SIGINT` (Ctrl+C) and `SIGTERM` run
 ownership-aware cleanup and exit with status 130 or 143. A second signal stops

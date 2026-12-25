@@ -172,7 +172,8 @@ cleanup or a later recovery either finds and deletes it or keeps the journal. A
 current recovery writes a migration barrier around a replayed version-1 journal
 so an older build cannot rewrite or replay it beside the new claim; an
 interrupted fallback publication is discovered and repaired by the next
-recovery, and the user guide documents the operator quiescence procedure
+recovery, obsolete backup and staging artefacts are retired out of discovery
+before deletion, and the user guide documents the operator quiescence procedure
 required during a mixed-version upgrade. Cleanup powers the guest off, detaches
 preserved volumes, deletes owned servers, volumes, and addresses through the
 API that owns each one, and confirms every absence with an identity-checked

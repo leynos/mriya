@@ -1255,7 +1255,11 @@ those steps, the logical path is absent, with a hidden backup file and a hidden
 staging directory left beside it. A later journal listing reports the logical
 journal again, and the next `mriya recover` promotes the staged barrier or
 restores the backup before replaying, so the journal's recorded resources are
-not hidden.
+not hidden. Once a barrier or original journal is in place, any leftover backup
+or staging directory is obsolete: recovery renames it to a hidden retired name
+that listings and repair ignore, then removes it. Settlement retires these
+artefacts before removing the logical journal, so a failed deletion cannot
+leave an old record that a later recovery would restore and replay.
 
 An older recovery that had already begun cleanup before the barrier was
 published cannot be stopped by that barrier. Before running a current recovery

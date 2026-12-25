@@ -15,6 +15,7 @@ mod journal;
 mod journal_failures;
 mod journal_properties;
 mod journal_recovery;
+mod obsolete_migration;
 mod owners;
 mod schema;
 mod schema_unaccounted;

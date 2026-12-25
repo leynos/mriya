@@ -20,7 +20,7 @@ use cap_std::{
     fs_utf8::{Dir, OpenOptions},
 };
 
-use super::migration::{backup_name, staging_name};
+use super::migration::{backup_name, retire_backup, retire_for_journal, staging_name};
 
 /// File name holding the migrated record inside its barrier directory.
 const RECORD_FILE_NAME: &str = "record.json";
@@ -230,7 +230,7 @@ pub(super) fn fallback_complete(
     let journal_name = file_name(journal_path).map_err(io::Error::other)?;
     match dir.rename(staging, dir, journal_name) {
         Ok(()) => {
-            drop(dir.remove_file(backup));
+            retire_backup(dir, journal_name, backup)?;
             sync_dir(dir)
         }
         Err(error) => {
@@ -269,12 +269,26 @@ pub(super) fn remove_record(path: &Utf8Path) -> Result<(), super::JournalError> 
     } else {
         path.to_path_buf()
     };
+    retire_obsolete_artefacts(path)?;
     remove_file_if_present(&record)?;
     if migrated {
         remove_dir_if_present(path)?;
         sync_parent(path)?;
     }
     Ok(())
+}
+
+/// Retires leftover fallback artefacts before the logical journal is removed.
+///
+/// A discoverable backup would otherwise be listed as this journal after its
+/// record is gone, and the next claim could restore the old record. A missing
+/// parent directory has no artefacts to retire.
+fn retire_obsolete_artefacts(path: &Utf8Path) -> Result<(), super::JournalError> {
+    let Some(dir) = open_parent_if_present(path)? else {
+        return Ok(());
+    };
+    let name = file_name(path)?;
+    retire_for_journal(&dir, name).map_err(|error| super::JournalError::io(path, &error))
 }
 
 /// Removes one file, treating absence as success.
