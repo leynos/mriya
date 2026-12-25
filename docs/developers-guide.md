@@ -295,7 +295,10 @@ filtering cases.
 `status {status}: response body unreadable: {detail}`; generic callers map it to
 `Provider` (structured bodies as `Api: {type} - {message} (status {status})`),
 while create maps to `Rejected`, `InstanceTypeUnavailable` or `Provider`, Block
-Storage reads to `BlockVolumeReadFailed`, and the PATCH helpers to
+Storage reads to `BlockVolumeReadFailed`, volume creation to
+`VolumeCreateFailed` for a readable rejection or `Provider` with an
+`AllocationUncertain` lifecycle event when the body is unreadable or cannot be
+decoded, user-data upload to `UserDataFailed`, and the PATCH helpers to
 `VolumeAttachmentFailed` or `VolumeDetachFailed` with the numeric status.
 Unreadable 2xx bodies map to `Provider` with
 `Request: status {status}: response body unreadable: {detail}`. See
