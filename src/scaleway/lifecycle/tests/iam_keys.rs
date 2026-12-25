@@ -4,7 +4,7 @@
 //! provider would have received (method, path, query and token), and
 //! classifies the result. Failures must never produce `Empty`.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rstest::rstest;
 
 use super::{
@@ -50,36 +50,63 @@ async fn status(
     backend: ScalewayBackend,
     replies: Vec<Reply>,
 ) -> Result<(ProjectKeyStatus, Vec<String>)> {
-    let (result, requests) = with_stub(backend, replies, async |backend| {
-        Ok(backend.project_key_status().await)
+    let (result, requests) = with_stub(backend, replies, async |stub_backend| {
+        Ok(stub_backend.project_key_status().await)
     })
     .await?;
     let status = result?;
     Ok((status, requests))
 }
 
+/// Returns the captured request at `index`, or an error when it was not made.
+fn request_at(requests: &[String], index: usize) -> Result<&str> {
+    requests
+        .get(index)
+        .map(String::as_str)
+        .with_context(|| format!("request {index} should be captured"))
+}
+
 /// Asserts a captured request targets the IAM SSH-key listing with the
 /// documented query and token.
 fn assert_iam_listing_request(request: &str, page: u32) -> Result<()> {
-    assert!(
+    ensure!(
         request.starts_with("GET /iam/v1alpha1/ssh-keys?"),
         "unexpected request line: {request}"
     );
     let url = request_url(request)?;
-    assert_eq!(url.path(), "/iam/v1alpha1/ssh-keys");
-    let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
-    assert_eq!(query.get("project_id").map(|v| v.as_ref()), Some("proj"));
-    assert_eq!(query.get("disabled").map(|v| v.as_ref()), Some("false"));
-    assert_eq!(query.get("page_size").map(|v| v.as_ref()), Some("100"));
-    let expected_page = page.to_string();
-    assert_eq!(
-        query.get("page").map(|v| v.as_ref()),
-        Some(expected_page.as_str()),
-        "page query"
+    ensure!(
+        url.path() == "/iam/v1alpha1/ssh-keys",
+        "unexpected path: {}",
+        url.path()
     );
-    assert_eq!(
-        CapturedRequest(request).header(RequestHeader::AuthToken),
-        Some("dummy")
+    let query: std::collections::HashMap<String, String> = url
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    ensure!(
+        query.get("project_id").map(String::as_str) == Some("proj"),
+        "project_id query: {:?}",
+        query.get("project_id")
+    );
+    ensure!(
+        query.get("disabled").map(String::as_str) == Some("false"),
+        "disabled query: {:?}",
+        query.get("disabled")
+    );
+    ensure!(
+        query.get("page_size").map(String::as_str) == Some("100"),
+        "page_size query: {:?}",
+        query.get("page_size")
+    );
+    let expected_page = page.to_string();
+    ensure!(
+        query.get("page").map(String::as_str) == Some(expected_page.as_str()),
+        "page query: {:?}",
+        query.get("page")
+    );
+    ensure!(
+        CapturedRequest(request).header(RequestHeader::AuthToken) == Some("dummy"),
+        "auth token header missing"
     );
     Ok(())
 }
@@ -91,7 +118,7 @@ async fn one_enabled_key_is_present(backend_fixture: ScalewayBackend) -> Result<
     let (status, requests) = status(backend_fixture, vec![enabled_page(1, 1)]).await?;
 
     assert_eq!(status, ProjectKeyStatus::Present { count: 1 });
-    assert_iam_listing_request(&requests[0], 1)?;
+    assert_iam_listing_request(request_at(&requests, 0)?, 1)?;
     Ok(())
 }
 
@@ -102,7 +129,7 @@ async fn disabled_only_keys_are_empty(backend_fixture: ScalewayBackend) -> Resul
     let (status, requests) = status(backend_fixture, vec![disabled_page(2, 2)]).await?;
 
     assert_eq!(status, ProjectKeyStatus::Empty);
-    assert_iam_listing_request(&requests[0], 1)?;
+    assert_iam_listing_request(request_at(&requests, 0)?, 1)?;
     Ok(())
 }
 
@@ -146,8 +173,8 @@ async fn two_pages_are_followed_to_the_total(backend_fixture: ScalewayBackend) -
         "the enabled key on page 2 must be found"
     );
     assert_eq!(requests.len(), 2, "two pages must be requested");
-    assert_iam_listing_request(&requests[0], 1)?;
-    assert_iam_listing_request(&requests[1], 2)?;
+    assert_iam_listing_request(request_at(&requests, 0)?, 1)?;
+    assert_iam_listing_request(request_at(&requests, 1)?, 2)?;
     Ok(())
 }
 
@@ -171,7 +198,7 @@ async fn a_forbidden_listing_is_unknown_naming_the_permission_set(
     assert!(reason.contains("permissions_denied"), "{reason}");
     assert!(reason.contains("insufficient permissions"), "{reason}");
     assert!(!reason.contains("no project keys"), "{reason}");
-    assert_iam_listing_request(&requests[0], 1)?;
+    assert_iam_listing_request(request_at(&requests, 0)?, 1)?;
     Ok(())
 }
 

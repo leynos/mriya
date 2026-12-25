@@ -36,6 +36,11 @@ use rstest_bdd_macros::{given, scenario, then, when};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
+#[path = "common/scaleway_live.rs"]
+mod scaleway_live;
+
+use scaleway_live::{Gated, scaleway_integration_enabled};
+
 static RUNTIME: LazyLock<Result<Runtime, std::io::Error>> = LazyLock::new(Runtime::new);
 
 /// Script that isolates the SSH client from the developer's environment.
@@ -48,44 +53,6 @@ const ISOLATED_SSH_WRAPPER: &str = concat!(
     "#!/bin/sh\n",
     "exec env -u SSH_AUTH_SOCK ssh -F /dev/null \"$@\"\n",
 );
-
-/// Reports whether the live Scaleway suite was opted into.
-fn scaleway_integration_enabled() -> bool {
-    let enabled = DefaultEnv
-        .raw("MRIYA_RUN_SCALEWAY_TESTS")
-        .unwrap_or_default();
-    matches!(
-        enabled.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes"
-    )
-}
-
-/// A live-test dependency that is either ready or unavailable for a reason.
-///
-/// rstest-bdd unwraps `Result` fixtures in the scenario prelude, so live
-/// dependencies that are merely switched off travel in this wrapper and the
-/// steps decide whether to skip.
-#[derive(Clone)]
-enum Gated<T> {
-    Ready(T),
-    Unavailable(String),
-}
-
-impl<T> Gated<T> {
-    /// Returns the dependency, or skips the running scenario with the reason.
-    fn ready_or_skip(self) -> T {
-        match self {
-            Self::Ready(value) => value,
-            Self::Unavailable(reason) => skip!("{}", reason),
-        }
-    }
-}
-
-impl<T> From<Result<T, String>> for Gated<T> {
-    fn from(result: Result<T, String>) -> Self {
-        result.map_or_else(Self::Unavailable, Self::Ready)
-    }
-}
 
 /// Everything one live run needs, prepared once per scenario.
 #[derive(Clone)]
@@ -181,7 +148,7 @@ enum LiveStepError {
 }
 
 /// Maps a run error to a live step error, promoting `permissions_denied`.
-fn map_run_error<BackendError>(error: mriya::RunError<BackendError>) -> LiveStepError
+fn map_run_error<BackendError>(error: &mriya::RunError<BackendError>) -> LiveStepError
 where
     BackendError: std::fmt::Display + std::error::Error + 'static,
 {
@@ -191,6 +158,68 @@ where
     } else {
         LiveStepError::Run(message)
     }
+}
+
+/// Closes prepared access after a failure, keeping any cleanup error visible.
+fn close_with_error(prepared: PreparedAccess, error: LiveStepError) -> LiveStepError {
+    match prepared.close() {
+        Ok(()) => error,
+        Err(close_error) => {
+            LiveStepError::Run(format!("{error}; cleanup also failed: {close_error}"))
+        }
+    }
+}
+
+/// The prepared ephemeral access and both syncers the scenario needs.
+struct PreparedScenario {
+    /// Ephemeral key guard that removes the key when closed.
+    prepared: PreparedAccess,
+    /// Syncer configured for the recommended `ubuntu` user.
+    ubuntu_syncer: Syncer<ProcessCommandRunner>,
+    /// Syncer configured for the `root` user, sharing the generated key.
+    root_syncer: Syncer<ProcessCommandRunner>,
+    /// Private key path, used to confirm cleanup after teardown.
+    key_path: Utf8PathBuf,
+}
+
+/// Prepares the ephemeral key, the syncers, and confirms `IdentitiesOnly`.
+fn prepare_scenario(live: &LiveContext) -> Result<PreparedScenario, LiveStepError> {
+    let prepared = mriya::ssh_access::prepare(&live.sync_config)
+        .map_err(|err| LiveStepError::Run(format!("SSH access preparation failed: {err}")))?;
+    if !prepared.config().ssh_identities_only {
+        return Err(close_with_error(
+            prepared,
+            LiveStepError::Run(String::from(
+                "ephemeral preparation did not enable IdentitiesOnly",
+            )),
+        ));
+    }
+    let Some(key_path) = prepared.key().map(|key| key.private_key_path().clone()) else {
+        return Err(close_with_error(
+            prepared,
+            LiveStepError::Run(String::from("ephemeral preparation returned no key")),
+        ));
+    };
+    let ubuntu_syncer = match Syncer::from_prepared(prepared.config().clone(), ProcessCommandRunner)
+    {
+        Ok(syncer) => syncer,
+        Err(error) => {
+            return Err(close_with_error(
+                prepared,
+                LiveStepError::Run(format!("syncer init failed: {error}")),
+            ));
+        }
+    };
+    let root_syncer = match root_syncer(&prepared) {
+        Ok(syncer) => syncer,
+        Err(error) => return Err(close_with_error(prepared, error)),
+    };
+    Ok(PreparedScenario {
+        prepared,
+        ubuntu_syncer,
+        root_syncer,
+        key_path,
+    })
 }
 
 /// Builds the syncer used for the `root` probe from the prepared key.
@@ -243,53 +272,27 @@ async fn run_ephemeral_async(live: &LiveContext) -> Result<EphemeralOutcome, Liv
             LiveStepError::Run(format!("source path is not UTF-8: {}", path.display()))
         })?;
 
-    let prepared = mriya::ssh_access::prepare(&live.sync_config)
-        .map_err(|err| LiveStepError::Run(format!("SSH access preparation failed: {err}")))?;
-    if !prepared.config().ssh_identities_only {
-        let _ = prepared.close();
-        return Err(LiveStepError::Run(String::from(
-            "ephemeral preparation did not enable IdentitiesOnly",
-        )));
-    }
-    let Some(key_path) = prepared.key().map(|key| key.private_key_path().clone()) else {
-        let _ = prepared.close();
-        return Err(LiveStepError::Run(String::from(
-            "ephemeral preparation returned no key",
-        )));
-    };
+    let PreparedScenario {
+        prepared,
+        ubuntu_syncer,
+        root_syncer,
+        key_path,
+    } = prepare_scenario(live)?;
     if let Err(error) = prepared.apply_run_user_data(&mut request) {
-        let _ = prepared.close();
-        return Err(LiveStepError::Run(format!(
-            "user-data composition failed: {error}"
-        )));
+        return Err(close_with_error(
+            prepared,
+            LiveStepError::Run(format!("user-data composition failed: {error}")),
+        ));
     }
-
-    let syncer = match Syncer::from_prepared(prepared.config().clone(), ProcessCommandRunner) {
-        Ok(syncer) => syncer,
-        Err(error) => {
-            let _ = prepared.close();
-            return Err(LiveStepError::Run(format!("syncer init failed: {error}")));
-        }
-    };
-    let root_syncer = match root_syncer(&prepared) {
-        Ok(syncer) => syncer,
-        Err(error) => {
-            let _ = prepared.close();
-            return Err(error);
-        }
-    };
 
     let orchestrator: RunOrchestrator<ScalewayBackend, ProcessCommandRunner> =
-        RunOrchestrator::new(live.backend.clone(), syncer);
+        RunOrchestrator::new(live.backend.clone(), ubuntu_syncer);
     let phases = orchestrator
         .execute_phases(&request, &source, "whoami")
         .await;
     let (handle, observed) = match phases {
         Ok(value) => value,
-        Err(error) => {
-            let _ = prepared.close();
-            return Err(map_run_error(error));
-        }
+        Err(error) => return Err(close_with_error(prepared, map_run_error(&error))),
     };
 
     let root_result = match live.backend.wait_for_ready(&handle).await {

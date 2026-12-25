@@ -6,6 +6,8 @@
 //! before the orchestrator is invoked, which is where a key-generation or
 //! user-data composition failure stops the run in production.
 
+use std::fmt::Write as _;
+
 use mriya::{
     ProjectKeyStatus,
     RunOrchestrator,
@@ -59,12 +61,12 @@ pub(super) fn assert_exact_failure(
     let Some(RunResult::Failure(failure)) = &run_context.outcome else {
         return Err(StepError::Assertion(String::from("missing failure")));
     };
-    let expected = expected.to_string();
-    if failure.kind == RunFailureKind::SshAccess && failure.message == expected {
+    let expected_message = expected.to_string();
+    if failure.kind == RunFailureKind::SshAccess && failure.message == expected_message {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(
-            "expected `{expected}`, got {:?}: {}",
+            "expected `{expected_message}`, got {:?}: {}",
             failure.kind, failure.message
         )))
     }
@@ -174,11 +176,15 @@ fn prepare_cli_sequence(
         .key()
         .map(|key| key.private_key_path().to_path_buf());
     if let Err(error) = prepared.apply_run_user_data(&mut run_context.request) {
-        let _ = prepared.close();
+        prepared
+            .close()
+            .expect("prepared access cleanup should succeed");
         record_access_failure(&mut run_context, &error);
         return Ok(Ok(run_context));
     }
-    let _ = prepared.close();
+    prepared
+        .close()
+        .expect("prepared access cleanup should succeed");
     Ok(Ok(run_context))
 }
 
@@ -203,7 +209,9 @@ fn orchestrate_prepared(
         .key()
         .map(|key| key.private_key_path().to_path_buf());
     if let Err(error) = prepared.apply_run_user_data(&mut run_context.request) {
-        let _ = prepared.close();
+        prepared
+            .close()
+            .expect("prepared access cleanup should succeed");
         record_access_failure(&mut run_context, &error);
         return Ok(Ok(run_context));
     }
@@ -243,7 +251,8 @@ fn orchestrate_prepared(
         Err(err) => {
             let mut message = err.to_string();
             if let Err(error) = close_result {
-                message.push_str(&format!("; cleanup warning: {error}"));
+                write!(message, "; cleanup warning: {error}")
+                    .map_err(|write_err| StepError::Assertion(write_err.to_string()))?;
             }
             RunResult::Failure(RunFailure {
                 kind: run_failure_kind(&err),

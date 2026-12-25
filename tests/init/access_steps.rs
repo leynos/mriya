@@ -53,15 +53,15 @@ fn assert_exact_failure(
     let init_context = init_context_result
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let expected = expected.to_string();
+    let expected_message = expected.to_string();
     match &init_context.outcome {
         Some(InitResult::Failure(InitFailure { kind, message }))
-            if *kind == InitFailureKind::SshAccess && *message == expected =>
+            if *kind == InitFailureKind::SshAccess && *message == expected_message =>
         {
             Ok(())
         }
         other => Err(StepError::Assertion(format!(
-            "expected `{expected}`, got {other:?}"
+            "expected `{expected_message}`, got {other:?}"
         ))),
     }
 }
@@ -156,12 +156,16 @@ fn prepare_cli_sequence(
     match prepared.helper_user_data() {
         Ok(helper) => init_context.request.helper_user_data = helper,
         Err(error) => {
-            let _ = prepared.close();
+            prepared
+                .close()
+                .expect("prepared access cleanup should succeed");
             record_access_failure(&mut init_context, &error);
             return Ok(Ok(init_context));
         }
     }
-    let _ = prepared.close();
+    prepared
+        .close()
+        .expect("prepared access cleanup should succeed");
     Ok(Ok(init_context))
 }
 
@@ -185,7 +189,9 @@ fn prepare_with_access(
     match prepared.helper_user_data() {
         Ok(helper) => init_context.request.helper_user_data = helper,
         Err(error) => {
-            let _ = prepared.close();
+            prepared
+                .close()
+                .expect("prepared access cleanup should succeed");
             record_access_failure(&mut init_context, &error);
             return Ok(Ok(init_context));
         }
@@ -194,7 +200,9 @@ fn prepare_with_access(
         .map_err(super::test_helpers::InitTestError::from)
         .map_err(StepError::from)?;
     let result = execute_init(init_context, syncer)?;
-    let _ = prepared.close();
+    prepared
+        .close()
+        .expect("prepared access cleanup should succeed");
     Ok(result)
 }
 
@@ -218,9 +226,10 @@ fn unconfirmed_listing_refusal(init_context_result: &InitContextResult) -> Resul
 
 #[then("the init error is exactly the missing-identity refusal")]
 fn missing_identity_refusal(init_context_result: &InitContextResult) -> Result<(), StepError> {
-    let message = std::fs::metadata(MISSING_IDENTITY_PATH)
-        .expect_err("the fixture path must not exist")
-        .to_string();
+    let message =
+        cap_std::fs::File::open_ambient(MISSING_IDENTITY_PATH, cap_std::ambient_authority())
+            .expect_err("the fixture path must not exist")
+            .to_string();
     assert_exact_failure(
         init_context_result,
         &SshAccessError::IdentityFile {

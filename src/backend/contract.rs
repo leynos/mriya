@@ -3,7 +3,7 @@
 //! The future alias keeps the object-safe trait signature short, and
 //! [`ProjectKeyStatus`] is the three-state answer the pre-allocation SSH
 //! access gate asks a backend for. Keeping them in their own module keeps
-//! `backend.rs` within the repository's file-size budget.
+//! `backend/mod.rs` within the repository's file-size budget.
 
 use std::{future::Future, pin::Pin};
 

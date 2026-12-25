@@ -139,8 +139,17 @@ impl ScalewayBackend {
 async fn classify_http_failure(status: u16, response: Response) -> SshKeyListError {
     let body = response.text().await.unwrap_or_default();
     let message = provider_message(&body);
-    let is_forbidden = status == 401 || status == 403 || body.contains("permissions_denied");
-    if is_forbidden {
+    classify_status(status, &body, message)
+}
+
+/// Returns whether `status` or the response body signals a permission refusal.
+fn is_forbidden_response(status: u16, body: &str) -> bool {
+    matches!(status, 401 | 403) || body.contains("permissions_denied")
+}
+
+/// Maps a status and body to the matching listing error.
+fn classify_status(status: u16, body: &str, message: String) -> SshKeyListError {
+    if is_forbidden_response(status, body) {
         SshKeyListError::Forbidden { status, message }
     } else {
         SshKeyListError::Unavailable {
@@ -198,14 +207,7 @@ mod tests {
     /// Classifies a status and body the way `classify_http_failure` does,
     /// without needing a live HTTP response.
     fn classify_status_for_test(status: u16, body: &str) -> SshKeyListError {
-        let message = provider_message(body);
-        if status == 401 || status == 403 || body.contains("permissions_denied") {
-            SshKeyListError::Forbidden { status, message }
-        } else {
-            SshKeyListError::Unavailable {
-                message: format!("HTTP {status}: {message}"),
-            }
-        }
+        classify_status(status, body, provider_message(body))
     }
 
     /// A provider error envelope keeps its type and message.

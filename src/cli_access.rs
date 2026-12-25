@@ -47,4 +47,4 @@ pub(crate) fn close_access(prepared: PreparedAccess, stderr: &mut impl Write) {
 }
 
 /// Returns the production environment used for identity expansion.
-pub(crate) fn default_env() -> DefaultEnv { DefaultEnv }
+pub(crate) const fn default_env() -> DefaultEnv { DefaultEnv }

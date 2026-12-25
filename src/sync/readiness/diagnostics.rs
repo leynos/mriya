@@ -44,11 +44,18 @@ impl fmt::Display for ProbeFailureKind {
 /// # Examples
 ///
 /// ```
-/// use mriya::sync::readiness::ProbeFailureKind;
+/// use mriya::sync::{ProbeFailureKind, classify_probe};
 ///
 /// let refusal = "Permission denied (publickey).\r\n";
-/// // The classifier is used internally by the readiness gate.
-/// # let _ = (ProbeFailureKind::PermissionDenied, refusal);
+/// assert_eq!(
+///     classify_probe(Some(255), refusal),
+///     ProbeFailureKind::PermissionDenied
+/// );
+/// assert_eq!(
+///     classify_probe(Some(255), "Connection refused"),
+///     ProbeFailureKind::Connection
+/// );
+/// assert_eq!(classify_probe(Some(1), ""), ProbeFailureKind::Other);
 /// ```
 #[must_use]
 pub fn classify_probe(status: Option<i32>, stderr: &str) -> ProbeFailureKind {
@@ -257,8 +264,7 @@ impl ReadinessOutcome {
         let last_stderr_line = self
             .last_probe
             .as_ref()
-            .map(ProbeFailure::last_stderr_line)
-            .unwrap_or_default();
+            .map_or_else(String::new, ProbeFailure::last_stderr_line);
         let kind = self
             .last_probe
             .as_ref()

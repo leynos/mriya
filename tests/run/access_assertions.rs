@@ -51,9 +51,10 @@ fn unconfirmed_listing_refusal(run_context_result: &RunContextResult) -> Result<
 
 #[then("the run error is exactly the missing-identity refusal")]
 fn missing_identity_refusal(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let message = std::fs::metadata(MISSING_IDENTITY_PATH)
-        .expect_err("the fixture path must not exist")
-        .to_string();
+    let message =
+        cap_std::fs::File::open_ambient(MISSING_IDENTITY_PATH, cap_std::ambient_authority())
+            .expect_err("the fixture path must not exist")
+            .to_string();
     assert_exact_failure(
         run_context_result,
         &SshAccessError::IdentityFile {
@@ -199,6 +200,14 @@ fn created_request_carries_script(run_context_result: &RunContextResult) -> Resu
     }
 }
 
+/// Returns whether `user_data` is multipart user-data with the key script and
+/// the cloud-config payload.
+fn is_composed_multipart(user_data: &str) -> bool {
+    user_data.starts_with("Content-Type: multipart/mixed; boundary=")
+        && user_data.contains("00-mriya-key.sh")
+        && user_data.contains("packages:\n  - jq")
+}
+
 #[then("the created instance request carries composed multipart user-data")]
 fn created_request_carries_multipart(
     run_context_result: &RunContextResult,
@@ -212,10 +221,7 @@ fn created_request_carries_multipart(
         .cloud_init_user_data
         .as_deref()
         .ok_or_else(|| StepError::Assertion(String::from("expected composed user-data")))?;
-    if user_data.starts_with("Content-Type: multipart/mixed; boundary=")
-        && user_data.contains("00-mriya-key.sh")
-        && user_data.contains("packages:\n  - jq")
-    {
+    if is_composed_multipart(user_data) {
         Ok(())
     } else {
         Err(StepError::Assertion(format!(

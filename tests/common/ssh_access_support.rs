@@ -94,7 +94,9 @@ pub fn prepare_cli_access(
         EphemeralKey::generate(comment)
     })?;
     if let Err(error) = mriya::ssh_access::check_identity_file(config, &env) {
-        let _ = prepared.close();
+        prepared
+            .close()
+            .expect("prepared access cleanup should succeed");
         return Err(error);
     }
     Ok(prepared)

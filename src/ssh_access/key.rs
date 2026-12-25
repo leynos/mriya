@@ -173,22 +173,44 @@ impl fmt::Debug for EphemeralKey {
 
 /// Creates a temporary directory only the current user can enter.
 ///
+/// `tempfile` creates temporary directories with the process default mode, so
+/// the mode is narrowed to `0700` before the directory is returned. The
+/// directory is still empty at that point: the private key is written only
+/// after this function succeeds, so the key never exists in a wider directory.
+///
 /// # Errors
 ///
 /// Returns [`SshAccessError::TempDirectory`] when the directory cannot be
-/// created.
+/// created or its permissions cannot be restricted.
 fn create_private_directory() -> Result<TempDir, SshAccessError> {
     let mut builder = tempfile::Builder::new();
     builder.prefix("mriya-ssh-key-");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        builder.permissions(std::fs::Permissions::from_mode(DIRECTORY_MODE));
-    }
-    builder
+    let directory = builder
         .tempdir()
         .map_err(|err| SshAccessError::TempDirectory {
             message: err.to_string(),
+        })?;
+    #[cfg(unix)]
+    restrict_directory_permissions(&directory)?;
+    Ok(directory)
+}
+
+/// Narrows `directory` to owner-only access.
+///
+/// # Errors
+///
+/// Returns [`SshAccessError::TempDirectory`] when the directory cannot be
+/// opened or its mode updated.
+#[cfg(unix)]
+fn restrict_directory_permissions(directory: &TempDir) -> Result<(), SshAccessError> {
+    let cap_dir = cap_std::fs::Dir::open_ambient_dir(directory.path(), ambient_authority())
+        .map_err(|err| SshAccessError::TempDirectory {
+            message: err.to_string(),
+        })?;
+    cap_dir
+        .set_permissions(".", Permissions::from_mode(DIRECTORY_MODE))
+        .map_err(|err| SshAccessError::TempDirectory {
+            message: format!("cannot restrict directory permissions: {err}"),
         })
 }
 
@@ -233,8 +255,6 @@ fn write_private_key(root: &Utf8PathBuf, contents: &[u8]) -> Result<(), SshAcces
 mod tests {
     //! Unit tests for the ephemeral key guard.
 
-    use std::io::Read as _;
-
     use ssh_key::AuthorizedKeys;
 
     use super::*;
@@ -243,15 +263,22 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_private_key_and_directory_have_owner_only_modes() {
-        use std::os::unix::fs::PermissionsExt as _;
+        use cap_std::fs::PermissionsExt as _;
 
         let key = EphemeralKey::generate("mriya-ephemeral-test").expect("key generation succeeds");
-        let file_mode = std::fs::metadata(key.private_key_path())
+        let parent = key
+            .private_key_path()
+            .parent()
+            .expect("private key has a parent");
+        let dir = Dir::open_ambient_dir(parent, ambient_authority()).expect("open key directory");
+        let file_mode = dir
+            .metadata(PRIVATE_KEY_FILE)
             .expect("private key metadata")
             .permissions()
             .mode()
             & 0o777;
-        let dir_mode = std::fs::metadata(key.private_key_path().parent().expect("parent"))
+        let dir_mode = dir
+            .dir_metadata()
             .expect("directory metadata")
             .permissions()
             .mode()
@@ -321,10 +348,13 @@ mod tests {
     #[test]
     fn the_private_key_file_matches_the_authorized_key() {
         let key = EphemeralKey::generate("mriya-ephemeral-test").expect("key generation succeeds");
-        let mut pem = String::new();
-        std::fs::File::open(key.private_key_path())
-            .expect("private key opens")
-            .read_to_string(&mut pem)
+        let parent = key
+            .private_key_path()
+            .parent()
+            .expect("private key has a parent");
+        let dir = Dir::open_ambient_dir(parent, ambient_authority()).expect("open key directory");
+        let pem = dir
+            .read_to_string(PRIVATE_KEY_FILE)
             .expect("private key reads");
 
         let private = PrivateKey::from_openssh(pem.as_bytes()).expect("private key parses");

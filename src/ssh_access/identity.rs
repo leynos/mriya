@@ -127,9 +127,11 @@ mod tests {
     #[test]
     fn a_readable_file_is_accepted() {
         let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join("id_ed25519");
-        std::fs::write(&path, "key").expect("fixture write");
-        let config = config_with_identity(Some(path.to_string_lossy().into_owned()));
+        let root = camino::Utf8Path::from_path(temp.path()).expect("utf8 temp path");
+        let dir = Dir::open_ambient_dir(root, ambient_authority()).expect("open temp dir");
+        dir.write("id_ed25519", "key").expect("fixture write");
+        let path = root.join("id_ed25519");
+        let config = config_with_identity(Some(path.into_string()));
 
         check_identity_file(&config, &mock_env(&[])).expect("a readable file must pass");
     }

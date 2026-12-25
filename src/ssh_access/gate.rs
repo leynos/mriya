@@ -106,7 +106,9 @@ mod tests {
     use super::*;
 
     /// A future returning a fixed status.
-    async fn fixed(status: ProjectKeyStatus) -> Result<ProjectKeyStatus, String> { Ok(status) }
+    fn fixed(status: ProjectKeyStatus) -> std::future::Ready<Result<ProjectKeyStatus, String>> {
+        std::future::ready(Ok(status))
+    }
 
     /// `project-key` with an enabled key passes.
     #[tokio::test]
