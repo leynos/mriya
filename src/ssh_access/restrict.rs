@@ -125,14 +125,14 @@ fn restrict_windows_file(path: &std::path::Path) -> Result<(), SshAccessError> {
 
 /// Returns the current account's security identifier for `icacls`.
 ///
-/// A SID is pure ASCII (`S-1-5-21-...`), so resolving it avoids the code-page
-/// ambiguity of an account name written in another language such as
-/// `DESKTOP\jörg` that `from_utf8_lossy` could corrupt into a different,
-/// unresolvable grant.
+/// A SID is pure ASCII (`S-1-5-21-...`), so the SID is scanned directly from
+/// the raw bytes of `whoami /user` rather than decoding the whole line; an
+/// account name in another language can use a non-UTF-8 code page and must not
+/// prevent the grant from being built.
 #[cfg(windows)]
 fn current_sid() -> Result<String, String> {
     let output = std::process::Command::new("whoami")
-        .args(["/user", "/format", "csv", "/nh"])
+        .arg("/user")
         .output()
         .map_err(|err| format!("whoami could not start: {err}"))?;
     if !output.status.success() {
@@ -142,42 +142,47 @@ fn current_sid() -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|err| format!("whoami output was not valid UTF-8: {err}"))?;
-    let field = text
-        .trim()
-        .rsplit(',')
-        .next()
-        .map(|field| field.trim().trim_matches('"').trim())
-        .unwrap_or_default()
-        .to_owned();
-    if !is_valid_sid(&field) {
-        return Err(format!(
-            "whoami returned an unexpected security identifier: {field:?}"
-        ));
-    }
-    Ok(field)
+    extract_sid(&output.stdout)
 }
 
-/// Reports whether `field` has the ASCII shape `S-<digits>(-<digits>)*`.
-#[cfg(windows)]
-fn is_valid_sid(field: &str) -> bool {
-    let mut parts = field.split('-');
-    let Some(prefix) = parts.next() else {
-        return false;
-    };
-    if prefix != "S" {
-        return false;
-    }
-    let mut saw_number = false;
-    for part in parts {
-        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-            return false;
+/// Extracts the last `S-<digits>(-<digits>)*` token from raw `whoami` output.
+///
+/// Scanning bytes rather than decoding the line keeps the SID extraction
+/// independent of the account-name code page.
+#[cfg(any(windows, test))]
+pub(super) fn extract_sid(bytes: &[u8]) -> Result<String, String> {
+    let mut end = bytes.len();
+    while end >= 2 {
+        if let Some(candidate) = sid_starting_at(bytes, end - 2) {
+            return Ok(candidate);
         }
-        saw_number = true;
+        end -= 1;
     }
-    saw_number
+    Err(String::from(
+        "whoami output did not contain a security identifier",
+    ))
 }
+
+/// Returns the SID beginning at `start` when `bytes` holds `S-` followed by
+/// digits and hyphens there.
+#[cfg(any(windows, test))]
+fn sid_starting_at(bytes: &[u8], start: usize) -> Option<String> {
+    let after_prefix = start.checked_add(2)?;
+    if bytes.get(start..after_prefix)? != b"S-" {
+        return None;
+    }
+    let mut cursor = after_prefix;
+    while bytes.get(cursor).copied().is_some_and(is_sid_byte) {
+        cursor += 1;
+    }
+    std::str::from_utf8(bytes.get(start..cursor)?)
+        .ok()
+        .map(str::to_owned)
+}
+
+/// Reports whether `byte` can appear inside the numeric part of a SID.
+#[cfg(any(windows, test))]
+const fn is_sid_byte(byte: u8) -> bool { byte.is_ascii_digit() || byte == b'-' }
 
 /// Replaces `path`'s access control list with one full-control entry for the
 /// current account and no inherited entries.
@@ -200,5 +205,47 @@ fn run_icacls(path: &std::path::Path, rights: &str) -> Result<(), String> {
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for raw `whoami` SID extraction.
+
+    use super::*;
+
+    /// A `whoami /user` line with an ASCII account yields its SID.
+    #[test]
+    fn extracts_the_sid_from_an_ascii_account_line() {
+        let line = b"USER INFORMATION\n\nUser Name        SID\n================ ==============================================\ndesktop\\alice    S-1-5-21-100-200-300-1001\n";
+
+        assert_eq!(
+            extract_sid(line).expect("line carries a SID"),
+            "S-1-5-21-100-200-300-1001"
+        );
+    }
+
+    /// Non-UTF-8 bytes in the account name do not prevent SID extraction.
+    #[test]
+    fn extracts_the_sid_when_the_account_name_is_not_utf8() {
+        let mut line = Vec::from(b"desktop\\j".as_slice());
+        line.push(0xf6);
+        line.extend_from_slice(b"rg    S-1-5-21-7-8-9-1001\n");
+
+        assert_eq!(
+            extract_sid(&line).expect("SID survives an undecodable account name"),
+            "S-1-5-21-7-8-9-1001"
+        );
+    }
+
+    /// Output without a SID is reported, not guessed.
+    #[test]
+    fn missing_sid_is_reported() {
+        let error = extract_sid(b"no identifier here").expect_err("no SID present");
+
+        assert!(
+            error.contains("did not contain a security identifier"),
+            "{error}"
+        );
     }
 }
