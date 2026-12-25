@@ -238,24 +238,25 @@ terminal outcome with a small model. Histories cover instance states, both IPv4
 and IPv6 addresses, invalid or missing addresses, absence, provider errors, and
 different observation orderings. This is sampled coverage, not a formal proof.
 
-The private `instance_api_base` field defaults to Scaleway's official Instance
-API. Tests replace it with a loopback HTTP script; every Instance API path the
-backend formats itself uses it: the single-instance `GET`, the paginated list
-and snapshot `GET`, instance `DELETE`, the lifecycle action `POST` used for
-power-on and the rollback's power-off, server `POST` during creation, the
-user-data `PATCH` to `user_data/cloud-init`, the volume `POST`, and the
-attachment `PATCH` that both attach and detach send. The rollback's
-stopped-state polling reuses the paginated list `GET`, so it reaches the same
-stub. Those tests exercise the backend's `create`, `wait_for_ready`, `destroy`,
-and volume paths through the local minimal response model rather than the SDK's
-full server response type: the model requires only the fields the lifecycle
-reads, keeps volume entries as raw JSON until one is selected, and tolerates a
-missing volume `name` or a null size. They also cover the authentication
-header, query parameters, pagination, and provider error handling. A loopback
-SSH listener covers readiness through the SSH check. The shared HTTP client
-applies a 30-second per-request timeout to these calls; the SDK's own helpers
-apply none, so a detachment read that stays on the SDK could wait indefinitely.
-The base URL is an internal test seam, not a user configuration option.
+The private `instance_api_base` and `block_api_base` fields default to
+Scaleway's official Instance and Block Storage APIs. Tests replace both with a
+loopback HTTP script; every lifecycle request goes through the shared boundary
+in `src/scaleway/lifecycle/http.rs`: the single-instance `GET`, the paginated
+list and snapshot `GET`, instance `DELETE`, the lifecycle action `POST` used
+for power-on and the rollback's power-off, server `POST` during creation, the
+user-data `PATCH` to `user_data/cloud-init`, the volume `POST`, the attachment
+`PATCH` that both attach and detach send, the Block Storage volume `GET`,
+image-page and product-catalogue `GET`s, and the `GET` used by detachment. The
+rollback's stopped-state polling reuses the paginated list `GET`, so it reaches
+the same stub. Those tests exercise the backend's `create`, `wait_for_ready`,
+`destroy`, and volume paths through local minimal response models: the models
+require only the fields the lifecycle reads, keep volume entries as raw JSON
+until one is selected, and tolerate a missing volume `name` or a null size.
+They also cover the authentication header, query parameters, pagination, and
+provider error handling. A loopback SSH listener covers readiness through the
+SSH check. Every request carries a 30-second per-request timeout, including
+image and catalogue lookups, and `scaleway-rs` has been removed. The base URLs
+are an internal test seam, not user configuration options.
 
 Configured user-data is uploaded after creation and before cache attachment and
 power-on. A rejected upload on a create response that is already `stopped`
@@ -284,6 +285,48 @@ Image lookup also honours `instance_api_base`: `resolve_image_id` reads every
 page of the label-and-architecture query through the shared HTTP boundary, so
 the loopback stub covers the request path as well as the pure selection and
 filtering cases.
+
+### Lifecycle HTTP boundary internals
+
+`src/scaleway/lifecycle/http.rs` owns the shared boundary. `instance_url` and
+`block_url` join the configured base and suffix with exactly one `/`.
+`checked_response` sends a request, retains a transport error as
+`Request: {error}`, captures any non-2xx status and body once as
+`ProviderFailure { status, body }`, and returns an unread `Response` only for
+2xx. `read_body` returns the success bytes or a `BodyReadFailure`;
+`decode_json` is a pure helper over those bytes. `ProviderFailure` renders as
+`status {status}: {body}` or
+`status {status}: response body unreadable: {detail}`; generic callers map it to
+`Provider` (structured bodies as `Api: {type} - {message} (status {status})`),
+while create maps to `Rejected`, `InstanceTypeUnavailable` or `Provider`, Block
+Storage reads to `BlockVolumeReadFailed`, volume creation to
+`VolumeCreateFailed` for a readable rejection or `Provider` with an
+`AllocationUncertain` lifecycle event when the body is unreadable or cannot be
+decoded, user-data upload to `UserDataFailed`, and the PATCH helpers to
+`VolumeAttachmentFailed` or `VolumeDetachFailed` with the numeric status.
+Unreadable 2xx bodies map to `Provider` with
+`Request: status {status}: response body unreadable: {detail}`. See
+[ADR 003](adrs/adr-0003-scaleway-http-boundary.md).
+
+`src/scaleway/api_error.rs` holds the tolerant local `ApiErrorBody`. Its
+`error_type`, `message`, `resource` and `resource_id` fields are all optional
+and unknown fields are ignored. A body is treated as structured only when both
+`type` and `message` are present. `identifies_instance_type` matches
+`resource == "commercial_type"` or `resource_id` equal to the requested
+instance type, which maps a matching create rejection to
+`InstanceTypeUnavailable`.
+
+The loopback stub lives in `src/scaleway/lifecycle/tests/http_stub.rs`.
+`Reply::new` scripts an ordinary response, `Reply::interrupted` truncates the
+body, and `Reply::withheld` sends no headers until the stub is dropped.
+`StubApi::start` and `StubApi::start_with_style` build a stub with plain or
+trailing-slash bases; `wait_for_requests` waits for a request count,
+`observe_no_further_requests` keeps the listener alive for a bounded window, and
+`shutdown` aborts and joins it. `http_runner.rs` supplies `with_stub`,
+`with_stub_trailing_slash`, `with_stub_style` and `BaseStyle`, which inject
+both bases and bound the production call. `http_request.rs` supplies
+`CapturedRequest`, `RequestHeader`, `only_request`, `request_url` and
+`request_body` for inspecting captured requests.
 
 ### Behavioural test support
 
@@ -492,9 +535,10 @@ boundary exists, rather than restating that map.
 
 - `src/scaleway/lifecycle/user_data.rs` owns the separate cloud-init upload.
   It sends the caller's payload verbatim with `Content-Type: text/plain` to the
-  v1 `user_data/cloud-init` endpoint, accepts any 2xx without reading the body,
-  maps a non-2xx response to `UserDataFailed` with the instance and response
-  text, and maps a transport failure to `Provider`. Keeping the upload out of
+  v1 `user_data/cloud-init` endpoint through the shared HTTP boundary, accepts
+  any 2xx without reading the body, maps a non-2xx response to `UserDataFailed`
+  with the instance, HTTP status and response body or unreadable-body detail,
+  and maps a transport failure to `Provider`. Keeping the upload out of
   `create.rs` is what lets the create body stay free of the keys the provider
   rejects.
 

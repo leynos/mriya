@@ -1,9 +1,9 @@
 //! Tests through the real instance creation wrapper and a loopback Scaleway
 //! API.
 //!
-//! Creation must reach the substitutable API base rather than the SDK's
-//! hard-coded production host, and the body must contain only fields the
-//! provider accepts. A hard-coded base, a reintroduced `stopped` flag, or a
+//! Creation must reach the substitutable API base rather than a hard-coded
+//! production host, and the body must contain only fields the provider
+//! accepts. A hard-coded base, a reintroduced `stopped` flag, or a
 //! `cloud_init` payload smuggled into the create body therefore fails here
 //! instead of in a live account.
 

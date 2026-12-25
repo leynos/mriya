@@ -88,7 +88,7 @@ impl SbsResponse {
 /// Invariant: both the synthetic minimal shape and the recorded full provider
 /// shape decode even though the root reports `"size": null`, and the boot entry
 /// is found by its flag. The recorded shape additionally omits the root's
-/// `name`. The SDK's instance type requires both, which is why creation uses a
+/// `name`. A rigid full-schema type requires both, which is why creation uses a
 /// local model.
 #[rstest]
 #[case::synthetic(SbsResponse::Synthetic)]

@@ -1,5 +1,6 @@
 //! Scaleway backend implementation of the instance lifecycle.
 
+mod api_error;
 mod backend_impl;
 mod boot_volume_mismatch;
 mod create_flow;
@@ -40,8 +41,9 @@ pub(crate) use volume_type::{describe_image_storage, parse_volume_type, provider
 /// Backend that provisions instances through the Scaleway Instances API.
 #[derive(Clone)]
 pub struct ScalewayBackend {
-    /// Base URL for the Instances API calls made by direct HTTP request.
-    /// Overridable within the crate so tests can target a loopback server.
+    /// Base URL for the Instances API calls made through the lifecycle HTTP
+    /// boundary. Overridable within the crate so tests can target a loopback
+    /// server.
     instance_api_base: String,
     /// Base URL for the Block Storage API, used to read an SBS root volume's
     /// size. Overridable within the crate for the same reason.
@@ -69,24 +71,6 @@ pub struct ScalewayBackend {
 }
 
 impl ScalewayBackend {
-    /// Classifies API errors that identify the requested instance type.
-    /// For example, a matching `resource_id` is sufficient even when the
-    /// error's resource is `server`.
-    fn is_instance_type_error(
-        api_err: &scaleway_rs::ScalewayApiError,
-        request: &InstanceRequest,
-    ) -> bool {
-        // A former third clause (`etype == "invalid_arguments"` with a
-        // `commercial_type` resource) was subsumed by the first check and
-        // has been removed: whenever it held, the first clause had already
-        // classified the error.
-        matches!(api_err.resource.as_deref(), Some("commercial_type"))
-            || api_err
-                .resource_id
-                .as_deref()
-                .is_some_and(|id| id == request.instance_type)
-    }
-
     /// Constructs a new backend from configuration.
     ///
     /// # Errors

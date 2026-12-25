@@ -96,7 +96,7 @@ fn command_mode(subcommand: &str) -> Option<ManifestMode> {
 
 /// Walks the arguments after the subcommand for a manifest destination.
 struct ManifestScan<'a, 'b> {
-    /// The subcommand definition, used to recognise other options' values.
+    /// The subcommand definition, used to recognize other options' values.
     definition: &'a Command,
     /// Remaining raw arguments.
     arguments: &'a mut std::slice::Iter<'b, OsString>,

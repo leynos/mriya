@@ -12,9 +12,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use reqwest::Method;
 use serde::Deserialize;
 
-use super::super::{ScalewayBackend, ScalewayBackendError};
+use super::{
+    super::{ScalewayBackend, ScalewayBackendError},
+    http::{ResponseError, checked_response, decode_error, decode_json, read_body},
+};
 
 /// One size range reported for a volume constraint.
 ///
@@ -218,21 +222,21 @@ impl ScalewayBackend {
         zone: &str,
         instance_type: &str,
     ) -> Result<ProductServerType, ScalewayBackendError> {
-        let url = format!("{}/zones/{zone}/products/servers", self.instance_api_base);
+        let url = self.instance_url(&format!("/zones/{zone}/products/servers"));
         let mut seen: HashSet<String> = HashSet::new();
         let mut page = 1_u64;
         loop {
-            let response = super::http::checked_response(
-                super::HTTP_CLIENT
-                    .get(&url)
-                    .header("X-Auth-Token", &self.config.secret_key)
+            let response = checked_response(
+                self.request(Method::GET, &url)
                     .query(&[("page", page.to_string()), ("per_page", "100".to_owned())]),
             )
-            .await?;
-            let decoded = response
-                .json::<ProductServersResponse>()
+            .await
+            .map_err(ResponseError::into_provider)?;
+            let bytes = read_body(response)
                 .await
-                .map_err(|error| super::http::request_error(&error))?;
+                .map_err(super::http::BodyReadFailure::into_provider)?;
+            let decoded = decode_json::<ProductServersResponse>(&bytes)
+                .map_err(|error| decode_error(&error))?;
 
             // The catalogue is a map rather than a list, so progress is
             // measured by keys the page had not already shown. A page that

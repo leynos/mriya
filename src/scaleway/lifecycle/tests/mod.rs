@@ -271,6 +271,22 @@ fn resolve(
     })
 }
 
+mod boundary_http;
+
+mod boundary_cleanup;
+
+mod boundary_errors;
+
+mod boundary_paths;
+
+mod boundary_properties;
+
+mod boundary_read_errors;
+
+mod boundary_safety;
+
+mod boundary_timeouts;
+
 mod boot_plan;
 
 mod boot_plan_defaults;
@@ -302,6 +318,10 @@ mod decode_cleanup;
 mod image;
 
 mod wait;
+
+mod http_request;
+
+mod http_runner;
 
 mod http_stub;
 

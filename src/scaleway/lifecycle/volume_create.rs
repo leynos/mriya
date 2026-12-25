@@ -1,8 +1,12 @@
 //! Block Storage volume creation helpers for the Scaleway backend.
 
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
-use super::super::{ScalewayBackend, ScalewayBackendError};
+use super::{
+    super::{ScalewayBackend, ScalewayBackendError},
+    http::{ResponseError, checked_response, decode_error, decode_json, read_body},
+};
 use crate::volume::{VolumeHandle, VolumeRequest};
 
 /// Volume type requested for cache volumes (Scaleway Block Storage SSD).
@@ -138,7 +142,7 @@ impl ScalewayBackend {
         &self,
         request: &VolumeRequest,
     ) -> Result<VolumeHandle, ScalewayBackendError> {
-        let url = format!("{}/zones/{}/volumes", self.instance_api_base, request.zone);
+        let url = self.instance_url(&format!("/zones/{}/volumes", request.zone));
         let payload = CreateVolumeRequest {
             name: request.name.clone(),
             size: request.size_bytes,
@@ -147,59 +151,63 @@ impl ScalewayBackend {
             tags: Self::volume_tags(self.test_run_id.as_deref()),
         };
 
-        let response = super::HTTP_CLIENT
-            .post(&url)
-            .header("X-Auth-Token", &self.config.secret_key)
-            .json(&payload)
-            .timeout(super::HTTP_TIMEOUT)
-            .send()
+        let response = checked_response(self.request(Method::POST, &url).json(&payload))
             .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
+            .map_err(|error| self.volume_create_response_error(request, error))?;
 
-        let status = response.status();
-        let body = match response.bytes().await {
+        let body = match read_body(response).await {
             Ok(body) => body,
-            Err(err) => {
+            Err(failure) => {
                 self.note_uncertain_volume(request);
-                return Err(ScalewayBackendError::Provider {
-                    message: err.to_string(),
-                });
+                return Err(failure.into_provider());
             }
         };
 
-        if status.is_success() {
-            let parsed: CreateVolumeResponse = match serde_json::from_slice(&body) {
-                Ok(parsed) => parsed,
-                Err(err) => {
-                    self.note_uncertain_volume(request);
-                    return Err(ScalewayBackendError::Provider {
-                        message: err.to_string(),
-                    });
-                }
-            };
-            let handle = VolumeHandle {
-                id: parsed.volume.id,
-                zone: parsed.volume.zone,
-            };
-            // A volume is a billed resource like any other, so the benchmark
-            // sink must hear about it; otherwise a retained cache volume is
-            // invisible to a campaign's residual record.
-            self.notify_lifecycle(&crate::bench::lifecycle::LifecycleEvent::ResourceCreated {
-                provider: String::from(super::super::backend_impl::PROVIDER_NAME),
-                resource_id: handle.id.clone(),
-                location: request.zone.clone(),
-                product: String::from("block-storage"),
-            });
-            return Ok(handle);
-        }
+        let parsed: CreateVolumeResponse = match decode_json(&body) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                self.note_uncertain_volume(request);
+                return Err(decode_error(&error));
+            }
+        };
+        let handle = VolumeHandle {
+            id: parsed.volume.id,
+            zone: parsed.volume.zone,
+        };
+        // A volume is a billed resource like any other, so the benchmark sink
+        // must hear about it; otherwise a retained cache volume is invisible
+        // to a campaign's residual record.
+        self.notify_lifecycle(&crate::bench::lifecycle::LifecycleEvent::ResourceCreated {
+            provider: String::from(super::super::backend_impl::PROVIDER_NAME),
+            resource_id: handle.id.clone(),
+            location: request.zone.clone(),
+            product: String::from("block-storage"),
+        });
+        Ok(handle)
+    }
 
-        let message = String::from_utf8_lossy(&body).into_owned();
-        Err(ScalewayBackendError::VolumeCreateFailed {
-            name: request.name.clone(),
-            zone: request.zone.clone(),
-            message,
-        })
+    /// Maps a non-2xx volume-create response to its error and lifecycle event.
+    fn volume_create_response_error(
+        &self,
+        request: &VolumeRequest,
+        error: ResponseError,
+    ) -> ScalewayBackendError {
+        match error {
+            ResponseError::Transport(detail) => ScalewayBackendError::Provider {
+                message: format!("Request: {detail}"),
+            },
+            ResponseError::Status(failure) => {
+                if failure.readable_body().is_some() {
+                    ScalewayBackendError::VolumeCreateFailed {
+                        name: request.name.clone(),
+                        zone: request.zone.clone(),
+                        message: failure.render(),
+                    }
+                } else {
+                    self.note_uncertain_volume(request);
+                    failure.into_provider()
+                }
+            }
+        }
     }
 }

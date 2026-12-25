@@ -18,8 +18,8 @@ impl ScalewayBackend {
     ///
     /// The instance is re-read first so the replacement payload keeps whatever
     /// the provider currently reports at index `"0"`. Reading through the
-    /// backend's own HTTP boundary, rather than the SDK helper, lets callers
-    /// substitute a loopback API.
+    /// shared lifecycle HTTP boundary lets callers substitute a loopback API
+    /// and apply the common timeout and error detail.
     ///
     /// # Errors
     ///

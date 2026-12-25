@@ -184,10 +184,9 @@ provisioning) that will guide subsequent optimizations.
 - Implement volume attachment as an optional configuration
   (`SCW_DEFAULT_VOLUME_ID` or `default_volume_id` in `mriya.toml`) that
   attaches a pre-existing Block Storage volume to the instance before power-on.
-- Use a direct HTTP PATCH call to the Scaleway API for volume attachment since
-  the `scaleway-rs` crate v0.1.9 does not expose volume management in its
-  instance builder. The request updates the server's volumes map, preserving
-  the root volume at index "0" and adding the cache volume at index "1".
+- Use the shared Scaleway lifecycle HTTP boundary for volume attachment. The
+  request updates the server's volumes map, preserving the root volume at index
+  "0" and adding the cache volume at index "1".
 - Mount the volume after authenticated SSH is available, using a payload that
   reports the final mount-state result: it exits 0 when the path is a mount
   point afterwards (including when it already was), otherwise it creates the
@@ -266,8 +265,8 @@ provisioning) that will guide subsequent optimizations.
   `GET /block/v1/zones/{zone}/volumes/{id}`, because the Instances API does not
   report it reliably. A reported type or size that differs from the plan fails
   the create.
-- Decode the create response with a local minimal model. The SDK's
-  `ScalewayInstance` drops the `boot` flag on volume entries, which is the
+- Decode the create response with a local minimal model. The provider's full
+  server response type can drop the `boot` flag on volume entries, which is the
   field that identifies the root volume, so it cannot answer the question
   capture asks.
 - On any post-POST failure, destroy the server best-effort and return the
@@ -421,13 +420,16 @@ sequenceDiagram
     Note over O,B: failed work detaches first, completed work does not
 ```
 
-### Implementation status (October 2026)
+### Implementation status (25 December 2026)
 
-- **Backend API boundary:** The backend retains `scaleway-rs` for image
-  searches only. Direct HTTP handles the single-instance read — including the
-  one detachment uses to recover the root volume — instance creation, volume
-  creation and attachment updates, and lifecycle snapshot listing, power-on,
-  and deletion.
+- **Backend API boundary:** Every lifecycle request uses one shared HTTP
+  boundary in `src/scaleway/lifecycle/http.rs`, with configurable Instance and
+  Block Storage API bases, a 30-second per-request timeout, and status-and-body
+  provider errors. That covers catalogue and image lookup, the single-instance
+  read used by detachment, instance creation and user-data upload, volume
+  creation and attachment or detachment, snapshot listing, power-on, and
+  deletion. `scaleway-rs` has been removed; see
+  [ADR 003](adrs/adr-0003-scaleway-http-boundary.md).
 - **Configuration:** Credentials and defaults are layered via `ortho-config`
   with the `SCW_*` prefix. The loader honours defaults (zone `fr-par-1`, type
   `DEV1-S`, image label `Ubuntu 24.04 Noble Numbat`, arch `x86_64`) and merges
@@ -473,9 +475,9 @@ sequenceDiagram
   advertised stop action or a timed-out shutdown is left in place. A failed
   rollback reports both errors.
 - **SBS-rooted responses decode offline, not live:** the earlier revision
-  failed to parse SBS-rooted server responses after creation, because the SDK's
-  instance type requires a `name` and a numeric `size` on every volume entry
-  ([issue #177](https://github.com/leynos/mriya/issues/177)). The current
+  failed to parse SBS-rooted server responses after creation, because the
+  previous response type required a `name` and a numeric `size` on every volume
+  entry ([issue #177](https://github.com/leynos/mriya/issues/177)). The current
   local model requires neither: volume entries stay raw until a caller selects
   one, null defaults are tolerated, and root capture decodes only the boot
   entry. Offline coverage uses the fixtures in
@@ -633,24 +635,29 @@ and recorded in a versioned JSON manifest.
   race the process's own teardown. `--dry-run` reports without deleting in
   either sweep mode.
 
-### Scaleway HTTP boundary decision (15 October 2026)
+### Scaleway HTTP boundary decision (15 October 2026; completed 25 December 2026)
 
 Snapshot listing, the single-instance read, power-on, deletion, server
-creation, volume creation, and volume attachment and detachment all use the
-shared HTTP client through `src/scaleway/lifecycle/http.rs`; the client is
-defined in `src/scaleway/lifecycle/mod.rs`. The private `instance_api_base`
-defaults to Scaleway's official Instance API and lets tests substitute a
-loopback server. Each request has a 30-second request timeout, not a hard
-lifecycle timeout; `wait_timeout` remains the polling-loop deadline. Volume
-detachment re-reads the instance through that boundary so the caller supplies
-the root volume it preserves, which the SDK helper could not do against a
-substituted host. Image lookup remains on the SDK's
-`ScalewayListInstanceImagesBuilder`, which hard-codes the production host, and
-is covered by the pure selection cases instead. The readiness wrapper groups
-its settings in `PollSettings`, and the production `poll_for_public_ip` and
-`poll_until_gone` loops receive an instance-fetch closure. HTTP failures map to
-the existing `ScalewayBackendError::Provider` variant; no public error variants
-changed.
+creation, volume creation, volume attachment and detachment, image and product
+catalogue lookups, and the cloud-init user-data upload all use the shared HTTP
+client through `src/scaleway/lifecycle/http.rs`; the client is defined in
+`src/scaleway/lifecycle/mod.rs`. The private `instance_api_base` and
+`block_api_base` fields default to Scaleway's official Instance and Block
+Storage APIs and let tests substitute a loopback server. Every request has a
+30-second per-request timeout, not a hard lifecycle timeout; `wait_timeout`
+remains the polling-loop deadline. Volume detachment re-reads the instance
+through that boundary so the caller supplies the root volume it preserves.
+Image lookup was moved off the former SDK in
+[ADR 003](adrs/adr-0003-scaleway-http-boundary.md), which also removes
+`scaleway-rs` and its transitive `reqwest` 0.11 dependency. The readiness
+wrapper groups its settings in `PollSettings`, and the production
+`poll_for_public_ip` and `poll_until_gone` loops receive an instance-fetch
+closure. The boundary preserves the HTTP status and body, or an explicit
+unreadable-body detail, while each caller keeps its operation-specific error
+variant (`Provider` for generic failures, `Rejected` for create,
+`InstanceTypeUnavailable` for a matching type error, `BlockVolumeReadFailed`
+for Block Storage reads, and the attachment and detach variants with their
+numeric status); no public error variants changed.
 
 ## Backend Abstraction Design
 
@@ -783,8 +790,8 @@ classDiagram
     }
 
     class ScalewayBackend {
-        -ScalewayApi api
         -String instance_api_base
+        -String block_api_base
         -ScalewayConfig config
         -Option~String~ test_run_id
         -u16 ssh_port
@@ -793,7 +800,7 @@ classDiagram
         +new(config ScalewayConfig) Result~ScalewayBackend, ScalewayBackendError~
         +default_request() Result~InstanceRequest, ScalewayBackendError~
         -resolve_image_id(request InstanceRequest) Result~String, ScalewayBackendError~
-        -list_instance(handle InstanceHandle) Result~Option~ScalewayInstance~, ScalewayBackendError~
+        -list_instance(handle InstanceHandle) Result~Option~CreatedServer~, ScalewayBackendError~
         -power_on_if_needed(zone Zone, instance InstanceSnapshot) Result~(), ScalewayBackendError~
         -power_on_instance(zone Zone, instance_id String) Result~(), ScalewayBackendError~
         -fetch_instance(handle InstanceHandle) Result~Option~InstanceSnapshot~, ScalewayBackendError~
@@ -814,15 +821,7 @@ classDiagram
         +Provider message String
     }
 
-    class ScalewayApi {
-        <<external>>
-    }
-
     class ReqwestClient {
-        <<external>>
-    }
-
-    class ScalewayInstance {
         <<external>>
     }
 
@@ -840,13 +839,11 @@ classDiagram
     ScalewayConfig --> InstanceRequest : builds
     ScalewayConfig --> ConfigError : uses
     ScalewayBackend --> ScalewayConfig : holds
-    ScalewayBackend --> ScalewayApi : SDK image and volume lookup
-    ScalewayBackend --> ReqwestClient : shared direct HTTP client
+    ScalewayBackend --> ReqwestClient : shared lifecycle HTTP boundary
     ScalewayBackend ..> ScalewayBackendError : returns
     ScalewayBackend ..> InstanceRequest : consumes
     ScalewayBackend ..> InstanceHandle : returns
     ScalewayBackend ..> InstanceNetworking : returns
-    ScalewayBackend ..> ScalewayInstance : uses
     ScalewayBackendError <-- BackendError : From
     ScalewayBackendError <-- ConfigError : From
 ```

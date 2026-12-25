@@ -2,10 +2,15 @@
 
 use std::collections::HashMap;
 
-use super::super::{
-    ScalewayBackend,
-    ScalewayBackendError,
-    volume::{UpdateInstanceVolumesRequest, VolumeAttachment},
+use reqwest::Method;
+
+use super::{
+    super::{
+        ScalewayBackend,
+        ScalewayBackendError,
+        volume::{UpdateInstanceVolumesRequest, VolumeAttachment},
+    },
+    http::{ProviderFailure, ResponseError, checked_response},
 };
 use crate::backend::InstanceHandle;
 
@@ -31,7 +36,8 @@ impl VolumePatchAction {
     ///
     /// Retains the volume and instance identifiers so the reported failure
     /// names both without the caller having to reconstruct them, and carries
-    /// the provider's response body as `message`.
+    /// the provider's response body, or its unreadable-body detail, as
+    /// `message`.
     ///
     /// # Examples
     ///
@@ -66,6 +72,21 @@ impl VolumePatchAction {
                 message: rejection.message,
             },
         }
+    }
+
+    /// Builds the action-specific error from a shared provider failure.
+    fn provider_failure_error(
+        self,
+        volume_id: String,
+        instance_id: String,
+        failure: &ProviderFailure,
+    ) -> ScalewayBackendError {
+        self.into_error(PatchRejection {
+            volume_id,
+            instance_id,
+            status: failure.status,
+            message: failure.body_message(),
+        })
     }
 }
 
@@ -125,8 +146,8 @@ impl ScalewayBackend {
     /// Attaches a volume to a stopped instance.
     ///
     /// The volume must be in the same zone as the instance. The attachment
-    /// uses a direct HTTP PATCH call since the `scaleway-rs` crate does not
-    /// expose volume management in its instance builder.
+    /// uses the shared lifecycle HTTP boundary so the configured base, timeout
+    /// and provider error detail apply here too.
     ///
     /// # Errors
     ///
@@ -217,33 +238,18 @@ impl ScalewayBackend {
         request: &UpdateInstanceVolumesRequest,
         context: VolumePatchContext<'_>,
     ) -> Result<(), ScalewayBackendError> {
-        let url = format!(
-            "{}/zones/{}/servers/{}",
-            self.instance_api_base, handle.zone, handle.id
-        );
+        let url = self.instance_url(&format!("/zones/{}/servers/{}", handle.zone, handle.id));
 
-        let response = super::HTTP_CLIENT
-            .patch(&url)
-            .header("X-Auth-Token", &self.config.secret_key)
-            .json(request)
-            .timeout(super::HTTP_TIMEOUT)
-            .send()
-            .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
-
-        if response.status().is_success() {
-            return Ok(());
+        match checked_response(self.request(Method::PATCH, &url).json(request)).await {
+            Ok(_) => Ok(()),
+            Err(ResponseError::Transport(detail)) => Err(ScalewayBackendError::Provider {
+                message: format!("Request: {detail}"),
+            }),
+            Err(ResponseError::Status(failure)) => Err(context.action.provider_failure_error(
+                context.volume_id.to_owned(),
+                handle.id.clone(),
+                &failure,
+            )),
         }
-
-        let status = response.status().as_u16();
-        let error_text = response.text().await.unwrap_or_default();
-        Err(context.action.into_error(PatchRejection {
-            volume_id: context.volume_id.to_owned(),
-            instance_id: handle.id.clone(),
-            status,
-            message: error_text,
-        }))
     }
 }

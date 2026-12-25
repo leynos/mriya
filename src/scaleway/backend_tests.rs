@@ -5,23 +5,19 @@
 //! tracked in #57.
 use rstest::rstest;
 
-use super::ScalewayBackend;
+use super::{ScalewayBackend, api_error::ApiErrorBody};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     scaleway::ScalewayBackendError,
 };
 
 /// Builds a provider error with the supplied classification fields.
-fn api_error(
-    etype: &str,
-    resource: Option<&str>,
-    resource_id: Option<&str>,
-) -> scaleway_rs::ScalewayApiError {
-    scaleway_rs::ScalewayApiError {
-        message: String::from("boom"),
+fn api_error(error_type: &str, resource: Option<&str>, resource_id: Option<&str>) -> ApiErrorBody {
+    ApiErrorBody {
+        error_type: Some(error_type.to_owned()),
+        message: Some(String::from("boom")),
         resource: resource.map(str::to_owned),
         resource_id: resource_id.map(str::to_owned),
-        etype: etype.to_owned(),
     }
 }
 
@@ -91,13 +87,10 @@ struct TagCase {
 #[case(api_error("unknown", Some("server"), Some("GP1-XS")), false)]
 // An unrelated error must not classify.
 #[case(api_error("out_of_stock", None, None), false)]
-fn is_instance_type_error_classifies(
-    #[case] api_err: scaleway_rs::ScalewayApiError,
-    #[case] expected: bool,
-) {
+fn identifies_instance_type_classifies(#[case] api_err: ApiErrorBody, #[case] expected: bool) {
     let request = request_with_type("DEV1-S");
     assert_eq!(
-        ScalewayBackend::is_instance_type_error(&api_err, &request),
+        api_err.identifies_instance_type(&request),
         expected,
         "unexpected classification for {api_err:?}"
     );
