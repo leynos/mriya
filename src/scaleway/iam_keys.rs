@@ -99,9 +99,11 @@ fn consistent_total(
 ) -> Result<u64, String> {
     match expected_total {
         Some(total) if page.total_count != total => Err(format!(
-            "the project SSH key listing changed total_count from {total} to {} \
-             on page {page_number}",
-            page.total_count
+            concat!(
+                "the project SSH key listing changed total_count from {} to {} ",
+                "on page {}"
+            ),
+            total, page.total_count, page_number
         )),
         Some(total) => Ok(total),
         None => Ok(page.total_count),
@@ -138,8 +140,11 @@ fn classify_progress(cursor: &ListingCursor<'_>) -> PageProgress {
     if page_len == 0 {
         return if total > 0 {
             PageProgress::Unknown(format!(
-                "the project SSH key listing returned an empty page {page_number} \
-                 before reaching total_count {total}"
+                concat!(
+                    "the project SSH key listing returned an empty page {} ",
+                    "before reaching total_count {}"
+                ),
+                page_number, total
             ))
         } else {
             PageProgress::Empty
@@ -148,8 +153,11 @@ fn classify_progress(cursor: &ListingCursor<'_>) -> PageProgress {
     let next_collected = collected + page_len;
     if next_collected > total {
         return PageProgress::Unknown(format!(
-            "the project SSH key listing returned {next_collected} keys across pages \
-             for a total_count of {total}"
+            concat!(
+                "the project SSH key listing returned {} keys across pages ",
+                "for a total_count of {}"
+            ),
+            next_collected, total
         ));
     }
     if next_collected == total {
@@ -157,14 +165,20 @@ fn classify_progress(cursor: &ListingCursor<'_>) -> PageProgress {
     }
     if page_number >= MAX_PAGES {
         return PageProgress::Unknown(format!(
-            "the project SSH key listing exceeded {MAX_PAGES} pages without \
-             reaching total_count {total}"
+            concat!(
+                "the project SSH key listing exceeded {} pages without ",
+                "reaching total_count {}"
+            ),
+            MAX_PAGES, total
         ));
     }
     if page_len < u64::from(page_size) {
         return PageProgress::Unknown(format!(
-            "the project SSH key listing returned a short page {page_number} \
-             before reaching total_count {total}"
+            concat!(
+                "the project SSH key listing returned a short page {} ",
+                "before reaching total_count {}"
+            ),
+            page_number, total
         ));
     }
     PageProgress::Continue
