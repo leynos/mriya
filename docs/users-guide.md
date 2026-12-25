@@ -224,13 +224,15 @@ the independent `b_ssd` volume-creation blocker recorded in
 for the helper only when that path is reachable.
 
 The generated private key lives in a private temporary directory under the
-system temporary directory, never inside the synced workspace, with directory
-mode `700` and file mode `600` on Unix. It is removed on normal completion,
-error returns, and unwinding through `Drop`; an explicit close reports a
-removal failure as a warning after the workflow result is reported. Cleanup
-does not run when the process is killed abruptly, for example by `SIGKILL`, or
-terminated without unwinding. A warning means the directory could not be
-removed; delete it by hand.
+system temporary directory, never inside the synced workspace. On Unix the
+directory has mode `700` and the key file mode `600`; on Windows both receive a
+protected access control list granting only the current account, applied with
+`icacls`, and key generation fails if that restriction cannot be applied. It is
+removed on normal completion, error returns, and unwinding through `Drop`; an
+explicit close reports a removal failure as a warning after the workflow result
+is reported. Cleanup does not run when the process is killed abruptly, for
+example by `SIGKILL`, or terminated without unwinding. A warning means the
+directory could not be removed; delete it by hand.
 
 ### IAM permissions
 

@@ -10,8 +10,6 @@
 use std::{fmt, io::Write as _};
 
 use camino::Utf8PathBuf;
-#[cfg(unix)]
-use cap_std::fs::{Permissions, PermissionsExt as _};
 use cap_std::{
     ambient_authority,
     fs_utf8::{Dir, OpenOptions},
@@ -25,12 +23,7 @@ use super::SshAccessError;
 const ED25519_SEED_LEN: usize = 32;
 /// File name of the private key inside the guard's directory.
 const PRIVATE_KEY_FILE: &str = "id_ed25519";
-/// Unix mode of the guard's temporary directory.
-#[cfg(unix)]
-const DIRECTORY_MODE: u32 = 0o700;
-/// Unix mode of the private key file.
-#[cfg(unix)]
-const PRIVATE_KEY_MODE: u32 = 0o600;
+use super::restrict::{restrict_directory, restrict_file, set_file_mode};
 
 /// A generated ephemeral SSH key pair with its private directory.
 ///
@@ -175,8 +168,9 @@ impl fmt::Debug for EphemeralKey {
 /// Creates a temporary directory only the current user can enter.
 ///
 /// `tempfile` creates temporary directories with the process default mode, so
-/// the mode is narrowed to `0700` before the directory is returned. The
-/// directory is still empty at that point: the private key is written only
+/// the directory is restricted to the current user before it is returned: mode
+/// `0700` on Unix and a current-account-only access control list on Windows.
+/// The directory is still empty at that point: the private key is written only
 /// after this function succeeds, so the key never exists in a wider directory.
 ///
 /// # Errors
@@ -191,37 +185,19 @@ fn create_private_directory() -> Result<TempDir, SshAccessError> {
         .map_err(|err| SshAccessError::TempDirectory {
             message: err.to_string(),
         })?;
-    #[cfg(unix)]
-    restrict_directory_permissions(&directory)?;
+    restrict_directory(&directory)?;
     Ok(directory)
 }
 
-/// Narrows `directory` to owner-only access.
-///
-/// # Errors
-///
-/// Returns [`SshAccessError::TempDirectory`] when the directory cannot be
-/// opened or its mode updated.
-#[cfg(unix)]
-fn restrict_directory_permissions(directory: &TempDir) -> Result<(), SshAccessError> {
-    let cap_dir = cap_std::fs::Dir::open_ambient_dir(directory.path(), ambient_authority())
-        .map_err(|err| SshAccessError::TempDirectory {
-            message: err.to_string(),
-        })?;
-    cap_dir
-        .set_permissions(".", Permissions::from_mode(DIRECTORY_MODE))
-        .map_err(|err| SshAccessError::TempDirectory {
-            message: format!("cannot restrict directory permissions: {err}"),
-        })
-}
-
-/// Writes `contents` as `id_ed25519` in `root`, with mode `0600` on Unix.
+/// Writes `contents` as `id_ed25519` in `root`, restricted to the current
+/// user: mode `0600` on Unix and a current-account-only access control list on
+/// Windows.
 ///
 /// # Errors
 ///
 /// Returns [`SshAccessError::KeyWrite`] when the file cannot be created or
-/// written, and [`SshAccessError::KeyPermissions`] when its mode cannot be
-/// restricted on Unix.
+/// written, and [`SshAccessError::KeyPermissions`] when its permissions cannot
+/// be restricted.
 fn write_private_key(root: &Utf8PathBuf, contents: &[u8]) -> Result<(), SshAccessError> {
     let dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|err| {
         SshAccessError::KeyWrite {
@@ -230,11 +206,7 @@ fn write_private_key(root: &Utf8PathBuf, contents: &[u8]) -> Result<(), SshAcces
     })?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use cap_std::fs::OpenOptionsExt as _;
-        options.mode(PRIVATE_KEY_MODE);
-    }
+    set_file_mode(&mut options);
     let mut file =
         dir.open_with(PRIVATE_KEY_FILE, &options)
             .map_err(|err| SshAccessError::KeyWrite {
@@ -244,13 +216,10 @@ fn write_private_key(root: &Utf8PathBuf, contents: &[u8]) -> Result<(), SshAcces
         .map_err(|err| SshAccessError::KeyWrite {
             message: err.to_string(),
         })?;
-    // `open_with`'s mode is subject to the process umask, so the mode is set
-    // explicitly afterwards to guarantee 0600 whatever the umask is.
-    #[cfg(unix)]
-    dir.set_permissions(PRIVATE_KEY_FILE, Permissions::from_mode(PRIVATE_KEY_MODE))
-        .map_err(|err| SshAccessError::KeyPermissions {
-            message: err.to_string(),
-        })?;
+    // Unix `open_with`'s mode is subject to the process umask, so the mode is
+    // set explicitly afterwards to guarantee 0600 whatever the umask is.
+    // Windows needs an explicit DACL because `OpenOptions::mode` is Unix-only.
+    restrict_file(root, PRIVATE_KEY_FILE, &dir)?;
     Ok(())
 }
 

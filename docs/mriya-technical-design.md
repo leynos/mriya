@@ -485,9 +485,10 @@ The following decisions close that gap for both `mriya run` and `mriya init`.
   `-o IdentitiesOnly=yes`; the rsync `--rsh` identity path is shell-escaped.
 - **Key lifetime:** `EphemeralKey` generates an Ed25519 pair with the `ssh-key`
   crate, writes the private key into a private temporary directory under the
-  system temporary directory with Unix modes `0700`/`0600`, redacts `Debug`,
-  and removes the directory on `close`, error return, or `Drop`. Cleanup does
-  not cover a killed process.
+  system temporary directory with Unix modes `0700`/`0600` or a Windows
+  current-account-only access control list, redacts `Debug`, and removes the
+  directory on `close`, error return, or `Drop`. Cleanup does not cover a
+  killed process.
 - **Init helper:** `InitRequest.helper_user_data` carries Mriya's key script to
   the formatter helper. Caller user-data is still cleared from the helper
   request and is never forwarded; preflight receives the caller's original
