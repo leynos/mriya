@@ -6,11 +6,12 @@
 //! locally and reports errors on stderr with meaningful exit statuses.
 
 use std::{
+    ffi::OsString,
     io::{self, Write},
     process,
 };
 
-use clap::Parser;
+use clap::{Parser, error::Error as ClapError};
 use thiserror::Error;
 
 mod cli;
@@ -22,6 +23,7 @@ mod main_compare_tests;
 mod main_request_tests;
 #[cfg(test)]
 mod main_tests;
+mod parse_failure;
 #[cfg(test)]
 mod test_backdoors;
 
@@ -102,9 +104,15 @@ fn main() {
 /// Errors are reported on stderr and become status 1.
 ///
 /// For example, a command that exits 7 yields 7, while an `init` failure
-/// prints its message and yields 1.
+/// prints its message and yields 1. A malformed command line keeps clap's
+/// usage exit status and diagnostic, and also writes a partial failure
+/// manifest when the line names a manifest destination.
 async fn async_main() -> i32 {
-    let cli = Cli::parse();
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(error) => return report_parse_failure(&error, &args),
+    };
     match cli {
         Cli::Run(command) => exec_run(command).await,
         Cli::Compare(command) => exec_compare(command).await,
@@ -114,6 +122,23 @@ async fn async_main() -> i32 {
         report_error(&err);
         1
     })
+}
+
+/// Prints clap's diagnostic, records any manifest failure beside it, and
+/// returns clap's own exit status.
+///
+/// For example, a missing command prints clap's error and yields status 2,
+/// while `--help` prints to standard output and yields status 0.
+fn report_parse_failure(error: &ClapError, args: &[OsString]) -> i32 {
+    let manifest_error = parse_failure::record_parse_failure(error, args);
+    let printed = error.print();
+    if let Some(message) = manifest_error {
+        write_error(io::stderr(), &CliError::Manifest(message));
+    }
+    if let Err(err) = printed {
+        writeln!(io::stderr(), "failed to write the CLI diagnostic: {err}").ok();
+    }
+    error.exit_code()
 }
 
 /// Writes `err` to standard error.

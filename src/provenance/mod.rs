@@ -24,6 +24,7 @@ mod git;
 mod manifest;
 mod path;
 mod ref_stage;
+mod ref_tree;
 mod request_record;
 mod source_env;
 mod staging;

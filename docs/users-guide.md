@@ -215,10 +215,12 @@ mriya run --manifest mriya-run.json -- cargo test
 ```
 
 The manifest is JSON, versioned by a `schema` field, and written atomically
-after the run finishes, including failure paths. On Unix it is created with
-owner-only (`0600`) permissions and its directory entry is synced; on Windows
-it uses default filesystem permissions and sets no private ACL, so the
-destination directory must be owner-restricted. It records:
+after the run finishes, including failure paths. A malformed command line that
+names `--manifest` still leaves a partial failure record while keeping the
+usage diagnostic and exit status. On Unix it is created with owner-only
+(`0600`) permissions and its directory entry is synced; on Windows it uses
+default filesystem permissions and sets no private ACL, so the destination
+directory must be owner-restricted. It records:
 
 - source identity: the staged tree's SHA-256 digest, file count and size, the
   top-level lockfile and toolchain pins present, and the Git commit, dirty
@@ -272,11 +274,14 @@ mriya compare \
 ```
 
 Exactly two arms are required. `--ref NAME=REF` materializes a committed tree
-with `git archive`; `--source NAME=PATH` stages a working tree. Ref names must
-not begin with `-`, and arm names may contain only ASCII letters, digits, `-`
-and `_`. `--repo PATH` selects the repository refs resolve against (default
-`.`), `--pairs` defaults to 5 and must be at least 5, and `--manifest` is
-required.
+with `git archive`; `--source NAME=PATH` stages a working tree. A ref that
+declares submodules (`.gitmodules` or a gitlink) is refused, and so is a ref
+whose archive attributes omit or alter committed content (`export-ignore`,
+`export-subst`, `ident` or end-of-line conversion), because the staged tree is
+verified against the committed blobs. Ref names must not begin with `-`, and
+arm names may contain only ASCII letters, digits, `-` and `_`. `--repo PATH`
+selects the repository refs resolve against (default `.`), `--pairs` defaults
+to 5 and must be at least 5, and `--manifest` is required.
 
 Odd rounds run A then B; even rounds run B then A. With the default five pairs
 the order is A/B, B/A, A/B, B/A, A/B. Each arm is transferred once into

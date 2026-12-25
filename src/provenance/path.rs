@@ -124,6 +124,61 @@ const fn hex_digit(nibble: u8) -> char {
     }
 }
 
+/// Recovers the raw bytes of a path Git may have quoted.
+///
+/// Git quotes a path containing a quote, a backslash, a control character or
+/// (with `core.quotePath`) a byte outside ASCII, and renders the bytes as
+/// C-style escapes. An unquoted path is already plain ASCII and is used as
+/// written.
+pub(super) fn unquote_git_path(path: &str) -> Vec<u8> {
+    let Some(inner) = path
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return path.as_bytes().to_vec();
+    };
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut characters = inner.as_bytes().iter();
+    while let Some(&character) = characters.next() {
+        if character != b'\\' {
+            bytes.push(character);
+            continue;
+        }
+        let Some(&escape) = characters.next() else {
+            break;
+        };
+        match escape {
+            b'a' => bytes.push(0x07),
+            b'b' => bytes.push(0x08),
+            b't' => bytes.push(b'\t'),
+            b'n' => bytes.push(b'\n'),
+            b'v' => bytes.push(0x0b),
+            b'f' => bytes.push(0x0c),
+            b'r' => bytes.push(b'\r'),
+            b'"' => bytes.push(b'"'),
+            b'\\' => bytes.push(b'\\'),
+            b'0'..=b'7' => push_octal(&mut bytes, escape, &mut characters),
+            other => bytes.push(other),
+        }
+    }
+    bytes
+}
+
+/// Consumes up to two more octal digits and appends the decoded byte.
+fn push_octal<'a>(bytes: &mut Vec<u8>, first: u8, characters: &mut impl Iterator<Item = &'a u8>) {
+    let mut value = first - b'0';
+    for _ in 0..2 {
+        let Some(&next) = characters.next() else {
+            break;
+        };
+        if !matches!(next, b'0'..=b'7') {
+            break;
+        }
+        value = (value << 3) | (next - b'0');
+    }
+    bytes.push(value);
+}
+
 #[cfg(test)]
 mod tests {
     //! Lossless path encoding properties.

@@ -4,6 +4,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 use mriya::{ManifestMode, RunManifest, RunStatus};
 use tempfile::TempDir;
 
+#[path = "common/isolated_binary.rs"]
+mod isolated_binary;
+
 #[path = "common/isolated_cli.rs"]
 mod isolated_cli;
 

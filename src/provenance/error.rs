@@ -59,9 +59,11 @@ pub enum ProvenanceError {
         /// Git's own explanation, trimmed.
         message: String,
     },
-    /// A commit contains gitlinks (submodule entries), which this version
-    /// cannot materialize faithfully.
-    #[error("commit {commit} in {repository} contains gitlinks; submodule refs are not supported")]
+    /// A commit declares submodules, either through a `.gitmodules` path or a
+    /// gitlink entry, which this version cannot materialize faithfully.
+    #[error(
+        "commit {commit} in {repository} declares submodules (.gitmodules or gitlink); submodule refs are not supported"
+    )]
     Submodules {
         /// Repository the commit belongs to.
         repository: Utf8PathBuf,

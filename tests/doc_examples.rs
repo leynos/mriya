@@ -15,6 +15,18 @@ use ortho_config::MergeComposer;
 /// The user guide as shipped.
 const USER_GUIDE: &str = include_str!("../docs/users-guide.md");
 
+#[path = "common/isolated_binary.rs"]
+mod isolated_binary;
+
+#[path = "common/test_binary.rs"]
+mod test_binary;
+
+#[path = "common/test_constants.rs"]
+mod test_constants;
+
+#[path = "doc_examples/commands.rs"]
+mod commands;
+
 /// One fenced example preceded by a `tested-example` marker.
 struct Example {
     /// Stable identifier from the marker comment.
@@ -200,6 +212,8 @@ fn marked_user_guide_examples_are_unique_and_exercised() -> anyhow::Result<()> {
     );
 
     check_lifetime_example(&examples)?;
+    commands::check_manifest_examples(&examples)?;
+    commands::check_janitor_expired_example(&examples)?;
     Ok(())
 }
 

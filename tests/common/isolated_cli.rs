@@ -8,18 +8,7 @@
 
 use std::{ffi::OsStr, io, process::Output};
 
-use anyhow::Context as _;
-use tempfile::{NamedTempFile, TempDir};
-
-/// The image label the CLI selects when a scenario does not set one.
-///
-/// It must match `ScalewayConfig::default_image`; a scenario that changes the
-/// config default without changing this constant asserts against an image the
-/// binary never resolves.
-pub const DEFAULT_IMAGE_LABEL: &str = "Ubuntu 24.04 Noble Numbat";
-
-const DUMMY_SECRET_KEY: &str = "dummy-secret";
-const DUMMY_PROJECT_ID: &str = "11111111-2222-3333-4444-555555555555";
+pub(crate) use super::isolated_binary::{CliOutput, DEFAULT_IMAGE_LABEL, Isolation};
 
 /// The remote-command argument that stops every isolated run.
 ///
@@ -28,29 +17,6 @@ const DUMMY_PROJECT_ID: &str = "11111111-2222-3333-4444-555555555555";
 /// closed: forgetting to add an override or a cloud-init file produces a
 /// diagnostic, never a billable instance.
 const PROVISIONING_STOP_ARGUMENT: &str = "fail\tclosed";
-
-/// Captured result of one CLI invocation.
-#[derive(Clone, Debug)]
-pub struct CliOutput {
-    pub status_code: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-impl CliOutput {
-    pub fn from_process_output(output: Output) -> Self {
-        let Output {
-            status,
-            stdout: raw_stdout,
-            stderr: raw_stderr,
-        } = output;
-        Self {
-            status_code: status.code().unwrap_or(1),
-            stdout: String::from_utf8_lossy(&raw_stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&raw_stderr).into_owned(),
-        }
-    }
-}
 
 /// Describes how one isolated `mriya run` is built.
 ///
@@ -166,56 +132,9 @@ pub(crate) fn isolated_base_command(
     environment: &RunEnvironment<'_>,
     subcommand: &str,
 ) -> anyhow::Result<(assert_cmd::Command, Isolation)> {
-    let mut command = crate::test_binary::mriya_cmd()
-        .map_err(|err| anyhow::anyhow!("failed to build the mriya binary: {err}"))?;
-    let isolation = Isolation::create().context("failed to create isolation directories")?;
-    command
-        .env_clear()
-        .env("SCW_SECRET_KEY", DUMMY_SECRET_KEY)
-        .env("SCW_DEFAULT_PROJECT_ID", DUMMY_PROJECT_ID)
-        .env(
-            "SCW_DEFAULT_INSTANCE_TYPE",
-            environment.default_instance_type,
-        )
-        .env("SCW_DEFAULT_IMAGE", environment.default_image)
-        .arg(subcommand);
-    isolation.apply(&mut command);
-    Ok((command, isolation))
-}
-
-/// The temporary directories and empty configuration file that make one run
-/// independent of the machine it runs on.
-pub(crate) struct Isolation {
-    working_directory: TempDir,
-    home: TempDir,
-    config_home: TempDir,
-    config_dirs: TempDir,
-    config_file: NamedTempFile,
-}
-
-impl Isolation {
-    /// Creates every temporary location one run needs.
-    ///
-    /// The configuration file carries a `.toml` suffix so the loader reads it
-    /// with the format it was written in; its contents are empty, which is a
-    /// valid configuration with no keys.
-    pub(crate) fn create() -> io::Result<Self> {
-        Ok(Self {
-            working_directory: TempDir::new()?,
-            home: TempDir::new()?,
-            config_home: TempDir::new()?,
-            config_dirs: TempDir::new()?,
-            config_file: tempfile::Builder::new().suffix(".toml").tempfile()?,
-        })
-    }
-
-    /// Points `command` at these locations and nowhere else.
-    pub(crate) fn apply(&self, command: &mut assert_cmd::Command) {
-        command
-            .current_dir(self.working_directory.path())
-            .env("HOME", self.home.path())
-            .env("XDG_CONFIG_HOME", self.config_home.path())
-            .env("XDG_CONFIG_DIRS", self.config_dirs.path())
-            .env("MRIYA_CONFIG_PATH", self.config_file.path());
-    }
+    super::isolated_binary::base_command_with(
+        subcommand,
+        environment.default_instance_type,
+        environment.default_image,
+    )
 }

@@ -12,6 +12,7 @@ mod digest;
 mod git;
 mod git_metadata;
 mod manifest;
+mod ref_content;
 mod ref_errors;
 mod ref_paths;
 mod staging;

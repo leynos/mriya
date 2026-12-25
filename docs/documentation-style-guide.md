@@ -184,11 +184,13 @@ this means operators, end users, or integrators.
   cannot drift from the behaviour it claims.
 - **Current Mriya examples.** The run-provenance, paired-comparison and
   expired-janitor examples carry the identifiers `run-manifest`,
-  `compare-five-pairs`, and `janitor-expired`. No loader currently reads these
-  markers; the examples are illustrative, and their command shapes are
-  exercised by the CLI parsing tests and behaviour suites rather than loaded
-  from the published text. The document loader described above remains future
-  work.
+  `compare-five-pairs`, and `janitor-expired`. The user-guide loader in
+  `tests/doc_examples.rs` reads those marked fences from the published text and
+  exercises their command bodies; the run and comparison examples stop before
+  provisioning at a fail-closed argument, and the janitor example runs a dry
+  sweep against a fake `scw`. The loader loads every remaining marker and
+  checks its identifier is unique and its fence terminated; the benchmark
+  command examples are exercised by the benchmark CLI suites.
 
 ### Migration guide
 

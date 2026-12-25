@@ -559,8 +559,11 @@ and recorded in a versioned JSON manifest.
   temporary directory through the configured `rsync` with the same `.gitignore`
   filter and `.git` exclusion an ordinary sync uses. A ref arm is resolved with
   `git rev-parse --verify --end-of-options`, materialized with `git archive` and
-  `tar -xf`, and refused when the commit declares submodules. A staged working
-  tree is a copy, not a point-in-time snapshot.
+  `tar -xf`, and refused when the commit declares submodules through
+  `.gitmodules` or a gitlink. Every extracted path is verified against its
+  committed blob, so attribute-driven omission (`export-ignore`) or alteration
+  (`export-subst`, `ident`, end-of-line conversion) is refused. A staged
+  working tree is a copy, not a point-in-time snapshot.
 - **Canonical digest.** The staged tree is walked without following symlinks.
   Entries are sorted by raw path bytes and encoded as JSON; the digest is
   SHA-256 over that encoding. Each entry records its kind, Unix mode, size, the
