@@ -234,11 +234,12 @@ mod tests {
     }
 
     /// Runs the rendered script for `root` against a sandboxed home whose
-    /// `authorized_keys` starts with `initial`.
+    /// `authorized_keys` starts with `initial` on Unix.
     ///
     /// `getent` and `chown` are stubbed because the test must neither read the
     /// host's account database nor require root; every other command is the
     /// real one, so the shell logic is actually exercised.
+    #[cfg(unix)]
     fn run_script_with_authorized_keys(initial: &str) -> (String, String) {
         use std::process::Command;
 
@@ -303,6 +304,7 @@ mod tests {
     }
 
     /// An empty `authorized_keys` receives the key with no leading blank line.
+    #[cfg(unix)]
     #[test]
     fn an_empty_authorized_keys_gains_only_the_key() {
         let (contents, stdout) = run_script_with_authorized_keys("");
@@ -313,6 +315,7 @@ mod tests {
 
     /// A file whose last entry already has a newline gains a new line, not an
     /// extra separator.
+    #[cfg(unix)]
     #[test]
     fn a_newline_terminated_entry_is_followed_by_the_key_on_its_own_line() {
         let (contents, _) = run_script_with_authorized_keys("ssh-ed25519 AAAA existing\n");
@@ -322,6 +325,7 @@ mod tests {
 
     /// A file without a final newline gets a separator before the key, so the
     /// key never becomes part of the previous comment line.
+    #[cfg(unix)]
     #[test]
     fn a_missing_final_newline_gets_a_separator_before_the_key() {
         let (contents, _) = run_script_with_authorized_keys("# comment without newline");
@@ -335,6 +339,7 @@ mod tests {
 
     /// Re-running the script on an installed file leaves it unchanged and
     /// reports the marker.
+    #[cfg(unix)]
     #[test]
     fn an_already_installed_key_is_not_appended_again() {
         let initial = format!("{KEY}\n");
