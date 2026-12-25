@@ -81,16 +81,18 @@ fn cleanup_replies(tag: &str, ids: &[&str]) -> Vec<Reply> {
 
 /// Cleanup replies for a ledger whose address guard still blocks server
 /// deletion while the server and its root remain present.
+///
+/// No address reply is scripted: an unidentified unaccounted entry could be
+/// any owned address, so cleanup must retain every address without probing or
+/// releasing it.
 fn guarded_cleanup_replies(tag: &str, id: &str) -> Vec<Reply> {
-    let mut replies = vec![
+    vec![
         tagged_server_page(tag, id),
         empty_server_page(),
         server_read(id),
         Reply::new(404, String::from(r#"{"message":"not found"}"#)),
         Reply::new(200, String::from(r#"{"volumes":[]}"#)),
-    ];
-    replies.extend(ip_cleanup_replies("ip-valid"));
-    replies
+    ]
 }
 
 /// The replies proving one recorded address survived the server delete and
@@ -362,6 +364,10 @@ fn assert_address_guard_blocks(
             captured.starts_with("DELETE ") && captured.contains("/servers/srv-sbs-recorded")
         }),
         "the guarded server must not be deleted: {requests:?}"
+    );
+    assert!(
+        !requests.iter().any(|captured| captured.contains("/ips/")),
+        "no owned address may be probed or released while an entry is unidentified: {requests:?}"
     );
     assert!(ledger.has_unaccounted_public_addresses());
     assert!(ledger.has_unknown_outcome());

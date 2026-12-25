@@ -1076,18 +1076,20 @@ the reports are reconciled before ownership is assigned: an address is owned
 only when every report proves it dynamic, so a missing or contradicting type
 keeps it borrowed and unaccounted, and cleanup retains it rather than releasing
 it on the strength of one field. Cleanup also retains an address listed as
-unaccounted even when an older journal recorded the same identifier as owned.
-Every unaccounted address is recorded in that snapshot, and the guard clears
-only after each one is resolved; an address whose ownership remains unproven
-stays borrowed, even if a later server read reports it as dynamic. A malformed
-address field, or a journal whose guard predates per-address entries, leaves
-the number of addresses unknown; that guard clears only after the operator
-confirms removal. The guard is written into the journal in the same snapshot as
-the server and reported root before any wait, so a later read that omits the
-address, a failed-create rollback, or a replayed journal cannot delete the
-server while an address remains unaccounted. Cleanup powers that server off and
-reports it as residual. After an operator verifies an owned dynamic address for
-each unaccounted entry, or confirms the unaccounted addresses were removed,
+unaccounted even when an older journal recorded the same identifier as owned,
+and an older guard-only journal with no per-address entries retains every owned
+address, because any of them could be the unaccounted one. Every unaccounted
+address is recorded in that snapshot, and the guard clears only after each one
+is resolved; an address whose ownership remains unproven stays borrowed, even
+if a later server read reports it as dynamic. A malformed address field, or a
+journal whose guard predates per-address entries, leaves the number of
+addresses unknown; that guard clears only after the operator confirms removal.
+The guard is written into the journal in the same snapshot as the server and
+reported root before any wait, so a later read that omits the address, a
+failed-create rollback, or a replayed journal cannot delete the server while an
+address remains unaccounted. Cleanup powers that server off and reports it as
+residual. After an operator verifies an owned dynamic address for each
+unaccounted entry, or confirms the unaccounted addresses were removed,
 `--resolve-unaccounted-address` (described under
 [the recovery journal](#the-recovery-journal-and-mriya-recover)) records the
 resolution so recovery can release the addresses and settle the journal once

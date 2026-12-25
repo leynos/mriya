@@ -5,18 +5,22 @@
 //! resource, deletes the server, and verifies it is gone. Owned volumes and
 //! public IPs are then deleted through the API that owns each one and verified
 //! absent; a public IP that is also listed as unaccounted for is retained as
-//! residual instead, because its ownership was never proven. Retained and
-//! borrowed volumes are re-checked at the end: they must still exist and must
-//! no longer be attached.
+//! residual instead, because its ownership was never proven. While an
+//! unaccounted entry names no identifier or its count is unknown, every owned
+//! public IP is retained, because any of them could be that allocation.
+//! Retained and borrowed volumes are re-checked at the end: they must still
+//! exist and must no longer be attached.
 //!
 //! Every step's result is collected, so one failure does not hide another; a
 //! confirmed absence is success, and an authentication or authorization
 //! failure is a failure, never a silent pass.
 
+mod addresses;
 mod reconcile;
 mod root_evidence;
 mod server;
 
+use addresses::{address_retention, clean_owned_ips};
 use reconcile::{reconcile_missing_server, reconcile_missing_volume};
 use root_evidence::{ReportedRoot, settle_reported_root};
 use server::clean_owned_server;
@@ -106,7 +110,7 @@ pub(in crate::scaleway) async fn cleanup_ledger_with<P: CleanupProvider>(
     .await;
 
     cleanup_volumes::clean_owned_volumes(provider, ledger, &mut acc, protection).await;
-    clean_owned_ips(provider, ledger, &mut acc, &protected_address_ids(ledger)).await;
+    clean_owned_ips(provider, ledger, &mut acc, &address_retention(ledger)).await;
     verify_preserved(provider, ledger, &mut acc).await;
 
     acc.report.warnings.extend(ledger.warnings());
@@ -215,79 +219,6 @@ struct ServerCleanupGuards {
     root_resolved: bool,
     /// Whether a reported public address remains unaccounted for.
     public_addresses_unaccounted: bool,
-}
-
-/// Returns the public-address identifiers recorded as unaccounted for.
-///
-/// A journal written before duplicate metadata was reconciled can carry an
-/// address as owned and also list it as unaccounted. Its ownership is then
-/// not proven, so cleanup must not release it on the strength of the owned
-/// entry alone.
-fn protected_address_ids(ledger: &ResourceLedger) -> Vec<String> {
-    ledger
-        .unaccounted_public_addresses()
-        .into_iter()
-        .filter_map(|address| address.id().map(str::to_owned))
-        .collect()
-}
-
-/// Releases every owned public IP and verifies its absence.
-///
-/// An address whose identifier is recorded as unaccounted for is retained as
-/// residual instead of released: its ownership was never proven, even when an
-/// earlier journal also recorded it as owned.
-async fn clean_owned_ips<P: CleanupProvider>(
-    provider: &P,
-    ledger: &ResourceLedger,
-    acc: &mut CleanupAccumulator,
-    protected: &[String],
-) {
-    for resource in owned_ids(ledger, ResourceKind::PublicIp) {
-        if protected.iter().any(|id| id == resource.id()) {
-            acc.block(
-                resource,
-                "the public address is retained while it is listed as unaccounted for",
-            );
-            continue;
-        }
-        clean_owned_ip(provider, &resource, acc).await;
-    }
-}
-
-/// Releases one owned public IP and verifies its absence.
-async fn clean_owned_ip<P: CleanupProvider>(
-    provider: &P,
-    resource: &ResourceRef,
-    acc: &mut CleanupAccumulator,
-) {
-    match provider.ip_presence(resource, &acc.project_id).await {
-        Ok(Presence::ConfirmedAbsent) => acc.removed(resource.clone()),
-        Ok(Presence::Present(_)) => {
-            release_present_ip(provider, resource, acc).await;
-        }
-        Err(error) => acc.add(resource.clone(), error.to_string()),
-    }
-}
-
-/// Releases an IP the provider still reports, then re-checks its absence.
-async fn release_present_ip<P: CleanupProvider>(
-    provider: &P,
-    resource: &ResourceRef,
-    acc: &mut CleanupAccumulator,
-) {
-    if let Err(error) = provider.delete_ip(resource.zone(), resource.id()).await
-        && !matches!(error, ScalewayBackendError::NotFound { .. })
-    {
-        acc.add(resource.clone(), format!("release failed: {error}"));
-        return;
-    }
-    match provider.ip_presence(resource, &acc.project_id).await {
-        Ok(Presence::ConfirmedAbsent) => acc.removed(resource.clone()),
-        Ok(Presence::Present(_)) => {
-            acc.add(resource.clone(), "ip is still present after release");
-        }
-        Err(error) => acc.add(resource.clone(), error.to_string()),
-    }
 }
 
 /// Confirms every retained and borrowed volume survived, detached.

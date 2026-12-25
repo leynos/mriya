@@ -97,6 +97,8 @@ mod create_cleanup;
 mod create_decoded_addresses;
 mod create_duplicate_addresses;
 
+mod create_guard_only_journal;
+
 mod create_fixtures;
 
 mod create_flow;

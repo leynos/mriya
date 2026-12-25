@@ -315,15 +315,17 @@ provisioning) that will guide subsequent optimizations.
   address is owned only when every report agrees it is dynamic, so a missing or
   contradicting type keeps it borrowed and unaccounted, independent of field
   order, and cleanup retains an address listed as unaccounted even when an
-  older journal also recorded it as owned. The create returns an unknown
-  allocation outcome before its root lookup or rollback, and cleanup and replay
-  keep an owned server undeleted, powering it off and reporting it as residual,
-  until every entry is resolved. An unresolved entry stays borrowed, so cleanup
-  preserves it. An unreadable create with no usable create-time root, a decoded
-  response that omitted its root, and a tag-reconciled server with no recorded
-  root all write the server and the unproven-root marker into one durable
-  ledger snapshot before any teardown read awaits, leaving the allocation
-  unresolved instead of deleting the only route to it; immediate cleanup and
+  older journal also recorded it as owned; an older guard-only journal with no
+  per-address entries retains every owned address because any of them could be
+  the unaccounted allocation. The create returns an unknown allocation outcome
+  before its root lookup or rollback, and cleanup and replay keep an owned
+  server undeleted, powering it off and reporting it as residual, until every
+  entry is resolved. An unresolved entry stays borrowed, so cleanup preserves
+  it. An unreadable create with no usable create-time root, a decoded response
+  that omitted its root, and a tag-reconciled server with no recorded root all
+  write the server and the unproven-root marker into one durable ledger
+  snapshot before any teardown read awaits, leaving the allocation unresolved
+  instead of deleting the only route to it; immediate cleanup and
   `mriya recover` replay both keep the server undeleted while that marker is
   set, power a retained server off without deleting it, and report its
   identifier and zone as residual. An operator may resolve the guard with
