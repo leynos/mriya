@@ -4,17 +4,11 @@
 //! file, its owner identity, and the atomic write and removal that keep the
 //! file consistent through an interruption.
 
-use std::{fmt, io};
+use std::fmt;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
-use super::{
-    JournalError,
-    JournalRecord,
-    ProcessIdentity,
-    atomic::write_atomic,
-    store::{file_name, open_parent_if_present},
-};
+use super::{JournalError, JournalRecord, ProcessIdentity, atomic::write_atomic};
 use crate::ownership::{JournalRef, LedgerPersistError, LedgerSink, LedgerSnapshot};
 
 /// One journal file that can persist ledger snapshots.
@@ -46,16 +40,7 @@ impl RecoveryJournal {
     ///
     /// Returns [`JournalError::Io`] when the file exists but cannot be
     /// removed.
-    pub fn remove(&self) -> Result<(), JournalError> {
-        let Some(dir) = open_parent_if_present(&self.path)? else {
-            return Ok(());
-        };
-        match dir.remove_file(file_name(&self.path)?) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(JournalError::io(&self.path, &err)),
-        }
-    }
+    pub fn remove(&self) -> Result<(), JournalError> { super::layout::remove_record(&self.path) }
 
     /// Builds a journal handle at `path`, for error-path tests.
     #[cfg(test)]
@@ -74,12 +59,17 @@ impl RecoveryJournal {
     }
 
     /// Serializes `record` and replaces the journal with it atomically.
+    ///
+    /// A journal that holds a migration barrier stores its record inside the
+    /// barrier directory; writing the logical path would try to replace a
+    /// directory and fail. The logical path remains the handle's identity for
+    /// reporting, removal, and locating the claim fence.
     fn write(&self, record: &JournalRecord) -> Result<(), JournalError> {
         let rendered = serde_json::to_string_pretty(record).map_err(|err| JournalError::Parse {
             path: self.path.clone(),
             message: err.to_string(),
         })?;
-        write_atomic(&self.path, &rendered)
+        write_atomic(&super::layout::record_path(&self.path), &rendered)
     }
 }
 

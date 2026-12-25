@@ -85,9 +85,12 @@ impl WithheldOperation {
 
 /// Scenario: a provider that never sends headers exceeds the shared timeout.
 ///
-/// Invariant: each production call returns a `Provider` error beginning
-/// `Request:` once the paused clock advances past `HTTP_TIMEOUT`, proving the
-/// per-request deadline covers every path rather than only read-style calls.
+/// Invariant: every production call returns at its configured deadline once
+/// the paused clock advances past `HTTP_TIMEOUT`. Read-style and whole-call
+/// paths report a `Provider` error beginning `Request:`; a volume create is
+/// ambiguous because the POST may have been accepted, so it reports
+/// [`ScalewayBackendError::AllocationOutcomeUnknown`] naming the timeout
+/// instead of treating it as a definite refusal.
 #[rstest]
 #[case::create_server(WithheldOperation::CreateServer)]
 #[case::create_volume(WithheldOperation::CreateVolume)]
@@ -101,6 +104,11 @@ async fn a_withheld_response_times_out_through_the_shared_boundary(
     #[case] operation: WithheldOperation,
 ) -> Result<()> {
     let mut backend = backend_fixture;
+    if matches!(operation, WithheldOperation::CreateVolume) {
+        // An expired reconciliation window keeps the assertion on the request
+        // deadline itself: no listing I/O starts after the withheld POST.
+        backend.wait_timeout = Duration::ZERO;
+    }
     let stub = StubApi::start(vec![Reply::withheld()]).await?;
     backend.instance_api_base.clone_from(&stub.base_url);
     backend.block_api_base.clone_from(&stub.block_base_url);
@@ -119,13 +127,24 @@ async fn a_withheld_response_times_out_through_the_shared_boundary(
         .context("the request should return at its configured deadline")?;
     let result = completed.context("the request task should not panic")?;
     let error = result.expect_err("an unanswered request must fail");
-    assert!(
-        matches!(
-            &error,
-            ScalewayBackendError::Provider { message } if message.starts_with("Request:")
-        ),
-        "expected a request provider error for {operation:?}: {error:?}"
-    );
+    if matches!(operation, WithheldOperation::CreateVolume) {
+        assert!(
+            matches!(
+                &error,
+                ScalewayBackendError::AllocationOutcomeUnknown { detail, .. }
+                    if detail.contains("timed out")
+            ),
+            "expected an ambiguous timed-out volume create for {operation:?}: {error:?}"
+        );
+    } else {
+        assert!(
+            matches!(
+                &error,
+                ScalewayBackendError::Provider { message } if message.starts_with("Request:")
+            ),
+            "expected a request provider error for {operation:?}: {error:?}"
+        );
+    }
     stub.shutdown().await;
     Ok(())
 }

@@ -9,7 +9,7 @@
 use rstest::rstest;
 
 use super::{
-    super::legacy_lock_path,
+    super::{legacy_lock_path, record_file},
     JournalDir,
     journal_dir,
     journal_in,
@@ -30,7 +30,9 @@ use crate::{
 };
 
 /// Writes a version-1 journal whose recorded owner has exited.
-fn write_abandoned_journal(journal: &RecoveryJournal) -> Result<(), String> {
+pub(in crate::recovery::tests) fn write_abandoned_journal(
+    journal: &RecoveryJournal,
+) -> Result<(), String> {
     write_version_one_journal(
         journal,
         Some(ProcessIdentity {
@@ -75,7 +77,8 @@ fn write_version_one_journal(
 
 /// Reads the journal's schema version from disk.
 pub(super) fn journal_version(journal: &camino::Utf8Path) -> Result<u32, String> {
-    let contents = read_required(journal, "the journal must be readable")?;
+    let record = record_file(journal);
+    let contents = read_required(&record, "the journal must be readable")?;
     let value: serde_json::Value =
         serde_json::from_str(&contents).map_err(|error| format!("the journal is JSON: {error}"))?;
     value
@@ -86,7 +89,13 @@ pub(super) fn journal_version(journal: &camino::Utf8Path) -> Result<u32, String>
 }
 
 /// Reports whether an older build, which accepts only version 1, can load it.
+///
+/// An older build opens the logical path as a regular file. A migration
+/// barrier is a directory there, so the older build cannot load it at all.
 pub(super) fn legacy_build_accepts(journal: &camino::Utf8Path) -> Result<bool, String> {
+    if journal.is_dir() {
+        return Ok(false);
+    }
     Ok(journal_version(journal)? == 1)
 }
 
@@ -343,6 +352,11 @@ pub(super) fn verify_migrated_claim(
     }
     if !legacy.exists() {
         return Err(String::from("the new recovery must publish a fence"));
+    }
+    if !journal.path().is_dir() {
+        return Err(String::from(
+            "the new claim must replace the journal file with a migration barrier",
+        ));
     }
     if journal_version(journal.path())? != 2 {
         return Err(String::from(

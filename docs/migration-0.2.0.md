@@ -282,6 +282,25 @@ recorded in configuration, either as the root-level `default_volume_id` or in
 `SCW_DEFAULT_VOLUME_ID`. Recording the identifier makes the volume reusable by
 the next run and lets the journal be cleared.
 
+When a current `mriya recover` meets a leftover version-1 journal it can
+replay, it publishes a migration fence at the older `.<journal>.lock` path and
+replaces the journal's path with a migration barrier directory holding
+`record.json` at schema version 2. An older build cannot read that directory,
+cannot rename a file over it, and skips it when listing journals, so an older
+reclaimer that loaded the version-1 record before the migration cannot rewrite
+the journal or start cleanup beside the new claim. The barrier is published by
+an atomic exchange where the platform supports one, or by renaming the old file
+aside and moving the barrier into place otherwise. An older recovery that had
+already begun cleanup before the migration is not stopped by the barrier, and
+the fallback publication is not atomic. Before running a current recovery on a
+host that may still run an older build, confirm that no older `mriya recover`
+process is running for the journals, stop any older recovery and wait for it to
+exit, and on a platform or filesystem without atomic exchange keep older
+recoveries stopped throughout. A current recovery also verifies the legacy
+fence before cleanup; if it reports a missing or replaced fence, or refuses a
+legacy or malformed claim file, confirm no older or current recovery is
+running, remove the named file, and retry.
+
 Cancellation uses the same path: `SIGINT` (Ctrl+C) and `SIGTERM` run
 ownership-aware cleanup and exit with status 130 or 143. A second signal stops
 cleanup early and leaves the journal for `mriya recover`.

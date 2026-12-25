@@ -4,20 +4,23 @@
 //! owner check and the replay is what stops two `mriya recover` processes from
 //! replaying the same journal at once.
 //!
-//! The authoritative claim lives at `.<journal>.claim`. A stable migration
-//! fence at the older `.<journal>.lock` path contains valid JSON with no
-//! recorded owner. An older reclaimer that starts while the fence is present
-//! leaves it in place, so it cannot create its own claim beside the current
-//! one. An older reclaimer that already read an exited-owner claim before the
-//! fence was published can still resume and rename the fence, so the fence is
-//! not the only migration boundary: before granting a claim this build also
-//! rewrites a replayable version-1 journal to the migrated schema version,
-//! which older builds reject when they try to load it. A replayable journal is
-//! one whose owner provably exited, or one an operator's `--force` admits to
-//! replay with no owner or an unidentified owner; a live owner is never
-//! migrated. The fence is published before the first new-format claim and is
-//! kept after the claim is released; removing an older claim file without
-//! checking for running older recoveries is never done implicitly.
+//! The authoritative claim lives at `.<journal>.claim`. A migration fence at
+//! the older `.<journal>.lock` path is valid JSON with no recorded owner. A
+//! reclaimer starting while it is present leaves it in place and cannot create
+//! its own claim beside the current one. One that already read an exited-owner
+//! claim can still rename the fence, so before granting a claim this build
+//! replaces a replayable version-1 journal with a migration barrier directory
+//! holding `record.json` at the migrated schema version. An older build cannot
+//! read, rename over, or list the barrier, so an older recovery that already
+//! loaded the version-1 record cannot rewrite the journal or start cleanup
+//! beside the new claim. Replayable means the owner provably exited, or
+//! `--force` admits an ownerless or unidentified-owner journal; a live owner is
+//! never migrated. The fence is published before the first new-format claim and
+//! kept after release; removing an older claim file without checking for
+//! running older recoveries is never done implicitly. An older recovery already
+//! inside cleanup cannot be stopped, so the user guide requires confirming no
+//! older recovery is running before a current one starts, and keeping older
+//! recoveries stopped during migration without atomic exchange.
 //!
 //! Creating or taking over the authoritative claim is serialized by an OS
 //! advisory lock on `.claims.lock` in the journal directory for the whole

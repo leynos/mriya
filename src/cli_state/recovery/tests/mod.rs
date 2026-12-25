@@ -94,10 +94,19 @@ impl JournalCleanup for FakeCleanup {
     }
 }
 
-/// Replaces the journal file with a directory, so a later atomic write fails.
+/// Replaces the record path with a directory, so a later atomic write fails.
+///
+/// A migrated journal stores its record inside a barrier directory, so the
+/// blocking directory is created at the record path in that case.
 fn break_journal_at(path: &Utf8Path) {
-    let parent = path.parent().expect("the journal path has a parent");
-    let name = path.file_name().expect("the journal path has a name");
+    let (parent, name) = if path.is_dir() {
+        (path, "record.json")
+    } else {
+        (
+            path.parent().expect("the journal path has a parent"),
+            path.file_name().expect("the journal path has a name"),
+        )
+    };
     let dir = Dir::open_ambient_dir(parent, ambient_authority())
         .expect("the journal directory must open");
     dir.remove_file(name)

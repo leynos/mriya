@@ -717,11 +717,14 @@ detaches the volume, so a hung provider cannot leave the command waiting
 indefinitely. If a request times out, Mriya reports a provider error; check
 connectivity to the Scaleway API and the instance's actual state before
 retrying, as the request may have reached Scaleway even though its response did
-not arrive. A rejected provider response includes the HTTP status and the
-response body when it is readable, or an explicit unreadable-body detail when
-it is not. A server or cache-volume create that receives a 3xx or 5xx response,
-or a body that cannot be read, is reconciled by the run's allocation tag before
-it is reported as an unknown outcome.
+not arrive. A cache-volume create whose request times out is instead treated as
+an ambiguous allocation: the pending marker stays in the journal and the volume
+is reconciled by allocation tag, so cleanup or a later recovery either finds it
+or keeps the journal. A rejected provider response includes the HTTP status and
+the response body when it is readable, or an explicit unreadable-body detail
+when it is not. A server or cache-volume create that receives a 3xx or 5xx
+response, or a body that cannot be read, is reconciled by the run's allocation
+tag before it is reported as an unknown outcome.
 
 The 300-second public-IP deadline, the 300-second TCP readiness deadline and
 the 600-second cloud-init deadline are polling settings, not guarantees about
@@ -1232,15 +1235,40 @@ a migration fence at the older `.<journal>.lock` path. The fence is valid JSON
 with no owner, so an older build leaves it alone instead of displacing the
 current claim. Any other file at the legacy path — including one recording an
 exited owner — is refused with the claim path named; an older reclaimer may
-already have read that owner and paused before replacing the file. Before
-granting a claim, a current recovery also migrates an abandoned version-1
-journal to schema version 2, which older builds reject when they load it, so an
-older recovery cannot replay the journal alongside the new claim. Confirm that
-no older recovery is running, remove that legacy claim file, and retry. A claim
-whose body is empty or malformed, or cannot be read, is likewise never
-reclaimed by age: its writer may still be starting or an older recovery may
-still be using it. Recovery stops and names the claim file; confirm that no
-recovery is running for that journal, remove that claim file, and retry.
+already have read that owner and paused before replacing the file.
+
+Before granting a claim, a current recovery also migrates an abandoned
+version-1 journal to schema version 2. It replaces the journal's logical path
+with a migration barrier directory and writes the migrated record to
+`record.json` inside it. The replacement uses an atomic exchange where the
+platform supports one; otherwise it renames the old file aside, moves the
+barrier into place, and removes the old file. An older build opens the journal
+path as a regular file, so it cannot read a barrier directory, and its atomic
+restore rename fails against a directory. An older recovery that already loaded
+the version-1 record therefore cannot rewrite the journal or start cleanup
+beside the new claim. Older journal listings also skip directories, so a later
+older recovery does not discover the barrier.
+
+An older recovery that had already begun cleanup before the barrier was
+published cannot be stopped by that barrier, and the fallback publication
+without atomic exchange briefly leaves the old path absent. Before running a
+current recovery on a host that may still have an older build, confirm that no
+older `mriya recover` process is running for the journals. Stop any older
+recovery and wait for it to exit before starting the current one; treat an
+older recovery that was paused or resumed from a stale read as running until it
+exits. On a platform or filesystem without atomic exchange, keep older
+recoveries stopped for the whole migration. An older reclaimer that paused
+before the fence was published can still rename or remove the fence when it
+resumes; replay verifies the fence before starting cleanup and reports a
+missing or replaced fence, so treat that report as a reason to confirm no older
+recovery is running before retrying.
+
+Confirm that no older recovery is running, remove a refused legacy claim file,
+and retry. A claim whose body is empty or malformed, or cannot be read, is
+likewise never reclaimed by age: its writer may still be starting or an older
+recovery may still be using it. Recovery stops and names the claim file;
+confirm that no recovery is running for that journal, remove that claim file,
+and retry.
 
 #### Cancellation
 

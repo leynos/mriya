@@ -310,8 +310,11 @@ maps a readable or unreadable 4xx to `VolumeCreateFailed` and reconciles a 3xx,
 helpers to `VolumeAttachmentFailed` or `VolumeDetachFailed` with the numeric
 status. A create or volume-create reconciliation that finds no match returns
 `AllocationOutcomeUnknown` and emits `AllocationUncertain`. A connect failure
-or timeout is reported as `Provider` without reconciliation; any other send
-failure is reconciled by tag. Unreadable 2xx bodies map to `Provider` with
+is reported as `Provider` without reconciliation because the request never
+reached the provider; a timeout after a volume create may have been sent, and
+any other send failure, is reconciled by tag so the pending marker survives an
+ambiguous POST. A server create timeout is still reported as `Provider` without
+reconciliation. Unreadable 2xx bodies map to `Provider` with
 `Request: status {status}: response body unreadable: {detail}`. See
 [ADR 003](adrs/adr-0003-scaleway-http-boundary.md).
 
@@ -1024,29 +1027,40 @@ distinct boundary, and each publishes only what its parent needs:
   abandoned journal look live. Its liveness check returns an
   `IdentityReadError` for an unreadable `/proc` entry, and the replay and
   migration policies map that error to an unidentified owner instead of
-  treating it as exited. Creation, confirmation from the locked handle, and
-  serialized removal live in `src/recovery/claim/` (`mod.rs`, `confirm.rs`, and
-  `lock.rs`). Current claims live at `.<journal>.claim`; a migration fence at
-  the older `.<journal>.lock` path is valid JSON with no owner, so older
-  reclaimers leave it in place and cannot rename or remove the current claim.
-  Any non-fence legacy file, including an exited-owner claim, is refused with
-  `JournalError::UnfencedLegacyClaim`: an older reclaimer may have read that
-  owner and paused before replacing it. The fence alone cannot stop an older
-  reclaimer that read an exited owner and paused before the fence existed, so
-  before granting a claim this build migrates a replayable version-1 journal to
-  the migrated schema version 2. Replayable means the recorded owner provably
-  exited, or the operator's `--force` admits an ownerless or unidentified-owner
-  journal to replay; a live owner is never migrated. Older recovery builds
-  reject any version other than 1 at load, so a paused or newly started older
-  reclaimer cannot load or replay the migrated journal alongside the new claim,
-  including when the older build removes the fence after the new claim verified
-  it and replays the ownerless journal with `--force`. New builds read both
-  versions and preserve the migrated version across replay rewrites. Claim
-  creation writes and syncs a private staging file, locks it, and publishes the
-  claim path atomically with a hard link, all under a per-directory
-  `.claims.lock`. An empty, malformed, or unreadable claim is refused with
-  `JournalError::MalformedClaim`, never reclaimed by age; an ownerless `.claim`
-  is refused as unfenced.
+  treating it as exited. Creation, confirmation from the locked handle,
+  serialized removal, migration fencing, and the barrier layout live in
+  `src/recovery/claim/` (`mod.rs`, `confirm.rs`, `lock.rs`, `fence.rs`,
+  `migrate.rs`) and `src/recovery/layout.rs`. Current claims live at
+  `.<journal>.claim`; a migration fence at the older `.<journal>.lock` path is
+  valid JSON with no owner, so older reclaimers leave it in place and cannot
+  rename or remove the current claim. Any non-fence legacy file, including an
+  exited-owner claim, is refused with `JournalError::UnfencedLegacyClaim`: an
+  older reclaimer may have read that owner and paused before replacing it. The
+  fence alone cannot stop an older reclaimer that read an exited owner and
+  paused before the fence existed, so before granting a claim this build
+  migrates a replayable version-1 journal. Replayable means the recorded owner
+  provably exited, or the operator's `--force` admits an ownerless or
+  unidentified-owner journal to replay; a live owner is never migrated.
+  Migration replaces the journal's logical path with a directory barrier holding
+  `record.json` at the migrated schema version 2. The barrier and the original
+  file are exchanged atomically with `rustix::fs::renameat_with` or the Apple
+  equivalent where available; elsewhere the old file is renamed aside, the
+  barrier is moved into place, and the old file removed. Older builds reject
+  any version other than 1, open the logical path as a regular file, and rename
+  a temporary file over it when restoring a ledger, so an older recovery that
+  already loaded the version-1 record cannot rewrite the journal or start
+  cleanup beside the new claim, and older listings skip the barrier directory.
+  New builds read both versions, resolve the inner record for load, open,
+  rewrite, and removal, and preserve the migrated version. An older recovery
+  that had already started cleanup before the barrier was published cannot be
+  stopped by it, and the fallback publication lacks atomic exchange; the user
+  guide requires the operator to confirm no older recovery is running before
+  starting a current recovery, and to keep older recoveries stopped throughout
+  migration on hosts without atomic exchange. Claim creation writes and syncs a
+  private staging file, locks it, and publishes the claim path atomically with
+  a hard link, all under a per-directory `.claims.lock`. An empty, malformed,
+  or unreadable claim is refused with `JournalError::MalformedClaim`, never
+  reclaimed by age; an ownerless `.claim` is refused as unfenced.
 
 - `src/cli_state/` is split by reason to change. `src/cli_state/ledger/` owns
   the storage-facing setup both workflows use: it opens the journal-backed

@@ -57,20 +57,22 @@ impl ScalewayBackend {
     /// Creates a new Block Storage volume and records it as owned.
     ///
     /// A readable 4xx answer is a definite refusal and clears the in-flight
-    /// marker. A 3xx or 5xx answer, an unreadable or undecodable success body,
-    /// or a transport failure after the request was sent is reconciled by
-    /// allocation tag; an unresolved reconciliation reports
-    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] and emits an
-    /// `AllocationUncertain` lifecycle event.
+    /// marker. A connect failure proves the request never reached the provider
+    /// and is reported as a provider request error without reconciliation. A
+    /// timeout or other transport failure after the request may have been sent,
+    /// a 3xx or 5xx answer, an unreadable or undecodable success body is
+    /// reconciled by allocation tag; an unresolved reconciliation reports
+    /// [`ScalewayBackendError::AllocationOutcomeUnknown`], keeps the pending
+    /// marker in place, and emits an `AllocationUncertain` lifecycle event.
     ///
     /// # Errors
     ///
     /// Returns [`ScalewayBackendError::Validation`] when the request's zone or
     /// project differs from the ledger's scope,
     /// [`ScalewayBackendError::VolumeCreateFailed`] when the provider rejects
-    /// the creation request, a provider error when no response arrives, and
-    /// [`ScalewayBackendError::AllocationOutcomeUnknown`] when an ambiguous
-    /// request could not be reconciled by tag.
+    /// the creation request, a provider error when the connection cannot be
+    /// established, and [`ScalewayBackendError::AllocationOutcomeUnknown`] when
+    /// an ambiguous request could not be reconciled by tag.
     pub(in crate::scaleway) async fn create_volume(
         &self,
         request: &VolumeRequest,
@@ -172,13 +174,15 @@ impl ScalewayBackend {
         .await
     }
 
-    /// Sends the create request, reconciling an unreachable or unreadable
+    /// Sends the create request, reconciling a timed-out or unreadable
     /// response by allocation tag.
     ///
-    /// A connect failure or timeout is reported as a provider request failure
-    /// without reconciliation. Any other send failure is ambiguous and
-    /// reconciled by tag. A 4xx rejection with an unreadable body stays a
-    /// rejection because the status itself is the provider's definite refusal.
+    /// A connect failure is reported as a provider request failure without
+    /// reconciliation because the request never reached the provider. A timeout
+    /// after the request may have been sent, or any other send failure, is
+    /// ambiguous and reconciled by tag. A 4xx rejection with an unreadable body
+    /// stays a rejection because the status itself is the provider's definite
+    /// refusal.
     async fn create_volume_response(
         &self,
         call: VolumeCreateCall<'_>,
@@ -191,10 +195,24 @@ impl ScalewayBackend {
         } = call;
         let response = match request_body.send().await {
             Ok(response) => response,
-            Err(error) if error.is_connect() || error.is_timeout() => {
+            Err(error) if error.is_connect() => {
                 return Err(ScalewayBackendError::Provider {
                     message: format!("Request: {error}"),
                 });
+            }
+            Err(error) if error.is_timeout() => {
+                // A timeout does not prove the provider rejected the POST: it
+                // may have accepted the volume and withheld its response. Keep
+                // reconciling by tag and let the caller preserve the pending
+                // marker if no volume is found.
+                return self
+                    .reconcile_created_volume(
+                        tag,
+                        scope,
+                        &format!("create volume request timed out: {error}"),
+                    )
+                    .await
+                    .map(CreateReply::Reconciled);
             }
             Err(error) => {
                 return self

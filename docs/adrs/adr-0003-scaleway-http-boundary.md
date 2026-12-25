@@ -106,11 +106,13 @@ to diagnose in production.
   bytes pass unchanged to `finish_create_response`, preserving identifier
   recovery and best-effort deletion.
 - Cache-volume creation uses `instance_url` and keeps the Instance endpoint
-  and `b_ssd` payload. A connect failure or timeout maps to `Provider` without
-  a lifecycle event. A readable or unreadable 4xx maps to `VolumeCreateFailed`
-  with the status and body or unreadable-body detail. A 3xx, 5xx, unreadable
-  success body or undecodable success body is reconciled by allocation tag; an
-  unresolved reconciliation returns `AllocationOutcomeUnknown` and emits
+  and `b_ssd` payload. A connect failure maps to `Provider` without a lifecycle
+  event. A timeout may have followed a sent POST, so it is reconciled by
+  allocation tag like any other ambiguous send failure. A readable or
+  unreadable 4xx maps to `VolumeCreateFailed` with the status and body or
+  unreadable-body detail. A 3xx, 5xx, timeout, unreadable success body or
+  undecodable success body is reconciled by allocation tag; an unresolved
+  reconciliation returns `AllocationOutcomeUnknown` and emits
   `AllocationUncertain`. A decoded success emits `ResourceCreated`.
 - `patch_instance_volumes` uses `instance_url` and does not read a 2xx body.
   Rejections map to `VolumeAttachmentFailed` or `VolumeDetachFailed` with the

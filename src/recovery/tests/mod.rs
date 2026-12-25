@@ -7,6 +7,7 @@ use tempfile::TempDir;
 use super::{JournalError, JournalStore, STATE_DIR_ENV};
 use crate::ownership::AllocationTag;
 
+mod barrier;
 mod claims;
 mod format_marker;
 mod journal;
@@ -108,15 +109,38 @@ pub(super) fn ensure_root(dir: &JournalDir) {
         .expect("the journal directory must be created");
 }
 
+/// Returns the file that holds the record for `path`.
+///
+/// A migrated journal has a directory at the logical path with its record in
+/// `record.json`; every other path is read directly.
+pub(super) fn record_file(path: &camino::Utf8Path) -> camino::Utf8PathBuf {
+    let is_barrier = path
+        .parent()
+        .and_then(|parent| {
+            cap_std::fs_utf8::Dir::open_ambient_dir(parent, cap_std::ambient_authority()).ok()
+        })
+        .and_then(|dir| {
+            let name = path.file_name()?;
+            Some(dir.symlink_metadata(name).ok()?.is_dir())
+        })
+        .unwrap_or(false);
+    if is_barrier {
+        path.join("record.json")
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Reads `path` through a capability on its parent directory.
 pub(super) fn read_text(path: &camino::Utf8Path) -> Result<String, String> {
     use cap_std::ambient_authority;
-    let parent = path
+    let resolved = record_file(path);
+    let parent = resolved
         .parent()
-        .ok_or_else(|| format!("{path} has no parent directory"))?;
-    let name = path
+        .ok_or_else(|| format!("{resolved} has no parent directory"))?;
+    let name = resolved
         .file_name()
-        .ok_or_else(|| format!("{path} has no file name"))?;
+        .ok_or_else(|| format!("{resolved} has no file name"))?;
     let dir = cap_std::fs_utf8::Dir::open_ambient_dir(parent, ambient_authority())
         .map_err(|error| format!("the journal directory must open: {error}"))?;
     dir.read_to_string(name)

@@ -663,15 +663,23 @@ sequenceDiagram
   `--resolve-unproven-root TAG=VOLUME_ID|TAG=removed`. A memory-only cache
   attachment, IP, or volume record is re-planned and persisted before any
   server delete, including on cleanup retries. A create whose response is lost
-  is reconciled by its allocation tag, and a journal left by a crash or an
-  interrupted cleanup is replayed by `mriya recover`. A current recovery
-  publishes a migration fence at the legacy claim path and migrates a
-  replayable version-1 journal to version 2 before granting its claim, so an
-  older reclaimer cannot load or replay the journal alongside it. Replayable
-  covers an exited owner and a forced ownerless or unidentified-owner journal,
-  since the older build also accepts `--force`; a live owner is never migrated.
-  The live inventory scenarios compare provider listings around a run but have
-  no recorded executed result.
+  is reconciled by its allocation tag, including a volume create whose request
+  times out, which stays pending rather than being treated as a refusal; a
+  journal left by a crash or an interrupted cleanup is replayed by
+  `mriya recover`. A current recovery publishes a migration fence at the legacy
+  claim path and migrates a replayable version-1 journal before granting its
+  claim: the journal's logical path becomes a migration barrier directory
+  holding `record.json` at version 2, published by atomic exchange where
+  supported and by rename-aside otherwise. An older reclaimer cannot load the
+  barrier, rename a file over it, or list it, so one that already loaded the
+  version-1 record cannot rewrite the journal or start cleanup beside the new
+  claim. Replayable covers an exited owner and a forced ownerless or
+  unidentified-owner journal, since the older build also accepts `--force`; a
+  live owner is never migrated. An older recovery already inside cleanup cannot
+  be stopped by the barrier, so the user guide documents the operator
+  quiescence procedure required before a mixed-version recovery and on hosts
+  without atomic exchange. The live inventory scenarios compare provider
+  listings around a run but have no recorded executed result.
 - **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
   shared by run and init. `RunError::Mount { message, source }` reports a mount
   invocation failure, and `RunError::Teardown { completed, source, warnings }`

@@ -124,7 +124,7 @@ impl Cancellation {
     /// been polled yet. The wait resolves only once [`CancelState::is_repeated`]
     /// confirms at least two signals in total and the count has risen above
     /// the baseline, so the first signal after construction does not resolve
-    /// it.
+    /// it when no signal arrived before construction.
     pub fn repeated(&self) -> impl Future<Output = ()> + use<> {
         let captured = self.receiver.as_ref().map(|receiver| {
             let waiting = receiver.clone();

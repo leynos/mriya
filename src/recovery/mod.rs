@@ -29,10 +29,12 @@ const JOURNAL_VERSION: u32 = 1;
 ///
 /// Older recovery builds reject any version other than [`JOURNAL_VERSION`], so
 /// a journal a new recovery has claimed is marked with this version before its
-/// claim is granted. An older reclaimer that resumes with a stale read, or an
-/// older recovery that starts after the migration fence was removed, can no
-/// longer load or replay that journal. New builds accept both versions and
-/// preserve the claimed version when they rewrite the journal during replay.
+/// claim is granted. The record is written inside a migration barrier
+/// directory at the logical journal path, so an older recovery that had
+/// already loaded the version-1 record cannot rewrite the path, and an older
+/// recovery that starts after the migration fence is removed cannot list or
+/// load the barrier. New builds accept both versions and preserve the claimed
+/// version when they rewrite the journal during replay.
 const MIGRATED_JOURNAL_VERSION: u32 = 2;
 
 /// Reports whether `version` names a journal schema this build can read.
@@ -178,6 +180,8 @@ mod identity;
 mod journal_dto;
 /// Reading, writing, and removing journal files.
 mod journal_file;
+/// Migration barrier layout for journals loaded by an older build.
+mod layout;
 mod report;
 mod store;
 

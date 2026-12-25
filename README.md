@@ -165,14 +165,20 @@ unaccounted addresses were removed,
 `mriya recover --resolve-unaccounted-address TAG=IP_ID|TAG=removed` records the
 resolution; repeat `TAG=IP_ID` once per recorded address, and the guard clears
 only after the last one is resolved. Resolving one guard clears the shared
-unknown-outcome flag only when no other guard remains. Cleanup powers the guest
-off, detaches preserved volumes, deletes owned servers, volumes, and addresses
-through the API that owns each one, and confirms every absence with an
-identity-checked listing. Its postconditions are asserted against a loopback
-provider API; the opt-in live inventory suite compares provider listings before
-and after a run, including around the cache lifecycle, but has no recorded
-executed result in this repository, and it has no deliberate live
-readiness-failure injection.
+unknown-outcome flag only when no other guard remains. A volume create whose
+request times out is treated as an ambiguous allocation rather than a refusal:
+the pending marker stays in the journal and the volume is reconciled by tag, so
+cleanup or a later recovery either finds and deletes it or keeps the journal. A
+current recovery writes a migration barrier around a replayed version-1 journal
+so an older build cannot rewrite or replay it beside the new claim; the user
+guide documents the operator quiescence procedure required during a
+mixed-version upgrade. Cleanup powers the guest off, detaches preserved
+volumes, deletes owned servers, volumes, and addresses through the API that
+owns each one, and confirms every absence with an identity-checked listing. Its
+postconditions are asserted against a loopback provider API; the opt-in live
+inventory suite compares provider listings before and after a run, including
+around the cache lifecycle, but has no recorded executed result in this
+repository, and it has no deliberate live readiness-failure injection.
 
 Beyond those verified behaviours, two gaps remain:
 

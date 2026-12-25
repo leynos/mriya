@@ -25,6 +25,7 @@ use super::{
     XDG_STATE_HOME_ENV,
     is_supported_journal_version,
     journal_file::RecoveryJournal,
+    layout::{record_path, remove_record},
 };
 use crate::ownership::{AllocationTag, LedgerSink};
 
@@ -154,14 +155,18 @@ impl JournalStore {
             let file_type = dir_entry
                 .file_type()
                 .map_err(|err| JournalError::io(&self.root, &err))?;
-            if !file_type.is_file() {
-                continue;
-            }
             let name = dir_entry
                 .file_name()
                 .map_err(|err| JournalError::io(&self.root, &err))?;
-            if name.ends_with(&format!(".{JOURNAL_EXTENSION}")) {
-                paths.push(self.root.join(name));
+            if !name.ends_with(&format!(".{JOURNAL_EXTENSION}")) {
+                continue;
+            }
+            let path = self.root.join(&name);
+            // A migration barrier is a directory at the journal's logical
+            // path holding the migrated record; it is a journal for this
+            // build, while an older build skips it as a directory.
+            if is_listed_journal(&path, file_type) {
+                paths.push(path);
             }
         }
         paths.sort();
@@ -175,8 +180,9 @@ impl JournalStore {
     /// Returns [`JournalError::Io`] when the file cannot be read and
     /// [`JournalError::Parse`] when it is not a supported journal.
     pub fn load(&self, path: &Utf8Path) -> Result<JournalRecord, JournalError> {
-        let dir = open_parent(path)?;
-        let file_name = file_name(path)?;
+        let record_path = record_path(path);
+        let dir = open_parent(&record_path)?;
+        let file_name = file_name(&record_path)?;
         let contents = dir
             .read_to_string(file_name)
             .map_err(|err| JournalError::io(path, &err))?;
@@ -244,16 +250,18 @@ impl JournalStore {
     ///
     /// Returns [`JournalError::Io`] when the file exists but cannot be
     /// removed.
-    pub fn remove(&self, path: &Utf8Path) -> Result<(), JournalError> {
-        let Some(dir) = open_parent_if_present(path)? else {
-            return Ok(());
-        };
-        match dir.remove_file(file_name(path)?) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(JournalError::io(path, &err)),
-        }
+    pub fn remove(&self, path: &Utf8Path) -> Result<(), JournalError> { remove_record(path) }
+}
+
+/// Reports whether a directory entry is a journal this build can list.
+///
+/// A regular journal file is listed, and so is a migration barrier directory
+/// holding the migrated record.
+fn is_listed_journal(path: &Utf8Path, file_type: cap_std::fs_utf8::FileType) -> bool {
+    if file_type.is_dir() {
+        return super::layout::is_migrated_barrier(path);
     }
+    file_type.is_file()
 }
 
 /// Reads the writer's owner, keeping an unsupported platform ownerless.

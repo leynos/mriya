@@ -22,7 +22,9 @@ mod unreadable;
 mod forced_migration;
 mod legacy;
 #[cfg(unix)]
-mod legacy_paused;
+pub(super) mod legacy_paused;
+#[cfg(unix)]
+mod mixed_version;
 mod property;
 
 /// Identity source that reports `/proc` unavailable, so claims record no

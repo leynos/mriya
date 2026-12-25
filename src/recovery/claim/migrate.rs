@@ -1,13 +1,15 @@
 //! Journal schema migration at the claim boundary.
 //!
 //! Older recovery builds accept only the original journal schema version. A new
-//! recovery that claims a replayable journal first rewrites it to the migrated
-//! version, so an older reclaimer that resumes with a stale claim read, or an
-//! older recovery that starts after the migration fence is removed, cannot load
-//! the journal and replay it alongside the new claim. Forced replay of an
-//! ownerless or unidentified-owner journal is migrated too, because the older
-//! build also accepts `--force` and would otherwise replay it after removing
-//! the fence. A live owner is never migrated.
+//! recovery that claims a replayable journal first replaces the journal path
+//! with a migration barrier and stores the migrated record inside it, so an
+//! older recovery that already loaded the version-1 record cannot write a
+//! version-1 file over that path and start cleanup beside the new claim. The
+//! barrier is a directory: renaming a regular file over it fails on every
+//! supported platform, and older journal listings skip directories. Forced
+//! replay of an ownerless or unidentified-owner journal is migrated too,
+//! because the older build also accepts `--force` and would otherwise replay it
+//! after removing the fence. A live owner is never migrated.
 
 use camino::Utf8Path;
 use cap_std::fs_utf8::Dir;
@@ -18,11 +20,17 @@ use crate::recovery::{
     JournalRecord,
     Liveness,
     MIGRATED_JOURNAL_VERSION,
+    layout::{
+        is_migrated_barrier,
+        publish_barrier,
+        rewrite_migrated_record,
+        stage_migrated_record,
+    },
 };
 
 /// Marks a replayable version-1 journal as claimed by a new-format recovery.
 ///
-/// The journal is rewritten when its recorded owner provably exited, and when
+/// The journal is migrated when its recorded owner provably exited, and when
 /// the operator's `force` flag admits an ownerless or unidentified-owner
 /// journal to replay. A live owner is never migrated, because it may still be
 /// writing the file and replay is refused for it even with `force`. A missing,
@@ -33,7 +41,13 @@ pub(super) fn migrate_journal_version(
     journal_path: &Utf8Path,
     force: bool,
 ) -> Result<(), JournalError> {
-    let contents = match dir.read_to_string(journal_name) {
+    let already_barrier = is_migrated_barrier(journal_path);
+    let read_name = if already_barrier {
+        format!("{journal_name}/record.json")
+    } else {
+        journal_name.to_owned()
+    };
+    let contents = match dir.read_to_string(read_name.as_str()) {
         Ok(contents) => contents,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(JournalError::io(journal_path, &error)),
@@ -60,7 +74,13 @@ pub(super) fn migrate_journal_version(
         path: journal_path.to_path_buf(),
         message: error.to_string(),
     })?;
-    super::super::atomic::write_atomic(journal_path, &rendered)
+    if already_barrier {
+        return rewrite_migrated_record(journal_path, &rendered);
+    }
+    let staging = stage_migrated_record(dir, journal_path, &rendered)
+        .map_err(|error| JournalError::io(journal_path, &error))?;
+    publish_barrier(dir, journal_path, &staging)
+        .map_err(|error| JournalError::io(journal_path, &error))
 }
 
 /// Reports whether a version-1 journal may be migrated under this policy.

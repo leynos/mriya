@@ -81,10 +81,16 @@ fn write_unknown_journal(
 
 /// Removes the recorded owner so a later replay sees an abandoned journal.
 fn clear_journal_owner(path: &camino::Utf8Path) {
-    let parent = path.parent().expect("the journal path has a parent");
+    let (parent, name) = if path.is_dir() {
+        (path, "record.json")
+    } else {
+        (
+            path.parent().expect("the journal path has a parent"),
+            path.file_name().expect("the journal path has a name"),
+        )
+    };
     let dir = Dir::open_ambient_dir(parent, ambient_authority())
         .expect("the journal directory must open");
-    let name = path.file_name().expect("the journal path has a name");
     let contents = dir
         .read_to_string(name)
         .expect("the journal must be readable");
