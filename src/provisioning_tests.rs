@@ -1,4 +1,9 @@
 //! Unit tests for the report wording.
+//!
+//! These unit tests exercise the provisioning reporter in
+//! `src/provisioning.rs`. They pin the rendered boot-volume and cache-allocation
+//! reports, including fallback wording, so operator-facing messages stay
+//! stable across provider responses.
 
 use rstest::rstest;
 

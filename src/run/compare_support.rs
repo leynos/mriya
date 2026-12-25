@@ -193,55 +193,6 @@ fn is_safe_arm_name(name: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
-/// The destination paths an arm transfer must avoid.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct ArmDestinations<'a> {
-    /// Remote path each arm directory sits under.
-    pub(super) remote_path: &'a camino::Utf8Path,
-    /// Mounted cache path the arm directories must not overlap.
-    pub(super) cache_mount: &'a camino::Utf8Path,
-}
-
-/// Rejects an arm destination that overlaps the mounted cache volume.
-///
-/// An exact transfer deletes remote entries the arm does not contain, so an
-/// arm directory inside the cache mount would prune the retained cache. Paths
-/// are normalized before comparison, so `..` components cannot disguise an
-/// overlap; the guest-side resolution happens later, before the mount.
-pub(super) fn validate_arm_destinations<E>(
-    destinations: ArmDestinations<'_>,
-    request: &InstanceRequest,
-    arm_names: &[&str],
-) -> Result<(), RunError<E>>
-where
-    E: std::error::Error + 'static,
-{
-    if request.volume_id.is_none() {
-        return Ok(());
-    }
-    let ArmDestinations {
-        remote_path,
-        cache_mount,
-    } = destinations;
-    for arm in arm_names {
-        let destination = remote_path.join(arm);
-        if crate::sync::paths_overlap(cache_mount, &destination) {
-            return Err(RunError::InvalidDestination {
-                message: format!(
-                    concat!(
-                        "arm `{arm}` would transfer to {destination}, which overlaps the cache ",
-                        "mount {mount}; choose a remote path outside the mount"
-                    ),
-                    arm = arm,
-                    destination = destination,
-                    mount = cache_mount
-                ),
-            });
-        }
-    }
-    Ok(())
-}
-
 /// Rejects a comparison whose syncer deadline outlives the invocation bound.
 ///
 /// The syncer wraps every remote command with its own deadline; if that

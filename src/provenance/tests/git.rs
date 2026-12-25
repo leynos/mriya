@@ -1,4 +1,9 @@
 //! Git provenance tests.
+//!
+//! These unit tests exercise `src/provenance/git.rs` against temporary Git
+//! repositories using the real process runner. They verify the commit, dirty
+//! state and identity facts recorded in a manifest, including a missing
+//! repository and an unreadable working tree.
 
 use super::{init_repo, temp_dir, utf8, write};
 use crate::{

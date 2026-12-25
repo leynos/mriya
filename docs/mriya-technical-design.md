@@ -210,12 +210,21 @@ provisioning) that will guide subsequent optimizations.
   on the guest with `realpath -m` after readiness and before the mount, and
   revalidated after the mount before any exact transfer, because mounting the
   volume can change how a guest symlink resolves. Comparison arm directories
-  are checked the same way. A guest path resolution stopped at the declared
-  lifetime is classified `expired` and tears the instance down, rather than
-  being recorded as an invalid destination. A rejected destination leaves the
-  retained cache intact. An exact rsync transfer deletes entries the staged
+  are resolved the same way even without a cache volume, and two arms that
+  resolve to the same or nested directories are rejected before any transfer,
+  because the second exact transfer would otherwise overwrite the first arm's
+  files. A guest path resolution stopped at the declared lifetime is classified
+  `expired` and tears the instance down, rather than being recorded as an
+  invalid destination. A rejected destination leaves the retained cache and any
+  existing arm data intact. An exact rsync transfer deletes entries the staged
   tree does not contain, so this check is what keeps a recorded run or a
-  comparison from pruning the cache.
+  comparison from pruning the cache or corrupting an arm.
+- Classify the SSH and wrapper result of per-arm target preparation rather
+  than discarding it. A non-zero SSH exit or wrapper failure stops the
+  comparison as a failure, and a wrapper deadline stop is classified as
+  `expired`; both tear the instance down before any arm transfer or workload.
+  The guest command keeps its best-effort policy for directory creation inside
+  the guest shell.
 - Volume ID flows through the configuration layer (`ScalewayConfig`) to
   `InstanceRequest` and is processed during the create flow, before the
   instance is powered on.

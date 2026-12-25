@@ -1,4 +1,10 @@
 //! The `mriya init` command.
+//!
+//! This module implements the `mriya init` workflow: it composes the
+//! provisioning backend and syncer, runs the initialized run, and reports the
+//! result to the operator. It relies on `src/init/` for the request, errors and
+//! config-store helpers, while keeping CLI wiring and output inside the
+//! command layer.
 
 use std::{
     io::{self, Write as _},

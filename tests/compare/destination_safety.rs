@@ -1,13 +1,16 @@
 //! Regression tests for comparison destination safety and path-resolution
 //! expiry.
 //!
-//! A comparison transfers each arm once with `--delete`. If mounting the cache
-//! changes how an arm destination resolves on the guest, the second check must
-//! reject the overlap before the mount and the arm transfer start. A guest
-//! path-resolution call stopped at the declared lifetime must tear down and
-//! record `expired`, not `failed`.
+//! A comparison transfers each arm once with `--delete`. Arm destinations are
+//! resolved on the guest even without a cache volume, because a guest symlink
+//! can alias one arm to the other and the second transfer would overwrite the
+//! first arm's files. If mounting the cache changes how an arm destination
+//! resolves on the guest, the second check must reject the overlap before the
+//! mount and the arm transfer start. A guest path-resolution call stopped at
+//! the declared lifetime must tear down and record `expired`, not `failed`.
 
 use mriya::RunStatus;
+use rstest::rstest;
 
 use super::test_helpers::{
     COMPARE_NOW_UNIX,
@@ -44,7 +47,10 @@ fn transfer_ran(context: &CompareContext) -> bool {
         .any(|invocation| invocation.program == "rsync")
 }
 
-/// Reports whether the manifest recorded an outcome status.
+/// Reports whether a workload ran for either arm.
+fn workload_ran(context: &CompareContext) -> bool { context.runner.workload_count() > 0 }
+
+/// Returns the manifest's recorded outcome status.
 fn manifest_status(context: &CompareContext) -> RunStatus {
     context
         .manifest
@@ -52,6 +58,28 @@ fn manifest_status(context: &CompareContext) -> RunStatus {
         .expect("the comparison should record a manifest")
         .outcome
         .status
+}
+
+/// Asserts no transfer or workload ran after a refusal.
+fn assert_no_work_ran(context: &CompareContext) {
+    assert!(!transfer_ran(context), "no arm transfer may run");
+    assert!(!workload_ran(context), "neither workload may run");
+}
+
+/// Asserts the refusal tore the instance down with the expected status.
+fn assert_teardown(context: &CompareContext, expected_detach: u32, expected: RunStatus) {
+    assert_eq!(context.backend.create_calls(), 1);
+    assert_eq!(
+        context.backend.detach_calls(),
+        expected_detach,
+        "the cache volume must be detached before teardown when one is attached"
+    );
+    assert_eq!(
+        context.backend.destroy_calls(),
+        1,
+        "the instance must be destroyed after the refusal"
+    );
+    assert_eq!(manifest_status(context), expected);
 }
 
 #[test]
@@ -79,19 +107,8 @@ fn a_mount_that_changes_an_arm_resolution_is_refused_before_transfer() {
         "the post-mount overlap must be rejected: {message}"
     );
     assert!(mount_ran(&context), "the cache mount must have run");
-    assert!(!transfer_ran(&context), "no arm transfer may run");
-    assert_eq!(context.backend.create_calls(), 1);
-    assert_eq!(
-        context.backend.detach_calls(),
-        1,
-        "the cache must be detached before teardown"
-    );
-    assert_eq!(
-        context.backend.destroy_calls(),
-        1,
-        "the instance must be destroyed after the post-mount refusal"
-    );
-    assert_eq!(manifest_status(&context), RunStatus::Failed);
+    assert_no_work_ran(&context);
+    assert_teardown(&context, 1, RunStatus::Failed);
 }
 
 #[test]
@@ -108,22 +125,30 @@ fn a_path_resolution_deadline_stop_records_expired_and_tears_down() {
         message.contains("expired"),
         "the deadline stop must be reported as an expiry: {message}"
     );
-    assert_eq!(
-        manifest_status(&context),
-        RunStatus::Expired,
-        "the manifest must record an expired outcome"
-    );
     assert!(!mount_ran(&context), "the mount must not run after a stop");
-    assert!(!transfer_ran(&context), "no arm transfer may run");
-    assert_eq!(context.backend.create_calls(), 1);
-    assert_eq!(
-        context.backend.detach_calls(),
-        1,
-        "the cache must be detached before teardown"
+    assert_no_work_ran(&context);
+    assert_teardown(&context, 1, RunStatus::Expired);
+}
+
+#[rstest]
+#[case::same_directory("/remote/path/baseline\0/remote/path/baseline\0", "overlaps arm")]
+#[case::nested_arm("/remote/path\0/remote/path/candidate\0", "overlaps arm")]
+fn arms_that_resolve_to_overlapping_guest_directories_are_refused_before_transfer(
+    #[case] resolved_paths: &str,
+    #[case] expected_fragment: &str,
+) {
+    let mut context = compare_context_result().expect("the comparison fixture should build");
+    context
+        .runner
+        .push_realpath_output(Some(0), resolved_paths, "");
+
+    run_comparison(&mut context).expect("the comparison harness should run");
+
+    let message = failure_message(&context);
+    assert!(
+        message.contains(expected_fragment),
+        "the aliased arms must be rejected: {message}"
     );
-    assert_eq!(
-        context.backend.destroy_calls(),
-        1,
-        "the instance must be destroyed after the stop"
-    );
+    assert_no_work_ran(&context);
+    assert_teardown(&context, 0, RunStatus::Failed);
 }

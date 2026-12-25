@@ -17,7 +17,6 @@ use super::{
     RunRecorder,
     compare_invocation::InvocationExecution,
     compare_support::{
-        ArmDestinations,
         InvocationOutcome,
         PairedInvocation,
         PairedResources,
@@ -27,12 +26,12 @@ use super::{
         earliest_deadline,
         record_invocation,
         record_stop_without_instance,
-        validate_arm_destinations,
         validate_arms,
         validate_deadline_capability,
         validate_deadlines,
     },
     compare_teardown::ComparisonTarget,
+    destination::{ArmDestinations, validate_arm_destinations},
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},

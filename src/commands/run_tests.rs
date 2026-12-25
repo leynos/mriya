@@ -1,4 +1,9 @@
 //! Reconciliation of a run's result with its manifest write.
+//!
+//! These command-layer tests exercise how `mriya run` combines a completed or
+//! failed run with its provenance manifest. They verify that the reported
+//! status, manifest outcome and exit code agree across success, command
+//! failure, early failure and interrupted runs.
 
 use std::net::{IpAddr, Ipv4Addr};
 

@@ -1,4 +1,8 @@
 //! Types used by the Scaleway janitor.
+//!
+//! This module holds the deserializable Scaleway resource shapes and the
+//! janitor's small typed values. They let `src/janitor/` parse `scw` JSON output
+//! without leaking raw provider payloads through the sweep logic.
 
 use std::collections::HashMap;
 

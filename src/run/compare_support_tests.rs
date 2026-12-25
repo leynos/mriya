@@ -9,17 +9,21 @@ use camino::Utf8Path;
 use rstest::rstest;
 
 use super::{
-    ArmDestinations,
     authenticated_outcome,
     earliest_deadline,
-    validate_arm_destinations,
     validate_arms,
     validate_deadline_capability,
     validate_deadlines,
 };
 use crate::{
     backend::InstanceRequest,
-    run::{MonotonicClock, RunGate, RunOrchestrator, RunStop},
+    run::{
+        MonotonicClock,
+        RunGate,
+        RunOrchestrator,
+        RunStop,
+        destination::{ArmDestinations, validate_arm_destinations},
+    },
     sync::{RemoteCommandOutput, SyncConfig, Syncer, WrapperChannel, WrapperOutcome},
     test_support::ScriptedRunner,
 };
@@ -173,9 +177,22 @@ fn arm_destinations_may_not_overlap_the_cache_mount(
 }
 
 #[test]
-fn arm_destinations_are_unchecked_without_a_cache_volume() {
+fn arm_destinations_skip_the_cache_check_without_a_cache_volume() {
     let destinations = ArmDestinations {
         remote_path: Utf8Path::new("/mriya"),
+        cache_mount: Utf8Path::new("/mriya"),
+    };
+
+    let result: Result<(), crate::run::RunError<std::io::Error>> =
+        validate_arm_destinations(destinations, &request(None), &["baseline", "candidate"]);
+
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn sibling_arms_under_one_remote_path_do_not_overlap() {
+    let destinations = ArmDestinations {
+        remote_path: Utf8Path::new("/work"),
         cache_mount: Utf8Path::new("/mriya"),
     };
 

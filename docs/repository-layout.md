@@ -113,10 +113,12 @@ needs. The rest of this section records the resulting ownership.
   the observer seam.
 
 - `src/run/destination.rs` rejects exact-transfer destinations that overlap the
-  mounted cache: lexically before provisioning, against the guest-resolved
-  paths after readiness and before the mount, and again after the mount before
-  any exact transfer. A guest resolution stopped at the declared lifetime is
-  classified `Expired` rather than `InvalidDestination`.
+  mounted cache or the other comparison arm: lexically before provisioning,
+  against the guest-resolved paths after readiness and before the mount, and
+  again after the mount before any exact transfer. Arm destinations are
+  compared with each other even without a cache volume. A guest resolution
+  stopped at the declared lifetime is classified `Expired` rather than
+  `InvalidDestination`.
 
 - `src/run/error/mod.rs` holds `RunError`, the shared failure vocabulary.
   `src/run/mount/` owns cache mounting: `mod.rs` mounts and observes the phase,

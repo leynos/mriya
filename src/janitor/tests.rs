@@ -1,4 +1,9 @@
 //! Unit tests for the janitor module.
+//!
+//! These unit tests exercise the Scaleway janitor in `src/janitor/` against
+//! scripted command output and fake providers. They verify expired-instance
+//! selection, tag-failure handling, dry-run reporting and residual-cleanup
+//! outcomes without contacting the Scaleway API.
 
 use rstest::rstest;
 

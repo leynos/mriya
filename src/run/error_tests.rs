@@ -1,4 +1,9 @@
 //! Error classification.
+//!
+//! These unit tests exercise `src/run/error/mod.rs` and its manifest-safe
+//! wording helper. They pin each `RunError` variant's status and manifest
+//! message, and verify that sensitive command output, configured paths and
+//! teardown notes never leak into the saved record.
 
 use super::{ObservedRun, RunError, sync_problem};
 use crate::{

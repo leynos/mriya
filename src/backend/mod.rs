@@ -1,4 +1,9 @@
 //! Backend abstraction for provisioning disposable compute instances.
+//!
+//! This module defines the `Backend` port, its request and handle values, and
+//! the backend error type used by every provider implementation. The run,
+//! benchmark and janitor layers depend on this port rather than on Scaleway
+//! types, so a provider can be swapped without changing run policy.
 
 use std::{future::Future, net::IpAddr, pin::Pin};
 

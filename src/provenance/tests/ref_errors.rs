@@ -1,4 +1,9 @@
 //! Scripted failure paths for ref staging.
+//!
+//! These unit tests drive `src/provenance/ref_stage.rs` with a scripted tool
+//! runner so each failure path is deterministic. They verify how Git and
+//! archive failures, missing refs and refused refs are reported without
+//! contacting a remote repository.
 
 use super::{temp_dir, utf8};
 use crate::{

@@ -1,4 +1,8 @@
 //! BDD scenarios for the run workflow.
+//!
+//! These scenarios bind the feature file under `tests/features/` to the run
+//! step definitions. They exercise `mriya run` end to end over scripted
+//! backends and runners, including failures, cache handling and manifests.
 
 use rstest_bdd_macros::scenario;
 

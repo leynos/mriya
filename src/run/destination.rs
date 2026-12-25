@@ -1,10 +1,12 @@
-//! Checks that keep an exact transfer from deleting a retained cache.
+//! Checks that keep exact transfers from deleting a retained cache or
+//! overwriting another comparison arm.
 //!
 //! An exact rsync transfer deletes destination entries the source does not
 //! contain, so a destination that equals the cache mount or lies beneath it
-//! would prune the retained cache. Lexical comparison catches configured
-//! overlap before provisioning; resolving the paths on the guest catches a
-//! symlinked destination that only reaches the mount remotely.
+//! would prune the retained cache, and two arms that resolve to one directory
+//! would overwrite each other. Lexical comparison catches configured overlap
+//! before provisioning; resolving the paths on the guest catches a symlinked
+//! destination that only reaches the mount or the other arm remotely.
 
 use std::fmt::Display;
 
@@ -149,13 +151,14 @@ where
         })
     }
 
-    /// Rejects comparison arms that reach the cache through a remote symlink.
+    /// Rejects comparison arms that reach another arm or the cache through a
+    /// remote symlink.
     ///
     /// The lexical check runs before provisioning; this guest-side resolution
     /// runs after readiness and before the cache mount, and again after the
     /// mount before an arm is transferred, because mounting the volume can
     /// change how a symlink on the guest resolves. A symlinked destination
-    /// therefore cannot prune the retained cache.
+    /// therefore cannot prune the retained cache or overwrite the other arm.
     pub(super) fn validate_comparison_destinations(
         &self,
         resources: &PairedResources<'_>,
@@ -169,27 +172,30 @@ where
         self.validate_resolved_arm_destinations(resources.networking, request, &names)
     }
 
-    /// Rejects comparison arms that reach the cache through a remote symlink.
+    /// Rejects comparison arms that resolve to one directory or reach the
+    /// cache through a remote symlink.
     ///
-    /// Each arm directory is resolved on the guest alongside the cache mount,
-    /// so a symlinked `remote_path` or arm directory that lands in the mount is
-    /// caught even when the configured paths look disjoint. The caller runs it
-    /// before the mount and again after the mount before any arm transfer.
+    /// Each arm directory is resolved on the guest, alongside the cache mount
+    /// when the request attaches one, so a symlinked `remote_path` or arm
+    /// directory that aliases the other arm or lands in the mount is caught
+    /// even when the configured paths look disjoint. Arms are compared with
+    /// each other even when no cache is attached, because two exact transfers
+    /// to one directory would overwrite each other while the manifest named
+    /// two sources. The caller runs it before the mount and again after the
+    /// mount before any arm transfer.
     ///
     /// # Errors
     ///
     /// Returns [`RunError::InvalidDestination`] when a guest path cannot be
-    /// resolved, or an arm overlaps the resolved cache mount, and
-    /// [`RunError::Expired`] when resolution stopped at the declared lifetime.
+    /// resolved, two arms overlap, or an arm overlaps the resolved cache mount,
+    /// and [`RunError::Expired`] when resolution stopped at the declared
+    /// lifetime.
     pub(super) fn validate_resolved_arm_destinations(
         &self,
         networking: &InstanceNetworking,
         request: &InstanceRequest,
         arm_names: &[&str],
     ) -> Result<(), RunError<B::Error>> {
-        if request.volume_id.is_none() {
-            return Ok(());
-        }
         let config = self.syncer.config();
         let remote_path = Utf8Path::new(&config.remote_path);
         let cache_mount = Utf8Path::new(&config.volume_mount_path);
@@ -197,34 +203,148 @@ where
             .iter()
             .map(|arm| remote_path.join(arm))
             .collect::<Vec<_>>();
-        let mut guests = vec![cache_mount];
+        let has_cache = request.volume_id.is_some();
+        let mut guests = Vec::new();
+        if has_cache {
+            guests.push(cache_mount);
+        }
         guests.extend(arm_paths.iter().map(camino::Utf8PathBuf::as_path));
         let resolved = self
             .syncer
             .resolve_remote_paths(networking, &guests, self.env.as_ref())
             .map_err(|err| resolution_failure(err, "the comparison arm destinations"))?;
-        let Some(resolved_mount) = resolved.first() else {
-            return Err(RunError::InvalidDestination {
-                message: String::from("the cache mount was not resolved on the guest"),
-            });
+        let (mount, arms) = if has_cache {
+            let Some((mount, arms)) = resolved.split_first() else {
+                return Err(RunError::InvalidDestination {
+                    message: String::from("the cache mount was not resolved on the guest"),
+                });
+            };
+            (Some(mount.as_path()), arms)
+        } else {
+            (None, resolved.as_slice())
         };
-        for (arm, destination) in arm_names.iter().zip(resolved.iter().skip(1)) {
-            if paths_overlap(destination.as_path(), resolved_mount.as_path()) {
+        validate_arm_pair_overlap(arm_names, arms)?;
+        if let Some(resolved_mount) = mount {
+            validate_arms_against_mount(arm_names, arms, resolved_mount)?;
+        }
+        Ok(())
+    }
+}
+
+/// A comparison's configured arm path root and cache mount.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ArmDestinations<'a> {
+    /// Remote path each arm directory sits under.
+    pub(super) remote_path: &'a Utf8Path,
+    /// Mounted cache path the arm directories must not overlap.
+    pub(super) cache_mount: &'a Utf8Path,
+}
+
+/// Rejects an arm destination that overlaps another arm or the cache mount.
+///
+/// An exact transfer deletes remote entries the arm does not contain, so an
+/// arm directory inside the cache mount would prune the retained cache and two
+/// arms on one directory would overwrite each other. Paths are normalized
+/// before comparison, so `..` components cannot disguise an overlap; the
+/// guest-side resolution checks symlinks later, before the mount.
+pub(super) fn validate_arm_destinations<E>(
+    destinations: ArmDestinations<'_>,
+    request: &InstanceRequest,
+    arm_names: &[&str],
+) -> Result<(), RunError<E>>
+where
+    E: std::error::Error + 'static,
+{
+    let arm_paths = arm_names
+        .iter()
+        .map(|arm| destinations.remote_path.join(arm))
+        .collect::<Vec<_>>();
+    validate_arm_pair_overlap(arm_names, &arm_paths)?;
+    if request.volume_id.is_none() {
+        return Ok(());
+    }
+    for (arm, destination) in arm_names.iter().zip(arm_paths.iter()) {
+        if paths_overlap(destinations.cache_mount, destination.as_path()) {
+            return Err(RunError::InvalidDestination {
+                message: format!(
+                    concat!(
+                        "arm `{arm}` would transfer to {destination}, which overlaps the cache ",
+                        "mount {mount}; choose a remote path outside the mount"
+                    ),
+                    arm = arm,
+                    destination = destination,
+                    mount = destinations.cache_mount
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Rejects two arm destinations that equal or contain each other.
+fn validate_arm_pair_overlap<E>(
+    arm_names: &[&str],
+    destinations: &[camino::Utf8PathBuf],
+) -> Result<(), RunError<E>>
+where
+    E: std::error::Error + 'static,
+{
+    for (index, first_arm) in arm_names.iter().enumerate() {
+        let Some(first_destination) = destinations.get(index) else {
+            continue;
+        };
+        let Some(remaining_arms) = arm_names.get(index + 1..) else {
+            continue;
+        };
+        let Some(remaining_destinations) = destinations.get(index + 1..) else {
+            continue;
+        };
+        for (second_arm, second_destination) in remaining_arms.iter().zip(remaining_destinations) {
+            if paths_overlap(first_destination.as_path(), second_destination.as_path()) {
                 return Err(RunError::InvalidDestination {
                     message: format!(
                         concat!(
-                            "arm `{arm}` would transfer to {destination}, which overlaps the ",
-                            "cache mount {mount}; choose a remote path outside the mount"
+                            "arm `{first}` would transfer to {first_destination}, which overlaps ",
+                            "arm `{second}` at {second_destination}; choose distinct arm ",
+                            "destinations"
                         ),
-                        arm = arm,
-                        destination = destination,
-                        mount = resolved_mount
+                        first = first_arm,
+                        second = second_arm,
+                        first_destination = first_destination,
+                        second_destination = second_destination
                     ),
                 });
             }
         }
-        Ok(())
     }
+    Ok(())
+}
+
+/// Rejects resolved arm destinations that overlap the resolved cache mount.
+fn validate_arms_against_mount<E>(
+    arm_names: &[&str],
+    destinations: &[camino::Utf8PathBuf],
+    cache_mount: &Utf8Path,
+) -> Result<(), RunError<E>>
+where
+    E: std::error::Error + 'static,
+{
+    for (arm, destination) in arm_names.iter().zip(destinations) {
+        if paths_overlap(destination.as_path(), cache_mount) {
+            return Err(RunError::InvalidDestination {
+                message: format!(
+                    concat!(
+                        "arm `{arm}` would transfer to {destination}, which overlaps the ",
+                        "cache mount {mount}; choose a remote path outside the mount"
+                    ),
+                    arm = arm,
+                    destination = destination,
+                    mount = cache_mount
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

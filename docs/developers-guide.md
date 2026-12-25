@@ -891,6 +891,10 @@ boundary exists, rather than restating that map.
   keeps its expiry classification: `validate_resolved_destination` and
   `validate_resolved_arm_destinations` return `RunError::Expired` and tear the
   instance down, while any other resolution failure is an `InvalidDestination`.
+  Arm destinations are resolved even without a cache volume and compared with
+  each other as well as the mount, so aliased arms are refused before either
+  transfer. Arm-target preparation classifies its SSH and wrapper result the
+  same way; only directory creation inside the guest command stays best-effort.
   A marker counts only as an exact whole line matching the nonce this call
   generated; a workload that echoes its arguments cannot impersonate a stop.
   Each marker also needs its own sentinel: the failure marker counts only at

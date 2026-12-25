@@ -1,4 +1,10 @@
 //! The instance request and its builder.
+//!
+//! This module defines `InstanceRequest`, the validated parameters for
+//! creating one disposable instance, and its builder. The request carries the
+//! image, instance type, zone, project and optional cache volume, boot volume,
+//! cloud-init, run identifier and expiry that every backend and manifest
+//! consumes.
 
 use super::BackendError;
 use crate::{boot_volume::BootVolumeRequest, cloud_init};

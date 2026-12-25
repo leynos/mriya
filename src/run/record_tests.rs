@@ -1,8 +1,17 @@
 //! Recorder field mapping tests.
+//!
+//! These unit tests exercise `src/run/record.rs` by recording each run fact
+//! into a test manifest. They verify that ready, host, sync, invocation and
+//! teardown records map to the expected manifest fields and timestamps, so a
+//! recorded run cannot silently omit or misattribute a step.
 
 #[cfg(test)]
 mod tests {
     //! Recorder field mapping.
+    //!
+    //! The cases below record each run fact through [`RunRecorder`] and read
+    //! the resulting manifest fields back, pinning timestamps, host facts and
+    //! teardown notes.
 
     use super::super::{
         HostProbe,

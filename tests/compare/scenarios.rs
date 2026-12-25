@@ -1,4 +1,9 @@
 //! BDD scenarios for the paired comparison.
+//!
+//! These scenarios bind the comparison feature file to the comparison step
+//! definitions under `tests/compare/`. They exercise `mriya compare` on one
+//! instance over scripted backends and runners, including failures, wrapper
+//! outcomes and manifests.
 
 use rstest_bdd_macros::scenario;
 

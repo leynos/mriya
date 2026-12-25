@@ -1,4 +1,8 @@
 //! Run module behavioural test suite.
+//!
+//! This suite aggregates the run and recorded-run behavioural tests under
+//! `tests/run/`. It brings together the BDD scenarios, step definitions and
+//! shared fixtures that exercise `mriya run` through the public run API.
 
 mod auth_steps;
 mod bdd_steps;

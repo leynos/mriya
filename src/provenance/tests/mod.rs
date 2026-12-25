@@ -1,4 +1,10 @@
 //! Provenance fixtures and test modules.
+//!
+//! This module owns the shared temporary-repository, file-writing and
+//! syncer fixtures for the provenance unit tests, and declares the test
+//! submodules. The fixtures let the digest, staging, Git and manifest tests
+//! run against real local files and repositories without touching the user's
+//! working tree.
 
 use std::{io::Write as _, path::Path};
 

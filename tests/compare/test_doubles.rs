@@ -2,7 +2,9 @@
 //!
 //! The backend double lives in [`super::backend_double`]. The runner records
 //! every command so the schedule's order can be asserted from evidence rather
-//! than from the printed headers.
+//! than from the printed headers. Guest `realpath` and arm-target replies are
+//! scripted here so destination validation and preparation failures can be
+//! driven deterministically.
 
 use std::{cell::RefCell, collections::VecDeque, ffi::OsString, rc::Rc};
 
@@ -11,14 +13,16 @@ use mriya::{
     test_support::CommandInvocation,
 };
 
-/// A scripted reply for a guest `realpath` call.
-#[derive(Clone, Debug)]
-enum RealpathReply {
-    /// Return this command output.
-    Output(CommandOutput),
-    /// Report that the guest wrapper stopped `realpath` at the deadline.
-    DeadlineStop,
-}
+use super::{
+    guest_markers::Marker,
+    scripted_replies::{
+        ArmTargetsReply,
+        RealpathReply,
+        default_realpath_reply,
+        scripted_arm_targets_reply,
+        scripted_realpath_reply,
+    },
+};
 
 /// Runner that succeeds unless a workload invocation is scripted to fail.
 #[derive(Clone, Debug, Default)]
@@ -27,6 +31,8 @@ pub struct RecordingRunner {
     invocations: Rc<RefCell<Vec<CommandInvocation>>>,
     /// Scripted replies for guest `realpath` calls, oldest first.
     realpath_replies: Rc<RefCell<VecDeque<RealpathReply>>>,
+    /// A scripted failure for the per-arm target preparation call.
+    arm_targets_reply: Rc<RefCell<Option<ArmTargetsReply>>>,
     /// A scripted failure at one workload invocation.
     fail_workload_at: Rc<RefCell<Option<(usize, i32)>>>,
     /// How many workload invocations have been seen.
@@ -107,6 +113,26 @@ impl RecordingRunner {
             .push_back(RealpathReply::DeadlineStop);
     }
 
+    /// Makes the arm-target preparation call fail to start SSH.
+    pub fn fail_arm_targets_spawn(&self) {
+        *self.arm_targets_reply.borrow_mut() = Some(ArmTargetsReply::Spawn);
+    }
+
+    /// Makes the arm-target preparation call exit with `code`.
+    pub fn fail_arm_targets_exit(&self, code: i32) {
+        *self.arm_targets_reply.borrow_mut() = Some(ArmTargetsReply::Exit(code));
+    }
+
+    /// Makes the arm-target preparation wrapper fail.
+    pub fn fail_arm_targets_wrapper(&self) {
+        *self.arm_targets_reply.borrow_mut() = Some(ArmTargetsReply::WrapperFailed);
+    }
+
+    /// Makes the arm-target preparation wrapper stop at the deadline.
+    pub fn expire_arm_targets_wrapper(&self) {
+        *self.arm_targets_reply.borrow_mut() = Some(ArmTargetsReply::DeadlineExceeded);
+    }
+
     /// Returns every invocation recorded so far.
     pub fn invocations(&self) -> Vec<CommandInvocation> { self.invocations.borrow().clone() }
 
@@ -134,7 +160,7 @@ impl CommandRunner for RecordingRunner {
         });
 
         self.maybe_cancel_on_directory(args);
-        if let Some(reply) = self.scripted_realpath_reply(program, args) {
+        if let Some(reply) = scripted_realpath_reply(&self.realpath_replies, program, args) {
             return match reply {
                 RealpathReply::Output(output) => Ok(output),
                 RealpathReply::DeadlineStop => {
@@ -144,13 +170,16 @@ impl CommandRunner for RecordingRunner {
                     Ok(CommandOutput {
                         code: Some(251),
                         stdout: String::new(),
-                        stderr: Self::marker_in_payload(
-                            &payload,
-                            "mriya: command lifetime exceeded ",
-                        ),
+                        stderr: Marker::Lifetime.extract(&payload),
                     })
                 }
             };
+        }
+        if let Some(reply) = default_realpath_reply(program, args) {
+            return Ok(reply);
+        }
+        if let Some(reply) = scripted_arm_targets_reply(&self.arm_targets_reply, program, args) {
+            return reply;
         }
         if let Some(output) = self.scripted_transfer_failure(program) {
             return Ok(output);
@@ -170,20 +199,6 @@ impl CommandRunner for RecordingRunner {
 }
 
 impl RecordingRunner {
-    /// Returns the scripted reply for a guest `realpath` call, when one applies.
-    fn scripted_realpath_reply(&self, program: &str, args: &[OsString]) -> Option<RealpathReply> {
-        if program != "ssh" {
-            return None;
-        }
-        let is_realpath = args
-            .last()
-            .is_some_and(|arg| arg.to_string_lossy().contains("realpath -m -z --"));
-        if !is_realpath {
-            return None;
-        }
-        self.realpath_replies.borrow_mut().pop_front()
-    }
-
     /// Cancels the scenario when a directory-creation command runs.
     fn maybe_cancel_on_directory(&self, args: &[OsString]) {
         let creates_directory = args
@@ -235,22 +250,6 @@ impl RecordingRunner {
         })
     }
 
-    /// Returns the marker line embedded in `payload` for `prefix`.
-    ///
-    /// The wrapper embeds its freshly generated nonce markers in the command
-    /// it sends, so the double reads back the same marker the call will
-    /// authenticate.
-    fn marker_in_payload(payload: &str, prefix: &str) -> String {
-        let start = payload.find(prefix).unwrap_or(payload.len()) + prefix.len();
-        let tail = payload.get(start.min(payload.len())..).unwrap_or_default();
-        let end = tail
-            .find(|character: char| {
-                character == '\'' || character == '\n' || character.is_whitespace()
-            })
-            .unwrap_or(tail.len());
-        format!("{prefix}{}", tail.get(..end).unwrap_or_default())
-    }
-
     /// Returns the wrapper scripted for `position`, when one applies.
     fn scripted_wrapper_outcome(
         &self,
@@ -263,14 +262,8 @@ impl RecordingRunner {
         }
         let payload = args.last()?.to_string_lossy().into_owned();
         let (code, marker) = match outcome {
-            WrapperOutcome::DeadlineExceeded => (
-                Some(251),
-                Self::marker_in_payload(&payload, "mriya: command lifetime exceeded "),
-            ),
-            WrapperOutcome::WrapperFailed => (
-                Some(252),
-                Self::marker_in_payload(&payload, "mriya: deadline wrapper failed "),
-            ),
+            WrapperOutcome::DeadlineExceeded => (Some(251), Marker::Lifetime.extract(&payload)),
+            WrapperOutcome::WrapperFailed => (Some(252), Marker::Wrapper.extract(&payload)),
             WrapperOutcome::WorkloadFinished => return None,
         };
         Some(CommandOutput {

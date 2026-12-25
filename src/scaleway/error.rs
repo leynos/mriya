@@ -1,4 +1,9 @@
 //! Error types for the Scaleway backend.
+//!
+//! This module defines `ScalewayBackendError` and its supporting details,
+//! covering CLI execution, JSON response parsing and create-flow failures. It
+//! gives the backend and its callers semantic variants they can inspect
+//! without exposing raw provider payloads.
 
 use thiserror::Error;
 

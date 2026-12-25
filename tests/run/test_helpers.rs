@@ -1,4 +1,9 @@
 //! Shared fixtures for run BDD scenarios.
+//!
+//! This module builds the scripted backend, runner, sync configuration and
+//! temporary source tree shared by the run BDD steps. Keeping them here lets
+//! each scenario start from the same defaults and assert against recorded
+//! invocations and manifests.
 
 use std::time::Duration;
 

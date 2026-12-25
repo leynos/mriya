@@ -1,4 +1,9 @@
 //! Tree digest tests.
+//!
+//! These unit tests exercise `src/provenance/digest.rs` by hashing temporary
+//! trees with files, directories, symlinks and pinned inputs. They verify that
+//! the digest is stable for identical content and sensitive to names, modes
+//! and types, so manifest tree digests can identify a staged source faithfully.
 
 use super::{temp_dir, utf8, write};
 use crate::provenance::{EntryKind, PinnedInputKind, TreeDigest, digest_tree};

@@ -1,4 +1,9 @@
 //! Tests for the quiet guest host probe.
+//!
+//! These unit tests exercise `src/sync/host_probe.rs` and the parsing of the
+//! fixed guest probe command. They verify that host facts survive missing or
+//! malformed fields, that probe errors are described without leaking paths,
+//! and that a failed probe is recorded rather than raised.
 
 use std::net::{IpAddr, Ipv4Addr};
 
