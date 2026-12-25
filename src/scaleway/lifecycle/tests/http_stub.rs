@@ -17,7 +17,7 @@ use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     sync::Notify,
-    task::{JoinHandle, JoinSet},
+    task::{JoinError, JoinHandle, JoinSet},
 };
 
 use super::{http_request::read_request, http_runner::BaseStyle};
@@ -272,19 +272,28 @@ async fn serve(listener: TcpListener, state: Arc<StubState>) -> Result<()> {
         tokio::select! {
             accepted = listener.accept() => {
                 let (stream, _) = accepted?;
-                let connection_state = Arc::clone(&state);
-                connections.spawn(async move {
-                    if let Err(error) = handle_connection(stream, &connection_state).await {
-                        connection_state.record_error(error.to_string());
-                    }
-                });
+                spawn_connection(&mut connections, Arc::clone(&state), stream);
             }
             Some(joined) = connections.join_next(), if !connections.is_empty() => {
-                if let Err(error) = joined {
-                    state.record_error(format!("stub connection task failed: {error}"));
-                }
+                record_connection_join(&state, joined);
             }
         }
+    }
+}
+
+/// Spawns one connection task that records any handling error on the stub.
+fn spawn_connection(connections: &mut JoinSet<()>, state: Arc<StubState>, stream: TcpStream) {
+    connections.spawn(async move {
+        if let Err(error) = handle_connection(stream, &state).await {
+            state.record_error(error.to_string());
+        }
+    });
+}
+
+/// Records a connection task that panicked or was cancelled.
+fn record_connection_join(state: &StubState, joined: Result<(), JoinError>) {
+    if let Err(error) = joined {
+        state.record_error(format!("stub connection task failed: {error}"));
     }
 }
 

@@ -5,6 +5,8 @@
 //! token, or joins a base and suffix into `//` fails here instead of in a live
 //! account.
 
+use std::future::Future;
+
 use anyhow::Result;
 use rstest::rstest;
 
@@ -30,6 +32,21 @@ use crate::{
     volume::VolumeRequest,
 };
 
+/// A lifecycle operation scripted against the trailing-slash stub.
+trait Operation: std::fmt::Debug {
+    /// The scripted replies the operation consumes in order.
+    fn script(&self) -> Vec<Reply>;
+
+    /// The method and path each captured request must carry, in order.
+    fn expected(&self) -> &'static [(&'static str, &'static str)];
+
+    /// Runs the operation against `backend` and discards its success value.
+    fn run(
+        &self,
+        backend: &ScalewayBackend,
+    ) -> impl Future<Output = Result<(), ScalewayBackendError>>;
+}
+
 /// A lifecycle operation that changes provider state.
 #[derive(Clone, Copy, Debug)]
 enum WriteOperation {
@@ -42,9 +59,8 @@ enum WriteOperation {
     UserDataUpload,
 }
 
-impl WriteOperation {
-    /// The scripted replies the operation consumes in order.
-    fn script(self) -> Vec<Reply> {
+impl Operation for WriteOperation {
+    fn script(&self) -> Vec<Reply> {
         match self {
             Self::CreateServer => vec![created_instance()],
             Self::CreateVolume => vec![Reply::new(
@@ -60,8 +76,7 @@ impl WriteOperation {
         }
     }
 
-    /// The method and path each captured request must carry, in order.
-    fn expected(self) -> &'static [(&'static str, &'static str)] {
+    fn expected(&self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::CreateServer => &[("POST", "/instance/v1/zones/zone/servers")],
             Self::CreateVolume => &[("POST", "/instance/v1/zones/zone/volumes")],
@@ -79,8 +94,7 @@ impl WriteOperation {
         }
     }
 
-    /// Runs the operation against `backend` and discards its success value.
-    async fn run(self, backend: &ScalewayBackend) -> Result<(), ScalewayBackendError> {
+    async fn run(&self, backend: &ScalewayBackend) -> Result<(), ScalewayBackendError> {
         match self {
             Self::CreateServer => backend
                 .create_instance_stopped(&base_request(), "img-test", &local_plan())
@@ -122,9 +136,8 @@ enum ReadOperation {
     ProductPage,
 }
 
-impl ReadOperation {
-    /// The scripted replies the operation consumes in order.
-    fn script(self) -> Vec<Reply> {
+impl Operation for ReadOperation {
+    fn script(&self) -> Vec<Reply> {
         match self {
             Self::BlockRead => vec![block_volume_reply()],
             Self::InstanceGet => vec![created_instance()],
@@ -140,8 +153,7 @@ impl ReadOperation {
         }
     }
 
-    /// The method and path each captured request must carry, in order.
-    fn expected(self) -> &'static [(&'static str, &'static str)] {
+    fn expected(&self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::BlockRead => &[("GET", "/block/v1/zones/zone/volumes/vol-sbs-root-recorded")],
             Self::InstanceGet => &[("GET", "/instance/v1/zones/zone/servers/id")],
@@ -157,8 +169,7 @@ impl ReadOperation {
         }
     }
 
-    /// Runs the operation against `backend` and discards its success value.
-    async fn run(self, backend: &ScalewayBackend) -> Result<(), ScalewayBackendError> {
+    async fn run(&self, backend: &ScalewayBackend) -> Result<(), ScalewayBackendError> {
         match self {
             Self::BlockRead => {
                 let server = sbs_server().expect("the SBS fixture should decode");
@@ -214,54 +225,72 @@ fn assert_requests(requests: &[String], expected: &[(&str, &str)], label: &str) 
     Ok(())
 }
 
-/// Scenario: every write operation reaches the configured trailing-slash base
-/// with one slash and the configured token.
-///
-/// Invariant: the captured method and path match the operation's contract, so
-/// a path that bypasses `instance_url` or `block_url` fails locally.
-#[rstest]
-#[case::create_server(WriteOperation::CreateServer)]
-#[case::create_volume(WriteOperation::CreateVolume)]
-#[case::attach_patch(WriteOperation::AttachPatch)]
-#[case::detach_patch(WriteOperation::DetachPatch)]
-#[case::instance_delete(WriteOperation::InstanceDelete)]
-#[case::power_on(WriteOperation::PowerOn)]
-#[case::user_data_upload(WriteOperation::UserDataUpload)]
-#[tokio::test]
-async fn write_operations_use_the_configured_base_with_one_slash(
-    backend_fixture: ScalewayBackend,
-    #[case] operation: WriteOperation,
+/// A case in the base-URL path table, dispatching to its write or read kind.
+#[derive(Clone, Copy, Debug)]
+enum OperationCase {
+    Write(WriteOperation),
+    Read(ReadOperation),
+}
+
+impl Operation for OperationCase {
+    fn script(&self) -> Vec<Reply> {
+        match self {
+            Self::Write(operation) => operation.script(),
+            Self::Read(operation) => operation.script(),
+        }
+    }
+
+    fn expected(&self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Write(operation) => operation.expected(),
+            Self::Read(operation) => operation.expected(),
+        }
+    }
+
+    async fn run(&self, backend: &ScalewayBackend) -> Result<(), ScalewayBackendError> {
+        match self {
+            Self::Write(operation) => operation.run(backend).await,
+            Self::Read(operation) => operation.run(backend).await,
+        }
+    }
+}
+
+/// Runs `operation` against a trailing-slash stub and verifies its requests.
+async fn assert_operation_paths<O: Operation + Sync>(
+    fixture: ScalewayBackend,
+    operation: O,
 ) -> Result<()> {
     let (result, requests) =
-        with_stub_trailing_slash(backend_fixture, operation.script(), async |backend| {
-            operation.run(backend).await
+        with_stub_trailing_slash(fixture, operation.script(), async |stubbed| {
+            operation.run(stubbed).await
         })
         .await?;
     result.expect("the scripted operation should succeed");
     assert_requests(&requests, operation.expected(), &format!("{operation:?}"))
 }
 
-/// Scenario: every read operation reaches the configured trailing-slash base
-/// with one slash and the configured token.
+/// Scenario: every lifecycle operation reaches the configured trailing-slash
+/// base with one slash and the configured token.
 ///
 /// Invariant: the captured method and path match the operation's contract, so
 /// a path that bypasses `instance_url` or `block_url` fails locally.
 #[rstest]
-#[case::block_read(ReadOperation::BlockRead)]
-#[case::instance_get(ReadOperation::InstanceGet)]
-#[case::instance_list(ReadOperation::InstanceList)]
-#[case::image_page(ReadOperation::ImagePage)]
-#[case::product_page(ReadOperation::ProductPage)]
+#[case::create_server(OperationCase::Write(WriteOperation::CreateServer))]
+#[case::create_volume(OperationCase::Write(WriteOperation::CreateVolume))]
+#[case::attach_patch(OperationCase::Write(WriteOperation::AttachPatch))]
+#[case::detach_patch(OperationCase::Write(WriteOperation::DetachPatch))]
+#[case::instance_delete(OperationCase::Write(WriteOperation::InstanceDelete))]
+#[case::power_on(OperationCase::Write(WriteOperation::PowerOn))]
+#[case::user_data_upload(OperationCase::Write(WriteOperation::UserDataUpload))]
+#[case::block_read(OperationCase::Read(ReadOperation::BlockRead))]
+#[case::instance_get(OperationCase::Read(ReadOperation::InstanceGet))]
+#[case::instance_list(OperationCase::Read(ReadOperation::InstanceList))]
+#[case::image_page(OperationCase::Read(ReadOperation::ImagePage))]
+#[case::product_page(OperationCase::Read(ReadOperation::ProductPage))]
 #[tokio::test]
-async fn read_operations_use_the_configured_base_with_one_slash(
+async fn operations_use_the_configured_base_with_one_slash(
     backend_fixture: ScalewayBackend,
-    #[case] operation: ReadOperation,
+    #[case] operation: OperationCase,
 ) -> Result<()> {
-    let (result, requests) =
-        with_stub_trailing_slash(backend_fixture, operation.script(), async |backend| {
-            operation.run(backend).await
-        })
-        .await?;
-    result.expect("the scripted operation should succeed");
-    assert_requests(&requests, operation.expected(), &format!("{operation:?}"))
+    assert_operation_paths(backend_fixture, operation).await
 }
