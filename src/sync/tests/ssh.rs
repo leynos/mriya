@@ -174,3 +174,71 @@ fn common_ssh_options_omits_blank_known_hosts_file(
         "blank known-hosts path must not emit an option: {args:?}"
     );
 }
+
+/// Emits `IdentitiesOnly=yes` only when the setting is enabled, so the default
+/// argument list is unchanged.
+#[rstest]
+#[case(false, false)]
+#[case(true, true)]
+fn common_ssh_options_toggles_identities_only(
+    base_config: SyncConfig,
+    #[case] identities_only: bool,
+    #[case] expect_flag: bool,
+) {
+    let cfg = SyncConfig {
+        ssh_identities_only: identities_only,
+        ..base_config
+    };
+    let args = ssh_option_strings(cfg).expect("config should validate");
+    assert_eq!(
+        args.contains(&String::from("IdentitiesOnly=yes")),
+        expect_flag,
+        "identities_only={identities_only} produced unexpected options: {args:?}"
+    );
+}
+
+/// The syncer exposes the configured access mode for the orchestrators.
+#[rstest]
+fn syncer_reports_the_configured_ssh_access_mode(base_config: SyncConfig) {
+    let syncer = Syncer::new(
+        SyncConfig {
+            ssh_access: SshAccessMode::External,
+            ..base_config
+        },
+        ScriptedRunner::new(),
+    )
+    .expect("config should validate");
+
+    assert_eq!(syncer.ssh_access(), SshAccessMode::External);
+}
+
+/// The rsync remote shell carries the identities-only flag when enabled, with
+/// the generated key path still delivered as one token.
+#[rstest]
+fn rsync_remote_shell_includes_identities_only_for_an_ephemeral_key(base_config: SyncConfig) {
+    let cfg = SyncConfig {
+        ssh_identity_file: Some(String::from("/tmp/mriya key/id_ed25519")),
+        ssh_identities_only: true,
+        ..base_config
+    };
+    let syncer = Syncer::new(cfg, ScriptedRunner::new()).expect("config should validate");
+    let env = crate::test_helpers::mock_env(&[("HOME", "/home/tester")]);
+
+    let shell = syncer
+        .build_remote_shell(22, &env)
+        .expect("the injected HOME is decodable");
+    let decoded = decode_remote_shell(&shell).expect("the remote shell should parse");
+
+    assert!(
+        decoded
+            .windows(2)
+            .any(|pair| pair.iter().eq(["-o", "IdentitiesOnly=yes"])),
+        "the remote shell should pass IdentitiesOnly=yes: {decoded:?}"
+    );
+    assert!(
+        decoded
+            .windows(2)
+            .any(|pair| pair.iter().eq(["-i", "/tmp/mriya key/id_ed25519"])),
+        "the identity path with a space must stay one token: {decoded:?}"
+    );
+}

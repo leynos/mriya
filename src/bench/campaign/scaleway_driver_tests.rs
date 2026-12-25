@@ -32,6 +32,8 @@ fn test_driver() -> ScalewayDriver {
             volume_mount_path: String::from("/mriya"),
             route_build_caches: true,
             create_cache_directories: true,
+            ssh_access: crate::sync::SshAccessMode::ProjectKey,
+            ssh_identities_only: false,
         },
         scw_bin: String::from("scw"),
     }

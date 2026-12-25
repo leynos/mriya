@@ -21,6 +21,7 @@ pub mod provisioning;
 pub mod readiness;
 pub mod run;
 pub mod scaleway;
+pub mod ssh_access;
 pub mod sync;
 mod teardown;
 #[cfg(test)]
@@ -74,6 +75,7 @@ pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
 pub use run::{ObservedRun, RunError, RunOrchestrator};
 pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
+pub use ssh_access::{EphemeralKey, KeyAccounts, PreparedAccess, SshAccessError, SshAccessRefusal};
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,
@@ -81,6 +83,7 @@ pub use sync::{
     DEFAULT_SSH_READINESS_TIMEOUT,
     ProcessCommandRunner,
     RemoteCommandOutput,
+    SshAccessMode,
     SshReadinessError,
     SshReadinessPolicy,
     SshReadinessTimeout,

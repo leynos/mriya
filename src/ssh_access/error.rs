@@ -1,0 +1,121 @@
+//! Errors and refusals for SSH access preparation.
+//!
+//! Two failure vocabularies live here. [`SshAccessError`] reports a local
+//! failure to prepare the route: key generation, writing the private key, or
+//! composing the user-data payload. [`SshAccessRefusal`] reports the
+//! pre-allocation gate deciding that the `project-key` route cannot be
+//! confirmed. Keeping them separate lets the gate's wording stay stable while
+//! the preparation failures carry their underlying causes.
+
+use thiserror::Error;
+
+/// Why Mriya cannot proceed with the configured SSH access mode.
+///
+/// The two variants are deliberately distinct: a confirmed empty project-key
+/// listing is not the same condition as a listing that could not be read, and
+/// reporting the second as the first would tell an operator who has keys that
+/// they have none.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::ssh_access::SshAccessRefusal;
+///
+/// let refusal = SshAccessRefusal::NoProjectKeys;
+/// assert!(
+///     refusal
+///         .to_string()
+///         .contains("MRIYA_SYNC_SSH_ACCESS=ephemeral")
+/// );
+///
+/// let unknown = SshAccessRefusal::AccessUnconfirmed {
+///     reason: String::from("permission denied"),
+/// };
+/// assert!(!unknown.to_string().contains("no project keys"));
+/// ```
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
+pub enum SshAccessRefusal {
+    /// The provider confirmed that the project has no enabled SSH keys.
+    #[error(
+        "no project SSH key is registered for this project; register a project SSH key, \
+         set MRIYA_SYNC_SSH_ACCESS=ephemeral, or set MRIYA_SYNC_SSH_ACCESS=external if you \
+         install keys another way"
+    )]
+    NoProjectKeys,
+    /// Mriya could not confirm whether the project has an enabled key.
+    ///
+    /// The reason is quoted verbatim so an operator can see the provider's
+    /// message, and the message never claims the project has no keys.
+    #[error(
+        "cannot confirm a project SSH key before allocation: {reason}; set \
+         MRIYA_SYNC_SSH_ACCESS=ephemeral, grant the API key the SSHKeysReadOnly permission, \
+         or set MRIYA_SYNC_SSH_ACCESS=external if you install keys another way"
+    )]
+    AccessUnconfirmed {
+        /// Why the key listing could not establish the state.
+        reason: String,
+    },
+}
+
+/// Errors raised while preparing an ephemeral SSH route.
+///
+/// Every variant names the step that failed so a failure before allocation is
+/// actionable without a backtrace.
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum SshAccessError {
+    /// The operating system's random source could not supply key material.
+    #[error("failed to generate the ephemeral SSH key: {message}")]
+    KeyGeneration {
+        /// Underlying randomness failure.
+        message: String,
+    },
+    /// The private key could not be encoded as OpenSSH text.
+    #[error("failed to encode the ephemeral SSH private key: {message}")]
+    KeyEncoding {
+        /// Underlying encoding failure.
+        message: String,
+    },
+    /// The private temporary directory could not be created.
+    #[error("failed to create a private directory for the ephemeral SSH key: {message}")]
+    TempDirectory {
+        /// Underlying filesystem failure.
+        message: String,
+    },
+    /// The private key file could not be written.
+    #[error("failed to write the ephemeral SSH private key: {message}")]
+    KeyWrite {
+        /// Underlying filesystem failure.
+        message: String,
+    },
+    /// The private key file permissions could not be restricted.
+    #[error("failed to set permissions on the ephemeral SSH private key: {message}")]
+    KeyPermissions {
+        /// Underlying filesystem failure.
+        message: String,
+    },
+    /// A random MIME boundary absent from the payload could not be generated.
+    #[error("failed to generate a MIME boundary for the ephemeral SSH key user-data: {message}")]
+    BoundaryGeneration {
+        /// Underlying randomness failure or collision description.
+        message: String,
+    },
+    /// The user-data payload could not be combined with the key script.
+    #[error(
+        "cannot combine the ephemeral SSH key with the configured cloud-init user-data: \
+         {reason}; add the key-installation script to your own multipart user-data document, \
+         or set MRIYA_SYNC_SSH_ACCESS to project-key or external"
+    )]
+    UserDataComposition {
+        /// Why the payload could not be wrapped.
+        reason: String,
+    },
+    /// The sync configuration refused the access preparation.
+    #[error(transparent)]
+    InvalidConfig(#[from] crate::sync::SyncError),
+    /// The ephemeral key's temporary directory could not be removed.
+    #[error("failed to remove the ephemeral SSH key directory: {message}")]
+    Cleanup {
+        /// Underlying filesystem failure.
+        message: String,
+    },
+}

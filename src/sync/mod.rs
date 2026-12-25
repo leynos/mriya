@@ -21,6 +21,7 @@ pub use camino::Utf8PathBuf;
 pub use config::{
     DEFAULT_REMOTE_PATH,
     DEFAULT_VOLUME_MOUNT_PATH,
+    SshAccessMode,
     SyncConfig,
     SyncConfigLoadError,
     SyncError,
@@ -85,9 +86,33 @@ impl<R: CommandRunner> Syncer<R> {
         Ok(Self { config, runner })
     }
 
+    /// Creates a syncer from a configuration derived by SSH access preparation.
+    ///
+    /// The ephemeral preparation sets `ssh_identity_file` to the generated
+    /// key while `ssh_access` stays `ephemeral`, which [`Syncer::new`] refuses
+    /// as a user configuration. This constructor validates every other field
+    /// and accepts the derived identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::InvalidConfig`] when a required field is empty.
+    pub fn from_prepared(config: SyncConfig, runner: R) -> Result<Self, SyncError> {
+        config.validate_prepared()?;
+        Ok(Self { config, runner })
+    }
+
     /// Returns a reference to the underlying configuration.
     #[must_use]
     pub const fn config(&self) -> &SyncConfig { &self.config }
+
+    /// Returns the SSH access mode this syncer authenticates with.
+    ///
+    /// The orchestrators read it to decide whether the pre-allocation project-key
+    /// gate applies. For example, a syncer built from the default configuration
+    /// reports [`SshAccessMode::ProjectKey`], while one configured with
+    /// `MRIYA_SYNC_SSH_ACCESS=ephemeral` reports [`SshAccessMode::Ephemeral`].
+    #[must_use]
+    pub const fn ssh_access(&self) -> SshAccessMode { self.config.ssh_access }
 
     /// Runs git-aware rsync from `source` to the chosen destination.
     ///
@@ -303,6 +328,11 @@ impl<R: CommandRunner> Syncer<R> {
         if self.config.ssh_batch_mode {
             args.push(OsString::from("-o"));
             args.push(OsString::from("BatchMode=yes"));
+        }
+
+        if self.config.ssh_identities_only {
+            args.push(OsString::from("-o"));
+            args.push(OsString::from("IdentitiesOnly=yes"));
         }
 
         if !self.config.ssh_strict_host_key_checking {

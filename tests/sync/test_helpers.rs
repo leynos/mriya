@@ -121,6 +121,8 @@ pub fn build_scripted_context(
             volume_mount_path: String::from("/mriya"),
             route_build_caches: true,
             create_cache_directories: true,
+            ssh_access: mriya::sync::SshAccessMode::ProjectKey,
+            ssh_identities_only: false,
         },
         networking: InstanceNetworking {
             public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -185,6 +187,8 @@ pub fn base_sync_config() -> SyncConfig {
         volume_mount_path: String::from("/mriya"),
         route_build_caches: true,
         create_cache_directories: true,
+        ssh_access: mriya::sync::SshAccessMode::ProjectKey,
+        ssh_identities_only: false,
     }
 }
 
