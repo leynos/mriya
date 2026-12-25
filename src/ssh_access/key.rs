@@ -10,9 +10,10 @@
 use std::{fmt, io::Write as _};
 
 use camino::Utf8PathBuf;
+#[cfg(unix)]
+use cap_std::fs::{Permissions, PermissionsExt as _};
 use cap_std::{
     ambient_authority,
-    fs::{Permissions, PermissionsExt as _},
     fs_utf8::{Dir, OpenOptions},
 };
 use ssh_key::{HashAlg, LineEnding, PrivateKey, private::Ed25519Keypair};
@@ -214,13 +215,13 @@ fn restrict_directory_permissions(directory: &TempDir) -> Result<(), SshAccessEr
         })
 }
 
-/// Writes `contents` as `id_ed25519` in `root` with mode `0600`.
+/// Writes `contents` as `id_ed25519` in `root`, with mode `0600` on Unix.
 ///
 /// # Errors
 ///
 /// Returns [`SshAccessError::KeyWrite`] when the file cannot be created or
 /// written, and [`SshAccessError::KeyPermissions`] when its mode cannot be
-/// restricted.
+/// restricted on Unix.
 fn write_private_key(root: &Utf8PathBuf, contents: &[u8]) -> Result<(), SshAccessError> {
     let dir = Dir::open_ambient_dir(root, ambient_authority()).map_err(|err| {
         SshAccessError::KeyWrite {
@@ -245,10 +246,12 @@ fn write_private_key(root: &Utf8PathBuf, contents: &[u8]) -> Result<(), SshAcces
         })?;
     // `open_with`'s mode is subject to the process umask, so the mode is set
     // explicitly afterwards to guarantee 0600 whatever the umask is.
+    #[cfg(unix)]
     dir.set_permissions(PRIVATE_KEY_FILE, Permissions::from_mode(PRIVATE_KEY_MODE))
         .map_err(|err| SshAccessError::KeyPermissions {
             message: err.to_string(),
-        })
+        })?;
+    Ok(())
 }
 
 #[cfg(test)]
