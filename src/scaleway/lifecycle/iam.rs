@@ -3,15 +3,24 @@
 //! The pre-allocation `project-key` gate needs to know whether the project has
 //! at least one enabled SSH key. The IAM API is the only documented source for
 //! that fact, and it is a separate service from the Instances API, so it has
-//! its own injectable base URL. The listing deliberately decodes only the
-//! `disabled` flag and the `total_count`; the public key material is ignored by
-//! serde, so it cannot reach an error message, a log line, or a `Debug`
-//! rendering.
+//! its own injectable base URL. Every request still travels through the shared
+//! lifecycle HTTP boundary: the backend's request builder applies the token and
+//! per-request timeout, and `checked_response` captures non-2xx statuses and
+//! bodies once. The listing deliberately decodes only the `disabled` flag and
+//! the `total_count`; the public key material is ignored by serde, so it cannot
+//! reach an error message, a log line, or a `Debug` rendering.
 
-use reqwest::Response;
+use reqwest::Method;
 use serde::Deserialize;
 
-use super::{HTTP_CLIENT, HTTP_TIMEOUT};
+use super::http::{
+    ProviderFailure,
+    ResponseError,
+    checked_response,
+    decode_json,
+    join_url,
+    read_body,
+};
 use crate::scaleway::ScalewayBackend;
 
 /// Path of the IAM SSH-key listing endpoint, below `iam_api_base`.
@@ -104,58 +113,61 @@ impl ScalewayBackend {
         project_id: &str,
         page: u32,
     ) -> Result<SshKeyPage, SshKeyListError> {
-        let url = format!("{}{SSH_KEYS_PATH}", self.iam_api_base);
-        let response = HTTP_CLIENT
-            .get(&url)
-            .header("X-Auth-Token", &self.config.secret_key)
-            .query(&[
-                ("project_id", project_id),
-                ("disabled", "false"),
-                ("page", &page.to_string()),
-                ("page_size", &PAGE_SIZE.to_string()),
-            ])
-            .timeout(HTTP_TIMEOUT)
-            .send()
+        let url = join_url(&self.iam_api_base, SSH_KEYS_PATH);
+        let response = checked_response(self.request(Method::GET, &url).query(&[
+            ("project_id", project_id),
+            ("disabled", "false"),
+            ("page", &page.to_string()),
+            ("page_size", &PAGE_SIZE.to_string()),
+        ]))
+        .await
+        .map_err(classify_response_error)?;
+
+        let bytes = read_body(response)
             .await
-            .map_err(|err| SshKeyListError::Unavailable {
-                message: truncate(&err.to_string()),
+            .map_err(|failure| SshKeyListError::Unavailable {
+                message: truncate(&failure.into_provider().to_string()),
             })?;
-
-        let status = response.status();
-        if !status.is_success() {
-            return Err(classify_http_failure(status.as_u16(), response).await);
-        }
-
-        response
-            .json::<SshKeyPage>()
-            .await
-            .map_err(|err| SshKeyListError::Decode {
-                message: truncate(&err.to_string()),
-            })
+        decode_json::<SshKeyPage>(&bytes).map_err(|err| SshKeyListError::Decode {
+            message: truncate(&err.to_string()),
+        })
     }
 }
 
-/// Classifies a non-2xx response as forbidden or unavailable.
-async fn classify_http_failure(status: u16, response: Response) -> SshKeyListError {
-    let body = response.text().await.unwrap_or_default();
-    let message = provider_message(&body);
-    classify_status(status, &body, message)
+/// Maps a transport or non-2xx response to the listing error vocabulary.
+fn classify_response_error(error: ResponseError) -> SshKeyListError {
+    match error {
+        ResponseError::Transport(detail) => SshKeyListError::Unavailable {
+            message: truncate(&format!("Request: {detail}")),
+        },
+        ResponseError::Status(failure) => classify_failure(&failure),
+    }
 }
 
-/// Returns whether `status` or the response body signals a permission refusal.
-fn is_forbidden_response(status: u16, body: &str) -> bool {
-    matches!(status, 401 | 403) || body.contains("permissions_denied")
-}
-
-/// Maps a status and body to the matching listing error.
-fn classify_status(status: u16, body: &str, message: String) -> SshKeyListError {
-    if is_forbidden_response(status, body) {
-        SshKeyListError::Forbidden { status, message }
+/// Classifies a non-2xx provider failure as forbidden or unavailable.
+fn classify_failure(failure: &ProviderFailure) -> SshKeyListError {
+    let message = failure_message(failure);
+    let is_forbidden = matches!(failure.status, 401 | 403)
+        || failure
+            .readable_body()
+            .is_some_and(|body| body.contains("permissions_denied"));
+    if is_forbidden {
+        SshKeyListError::Forbidden {
+            status: failure.status,
+            message,
+        }
     } else {
         SshKeyListError::Unavailable {
-            message: format!("HTTP {status}: {message}"),
+            message: format!("HTTP {}: {message}", failure.status),
         }
     }
+}
+
+/// Extracts a provider message from a captured non-2xx failure.
+fn failure_message(failure: &ProviderFailure) -> String {
+    failure
+        .readable_body()
+        .map_or_else(|| failure.body_message(), provider_message)
 }
 
 /// Extracts the provider's error message from a response body.
@@ -203,11 +215,16 @@ mod tests {
     //! Unit tests for response classification and message extraction.
 
     use super::*;
+    use crate::scaleway::lifecycle::http::FailureBody;
 
-    /// Classifies a status and body the way `classify_http_failure` does,
-    /// without needing a live HTTP response.
+    /// Classifies a status and body the way `classify_failure` does, without
+    /// needing a live HTTP response.
     fn classify_status_for_test(status: u16, body: &str) -> SshKeyListError {
-        classify_status(status, body, provider_message(body))
+        let failure = ProviderFailure {
+            status,
+            body: FailureBody::Readable(body.to_owned()),
+        };
+        classify_failure(&failure)
     }
 
     /// A provider error envelope keeps its type and message.
@@ -270,6 +287,22 @@ mod tests {
     fn a_500_is_unavailable() {
         let error = classify_status_for_test(500, "internal error");
         assert!(matches!(error, SshKeyListError::Unavailable { .. }));
+    }
+
+    /// An unreadable non-2xx body keeps the body-read detail and status.
+    #[test]
+    fn an_unreadable_body_is_unavailable_with_its_detail() {
+        let failure = ProviderFailure {
+            status: 500,
+            body: FailureBody::Unreadable(String::from("connection reset")),
+        };
+        let error = classify_failure(&failure);
+
+        let SshKeyListError::Unavailable { message } = error else {
+            panic!("an unreadable 500 must be unavailable");
+        };
+        assert!(message.contains("HTTP 500"), "{message}");
+        assert!(message.contains("connection reset"), "{message}");
     }
 
     /// A long message is truncated with an ellipsis.

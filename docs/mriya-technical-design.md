@@ -500,12 +500,13 @@ Scaleway credentials.
 ### Implementation status (25 December 2026)
 
 - **Backend API boundary:** Every lifecycle request uses one shared HTTP
-  boundary in `src/scaleway/lifecycle/http.rs`, with configurable Instance and
-  Block Storage API bases, a 30-second per-request timeout, and status-and-body
-  provider errors. That covers catalogue and image lookup, the single-instance
-  read used by detachment, instance creation and user-data upload, volume
-  creation and attachment or detachment, snapshot listing, power-on, and
-  deletion. `scaleway-rs` has been removed; see
+  boundary in `src/scaleway/lifecycle/http.rs`, with configurable Instance,
+  Block Storage and IAM API bases, a 30-second per-request timeout, and
+  status-and-body provider errors. That covers catalogue and image lookup, the
+  single-instance read used by detachment, instance creation and user-data
+  upload, volume creation and attachment or detachment, snapshot listing,
+  power-on, deletion, and the project SSH-key listing used by the
+  pre-allocation access gate. `scaleway-rs` has been removed; see
   [ADR 003](adrs/adr-0003-scaleway-http-boundary.md).
 - **Configuration:** Credentials and defaults are layered via `ortho-config`
   with the `SCW_*` prefix. The loader honours defaults (zone `fr-par-1`, type
@@ -632,15 +633,16 @@ Scaleway credentials.
 
 Snapshot listing, the single-instance read, power-on, deletion, server
 creation, volume creation, volume attachment and detachment, image and product
-catalogue lookups, and the cloud-init user-data upload all use the shared HTTP
-client through `src/scaleway/lifecycle/http.rs`; the client is defined in
-`src/scaleway/lifecycle/mod.rs`. The private `instance_api_base` and
-`block_api_base` fields default to Scaleway's official Instance and Block
-Storage APIs and let tests substitute a loopback server. Every request has a
-30-second per-request timeout, not a hard lifecycle timeout; `wait_timeout`
-remains the polling-loop deadline. Volume detachment re-reads the instance
-through that boundary so the caller supplies the root volume it preserves.
-Image lookup was moved off the former SDK in
+catalogue lookups, the cloud-init user-data upload, and the IAM project SSH-key
+listing all use the shared HTTP client through
+`src/scaleway/lifecycle/http.rs`; the client is defined in
+`src/scaleway/lifecycle/mod.rs`. The private `instance_api_base`,
+`block_api_base` and `iam_api_base` fields default to Scaleway's official
+Instance, Block Storage and IAM APIs and let tests substitute a loopback
+server. Every request has a 30-second per-request timeout, not a hard lifecycle
+timeout; `wait_timeout` remains the polling-loop deadline. Volume detachment
+re-reads the instance through that boundary so the caller supplies the root
+volume it preserves. Image lookup was moved off the former SDK in
 [ADR 003](adrs/adr-0003-scaleway-http-boundary.md), which also removes
 `scaleway-rs` and its transitive `reqwest` 0.11 dependency. The readiness
 wrapper groups its settings in `PollSettings`, and the production
