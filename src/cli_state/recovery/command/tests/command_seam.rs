@@ -3,14 +3,28 @@
 //! Each case supplies an environment, a configuration loader and a writer, so
 //! no test reads the process environment or contacts a provider.
 
-use mriya::{AllocationTag, Cancellation, JournalStore};
+use mriya::{
+    AllocationTag,
+    Cancellation,
+    JournalStore,
+    presentation::recovery::render_recovery_event,
+};
 use tempfile::TempDir;
 
 use super::{
-    super::{RecoverInputs, recover_command},
+    super::{RecoverError, RecoverInputs, recover_command},
     write_empty_journal,
 };
 use crate::cli::{UnaccountedAddressResolution, UnprovenRootResolution};
+
+/// Renders a typed report as the binary presentation boundary does.
+fn render_report(report: &mriya::recovery::RecoveryReport) -> String {
+    report
+        .events
+        .iter()
+        .map(render_recovery_event)
+        .collect::<String>()
+}
 
 /// Loader that yields the injected configuration, as the binary's loader
 /// yields the merged one.
@@ -75,24 +89,26 @@ async fn the_command_reports_no_journals_through_the_injected_writer() -> Result
     let base = camino::Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
         .map_err(|path| format!("the temporary path must be UTF-8: {path:?}"))?;
     let env = state_environment(&base);
-    let mut output = Vec::new();
 
-    let status = recover_command(RecoverInputs {
+    let report = recover_command(RecoverInputs {
         env: &env,
         load_config: load_injected,
         cancellation: &Cancellation::never(),
         force: false,
         root_resolutions: &[],
         address_resolutions: &[],
-        stdout: &mut output,
     })
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|failure| match failure {
+        RecoverError::Cli(error) => error.to_string(),
+        RecoverError::Conflict(conflict) => format!("{conflict:?}"),
+    })?;
 
+    let status = crate::cli_state::recover_exit_code(&report.outcomes);
     if status != 0 {
         return Err(format!("a clean state directory must exit 0, got {status}"));
     }
-    let rendered = String::from_utf8(output).map_err(|error| error.to_string())?;
+    let rendered = render_report(&report);
     if !rendered.contains("no recovery journals found in") {
         return Err(format!(
             "the command must report the empty store: {rendered}"
@@ -115,24 +131,23 @@ async fn the_command_keeps_an_ownerless_journal_and_exits_one() -> Result<(), St
     let store = JournalStore::at_root(base.join("mriya").join("runs"));
     let path = write_empty_journal(&store)?;
     let env = state_environment(&base);
-    let mut output = Vec::new();
 
-    let status = recover_command(RecoverInputs {
+    let report = recover_command(RecoverInputs {
         env: &env,
         load_config: load_injected,
         cancellation: &Cancellation::never(),
         force: false,
         root_resolutions: &[],
         address_resolutions: &[],
-        stdout: &mut output,
     })
     .await
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| format!("{error:?}"))?;
 
+    let status = crate::cli_state::recover_exit_code(&report.outcomes);
     if status != 1 {
         return Err(format!("a kept journal must exit 1, got {status}"));
     }
-    let rendered = String::from_utf8(output).map_err(|error| error.to_string())?;
+    let rendered = render_report(&report);
     if !rendered.contains("journal kept at") {
         return Err(format!("the kept journal must be named: {rendered}"));
     }
@@ -150,8 +165,6 @@ async fn an_unresolvable_state_directory_is_a_configuration_failure() -> Result<
     env.expect_raw()
         .returning(|_| Err(std::env::VarError::NotPresent));
     env.expect_string().returning(|_| None);
-    let mut output = Vec::new();
-
     let Err(error) = recover_command(RecoverInputs {
         env: &env,
         load_config: load_injected,
@@ -159,7 +172,6 @@ async fn an_unresolvable_state_directory_is_a_configuration_failure() -> Result<
         force: false,
         root_resolutions: &[],
         address_resolutions: &[],
-        stdout: &mut output,
     })
     .await
     else {
@@ -168,13 +180,10 @@ async fn an_unresolvable_state_directory_is_a_configuration_failure() -> Result<
         ));
     };
 
-    if !matches!(error, crate::CliError::Config(_)) {
+    if !matches!(error, RecoverError::Cli(crate::CliError::Config(_))) {
         return Err(format!(
-            "the failure must be a configuration error: {error}"
+            "the failure must be a configuration error: {error:?}"
         ));
-    }
-    if !output.is_empty() {
-        return Err(String::from("a failed command writes no report"));
     }
     Ok(())
 }
@@ -238,7 +247,6 @@ async fn duplicate_unproven_root_resolutions_are_rejected() -> Result<(), String
     ];
     // No expectations are installed: any environment read would panic.
     let env = mockable::MockEnv::new();
-    let mut output = Vec::new();
 
     let Err(error) = recover_command(RecoverInputs {
         env: &env,
@@ -247,7 +255,6 @@ async fn duplicate_unproven_root_resolutions_are_rejected() -> Result<(), String
         force: false,
         root_resolutions: &resolutions,
         address_resolutions: &[],
-        stdout: &mut output,
     })
     .await
     else {
@@ -256,19 +263,19 @@ async fn duplicate_unproven_root_resolutions_are_rejected() -> Result<(), String
         ));
     };
 
-    if !matches!(
-        error,
-        crate::CliError::InvalidOverride {
-            field: "--resolve-unproven-root",
-            ..
+    match error {
+        RecoverError::Conflict(mriya::recovery::OverrideConflict::DuplicateUnprovenRoot {
+            tag: conflict_tag,
+        }) => {
+            if conflict_tag.is_empty() {
+                return Err(String::from("the conflict must name the tag"));
+            }
         }
-    ) {
-        return Err(format!(
-            "the failure must be an invalid resolution: {error}"
-        ));
-    }
-    if !output.is_empty() {
-        return Err(String::from("a rejected command writes no report"));
+        other => {
+            return Err(format!(
+                "the failure must be a duplicate unproven-root conflict: {other:?}"
+            ));
+        }
     }
     Ok(())
 }
@@ -287,7 +294,6 @@ async fn conflicting_unaccounted_address_resolutions_are_rejected() -> Result<()
     ];
     // No expectations are installed: any environment read would panic.
     let env = mockable::MockEnv::new();
-    let mut output = Vec::new();
 
     let Err(error) = recover_command(RecoverInputs {
         env: &env,
@@ -296,7 +302,6 @@ async fn conflicting_unaccounted_address_resolutions_are_rejected() -> Result<()
         force: false,
         root_resolutions: &[],
         address_resolutions: &resolutions,
-        stdout: &mut output,
     })
     .await
     else {
@@ -305,19 +310,19 @@ async fn conflicting_unaccounted_address_resolutions_are_rejected() -> Result<()
         ));
     };
 
-    if !matches!(
-        error,
-        crate::CliError::InvalidOverride {
-            field: "--resolve-unaccounted-address",
-            ..
+    match error {
+        RecoverError::Conflict(
+            mriya::recovery::OverrideConflict::DuplicateUnaccountedAddress { tag: conflict_tag },
+        ) => {
+            if conflict_tag.is_empty() {
+                return Err(String::from("the conflict must name the tag"));
+            }
         }
-    ) {
-        return Err(format!(
-            "the failure must be an invalid resolution: {error}"
-        ));
-    }
-    if !output.is_empty() {
-        return Err(String::from("a rejected command writes no report"));
+        other => {
+            return Err(format!(
+                "the failure must be a duplicate unaccounted-address conflict: {other:?}"
+            ));
+        }
     }
     Ok(())
 }

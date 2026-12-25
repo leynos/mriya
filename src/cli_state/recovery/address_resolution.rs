@@ -16,10 +16,7 @@
 use mriya::{
     AllocationTag,
     ResourceLedger,
-    presentation::recovery::{
-        render_duplicate_unaccounted_address_resolution_reason,
-        render_unaccounted_address_resolution_failed_reason,
-    },
+    recovery::{OverrideConflict, ResolutionFailure},
 };
 
 use crate::cli::UnaccountedAddressResolution;
@@ -36,10 +33,10 @@ use crate::cli::UnaccountedAddressResolution;
 ///
 /// # Errors
 ///
-/// Returns the rendered reason naming the tag whose resolutions conflict.
+/// Returns the conflicting resolution naming the tag whose resolutions conflict.
 pub(super) fn validate_unique(
     resolutions: &[(AllocationTag, UnaccountedAddressResolution)],
-) -> Result<(), String> {
+) -> Result<(), OverrideConflict> {
     for (tag, resolution) in resolutions {
         if matches!(resolution, UnaccountedAddressResolution::Removed) {
             let count = resolutions
@@ -47,9 +44,9 @@ pub(super) fn validate_unique(
                 .filter(|(candidate, _)| candidate == tag)
                 .count();
             if count > 1 {
-                return Err(render_duplicate_unaccounted_address_resolution_reason(
-                    tag.as_str(),
-                ));
+                return Err(OverrideConflict::DuplicateUnaccountedAddress {
+                    tag: tag.as_str().to_owned(),
+                });
             }
         }
     }
@@ -60,7 +57,7 @@ pub(super) fn validate_unique(
 fn apply_resolution(
     resolution: &UnaccountedAddressResolution,
     ledger: &ResourceLedger,
-) -> Result<(), String> {
+) -> Result<(), ResolutionFailure> {
     let result = match resolution {
         UnaccountedAddressResolution::AddressId(address_id) => {
             ledger.resolve_unaccounted_public_address(address_id)
@@ -69,24 +66,26 @@ fn apply_resolution(
             ledger.settle_unaccounted_public_addresses_removed()
         }
     };
-    result.map_err(|error| render_unaccounted_address_resolution_failed_reason(&error.message))
+    result.map_err(|error| ResolutionFailure::UnaccountedAddress {
+        detail: error.message,
+    })
 }
 
 /// Applies the operator's resolution when `ledger` carries the address guard.
 ///
 /// A journal without the guard is left untouched, so rerunning the same
 /// command after a partial replay is harmless. A supplied resolution that
-/// cannot be persisted returns a rendered reason so recovery keeps the journal
+/// cannot be persisted returns a typed reason so recovery keeps the journal
 /// and runs no cleanup.
 ///
 /// # Errors
 ///
-/// Returns a rendered reason when the matching resolution cannot be recorded.
+/// Returns a typed reason when the matching resolution cannot be recorded.
 pub(super) fn apply_address_matching(
     tag: &AllocationTag,
     ledger: &ResourceLedger,
     resolutions: &[(AllocationTag, UnaccountedAddressResolution)],
-) -> Result<(), String> {
+) -> Result<(), ResolutionFailure> {
     if !ledger.has_unaccounted_public_addresses() {
         return Ok(());
     }

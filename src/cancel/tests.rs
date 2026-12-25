@@ -18,6 +18,15 @@ fn record_termination(scope: Option<u64>) {
 /// Terminator for tests that only need a channel.
 const fn no_termination(_scope: Option<u64>) {}
 
+/// Alternates signal kinds so a sequence of published signals is distinct.
+const fn alternating_signal(count: u32) -> Signal {
+    if count & 1 == 0 {
+        Signal::Interrupt
+    } else {
+        Signal::Terminate
+    }
+}
+
 #[tokio::test]
 async fn cancelling_runs_the_injected_terminator_after_the_state_update() {
     let (handle, cancellation) = CancelHandle::channel(record_termination);
@@ -85,9 +94,27 @@ fn repeated_ignores_signals_received_before_it_starts() {
     );
 }
 
-/// Signals published between creation and first poll become the baseline.
+/// A second signal published after construction resolves the wait even before
+/// its first poll.
 #[test]
-fn signals_between_creation_and_first_poll_become_the_baseline() {
+fn a_second_signal_after_construction_interrupts_before_the_first_poll() {
+    use std::task::{Context, Poll, Waker};
+
+    let (handle, cancellation) = CancelHandle::channel(no_termination);
+    handle.cancel(Signal::Interrupt);
+    let mut repeated = std::pin::pin!(cancellation.repeated());
+    let mut context = Context::from_waker(Waker::noop());
+
+    handle.cancel(Signal::Terminate);
+    assert!(
+        matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
+        "a second signal after construction must resolve without a prior poll"
+    );
+}
+
+/// Two signals after construction resolve the wait even before the first poll.
+#[test]
+fn signals_between_construction_and_first_poll_resolve_the_wait() {
     use std::task::{Context, Poll, Waker};
 
     let (handle, cancellation) = CancelHandle::channel(no_termination);
@@ -97,21 +124,15 @@ fn signals_between_creation_and_first_poll_become_the_baseline() {
     handle.cancel(Signal::Interrupt);
     handle.cancel(Signal::Terminate);
     assert!(
-        repeated.as_mut().poll(&mut context).is_pending(),
-        "signals before the first poll must be folded into the baseline"
-    );
-
-    handle.cancel(Signal::Interrupt);
-    assert!(
         matches!(repeated.as_mut().poll(&mut context), Poll::Ready(())),
-        "a signal after the baseline was captured must resolve the wait"
+        "two signals after construction must resolve the wait"
     );
 }
 
 /// A count increase after the baseline resolves only once a second signal has
 /// arrived in total.
 #[test]
-fn a_signal_after_the_first_poll_waits_for_a_second_signal() {
+fn a_signal_after_construction_waits_for_a_second_signal() {
     use std::task::{Context, Poll, Waker};
 
     let (handle, cancellation) = CancelHandle::channel(no_termination);
@@ -183,89 +204,66 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     /// A random interleaving of signal publication and `repeated()` polls
-    /// resolves only after the count exceeds the baseline captured at the first
-    /// poll and at least two signals have arrived in total.
+    /// resolves only after the count exceeds the baseline captured at
+    /// construction and at least two signals have arrived in total.
     #[test]
     fn repeated_resolves_only_after_the_baseline_and_second_signal(
+        before_construction in 0u8..4,
         operations in prop::collection::vec(any::<bool>(), 0..32),
     ) {
         use std::task::{Context, Poll, Waker};
 
         let (handle, cancellation) = CancelHandle::channel(no_termination);
+        let mut count: u32 = 0;
+        for _ in 0..before_construction {
+            handle.cancel(alternating_signal(count));
+            count += 1;
+        }
+        let baseline = count;
         let mut repeated = std::pin::pin!(cancellation.repeated());
         let mut context = Context::from_waker(Waker::noop());
-        let mut count: u32 = 0;
-        let mut baseline: Option<u32> = None;
 
         for is_signal in operations {
             if is_signal {
-                let signal = if count & 1 == 0 {
-                    Signal::Interrupt
-                } else {
-                    Signal::Terminate
-                };
-                handle.cancel(signal);
+                handle.cancel(alternating_signal(count));
                 count += 1;
                 continue;
             }
-            match baseline {
-                None => {
-                    prop_assert!(
-                        repeated.as_mut().poll(&mut context).is_pending(),
-                        "the first poll captures the baseline and cannot resolve"
-                    );
-                    baseline = Some(count);
-                }
-                Some(base) => {
-                    let should_resolve = count > base && count >= 2;
-                    let poll = repeated.as_mut().poll(&mut context);
-                    if should_resolve {
-                        prop_assert!(
-                            matches!(poll, Poll::Ready(())),
-                            "repeated() must resolve: count={}, baseline={}",
-                            count,
-                            base
-                        );
-                        prop_assert!(
-                            count > base && count >= 2,
-                            "resolution requires a count above the baseline and at least two signals"
-                        );
-                        return Ok(());
-                    }
-                    prop_assert!(
-                        poll.is_pending(),
-                        "repeated() must stay pending: count={}, baseline={}",
-                        count,
-                        base
-                    );
-                }
+            let should_resolve = count > baseline && count >= 2;
+            let poll = repeated.as_mut().poll(&mut context);
+            if should_resolve {
+                prop_assert!(
+                    matches!(poll, Poll::Ready(())),
+                    "repeated() must resolve: count={}, baseline={}",
+                    count,
+                    baseline
+                );
+                return Ok(());
             }
+            prop_assert!(
+                poll.is_pending(),
+                "repeated() must stay pending: count={}, baseline={}",
+                count,
+                baseline
+            );
         }
 
-        match baseline {
-            Some(base) => {
-                let should_resolve = count > base && count >= 2;
-                let poll = repeated.as_mut().poll(&mut context);
-                if should_resolve {
-                    prop_assert!(
-                        matches!(poll, Poll::Ready(())),
-                        "repeated() must resolve: count={}, baseline={}",
-                        count,
-                        base
-                    );
-                } else {
-                    prop_assert!(
-                        poll.is_pending(),
-                        "repeated() must stay pending: count={}, baseline={}",
-                        count,
-                        base
-                    );
-                }
-            }
-            None => prop_assert!(
-                repeated.as_mut().poll(&mut context).is_pending(),
-                "signals before the first poll fold into the baseline"
-            ),
+        let should_resolve = count > baseline && count >= 2;
+        let poll = repeated.as_mut().poll(&mut context);
+        if should_resolve {
+            prop_assert!(
+                matches!(poll, Poll::Ready(())),
+                "repeated() must resolve: count={}, baseline={}",
+                count,
+                baseline
+            );
+        } else {
+            prop_assert!(
+                poll.is_pending(),
+                "repeated() must stay pending: count={}, baseline={}",
+                count,
+                baseline
+            );
         }
     }
 }

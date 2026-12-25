@@ -308,11 +308,11 @@ async fn run_finish(
     run: FinishRun,
 ) -> Result<InitOutcome, InitError<FakeError>> {
     // An interrupted cleanup stops only on a signal that raises the count
-    // above the baseline captured when `repeated()` is first polled. Poll the
+    // above the baseline captured when `repeated()` is constructed. Poll the
     // finish future once before signalling: the pending cleanup keeps that
-    // poll pending, and the select inside cleanup has then polled `repeated`
-    // and captured its baseline. This is deterministic and needs neither a
-    // sleep nor a backend call counter.
+    // poll pending, and the select inside cleanup has then constructed
+    // `repeated` and captured its baseline. This is deterministic and needs
+    // neither a sleep nor a backend call counter.
     let FinishRun { case, handle } = run;
     let volume_handle = volume();
     let mut finish = Box::pin(orchestrator.finish_success(context, &volume_handle));

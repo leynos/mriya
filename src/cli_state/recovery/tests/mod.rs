@@ -25,6 +25,7 @@ use mriya::{
     ResourceRef,
     backend::BackendFuture,
     ownership::LedgerEntry,
+    presentation::recovery::render_recovery_event,
     recovery::ProcessIdentity,
 };
 use tempfile::TempDir;
@@ -185,7 +186,12 @@ fn write_journal_owned(
     path
 }
 
-/// Runs one replay with the given ports and returns its step and output.
+/// Renders replay events the way the presentation boundary does.
+fn render_events(events: &[mriya::recovery::RecoveryEvent]) -> String {
+    events.iter().map(render_recovery_event).collect::<String>()
+}
+
+/// Runs one replay with the given ports and returns its step and rendered output.
 async fn replay(
     store: &JournalStore,
     backend: &FakeCleanup,
@@ -202,12 +208,9 @@ async fn replay(
         root_resolutions: &[],
         address_resolutions: &[],
     };
-    let mut output = Vec::new();
-    let step = recovery
-        .replay_path(path, &Cancellation::never(), &mut output)
-        .await;
-    let rendered = String::from_utf8(output).expect("the replay output must be UTF-8");
-    (step, rendered)
+    let result = recovery.replay_path(path, &Cancellation::never()).await;
+    let rendered = render_events(&result.events);
+    (result.step, rendered)
 }
 
 /// Returns a ledger entry for one instance volume.

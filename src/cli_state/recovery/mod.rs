@@ -3,9 +3,9 @@
 //! This module has three parts, each with one reason to change:
 //!
 //! - [`command`] is the workflow: resolve the store, build the backend, replay each journal, and
-//!   decide the exit status. Its environment, configuration, writer and process identity are
-//!   parameters, so the whole workflow can be driven by a test; production constructs them in the
-//!   binary entry point.
+//!   return the typed report. Its environment, configuration and process identity are parameters,
+//!   so the whole workflow can be driven by a test; production constructs them in the binary entry
+//!   point, which renders the report through the presentation layer.
 //! - [`retention`] is the policy that decides which volumes a replay must preserve, and the
 //!   effective-value helpers it shares.
 //! - the replay engine here claims one journal, checks that its recorded owner permits replay, runs
@@ -16,8 +16,6 @@
 //! Cleanup and the configuration read are ports so tests can script both
 //! without a provider or a real configuration file; production wires in
 //! `ScalewayBackend` and `LiveVolumeId`.
-
-use std::io::Write;
 
 use camino::Utf8Path;
 use mriya::{
@@ -31,23 +29,14 @@ use mriya::{
     ScalewayBackend,
     ScalewayConfig,
     backend::BackendFuture,
-    presentation::recovery::{
-        render_claim_failure,
-        render_cleanup_unverified_reason,
-        render_fence_failure,
-        render_journal_open_failure,
-        render_journal_read_failure,
-        render_journal_repersist_failure,
-        render_ownerless_diagnostic,
-        render_ownerless_keep_reason,
-        render_recovered,
-        render_recovery_failed,
-        render_recovery_warning,
-        render_skipped_claim,
-        render_skipped_live,
-        render_unconfigured_volumes,
+    recovery::{
+        IdentitySource,
+        KeptReason,
+        PromotionWarning,
+        RecoveryEvent,
+        ReplayStep,
+        Settlement,
     },
-    recovery::IdentitySource,
 };
 
 mod address_resolution;
@@ -61,21 +50,12 @@ mod settlement;
 mod tests;
 
 use address_resolution::apply_address_matching;
-pub(crate) use command::{RecoverInputs, recover_command};
+pub(crate) use command::{RecoverError, RecoverInputs, recover_command, recover_exit_code};
 use permission::{ReplayPermission, replay_permission};
 use retention::{configured_volume_id, preserve_formatted_volume, retain_configured_volume};
 use root_resolution::apply_matching;
-use settlement::Settlement;
 
 use crate::cli::{UnaccountedAddressResolution, UnprovenRootResolution};
-
-/// Writes one pre-rendered operator line to `stdout`.
-///
-/// The recovery presentation helpers already end their text with a newline;
-/// writing the bytes keeps operator wording out of the command modules.
-pub(super) fn emit(stdout: &mut impl Write, rendered: &str) {
-    stdout.write_all(rendered.as_bytes()).ok();
-}
 
 /// Cleanup operation replayed for one journal.
 ///
@@ -176,16 +156,21 @@ pub(super) struct Recovery<
     pub(super) address_resolutions: &'a [(mriya::AllocationTag, UnaccountedAddressResolution)],
 }
 
-/// Outcome of one journal's claim, owner check, and replay.
-pub(super) enum ReplayStep {
-    /// The journal was replayed and removed.
-    Settled,
-    /// The journal was skipped because another process owns it.
-    Skipped,
-    /// The journal remains, with the reason it must stay.
-    Kept(String),
-    /// A signal stopped the replay.
-    Interrupted(mriya::Signal),
+/// Journal tag and ledger being verified by cleanup.
+#[derive(Clone, Copy)]
+struct VerifiedTarget<'a> {
+    /// Allocation tag of the journal, used in diagnostics.
+    tag: &'a AllocationTag,
+    /// Resources the journal recorded.
+    ledger: &'a ResourceLedger,
+}
+
+/// Result of one journal's claim, owner check, and replay.
+pub(super) struct ReplayResult {
+    /// How the journal replay ended.
+    pub(super) step: ReplayStep,
+    /// Operator diagnostics emitted during the replay.
+    pub(super) events: Vec<RecoveryEvent>,
 }
 
 impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
@@ -194,107 +179,119 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
         &self,
         path: &Utf8Path,
         cancellation: &Cancellation,
-        stdout: &mut impl Write,
-    ) -> ReplayStep {
+    ) -> ReplayResult {
         // The claim is acquired before the owner check: it excludes a second
         // recover process for the whole check-and-replay window, which a plain
         // re-read cannot do.
         let claim = match self.store.claim_for_replay(path, self.identity, self.force) {
             Ok(Some(claim)) => claim,
             Ok(None) => {
-                emit(stdout, &render_skipped_claim(path));
-                return ReplayStep::Skipped;
+                return ReplayResult {
+                    step: ReplayStep::Skipped,
+                    events: vec![RecoveryEvent::SkippedClaim {
+                        path: path.to_path_buf(),
+                    }],
+                };
             }
-            Err(error) => return ReplayStep::Kept(render_claim_failure(&error)),
+            Err(error) => {
+                return ReplayResult {
+                    step: ReplayStep::Kept(KeptReason::ClaimFailed {
+                        detail: error.to_string(),
+                    }),
+                    events: Vec::new(),
+                };
+            }
         };
         if let Err(error) = claim.verify_legacy_fence() {
             drop(claim);
-            return ReplayStep::Kept(render_fence_failure(&error));
+            return ReplayResult {
+                step: ReplayStep::Kept(KeptReason::FenceUnverified {
+                    detail: error.to_string(),
+                }),
+                events: Vec::new(),
+            };
         }
-        let step = match self.store.load(path) {
+        let result = match self.store.load(path) {
             Ok(record) => match replay_permission(record.owner, self.force) {
-                ReplayPermission::Live => {
-                    emit(stdout, &render_skipped_live(path));
-                    ReplayStep::Skipped
-                }
-                ReplayPermission::Unidentified => {
-                    emit(stdout, &render_ownerless_diagnostic(path));
-                    ReplayStep::Kept(render_ownerless_keep_reason())
-                }
-                ReplayPermission::Allowed => match self.replay(path, cancellation, stdout).await {
-                    ReplayOutcome::Settled => ReplayStep::Settled,
-                    ReplayOutcome::Kept(reason) => ReplayStep::Kept(reason),
-                    ReplayOutcome::Interrupted(signal) => ReplayStep::Interrupted(signal),
+                ReplayPermission::Live => ReplayResult {
+                    step: ReplayStep::Skipped,
+                    events: vec![RecoveryEvent::SkippedLive {
+                        path: path.to_path_buf(),
+                    }],
                 },
+                ReplayPermission::Unidentified => ReplayResult {
+                    step: ReplayStep::Kept(KeptReason::Ownerless),
+                    events: vec![RecoveryEvent::OwnerlessDiagnostic {
+                        path: path.to_path_buf(),
+                    }],
+                },
+                ReplayPermission::Allowed => self.replay(path, cancellation).await,
             },
-            Err(error) => ReplayStep::Kept(render_journal_read_failure(path, &error)),
+            Err(error) => ReplayResult {
+                step: ReplayStep::Kept(KeptReason::JournalReadFailed {
+                    path: path.to_path_buf(),
+                    detail: error.to_string(),
+                }),
+                events: Vec::new(),
+            },
         };
         drop(claim);
-        step
+        result
     }
-}
 
-/// The journal being replayed: its tag and its ownership ledger.
-#[derive(Clone, Copy)]
-struct ReplayTarget<'a> {
-    /// Allocation tag of the journal, used in diagnostics.
-    tag: &'a AllocationTag,
-    /// Resources the journal recorded.
-    ledger: &'a ResourceLedger,
-}
-
-/// Result of replaying one journal.
-enum ReplayOutcome {
-    /// Cleanup verified every postcondition and the journal is removed.
-    Settled,
-    /// The journal remains, with the reason it must stay.
-    Kept(String),
-    /// A signal stopped the replay; the journal remains and the process exits
-    /// with the signal's status.
-    Interrupted(mriya::Signal),
-}
-
-impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
     /// Replays one journal, keeping it when cleanup cannot be verified.
     ///
     /// A second signal stops the replay: cleanup is dropped mid-flight and the
     /// journal is kept, so the run that is being interrupted can be finished
     /// later by `mriya recover` rather than half-cleaned now.
-    async fn replay(
-        &self,
-        path: &Utf8Path,
-        cancellation: &Cancellation,
-        stdout: &mut impl Write,
-    ) -> ReplayOutcome {
+    async fn replay(&self, path: &Utf8Path, cancellation: &Cancellation) -> ReplayResult {
+        let mut events = Vec::new();
         let (tag, ledger, warnings) = match self.open_replay_ledger(path) {
             Ok(opened) => opened,
-            Err(outcome) => return outcome,
+            Err(reason) => {
+                return ReplayResult {
+                    step: ReplayStep::Kept(reason),
+                    events,
+                };
+            }
         };
-        for warning in &warnings {
-            emit(stdout, &render_recovery_warning(warning));
-        }
-        let target = ReplayTarget {
+        let has_promotion_failure = !warnings.is_empty();
+        events.extend(warnings.into_iter().map(RecoveryEvent::PromotionWarning));
+        let target = VerifiedTarget {
             tag: &tag,
             ledger: &ledger,
         };
-        let report = match self.verified_cleanup(target, cancellation, stdout).await {
+        let report = match self
+            .verified_cleanup(target, cancellation, &mut events)
+            .await
+        {
             Ok(report) => report,
-            Err(outcome) => return outcome,
+            Err(step) => return ReplayResult { step, events },
         };
         // A retention that could not be written leaves the journal describing
         // a preserved volume as owned, so it must not be settled away even if
         // the in-memory settlement would otherwise remove it. The typed
         // settlement carries the reason the adapter renders.
-        let settlement = if warnings.is_empty() {
-            self.settle(&ledger)
+        let settlement = if has_promotion_failure {
+            Settlement::Kept(KeptReason::RetentionUnwritable)
         } else {
-            Settlement::kept_retention_unwritable()
+            self.settle(&ledger)
         };
-        emit(stdout, &render_recovered(&tag, &report, &ledger));
+        events.push(RecoveryEvent::Recovered {
+            tag,
+            report,
+            ledger,
+        });
         if let Some(unconfigured) = settlement.unconfigured_volumes() {
-            emit(stdout, &render_unconfigured_volumes(unconfigured));
+            events.push(RecoveryEvent::UnconfiguredVolumes {
+                volumes: unconfigured.to_vec(),
+            });
         }
-        settlement.into_replay_outcome()
+        let step = match settlement {
+            Settlement::Settled => ReplayStep::Settled,
+            Settlement::Kept(reason) => ReplayStep::Kept(reason),
+        };
+        ReplayResult { step, events }
     }
 
     /// Opens one journal and applies the in-memory preservation policy.
@@ -307,31 +304,29 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
     /// A promotion that cannot be written does not stop the replay: the
     /// volume is preserved in memory, so cleanup detaches it, but the journal
     /// still describes it as owned. Its warning is carried into the replay's
-    /// output so the operator knows the on-disk record is stale.
+    /// events so the operator knows the on-disk record is stale.
     fn open_replay_ledger(
         &self,
         path: &Utf8Path,
-    ) -> Result<(AllocationTag, ResourceLedger, Vec<String>), ReplayOutcome> {
-        let (record, sink) = match self.store.open(path, self.identity) {
-            Ok(opened) => opened,
-            Err(error) => {
-                return Err(ReplayOutcome::Kept(render_journal_open_failure(&error)));
+    ) -> Result<(AllocationTag, ResourceLedger, Vec<PromotionWarning>), KeptReason> {
+        let (record, sink) = self.store.open(path, self.identity).map_err(|error| {
+            KeptReason::JournalOpenFailed {
+                detail: error.to_string(),
             }
-        };
+        })?;
         let tag: AllocationTag = record.allocation.clone().into();
-        let ledger = match record.restore_ledger(sink) {
-            Ok(ledger) => ledger,
-            Err(error) => {
-                return Err(ReplayOutcome::Kept(render_journal_repersist_failure(
-                    &error,
-                )));
-            }
-        };
+        let ledger =
+            record
+                .restore_ledger(sink)
+                .map_err(|error| KeptReason::JournalRepersistFailed {
+                    detail: error.message,
+                })?;
         let warnings = retain_configured_volume(&ledger, self.preservation_configured().as_deref());
         preserve_formatted_volume(&ledger);
-        apply_matching(&tag, &ledger, self.root_resolutions).map_err(ReplayOutcome::Kept)?;
+        apply_matching(&tag, &ledger, self.root_resolutions)
+            .map_err(KeptReason::ResolutionRefused)?;
         apply_address_matching(&tag, &ledger, self.address_resolutions)
-            .map_err(ReplayOutcome::Kept)?;
+            .map_err(KeptReason::ResolutionRefused)?;
         Ok((tag, ledger, warnings))
     }
 
@@ -351,22 +346,25 @@ impl<B: JournalCleanup, C: EffectiveVolumeId> Recovery<'_, B, C> {
     /// half-way through.
     async fn verified_cleanup(
         &self,
-        target: ReplayTarget<'_>,
+        target: VerifiedTarget<'_>,
         cancellation: &Cancellation,
-        stdout: &mut impl Write,
-    ) -> Result<CleanupReport, ReplayOutcome> {
-        let ReplayTarget { tag, ledger } = target;
+        events: &mut Vec<RecoveryEvent>,
+    ) -> Result<CleanupReport, ReplayStep> {
+        let VerifiedTarget { tag, ledger } = target;
         let cleanup = tokio::select! {
             result = self.backend.cleanup(ledger) => result,
             () = cancellation.repeated() => {
-                return Err(ReplayOutcome::Interrupted(
+                return Err(ReplayStep::Interrupted(
                     cancellation.signal().unwrap_or(mriya::Signal::Interrupt),
                 ));
             }
         };
         cleanup.map_err(|failure| {
-            emit(stdout, &render_recovery_failed(tag, &failure));
-            ReplayOutcome::Kept(render_cleanup_unverified_reason())
+            events.push(RecoveryEvent::CleanupFailed {
+                tag: tag.clone(),
+                failure,
+            });
+            ReplayStep::Kept(KeptReason::CleanupUnverified)
         })
     }
 }

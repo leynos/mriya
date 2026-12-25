@@ -16,7 +16,7 @@ use mriya::{
     ResourceKind,
     ResourceLedger,
     ScalewayConfig,
-    presentation::recovery::render_promotion_warning,
+    recovery::PromotionWarning,
 };
 
 /// Marks a volume named in configuration as retained before recovery cleanup.
@@ -29,14 +29,14 @@ use mriya::{
 ///
 /// # Returns
 ///
-/// A warning for each promotion whose durable write failed. The in-memory
+/// A typed warning for each promotion whose durable write failed. The in-memory
 /// disposition is already `Retained`, so cleanup still preserves the volume;
 /// the journal may keep it as `Owned`, and the caller must keep the journal
 /// while reporting that a later replay could delete the cache.
 pub(super) fn retain_configured_volume(
     ledger: &ResourceLedger,
     configured: Option<&str>,
-) -> Vec<String> {
+) -> Vec<PromotionWarning> {
     let Some(volume_id) = configured else {
         return Vec::new();
     };
@@ -51,7 +51,10 @@ pub(super) fn retain_configured_volume(
             ledger
                 .promote(kind, volume_id, Disposition::Retained)
                 .err()
-                .map(|error| render_promotion_warning(volume_id, &error))
+                .map(|error| PromotionWarning {
+                    volume_id: volume_id.to_owned(),
+                    error,
+                })
         })
         .collect()
 }

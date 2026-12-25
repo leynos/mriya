@@ -10,10 +10,7 @@
 use mriya::{
     AllocationTag,
     ResourceLedger,
-    presentation::recovery::{
-        render_duplicate_unproven_root_resolution_reason,
-        render_unproven_root_resolution_failed_reason,
-    },
+    recovery::{OverrideConflict, ResolutionFailure},
 };
 
 use crate::cli::UnprovenRootResolution;
@@ -26,16 +23,16 @@ use crate::cli::UnprovenRootResolution;
 ///
 /// # Errors
 ///
-/// Returns the rendered reason naming the duplicated tag.
+/// Returns the conflicting resolution naming the duplicated tag.
 pub(super) fn validate_unique(
     resolutions: &[(AllocationTag, UnprovenRootResolution)],
-) -> Result<(), String> {
+) -> Result<(), OverrideConflict> {
     let mut seen: Vec<&AllocationTag> = Vec::new();
     for (tag, _) in resolutions {
         if seen.contains(&tag) {
-            return Err(render_duplicate_unproven_root_resolution_reason(
-                tag.as_str(),
-            ));
+            return Err(OverrideConflict::DuplicateUnprovenRoot {
+                tag: tag.as_str().to_owned(),
+            });
         }
         seen.push(tag);
     }
@@ -46,29 +43,31 @@ pub(super) fn validate_unique(
 fn apply_resolution(
     resolution: &UnprovenRootResolution,
     ledger: &ResourceLedger,
-) -> Result<(), String> {
+) -> Result<(), ResolutionFailure> {
     let result = match resolution {
         UnprovenRootResolution::RootId(root_id) => ledger.resolve_unproven_root(root_id),
         UnprovenRootResolution::Removed => ledger.settle_unproven_root_removed(),
     };
-    result.map_err(|error| render_unproven_root_resolution_failed_reason(&error.message))
+    result.map_err(|error| ResolutionFailure::UnprovenRoot {
+        detail: error.message,
+    })
 }
 
 /// Applies the operator's resolution when `ledger` has an unproven root.
 ///
 /// A journal without the marker is left untouched, so rerunning the same
 /// command after a partial replay is harmless. A supplied resolution that
-/// cannot be persisted returns a rendered reason so recovery keeps the
+/// cannot be persisted returns a typed reason so recovery keeps the
 /// journal and runs no cleanup.
 ///
 /// # Errors
 ///
-/// Returns a rendered reason when the matching resolution cannot be recorded.
+/// Returns a typed reason when the matching resolution cannot be recorded.
 pub(super) fn apply_matching(
     tag: &AllocationTag,
     ledger: &ResourceLedger,
     resolutions: &[(AllocationTag, UnprovenRootResolution)],
-) -> Result<(), String> {
+) -> Result<(), ResolutionFailure> {
     if !ledger.has_unproven_root() {
         return Ok(());
     }

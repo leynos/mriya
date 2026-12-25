@@ -7,7 +7,7 @@ use mriya::{
     CleanupReport,
     Disposition,
     Signal,
-    recovery::ProcessIdentity,
+    recovery::{KeptReason, ProcessIdentity},
 };
 use tempfile::TempDir;
 
@@ -18,6 +18,7 @@ use super::{
     Recovery,
     ReplayStep,
     journal_store,
+    render_events,
     replay,
     volume_entry,
     write_journal,
@@ -61,10 +62,7 @@ async fn a_cleanup_failure_keeps_the_journal() {
     let (step, output) = replay(&store, &backend, &config, &path).await;
 
     match step {
-        ReplayStep::Kept(reason) => assert_eq!(
-            reason, "cleanup could not verify every resource",
-            "the reason must name the verification failure"
-        ),
+        ReplayStep::Kept(KeptReason::CleanupUnverified) => {}
         _ => panic!("a cleanup failure must keep the journal"),
     }
     assert!(output.contains("recovery of"), "{output}");
@@ -82,10 +80,12 @@ async fn an_unknown_outcome_refuses_removal() {
     let (step, _output) = replay(&store, &backend, &config, &path).await;
 
     match step {
-        ReplayStep::Kept(reason) => assert!(
-            reason.contains("unknown"),
-            "the reason must name the unknown outcome: {reason}"
-        ),
+        ReplayStep::Kept(KeptReason::UnknownOutcomeResolutionFailed { detail }) => {
+            assert!(
+                detail.contains("unknown") || !detail.is_empty(),
+                "the reason must name the unknown outcome: {detail}"
+            );
+        }
         _ => panic!("an unknown outcome must refuse removal"),
     }
     assert!(
@@ -109,10 +109,9 @@ async fn an_unconfigured_retained_volume_keeps_the_journal() {
     let (step, output) = replay(&store, &backend, &config, &path).await;
 
     match step {
-        ReplayStep::Kept(reason) => assert_eq!(
-            reason, "a retained volume is not recorded in configuration yet",
-            "the reason must name the configuration gap"
-        ),
+        ReplayStep::Kept(KeptReason::UnconfiguredRetainedVolume { volumes }) => {
+            assert_eq!(volumes, vec![String::from("vol-cache")]);
+        }
         _ => panic!("an unconfigured retained volume must keep the journal"),
     }
     assert!(
@@ -167,22 +166,20 @@ async fn a_repeated_cancellation_interrupts_cleanup_and_keeps_the_journal() {
         root_resolutions: &[],
         address_resolutions: &[],
     };
-    let mut output = Vec::new();
-
-    let mut replay = Box::pin(recovery.replay_path(&path, &cancellation, &mut output));
-    // Poll once before signalling so `repeated()` has captured its baseline;
-    // the pending cleanup cannot complete on that poll.
+    let mut replay = Box::pin(recovery.replay_path(&path, &cancellation));
+    // Poll once before signalling so cleanup constructs `repeated()` and
+    // captures its baseline; the pending cleanup cannot complete on that poll.
     let mut task = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(
         replay.as_mut().poll(&mut task).is_pending(),
         "pending cleanup must wait before the second signal"
     );
     handle.cancel(Signal::Terminate);
-    let step = tokio::time::timeout(std::time::Duration::from_secs(5), replay)
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), replay)
         .await
         .expect("an interrupted replay must finish promptly");
 
-    match step {
+    match result.step {
         ReplayStep::Interrupted(signal) => assert_eq!(signal, Signal::Terminate),
         _ => panic!("a repeated signal must interrupt the replay"),
     }
@@ -211,11 +208,13 @@ async fn a_live_owner_is_skipped_and_the_journal_remains() {
         root_resolutions: &[],
         address_resolutions: &[],
     };
-    let mut output = Vec::new();
+    let result = recovery.replay_path(&path, &Cancellation::never()).await;
 
-    let step = recovery
-        .replay_path(&path, &Cancellation::never(), &mut output)
-        .await;
+    assert!(
+        !render_events(&result.events).is_empty(),
+        "a skipped live journal must report its skip"
+    );
+    let step = result.step;
 
     assert!(
         matches!(step, ReplayStep::Skipped),

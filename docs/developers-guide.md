@@ -924,16 +924,16 @@ distinct boundary, and each publishes only what its parent needs:
   `CancelHandle`, `Cancellation`, `Signal` and `until_cancelled`. One `watch`
   channel carries a `CancelState` (`signal` and a saturating `count`).
   `Cancellation` is the cloneable read side: `cancelled()` resolves on the
-  first signal, `repeated()` resolves only on a signal that arrives after its
-  future is first polled, and `is_cancelled`, `signal` and `scope` answer
-  without waiting. `never()` yields a cancellation that never fires, for
-  library tests and a caller with no signal handling. `CancelHandle` is the
-  write side: `channel` allocates a process-unique operation scope and returns
-  the handle with one read side, `cancellation` subscribes another, `cancel`
-  publishes a `Signal`. Installing `SIGINT` and `SIGTERM` handlers belongs to
-  the CLI adapter: `src/signal_handlers.rs` owns `install_signal_handlers`,
-  which wires the listeners on Unix and returns `Unsupported` elsewhere, so the
-  domain `cancel` module carries no `tokio::signal` dependency.
+  first signal, `repeated()` resolves only on a signal that arrives after the
+  wait is constructed, and `is_cancelled`, `signal` and `scope` answer without
+  waiting. `never()` yields a cancellation that never fires, for library tests
+  and a caller with no signal handling. `CancelHandle` is the write side:
+  `channel` allocates a process-unique operation scope and returns the handle
+  with one read side, `cancellation` subscribes another, `cancel` publishes a
+  `Signal`. Installing `SIGINT` and `SIGTERM` handlers belongs to the CLI
+  adapter: `src/signal_handlers.rs` owns `install_signal_handlers`, which wires
+  the listeners on Unix and returns `Unsupported` elsewhere, so the domain
+  `cancel` module carries no `tokio::signal` dependency.
   `until_cancelled(future, cancellation)` races a future against the channel
   and drops it when cancellation wins, so a signal can interrupt an awaited
   provider call between request and response; it checks cancellation first, so
@@ -943,9 +943,12 @@ distinct boundary, and each publishes only what its parent needs:
   `crate::sync::kill_active_children` so the scope's blocking children are
   stopped after every published signal, and a test passing a recorder. `None`
   names the unscoped runners only, never every runner. Because cleanup begins
-  after the first signal, `repeated()` captures its baseline when first polled:
-  two signals received before cleanup started are still one cancellation, and
-  only a later signal aborts the cleanup that starts afterwards.
+  after the first signal, `repeated()` captures its baseline synchronously when
+  the wait is constructed: two signals received before cleanup started are
+  still one cancellation, and a signal received after construction counts even
+  if the returned future has not been polled yet. Only a later signal that
+  raises the count above the baseline and reaches at least two aborts the
+  cleanup that starts afterwards.
 
 - `src/cleanup.rs` is a public module, re-exported from the crate root, and
   owns the provider-neutral outcome types every backend and workflow shares.
@@ -1047,32 +1050,38 @@ distinct boundary, and each publishes only what its parent needs:
 
 - `src/cli_state/` is split by reason to change. `src/cli_state/ledger/` owns
   the storage-facing setup both workflows use: it opens the journal-backed
-  ledger `run` and `init` fill before provisioning, and warns when earlier runs
-  left journals behind; `warn_about_pending_journals_with` is the read-only
-  seam that inspects a store it is given. `src/cli_state/recovery/` owns the
-  `mriya recover` workflow and is itself split. Its `command` module reads a
-  store through an injected environment, a configuration loader and a writer,
-  replays every journal, and decides the exit status through the pure
-  `recover_exit_code`. Its `retention` module holds the policy for which
-  volumes a replay preserves (the configured cache, and the format-pending
-  volume) together with the effective-value helpers that policy shares. The
-  replay engine claims one journal, decides permission from the recorded owner
-  (a live owner is always skipped, and `--force` admits only an unidentified
-  one), runs the backend's ownership-aware cleanup, and settles the journal
-  only once every retained volume is recorded in configuration. Cleanup,
-  configuration and process identity are ports, so a test drives the whole
-  command without a provider, a real configuration file or `/proc`; the binary
-  entry point in `src/main.rs` is the only place that constructs
-  `mockable::DefaultEnv`, `ScalewayConfig::load_without_cli_args` and
-  `io::stdout()`. The configuration reader is a fresh load behind a function
-  pointer, so settlement sees a cache the operator recorded while cleanup ran
-  rather than a value captured at command start. Its `root_resolution` module
-  validates that each `--resolve-unproven-root` tag appears at most once and
-  applies the matching resolution inside the claimed replay before cleanup. Its
-  `address_resolution` module validates `--resolve-unaccounted-address`,
-  accepting several `TAG=IP_ID` values for one tag but rejecting a
-  `TAG=removed` that conflicts with or repeats another value for that tag, and
-  applies the matching resolutions before cleanup until the guard clears.
+  ledger `run` and `init` fill before provisioning, and reports when earlier
+  runs left journals behind as a typed `PendingJournals` notice;
+  `warn_about_pending_journals_with` is the read-only seam that inspects a
+  store it is given, and the binary renders and writes the notice through
+  `presentation::recovery`. `src/cli_state/recovery/` owns the `mriya recover`
+  workflow and is itself split. Its `command` module reads a store through an
+  injected environment and configuration loader, replays every journal, and
+  returns a typed `RecoveryReport` of `RecoveryEvent`s and `ReplayStep`
+  outcomes; it renders no operator text and writes no output. The binary entry
+  point in `src/main.rs` renders the events through `presentation::recovery`
+  and decides the exit status through the pure `recover_exit_code`. Its
+  `retention` module holds the policy for which volumes a replay preserves (the
+  configured cache, and the format-pending volume) together with the
+  effective-value helpers that policy shares. The replay engine claims one
+  journal, decides permission from the recorded owner (a live owner is always
+  skipped, and `--force` admits only an unidentified one), runs the backend's
+  ownership-aware cleanup, and settles the journal only once every retained
+  volume is recorded in configuration. Cleanup, configuration and process
+  identity are ports, so a test drives the whole command without a provider, a
+  real configuration file or `/proc`; the binary entry point in `src/main.rs`
+  is the only place that constructs `mockable::DefaultEnv`,
+  `ScalewayConfig::load_without_cli_args` and `io::stdout()`, renders the typed
+  report, and writes it. The configuration reader is a fresh load behind a
+  function pointer, so settlement sees a cache the operator recorded while
+  cleanup ran rather than a value captured at command start. Its
+  `root_resolution` module validates that each `--resolve-unproven-root` tag
+  appears at most once and applies the matching resolution inside the claimed
+  replay before cleanup. Its `address_resolution` module validates
+  `--resolve-unaccounted-address`, accepting several `TAG=IP_ID` values for one
+  tag but rejecting a `TAG=removed` that conflicts with or repeats another
+  value for that tag, and applies the matching resolutions before cleanup until
+  the guard clears.
 
 - `src/scaleway/cleanup_volumes.rs` deletes owned volumes and protects the
   cache. Its `VolumeProtection` port supplies the configuration guard and the
@@ -1311,13 +1320,17 @@ distinct boundary, and each publishes only what its parent needs:
   `src/recovery/journal_file.rs` owns one journal file's handle, owner identity
   and atomic write/removal; `src/recovery/store.rs` resolves where journals
   live. The domain types in `src/ownership/` carry no serde attributes, and
-  recovery decisions stay in `src/recovery/`.
+  recovery decisions stay in `src/recovery/`. `src/recovery/report.rs` holds
+  the typed `RecoveryReport`, `RecoveryEvent`, `ReplayStep`, `Settlement`,
+  `KeptReason`, `PromotionWarning`, `OverrideConflict`, and `PendingJournals`
+  values the workflow returns and the presentation layer renders.
 
 - `src/presentation/` owns operator-facing wording for typed domain outcomes:
   `cleanup.rs` renders `CleanupFailure` and `ResidualResource`,
   `init/recovery.rs` renders `InitRecovery`, `init/mod.rs` renders init notes,
-  warnings and cancellations, `recovery/` renders the `mriya recover` report,
-  settlement hints, and command diagnostics, and `run.rs` renders run cleanup
+  warnings and cancellations, `recovery/` renders the typed `RecoveryReport`
+  events and `ReplayStep` outcomes, settlement hints, kept-reason clauses,
+  promotion warnings, and command diagnostics, and `run.rs` renders run cleanup
   failures, cancellations, warnings and the preserved teardown status plus the
   `Display` implementations the CLI prints. Domain modules never build these
   sentences; the CLI adapter calls the types or uses their `Display`

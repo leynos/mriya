@@ -133,16 +133,13 @@ async fn a_forced_ownerless_journal_settles_and_exits_zero() -> Result<(), Strin
         root_resolutions: &[],
         address_resolutions: &[],
     };
-    let mut output = Vec::new();
-
-    let status = replay_journals(
+    let report = replay_journals(
         &recovery,
         std::slice::from_ref(&path),
         &Cancellation::never(),
-        &mut output,
     )
-    .await
-    .map_err(|error| error.to_string())?;
+    .await;
+    let status = recover_exit_code(&report.outcomes);
 
     if status != 0 {
         return Err(format!("a settled journal must exit 0, got {status}"));
@@ -169,21 +166,22 @@ async fn a_kept_ownerless_journal_exits_one() -> Result<(), String> {
         root_resolutions: &[],
         address_resolutions: &[],
     };
-    let mut output = Vec::new();
-
-    let status = replay_journals(
+    let report = replay_journals(
         &recovery,
         std::slice::from_ref(&path),
         &Cancellation::never(),
-        &mut output,
     )
-    .await
-    .map_err(|error| error.to_string())?;
+    .await;
+    let status = recover_exit_code(&report.outcomes);
 
     if status != 1 {
         return Err(format!("a kept journal must exit 1, got {status}"));
     }
-    let rendered = String::from_utf8(output).map_err(|error| error.to_string())?;
+    let rendered = report
+        .events
+        .iter()
+        .map(mriya::presentation::recovery::render_recovery_event)
+        .collect::<String>();
     if !rendered.contains("journal kept at") {
         return Err(format!("the kept journal must be named: {rendered}"));
     }
@@ -212,16 +210,8 @@ async fn a_signal_before_replay_exits_with_the_signal_status() -> Result<(), Str
     };
     let (handle, cancellation) = mriya::CancelHandle::channel(no_termination);
     handle.cancel(Signal::Terminate);
-    let mut output = Vec::new();
-
-    let status = replay_journals(
-        &recovery,
-        std::slice::from_ref(&path),
-        &cancellation,
-        &mut output,
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    let report = replay_journals(&recovery, std::slice::from_ref(&path), &cancellation).await;
+    let status = recover_exit_code(&report.outcomes);
 
     if status != 143 {
         return Err(format!("a SIGTERM stop must exit 143, got {status}"));
@@ -246,13 +236,16 @@ fn the_exit_policy_maps_outcomes_to_statuses() {
         "settled and skipped journals must succeed"
     );
     assert_eq!(
-        recover_exit_code(&[ReplayStep::Settled, ReplayStep::Kept(String::from("gone"))]),
+        recover_exit_code(&[
+            ReplayStep::Settled,
+            ReplayStep::Kept(mriya::recovery::KeptReason::Ownerless)
+        ]),
         1,
         "a kept journal must be a failure"
     );
     assert_eq!(
         recover_exit_code(&[
-            ReplayStep::Kept(String::from("gone")),
+            ReplayStep::Kept(mriya::recovery::KeptReason::Ownerless),
             ReplayStep::Interrupted(Signal::Interrupt)
         ]),
         130,

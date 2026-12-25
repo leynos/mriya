@@ -22,7 +22,7 @@ use mriya::{
     ResourceRef,
     backend::BackendFuture,
     ownership::LedgerEntry,
-    recovery::JournalEntry,
+    recovery::{JournalEntry, KeptReason, ResolutionFailure},
 };
 use tempfile::TempDir;
 
@@ -126,10 +126,10 @@ async fn replay_with(
         root_resolutions: resolutions,
         address_resolutions: &[],
     };
-    let mut output = Vec::new();
     recovery
-        .replay_path(path, &Cancellation::never(), &mut output)
+        .replay_path(path, &Cancellation::never())
         .await
+        .step
 }
 
 /// Returns the captured observation, failing clearly when cleanup did not run.
@@ -209,10 +209,12 @@ async fn a_conflicting_root_resolution_keeps_the_journal_without_cleanup() {
     let step = replay_with(&store, &cleanup, &path, &resolutions).await;
 
     match step {
-        ReplayStep::Kept(reason) => {
-            assert!(reason.contains("already records root volume"), "{reason}");
+        ReplayStep::Kept(KeptReason::ResolutionRefused(ResolutionFailure::UnprovenRoot {
+            detail,
+        })) => {
+            assert!(detail.contains("already records root volume"), "{detail}");
         }
-        ReplayStep::Settled | ReplayStep::Skipped | ReplayStep::Interrupted(_) => {
+        _ => {
             panic!("a conflicting resolution must keep the journal");
         }
     }

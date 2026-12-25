@@ -5,7 +5,13 @@
 
 use camino::Utf8Path;
 
-use crate::{cancel::Signal, cleanup::CleanupFailure, ownership::AllocationTag};
+use super::reasons::{render_kept_reason, render_promotion_warning};
+use crate::{
+    cancel::Signal,
+    cleanup::CleanupFailure,
+    ownership::AllocationTag,
+    recovery::{PendingJournals, RecoveryEvent},
+};
 
 /// Renders the message for a store with no recovery journals.
 ///
@@ -163,6 +169,58 @@ pub fn render_pending_journals(count: usize, root: &Utf8Path) -> String {
         ),
         count, root
     )
+}
+
+/// Renders one recovery event as the operator reads it.
+///
+/// # Parameters
+///
+/// - `event`: diagnostic emitted by the recovery workflow.
+///
+/// # Returns
+///
+/// The operator line, ending with a newline.
+#[must_use]
+pub fn render_recovery_event(event: &RecoveryEvent) -> String {
+    match event {
+        RecoveryEvent::NoJournals { root } => render_no_journals(root),
+        RecoveryEvent::SkippedClaim { path } => render_skipped_claim(path),
+        RecoveryEvent::SkippedLive { path } => render_skipped_live(path),
+        RecoveryEvent::OwnerlessDiagnostic { path } => render_ownerless_diagnostic(path),
+        RecoveryEvent::StoppedBefore { signal, path } => render_stopped_before(*signal, path),
+        RecoveryEvent::InterruptedWhileReplaying { signal, path } => {
+            render_interrupted_while_replaying(*signal, path)
+        }
+        RecoveryEvent::PromotionWarning(warning) => render_recovery_warning(
+            &render_promotion_warning(&warning.volume_id, &warning.error),
+        ),
+        RecoveryEvent::CleanupFailed { tag, failure } => render_recovery_failed(tag, failure),
+        RecoveryEvent::Recovered {
+            tag,
+            report,
+            ledger,
+        } => super::render_recovered(tag, report, ledger),
+        RecoveryEvent::UnconfiguredVolumes { volumes } => {
+            super::render_unconfigured_volumes(volumes)
+        }
+        RecoveryEvent::JournalKept { path, reason } => {
+            render_journal_kept(path, &render_kept_reason(reason))
+        }
+    }
+}
+
+/// Renders the pending-journal notice for `run` and `init`.
+///
+/// # Parameters
+///
+/// - `notice`: count and journal root left by earlier runs.
+///
+/// # Returns
+///
+/// The warning line, ending with a newline.
+#[must_use]
+pub fn render_pending_journals_notice(notice: &PendingJournals) -> String {
+    render_pending_journals(notice.count, &notice.root)
 }
 
 #[cfg(test)]

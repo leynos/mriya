@@ -27,4 +27,4 @@ mod ledger;
 mod recovery;
 
 pub(crate) use ledger::{open_ledger, warn_about_pending_journals};
-pub(crate) use recovery::{RecoverInputs, recover_command};
+pub(crate) use recovery::{RecoverError, RecoverInputs, recover_command, recover_exit_code};

@@ -2,29 +2,22 @@
 //!
 //! The command resolves the journal store, builds the provider backend, and
 //! replays each journal through the engine. Every ambient dependency — the
-//! environment, the configuration, the standard output, and the process
-//! identity — is a parameter here, so a test can drive the whole workflow
-//! without reading the process environment or contacting a provider.
-//! Production constructs those values in the binary entry point.
+//! environment, the configuration, and the process identity — is a parameter
+//! here, so a test can drive the whole workflow without reading the process
+//! environment or contacting a provider. Production constructs those values in
+//! the binary entry point, renders the returned [`RecoveryReport`], and writes
+//! it to standard output.
 //!
 //! Exit status is decided by [`recover_exit_code`], a pure function of the
 //! outcomes the replay loop collected, so the policy can be asserted without
 //! running a replay.
-
-use std::io::Write;
 
 use mriya::{
     Cancellation,
     JournalStore,
     ScalewayBackend,
     Signal,
-    presentation::recovery::{
-        render_interrupted_while_replaying,
-        render_journal_kept,
-        render_no_journals,
-        render_stopped_before,
-    },
-    recovery::AmbientIdentity,
+    recovery::{AmbientIdentity, OverrideConflict, RecoveryEvent, RecoveryReport, ReplayStep},
 };
 
 use super::{
@@ -33,11 +26,26 @@ use super::{
     JournalCleanup,
     LiveVolumeId,
     Recovery,
-    ReplayStep,
     configured_volume_id,
-    emit,
 };
 use crate::CliError;
+
+/// Failure a `mriya recover` command reports beyond a typed report.
+#[derive(Debug)]
+pub(crate) enum RecoverError {
+    /// The command could not start or could not list its journals.
+    Cli(CliError),
+    /// Operator resolutions for one allocation tag contradict each other.
+    Conflict(OverrideConflict),
+}
+
+impl From<CliError> for RecoverError {
+    fn from(error: CliError) -> Self { Self::Cli(error) }
+}
+
+impl From<OverrideConflict> for RecoverError {
+    fn from(conflict: OverrideConflict) -> Self { Self::Conflict(conflict) }
+}
 
 /// Lists the journals a store holds, mapping the failure for the command.
 ///
@@ -49,19 +57,8 @@ pub(crate) fn recovery_paths(store: &JournalStore) -> Result<Vec<camino::Utf8Pat
         .map_err(|error| CliError::Config(error.to_string()))
 }
 
-/// Replays every recovery journal and reports the outcome.
-///
-/// A journal whose owning `mriya run` is still alive is skipped: that run is
-/// rewriting it and using the resources it names. A journal whose owner could
-/// not be identified, as happens on a host without `/proc`, may belong to a
-/// live run; it is kept unless the operator passed `force`, the explicit
-/// assertion that no run owns it. The retained cache identifiers a recovery
-/// preserves must already be recorded in configuration before the journal is
-/// removed, so a journal that only carries the ID stays available to `mriya
-/// recover` after the configuration is fixed.
-///
 /// Inputs the recovery command needs, gathered so its signature stays short.
-pub(crate) struct RecoverInputs<'a, E: mockable::Env, W: Write> {
+pub(crate) struct RecoverInputs<'a, E: mockable::Env> {
     /// Environment that resolves the state directory.
     pub(crate) env: &'a E,
     /// Loader that reads the merged configuration on each read.
@@ -78,24 +75,32 @@ pub(crate) struct RecoverInputs<'a, E: mockable::Env, W: Write> {
         mriya::AllocationTag,
         crate::cli::UnaccountedAddressResolution,
     )],
-    /// Writer that receives the recovery report.
-    pub(crate) stdout: &'a mut W,
 }
 
-/// # Parameters
+/// Replays every recovery journal and returns its typed report.
 ///
-/// - `inputs`: the environment, configuration loader, cancellation, force flag and writer the
-///   command runs with. `load_config` is invoked once to build the backend and again by settlement
-///   for each journal, so a setting recorded during cleanup is seen rather than a stale value.
+/// A journal whose owning `mriya run` is still alive is skipped: that run is
+/// rewriting it and using the resources it names. A journal whose owner could
+/// not be identified, as happens on a host without `/proc`, may belong to a
+/// live run; it is kept unless the operator passed `force`, the explicit
+/// assertion that no run owns it. The retained cache identifiers a recovery
+/// preserves must already be recorded in configuration before the journal is
+/// removed, so a journal that only carries the ID stays available to `mriya
+/// recover` after the configuration is fixed.
+///
+/// `load_config` is invoked once to build the backend and again by settlement
+/// for each journal, so a setting recorded during cleanup is seen rather than
+/// a stale value.
 ///
 /// # Errors
 ///
 /// Returns [`CliError`] when configuration, the journal directory, or the
-/// backend cannot be used. Residual resources are reported as a failed result
-/// rather than as a configuration error.
-pub(crate) async fn recover_command<E: mockable::Env, W: Write>(
-    inputs: RecoverInputs<'_, E, W>,
-) -> Result<i32, CliError> {
+/// backend cannot be used, and [`OverrideConflict`] when operator resolutions
+/// contradict each other. Residual resources are reported as a kept outcome in
+/// the typed report rather than as a configuration error.
+pub(crate) async fn recover_command<E: mockable::Env>(
+    inputs: RecoverInputs<'_, E>,
+) -> Result<RecoveryReport, RecoverError> {
     let RecoverInputs {
         env,
         load_config,
@@ -103,25 +108,18 @@ pub(crate) async fn recover_command<E: mockable::Env, W: Write>(
         force,
         root_resolutions,
         address_resolutions,
-        stdout,
     } = inputs;
-    super::root_resolution::validate_unique(root_resolutions).map_err(|message| {
-        CliError::InvalidOverride {
-            field: "--resolve-unproven-root",
-            message,
-        }
-    })?;
-    super::address_resolution::validate_unique(address_resolutions).map_err(|message| {
-        CliError::InvalidOverride {
-            field: "--resolve-unaccounted-address",
-            message,
-        }
-    })?;
+    super::root_resolution::validate_unique(root_resolutions)?;
+    super::address_resolution::validate_unique(address_resolutions)?;
     let store = JournalStore::from_env(env).map_err(|error| CliError::Config(error.to_string()))?;
     let paths = recovery_paths(&store)?;
     if paths.is_empty() {
-        emit(stdout, &render_no_journals(store.root()));
-        return Ok(0);
+        return Ok(RecoveryReport {
+            events: vec![RecoveryEvent::NoJournals {
+                root: store.root().to_path_buf(),
+            }],
+            outcomes: Vec::new(),
+        });
     }
     let config = load_config().map_err(|error| CliError::Config(error.to_string()))?;
     let backend = ScalewayBackend::new(config.clone())
@@ -138,45 +136,59 @@ pub(crate) async fn recover_command<E: mockable::Env, W: Write>(
         root_resolutions,
         address_resolutions,
     };
-    replay_journals(&recovery, &paths, cancellation, stdout).await
+    Ok(replay_journals(&recovery, &paths, cancellation).await)
 }
 
-/// Replays each journal and returns the command's exit status.
+/// Replays each journal and returns its typed report.
 ///
-/// Reporting is this loop's job; the status is decided only by
+/// Reporting is this loop's job; the exit status is decided only by
 /// [`recover_exit_code`], a pure function of the outcomes it collected.
 pub(crate) async fn replay_journals<B, C>(
     recovery: &Recovery<'_, B, C>,
     paths: &[camino::Utf8PathBuf],
     cancellation: &Cancellation,
-    stdout: &mut impl Write,
-) -> Result<i32, CliError>
+) -> RecoveryReport
 where
     B: JournalCleanup,
     C: EffectiveVolumeId,
 {
-    let mut outcomes = Vec::with_capacity(paths.len());
+    let mut report = RecoveryReport {
+        events: Vec::with_capacity(paths.len()),
+        outcomes: Vec::with_capacity(paths.len()),
+    };
     for path in paths {
         if let Some(signal) = cancellation.signal() {
-            emit(stdout, &render_stopped_before(signal, path));
-            outcomes.push(ReplayStep::Interrupted(signal));
-            return Ok(recover_exit_code(&outcomes));
+            report.events.push(RecoveryEvent::StoppedBefore {
+                signal,
+                path: path.clone(),
+            });
+            report.outcomes.push(ReplayStep::Interrupted(signal));
+            return report;
         }
-        let step = recovery.replay_path(path, cancellation, stdout).await;
-        match &step {
+        let result = recovery.replay_path(path, cancellation).await;
+        report.events.extend(result.events);
+        match &result.step {
             ReplayStep::Kept(reason) => {
-                emit(stdout, &render_journal_kept(path, reason));
+                report.events.push(RecoveryEvent::JournalKept {
+                    path: path.clone(),
+                    reason: reason.clone(),
+                });
             }
             ReplayStep::Interrupted(signal) => {
-                emit(stdout, &render_interrupted_while_replaying(*signal, path));
-                outcomes.push(step);
-                return Ok(recover_exit_code(&outcomes));
+                report
+                    .events
+                    .push(RecoveryEvent::InterruptedWhileReplaying {
+                        signal: *signal,
+                        path: path.clone(),
+                    });
+                report.outcomes.push(result.step);
+                return report;
             }
             ReplayStep::Settled | ReplayStep::Skipped => {}
         }
-        outcomes.push(step);
+        report.outcomes.push(result.step);
     }
-    Ok(recover_exit_code(&outcomes))
+    report
 }
 
 /// Returns the command status for the outcomes it observed.

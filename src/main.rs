@@ -249,9 +249,11 @@ async fn exec_init(command: InitCommand, cancellation: &Cancellation) -> Result<
 
 /// Runs the `recover` subcommand.
 ///
-/// The process environment, the configuration loader, and standard output are
-/// supplied here, the only production entry point, and passed to the command,
-/// which takes them as parameters so its seams remain testable.
+/// The process environment and configuration loader are supplied here, the
+/// only production entry point, and passed to the command, which takes them
+/// as parameters so its seams remain testable. The typed report the command
+/// returns is rendered and written here, at the presentation boundary, so the
+/// workflow carries no operator wording.
 ///
 /// For example, a state directory holding one verified journal prints what was
 /// removed and exits 0, while residual resources exit non-zero.
@@ -265,17 +267,47 @@ async fn exec_recover(
         "--resolve-unaccounted-address",
         &command.resolve_unaccounted_address,
     )?;
-    let mut stdout = io::stdout();
-    cli_state::recover_command(cli_state::RecoverInputs {
+    let report = cli_state::recover_command(cli_state::RecoverInputs {
         env: &mockable::DefaultEnv,
         load_config: ScalewayConfig::load_without_cli_args,
         cancellation,
         force: command.force,
         root_resolutions: &resolutions,
         address_resolutions: &address_resolutions,
-        stdout: &mut stdout,
     })
     .await
+    .map_err(|failure| match failure {
+        cli_state::RecoverError::Cli(error) => error,
+        cli_state::RecoverError::Conflict(conflict) => CliError::InvalidOverride {
+            field: conflict_flag(&conflict),
+            message: mriya::presentation::recovery::render_override_conflict(&conflict),
+        },
+    })?;
+    let mut stdout = io::stdout();
+    for event in &report.events {
+        write_report_line(
+            &mut stdout,
+            &mriya::presentation::recovery::render_recovery_event(event),
+        );
+    }
+    Ok(cli_state::recover_exit_code(&report.outcomes))
+}
+
+/// Returns the flag that supplied a conflicting recovery resolution.
+const fn conflict_flag(conflict: &mriya::recovery::OverrideConflict) -> &'static str {
+    match conflict {
+        mriya::recovery::OverrideConflict::DuplicateUnprovenRoot { .. } => {
+            "--resolve-unproven-root"
+        }
+        mriya::recovery::OverrideConflict::DuplicateUnaccountedAddress { .. } => {
+            "--resolve-unaccounted-address"
+        }
+    }
+}
+
+/// Writes one rendered recovery line, ignoring write failures.
+fn write_report_line(target: &mut impl Write, rendered: &str) {
+    target.write_all(rendered.as_bytes()).ok();
 }
 
 /// Validates the allocation tags in a recover resolution flag.

@@ -178,6 +178,7 @@ mod identity;
 mod journal_dto;
 /// Reading, writing, and removing journal files.
 mod journal_file;
+mod report;
 mod store;
 
 pub use claim::JournalClaim;
@@ -195,6 +196,17 @@ pub use journal_dto::{
     JournalUnaccountedAddress,
 };
 pub use journal_file::RecoveryJournal;
+pub use report::{
+    KeptReason,
+    OverrideConflict,
+    PendingJournals,
+    PromotionWarning,
+    RecoveryEvent,
+    RecoveryReport,
+    ReplayStep,
+    ResolutionFailure,
+    Settlement,
+};
 pub use store::JournalStore;
 
 #[cfg(test)]

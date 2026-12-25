@@ -253,11 +253,16 @@ fn a_failed_retention_promotion_is_reported() {
         Some(Disposition::Retained),
         "the in-memory disposition must still preserve the volume"
     );
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning.contains("vol-1") && warning.contains("journal")),
+    assert_eq!(
+        warnings.len(),
+        1,
         "the failed retention must be reported: {warnings:?}"
+    );
+    let warning = warnings.first().expect("one failed retention warning");
+    assert_eq!(warning.volume_id, "vol-1");
+    assert!(
+        warning.error.to_string().contains("disk full"),
+        "the warning must carry the promotion failure: {warning:?}"
     );
 }
 

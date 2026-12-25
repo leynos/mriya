@@ -7,8 +7,8 @@
 //!   arguments. It never runs `kill`.
 //! - `fail/raw_u32.rs` hands an unchecked `u32` to `send_group_kill`.
 //! - `fail/private_field.rs` builds a `SignallableGroup` without the guard.
-//! - `pass/pinned_leader_pin.rs` obtains a `PinnedLeader` through `pin` and names the signalling
-//!   methods without sending a signal.
+//! - `pass/pinned_leader_pin.rs` type-checks obtaining a `PinnedLeader` through `pin` and calling
+//!   the signalling methods on that value without sending a signal.
 //! - `fail/pinned_leader_private_field.rs` builds a `PinnedLeader` without the spawn-time pidfd
 //!   guard.
 //!

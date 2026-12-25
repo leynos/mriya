@@ -41,14 +41,14 @@ async fn an_interrupted_success_cleanup_names_the_retained_volume() {
     record_volume(&ledger, false);
     let (handle, cancellation) = CancelHandle::channel(crate::sync::kill_active_children);
     // The first signal starts the cancellation; `repeated` captures its count
-    // on first poll and waits for the next one.
+    // when constructed and waits for the next one.
     handle.cancel(Signal::Interrupt);
     let context = context(&request, &ledger, &cancellation);
     let volume = volume();
 
     let mut future = Box::pin(orchestrator.finish_success(&context, &volume));
-    // Poll once before signalling so the repeated-signal future has captured
-    // its baseline. A pending cleanup cannot complete on that poll.
+    // Poll once before signalling so cleanup constructs `repeated` and
+    // captures its baseline. A pending cleanup cannot complete on that poll.
     let mut task = std::task::Context::from_waker(std::task::Waker::noop());
     assert!(
         future.as_mut().poll(&mut task).is_pending(),

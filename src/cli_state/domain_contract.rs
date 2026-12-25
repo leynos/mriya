@@ -45,12 +45,13 @@ const LEGACY_TRANSPORT_FILES: [&str; 7] = [
 const CLI_ROOTS: [&str; 2] = ["cli_state/recovery", "cli_state/ledger"];
 
 /// Tokens that must not appear in the CLI command modules outside tests.
-const CLI_FORBIDDEN: [(&str, &str); 5] = [
+const CLI_FORBIDDEN: [(&str, &str); 6] = [
     ("writeln!", "operator-text rendering"),
     ("write!", "operator-text rendering"),
     ("format!", "operator-text formatting"),
     ("\"default_volume_id\"", "the configuration key"),
     ("SCW_", "a provider environment variable"),
+    ("presentation::", "a presentation dependency"),
 ];
 
 /// Scanner used to check one source file's production text.

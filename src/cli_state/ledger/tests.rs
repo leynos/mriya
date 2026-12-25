@@ -4,16 +4,23 @@
 //! injected environment or a temporary store rather than the developer's own.
 
 use camino::Utf8Path;
-use mriya::{AllocationScope, AllocationTag, JournalStore, LedgerSink, ownership::LedgerSnapshot};
+use mriya::{
+    AllocationScope,
+    AllocationTag,
+    JournalStore,
+    LedgerSink,
+    ownership::LedgerSnapshot,
+    presentation::recovery::render_pending_journals_notice,
+};
 use rstest::{fixture, rstest};
 use tempfile::TempDir;
 
 use super::{
     open_ledger,
     open_ledger_with,
+    pending_journals_warning,
     warn_about_pending_journals,
     warn_about_pending_journals_with,
-    warn_with,
 };
 
 /// Owns a temporary journal directory and the store rooted inside it.
@@ -82,11 +89,10 @@ fn write_journal(base: &Utf8Path) -> mriya::RecoveryJournal {
 #[test]
 fn the_warning_path_creates_no_journal() {
     let (_temp, base, env) = state_environment();
-    let mut output = Vec::new();
 
-    warn_about_pending_journals(&env, &mut output).expect("a resolved, empty store must not fail");
+    let notice = warn_about_pending_journals(&env).expect("a resolved, empty store must not fail");
 
-    assert!(output.is_empty(), "no journal means no warning");
+    assert!(notice.is_none(), "no journal means no warning");
     assert!(
         !base.join("mriya").join("runs").exists(),
         "the warning must not create a journal directory"
@@ -98,11 +104,12 @@ fn the_warning_reports_a_journal_in_the_injected_state_directory() {
     let (_temp, base, env) = state_environment();
     let journal = write_journal(&base);
     let runs = base.join("mriya").join("runs");
-    let mut output = Vec::new();
 
-    warn_about_pending_journals(&env, &mut output).expect("a resolved store must not fail");
+    let notice = warn_about_pending_journals(&env)
+        .expect("a resolved store must not fail")
+        .expect("a pending journal must produce a notice");
 
-    let rendered = String::from_utf8(output).expect("the warning must be UTF-8");
+    let rendered = render_pending_journals_notice(&notice);
     assert!(rendered.contains("1 recovery journal(s)"), "{rendered}");
     assert!(rendered.contains("mriya recover"), "{rendered}");
     assert!(rendered.contains(runs.as_str()), "{rendered}");
@@ -121,12 +128,12 @@ fn the_warning_reports_a_journal_in_the_injected_state_directory() {
 fn the_store_warning_reads_the_injected_store(store: (TempDir, JournalStore)) {
     let (_temp, journal_store) = store;
     let journal = write_journal_in(&journal_store);
-    let mut output = Vec::new();
 
-    warn_about_pending_journals_with(&journal_store, &mut output)
-        .expect("a resolved store must not fail");
+    let notice = warn_about_pending_journals_with(&journal_store)
+        .expect("a resolved store must not fail")
+        .expect("a pending journal must produce a notice");
 
-    let rendered = String::from_utf8(output).expect("the warning must be UTF-8");
+    let rendered = render_pending_journals_notice(&notice);
     assert!(rendered.contains("1 recovery journal(s)"), "{rendered}");
     assert!(
         journal.path().exists(),
@@ -171,9 +178,7 @@ fn the_store_warning_reports_an_unlistable_directory() -> Result<(), String> {
         .map_err(|error| format!("the temporary directory must open: {error}"))?;
     dir.write("runs", "not a directory")
         .map_err(|error| format!("the blocking file must be written: {error}"))?;
-    let mut output = Vec::new();
-
-    let Err(error) = warn_about_pending_journals_with(&store, &mut output) else {
+    let Err(error) = warn_about_pending_journals_with(&store) else {
         return Err(String::from("an unlistable store must report its failure"));
     };
 
@@ -181,9 +186,6 @@ fn the_store_warning_reports_an_unlistable_directory() -> Result<(), String> {
         return Err(format!(
             "the listing failure must be an I/O error: {error:?}"
         ));
-    }
-    if !output.is_empty() {
-        return Err(String::from("a failed check writes no warning"));
     }
     Ok(())
 }
@@ -228,24 +230,22 @@ fn open_ledger_uses_a_journal_sink(store: (TempDir, JournalStore)) {
 }
 
 #[test]
-fn no_warning_is_written_without_journals() {
+fn no_notice_is_built_without_journals() {
     let (_temp, store) = store();
-    let mut output = Vec::new();
 
-    warn_with(&store, &[], &mut output);
-
-    assert_eq!(output.len(), 0);
+    assert!(
+        pending_journals_warning(&store, &[]).is_none(),
+        "no journal means no notice"
+    );
 }
 
 #[test]
-fn the_warning_names_the_journal_count_and_directory() {
+fn the_notice_names_the_journal_count_and_directory() {
     let (_temp, store) = store();
-    let mut output = Vec::new();
     let paths = vec![store.root().join("a.json"), store.root().join("b.json")];
 
-    warn_with(&store, &paths, &mut output);
-
-    let rendered = String::from_utf8(output).expect("the warning must be UTF-8");
+    let notice = pending_journals_warning(&store, &paths).expect("journals must produce a notice");
+    let rendered = render_pending_journals_notice(&notice);
     assert!(rendered.contains("2 recovery journal(s)"), "{rendered}");
     assert!(rendered.contains("mriya recover"), "{rendered}");
     assert!(rendered.contains(store.root().as_str()), "{rendered}");
@@ -258,16 +258,14 @@ fn an_unresolvable_state_directory_is_reported() {
     env.expect_raw()
         .returning(|_| Err(std::env::VarError::NotPresent));
     env.expect_string().returning(|_| None);
-    let mut output = Vec::new();
 
-    let error = warn_about_pending_journals(&env, &mut output)
+    let error = warn_about_pending_journals(&env)
         .expect_err("no state directory must not report a clean check");
 
     assert!(
         matches!(error, mriya::JournalError::NoStateDir),
         "the missing state directory must be named: {error:?}"
     );
-    assert!(output.is_empty(), "a failed check writes no warning");
 }
 
 /// A journal directory that cannot be listed is an error, not an empty list.
@@ -284,9 +282,7 @@ fn an_unlistable_journal_directory_is_reported() -> Result<(), String> {
         .map_err(|error| format!("the mriya directory must open: {error}"))?;
     root.write("runs", "not a directory")
         .map_err(|error| format!("the blocking file must be written: {error}"))?;
-    let mut output = Vec::new();
-
-    let Err(error) = warn_about_pending_journals(&env, &mut output) else {
+    let Err(error) = warn_about_pending_journals(&env) else {
         return Err(String::from(
             "an unlistable journal directory must be reported",
         ));
@@ -296,9 +292,6 @@ fn an_unlistable_journal_directory_is_reported() -> Result<(), String> {
         return Err(format!(
             "the listing failure must be an I/O error: {error:?}"
         ));
-    }
-    if !output.is_empty() {
-        return Err(String::from("a failed check writes no warning"));
     }
     Ok(())
 }

@@ -23,6 +23,7 @@ use mriya::{
     ResourceRef,
     backend::BackendFuture,
     ownership::{LedgerEntry, UnaccountedPublicAddress},
+    presentation::recovery::render_kept_reason,
     recovery::JournalEntry,
 };
 use tempfile::TempDir;
@@ -142,10 +143,10 @@ pub(super) async fn replay_with(
         root_resolutions: &[],
         address_resolutions: resolutions,
     };
-    let mut output = Vec::new();
     recovery
-        .replay_path(path, &Cancellation::never(), &mut output)
+        .replay_path(path, &Cancellation::never())
         .await
+        .step
 }
 
 /// Returns the captured observation, failing clearly when cleanup did not run.
@@ -172,10 +173,13 @@ async fn a_guard_only_journal_refuses_one_identifier_and_keeps_the_guard() {
     let step = replay_with(&store, &cleanup, &path, &resolutions).await;
 
     match &step {
-        ReplayStep::Kept(reason) => assert!(
-            reason.contains("unknown"),
-            "a guard-only journal cannot be settled by one identifier: {reason}"
-        ),
+        ReplayStep::Kept(reason) => {
+            let rendered = render_kept_reason(reason);
+            assert!(
+                rendered.contains("unknown"),
+                "a guard-only journal cannot be settled by one identifier: {rendered}"
+            );
+        }
         ReplayStep::Settled | ReplayStep::Skipped | ReplayStep::Interrupted(_) => {
             panic!("an unknown address count must keep the journal for this pass")
         }
@@ -239,10 +243,13 @@ async fn without_a_resolution_cleanup_still_sees_the_guard() {
     let step = replay_with(&store, &cleanup, &path, &[]).await;
 
     match &step {
-        ReplayStep::Kept(reason) => assert!(
-            reason.contains("unknown"),
-            "an unresolved address guard keeps the journal for this pass: {reason}"
-        ),
+        ReplayStep::Kept(reason) => {
+            let rendered = render_kept_reason(reason);
+            assert!(
+                rendered.contains("unknown"),
+                "an unresolved address guard keeps the journal for this pass: {rendered}"
+            );
+        }
         ReplayStep::Settled | ReplayStep::Skipped | ReplayStep::Interrupted(_) => {
             panic!("the unresolved guard must keep the journal for this pass")
         }

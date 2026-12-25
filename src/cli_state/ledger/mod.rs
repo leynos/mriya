@@ -9,7 +9,7 @@
 //! The state-directory environment is a parameter rather than an ambient read,
 //! so a test can point the ledger at an isolated directory.
 
-use std::{io::Write, sync::Arc};
+use std::sync::Arc;
 
 use mriya::{
     AllocationScope,
@@ -18,7 +18,7 @@ use mriya::{
     JournalStore,
     LedgerSink,
     ResourceLedger,
-    presentation::recovery::render_pending_journals,
+    recovery::PendingJournals,
 };
 
 use crate::CliError;
@@ -57,16 +57,17 @@ pub(crate) fn open_ledger_with(
     Ok(ResourceLedger::with_tag(scope, tag, Some(sink)))
 }
 
-/// Warns on `target` when earlier runs left recovery journals behind.
+/// Returns the pending-journal notice when earlier runs left journals behind.
 ///
 /// # Parameters
 ///
 /// - `env`: environment that resolves the state directory.
-/// - `target`: writer that receives the warning, if any journals remain.
 ///
 /// # Returns
 ///
-/// `Ok(())` after any warning was written, including when no journal exists.
+/// `Some` notice when at least one recovery journal remains, or `None` when
+/// the store is empty. Rendering and writing the notice belong to the
+/// presentation boundary.
 ///
 /// # Errors
 ///
@@ -76,13 +77,12 @@ pub(crate) fn open_ledger_with(
 /// decides whether that is fatal or only a warning.
 pub(crate) fn warn_about_pending_journals(
     env: &impl mockable::Env,
-    target: &mut impl Write,
-) -> Result<(), JournalError> {
+) -> Result<Option<PendingJournals>, JournalError> {
     let store = JournalStore::from_env(env)?;
-    warn_about_pending_journals_with(&store, target)
+    warn_about_pending_journals_with(&store)
 }
 
-/// Warns on `target` when `store` already holds recovery journals.
+/// Returns the pending-journal notice for `store`, when it holds journals.
 ///
 /// This is the read-only seam: it inspects the store it is given and writes
 /// nothing to the state directory, so a test can pass a store rooted in a
@@ -94,25 +94,23 @@ pub(crate) fn warn_about_pending_journals(
 /// directory as empty.
 pub(crate) fn warn_about_pending_journals_with(
     store: &JournalStore,
-    target: &mut impl Write,
-) -> Result<(), JournalError> {
+) -> Result<Option<PendingJournals>, JournalError> {
     let paths = store.journals()?;
-    warn_with(store, &paths, target);
-    Ok(())
+    Ok(pending_journals_warning(store, &paths))
 }
 
-/// Writes the pending-journal warning, if any journals remain.
-pub(crate) fn warn_with(
+/// Builds the pending-journal notice, if any journals remain.
+pub(crate) fn pending_journals_warning(
     store: &JournalStore,
     paths: &[camino::Utf8PathBuf],
-    target: &mut impl Write,
-) {
+) -> Option<PendingJournals> {
     if paths.is_empty() {
-        return;
+        return None;
     }
-    target
-        .write_all(render_pending_journals(paths.len(), store.root()).as_bytes())
-        .ok();
+    Some(PendingJournals {
+        count: paths.len(),
+        root: store.root().to_path_buf(),
+    })
 }
 
 #[cfg(test)]

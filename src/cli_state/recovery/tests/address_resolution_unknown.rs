@@ -18,6 +18,7 @@ use mriya::{
     JournalStore,
     ResourceRef,
     ownership::{LedgerEntry, UnaccountedPublicAddress},
+    presentation::recovery::render_kept_reason,
     recovery::{JournalEntry, JournalUnaccountedAddress},
 };
 use tempfile::TempDir;
@@ -101,10 +102,15 @@ fn clear_journal_owner(path: &camino::Utf8Path) {
 }
 
 /// Asserts the replay kept the journal without running cleanup.
-fn assert_kept_unknown(reason: &str, cleanup: &CapturingCleanup, path: &camino::Utf8Path) {
+fn assert_kept_unknown(
+    reason: &mriya::recovery::KeptReason,
+    cleanup: &CapturingCleanup,
+    path: &camino::Utf8Path,
+) {
+    let rendered = render_kept_reason(reason);
     assert!(
-        reason.contains("unknown number"),
-        "the refusal must explain the unknown count: {reason}"
+        rendered.contains("unknown number"),
+        "the refusal must explain the unknown count: {rendered}"
     );
     assert!(path.exists(), "the journal must remain after the refusal");
     assert!(

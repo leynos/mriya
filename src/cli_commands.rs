@@ -75,17 +75,7 @@ pub(crate) async fn run_command(
     let source = Utf8PathBuf::from_path_buf(cwd)
         .map_err(|path| CliError::Config(path.display().to_string()))?;
 
-    // A pending journal means earlier resources still need recovery; a
-    // failure to check is a warning, not a reason to abandon this run.
-    if let Err(error) =
-        cli_state::warn_about_pending_journals(&mockable::DefaultEnv, &mut io::stderr())
-    {
-        writeln!(
-            io::stderr(),
-            "warning: could not check for pending recovery journals: {error}"
-        )
-        .ok();
-    }
+    report_pending_journals();
     let ledger = cli_state::open_ledger(
         AllocationScope::new(request.zone.clone(), request.project_id.clone()),
         &mockable::DefaultEnv,
@@ -106,6 +96,28 @@ pub(crate) async fn run_command(
 
     report_warnings(&outcome.warnings);
     outcome.output.exit_code.ok_or(CliError::MissingExitCode)
+}
+
+/// Writes the pending-journal warning to standard error, when one exists.
+///
+/// A pending journal means earlier resources still need recovery; a failure to
+/// check is a warning, not a reason to abandon this run.
+fn report_pending_journals() {
+    let mut stderr = io::stderr();
+    match cli_state::warn_about_pending_journals(&mockable::DefaultEnv) {
+        Ok(Some(notice)) => {
+            let rendered = mriya::presentation::recovery::render_pending_journals_notice(&notice);
+            stderr.write_all(rendered.as_bytes()).ok();
+        }
+        Ok(None) => {}
+        Err(error) => {
+            writeln!(
+                stderr,
+                "warning: could not check for pending recovery journals: {error}"
+            )
+            .ok();
+        }
+    }
 }
 
 /// Writes each non-fatal note to standard error.
@@ -163,17 +175,7 @@ pub(crate) async fn init_command(
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
 
-    // A pending journal means earlier resources still need recovery; a
-    // failure to check is a warning, not a reason to abandon this run.
-    if let Err(error) =
-        cli_state::warn_about_pending_journals(&mockable::DefaultEnv, &mut io::stderr())
-    {
-        writeln!(
-            io::stderr(),
-            "warning: could not check for pending recovery journals: {error}"
-        )
-        .ok();
-    }
+    report_pending_journals();
     let ledger = cli_state::open_ledger(
         AllocationScope::new(
             request.volume.zone.clone(),

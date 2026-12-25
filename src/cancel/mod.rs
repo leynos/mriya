@@ -111,31 +111,38 @@ impl Cancellation {
         wait_for_signal(receiver.clone()).await
     }
 
-    /// Resolves when a signal arrives after this future is first polled and at
+    /// Resolves when a signal arrives after this wait is constructed and at
     /// least two signals have arrived in total, or never resolves when no
     /// channel is attached.
     ///
-    /// The signal count is captured inside the async body, when the future is
-    /// first polled, rather than when it is created. Signals received before
+    /// The signal count is captured synchronously when `repeated` is called,
+    /// not when the returned future is first polled. Signals received before
     /// cleanup begins are therefore folded into the baseline: cleanup starts
     /// after the first signal by definition, so two signals received before
-    /// cleanup is polled are still one cancellation. A later increase in the
-    /// count aborts the cleanup that has started only once
-    /// [`CancelState::is_repeated`] confirms at least two signals in total, so
-    /// the first signal after the baseline does not resolve the wait.
-    pub async fn repeated(&self) {
-        let Some(receiver) = self.receiver.as_ref() else {
-            pending::<()>().await;
-            return;
-        };
-        let mut waiting = receiver.clone();
-        let baseline = waiting.borrow().count;
-        if waiting
-            .wait_for(|state| state.count > baseline && state.is_repeated())
-            .await
-            .is_err()
-        {
-            pending::<()>().await;
+    /// the wait is constructed are still one cancellation. A signal received
+    /// after construction counts towards the wait even if the future has not
+    /// been polled yet. The wait resolves only once [`CancelState::is_repeated`]
+    /// confirms at least two signals in total and the count has risen above
+    /// the baseline, so the first signal after construction does not resolve
+    /// it.
+    pub fn repeated(&self) -> impl Future<Output = ()> + use<> {
+        let captured = self.receiver.as_ref().map(|receiver| {
+            let waiting = receiver.clone();
+            let baseline = waiting.borrow().count;
+            (waiting, baseline)
+        });
+        async move {
+            let Some((mut receiver, baseline)) = captured else {
+                pending::<()>().await;
+                return;
+            };
+            if receiver
+                .wait_for(|state| state.count > baseline && state.is_repeated())
+                .await
+                .is_err()
+            {
+                pending::<()>().await;
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ use mriya::{
     JournalStore,
     ResourceRef,
     ownership::{LedgerEntry, UnaccountedPublicAddress},
+    presentation::recovery::render_kept_reason,
     recovery::{JournalEntry, JournalUnaccountedAddress},
 };
 use tempfile::TempDir;
@@ -151,10 +152,13 @@ async fn resolving_only_one_of_two_addresses_keeps_the_journal_and_the_borrowed_
     let step = replay_with(&store, &cleanup, &path, &resolutions).await;
 
     match &step {
-        ReplayStep::Kept(reason) => assert!(
-            reason.contains("unknown"),
-            "the remaining unaccounted address keeps the journal: {reason}"
-        ),
+        ReplayStep::Kept(reason) => {
+            let rendered = render_kept_reason(reason);
+            assert!(
+                rendered.contains("unknown"),
+                "the remaining unaccounted address keeps the journal: {rendered}"
+            );
+        }
         ReplayStep::Settled | ReplayStep::Skipped | ReplayStep::Interrupted(_) => {
             panic!("one unresolved address must keep the journal for this pass")
         }
@@ -203,7 +207,12 @@ async fn a_partial_resolution_can_be_completed_by_a_later_replay() {
 
     match &second_step {
         ReplayStep::Settled => {}
-        ReplayStep::Kept(reason) => panic!("the completing pass kept the journal: {reason}"),
+        ReplayStep::Kept(reason) => {
+            panic!(
+                "the completing pass kept the journal: {}",
+                render_kept_reason(reason)
+            )
+        }
         ReplayStep::Skipped => panic!("the completing pass skipped the journal"),
         ReplayStep::Interrupted(signal) => {
             panic!("the completing pass was interrupted: {signal:?}")
@@ -238,10 +247,13 @@ async fn an_unknown_address_keeps_the_journal_without_running_cleanup() {
     let step = replay_with(&store, &cleanup, &path, &resolutions).await;
 
     match &step {
-        ReplayStep::Kept(reason) => assert!(
-            reason.contains("could not be recorded") && reason.contains("ip-unlisted"),
-            "the refusal must name the unlisted address: {reason}"
-        ),
+        ReplayStep::Kept(reason) => {
+            let rendered = render_kept_reason(reason);
+            assert!(
+                rendered.contains("could not be recorded") && rendered.contains("ip-unlisted"),
+                "the refusal must name the unlisted address: {rendered}"
+            );
+        }
         ReplayStep::Settled | ReplayStep::Skipped | ReplayStep::Interrupted(_) => {
             panic!("an unlisted address must keep the journal before cleanup")
         }
