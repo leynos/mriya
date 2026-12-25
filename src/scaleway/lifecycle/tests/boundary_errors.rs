@@ -192,7 +192,7 @@ async fn volume_create_rejections_keep_status_and_body(
 }
 
 /// Direction of a PATCH rejection case.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum PatchDirection {
     Attach,
     Detach,
@@ -346,15 +346,33 @@ async fn attach_and_detach_report_an_unreadable_rejection_body(
     })
     .await?;
     let error = result.expect_err("a truncated rejection must fail");
-    let (status, message) = match error {
+    let expected_variant = match direction {
+        PatchDirection::Attach => {
+            matches!(&error, ScalewayBackendError::VolumeAttachmentFailed { .. })
+        }
+        PatchDirection::Detach => matches!(&error, ScalewayBackendError::VolumeDetachFailed { .. }),
+    };
+    assert!(
+        expected_variant,
+        "expected the {direction:?} variant, got {error:?}"
+    );
+    let (volume_id, instance_id, status, message) = match error {
         ScalewayBackendError::VolumeAttachmentFailed {
-            status, message, ..
+            volume_id,
+            instance_id,
+            status,
+            message,
         }
         | ScalewayBackendError::VolumeDetachFailed {
-            status, message, ..
-        } => (status, message),
-        other => panic!("expected an attachment error, got {other:?}"),
+            volume_id,
+            instance_id,
+            status,
+            message,
+        } => (volume_id, instance_id, status, message),
+        other => panic!("unexpected PATCH error variant {other:?}"),
     };
+    assert_eq!(volume_id, "vol-cache");
+    assert_eq!(instance_id, "id");
     assert_eq!(status, 503);
     let detail = message
         .strip_prefix("response body unreadable: ")

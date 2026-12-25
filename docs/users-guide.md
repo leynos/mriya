@@ -1287,8 +1287,9 @@ you need to tell those two cases apart or report the cause; the error type
 implements `std::error::Error`, so `?` propagates it in a program whose error
 type accepts it. Everything to change when upgrading a dependent is listed in
 [Migrating to 0.2.0](migration-0.2.0.md), including the root-level
-configuration shape, the `mriya init` volume-ID rules, and the library API
-changes introduced by the volume-ID source type.
+configuration shape, the `mriya init` volume-ID rules, the library API changes
+introduced by the volume-ID source type, and the removal of the Scaleway SDK
+error conversion and its effect on `ScalewayBackendError::Provider` messages.
 
 [^1]: Scaleway, "Billing FAQ",
     <https://www.scaleway.com/en/docs/billing/faq/>, reviewed 9 September 2025.

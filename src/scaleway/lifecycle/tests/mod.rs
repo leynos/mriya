@@ -275,6 +275,8 @@ mod boundary_errors;
 
 mod boundary_paths;
 
+mod boundary_properties;
+
 mod boundary_read_errors;
 
 mod boundary_safety;

@@ -285,7 +285,7 @@ impl ScalewayBackend {
     }
 
     /// Maps a create transport or non-2xx failure to the create error variant.
-    fn create_response_error(
+    pub(super) fn create_response_error(
         request: &InstanceRequest,
         error: ResponseError,
     ) -> ScalewayBackendError {

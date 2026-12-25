@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use proptest::prelude::*;
 use reqwest::Method;
 use rstest::rstest;
 use tokio::net::TcpListener;
@@ -44,6 +45,27 @@ use crate::{
 )]
 fn joins_urls_with_one_slash(#[case] base: &str, #[case] suffix: &str, #[case] expected: &str) {
     assert_eq!(join_url(base, suffix), expected);
+}
+
+proptest! {
+    /// The join rule holds across generated bases and suffixes, including runs
+    /// of slashes: the result starts with the trimmed base, ends with the
+    /// trimmed suffix and keeps a single `/` between them.
+    #[test]
+    fn join_keeps_one_slash_between_base_and_suffix(
+        base in "[^/]{0,8}/{0,3}",
+        suffix in "/{0,3}[^/]{0,8}",
+    ) {
+        let trimmed_base = base.trim_end_matches('/');
+        let trimmed_suffix = suffix.trim_start_matches('/');
+        let joined = join_url(&base, &suffix);
+        prop_assert!(joined.starts_with(trimmed_base));
+        prop_assert!(joined.ends_with(trimmed_suffix));
+        let middle = joined
+            .strip_prefix(trimmed_base)
+            .and_then(|rest| rest.strip_suffix(trimmed_suffix));
+        prop_assert_eq!(middle, Some("/"));
+    }
 }
 
 /// The common rendering carries status and body or the unreadable detail.

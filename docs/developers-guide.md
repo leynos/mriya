@@ -282,6 +282,45 @@ page of the label-and-architecture query through the shared HTTP boundary, so
 the loopback stub covers the request path as well as the pure selection and
 filtering cases.
 
+### Lifecycle HTTP boundary internals
+
+`src/scaleway/lifecycle/http.rs` owns the shared boundary. `instance_url` and
+`block_url` join the configured base and suffix with exactly one `/`.
+`checked_response` sends a request, retains a transport error as
+`Request: {error}`, captures any non-2xx status and body once as
+`ProviderFailure { status, body }`, and returns an unread `Response` only for
+2xx. `read_body` returns the success bytes or a `BodyReadFailure`;
+`decode_json` is a pure helper over those bytes. `ProviderFailure` renders as
+`status {status}: {body}` or
+`status {status}: response body unreadable: {detail}`; generic callers map it to
+`Provider` (structured bodies as `Api: {type} - {message} (status {status})`),
+while create maps to `Rejected`, `InstanceTypeUnavailable` or `Provider`, Block
+Storage reads to `BlockVolumeReadFailed`, and the PATCH helpers to
+`VolumeAttachmentFailed` or `VolumeDetachFailed` with the numeric status.
+Unreadable 2xx bodies map to `Provider` with
+`Request: status {status}: response body unreadable: {detail}`. See
+[ADR 003](adrs/adr-0003-scaleway-http-boundary.md).
+
+`src/scaleway/api_error.rs` holds the tolerant local `ApiErrorBody`. Its
+`error_type`, `message`, `resource` and `resource_id` fields are all optional
+and unknown fields are ignored. A body is treated as structured only when both
+`type` and `message` are present. `identifies_instance_type` matches
+`resource == "commercial_type"` or `resource_id` equal to the requested
+instance type, which maps a matching create rejection to
+`InstanceTypeUnavailable`.
+
+The loopback stub lives in `src/scaleway/lifecycle/tests/http_stub.rs`.
+`Reply::new` scripts an ordinary response, `Reply::interrupted` truncates the
+body, and `Reply::withheld` sends no headers until the stub is dropped.
+`StubApi::start` and `StubApi::start_with_style` build a stub with plain or
+trailing-slash bases; `wait_for_requests` waits for a request count,
+`observe_no_further_requests` keeps the listener alive for a bounded window, and
+`shutdown` aborts and joins it. `http_runner.rs` supplies `with_stub`,
+`with_stub_trailing_slash`, `with_stub_style` and `BaseStyle`, which inject
+both bases and bound the production call. `http_request.rs` supplies
+`CapturedRequest`, `RequestHeader`, `only_request`, `request_url` and
+`request_body` for inspecting captured requests.
+
 ### Behavioural test support
 
 The behavioural suites under `tests/` share support modules rather than each

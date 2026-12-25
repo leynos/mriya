@@ -96,10 +96,12 @@ to diagnose in production.
   and unreadable non-2xx bodies map to `Provider`; readable non-2xx bodies map
   matching `ApiErrorBody` errors to `InstanceTypeUnavailable` and other errors
   to `Rejected` with the status and body, including final 3xx and 5xx
-  responses. A failed 2xx body read keeps the existing warning that a server
-  may exist and was not cleaned up. Readable 2xx bytes pass unchanged to
-  `finish_create_response`, preserving identifier recovery and best-effort
-  deletion.
+  responses. A failed 2xx body read without a recoverable server identifier
+  keeps the warning that a server may exist and was not cleaned up. With a
+  recovered identifier, it attempts best-effort deletion and reports
+  `UnreadableCreateResponse`, recording any teardown failure. Readable 2xx
+  bytes pass unchanged to `finish_create_response`, preserving identifier
+  recovery and best-effort deletion.
 - Cache-volume creation uses `instance_url` and keeps the Instance endpoint
   and `b_ssd` payload. Transport failures remain `Provider` without a lifecycle
   event. Unreadable non-2xx bodies, failed 2xx body reads and failed 2xx

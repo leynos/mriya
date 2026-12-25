@@ -49,10 +49,13 @@ fn cache_request() -> InstanceRequest {
 /// issues the DELETE, while a 5xx, final 3xx, withheld response or truncated
 /// 5xx error body retains the server and sends no DELETE.
 #[rstest]
+#[case::last_redirect(Reply::new(399, "redirect"), false)]
+#[case::first_client_error(Reply::new(400, "bad request"), true)]
 #[case::client_error(Reply::new(409, "conflict"), true)]
-#[case::truncated_client_error(truncated_error(409), true)]
-#[case::server_error(Reply::new(500, "boom"), false)]
+#[case::last_client_error(Reply::new(499, "client error"), true)]
+#[case::first_server_error(Reply::new(500, "boom"), false)]
 #[case::redirect(Reply::new(302, "moved"), false)]
+#[case::truncated_client_error(truncated_error(409), true)]
 #[case::truncated_server_error(truncated_error(503), false)]
 #[tokio::test]
 async fn attachment_failure_cleanup_follows_the_real_patch_status(
@@ -60,6 +63,7 @@ async fn attachment_failure_cleanup_follows_the_real_patch_status(
     #[case] reply: Reply,
     #[case] expect_delete: bool,
 ) -> Result<()> {
+    let expected_status = reply.status;
     let mut replies = vec![reply];
     if expect_delete {
         replies.push(Reply::new(204, String::new()));
@@ -89,7 +93,8 @@ async fn attachment_failure_cleanup_follows_the_real_patch_status(
         assert!(
             matches!(
                 error,
-                ScalewayBackendError::VolumeAttachmentFailed { status: 409, .. }
+                ScalewayBackendError::VolumeAttachmentFailed { status, .. }
+                    if status == expected_status
             ),
             "expected the original attachment failure, got {error:?}"
         );

@@ -566,9 +566,12 @@ Image lookup was moved off the former SDK in
 `scaleway-rs` and its transitive `reqwest` 0.11 dependency. The readiness
 wrapper groups its settings in `PollSettings`, and the production
 `poll_for_public_ip` and `poll_until_gone` loops receive an instance-fetch
-closure. HTTP failures map to the existing `ScalewayBackendError::Provider`
-variant, retaining the HTTP status and body or an explicit unreadable-body
-detail; no public error variants changed.
+closure. The boundary preserves the HTTP status and body, or an explicit
+unreadable-body detail, while each caller keeps its operation-specific error
+variant (`Provider` for generic failures, `Rejected` for create,
+`InstanceTypeUnavailable` for a matching type error, `BlockVolumeReadFailed`
+for Block Storage reads, and the attachment and detach variants with their
+numeric status); no public error variants changed.
 
 ## Backend Abstraction Design
 
