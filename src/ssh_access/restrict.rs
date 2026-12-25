@@ -123,10 +123,15 @@ fn restrict_windows_file(path: &std::path::Path) -> Result<(), SshAccessError> {
     run_icacls(path, "F").map_err(|message| SshAccessError::KeyPermissions { message })
 }
 
-/// Resolves the current account name in `DOMAIN\user` form for `icacls`.
+/// Returns the current account's security identifier for `icacls`.
+///
+/// A SID is pure ASCII (`S-1-5-21-...`), so resolving it avoids the code-page
+/// ambiguity of a localised account name such as `DESKTOP\jörg` that
+/// `from_utf8_lossy` could corrupt into a different, unresolvable grant.
 #[cfg(windows)]
-fn current_account() -> Result<String, String> {
+fn current_sid() -> Result<String, String> {
     let output = std::process::Command::new("whoami")
+        .args(["/user", "/fo", "csv", "/nh"])
         .output()
         .map_err(|err| format!("whoami could not start: {err}"))?;
     if !output.status.success() {
@@ -136,19 +141,49 @@ fn current_account() -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let account = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if account.is_empty() {
-        return Err(String::from("whoami returned an empty account name"));
+    let text = String::from_utf8(output.stdout)
+        .map_err(|err| format!("whoami output was not valid UTF-8: {err}"))?;
+    let field = text
+        .trim()
+        .rsplit(',')
+        .next()
+        .map(|field| field.trim().trim_matches('"').trim())
+        .unwrap_or_default()
+        .to_owned();
+    if !is_valid_sid(&field) {
+        return Err(format!(
+            "whoami returned an unexpected security identifier: {field:?}"
+        ));
     }
-    Ok(account)
+    Ok(field)
+}
+
+/// Reports whether `field` has the ASCII shape `S-<digits>(-<digits>)*`.
+#[cfg(windows)]
+fn is_valid_sid(field: &str) -> bool {
+    let mut parts = field.split('-');
+    let Some(prefix) = parts.next() else {
+        return false;
+    };
+    if prefix != "S" {
+        return false;
+    }
+    let mut saw_number = false;
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        saw_number = true;
+    }
+    saw_number
 }
 
 /// Replaces `path`'s access control list with one full-control entry for the
 /// current account and no inherited entries.
 #[cfg(windows)]
 fn run_icacls(path: &std::path::Path, rights: &str) -> Result<(), String> {
-    let account = current_account()?;
-    let grant = format!("{account}:{rights}");
+    let sid = current_sid()?;
+    let grant = format!("*{sid}:{rights}");
     let output = std::process::Command::new("icacls")
         .arg(path)
         .arg("/inheritance:r")
