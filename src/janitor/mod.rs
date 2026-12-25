@@ -76,7 +76,7 @@ pub struct SweepSummary {
     pub deleted_servers: usize,
     /// Number of Block Storage volumes deleted during the sweep.
     pub deleted_volumes: usize,
-    /// Number of orphan volumes the sweep matched, deleted or reported.
+    /// Number of volumes the sweep matched, deleted or reported.
     pub matched_volumes: usize,
     /// Number of matched servers skipped because a volume could not be
     /// detached.
@@ -217,9 +217,12 @@ impl<R: CommandRunner> Janitor<R> {
         let tag = self.config.test_run_tag();
         if self.config.dry_run {
             let servers = self.list_tagged_servers(&tag)?;
-            let _volumes = self.list_tagged_volumes(&tag)?;
+            // The listing still runs so a failing `scw` call surfaces, and its
+            // length is reported so the dry run names matching volumes too.
+            let volumes = self.list_tagged_volumes(&tag)?;
             return Ok(SweepSummary {
                 matched_servers: servers.len(),
+                matched_volumes: volumes.len(),
                 dry_run: true,
                 ..SweepSummary::default()
             });

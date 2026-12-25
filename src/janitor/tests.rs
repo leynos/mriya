@@ -36,8 +36,14 @@ fn janitor_config_rejects_blank_fields(
     );
 }
 
-#[test]
-fn a_tagged_dry_run_lists_resources_without_deleting() {
+#[rstest]
+#[case::only_the_test_run_tag(vec!["mriya-test-run-run-1"], 1)]
+#[case::no_test_run_tag(vec![], 0)]
+#[case::another_test_run_tag(vec!["mriya-test-run-other"], 0)]
+fn a_tagged_dry_run_lists_resources_without_deleting(
+    #[case] volume_tags: Vec<&str>,
+    #[case] expected_matched_volumes: usize,
+) {
     let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN)
         .expect("config")
         .with_dry_run(true);
@@ -53,7 +59,7 @@ fn a_tagged_dry_run_lists_resources_without_deleting() {
     );
     runner.push_output(
         Some(0),
-        json_volumes(&[("vol-a", "fr-par-1", &["mriya-test-run-run-1"])]),
+        json_volumes(&[("vol-a", "fr-par-1", &volume_tags)]),
         "",
     );
 
@@ -61,6 +67,7 @@ fn a_tagged_dry_run_lists_resources_without_deleting() {
     let summary = janitor.sweep().expect("the dry run should succeed");
 
     assert_eq!(summary.matched_servers, 1);
+    assert_eq!(summary.matched_volumes, expected_matched_volumes);
     assert_eq!(summary.deleted_servers, 0);
     assert_eq!(summary.deleted_volumes, 0);
     assert!(summary.dry_run);
