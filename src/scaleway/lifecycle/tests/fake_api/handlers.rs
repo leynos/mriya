@@ -10,108 +10,10 @@ use serde_json::{Value, json};
 use super::{
     Request,
     Response,
-    state::{FakeIp, FakeServer, FakeState, FakeVolume, PendingAttachment, page_items},
+    create::ensure_dynamic_ip,
+    state::{FakeServer, FakeState, FakeVolume, PendingAttachment, page_items},
     storage::server_json,
 };
-
-/// Creates a stopped server with a root volume.
-pub(super) fn create_server(state: &mut FakeState, zone: &str, request: &Request) -> Response {
-    // A connection the fake closes without a response can be retried by the
-    // client, so a repeat of the *same* allocation must not create a second
-    // server; the retry reconciles against the server the first attempt made.
-    if state.knobs.drop_create_response
-        && allocation_tag(request).is_some_and(|tag| {
-            state
-                .servers
-                .values()
-                .any(|server| server.tags.iter().any(|existing| existing == tag))
-        })
-    {
-        return Response::empty(0);
-    }
-    let id = state.next_id("srv");
-    let volumes = create_root_volume(state, zone, &id);
-    let (tags, project) = create_request_fields(request);
-    let server = FakeServer {
-        id: id.clone(),
-        zone: zone.to_owned(),
-        project,
-        state: String::from("stopped"),
-        tags,
-        volumes,
-        ips: Vec::new(),
-    };
-    state.servers.insert(id, server.clone());
-    if state.knobs.drop_create_response {
-        // The create is applied; the caller will see a closed connection.
-        return Response::empty(0);
-    }
-    let response_server = if state.knobs.omit_root_from_response {
-        let mut rendered = server.clone();
-        rendered.volumes.clear();
-        rendered
-    } else {
-        server
-    };
-    Response::json(201, &json!({ "server": server_json(&response_server) }))
-}
-
-/// Creates the server's root volume unless the scenario omits it.
-fn create_root_volume(
-    state: &mut FakeState,
-    zone: &str,
-    server_id: &str,
-) -> BTreeMap<String, FakeVolume> {
-    if state.knobs.omit_root_volume {
-        return BTreeMap::new();
-    }
-    let is_sbs = state.knobs.sbs_root_volume;
-    let root_id = state.next_id("vol");
-    let root = FakeVolume {
-        id: root_id.clone(),
-        zone: zone.to_owned(),
-        volume_type: String::from(if is_sbs { "sbs_volume" } else { "b_ssd" }),
-        attached_to: Some(server_id.to_owned()),
-    };
-    if is_sbs {
-        state.block_volumes.insert(root_id, root.clone());
-    } else {
-        state.instance_volumes.insert(root_id, root.clone());
-    }
-    BTreeMap::from([(String::from("0"), root)])
-}
-
-/// Returns the tags and project named by a create request.
-fn create_request_fields(request: &Request) -> (Vec<String>, String) {
-    let tags = request
-        .body
-        .get("tags")
-        .and_then(Value::as_array)
-        .map_or_else(Vec::new, |tags| {
-            tags.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        });
-    let project = request
-        .body
-        .get("project")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    (tags, project)
-}
-
-/// Returns the allocation tag named by a create request, if any.
-pub(super) fn allocation_tag(request: &Request) -> Option<&str> {
-    request
-        .body
-        .get("tags")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter_map(Value::as_str)
-        .find(|tag| tag.starts_with(crate::ownership::ALLOCATION_TAG_PREFIX))
-}
 
 /// Lists servers for one page.
 pub(super) fn list_servers(state: &FakeState, _zone: &str, request: &Request) -> Response {
@@ -154,8 +56,8 @@ pub(super) fn delete_server(state: &mut FakeState, id: &str) -> Response {
     }
     match state.servers.remove(id) {
         Some(server) => {
-            for ip in &server.ips {
-                if ip.dynamic {
+            if !state.knobs.dynamic_ip_survives_server_delete {
+                for ip in server.ips.iter().filter(|ip| ip.dynamic) {
                     state.ips.remove(&ip.id);
                 }
             }
@@ -226,15 +128,9 @@ pub(super) fn server_action(state: &mut FakeState, id: &str, request: &Request) 
             if knobs.fail_power_on {
                 return Response::error(400, "poweron rejected");
             }
-            let ip = FakeIp {
-                id: state.next_id("ip"),
-                address: String::from("192.0.2.10"),
-                dynamic: true,
-            };
-            state.ips.insert(ip.id.clone(), ip.clone());
+            let _ip = ensure_dynamic_ip(state, id);
             if let Some(server) = state.servers.get_mut(id) {
                 server.state = String::from("running");
-                server.ips.push(ip);
             }
         }
         "poweroff" => {
@@ -289,6 +185,9 @@ fn validated_replacement(
 ) -> Result<BTreeMap<String, FakeVolume>, Response> {
     if state.knobs.deny_volume_attach {
         return Err(Response::error(403, "denied"));
+    }
+    if state.knobs.reject_volume_attach {
+        return Err(Response::error(400, "attachment rejected"));
     }
     let Some(volumes) = request.body.get("volumes").and_then(Value::as_object) else {
         return Err(Response::error(400, "volumes missing"));

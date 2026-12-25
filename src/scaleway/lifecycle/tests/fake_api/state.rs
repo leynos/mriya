@@ -18,6 +18,13 @@ pub(crate) struct Knobs {
     pub(crate) deny_server_delete: bool,
     /// Answer the volume attachment PATCH with 403.
     pub(crate) deny_volume_attach: bool,
+    /// Answer a volume PATCH with a 400 client rejection, which the create path
+    /// treats as a rejected attachment rather than an uncertain outcome.
+    pub(crate) reject_volume_attach: bool,
+    /// Answer the cloud-init user-data upload with 400.
+    pub(crate) deny_user_data: bool,
+    /// Create the root volume with a capacity that differs from the request.
+    pub(crate) wrong_root_size: bool,
     /// Answer a volume PATCH with 503 and retain it as pending so a test can
     /// commit it after later reads.
     pub(crate) defer_volume_attach: bool,
@@ -35,6 +42,11 @@ pub(crate) struct Knobs {
     /// Models an SBS root surviving a server delete, so a failed create that
     /// deletes the server without recording the root leaks the volume.
     pub(crate) block_volume_survives_server_delete: bool,
+    /// Keep a server's dynamic public IPs when the server is deleted.
+    ///
+    /// Models an address that outlives its server, so cleanup must release the
+    /// owned allocation explicitly instead of relying on the server delete.
+    pub(crate) dynamic_ip_survives_server_delete: bool,
     /// Items per list page; zero returns everything on one page.
     pub(crate) page_size: usize,
     /// Return a server whose identifier differs from the stored server.
@@ -72,6 +84,8 @@ pub(crate) struct FakeVolume {
     pub(crate) zone: String,
     /// Provider volume type.
     pub(crate) volume_type: String,
+    /// Capacity the provider reports, in bytes.
+    pub(crate) size: u64,
     /// Server the volume is attached to.
     pub(crate) attached_to: Option<String>,
 }

@@ -17,14 +17,19 @@ pub(super) fn create_instance_volume(
     request: &Request,
 ) -> Response {
     let id = state.next_id("vol");
+    let size = request
+        .body
+        .get("size")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
     let volume = FakeVolume {
         id: id.clone(),
         zone: zone.to_owned(),
         volume_type: String::from("b_ssd"),
+        size,
         attached_to: None,
     };
     state.instance_volumes.insert(id, volume.clone());
-    let _ = request;
     Response::json(
         201,
         &json!({ "volume": { "id": volume.id, "zone": volume.zone } }),
@@ -134,6 +139,7 @@ fn block_volume_json(volume: &FakeVolume) -> Value {
         "id": volume.id,
         "zone": volume.zone,
         "status": if volume.attached_to.is_some() { "in_use" } else { "available" },
+        "size": volume.size,
     })
 }
 
@@ -197,6 +203,7 @@ pub(super) fn volume_json(volume: &FakeVolume, attached: bool) -> Value {
         // must read it as omitted rather than failing an attached volume.
         "project": null,
         "volume_type": volume.volume_type,
+        "size": volume.size,
         "state": if attached { "attached" } else { "available" },
         "server": server,
         "tags": [],

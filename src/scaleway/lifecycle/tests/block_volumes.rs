@@ -45,6 +45,7 @@ impl Harness {
                 id: id.to_owned(),
                 zone: String::from("zone"),
                 volume_type: String::from("sbs_volume"),
+                size: 20_000_000_000,
                 attached_to: attached_to.map(str::to_owned),
             },
         );
@@ -56,12 +57,14 @@ impl Harness {
             id: String::from("vol-root"),
             zone: String::from("zone"),
             volume_type: String::from("l_ssd"),
+            size: 20_000_000_000,
             attached_to: Some(server_id.to_owned()),
         };
         let cache_volume = FakeVolume {
             id: cache.to_owned(),
             zone: String::from("zone"),
             volume_type: String::from("b_ssd"),
+            size: 20_000_000_000,
             attached_to: Some(server_id.to_owned()),
         };
         let volumes = BTreeMap::from([

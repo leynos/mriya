@@ -148,12 +148,14 @@ fn seed_sbs_server(harness: &Harness) {
         id: String::from("vol-root"),
         zone: String::from("zone"),
         volume_type: String::from("sbs_volume"),
+        size: 20_000_000_000,
         attached_to: Some(String::from("srv-1")),
     };
     let cache = FakeVolume {
         id: String::from("vol-cache"),
         zone: String::from("zone"),
         volume_type: String::from("sbs_volume"),
+        size: 20_000_000_000,
         attached_to: Some(String::from("srv-1")),
     };
     let mut state = harness.api.lock();

@@ -81,6 +81,7 @@ async fn a_block_get_404_with_a_listed_root_still_resolves_block_storage(
             id: String::from("original-root"),
             zone: String::from("zone"),
             volume_type: String::from("sbs_volume"),
+            size: 20_000_000_000,
             attached_to: None,
         },
     );

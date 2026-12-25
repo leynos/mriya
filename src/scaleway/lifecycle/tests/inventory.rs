@@ -69,6 +69,7 @@ async fn the_inventory_names_every_resource_family() -> Result<()> {
                 id: String::from("vol-1"),
                 zone: String::from("zone"),
                 volume_type: String::from("b_ssd"),
+                size: 20_000_000_000,
                 attached_to: None,
             },
         );
@@ -86,6 +87,7 @@ async fn the_inventory_names_every_resource_family() -> Result<()> {
                 id: String::from("sbs-1"),
                 zone: String::from("zone"),
                 volume_type: String::from("sbs_volume"),
+                size: 20_000_000_000,
                 attached_to: None,
             },
         );

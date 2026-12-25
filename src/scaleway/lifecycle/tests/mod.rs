@@ -183,6 +183,8 @@ mod late_cache_attach;
 
 mod lifecycle_edges;
 
+mod lifecycle_faults;
+
 mod models_access;
 
 mod network;

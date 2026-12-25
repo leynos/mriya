@@ -8,8 +8,9 @@
 //!
 //! Failure knobs cover the cases the lifecycle must handle: an accepted create
 //! whose response never arrives, a rejected delete, a rejected attachment, a
-//! failed power-on, an omitted root volume, paginated lists, and a list that
-//! returns an unrelated identifier.
+//! failed power-on, a denied user-data upload, a substituted root capacity, an
+//! omitted root volume, surviving Block Storage volumes and dynamic IPs,
+//! paginated lists, and a list that returns an unrelated identifier.
 
 use std::{
     collections::BTreeMap,
@@ -24,14 +25,16 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod catalogue;
+mod create;
 mod handlers;
 mod parsing_tests;
 mod state;
 mod storage;
 
+use create::create_server;
 use handlers::{
     commit_pending_attachment,
-    create_server,
     delete_server,
     get_server,
     list_servers,
@@ -303,7 +306,9 @@ fn parse_request(headers: &str, raw_body: &[u8]) -> Result<Request> {
     let payload = if body.trim().is_empty() {
         Value::Null
     } else {
-        serde_json::from_str(body)?
+        // The user-data endpoint carries raw cloud-config text, so a body
+        // that is not JSON is kept as a string rather than failing the frame.
+        serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.to_owned()))
     };
     Ok(Request {
         method,
@@ -381,6 +386,6 @@ fn route(state: &Arc<Mutex<FakeState>>, request: &Request) -> Response {
         ("DELETE", ["block", "v1", "zones", _zone, "volumes", id]) => {
             delete_block_volume(&mut locked, id)
         }
-        _ => Response::error(404, "no route"),
+        _ => catalogue::route(&mut locked, request),
     }
 }

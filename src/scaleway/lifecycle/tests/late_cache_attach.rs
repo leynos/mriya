@@ -53,12 +53,14 @@ impl Harness {
             id: String::from("vol-root"),
             zone: String::from("zone"),
             volume_type: String::from("l_ssd"),
+            size: 20_000_000_000,
             attached_to: Some(String::from("srv-1")),
         };
         let cache = FakeVolume {
             id: String::from("vol-cache"),
             zone: String::from("zone"),
             volume_type: String::from("l_ssd"),
+            size: 20_000_000_000,
             attached_to: None,
         };
         {

@@ -65,6 +65,7 @@ async fn fake_after_rollback(
                     id: (*id).to_owned(),
                     zone: String::from(REQUEST_ZONE),
                     volume_type: String::from("sbs_volume"),
+                    size: 20_000_000_000,
                     attached_to: None,
                 },
             );
