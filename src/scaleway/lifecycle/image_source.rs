@@ -1,15 +1,18 @@
 //! Paged image-list fetches for one image source.
 //!
-//! The Instances API paginates its image list, so treating one SDK response
-//! as the whole catalogue can miss a compatible image. This module follows
-//! the list to its own end marker: an empty page. It is separate from
-//! `image.rs` so the selection rules and the transport stay independently
-//! readable and each file stays inside the module budget.
+//! The Instances API paginates its image list, so treating one response as
+//! the whole catalogue can miss a compatible image. This module follows the
+//! list to its own end marker: an empty page. It is separate from `image.rs`
+//! so the selection rules and the transport stay independently readable and
+//! each file stays inside the module budget.
 
 use std::future::Future;
 
+use reqwest::Method;
+
 use super::{
     super::ScalewayBackend,
+    http::{ResponseError, checked_response, decode_error, decode_json, read_body},
     image_model::{Image, ImageListResponse},
 };
 use crate::{backend::InstanceRequest, scaleway::ScalewayBackendError};
@@ -23,8 +26,8 @@ const IMAGE_PAGE_SIZE: u32 = 100;
 /// Fetches every page a source returns, stopping at the first empty page.
 ///
 /// The API's own end marker is an empty page, so this never needs a total
-/// count, which the pinned SDK does not expose. One request beyond the last
-/// page is the cost of not trusting a total that may change mid-read.
+/// count. One request beyond the last page is the cost of not trusting a
+/// total that may change mid-read.
 pub(super) async fn collect_image_pages<Build, Fut>(
     build_page: Build,
 ) -> Result<Vec<Image>, ScalewayBackendError>
@@ -100,7 +103,7 @@ impl ImageFilters {
         backend: &ScalewayBackend,
         page: u32,
     ) -> Result<Vec<Image>, ScalewayBackendError> {
-        let url = format!("{}/zones/{}/images", backend.instance_api_base, self.zone);
+        let url = backend.instance_url(&format!("/zones/{}/images", self.zone));
         let mut params = vec![
             ("public", String::from("true")),
             ("name", self.label.clone()),
@@ -114,17 +117,14 @@ impl ImageFilters {
         if let Some(organization) = &self.organization {
             params.push(("organization", organization.clone()));
         }
-        let response = super::http::checked_response(
-            super::HTTP_CLIENT
-                .get(&url)
-                .header("X-Auth-Token", &backend.config.secret_key)
-                .query(&params),
-        )
-        .await?;
-        response
-            .json::<ImageListResponse>()
+        let response = checked_response(backend.request(Method::GET, &url).query(&params))
             .await
+            .map_err(ResponseError::into_provider)?;
+        let bytes = read_body(response)
+            .await
+            .map_err(super::http::BodyReadFailure::into_provider)?;
+        decode_json::<ImageListResponse>(&bytes)
             .map(|body| body.images)
-            .map_err(|error| super::http::request_error(&error))
+            .map_err(|error| decode_error(&error))
     }
 }

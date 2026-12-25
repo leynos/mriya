@@ -202,6 +202,17 @@ locations; blank values remain rejected.
   `RunError::CacheMount` keeps its `message` field only; the SSH status and
   identity details stay inside the sync adapter and are rendered into that
   message. Add match arms to exhaustive matches for the new variants.
+- The public `From<scaleway_rs::ScalewayError> for ScalewayBackendError` impl is
+  removed, and `scaleway-rs` is no longer a dependency. Downstream callers that
+  relied on that conversion should map their provider error into a local
+  `ScalewayBackendError` variant, such as `Provider { message }`.
+  `ScalewayBackendError::Provider` messages now include the HTTP status (for
+  example, `status 400: ...`) and the response text, or an explicit
+  unreadable-body detail, when the provider answered. A structured provider
+  error renders its type and message as
+  `Api: {type} - {message} (status {status})`, not the full body. A JSON decode
+  failure after a 2xx response carries `Request: {detail}` without a status.
+  Tests comparing full message values must update their expected text.
 
 ### Structural teardown changes `RunError`
 

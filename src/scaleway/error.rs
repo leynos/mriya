@@ -1,6 +1,5 @@
 //! Error types for the Scaleway backend.
 
-use scaleway_rs::ScalewayError;
 use thiserror::Error;
 
 pub use super::boot_volume_mismatch::BootVolumeMismatchDetails;
@@ -232,7 +231,8 @@ pub enum ScalewayBackendError {
     /// create returning this variant may still have allocated a resource.
     #[error("provider error: {message}")]
     Provider {
-        /// Message returned by the provider SDK.
+        /// Provider error detail, whether produced by the lifecycle HTTP
+        /// boundary or another provider boundary.
         message: String,
     },
     /// The provider answered and rejected the request.
@@ -325,14 +325,6 @@ pub struct ImageStorageIncompatibleDetails {
 impl From<ImageStorageIncompatibleDetails> for ScalewayBackendError {
     fn from(value: ImageStorageIncompatibleDetails) -> Self {
         Self::ImageStorageIncompatible(Box::new(value))
-    }
-}
-
-impl From<ScalewayError> for ScalewayBackendError {
-    fn from(value: ScalewayError) -> Self {
-        Self::Provider {
-            message: value.to_string(),
-        }
     }
 }
 

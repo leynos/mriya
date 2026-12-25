@@ -22,7 +22,7 @@ use crate::scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateRes
 /// the decoding failure as its source, so a caller can still find the server.
 #[rstest]
 #[case::successful_delete(204, None)]
-#[case::failed_delete(500, Some("provider error: Request: "))]
+#[case::failed_delete(500, Some("provider error: status 500: "))]
 #[tokio::test]
 async fn cleanup_deletes_the_recoverable_server(
     backend_fixture: ScalewayBackend,
