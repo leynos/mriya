@@ -127,6 +127,30 @@ turned into a new unticked task or a reversed tick.
     uploaded separately before power-on, and that upload path is scripted.
     Readiness ordering, timeout, and teardown are scripted.
 
+### 3.3. SSH access gate and ephemeral key route
+
+- [x] Provide a working SSH login route when the project has no registered
+  keys; acceptance: a run succeeds, or fails before billable work with an
+  actionable message, and `mriya init` has a route in the same situation
+  ([issue #180](https://github.com/leynos/mriya/issues/180)).
+  - Evidence, 25 December 2026: the `ssh_access` modes (`project-key`,
+    `ephemeral`, `external`), the three-state `ProjectKeyStatus`, the
+    pre-allocation gate in both orchestrators, the IAM key listing and its
+    loopback classification tests, the ephemeral key guard, the rendered
+    key-installation script, and the multipart user-data composer are covered
+    by unit and behavioural tests. Scripted scenarios assert zero instance and
+    volume creates for an empty or forbidden listing, a missing identity file,
+    a key-generation failure, and a composition failure, and assert that
+    `ephemeral` and `external` make no status request. The published script
+    example is checked locally against the renderer and `sh -n`. The opt-in
+    live scenario for ephemeral `ubuntu` and `root` authentication was added
+    but has not been run because no Scaleway credentials were available in this
+    environment; the example is labelled "verified locally; live verification
+    pending". Top-level `ssh_authorized_keys` failed for `root` in the 7
+    November 2026 probe for an unknown cause; the `AUTHORIZED_KEY=` tag route is
+    untested. `mriya init` still has the independent `b_ssd` volume-creation
+    blocker in [issue #153](https://github.com/leynos/mriya/issues/153).
+
 ## 4. `mriya init` for cache volume preparation
 
 ### 4.1. Volume lifecycle automation

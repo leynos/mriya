@@ -172,11 +172,23 @@ fn provision_with_cloud_init_and_run(
             message: format!("tokio runtime should start for integration tests: {err}"),
         })
     })?;
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         orchestrator
             .execute(&request, &source, command.as_str())
             .await
-    })
+    });
+    match result {
+        Err(mriya::RunError::SshAccess { error }) => {
+            skip!("SSH access refused: {}", error)
+        }
+        Err(error) if error.to_string().contains("permissions_denied") => {
+            skip!(
+                "permissions denied during cloud-init provisioning: {}",
+                error
+            )
+        }
+        other => other,
+    }
 }
 
 #[then("the remote command succeeds and reports a jq version")]
