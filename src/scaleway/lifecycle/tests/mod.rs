@@ -99,6 +99,8 @@ mod create_duplicate_addresses;
 
 mod create_guard_only_journal;
 
+mod create_legacy_contradiction;
+
 mod create_fixtures;
 
 mod create_flow;

@@ -317,34 +317,43 @@ provisioning) that will guide subsequent optimizations.
   order, and cleanup retains an address listed as unaccounted even when an
   older journal also recorded it as owned; an older guard-only journal with no
   per-address entries retains every owned address because any of them could be
-  the unaccounted allocation. The create returns an unknown allocation outcome
-  before its root lookup or rollback, and cleanup and replay keep an owned
-  server undeleted, powering it off and reporting it as residual, until every
-  entry is resolved. An unresolved entry stays borrowed, so cleanup preserves
-  it. An unreadable create with no usable create-time root, a decoded response
-  that omitted its root, and a tag-reconciled server with no recorded root all
-  write the server and the unproven-root marker into one durable ledger
-  snapshot before any teardown read awaits, leaving the allocation unresolved
-  instead of deleting the only route to it; immediate cleanup and
+  the unaccounted allocation. An owned address is released only when the
+  provider reports it dynamic and the journal does not record it static: an
+  earlier build could keep one report of a contradictory address and record it
+  owned with no guard, and journal version 1 cannot tell that writer from the
+  current one, so a static provider report or recorded static entry is retained
+  as residual without a delete request. The create returns an unknown
+  allocation outcome before its root lookup or rollback, and cleanup and replay
+  keep an owned server undeleted, powering it off and reporting it as residual,
+  until every entry is resolved. An unresolved entry stays borrowed, so cleanup
+  preserves it. An unreadable create with no usable create-time root, a decoded
+  response that omitted its root, and a tag-reconciled server with no recorded
+  root all write the server and the unproven-root marker into one durable
+  ledger snapshot before any teardown read awaits, leaving the allocation
+  unresolved instead of deleting the only route to it; immediate cleanup and
   `mriya recover` replay both keep the server undeleted while that marker is
   set, power a retained server off without deleting it, and report its
   identifier and zone as residual. An operator may resolve the guard with
   `mriya recover --resolve-unproven-root TAG=VOLUME_ID|TAG=removed`: the first
   form records operator-verified root evidence for identity-checked resolution,
   while the second records that the unproven root was removed and still treats
-  every unrecorded attachment as borrowed. Both clear the marker and the
-  unknown-outcome flag in one durable snapshot without inferring ownership from
-  a replacement volume in slot `"0"`.
+  every unrecorded attachment as borrowed. Both clear the marker and, when no
+  public-address guard remains, the unknown-outcome flag in one durable
+  snapshot without inferring ownership from a replacement volume in slot `"0"`.
 - An unaccounted public-address guard is resolved only by operator evidence:
   `mriya recover --resolve-unaccounted-address TAG=IP_ID|TAG=removed`. The
   first form records one owned dynamic address and may be repeated once per
-  recorded unaccounted address for the same tag; the guard and unknown-outcome
-  flag clear in one durable snapshot only after the last entry is resolved. It
-  cannot resolve an unknown-count entry, which records a guard-only journal or
-  a malformed create field whose address count cannot be established. The
-  second form confirms all the unaccounted addresses for that tag and their
-  server were removed without inventing an identifier, and clears every entry
-  and both flags. Neither form infers ownership from a later attachment map.
+  recorded unaccounted address for the same tag; the guard and, when no
+  unproven-root marker remains, the unknown-outcome flag clear in one durable
+  snapshot only after the last entry is resolved. It cannot resolve an
+  unknown-count entry, which records a guard-only journal or a malformed create
+  field whose address count cannot be established. The second form confirms all
+  the unaccounted addresses for that tag and their server were removed without
+  inventing an identifier, and clears every entry and, when no unproven-root
+  marker remains, both flags. Neither form infers ownership from a later
+  attachment map. Resolving one guard therefore never clears the shared
+  unknown-outcome flag while the other still blocks cleanup and journal
+  clearance.
 - A cache volume is recorded as retained before its attach PATCH, and the
   ledger durably marks the attachment uncertain before the PATCH is sent. An
   attachment failure is classified by HTTP status: a 4xx response is a
@@ -638,10 +647,14 @@ sequenceDiagram
   journal-backed ledger, and cleanup deletes only what the ledger marks owned,
   confirming each absence with an identity-checked listing. Servers, both
   volume families, and routed public addresses are covered; retained and
-  borrowed volumes are confirmed present and detached. A root volume is owned
-  only when the create response reported that identifier; a volume merely
-  occupying slot `"0"` in a later listing is borrowed and preserved, and a
-  server recovered by tag reconciliation without a reported root keeps the
+  borrowed volumes are confirmed present and detached. An owned public address
+  is released only when the provider reports it dynamic and the journal did not
+  record it static; a static report or recorded static entry is retained as
+  residual without a delete request, covering unguarded journals an earlier
+  build wrote after contradictory address metadata. A root volume is owned only
+  when the create response reported that identifier; a volume merely occupying
+  slot `"0"` in a later listing is borrowed and preserved, and a server
+  recovered by tag reconciliation without a reported root keeps the
   unproven-root marker so cleanup retains the server rather than settling an
   unaccounted root; a retained server is powered off and reported as residual
   with its identifier and zone until an operator supplies

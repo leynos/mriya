@@ -89,7 +89,9 @@ impl ScalewayBackend {
     ///
     /// A dynamic address attached to a server is released when the server is
     /// deleted, so absence here is expected after a successful server
-    /// deletion; a non-dynamic address is deleted explicitly.
+    /// deletion; cleanup releases a remaining dynamic address explicitly only
+    /// when the provider still reports it dynamic, and retains a static one as
+    /// residual because its ownership is not proven.
     ///
     /// # Errors
     ///

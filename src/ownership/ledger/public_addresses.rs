@@ -17,6 +17,9 @@
 //!   the last entry is resolved. An address whose count is unknown cannot be resolved this way.
 //! - [`ResourceLedger::settle_unaccounted_public_addresses_removed`] clears every entry and the
 //!   guard after the operator confirms the addresses and their server were removed.
+//!
+//! Both exits clear the shared unknown-outcome flag only when no unproven-root marker remains, so
+//! resolving one uncertainty cannot hide another that still blocks cleanup and journal clearance.
 
 use super::ResourceLedger;
 use crate::ownership::{
@@ -85,7 +88,9 @@ impl ResourceLedger {
     /// The guard clears only when no unaccounted entry remains; until then the
     /// unknown-outcome flag stays set and every other unresolved address keeps
     /// its existing disposition, so cleanup cannot delete an address whose
-    /// ownership is unproven or release its server. An entry whose count is
+    /// ownership is unproven or release its server. When the last entry is
+    /// resolved, the unknown-outcome flag clears only if no unproven-root
+    /// marker remains. An entry whose count is
     /// unknown represents one or more addresses, so a single identifier cannot
     /// resolve it; the operator must confirm removal with `TAG=removed`. If the
     /// identifier was already recorded as an owned dynamic address, applying
@@ -173,7 +178,7 @@ impl ResourceLedger {
         }
         if state.unaccounted_public_addresses.is_empty() {
             state.public_addresses_unaccounted = false;
-            state.outcome_unknown = false;
+            state.outcome_unknown = state.root_unproven;
         }
         self.persist_state(&mut state)
     }
@@ -181,10 +186,11 @@ impl ResourceLedger {
     /// Clears the public-address guard after the operator confirms every
     /// unaccounted address and their server were removed.
     ///
-    /// The recorded entries and the unknown-outcome flag clear in the same
-    /// snapshot: the operator's confirmation resolves every allocation the
-    /// guard protected, so cleanup may settle the journal once it verifies
-    /// the recorded resources.
+    /// The recorded entries clear in the same snapshot, and the unknown-outcome
+    /// flag clears with them only when no unproven-root marker remains: the
+    /// operator's confirmation resolves every allocation the guard protected,
+    /// so cleanup may settle the journal once it verifies the recorded
+    /// resources.
     ///
     /// # Returns
     ///
@@ -214,7 +220,7 @@ impl ResourceLedger {
         }
         state.public_addresses_unaccounted = false;
         state.unaccounted_public_addresses.clear();
-        state.outcome_unknown = false;
+        state.outcome_unknown = state.root_unproven;
         self.persist_state(&mut state)
     }
 }

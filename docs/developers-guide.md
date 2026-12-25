@@ -697,12 +697,16 @@ distinct boundary, and each publishes only what its parent needs:
   owned address whose identifier is still listed in
   `unaccounted_public_addresses` is retained as residual rather than released,
   so a journal written before duplicate metadata was reconciled cannot delete
-  an address whose ownership was never proven. When an unaccounted entry has no
-  identifier, or the journal carries only the boolean guard, every owned
-  address is retained because no owned address can be proven unrelated to it.
-  `cleanup/reconcile.rs` finds a server or volume whose create response was
-  lost, records it before acting, and keeps the pending marker until every
-  recovered resource is durable.
+  an address whose ownership was never proven. A present owned address is
+  released only when the provider reports it dynamic and the journal did not
+  record it static; `unproven_ownership_cause` retains a static report or a
+  recorded static entry as residual with no delete request, covering a legacy
+  unguarded journal an earlier build wrote after contradictory create reports.
+  When an unaccounted entry has no identifier, or the journal carries only the
+  boolean guard, every owned address is retained because no owned address can
+  be proven unrelated to it. `cleanup/reconcile.rs` finds a server or volume
+  whose create response was lost, records it before acting, and keeps the
+  pending marker until every recovered resource is durable.
 
 - `src/sync/types/destination.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
@@ -938,19 +942,22 @@ distinct boundary, and each publishes only what its parent needs:
   for an unproven create-time root: `resolve_unproven_root` records
   operator-verified root evidence, and `settle_unproven_root_removed` records
   that the root was removed without inventing an identifier. Both persist the
-  cleared `root_unproven` and `outcome_unknown` flags in one snapshot.
+  cleared `root_unproven` flag in one snapshot and clear `outcome_unknown` only
+  when no `public_addresses_unaccounted` guard remains.
   `ledger/public_addresses.rs` owns the parallel exits for unaccounted public
   addresses: `resolve_unaccounted_public_address` records one operator-verified
   owned dynamic address, removes that entry from the recorded unaccounted list,
-  and clears `public_addresses_unaccounted` and `outcome_unknown` only after
-  the last entry is resolved, while
-  `settle_unaccounted_public_addresses_removed` clears every entry and both
-  flags after confirmed removal. An `UnaccountedPublicAddress::UnknownCount`
-  entry records a guard-only journal or a malformed create field whose address
-  count cannot be established; restoring a snapshot normalizes an empty guarded
-  list to one unknown-count entry and maps a restored `Unidentified` entry,
-  which an earlier build wrote for a malformed non-array field, to unknown
-  count. Identifier resolution refuses an unknown-count entry so only confirmed
+  and clears `public_addresses_unaccounted` only after the last entry is
+  resolved, clearing `outcome_unknown` in the same snapshot only when no
+  `root_unproven` marker remains, while
+  `settle_unaccounted_public_addresses_removed` clears every entry and clears
+  both flags after confirmed removal except `outcome_unknown`, which stays set
+  while a root is unproven. An `UnaccountedPublicAddress::UnknownCount` entry
+  records a guard-only journal or a malformed create field whose address count
+  cannot be established; restoring a snapshot normalizes an empty guarded list
+  to one unknown-count entry and maps a restored `Unidentified` entry, which an
+  earlier build wrote for a malformed non-array field, to unknown count.
+  Identifier resolution refuses an unknown-count entry so only confirmed
   removal clears it. Unresolved entries keep their borrowed disposition.
   `record_creation_with_guards_durable` writes the server entries, the reported
   root, `root_unproven`, `public_addresses_unaccounted`, and the
@@ -1195,9 +1202,11 @@ distinct boundary, and each publishes only what its parent needs:
   reconciled first, so a missing or contradicting type keeps the address
   borrowed and unaccounted regardless of field order. Cleanup also retains an
   owned address whose identifier is listed as unaccounted, covering journals
-  written before that reconciliation, and retains every owned address for a
-  guard-only journal whose unaccounted entry is an unknown count. For an
-  unreadable create response, `persist_recovered_server` records the server,
+  written before that reconciliation, retains every owned address for a
+  guard-only journal whose unaccounted entry is an unknown count, and retains a
+  present owned address whose provider report or recorded entry is static,
+  covering an unguarded legacy journal written after contradictory reports. For
+  an unreadable create response, `persist_recovered_server` records the server,
   every reported address, and any usable root identifier; when none was
   reported, it writes the server and the unproven-root marker in one snapshot,
   and it writes the address guard there too, before the teardown read awaits.

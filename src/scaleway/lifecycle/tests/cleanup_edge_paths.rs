@@ -314,7 +314,10 @@ async fn a_refused_ip_release_is_residual(backend_fixture: ScalewayBackend) -> R
         Disposition::Owned,
     )]);
     let replies = vec![
-        Reply::new(200, r#"{"ip":{"id":"ip-1","address":"10.0.0.1"}}"#),
+        Reply::new(
+            200,
+            r#"{"ip":{"id":"ip-1","address":"10.0.0.1","dynamic":true}}"#,
+        ),
         Reply::new(500, "release refused"),
     ];
 
@@ -341,7 +344,10 @@ async fn an_unreadable_check_after_release_is_residual(
         Disposition::Owned,
     )]);
     let replies = vec![
-        Reply::new(200, r#"{"ip":{"id":"ip-1","address":"10.0.0.1"}}"#),
+        Reply::new(
+            200,
+            r#"{"ip":{"id":"ip-1","address":"10.0.0.1","dynamic":true}}"#,
+        ),
         Reply::new(204, NO_CONTENT),
         Reply::new(403, "denied"),
     ];

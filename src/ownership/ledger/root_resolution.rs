@@ -13,6 +13,9 @@
 //!   the unproven root was removed. No root identifier is invented; cleanup still treats every
 //!   unrecorded attachment as borrowed and preserves it rather than inferring ownership from slot
 //!   zero.
+//!
+//! Both exits clear the shared unknown-outcome flag only when no public-address guard remains, so
+//! resolving one uncertainty cannot hide another that still blocks cleanup and journal clearance.
 
 use super::ResourceLedger;
 use crate::ownership::LedgerPersistError;
@@ -37,10 +40,12 @@ impl ResourceLedger {
     /// `Ok(())` once memory and the journal record the evidence without the
     /// marker.
     ///
-    /// The unknown-outcome flag clears in the same snapshot: supplying the
-    /// verified create-time root resolves the unidentified allocation the
-    /// marker guarded. A journal retry after a partial cleanup therefore uses
-    /// the recorded server and root rather than reconciling the tag again.
+    /// The unknown-outcome flag clears in the same snapshot when no
+    /// public-address guard remains: supplying the verified create-time root
+    /// resolves the unidentified allocation the marker guarded, while a
+    /// remaining unaccounted address still keeps cleanup and journal clearance
+    /// blocked. A journal retry after a partial cleanup therefore uses the
+    /// recorded server and root rather than reconciling the tag again.
     ///
     /// # Errors
     ///
@@ -84,7 +89,7 @@ impl ResourceLedger {
         }
         state.reported_root_id = Some(trimmed.to_owned());
         state.root_unproven = false;
-        state.outcome_unknown = false;
+        state.outcome_unknown = state.public_addresses_unaccounted;
         self.persist_state(&mut state)
     }
 
@@ -95,8 +100,9 @@ impl ResourceLedger {
     /// unrecorded attachment as borrowed and detaches it before deleting a
     /// server, so a volume still in slot zero is preserved rather than
     /// inferred to be the run's root. The unknown-outcome flag clears in the
-    /// same snapshot: the operator's confirmation resolves the unidentified
-    /// create allocation, and cleanup verifies the recorded server directly.
+    /// same snapshot when no public-address guard remains: the operator's
+    /// confirmation resolves the unidentified create allocation, and cleanup
+    /// verifies the recorded server directly.
     ///
     /// # Returns
     ///
@@ -126,7 +132,7 @@ impl ResourceLedger {
             return Ok(());
         }
         state.root_unproven = false;
-        state.outcome_unknown = false;
+        state.outcome_unknown = state.public_addresses_unaccounted;
         self.persist_state(&mut state)
     }
 }

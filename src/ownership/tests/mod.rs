@@ -22,6 +22,7 @@ use super::{
 };
 
 mod durable;
+mod guard_overlap;
 mod policy;
 mod properties;
 mod public_addresses;

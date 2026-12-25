@@ -1,11 +1,17 @@
 //! Public-address retention for ownership-aware cleanup.
 //!
-//! Cleanup releases every owned public IP except those whose ownership the
-//! unaccounted-address guard leaves unproven. A listed identifier is retained,
-//! and while an unaccounted entry names no identifier or its count is unknown
-//! every owned address is retained, because no owned address can be proven
-//! unrelated to it. Each helper acts through the injected provider ports and
-//! records every failure in the caller's accumulator.
+//! Cleanup releases an owned public IP only when the provider reports it
+//! dynamic and the journal did not record it static: that is the ownership
+//! evidence the create path relies on, and an older journal that recorded a
+//! contradictory address as owned with no guard cannot be told apart by its
+//! schema version. An address the provider reports static, or one the journal
+//! records as static, is retained as residual without a delete request. An
+//! address whose ownership the unaccounted-address guard leaves unproven is
+//! also retained: a listed identifier is retained, and while an unaccounted
+//! entry names no identifier or its count is unknown every owned address is
+//! retained, because no owned address can be proven unrelated to it. Each
+//! helper acts through the injected provider ports and records every failure
+//! in the caller's accumulator.
 
 use super::CleanupProvider;
 use crate::{
@@ -13,7 +19,7 @@ use crate::{
     scaleway::{
         ScalewayBackendError,
         cleanup_support::{CleanupAccumulator, owned_ids},
-        lifecycle::models::Presence,
+        lifecycle::models::{Presence, PublicIpModel},
     },
 };
 
@@ -73,12 +79,42 @@ fn retained_address_cause(
     }
 }
 
-/// Releases every owned public IP and verifies its absence.
+/// Returns the residual cause when the provider's report does not prove the
+/// owned address is the run's dynamic allocation.
+///
+/// A legacy journal could record an address as owned with no guard after two
+/// create fields reported it differently: the old writer kept the first report
+/// and set no guard because both entries carried a type. Journal version 1 is
+/// shared with the current writer, so replay relies on the provider's current
+/// report and the recorded type agreeing on dynamic ownership.
+const fn unproven_ownership_cause(
+    resource: &ResourceRef,
+    reported: &PublicIpModel,
+) -> Option<&'static str> {
+    if !reported.dynamic {
+        return Some(
+            "the provider reports the public address as static, so its ownership is not proven \
+             and cleanup does not release it",
+        );
+    }
+    if matches!(resource.ip_dynamic(), Some(false)) {
+        return Some(
+            "the journal records the public address as static, so its ownership is not proven \
+             and cleanup does not release it",
+        );
+    }
+    None
+}
+
+/// Releases every owned public IP whose ownership is proven and verifies its
+/// absence.
 ///
 /// An address whose identifier is recorded as unaccounted for, and every owned
 /// address while an unaccounted entry has no identifier or an unknown count,
 /// is retained as residual instead of released: its ownership was never
-/// proven, even when an earlier journal also recorded it as owned.
+/// proven, even when an earlier journal also recorded it as owned. An owned
+/// address whose provider report is static, or whose recorded entry says
+/// static, is retained for the same reason.
 pub(super) async fn clean_owned_ips<P: CleanupProvider>(
     provider: &P,
     ledger: &ResourceLedger,
@@ -94,7 +130,7 @@ pub(super) async fn clean_owned_ips<P: CleanupProvider>(
     }
 }
 
-/// Releases one owned public IP and verifies its absence.
+/// Releases one owned public IP whose ownership the provider's report proves.
 async fn clean_owned_ip<P: CleanupProvider>(
     provider: &P,
     resource: &ResourceRef,
@@ -102,14 +138,19 @@ async fn clean_owned_ip<P: CleanupProvider>(
 ) {
     match provider.ip_presence(resource, &acc.project_id).await {
         Ok(Presence::ConfirmedAbsent) => acc.removed(resource.clone()),
-        Ok(Presence::Present(_)) => {
-            release_present_ip(provider, resource, acc).await;
+        Ok(Presence::Present(reported)) => {
+            if let Some(cause) = unproven_ownership_cause(resource, &reported) {
+                acc.block(resource.clone(), cause);
+            } else {
+                release_present_ip(provider, resource, acc).await;
+            }
         }
         Err(error) => acc.add(resource.clone(), error.to_string()),
     }
 }
 
-/// Releases an IP the provider still reports, then re-checks its absence.
+/// Releases a proven owned IP the provider still reports, then re-checks its
+/// absence.
 async fn release_present_ip<P: CleanupProvider>(
     provider: &P,
     resource: &ResourceRef,

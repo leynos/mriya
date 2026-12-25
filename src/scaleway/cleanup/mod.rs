@@ -5,11 +5,15 @@
 //! resource, deletes the server, and verifies it is gone. Owned volumes and
 //! public IPs are then deleted through the API that owns each one and verified
 //! absent; a public IP that is also listed as unaccounted for is retained as
-//! residual instead, because its ownership was never proven. While an
-//! unaccounted entry names no identifier or its count is unknown, every owned
-//! public IP is retained, because any of them could be that allocation.
-//! Retained and borrowed volumes are re-checked at the end: they must still
-//! exist and must no longer be attached.
+//! residual instead, because its ownership was never proven. An owned public
+//! IP is released only when the provider reports it dynamic and the journal
+//! did not record it static: an older journal could record a contradictory
+//! address as owned with no guard, and journal version 1 cannot distinguish
+//! that writer from the current one. While an unaccounted entry names no
+//! identifier or its count is unknown, every owned public IP is retained,
+//! because any of them could be that allocation. Retained and borrowed volumes
+//! are re-checked at the end: they must still exist and must no longer be
+//! attached.
 //!
 //! Every step's result is collected, so one failure does not hide another; a
 //! confirmed absence is success, and an authentication or authorization

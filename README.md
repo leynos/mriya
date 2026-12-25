@@ -144,9 +144,14 @@ allocation type keeps the server and leaves the allocation unresolved, with
 every such entry persisted in the journal before any await so later reads or
 rollback cannot erase it, because it may name an address whose release cannot
 be tracked. The guard clears only after every recorded address is resolved, and
-an address whose ownership remains unproven stays borrowed. A malformed address
-field or a journal whose guard predates per-address entries leaves the number
-of addresses unknown, so those guards clear only after the operator confirms
+an address whose ownership remains unproven stays borrowed. An owned address is
+released only when the provider reports it dynamic and the journal does not
+record it static; a static report, or a journal entry recorded as static, is
+retained as residual without a delete request. That protects journals written
+by an earlier build that kept one of two contradictory create reports for the
+same address and recorded it owned with no guard. A malformed address field or
+a journal whose guard predates per-address entries leaves the number of
+addresses unknown, so those guards clear only after the operator confirms
 removal. The identifier of a root that no create response reported cannot
 always be recovered; in that case cleanup keeps the server and the
 unproven-root marker in the journal instead of deleting the server. It powers
@@ -159,16 +164,21 @@ Likewise, after an operator verifies an owned dynamic address or confirms the
 unaccounted addresses were removed,
 `mriya recover --resolve-unaccounted-address TAG=IP_ID|TAG=removed` records the
 resolution; repeat `TAG=IP_ID` once per recorded address, and the guard clears
-only after the last one is resolved. Cleanup powers the guest off, detaches
-preserved volumes, deletes owned servers, volumes, and addresses through the
-API that owns each one, and confirms every absence with an identity-checked
-listing. Its postconditions are asserted against a loopback provider API; the
-opt-in live inventory suite compares provider listings before and after a run,
-including around the cache lifecycle, but has no recorded executed result in
-this repository, and it has no deliberate live readiness-failure injection.
+only after the last one is resolved. Resolving one guard clears the shared
+unknown-outcome flag only when no other guard remains. Cleanup powers the guest
+off, detaches preserved volumes, deletes owned servers, volumes, and addresses
+through the API that owns each one, and confirms every absence with an
+identity-checked listing. Its postconditions are asserted against a loopback
+provider API; the opt-in live inventory suite compares provider listings before
+and after a run, including around the cache lifecycle, but has no recorded
+executed result in this repository, and it has no deliberate live
+readiness-failure injection.
 
-The remaining gaps are live verification rather than missing code:
+Beyond those verified behaviours, two gaps remain:
 
+- Live verification: the opt-in live inventory suite has no recorded executed
+  result in this repository, and it has no deliberate live readiness-failure
+  injection.
 - [#153](https://github.com/leynos/mriya/issues/153) — migrate cache volume
   creation to the supported Block Storage API.
 
