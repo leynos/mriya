@@ -1,10 +1,12 @@
 //! Lifecycle-event and resource-safety cases for create and volume operations.
 //!
-//! The retained classification policy treats readable non-2xx create responses
-//! as `Rejected` with no uncertain-allocation event; that policy does not prove
-//! the provider refused the request, so a malformed, truncated or unreadable
-//! response must still preserve the recovered identity or emit uncertainty so
-//! a benchmark can sweep leftovers.
+//! The retained classification policy treats a readable non-2xx create body as
+//! `Rejected`, or as `InstanceTypeUnavailable` when the structured body
+//! identifies the requested type, with no uncertain-allocation event. That
+//! policy does not prove the provider refused the request, so a malformed or
+//! truncated 2xx create body, or an unreadable non-2xx error body, must still
+//! preserve the recovered identity or emit uncertainty so a benchmark can sweep
+//! leftovers.
 
 use std::sync::Arc;
 
