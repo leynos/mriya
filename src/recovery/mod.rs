@@ -182,6 +182,8 @@ mod journal_dto;
 mod journal_file;
 /// Migration barrier layout for journals loaded by an older build.
 mod layout;
+/// Discovery and repair of interrupted migration-barrier publication.
+mod migration;
 mod report;
 mod store;
 

@@ -10,6 +10,7 @@ use crate::ownership::AllocationTag;
 mod barrier;
 mod claims;
 mod format_marker;
+mod interrupted_migration;
 mod journal;
 mod journal_failures;
 mod journal_properties;

@@ -158,18 +158,12 @@ impl JournalStore {
             let name = dir_entry
                 .file_name()
                 .map_err(|err| JournalError::io(&self.root, &err))?;
-            if !name.ends_with(&format!(".{JOURNAL_EXTENSION}")) {
-                continue;
-            }
-            let path = self.root.join(&name);
-            // A migration barrier is a directory at the journal's logical
-            // path holding the migrated record; it is a journal for this
-            // build, while an older build skips it as a directory.
-            if is_listed_journal(&path, file_type) {
+            if let Some(path) = listed_journal_path(&self.root, &entries, &name, file_type) {
                 paths.push(path);
             }
         }
         paths.sort();
+        paths.dedup();
         Ok(paths)
     }
 
@@ -253,10 +247,34 @@ impl JournalStore {
     pub fn remove(&self, path: &Utf8Path) -> Result<(), JournalError> { remove_record(path) }
 }
 
-/// Reports whether a directory entry is a journal this build can list.
+/// Returns the logical journal path `name` represents, when it is listable.
 ///
 /// A regular journal file is listed, and so is a migration barrier directory
-/// holding the migrated record.
+/// holding the migrated record. Hidden artefacts left by an interrupted
+/// fallback publication are listed under their logical `.json` path so a later
+/// recovery discovers the journal and can repair it.
+fn listed_journal_path(
+    root: &Utf8Path,
+    dir: &Dir,
+    name: &str,
+    file_type: cap_std::fs_utf8::FileType,
+) -> Option<Utf8PathBuf> {
+    if name.ends_with(&format!(".{JOURNAL_EXTENSION}")) {
+        let path = root.join(name);
+        // A migration barrier is a directory at the journal's logical path
+        // holding the migrated record; it is a journal for this build, while
+        // an older build skips it as a directory.
+        return is_listed_journal(&path, file_type).then_some(path);
+    }
+    let artefact = super::migration::parse_artefact(name)?;
+    let listed = match artefact.kind {
+        super::migration::ArtefactKind::Backup => file_type.is_file(),
+        super::migration::ArtefactKind::Staging => super::layout::is_barrier_directory(dir, name),
+    };
+    listed.then(|| root.join(artefact.journal_name))
+}
+
+/// Reports whether a logical journal entry is listable this build.
 fn is_listed_journal(path: &Utf8Path, file_type: cap_std::fs_utf8::FileType) -> bool {
     if file_type.is_dir() {
         return super::layout::is_migrated_barrier(path);

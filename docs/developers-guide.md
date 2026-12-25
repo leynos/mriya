@@ -1051,16 +1051,20 @@ distinct boundary, and each publishes only what its parent needs:
   already loaded the version-1 record cannot rewrite the journal or start
   cleanup beside the new claim, and older listings skip the barrier directory.
   New builds read both versions, resolve the inner record for load, open,
-  rewrite, and removal, and preserve the migrated version. An older recovery
-  that had already started cleanup before the barrier was published cannot be
-  stopped by it, and the fallback publication lacks atomic exchange; the user
-  guide requires the operator to confirm no older recovery is running before
-  starting a current recovery, and to keep older recoveries stopped throughout
-  migration on hosts without atomic exchange. Claim creation writes and syncs a
-  private staging file, locks it, and publishes the claim path atomically with
-  a hard link, all under a per-directory `.claims.lock`. An empty, malformed,
-  or unreadable claim is refused with `JournalError::MalformedClaim`, never
-  reclaimed by age; an ownerless `.claim` is refused as unfenced.
+  rewrite, and removal, and preserve the migrated version.
+  `src/recovery/migration.rs` recognizes the hidden backup and staging names
+  left by an interrupted fallback publication: journal listing reports the
+  logical `.json` path for them, and a claim promotes the staged barrier or
+  restores the backup before replay. An older recovery that had already started
+  cleanup before the barrier was published cannot be stopped by it, and the
+  fallback publication lacks atomic exchange; the user guide requires the
+  operator to confirm no older recovery is running before starting a current
+  recovery, and to keep older recoveries stopped throughout migration on hosts
+  without atomic exchange. Claim creation writes and syncs a private staging
+  file, locks it, and publishes the claim path atomically with a hard link, all
+  under a per-directory `.claims.lock`. An empty, malformed, or unreadable
+  claim is refused with `JournalError::MalformedClaim`, never reclaimed by age;
+  an ownerless `.claim` is refused as unfenced.
 
 - `src/cli_state/` is split by reason to change. `src/cli_state/ledger/` owns
   the storage-facing setup both workflows use: it opens the journal-backed

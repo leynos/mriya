@@ -19,7 +19,8 @@ use cap_std::{
     ambient_authority,
     fs_utf8::{Dir, OpenOptions},
 };
-use uuid::Uuid;
+
+use super::migration::{backup_name, staging_name};
 
 /// File name holding the migrated record inside its barrier directory.
 const RECORD_FILE_NAME: &str = "record.json";
@@ -51,6 +52,15 @@ pub(super) fn is_migrated_barrier(path: &Utf8Path) -> bool {
     let Ok(dir) = Dir::open_ambient_dir(parent, ambient_authority()) else {
         return false;
     };
+    is_barrier_directory(&dir, name)
+}
+
+/// Reports whether `name` inside `dir` is a barrier directory with its record.
+///
+/// The check opens only the named directory inside the capability, so callers
+/// holding a directory handle can classify staging and backup artefacts
+/// without rebuilding an ambient path.
+pub(super) fn is_barrier_directory(dir: &Dir, name: &str) -> bool {
     dir.symlink_metadata(name).is_ok_and(|meta| meta.is_dir())
         && dir
             .open_dir(name)
@@ -71,7 +81,7 @@ pub(super) fn stage_migrated_record(
 ) -> io::Result<String> {
     let journal_name = file_name(journal_path).map_err(io::Error::other)?;
     let parent = parent_of(journal_path);
-    let staging = format!(".{journal_name}.migrate-{}", Uuid::new_v4().simple());
+    let staging = staging_name(journal_name);
     let staging_path = parent.join(&staging);
     create_private_dir(dir, &staging)?;
     if let Err(error) = write_staged_record(dir, &staging, contents) {
@@ -193,17 +203,39 @@ fn exchange_staged(_dir: &Dir, _journal_name: &str, _staging: &str) -> io::Resul
 
 /// Portable publication for platforms without rename exchange.
 fn fallback_publish(dir: &Dir, journal_path: &Utf8Path, staging: &str) -> io::Result<()> {
+    let backup = fallback_begin(dir, journal_path)?;
+    fallback_complete(dir, journal_path, staging, &backup)
+}
+
+/// Renames the original journal aside, the first step of fallback publication.
+///
+/// Returns the hidden backup name. A process interrupted after this rename
+/// leaves the logical path absent with both the backup and the staged barrier
+/// present; journal listing recognizes those artefacts and the next claim
+/// repairs them before replay starts.
+pub(super) fn fallback_begin(dir: &Dir, journal_path: &Utf8Path) -> io::Result<String> {
     let journal_name = file_name(journal_path).map_err(io::Error::other)?;
-    let backup = format!(".{journal_name}.barrier-old-{}", Uuid::new_v4().simple());
+    let backup = backup_name(journal_name);
     dir.rename(journal_name, dir, backup.as_str())?;
+    Ok(backup)
+}
+
+/// Moves the staged barrier into place and removes the displaced backup.
+pub(super) fn fallback_complete(
+    dir: &Dir,
+    journal_path: &Utf8Path,
+    staging: &str,
+    backup: &str,
+) -> io::Result<()> {
+    let journal_name = file_name(journal_path).map_err(io::Error::other)?;
     match dir.rename(staging, dir, journal_name) {
         Ok(()) => {
-            drop(dir.remove_file(&backup));
+            drop(dir.remove_file(backup));
             sync_dir(dir)
         }
         Err(error) => {
             if dir.metadata(journal_name).is_err() {
-                drop(dir.rename(backup.as_str(), dir, journal_name));
+                drop(dir.rename(backup, dir, journal_name));
             }
             drop(dir.remove_dir_all(staging));
             Err(io::Error::other(format!(

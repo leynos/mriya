@@ -1249,13 +1249,20 @@ the version-1 record therefore cannot rewrite the journal or start cleanup
 beside the new claim. Older journal listings also skip directories, so a later
 older recovery does not discover the barrier.
 
+On a host without atomic exchange, fallback publication renames the old file
+aside before moving the barrier into place. If recovery is interrupted between
+those steps, the logical path is absent, with a hidden backup file and a hidden
+staging directory left beside it. A later journal listing reports the logical
+journal again, and the next `mriya recover` promotes the staged barrier or
+restores the backup before replaying, so the journal's recorded resources are
+not hidden.
+
 An older recovery that had already begun cleanup before the barrier was
-published cannot be stopped by that barrier, and the fallback publication
-without atomic exchange briefly leaves the old path absent. Before running a
-current recovery on a host that may still have an older build, confirm that no
-older `mriya recover` process is running for the journals. Stop any older
-recovery and wait for it to exit before starting the current one; treat an
-older recovery that was paused or resumed from a stale read as running until it
+published cannot be stopped by that barrier. Before running a current recovery
+on a host that may still have an older build, confirm that no older
+`mriya recover` process is running for the journals. Stop any older recovery
+and wait for it to exit before starting the current one; treat an older
+recovery that was paused or resumed from a stale read as running until it
 exits. On a platform or filesystem without atomic exchange, keep older
 recoveries stopped for the whole migration. An older reclaimer that paused
 before the fence was published can still rename or remove the fence when it

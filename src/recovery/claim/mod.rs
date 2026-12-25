@@ -16,11 +16,9 @@
 //! beside the new claim. Replayable means the owner provably exited, or
 //! `--force` admits an ownerless or unidentified-owner journal; a live owner is
 //! never migrated. The fence is published before the first new-format claim and
-//! kept after release; removing an older claim file without checking for
-//! running older recoveries is never done implicitly. An older recovery already
-//! inside cleanup cannot be stopped, so the user guide requires confirming no
-//! older recovery is running before a current one starts, and keeping older
-//! recoveries stopped during migration without atomic exchange.
+//! kept after release. The user guide requires confirming no older recovery is
+//! running before a current one starts, and keeping it stopped during migration
+//! without atomic exchange.
 //!
 //! Creating or taking over the authoritative claim is serialized by an OS
 //! advisory lock on `.claims.lock` in the journal directory for the whole
@@ -34,9 +32,8 @@
 //! older reclaimer may already have read that owner and paused before
 //! replacing the file, so replacing it would permit two replays. An empty,
 //! malformed, or unreadable file at either path is refused with
-//! [`JournalError::MalformedClaim`] because age cannot prove its writer
-//! exited. In each refusal the operator confirms no older or current recovery
-//! is running, removes the named file, and retries.
+//! [`JournalError::MalformedClaim`], since age cannot prove its writer exited;
+//! the operator confirms no recovery is running, removes the file, and retries.
 
 use std::io;
 
@@ -55,12 +52,10 @@ use super::{IdentitySource, JournalError, JournalStore, Liveness, store::file_na
 impl JournalStore {
     /// Claims `path` for replay, or reports that another process holds it.
     ///
-    /// The authoritative claim is published atomically beside the journal
-    /// under `.<journal>.claim`, behind a migration fence at the older
-    /// `.<journal>.lock` path. The claim is what makes the owner check and the
-    /// replay atomic: without it two `mriya recover` processes could both read
-    /// an abandoned owner and then replay the same journal, with the second
-    /// acting on resources the first already deleted.
+    /// The claim is what makes the owner check and the replay atomic: without
+    /// it two `mriya recover` processes could both read an abandoned owner and
+    /// then replay the same journal, with the second acting on resources the
+    /// first already deleted.
     ///
     /// # Parameters
     ///
@@ -74,8 +69,7 @@ impl JournalStore {
     /// The claim holds an exclusive OS file lock on the claim file for as long
     /// as it is alive. The kernel releases that lock when the process exits,
     /// however it exits, so a killed recovery never blocks its journal
-    /// permanently; two live recoveries still cannot replay one journal,
-    /// because only one can hold the lock.
+    /// permanently; two live recoveries still cannot replay one journal.
     ///
     /// # Returns
     ///
@@ -134,8 +128,7 @@ impl JournalStore {
             .parent()
             .filter(|parent| !parent.as_str().is_empty())
             .unwrap_or_else(|| Utf8Path::new("."));
-        let journal_name = file_name(path)?;
-        let name = journal_name;
+        let name = file_name(path)?;
         let legacy_name = format!(".{name}.lock");
         let claim_name = format!(".{name}.claim");
         Dir::create_ambient_dir_all(parent, ambient_authority())
@@ -148,6 +141,8 @@ impl JournalStore {
         // interleave between reading a claim's body and acting on it.
         let _serialization = ClaimSerialization::acquire(&dir, parent)?;
         check_legacy_boundary(&dir, &legacy_name, &legacy_path)?;
+        super::migration::recover_interrupted_publication(&dir, name, path)
+            .map_err(|error| JournalError::io(path, &error))?;
         if let Some(decision) = existing_claim_decision(&dir, &claim_name) {
             match decision {
                 ReclaimDecision::Held => {

@@ -675,11 +675,14 @@ sequenceDiagram
   version-1 record cannot rewrite the journal or start cleanup beside the new
   claim. Replayable covers an exited owner and a forced ownerless or
   unidentified-owner journal, since the older build also accepts `--force`; a
-  live owner is never migrated. An older recovery already inside cleanup cannot
-  be stopped by the barrier, so the user guide documents the operator
-  quiescence procedure required before a mixed-version recovery and on hosts
-  without atomic exchange. The live inventory scenarios compare provider
-  listings around a run but have no recorded executed result.
+  live owner is never migrated. Hidden backup and staging artefacts left by an
+  interrupted rename-aside publication are still listed as the logical journal,
+  and the next claim promotes the staged barrier or restores the backup before
+  replay. An older recovery already inside cleanup cannot be stopped by the
+  barrier, so the user guide documents the operator quiescence procedure
+  required before a mixed-version recovery and on hosts without atomic
+  exchange. The live inventory scenarios compare provider listings around a run
+  but have no recorded executed result.
 - **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
   shared by run and init. `RunError::Mount { message, source }` reports a mount
   invocation failure, and `RunError::Teardown { completed, source, warnings }`

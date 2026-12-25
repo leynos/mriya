@@ -296,10 +296,13 @@ the fallback publication is not atomic. Before running a current recovery on a
 host that may still run an older build, confirm that no older `mriya recover`
 process is running for the journals, stop any older recovery and wait for it to
 exit, and on a platform or filesystem without atomic exchange keep older
-recoveries stopped throughout. A current recovery also verifies the legacy
-fence before cleanup; if it reports a missing or replaced fence, or refuses a
-legacy or malformed claim file, confirm no older or current recovery is
-running, remove the named file, and retry.
+recoveries stopped throughout. If the fallback publication is interrupted
+between renaming the old file aside and moving the barrier into place, the next
+journal listing still reports the logical journal, and the next recovery
+promotes the staged barrier or restores the backup before replaying. A current
+recovery also verifies the legacy fence before cleanup; if it reports a missing
+or replaced fence, or refuses a legacy or malformed claim file, confirm no
+older or current recovery is running, remove the named file, and retry.
 
 Cancellation uses the same path: `SIGINT` (Ctrl+C) and `SIGTERM` run
 ownership-aware cleanup and exit with status 130 or 143. A second signal stops

@@ -170,15 +170,16 @@ request times out is treated as an ambiguous allocation rather than a refusal:
 the pending marker stays in the journal and the volume is reconciled by tag, so
 cleanup or a later recovery either finds and deletes it or keeps the journal. A
 current recovery writes a migration barrier around a replayed version-1 journal
-so an older build cannot rewrite or replay it beside the new claim; the user
-guide documents the operator quiescence procedure required during a
-mixed-version upgrade. Cleanup powers the guest off, detaches preserved
-volumes, deletes owned servers, volumes, and addresses through the API that
-owns each one, and confirms every absence with an identity-checked listing. Its
-postconditions are asserted against a loopback provider API; the opt-in live
-inventory suite compares provider listings before and after a run, including
-around the cache lifecycle, but has no recorded executed result in this
-repository, and it has no deliberate live readiness-failure injection.
+so an older build cannot rewrite or replay it beside the new claim; an
+interrupted fallback publication is discovered and repaired by the next
+recovery, and the user guide documents the operator quiescence procedure
+required during a mixed-version upgrade. Cleanup powers the guest off, detaches
+preserved volumes, deletes owned servers, volumes, and addresses through the
+API that owns each one, and confirms every absence with an identity-checked
+listing. Its postconditions are asserted against a loopback provider API; the
+opt-in live inventory suite compares provider listings before and after a run,
+including around the cache lifecycle, but has no recorded executed result in
+this repository, and it has no deliberate live readiness-failure injection.
 
 Beyond those verified behaviours, two gaps remain:
 
