@@ -33,39 +33,61 @@ pub struct MarkedExample {
     pub body: String,
 }
 
-/// Returns the identifier when `line` is a well-formed marker.
-fn marker_identifier(line: &str) -> Option<&str> {
-    line.strip_prefix(MARKER_PREFIX)
-        .and_then(|rest| rest.strip_suffix(MARKER_SUFFIX))
-        .map(str::trim)
-        .filter(|identifier| !identifier.is_empty())
+/// A tested-example identifier parsed from a marker line.
+#[derive(Clone, Copy)]
+struct Identifier<'a>(&'a str);
+
+impl<'a> Identifier<'a> {
+    /// Returns the identifier text.
+    fn as_str(&self) -> &'a str { self.0 }
 }
 
-/// Reports whether `line` begins a marker comment at all.
-fn is_marker_line(line: &str) -> bool { line.trim_start().starts_with(MARKER_PREFIX) }
+/// One Markdown line, with the fence and marker queries the parser needs.
+#[derive(Clone, Copy)]
+struct Line<'a>(&'a str);
 
-/// Returns the backtick run at the start of `trimmed` when it is a fence
-/// delimiter of at least three backticks, or `None` otherwise.
-fn fence_run(trimmed: &str) -> Option<usize> {
-    let ticks = trimmed.bytes().take_while(|byte| *byte == b'`').count();
-    (ticks >= 3).then_some(ticks)
-}
+impl<'a> Line<'a> {
+    /// Returns the line text.
+    fn as_str(&self) -> &'a str { self.0 }
 
-/// Reports whether `line` can open a fenced block.
-///
-/// An opening fence is a run of at least three backticks followed by an
-/// optional language tag that contains no backticks.
-fn opening_fence_length(line: &str) -> Option<usize> {
-    let trimmed = line.trim_start();
-    let ticks = fence_run(trimmed)?;
-    let language = trimmed.get(ticks..)?;
-    (!language.contains('`')).then_some(ticks)
-}
+    /// Returns the identifier when this line is a well-formed marker.
+    fn marker_identifier(&self) -> Option<Identifier<'a>> {
+        self.0
+            .strip_prefix(MARKER_PREFIX)
+            .and_then(|rest| rest.strip_suffix(MARKER_SUFFIX))
+            .map(str::trim)
+            .filter(|identifier| !identifier.is_empty())
+            .map(Identifier)
+    }
 
-/// Reports whether `line` closes a fence opened with `opening_ticks`.
-fn is_closing_fence(line: &str, opening_ticks: usize) -> bool {
-    let trimmed = line.trim();
-    fence_run(trimmed).is_some_and(|ticks| ticks >= opening_ticks && ticks == trimmed.len())
+    /// Reports whether the line begins a marker comment at all.
+    fn is_marker(&self) -> bool { self.0.trim_start().starts_with(MARKER_PREFIX) }
+
+    /// Reports whether the line can open a fenced block.
+    ///
+    /// An opening fence is a run of at least three backticks followed by an
+    /// optional language tag that contains no backticks.
+    fn opening_fence_length(&self) -> Option<usize> {
+        let trimmed = self.0.trim_start();
+        let ticks = trimmed.bytes().take_while(|byte| *byte == b'`').count();
+        if ticks < 3 {
+            return None;
+        }
+        let language = trimmed.get(ticks..)?;
+        (!language.contains('`')).then_some(ticks)
+    }
+
+    /// Reports whether the line closes a fence opened with `opening_ticks`.
+    fn is_closing_fence(&self, opening_ticks: usize) -> bool {
+        let trimmed = self.0.trim();
+        let ticks = trimmed.bytes().take_while(|byte| *byte == b'`').count();
+        ticks >= opening_ticks && ticks == trimmed.len()
+    }
+
+    /// Returns the language tag after `opening_ticks` backticks.
+    fn language(&self, opening_ticks: usize) -> &'a str {
+        self.0.trim_start().get(opening_ticks..).unwrap_or_default()
+    }
 }
 
 /// Extracts every marked example, rejecting malformed, duplicate,
@@ -78,20 +100,27 @@ fn is_closing_fence(line: &str, opening_ticks: usize) -> bool {
 pub fn marked_examples(markdown: &str) -> Result<Vec<MarkedExample>, String> {
     let mut examples = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut lines = markdown.lines().enumerate();
+    let mut lines = markdown
+        .lines()
+        .enumerate()
+        .map(|(number, text)| (number, Line(text)));
     while let Some((line_number, line)) = lines.next() {
-        if !is_marker_line(line) {
+        if !line.is_marker() {
             reject_unmarked_fence(line, line_number)?;
             continue;
         }
-        let identifier = marker_identifier(line)
-            .ok_or_else(|| format!("malformed tested-example marker: {line}"))?;
-        if !seen.insert(identifier.to_owned()) {
-            return Err(format!("duplicate tested-example identifier {identifier}"));
+        let identifier = line
+            .marker_identifier()
+            .ok_or_else(|| format!("malformed tested-example marker: {}", line.as_str()))?;
+        if !seen.insert(identifier.as_str().to_owned()) {
+            return Err(format!(
+                "duplicate tested-example identifier {}",
+                identifier.as_str()
+            ));
         }
         let (language, body) = read_marked_block(&mut lines, identifier)?;
         examples.push(MarkedExample {
-            identifier: identifier.to_owned(),
+            identifier: identifier.as_str().to_owned(),
             language,
             body,
         });
@@ -100,8 +129,8 @@ pub fn marked_examples(markdown: &str) -> Result<Vec<MarkedExample>, String> {
 }
 
 /// Fails when an unmarked opening fence is encountered.
-fn reject_unmarked_fence(line: &str, line_number: usize) -> Result<(), String> {
-    if opening_fence_length(line).is_some() {
+fn reject_unmarked_fence(line: Line<'_>, line_number: usize) -> Result<(), String> {
+    if line.opening_fence_length().is_some() {
         return Err(format!(
             "unmarked fence at line {}: precede it with a tested-example marker",
             line_number + 1
@@ -112,46 +141,46 @@ fn reject_unmarked_fence(line: &str, line_number: usize) -> Result<(), String> {
 
 /// Reads the fence after a marker and returns its language tag and body.
 fn read_marked_block<'a>(
-    lines: &mut impl Iterator<Item = (usize, &'a str)>,
-    identifier: &str,
+    lines: &mut impl Iterator<Item = (usize, Line<'a>)>,
+    identifier: Identifier<'a>,
 ) -> Result<(String, String), String> {
+    let id = identifier.as_str();
     let fence = next_nonblank_line(lines)
-        .ok_or_else(|| format!("marker {identifier} should be followed by a fence"))?;
-    let opening_ticks = opening_fence_length(fence).ok_or_else(|| {
-        format!("marker {identifier} should be followed by a fence, got {fence:?}")
+        .ok_or_else(|| format!("marker {id} should be followed by a fence"))?;
+    let opening_ticks = fence.opening_fence_length().ok_or_else(|| {
+        format!(
+            "marker {id} should be followed by a fence, got {:?}",
+            fence.as_str()
+        )
     })?;
-    let language = fence
-        .trim_start()
-        .get(opening_ticks..)
-        .unwrap_or_default()
-        .to_owned();
+    let language = fence.language(opening_ticks).to_owned();
     let body = collect_fence_body(lines, opening_ticks, identifier)?;
     Ok((language, body))
 }
 
 /// Skips blank lines and returns the next non-blank line.
-fn next_nonblank_line<'a>(lines: &mut impl Iterator<Item = (usize, &'a str)>) -> Option<&'a str> {
+fn next_nonblank_line<'a>(lines: &mut impl Iterator<Item = (usize, Line<'a>)>) -> Option<Line<'a>> {
     lines
         .by_ref()
         .map(|(_, candidate)| candidate)
-        .find(|candidate| !candidate.trim().is_empty())
+        .find(|candidate| !candidate.as_str().trim().is_empty())
 }
 
 /// Collects lines until the matching closing fence.
 fn collect_fence_body<'a>(
-    lines: &mut impl Iterator<Item = (usize, &'a str)>,
+    lines: &mut impl Iterator<Item = (usize, Line<'a>)>,
     opening_ticks: usize,
-    identifier: &str,
+    identifier: Identifier<'a>,
 ) -> Result<String, String> {
     let mut body = String::new();
     for (_, candidate) in lines.by_ref() {
-        if is_closing_fence(candidate, opening_ticks) {
+        if candidate.is_closing_fence(opening_ticks) {
             return Ok(body);
         }
-        body.push_str(candidate);
+        body.push_str(candidate.as_str());
         body.push('\n');
     }
-    Err(format!("unterminated fence for {identifier}"))
+    Err(format!("unterminated fence for {}", identifier.as_str()))
 }
 
 /// Extracts one marked example by identifier.

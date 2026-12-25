@@ -61,28 +61,33 @@ pub(super) fn assert_exact_failure(
     }
 }
 
+/// Records `status` as the backend's project SSH key answer.
+fn set_project_key_status(
+    init_context_result: InitContextResult,
+    status: ProjectKeyStatus,
+) -> Result<InitContextResult, StepError> {
+    let init_context = init_context_result?;
+    init_context.backend.with_project_key_status(status);
+    Ok(Ok(init_context))
+}
+
 #[given("the init project key listing is empty")]
 fn project_keys_empty(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
-    let init_context = init_context_result?;
-    init_context
-        .backend
-        .with_project_key_status(ProjectKeyStatus::Empty);
-    Ok(Ok(init_context))
+    set_project_key_status(init_context_result, ProjectKeyStatus::Empty)
 }
 
 #[given("the init project key listing is forbidden")]
 fn project_keys_forbidden(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
-    let init_context = init_context_result?;
-    init_context
-        .backend
-        .with_project_key_status(ProjectKeyStatus::Unknown {
+    set_project_key_status(
+        init_context_result,
+        ProjectKeyStatus::Unknown {
             reason: String::from(FORBIDDEN_REASON),
-        });
-    Ok(Ok(init_context))
+        },
+    )
 }
 
 #[given("the init SSH access mode is \"{mode}\"")]
@@ -131,11 +136,13 @@ fn caller_user_data(
     Ok(Ok(init_context))
 }
 
-#[when("I prepare the init SSH access with the CLI sequence")]
-fn prepare_cli_sequence(
-    init_context_result: InitContextResult,
-) -> Result<InitContextResult, StepError> {
-    let mut init_context = init_context_result?;
+/// Prepares the scenario's SSH access and attaches the helper payload.
+///
+/// Returns `None` after recording an access failure on `init_context`, so the
+/// step can finish without touching the orchestrator.
+fn prepare_helper_request(
+    init_context: &mut InitContext,
+) -> Option<mriya::ssh_access::PreparedAccess> {
     let prepared = match prepare_cli_access(
         &init_context.sync_config,
         &init_context.identity_home,
@@ -143,24 +150,41 @@ fn prepare_cli_sequence(
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            record_access_failure(&mut init_context, &error);
-            return Ok(Ok(init_context));
+            record_access_failure(init_context, &error);
+            return None;
         }
     };
     init_context.ephemeral_key_path = prepared.key().map(|key| key.private_key_path().to_string());
     match prepared.helper_user_data() {
-        Ok(helper) => init_context.request.helper_user_data = helper,
+        Ok(helper) => {
+            init_context.request.helper_user_data = helper;
+            Some(prepared)
+        }
         Err(error) => {
             prepared
                 .close()
                 .expect("prepared access cleanup should succeed");
-            record_access_failure(&mut init_context, &error);
-            return Ok(Ok(init_context));
+            record_access_failure(init_context, &error);
+            None
         }
     }
+}
+
+/// Closes `prepared`, surfacing a cleanup failure as a step error.
+fn close_prepared(prepared: mriya::ssh_access::PreparedAccess) -> Result<(), StepError> {
     prepared
         .close()
-        .expect("prepared access cleanup should succeed");
+        .map_err(|error| StepError::Assertion(format!("cleanup failed: {error}")))
+}
+
+#[when("I prepare the init SSH access with the CLI sequence")]
+fn prepare_cli_sequence(
+    init_context_result: InitContextResult,
+) -> Result<InitContextResult, StepError> {
+    let mut init_context = init_context_result?;
+    if let Some(prepared) = prepare_helper_request(&mut init_context) {
+        close_prepared(prepared)?;
+    }
     Ok(Ok(init_context))
 }
 
@@ -169,34 +193,13 @@ fn prepare_with_access(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
     let mut init_context = init_context_result?;
-    let prepared = match prepare_cli_access(
-        &init_context.sync_config,
-        &init_context.identity_home,
-        init_context.key_generation_fails,
-    ) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            record_access_failure(&mut init_context, &error);
-            return Ok(Ok(init_context));
-        }
+    let Some(prepared) = prepare_helper_request(&mut init_context) else {
+        return Ok(Ok(init_context));
     };
-    init_context.ephemeral_key_path = prepared.key().map(|key| key.private_key_path().to_string());
-    match prepared.helper_user_data() {
-        Ok(helper) => init_context.request.helper_user_data = helper,
-        Err(error) => {
-            prepared
-                .close()
-                .expect("prepared access cleanup should succeed");
-            record_access_failure(&mut init_context, &error);
-            return Ok(Ok(init_context));
-        }
-    }
     let syncer = Syncer::from_prepared(prepared.config().clone(), init_context.runner.clone())
         .map_err(super::test_helpers::InitTestError::from)
         .map_err(StepError::from)?;
     let result = execute_init(init_context, syncer)?;
-    prepared
-        .close()
-        .expect("prepared access cleanup should succeed");
+    close_prepared(prepared)?;
     Ok(result)
 }

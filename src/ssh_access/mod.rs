@@ -30,6 +30,7 @@ mod error;
 mod gate;
 mod identity;
 mod key;
+mod multipart;
 mod prepare;
 mod script;
 mod user_data;

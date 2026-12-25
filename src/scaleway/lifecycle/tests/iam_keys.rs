@@ -13,28 +13,23 @@ use super::{
 };
 use crate::{backend::ProjectKeyStatus, scaleway::ScalewayBackend};
 
-/// One page of enabled keys with the given total count.
-fn enabled_page(count: usize, total: u64) -> Reply {
-    let keys = (0..count)
-        .map(|index| {
-            format!(
-                r#"{{"id":"key-{index}","name":"k{index}","disabled":false,"public_key":"ssh-ed25519 AAAA secret-material"}}"#
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    Reply::new(
-        200,
-        format!(r#"{{"ssh_keys":[{keys}],"total_count":{total}}}"#),
-    )
+/// Whether the scripted page's entries are enabled or disabled.
+#[derive(Clone, Copy)]
+enum KeyState {
+    Enabled,
+    Disabled,
 }
 
-/// One page of disabled keys with the given total count.
-fn disabled_page(count: usize, total: u64) -> Reply {
+/// One page of keys in `state` with the given total count.
+fn key_page(state: KeyState, count: usize, total: u64) -> Reply {
+    let (prefix, disabled, material) = match state {
+        KeyState::Enabled => ("key", "false", "ssh-ed25519 AAAA secret-material"),
+        KeyState::Disabled => ("off", "true", "ssh-ed25519 BBBB secret-material"),
+    };
     let keys = (0..count)
         .map(|index| {
             format!(
-                r#"{{"id":"off-{index}","name":"off{index}","disabled":true,"public_key":"ssh-ed25519 BBBB secret-material"}}"#
+                r#"{{"id":"{prefix}-{index}","name":"{prefix}{index}","disabled":{disabled},"public_key":"{material}"}}"#
             )
         })
         .collect::<Vec<_>>()
@@ -57,6 +52,14 @@ async fn status_for(
     .await?;
     let status = result?;
     Ok((status, requests))
+}
+
+/// Extracts the reason from an `Unknown` status, failing on any other state.
+fn unknown_reason(status: ProjectKeyStatus, context: &str) -> Result<String> {
+    match status {
+        ProjectKeyStatus::Unknown { reason } => Ok(reason),
+        other => bail!("{context}, got {other:?}"),
+    }
 }
 
 /// Calls `project_key_status` for the backend fixture's configured project.
@@ -124,7 +127,8 @@ fn assert_iam_listing_request(request: &str, page: u32) -> Result<()> {
 #[rstest]
 #[tokio::test]
 async fn one_enabled_key_is_present(backend_fixture: ScalewayBackend) -> Result<()> {
-    let (status, requests) = status(backend_fixture, vec![enabled_page(1, 1)]).await?;
+    let (status, requests) =
+        status(backend_fixture, vec![key_page(KeyState::Enabled, 1, 1)]).await?;
 
     assert_eq!(status, ProjectKeyStatus::Present { count: 1 });
     assert_iam_listing_request(request_at(&requests, 0)?, 1)?;
@@ -135,7 +139,8 @@ async fn one_enabled_key_is_present(backend_fixture: ScalewayBackend) -> Result<
 #[rstest]
 #[tokio::test]
 async fn disabled_only_keys_are_empty(backend_fixture: ScalewayBackend) -> Result<()> {
-    let (status, requests) = status(backend_fixture, vec![disabled_page(2, 2)]).await?;
+    let (status, requests) =
+        status(backend_fixture, vec![key_page(KeyState::Disabled, 2, 2)]).await?;
 
     assert_eq!(status, ProjectKeyStatus::Empty);
     assert_iam_listing_request(request_at(&requests, 0)?, 1)?;
@@ -163,7 +168,7 @@ async fn two_pages_are_followed_to_the_total(backend_fixture: ScalewayBackend) -
     // The first page is full with disabled keys; the second carries one
     // disabled key and one enabled key, proving pagination continues past a
     // full page of disabled entries.
-    let first = disabled_page(100, 102);
+    let first = key_page(KeyState::Disabled, 100, 102);
     let second = Reply::new(
         200,
         format!(
@@ -224,12 +229,8 @@ async fn a_server_error_is_unknown(backend_fixture: ScalewayBackend) -> Result<(
     )
     .await?;
 
-    match status {
-        ProjectKeyStatus::Unknown { reason } => {
-            assert!(reason.contains("HTTP 500"), "{reason}");
-        }
-        other => bail!("a 500 must be Unknown, got {other:?}"),
-    }
+    let reason = unknown_reason(status, "a 500 must be Unknown")?;
+    assert!(reason.contains("HTTP 500"), "{reason}");
     Ok(())
 }
 
@@ -239,12 +240,8 @@ async fn a_server_error_is_unknown(backend_fixture: ScalewayBackend) -> Result<(
 async fn an_undecodable_body_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
     let (status, _) = status(backend_fixture, vec![Reply::new(200, "this is not JSON")]).await?;
 
-    match status {
-        ProjectKeyStatus::Unknown { reason } => {
-            assert!(reason.contains("decoded"), "{reason}");
-        }
-        other => bail!("an undecodable body must be Unknown, got {other:?}"),
-    }
+    let reason = unknown_reason(status, "an undecodable body must be Unknown")?;
+    assert!(reason.contains("decoded"), "{reason}");
     Ok(())
 }
 
@@ -253,14 +250,10 @@ async fn an_undecodable_body_is_unknown(backend_fixture: ScalewayBackend) -> Res
 #[rstest]
 #[tokio::test]
 async fn a_short_page_before_the_total_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
-    let (status, _) = status(backend_fixture, vec![disabled_page(1, 5)]).await?;
+    let (status, _) = status(backend_fixture, vec![key_page(KeyState::Disabled, 1, 5)]).await?;
 
-    match status {
-        ProjectKeyStatus::Unknown { reason } => {
-            assert!(reason.contains("short page"), "{reason}");
-        }
-        other => bail!("an inconsistent page count must be Unknown, got {other:?}"),
-    }
+    let reason = unknown_reason(status, "an inconsistent page count must be Unknown")?;
+    assert!(reason.contains("short page"), "{reason}");
     Ok(())
 }
 
@@ -269,16 +262,12 @@ async fn a_short_page_before_the_total_is_unknown(backend_fixture: ScalewayBacke
 #[rstest]
 #[tokio::test]
 async fn a_changed_total_across_pages_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
-    let first = disabled_page(100, 101);
-    let second = disabled_page(1, 100);
+    let first = key_page(KeyState::Disabled, 100, 101);
+    let second = key_page(KeyState::Disabled, 1, 100);
     let (status, requests) = status(backend_fixture, vec![first, second]).await?;
 
-    match status {
-        ProjectKeyStatus::Unknown { reason } => {
-            assert!(reason.contains("changed total_count"), "{reason}");
-        }
-        other => bail!("a changed total must be Unknown, got {other:?}"),
-    }
+    let reason = unknown_reason(status, "a changed total must be Unknown")?;
+    assert!(reason.contains("changed total_count"), "{reason}");
     assert_eq!(requests.len(), 2, "both pages must be requested");
     Ok(())
 }
@@ -288,15 +277,14 @@ async fn a_changed_total_across_pages_is_unknown(backend_fixture: ScalewayBacken
 #[rstest]
 #[tokio::test]
 async fn more_keys_than_total_count_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
-    // `disabled_page(2, 1)` has two entries and claims one total.
-    let (status, _) = status(backend_fixture, vec![disabled_page(2, 1)]).await?;
+    // `key_page(KeyState::Disabled, 2, 1)` has two entries and claims one total.
+    let (status, _) = status(backend_fixture, vec![key_page(KeyState::Disabled, 2, 1)]).await?;
 
-    match status {
-        ProjectKeyStatus::Unknown { reason } => {
-            assert!(reason.contains("across pages"), "{reason}");
-        }
-        other => bail!("a collected count above total_count must be Unknown, got {other:?}"),
-    }
+    let reason = unknown_reason(
+        status,
+        "a collected count above total_count must be Unknown",
+    )?;
+    assert!(reason.contains("across pages"), "{reason}");
     Ok(())
 }
 
@@ -305,8 +293,12 @@ async fn more_keys_than_total_count_is_unknown(backend_fixture: ScalewayBackend)
 #[rstest]
 #[tokio::test]
 async fn the_listing_uses_the_requested_project(backend_fixture: ScalewayBackend) -> Result<()> {
-    let (status, requests) =
-        status_for(backend_fixture, "other-project", vec![enabled_page(1, 1)]).await?;
+    let (status, requests) = status_for(
+        backend_fixture,
+        "other-project",
+        vec![key_page(KeyState::Enabled, 1, 1)],
+    )
+    .await?;
 
     assert_eq!(status, ProjectKeyStatus::Present { count: 1 });
     let request = request_at(&requests, 0)?;
@@ -339,11 +331,7 @@ async fn a_transport_failure_is_unknown(mut backend_fixture: ScalewayBackend) ->
     let status = backend_fixture.project_key_status("proj").await;
     closer.await.context("closer task")?;
 
-    match status {
-        ProjectKeyStatus::Unknown { reason } => {
-            assert!(reason.contains("could not be read"), "{reason}");
-        }
-        other => bail!("a transport failure must be Unknown, got {other:?}"),
-    }
+    let reason = unknown_reason(status, "a transport failure must be Unknown")?;
+    assert!(reason.contains("could not be read"), "{reason}");
     Ok(())
 }

@@ -14,6 +14,7 @@ mod remote;
 mod rsh;
 mod rsync;
 mod ssh;
+mod ssh_access;
 mod ssh_home;
 mod streaming;
 mod util;

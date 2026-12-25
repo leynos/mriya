@@ -3,24 +3,82 @@
 //! Kept apart from the arrangement and execution steps so both files stay
 //! within the repository's module-size budget.
 
-use mriya::ssh_access::{SshAccessError, SshAccessRefusal};
+use mriya::{
+    InstanceRequest,
+    ssh_access::{SshAccessError, SshAccessRefusal},
+};
 use rstest_bdd_macros::then;
 
 use super::{
     access_steps::assert_exact_failure,
     bdd_steps::{StepError, assert_failure_contains, context},
-    test_helpers::{RunContextResult, RunFailureKind, RunResult},
+    test_doubles::ScriptedBackend,
+    test_helpers::{RunContextResult, RunFailure, RunFailureKind, RunResult},
 };
 use crate::ssh_access_support::{FORBIDDEN_REASON, KEY_GENERATION_FAILURE, MISSING_IDENTITY_PATH};
 
+/// Borrows `run_context` and returns its recorded failure, if any.
+pub(super) fn recorded_failure(
+    run_context_result: &RunContextResult,
+) -> Result<Option<&RunFailure>, StepError> {
+    let run_context = context(run_context_result)?;
+    Ok(match &run_context.outcome {
+        Some(RunResult::Failure(failure)) => Some(failure),
+        _ => None,
+    })
+}
+
+/// Asserts a counter equals `expected`, reporting `label` on mismatch.
+pub(super) fn assert_count(actual: u32, expected: u32, label: &str) -> Result<(), StepError> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected {expected} {label}, got {actual}"
+        )))
+    }
+}
+
+/// Borrows the scripted backend from `run_context`.
+pub(super) fn backend(
+    run_context_result: &RunContextResult,
+) -> Result<&ScriptedBackend, StepError> {
+    Ok(&context(run_context_result)?.backend)
+}
+
+/// Borrows the created instance request, failing when none was recorded.
+pub(super) fn created_request(
+    run_context_result: &RunContextResult,
+) -> Result<InstanceRequest, StepError> {
+    backend(run_context_result)?
+        .created_request()
+        .ok_or_else(|| StepError::Assertion(String::from("expected a created request")))
+}
+
+/// Asserts the created request's cloud-init user-data satisfies `check`.
+pub(super) fn assert_created_user_data(
+    run_context_result: &RunContextResult,
+    check: impl FnOnce(&str) -> bool,
+    message: &str,
+) -> Result<(), StepError> {
+    let request = created_request(run_context_result)?;
+    let user_data = request
+        .cloud_init_user_data
+        .as_deref()
+        .ok_or_else(|| StepError::Assertion(format!("expected {message}")))?;
+    if check(user_data) {
+        Ok(())
+    } else {
+        Err(StepError::Assertion(format!(
+            "expected {message}, got: {user_data}"
+        )))
+    }
+}
+
 #[then("the run error is an SSH access failure")]
 fn ssh_access_failure(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let Some(RunResult::Failure(failure)) = &run_context.outcome else {
-        return Err(StepError::Assertion(String::from(
-            "expected an SSH access failure",
-        )));
-    };
+    let failure = recorded_failure(run_context_result)?
+        .ok_or_else(|| StepError::Assertion(String::from("expected an SSH access failure")))?;
     if failure.kind == RunFailureKind::SshAccess {
         Ok(())
     } else {
@@ -90,48 +148,35 @@ fn composition_refusal(run_context_result: &RunContextResult) -> Result<(), Step
 
 #[then("no instance is created")]
 fn no_instance_created(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let creates = run_context.backend.instance_creates();
-    if creates == 0 {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected zero instance creates, got {creates}"
-        )))
-    }
+    assert_count(
+        backend(run_context_result)?.instance_creates(),
+        0,
+        "instance creates",
+    )
 }
 
 #[then("the instance is created exactly once")]
 fn instance_created_once(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let creates = run_context.backend.instance_creates();
-    if creates == 1 {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected one instance create, got {creates}"
-        )))
-    }
+    assert_count(
+        backend(run_context_result)?.instance_creates(),
+        1,
+        "instance create",
+    )
 }
 
 #[then("no teardown is attempted")]
 fn no_teardown_attempted(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let destroys = run_context.backend.destroy_calls();
-    if destroys == 0 {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected no destroy calls, got {destroys}"
-        )))
-    }
+    assert_count(
+        backend(run_context_result)?.destroy_calls(),
+        0,
+        "destroy calls",
+    )
 }
 
 #[then("the project key status was queried for the requested project")]
 fn status_queried_for_project(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let expected = run_context.request.project_id.clone();
-    match run_context.backend.status_project() {
+    let expected = context(run_context_result)?.request.project_id.clone();
+    match backend(run_context_result)?.status_project() {
         Some(project) if project == expected => Ok(()),
         other => Err(StepError::Assertion(format!(
             "expected the project key status query to use {expected:?}, got {other:?}"
@@ -141,15 +186,11 @@ fn status_queried_for_project(run_context_result: &RunContextResult) -> Result<(
 
 #[then("the project key status was not queried")]
 fn status_not_queried(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let calls = run_context.backend.status_calls();
-    if calls == 0 {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected zero project key status calls, got {calls}"
-        )))
-    }
+    assert_count(
+        backend(run_context_result)?.status_calls(),
+        0,
+        "project key status calls",
+    )
 }
 
 #[then("the run error contains \"{fragment}\"")]
@@ -162,10 +203,8 @@ fn error_contains(
 
 #[then("the run error does not claim the project has no keys")]
 fn error_does_not_claim_no_keys(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let Some(RunResult::Failure(failure)) = &run_context.outcome else {
-        return Err(StepError::Assertion(String::from("missing failure")));
-    };
+    let failure = recorded_failure(run_context_result)?
+        .ok_or_else(|| StepError::Assertion(String::from("missing failure")))?;
     if failure.message.contains("no project SSH key") {
         Err(StepError::Assertion(format!(
             "an unconfirmed listing must not claim no keys: {}",
@@ -204,22 +243,11 @@ fn key_directory_removed(run_context_result: &RunContextResult) -> Result<(), St
 
 #[then("the created instance request carries the key-installation script")]
 fn created_request_carries_script(run_context_result: &RunContextResult) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let request = run_context
-        .backend
-        .created_request()
-        .ok_or_else(|| StepError::Assertion(String::from("expected a created request")))?;
-    let user_data = request
-        .cloud_init_user_data
-        .as_deref()
-        .ok_or_else(|| StepError::Assertion(String::from("expected key script user-data")))?;
-    if user_data.starts_with("#!/bin/sh\nset -eu\n") {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected the key-installation script, got: {user_data}"
-        )))
-    }
+    assert_created_user_data(
+        run_context_result,
+        |user_data| user_data.starts_with("#!/bin/sh\nset -eu\n"),
+        "the key-installation script",
+    )
 }
 
 /// Returns whether `user_data` is multipart user-data with the key script and
@@ -234,20 +262,9 @@ fn is_composed_multipart(user_data: &str) -> bool {
 fn created_request_carries_multipart(
     run_context_result: &RunContextResult,
 ) -> Result<(), StepError> {
-    let run_context = context(run_context_result)?;
-    let request = run_context
-        .backend
-        .created_request()
-        .ok_or_else(|| StepError::Assertion(String::from("expected a created request")))?;
-    let user_data = request
-        .cloud_init_user_data
-        .as_deref()
-        .ok_or_else(|| StepError::Assertion(String::from("expected composed user-data")))?;
-    if is_composed_multipart(user_data) {
-        Ok(())
-    } else {
-        Err(StepError::Assertion(format!(
-            "expected multipart key script and payload, got: {user_data}"
-        )))
-    }
+    assert_created_user_data(
+        run_context_result,
+        is_composed_multipart,
+        "multipart key script and payload",
+    )
 }

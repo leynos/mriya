@@ -12,12 +12,8 @@ use std::fmt::Write as _;
 
 use ssh_key::getrandom;
 
-use super::SshAccessError;
+use super::{SshAccessError, multipart::MultipartDocument};
 
-/// MIME media type of the combined document.
-const MULTIPART_TYPE: &str = "multipart/mixed";
-/// Media type of the key script part.
-const SHELL_TYPE: &str = "text/x-shellscript";
 /// Media type cloud-init expects for a `#!/bin/...` script payload.
 const SHELL_USER_TYPE: &str = "text/x-shellscript";
 /// Media type cloud-init expects for a `#cloud-config` payload.
@@ -26,14 +22,6 @@ const CLOUD_CONFIG_TYPE: &str = "text/cloud-config";
 const CLOUD_BOOKHOOK_TYPE: &str = "text/cloud-boothook";
 /// Media type cloud-init expects for an `#include` payload.
 const INCLUDE_URL_TYPE: &str = "text/x-include-url";
-/// File name of the key script part.
-///
-/// The name sorts before the user part's name in the `multipart/mixed`
-/// documents cloud-init is documented to process, so the key script runs first
-/// even if a cloud-init version orders parts by filename.
-const KEY_PART_FILENAME: &str = "00-mriya-key.sh";
-/// File name of the user payload part.
-const USER_PART_FILENAME: &str = "01-user-data";
 /// Length in bytes of a generated MIME boundary token.
 const BOUNDARY_RANDOM_BYTES: usize = 24;
 /// Number of boundaries tried before giving up on finding one absent from the
@@ -86,65 +74,88 @@ pub fn compose_user_data(
     key_script: &str,
     user_payload: Option<&str>,
 ) -> Result<String, SshAccessError> {
-    let Some(payload) = user_payload else {
-        return Ok(key_script.to_owned());
+    let script = KeyScript(key_script);
+    let Some(raw_payload) = user_payload else {
+        return Ok(script.as_str().to_owned());
     };
 
-    let Some(user_content_type) = recognized_mime_type(payload) else {
+    let payload = UserPayload(raw_payload);
+    let Some(content_type) = payload.mime_type() else {
         return Err(SshAccessError::UserDataComposition {
-            reason: describe_unsupported_payload(payload),
+            reason: payload.refusal_reason(),
         });
     };
 
-    let boundary = fresh_boundary(payload, key_script)?;
-    Ok(render_multipart(
+    let boundary = fresh_boundary(&payload, &script)?;
+    Ok(MultipartDocument::render(
         &boundary,
-        key_script,
-        (payload, user_content_type),
+        &script,
+        &payload,
+        content_type,
     ))
 }
 
-/// Returns the MIME type for `payload` when it is a single-part document
-/// cloud-init accepts, or `None` when it is not.
-fn recognized_mime_type(payload: &str) -> Option<&'static str> {
-    if payload.starts_with("#!") {
-        return Some(SHELL_USER_TYPE);
-    }
-    RECOGNIZED_PREFIXES
-        .iter()
-        .find_map(|(prefix, content_type)| payload.starts_with(prefix).then_some(*content_type))
+/// The key-installation script that must precede any user payload.
+pub(super) struct KeyScript<'a>(&'a str);
+
+impl<'a> KeyScript<'a> {
+    /// Borrows the script text.
+    pub(super) const fn as_str(&self) -> &'a str { self.0 }
 }
 
-/// Describes why `payload` cannot be wrapped, distinguishing MIME from an
-/// unrecognized prefix so the operator knows what to change.
-///
-/// A manually maintained MIME document fails here because any `ephemeral`
-/// composition attempt expects to build the multipart wrapper itself; adding
-/// the key script alone would leave the same MIME payload that fails the next
-/// attempt. The guidance therefore names the access mode and identity a
-/// manually managed document needs.
-fn describe_unsupported_payload(payload: &str) -> String {
-    if payload.contains("Content-Type: multipart/") || payload.starts_with("Content-Type:") {
-        String::from(
-            "the configured user-data is already a MIME document; to manage it manually, \
-             install the key-installation script as its first part and set \
-             MRIYA_SYNC_SSH_ACCESS=external with a matching local ssh_identity_file",
-        )
-    } else {
-        String::from(
-            "the configured user-data does not start with `#!`, `#cloud-config`, \
-             `#cloud-boothook` or `#include`; set MRIYA_SYNC_SSH_ACCESS=external with a \
-             matching local ssh_identity_file to use it with a manually managed key",
-        )
+/// A user-supplied cloud-init payload.
+pub(super) struct UserPayload<'a>(&'a str);
+
+impl<'a> UserPayload<'a> {
+    /// Borrows the payload text.
+    pub(super) const fn as_str(&self) -> &'a str { self.0 }
+
+    /// Returns the MIME type cloud-init routes to this payload, when a
+    /// recognized single-part prefix is present.
+    fn mime_type(&self) -> Option<&'static str> {
+        let payload = self.0;
+        if payload.starts_with("#!") {
+            return Some(SHELL_USER_TYPE);
+        }
+        RECOGNIZED_PREFIXES
+            .iter()
+            .find_map(|(prefix, content_type)| payload.starts_with(prefix).then_some(*content_type))
+    }
+
+    /// Describes why the payload cannot be wrapped, distinguishing MIME from
+    /// an unrecognized prefix so the operator knows what to change.
+    ///
+    /// A manually maintained MIME document fails here because any `ephemeral`
+    /// composition attempt expects to build the multipart wrapper itself;
+    /// adding the key script alone would leave the same MIME payload that
+    /// fails the next attempt. The guidance therefore names the access mode
+    /// and identity a manually managed document needs.
+    fn refusal_reason(&self) -> String {
+        if self.0.contains("Content-Type: multipart/") || self.0.starts_with("Content-Type:") {
+            String::from(
+                "the configured user-data is already a MIME document; to manage it manually, \
+                 install the key-installation script as its first part and set \
+                 MRIYA_SYNC_SSH_ACCESS=external with a matching local ssh_identity_file",
+            )
+        } else {
+            String::from(
+                "the configured user-data does not start with `#!`, `#cloud-config`, \
+                 `#cloud-boothook` or `#include`; set MRIYA_SYNC_SSH_ACCESS=external with a \
+                 matching local ssh_identity_file to use it with a manually managed key",
+            )
+        }
     }
 }
 
 /// Generates a random MIME boundary that occurs in neither the payload nor the
 /// script.
-fn fresh_boundary(payload: &str, key_script: &str) -> Result<String, SshAccessError> {
+fn fresh_boundary(
+    payload: &UserPayload<'_>,
+    key_script: &KeyScript<'_>,
+) -> Result<String, SshAccessError> {
     for _ in 0..BOUNDARY_ATTEMPTS {
         let boundary = random_boundary()?;
-        if !payload.contains(&boundary) && !key_script.contains(&boundary) {
+        if !payload.as_str().contains(&boundary) && !key_script.as_str().contains(&boundary) {
             return Ok(boundary);
         }
     }
@@ -169,71 +180,16 @@ fn random_boundary() -> Result<String, SshAccessError> {
     Ok(token)
 }
 
-/// Renders the `multipart/mixed` document with the key part first.
-fn render_multipart(boundary: &str, key_script: &str, user_part: (&str, &'static str)) -> String {
-    let mut document = String::new();
-    write!(
-        document,
-        "Content-Type: {MULTIPART_TYPE}; boundary={boundary}\nMIME-Version: 1.0\n\n"
-    )
-    .ok();
-    push_part(
-        &mut document,
-        boundary,
-        &PartSpec {
-            filename: KEY_PART_FILENAME,
-            content_type: SHELL_TYPE,
-        },
-        key_script,
-    );
-    let (payload, user_content_type) = user_part;
-    push_part(
-        &mut document,
-        boundary,
-        &PartSpec {
-            filename: USER_PART_FILENAME,
-            content_type: user_content_type,
-        },
-        payload,
-    );
-    writeln!(document, "--{boundary}--").ok();
-    document
-}
-
-/// The headers one MIME part carries.
-struct PartSpec {
-    /// File name shown in the part's `Content-Type` and `Content-Disposition`.
-    filename: &'static str,
-    /// Media type of the part's body.
-    content_type: &'static str,
-}
-
-/// Appends one MIME part with its headers and body.
-fn push_part(document: &mut String, boundary: &str, spec: &PartSpec, body: &str) {
-    write!(
-        document,
-        "--{boundary}\n\
-         Content-Type: {content_type}; name=\"{filename}\"\n\
-         Content-Transfer-Encoding: 8bit\n\
-         Content-Disposition: attachment; filename=\"{filename}\"\n\n",
-        content_type = spec.content_type,
-        filename = spec.filename,
-    )
-    .ok();
-    document.push_str(body);
-    if !body.ends_with('\n') {
-        document.push('\n');
-    }
-    document.push('\n');
-}
-
 #[cfg(test)]
 mod tests {
     //! Unit tests and property tests for user-data composition.
 
     use proptest::prelude::*;
 
-    use super::*;
+    use super::{
+        super::multipart::{KEY_PART_FILENAME, USER_PART_FILENAME},
+        *,
+    };
 
     /// The key script used by the composition tests.
     const SCRIPT: &str = "#!/bin/sh\nset -eu\necho installed\n";

@@ -119,24 +119,54 @@ fn ssh_option_strings(cfg: SyncConfig) -> Result<Vec<String>, SyncError> {
         .collect())
 }
 
-/// Emits the opt-out flag only when strict host-key checking is disabled.
+/// A boolean SSH option that `common_ssh_options` toggles by configuration.
+#[derive(Clone, Copy, Debug)]
+enum SshOptionToggle {
+    /// `StrictHostKeyChecking=no` follows `ssh_strict_host_key_checking`.
+    StrictHostKeyChecking,
+    /// `IdentitiesOnly=yes` follows `ssh_identities_only`.
+    IdentitiesOnly,
+}
+
+impl SshOptionToggle {
+    /// Applies `enabled` to the matching configuration field.
+    fn apply(self, cfg: &mut SyncConfig, enabled: bool) {
+        match self {
+            Self::StrictHostKeyChecking => cfg.ssh_strict_host_key_checking = enabled,
+            Self::IdentitiesOnly => cfg.ssh_identities_only = enabled,
+        }
+    }
+
+    /// Returns the option name emitted when the toggle is enabled.
+    fn option(self) -> &'static str {
+        match self {
+            Self::StrictHostKeyChecking => "StrictHostKeyChecking=no",
+            Self::IdentitiesOnly => "IdentitiesOnly=yes",
+        }
+    }
+}
+
+/// Emits each toggled option only when its setting is enabled, so the default
+/// argument list is unchanged.
 #[rstest]
-#[case(false, true)]
-#[case(true, false)]
-fn common_ssh_options_toggles_strict_host_key_checking(
+#[case::strict_host_key_checking(SshOptionToggle::StrictHostKeyChecking, false, true)]
+#[case::strict_host_key_checking_on(SshOptionToggle::StrictHostKeyChecking, true, false)]
+#[case::identities_only(SshOptionToggle::IdentitiesOnly, false, false)]
+#[case::identities_only_on(SshOptionToggle::IdentitiesOnly, true, true)]
+fn common_ssh_options_toggles_flags(
     base_config: SyncConfig,
-    #[case] strict: bool,
+    #[case] toggle: SshOptionToggle,
+    #[case] enabled: bool,
     #[case] expect_flag: bool,
 ) {
-    let cfg = SyncConfig {
-        ssh_strict_host_key_checking: strict,
-        ..base_config
-    };
+    let mut cfg = base_config;
+    toggle.apply(&mut cfg, enabled);
     let args = ssh_option_strings(cfg).expect("config should validate");
     assert_eq!(
-        args.contains(&String::from("StrictHostKeyChecking=no")),
+        args.contains(&String::from(toggle.option())),
         expect_flag,
-        "strict={strict} produced unexpected options: {args:?}"
+        "{}={enabled} produced unexpected options: {args:?}",
+        toggle.option()
     );
 }
 
@@ -240,136 +270,5 @@ fn rsync_remote_shell_includes_identities_only_for_an_ephemeral_key(base_config:
             .windows(2)
             .any(|pair| pair.iter().eq(["-i", "/tmp/mriya key/id_ed25519"])),
         "the identity path with a space must stay one token: {decoded:?}"
-    );
-}
-
-/// Ephemeral mode ignores OpenSSH configuration files so a configured
-/// `IdentityFile` cannot compete with the generated key.
-#[rstest]
-fn ephemeral_mode_ignores_openssh_configuration(base_config: SyncConfig) {
-    let cfg = SyncConfig {
-        ssh_identity_file: Some(String::from("/tmp/mriya-ssh-key/id_ed25519")),
-        ssh_identities_only: true,
-        ssh_access: SshAccessMode::Ephemeral,
-        ..base_config
-    };
-    let syncer = Syncer::from_prepared(cfg, ScriptedRunner::new()).expect("prepared config");
-
-    let opts = syncer
-        .common_ssh_options(
-            22,
-            &crate::test_helpers::mock_env(&[("HOME", "/home/tester")]),
-        )
-        .expect("HOME is decodable");
-    let args: Vec<String> = opts
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-
-    assert!(
-        args.windows(2).any(|pair| pair.iter().eq(["-F", "none"])),
-        "ephemeral mode must ignore SSH configuration: {args:?}"
-    );
-    assert!(
-        args.windows(2)
-            .any(|pair| pair.iter().eq(["-o", "IdentitiesOnly=yes"])),
-        "ephemeral mode must enable IdentitiesOnly: {args:?}"
-    );
-    assert!(
-        args.windows(2)
-            .any(|pair| pair.iter().eq(["-i", "/tmp/mriya-ssh-key/id_ed25519"])),
-        "the generated identity must be passed: {args:?}"
-    );
-    assert!(
-        !args.iter().any(|arg| arg == "IdentityFile=none"),
-        "the generated identity must be the only offered identity: {args:?}"
-    );
-}
-
-/// An ephemeral syncer without an identity still refuses default identities.
-#[rstest]
-fn ephemeral_mode_without_identity_disables_default_identities(base_config: SyncConfig) {
-    let cfg = SyncConfig {
-        ssh_identity_file: None,
-        ssh_identities_only: true,
-        ssh_access: SshAccessMode::Ephemeral,
-        ..base_config
-    };
-    let syncer = Syncer::from_prepared(cfg, ScriptedRunner::new()).expect("prepared config");
-
-    let opts = syncer
-        .common_ssh_options(
-            22,
-            &crate::test_helpers::mock_env(&[("HOME", "/home/tester")]),
-        )
-        .expect("HOME is decodable");
-    let args: Vec<String> = opts
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-
-    assert!(
-        args.windows(2).any(|pair| pair.iter().eq(["-F", "none"])),
-        "ephemeral mode must ignore SSH configuration: {args:?}"
-    );
-    assert!(
-        args.windows(2)
-            .any(|pair| pair.iter().eq(["-o", "IdentityFile=none"])),
-        "ephemeral mode must disable default identities: {args:?}"
-    );
-}
-
-/// The rsync remote shell receives the same config-ignoring option as direct
-/// SSH in ephemeral mode.
-#[rstest]
-fn ephemeral_remote_shell_ignores_openssh_configuration(base_config: SyncConfig) {
-    let cfg = SyncConfig {
-        ssh_identity_file: Some(String::from("/tmp/mriya-ssh-key/id_ed25519")),
-        ssh_identities_only: true,
-        ssh_access: SshAccessMode::Ephemeral,
-        ..base_config
-    };
-    let syncer = Syncer::from_prepared(cfg, ScriptedRunner::new()).expect("prepared config");
-    let env = crate::test_helpers::mock_env(&[("HOME", "/home/tester")]);
-    let shell = syncer
-        .build_remote_shell(22, &env)
-        .expect("the injected HOME is decodable");
-    let decoded = decode_remote_shell(&shell).expect("the remote shell should parse");
-
-    assert!(
-        decoded
-            .windows(2)
-            .any(|pair| pair.iter().eq(["-F", "none"])),
-        "rsync transport must ignore SSH configuration: {decoded:?}"
-    );
-}
-
-/// Non-ephemeral modes keep their existing argument list, with no `-F`.
-#[rstest]
-#[case::project_key(SshAccessMode::ProjectKey)]
-#[case::external(SshAccessMode::External)]
-fn non_ephemeral_modes_keep_openssh_configuration(
-    base_config: SyncConfig,
-    #[case] mode: SshAccessMode,
-) {
-    let cfg = SyncConfig {
-        ssh_access: mode,
-        ..base_config
-    };
-    let syncer = Syncer::new(cfg, ScriptedRunner::new()).expect("config should validate");
-    let opts = syncer
-        .common_ssh_options(
-            22,
-            &crate::test_helpers::mock_env(&[("HOME", "/home/tester")]),
-        )
-        .expect("HOME is decodable");
-    let args: Vec<String> = opts
-        .iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect();
-
-    assert!(
-        !args.iter().any(|arg| arg == "-F" || arg == "none"),
-        "non-ephemeral mode must keep OpenSSH configuration: {args:?}"
     );
 }

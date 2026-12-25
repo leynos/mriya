@@ -166,11 +166,11 @@ fn reset_sync_config(run_context_result: RunContextResult) -> Result<RunContextR
     Ok(Ok(run_context))
 }
 
-#[when("I prepare the SSH access with the CLI sequence")]
-fn prepare_cli_sequence(
-    run_context_result: RunContextResult,
-) -> Result<RunContextResult, StepError> {
-    let mut run_context = run_context_result?;
+/// Prepares the scenario's SSH access and applies it to the run request.
+///
+/// Returns `None` after recording an access failure, so the step can finish
+/// without building an orchestrator.
+fn prepare_run_access(run_context: &mut RunContext) -> Option<mriya::ssh_access::PreparedAccess> {
     let prepared = match prepare_cli_access(
         &run_context.sync_config,
         &run_context.identity_home,
@@ -178,8 +178,8 @@ fn prepare_cli_sequence(
     ) {
         Ok(prepared) => prepared,
         Err(error) => {
-            record_access_failure(&mut run_context, &error);
-            return Ok(Ok(run_context));
+            record_access_failure(run_context, &error);
+            return None;
         }
     };
     run_context.ephemeral_key_path = prepared
@@ -189,12 +189,27 @@ fn prepare_cli_sequence(
         prepared
             .close()
             .expect("prepared access cleanup should succeed");
-        record_access_failure(&mut run_context, &error);
-        return Ok(Ok(run_context));
+        record_access_failure(run_context, &error);
+        return None;
     }
+    Some(prepared)
+}
+
+/// Closes `prepared`, surfacing a cleanup failure as a step error.
+fn close_prepared(prepared: mriya::ssh_access::PreparedAccess) -> Result<(), StepError> {
     prepared
         .close()
-        .expect("prepared access cleanup should succeed");
+        .map_err(|error| StepError::Assertion(format!("cleanup failed: {error}")))
+}
+
+#[when("I prepare the SSH access with the CLI sequence")]
+fn prepare_cli_sequence(
+    run_context_result: RunContextResult,
+) -> Result<RunContextResult, StepError> {
+    let mut run_context = run_context_result?;
+    if let Some(prepared) = prepare_run_access(&mut run_context) {
+        close_prepared(prepared)?;
+    }
     Ok(Ok(run_context))
 }
 
@@ -204,27 +219,9 @@ fn orchestrate_prepared(
 ) -> Result<RunContextResult, StepError> {
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let mut run_context = run_context_result?;
-    let prepared = match prepare_cli_access(
-        &run_context.sync_config,
-        &run_context.identity_home,
-        run_context.key_generation_fails,
-    ) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            record_access_failure(&mut run_context, &error);
-            return Ok(Ok(run_context));
-        }
-    };
-    run_context.ephemeral_key_path = prepared
-        .key()
-        .map(|key| key.private_key_path().to_path_buf());
-    if let Err(error) = prepared.apply_run_user_data(&mut run_context.request) {
-        prepared
-            .close()
-            .expect("prepared access cleanup should succeed");
-        record_access_failure(&mut run_context, &error);
+    let Some(prepared) = prepare_run_access(&mut run_context) else {
         return Ok(Ok(run_context));
-    }
+    };
 
     let syncer = Syncer::from_prepared(prepared.config().clone(), run_context.runner.clone())
         .map_err(super::test_helpers::RunTestError::from)
