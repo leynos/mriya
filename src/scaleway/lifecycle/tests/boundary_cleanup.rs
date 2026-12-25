@@ -118,7 +118,7 @@ async fn attachment_failure_cleanup_follows_the_real_patch_status(
 /// `Provider` with `Request:`, and cleanup sends no DELETE because the PATCH
 /// may have committed.
 #[rstest]
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_withheld_attachment_patch_retains_the_server(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
@@ -146,6 +146,9 @@ async fn a_withheld_attachment_patch_retains_the_server(
         backend.clean_up_after_failed_create(failure).await
     });
     stub.wait_for_requests(1).await?;
+    // Pause only after the request is captured so socket work cannot let the
+    // clock auto-advance before the production deadline is armed.
+    tokio::time::pause();
     tokio::time::advance(crate::scaleway::lifecycle::HTTP_TIMEOUT + Duration::from_secs(1)).await;
     let outcome = timeout(Duration::from_secs(2), &mut call)
         .await

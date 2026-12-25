@@ -86,7 +86,7 @@ impl WithheldOperation {
 #[case::block_read(WithheldOperation::BlockRead)]
 #[case::user_data_upload(WithheldOperation::UserDataUpload)]
 #[case::instance_list(WithheldOperation::InstanceList)]
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_withheld_response_times_out_through_the_shared_boundary(
     backend_fixture: ScalewayBackend,
     #[case] operation: WithheldOperation,
@@ -100,8 +100,10 @@ async fn a_withheld_response_times_out_through_the_shared_boundary(
     let mut call = tokio::spawn(async move { operation.run(&call_backend).await });
     stub.wait_for_requests(1).await?;
 
-    // The runtime is paused, so advance virtual time past the request deadline
-    // instead of waiting thirty wall-clock seconds.
+    // Pause only after the stub has received the request, so loopback socket
+    // work cannot let the clock auto-advance before the production deadline
+    // is armed.
+    tokio::time::pause();
     tokio::time::advance(HTTP_TIMEOUT + Duration::from_secs(1)).await;
     let completed = tokio::time::timeout(Duration::from_secs(2), &mut call)
         .await
