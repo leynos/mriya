@@ -27,6 +27,9 @@ pub struct StreamingCommandRunner {
 
 impl StreamingCommandRunner {
     /// Creates a runner with the default capture limit.
+    ///
+    /// # Returns
+    /// A runner retaining [`DEFAULT_CAPTURE_LIMIT`] trailing bytes per stream.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -38,6 +41,12 @@ impl StreamingCommandRunner {
     ///
     /// A limit of `0` retains nothing but still forwards every byte to the
     /// process stream; a limit of `usize::MAX` retains the whole stream.
+    ///
+    /// # Parameters
+    /// - `capture_limit`: maximum trailing bytes retained for each stream.
+    ///
+    /// # Returns
+    /// The runner configured with `capture_limit`.
     #[must_use]
     pub const fn with_capture_limit(mut self, capture_limit: usize) -> Self {
         self.capture_limit = capture_limit;
@@ -85,6 +94,12 @@ pub struct DeadlineCommandRunner {
 
 impl DeadlineCommandRunner {
     /// Creates a runner whose children must finish before `deadline`.
+    ///
+    /// # Parameters
+    /// - `deadline`: absolute time by which every child must finish.
+    ///
+    /// # Returns
+    /// A runner with the deadline and [`DEFAULT_CAPTURE_LIMIT`] per stream.
     #[must_use]
     pub const fn new(deadline: Instant) -> Self {
         Self {
@@ -97,6 +112,12 @@ impl DeadlineCommandRunner {
     ///
     /// A limit of `0` retains nothing but still forwards every byte to the
     /// process stream; a limit of `usize::MAX` retains the whole stream.
+    ///
+    /// # Parameters
+    /// - `capture_limit`: maximum trailing bytes retained for each stream.
+    ///
+    /// # Returns
+    /// The runner configured with `capture_limit`.
     #[must_use]
     pub const fn with_capture_limit(mut self, capture_limit: usize) -> Self {
         self.capture_limit = capture_limit;

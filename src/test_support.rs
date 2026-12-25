@@ -116,6 +116,9 @@ impl ScriptedRunner {
     ///
     /// Consumers that require complete output, such as JSON parsers, use this
     /// to observe how they reject a capture that hit the streaming limit.
+    ///
+    /// # Parameters
+    /// - `stdout`: retained tail of the stream, not the discarded prefix.
     pub fn push_truncated_stdout(&self, stdout: impl Into<String>) {
         self.responses
             .borrow_mut()
@@ -129,6 +132,9 @@ impl ScriptedRunner {
     }
 
     /// Pushes a successful response whose standard error is marked truncated.
+    ///
+    /// # Parameters
+    /// - `stderr`: retained tail of the stream, not the discarded prefix.
     pub fn push_truncated_stderr(&self, stderr: impl Into<String>) {
         self.responses
             .borrow_mut()

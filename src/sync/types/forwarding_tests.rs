@@ -321,4 +321,40 @@ proptest! {
 
         prop_assert_eq!(captured, Ok(expected));
     }
+
+    /// Under any finite limit the forwarded bytes are the whole chunk
+    /// concatenation and the capture is exactly its trailing `limit` bytes.
+    ///
+    /// Non-uniform chunks crossing the limit boundary catch a buffer that
+    /// discards a prefix's worth of a new chunk, discards the newest bytes
+    /// instead of the oldest, or reports truncation for a stream that fits.
+    #[test]
+    fn bounded_capture_retains_exactly_the_trailing_bytes(
+        chunks in prop::collection::vec(
+            prop::collection::vec(any::<char>(), 0..=12_000)
+                .prop_map(|chars| chars.into_iter().collect::<String>()),
+            0..=6,
+        ),
+        limit in 0usize..=64,
+    ) {
+        let expected = chunks.concat();
+        let expected_bytes = expected.as_bytes();
+        let tail_start = expected_bytes.len().saturating_sub(limit);
+        let expected_tail = String::from_utf8_lossy(
+            expected_bytes
+                .get(tail_start..)
+                .unwrap_or(expected_bytes),
+        )
+        .into_owned();
+        let (forwarded, captured) = capture_with_limit(
+            chunks
+                .into_iter()
+                .map(|chunk| ReadStep::Bytes(chunk.into_bytes())),
+            limit,
+        );
+
+        prop_assert_eq!(forwarded, expected_bytes);
+        prop_assert_eq!(captured.text, expected_tail);
+        prop_assert_eq!(captured.truncated, expected_bytes.len() > limit);
+    }
 }

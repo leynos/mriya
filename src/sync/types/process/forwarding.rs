@@ -5,6 +5,7 @@
 //! cannot hold the attempt open indefinitely.
 
 use std::{
+    collections::VecDeque,
     io::{BufReader, Read, Write},
     thread,
     time::{Duration, Instant},
@@ -87,12 +88,14 @@ pub(crate) fn forward_stream<W: Write + Send + 'static>(
 ///
 /// The total number of bytes seen is tracked separately from the retained
 /// bytes, so a stream that exceeds the limit is reported as truncated even
-/// when the retained tail is later overwritten by a shorter chunk.
+/// when the retained tail is later overwritten by a shorter chunk. Retained
+/// bytes live in a deque so discarding the oldest bytes is O(discarded)
+/// rather than shifting a full buffer on every read.
 struct TailBuffer {
     /// Maximum bytes to retain.
     limit: usize,
     /// Retained bytes, oldest first.
-    data: Vec<u8>,
+    data: VecDeque<u8>,
     /// Total bytes seen, saturating at `usize::MAX`.
     total_bytes: usize,
 }
@@ -102,7 +105,7 @@ impl TailBuffer {
     const fn new(limit: usize) -> Self {
         Self {
             limit,
-            data: Vec::new(),
+            data: VecDeque::new(),
             total_bytes: 0,
         }
     }
@@ -116,7 +119,7 @@ impl TailBuffer {
         if chunk.len() >= self.limit {
             let (_, tail) = chunk.split_at(chunk.len().saturating_sub(self.limit));
             self.data.clear();
-            self.data.extend_from_slice(tail);
+            self.data.extend(tail);
             return;
         }
         let overflow = self
@@ -127,14 +130,16 @@ impl TailBuffer {
         if overflow > 0 {
             self.data.drain(..overflow);
         }
-        self.data.extend_from_slice(chunk);
+        self.data.extend(chunk);
     }
 
     /// Returns whether more bytes were seen than the buffer retains.
     const fn truncated(&self) -> bool { self.total_bytes > self.limit }
 
     /// Returns the retained bytes decoded lossily as UTF-8.
-    fn text(&self) -> String { String::from_utf8_lossy(&self.data).into_owned() }
+    fn text(&mut self) -> String {
+        String::from_utf8_lossy(self.data.make_contiguous()).into_owned()
+    }
 }
 
 /// Join a forwarder thread, mapping panics and stream errors to

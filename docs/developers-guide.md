@@ -598,8 +598,23 @@ distinct boundary, and each publishes only what its parent needs:
 - `src/sync/types/destination.rs` owns the destination and output values.
   `SyncDestination` names a remote user, host, port and path, or a local path
   for tests. `RemoteCommandOutput` and `CommandOutput` carry an optional exit
-  code, stdout and stderr; `CommandOutput::is_success` is true only for
-  `Some(0)`, and the conversion to `RemoteCommandOutput` keeps all three fields.
+  code, stdout, stderr and the `stdout_truncated`/`stderr_truncated` flags;
+  `CommandOutput::is_success` is true only for `Some(0)`, and the conversion to
+  `RemoteCommandOutput` keeps all five fields.
+
+  The streaming runners forward every byte to the parent process stream
+  unchanged, but retain only a bounded tail of each stream for the returned
+  output: `DEFAULT_CAPTURE_LIMIT` is 1 MiB per stream, and
+  `StreamingCommandRunner::with_capture_limit` and
+  `DeadlineCommandRunner::with_capture_limit` override it for tests. A
+  truncated capture is the most recent `capture_limit` bytes decoded lossily as
+  UTF-8, so a retained tail cut mid-character can start with `U+FFFD`;
+  `stdout_truncated` or `stderr_truncated` is set whenever bytes were
+  discarded. Consumers that need complete output, such as the Scaleway
+  janitor's JSON list parsing and the benchmark pre-probe parser, must check
+  the flags and reject a truncated capture instead of misreading the tail.
+  `ProcessCommandRunner` remains a complete-capture runner with both flags
+  false.
 
 - `src/sync/types/command.rs` defines the `CommandRunner` port and its
   `run_until(program, args, deadline)` default. The default delegates to `run`
