@@ -70,6 +70,38 @@ fn manifest_path() -> (TempDir, Utf8PathBuf, String) {
     (directory, path, text)
 }
 
+/// Asserts the invocation exited 1 and printed `diagnostic`.
+fn assert_command_failed(captured: &isolated_cli::CliOutput, diagnostic: &str) {
+    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
+    assert!(
+        captured.stderr.contains(diagnostic),
+        "stderr: {}",
+        captured.stderr
+    );
+}
+
+/// Reads the manifest and asserts a failed outcome for `mode`.
+fn assert_failure_manifest(path: &Utf8PathBuf, mode: ManifestMode) -> RunManifest {
+    let manifest = read_manifest(path);
+    assert_eq!(manifest.schema, 1);
+    assert_eq!(manifest.mode, mode);
+    assert_eq!(manifest.outcome.status, RunStatus::Failed);
+    manifest
+}
+
+/// Asserts the manifest outcome message names `fragment`.
+fn assert_outcome_mentions(manifest: &RunManifest, fragment: &str) {
+    assert!(
+        manifest
+            .outcome
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains(fragment)),
+        "outcome: {:?}",
+        manifest.outcome
+    );
+}
+
 #[test]
 fn compare_accepts_valid_arm_syntax_and_records_a_staging_failure() {
     let baseline = TempDir::new().expect("a baseline directory");
@@ -89,16 +121,8 @@ fn compare_accepts_valid_arm_syntax_and_records_a_staging_failure() {
         "ok",
     ]);
 
-    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
-    assert!(
-        captured.stderr.contains("provenance error"),
-        "stderr: {}",
-        captured.stderr
-    );
-    let manifest = read_manifest(&manifest_path);
-    assert_eq!(manifest.schema, 1);
-    assert_eq!(manifest.mode, ManifestMode::Compare);
-    assert_eq!(manifest.outcome.status, RunStatus::Failed);
+    assert_command_failed(&captured, "provenance error");
+    let manifest = assert_failure_manifest(&manifest_path, ManifestMode::Compare);
     assert_eq!(
         manifest.sources.len(),
         1,
@@ -135,16 +159,8 @@ fn compare_rejects_invalid_arm_sets(
 
     let captured = run_compare(&args);
 
-    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
-    assert!(
-        captured.stderr.contains(diagnostic),
-        "stderr: {}",
-        captured.stderr
-    );
-    assert_eq!(
-        read_manifest(&manifest_path).outcome.status,
-        RunStatus::Failed
-    );
+    assert_command_failed(&captured, diagnostic);
+    let _manifest = assert_failure_manifest(&manifest_path, ManifestMode::Compare);
 }
 
 #[test]
@@ -165,16 +181,8 @@ fn compare_rejects_an_option_like_ref() {
         "ok",
     ]);
 
-    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
-    assert!(
-        captured.stderr.contains("the ref must not begin with '-'"),
-        "stderr: {}",
-        captured.stderr
-    );
-    assert_eq!(
-        read_manifest(&manifest_path).outcome.status,
-        RunStatus::Failed
-    );
+    assert_command_failed(&captured, "the ref must not begin with '-'");
+    let _manifest = assert_failure_manifest(&manifest_path, ManifestMode::Compare);
 }
 
 #[test]
@@ -215,12 +223,7 @@ fn compare_reports_a_manifest_write_failure_with_the_command_error() {
         "ok",
     ]);
 
-    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
-    assert!(
-        captured.stderr.contains("arm names must be unique"),
-        "stderr: {}",
-        captured.stderr
-    );
+    assert_command_failed(&captured, "arm names must be unique");
     assert!(
         captured
             .stderr
@@ -250,24 +253,9 @@ fn compare_records_an_invalid_lifetime_as_a_failure_manifest() {
         "ok",
     ]);
 
-    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
-    assert!(
-        captured.stderr.contains("must be between 1 and 1440"),
-        "stderr: {}",
-        captured.stderr
-    );
-    let manifest = read_manifest(&manifest_path);
-    assert_eq!(manifest.mode, ManifestMode::Compare);
-    assert_eq!(manifest.outcome.status, RunStatus::Failed);
-    assert!(
-        manifest
-            .outcome
-            .message
-            .as_deref()
-            .is_some_and(|message| message.contains("must be between 1 and 1440")),
-        "outcome: {:?}",
-        manifest.outcome
-    );
+    assert_command_failed(&captured, "must be between 1 and 1440");
+    let manifest = assert_failure_manifest(&manifest_path, ManifestMode::Compare);
+    assert_outcome_mentions(&manifest, "must be between 1 and 1440");
     assert!(manifest.request.is_none());
 }
 
@@ -285,25 +273,9 @@ fn run_records_a_missing_config_selector_as_a_failure_manifest() {
             .expect("the isolated run should complete"),
     );
 
-    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
-    assert!(
-        captured
-            .stderr
-            .contains("required configuration file not found"),
-        "stderr: {}",
-        captured.stderr
-    );
-    let manifest = read_manifest(&manifest_path);
-    assert_eq!(manifest.outcome.status, RunStatus::Failed);
-    assert!(
-        manifest
-            .outcome
-            .message
-            .as_deref()
-            .is_some_and(|message| message.contains("configuration error")),
-        "outcome: {:?}",
-        manifest.outcome
-    );
+    assert_command_failed(&captured, "required configuration file not found");
+    let manifest = assert_failure_manifest(&manifest_path, ManifestMode::Run);
+    assert_outcome_mentions(&manifest, "configuration error");
     assert!(manifest.request.is_none());
 }
 
@@ -335,26 +307,9 @@ fn compare_records_a_missing_config_selector_as_a_failure_manifest() {
             .expect("the isolated compare should complete"),
     );
 
-    assert_eq!(captured.status_code, 1, "stderr: {}", captured.stderr);
-    assert!(
-        captured
-            .stderr
-            .contains("required configuration file not found"),
-        "stderr: {}",
-        captured.stderr
-    );
-    let manifest = read_manifest(&manifest_path);
-    assert_eq!(manifest.mode, ManifestMode::Compare);
-    assert_eq!(manifest.outcome.status, RunStatus::Failed);
-    assert!(
-        manifest
-            .outcome
-            .message
-            .as_deref()
-            .is_some_and(|message| message.contains("configuration error")),
-        "outcome: {:?}",
-        manifest.outcome
-    );
+    assert_command_failed(&captured, "required configuration file not found");
+    let manifest = assert_failure_manifest(&manifest_path, ManifestMode::Compare);
+    assert_outcome_mentions(&manifest, "configuration error");
     assert!(manifest.request.is_none());
 }
 

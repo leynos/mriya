@@ -15,11 +15,10 @@ use mriya::{
     provenance::{Clock, ClockError, RunIdSource},
 };
 
-use super::CliSeams;
 use crate::{
     CliError,
     cli::{CompareCommand, OrderedArm, RunCommand, RunOverrides},
-    commands::seams::ConfigLoader,
+    commands::{CliSeams, seams::ConfigLoader},
 };
 
 /// A fixed wall clock used by every seam test.

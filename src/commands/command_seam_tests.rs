@@ -6,8 +6,9 @@
 //! lookup fails rather than silently falling back to the process environment.
 
 use camino::Utf8PathBuf;
+use rstest::rstest;
 
-use super::{CliSeams, compare::compare_command_with, run::run_command_with};
+use super::{compare::compare_command_with, run::run_command_with};
 use crate::CliError;
 
 #[path = "command_seam_support.rs"]
@@ -25,134 +26,136 @@ use support::{
     sync_config,
 };
 
-/// Builds seams with the fixed clock, run identifier and loader.
-fn seams(loader: &FixedLoader) -> CliSeams<'_> { seams_with_env(loader, strict_env()) }
-
-#[tokio::test]
-async fn run_setup_failure_uses_injected_clock_and_run_id() {
-    let directory = tempfile::TempDir::new().expect("a temporary directory");
-    let manifest_path = directory.path().join("manifest.json");
-    let manifest_text = manifest_path.to_str().expect("a UTF-8 path").to_owned();
-    let loader = FixedLoader {
-        scaleway: Err("no configuration"),
-        sync: Ok(sync_config()),
-        directory: Ok(Utf8PathBuf::from(".")),
-    };
-
-    let err = run_command_with(
-        run_command(Some(&manifest_text), vec!["echo", "ok"]),
-        &seams(&loader),
-    )
-    .await
-    .expect_err("a configuration failure must surface");
-    assert!(matches!(err, CliError::Config(_)), "{err:?}");
-    let manifest = read_manifest(camino::Utf8Path::new(&manifest_text));
-    assert_eq!(manifest.run_id, "run-fixed");
-    assert_eq!(manifest.created_at, "2026-03-04T05:06:07Z");
-    assert_eq!(
+/// Asserts a setup failure manifest carries the fixed clock and run id, the
+/// failed outcome and the expected message, and optionally the request.
+fn assert_setup_failure_manifest(manifest_path: &camino::Utf8Path, expected: &SetupScenario) {
+    let manifest = read_manifest(manifest_path);
+    let timestamps = (
+        manifest.created_at.as_str(),
         manifest.finished_at.as_deref(),
-        Some("2026-03-04T05:06:07Z")
     );
-    assert_eq!(manifest.outcome.status, mriya::RunStatus::Failed);
+    let outcome = manifest.outcome;
     assert_eq!(
-        manifest.outcome.message.as_deref(),
-        Some("configuration error")
+        manifest.run_id, "run-fixed",
+        "the run id must come from the injected source"
     );
-    assert!(manifest.request.is_none());
-}
-
-#[tokio::test]
-async fn run_sync_config_failure_records_the_built_request() {
-    let directory = tempfile::TempDir::new().expect("a temporary directory");
-    let manifest_path = directory.path().join("manifest.json");
-    let manifest_text = manifest_path.to_str().expect("a UTF-8 path").to_owned();
-    let loader = FixedLoader {
-        scaleway: Ok(scaleway_config()),
-        sync: Err("no sync configuration"),
-        directory: Ok(Utf8PathBuf::from(".")),
-    };
-    let seams = seams_with_env(&loader, request_env());
-
-    let err = run_command_with(
-        run_command(Some(&manifest_text), vec!["echo", "ok"]),
-        &seams,
-    )
-    .await
-    .expect_err("a sync configuration failure must surface");
-    assert!(matches!(err, CliError::Config(_)), "{err:?}");
-    let manifest = read_manifest(camino::Utf8Path::new(&manifest_text));
-    assert_eq!(manifest.run_id, "run-fixed");
-    assert!(
+    assert_eq!(
+        timestamps,
+        ("2026-03-04T05:06:07Z", Some("2026-03-04T05:06:07Z")),
+        "timestamps must come from the injected clock"
+    );
+    assert_eq!(
         manifest.request.is_some(),
-        "the request must be recorded before sync setup fails"
+        expected.has_request,
+        "request recording depends on how far setup reached"
     );
-    assert_eq!(manifest.outcome.status, mriya::RunStatus::Failed);
-    assert_eq!(
-        manifest.outcome.message.as_deref(),
-        Some("configuration error")
-    );
+    assert_eq!(outcome.status, mriya::RunStatus::Failed);
+    assert_eq!(outcome.message.as_deref(), Some(expected.message));
 }
 
-#[tokio::test]
-async fn compare_setup_failure_uses_injected_clock_and_run_id() {
+/// Runs either command workflow against seams whose loader answers with one
+/// failure, returning the manifest path and the error it produced.
+async fn run_and_expect_setup_failure(
+    scenario: &SetupScenario,
+) -> (tempfile::TempDir, String, CliError) {
     let directory = tempfile::TempDir::new().expect("a temporary directory");
     let manifest_path = directory.path().join("manifest.json");
     let manifest_text = manifest_path.to_str().expect("a UTF-8 path").to_owned();
     let loader = FixedLoader {
-        scaleway: Err("no configuration"),
-        sync: Ok(sync_config()),
+        scaleway: if scenario.scaleway_fails {
+            Err(scenario.failure)
+        } else {
+            Ok(scaleway_config())
+        },
+        sync: if scenario.scaleway_fails {
+            Ok(sync_config())
+        } else {
+            Err(scenario.failure)
+        },
         directory: Ok(Utf8PathBuf::from(".")),
     };
-
-    let err = compare_command_with(
-        compare_command(&manifest_text, vec!["echo", "ok"]),
-        &seams(&loader),
-    )
-    .await
-    .expect_err("a configuration failure must surface");
-    assert!(matches!(err, CliError::Config(_)), "{err:?}");
-    let manifest = read_manifest(camino::Utf8Path::new(&manifest_text));
-    assert_eq!(manifest.run_id, "run-fixed");
-    assert_eq!(manifest.created_at, "2026-03-04T05:06:07Z");
-    assert_eq!(
-        manifest.finished_at.as_deref(),
-        Some("2026-03-04T05:06:07Z")
-    );
-    assert_eq!(manifest.outcome.status, mriya::RunStatus::Failed);
-    assert_eq!(
-        manifest.outcome.message.as_deref(),
-        Some("configuration error")
-    );
-    assert!(manifest.request.is_none());
+    let env = if scenario.scaleway_fails {
+        strict_env()
+    } else {
+        request_env()
+    };
+    let seams = seams_with_env(&loader, env);
+    let err = match scenario.command {
+        SetupCommand::Run => {
+            let command = run_command(Some(&manifest_text), vec!["echo", "ok"]);
+            run_command_with(command, &seams)
+                .await
+                .expect_err("a setup failure must surface")
+        }
+        SetupCommand::Compare => {
+            let command = compare_command(&manifest_text, vec!["echo", "ok"]);
+            compare_command_with(command, &seams)
+                .await
+                .expect_err("a setup failure must surface")
+        }
+    };
+    (directory, manifest_text, err)
 }
 
-#[tokio::test]
-async fn compare_sync_config_failure_records_the_built_request() {
-    let directory = tempfile::TempDir::new().expect("a temporary directory");
-    let manifest_path = directory.path().join("manifest.json");
-    let manifest_text = manifest_path.to_str().expect("a UTF-8 path").to_owned();
-    let loader = FixedLoader {
-        scaleway: Ok(scaleway_config()),
-        sync: Err("no sync configuration"),
-        directory: Ok(Utf8PathBuf::from(".")),
-    };
-    let seams = seams_with_env(&loader, request_env());
+/// Which command workflow a scenario exercises.
+#[derive(Clone, Copy, Debug)]
+enum SetupCommand {
+    Run,
+    Compare,
+}
 
-    let err = compare_command_with(compare_command(&manifest_text, vec!["echo", "ok"]), &seams)
-        .await
-        .expect_err("a sync configuration failure must surface");
+/// One setup-failure scenario and the manifest it must leave behind.
+#[derive(Clone, Copy, Debug)]
+struct SetupScenario {
+    /// Which command workflow runs.
+    command: SetupCommand,
+    /// Loader message for the failing configuration source.
+    failure: &'static str,
+    /// Whether the Scaleway configuration (rather than sync) fails.
+    scaleway_fails: bool,
+    /// Expected manifest outcome message.
+    message: &'static str,
+    /// Whether the built request must be recorded before the failure.
+    has_request: bool,
+}
+
+#[rstest]
+#[case::run_config(SetupScenario {
+    command: SetupCommand::Run,
+    failure: "no configuration",
+    scaleway_fails: true,
+    message: "configuration error",
+    has_request: false,
+})]
+#[case::compare_config(SetupScenario {
+    command: SetupCommand::Compare,
+    failure: "no configuration",
+    scaleway_fails: true,
+    message: "configuration error",
+    has_request: false,
+})]
+#[case::run_sync(SetupScenario {
+    command: SetupCommand::Run,
+    failure: "no sync configuration",
+    scaleway_fails: false,
+    message: "configuration error",
+    has_request: true,
+})]
+#[case::compare_sync(SetupScenario {
+    command: SetupCommand::Compare,
+    failure: "no sync configuration",
+    scaleway_fails: false,
+    message: "configuration error",
+    has_request: true,
+})]
+#[tokio::test]
+async fn setup_failures_record_a_manifest_with_injected_clock_and_run_id(
+    #[case] scenario: SetupScenario,
+) {
+    let (_directory, manifest_path, err) = run_and_expect_setup_failure(&scenario).await;
+
     assert!(matches!(err, CliError::Config(_)), "{err:?}");
-    let manifest = read_manifest(camino::Utf8Path::new(&manifest_text));
-    assert_eq!(manifest.run_id, "run-fixed");
-    assert!(
-        manifest.request.is_some(),
-        "the request must be recorded before sync setup fails"
-    );
-    assert_eq!(manifest.outcome.status, mriya::RunStatus::Failed);
-    assert_eq!(
-        manifest.outcome.message.as_deref(),
-        Some("configuration error")
-    );
+    assert_setup_failure_manifest(camino::Utf8Path::new(&manifest_path), &scenario);
 }
 
 #[tokio::test]
