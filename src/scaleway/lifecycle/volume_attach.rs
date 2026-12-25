@@ -146,8 +146,8 @@ impl ScalewayBackend {
     /// Attaches a volume to a stopped instance.
     ///
     /// The volume must be in the same zone as the instance. The attachment
-    /// uses a direct HTTP PATCH call since the `scaleway-rs` crate does not
-    /// expose volume management in its instance builder.
+    /// uses the shared lifecycle HTTP boundary so the configured base, timeout
+    /// and provider error detail apply here too.
     ///
     /// # Errors
     ///

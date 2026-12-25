@@ -702,15 +702,17 @@ create request and the returned handle leaves a server that it cannot destroy.
 See
 [Cleanup: what is and is not verified](#cleanup-what-is-and-is-not-verified).
 
-Each API request to read or list instances, create a server or volume, power an
-instance on, attach or detach a volume, or delete an instance has a 30-second
+Every Scaleway API request — including product-catalogue and image lookup,
+instance reads and lists, server or volume creation, cloud-init user-data
+upload, power-on, volume attach or detach, and deletion — has a 30-second
 timeout. That includes the instance read `mriya init` performs before it
 detaches the volume, so a hung provider cannot leave the command waiting
 indefinitely. If a request times out, Mriya reports a provider error; check
 connectivity to the Scaleway API and the instance's actual state before
 retrying, as the request may have reached Scaleway even though its response did
-not arrive. Image lookup is the exception: it goes through the Scaleway SDK,
-which applies no such bound.
+not arrive. A rejected provider response includes the HTTP status and the
+response body when it is readable, or an explicit unreadable-body detail when
+it is not.
 
 The 300-second public-IP deadline, the 300-second TCP readiness deadline and
 the 600-second cloud-init deadline are polling settings, not guarantees about

@@ -231,8 +231,8 @@ pub enum ScalewayBackendError {
     /// create returning this variant may still have allocated a resource.
     #[error("provider error: {message}")]
     Provider {
-        /// Provider error detail, whether produced by a direct HTTP call or
-        /// another provider boundary.
+        /// Provider error detail, whether produced by the lifecycle HTTP
+        /// boundary or another provider boundary.
         message: String,
     },
     /// The provider answered and rejected the request.

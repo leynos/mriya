@@ -234,24 +234,25 @@ terminal outcome with a small model. Histories cover instance states, both IPv4
 and IPv6 addresses, invalid or missing addresses, absence, provider errors, and
 different observation orderings. This is sampled coverage, not a formal proof.
 
-The private `instance_api_base` field defaults to Scaleway's official Instance
-API. Tests replace it with a loopback HTTP script; every Instance API path the
-backend formats itself uses it: the single-instance `GET`, the paginated list
-and snapshot `GET`, instance `DELETE`, the lifecycle action `POST` used for
-power-on and the rollback's power-off, server `POST` during creation, the
-user-data `PATCH` to `user_data/cloud-init`, the volume `POST`, and the
-attachment `PATCH` that both attach and detach send. The rollback's
-stopped-state polling reuses the paginated list `GET`, so it reaches the same
-stub. Those tests exercise the backend's `create`, `wait_for_ready`, `destroy`,
-and volume paths through the local minimal response model rather than the SDK's
-full server response type: the model requires only the fields the lifecycle
-reads, keeps volume entries as raw JSON until one is selected, and tolerates a
-missing volume `name` or a null size. They also cover the authentication
-header, query parameters, pagination, and provider error handling. A loopback
-SSH listener covers readiness through the SSH check. The shared HTTP client
-applies a 30-second per-request timeout to these calls; the SDK's own helpers
-apply none, so a detachment read that stays on the SDK could wait indefinitely.
-The base URL is an internal test seam, not a user configuration option.
+The private `instance_api_base` and `block_api_base` fields default to
+Scaleway's official Instance and Block Storage APIs. Tests replace both with a
+loopback HTTP script; every lifecycle request goes through the shared boundary
+in `src/scaleway/lifecycle/http.rs`: the single-instance `GET`, the paginated
+list and snapshot `GET`, instance `DELETE`, the lifecycle action `POST` used
+for power-on and the rollback's power-off, server `POST` during creation, the
+user-data `PATCH` to `user_data/cloud-init`, the volume `POST`, the attachment
+`PATCH` that both attach and detach send, the Block Storage volume `GET`,
+image-page and product-catalogue `GET`s, and the `GET` used by detachment. The
+rollback's stopped-state polling reuses the paginated list `GET`, so it reaches
+the same stub. Those tests exercise the backend's `create`, `wait_for_ready`,
+`destroy`, and volume paths through local minimal response models: the models
+require only the fields the lifecycle reads, keep volume entries as raw JSON
+until one is selected, and tolerate a missing volume `name` or a null size.
+They also cover the authentication header, query parameters, pagination, and
+provider error handling. A loopback SSH listener covers readiness through the
+SSH check. Every request carries a 30-second per-request timeout, including
+image and catalogue lookups, and `scaleway-rs` has been removed. The base URLs
+are an internal test seam, not user configuration options.
 
 Configured user-data is uploaded after creation and before cache attachment and
 power-on. A rejected upload on a create response that is already `stopped`
@@ -485,9 +486,10 @@ distinct boundary, and each publishes only what its parent needs:
 
 - `src/scaleway/lifecycle/user_data.rs` owns the separate cloud-init upload.
   It sends the caller's payload verbatim with `Content-Type: text/plain` to the
-  v1 `user_data/cloud-init` endpoint, accepts any 2xx without reading the body,
-  maps a non-2xx response to `UserDataFailed` with the instance and response
-  text, and maps a transport failure to `Provider`. Keeping the upload out of
+  v1 `user_data/cloud-init` endpoint through the shared HTTP boundary, accepts
+  any 2xx without reading the body, maps a non-2xx response to `UserDataFailed`
+  with the instance, HTTP status and response body or unreadable-body detail,
+  and maps a transport failure to `Provider`. Keeping the upload out of
   `create.rs` is what lets the create body stay free of the keys the provider
   rejects.
 

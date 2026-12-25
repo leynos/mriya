@@ -1,10 +1,10 @@
 //! Paged image-list fetches for one image source.
 //!
-//! The Instances API paginates its image list, so treating one SDK response
-//! as the whole catalogue can miss a compatible image. This module follows
-//! the list to its own end marker: an empty page. It is separate from
-//! `image.rs` so the selection rules and the transport stay independently
-//! readable and each file stays inside the module budget.
+//! The Instances API paginates its image list, so treating one response as
+//! the whole catalogue can miss a compatible image. This module follows the
+//! list to its own end marker: an empty page. It is separate from `image.rs`
+//! so the selection rules and the transport stay independently readable and
+//! each file stays inside the module budget.
 
 use std::future::Future;
 
@@ -26,8 +26,8 @@ const IMAGE_PAGE_SIZE: u32 = 100;
 /// Fetches every page a source returns, stopping at the first empty page.
 ///
 /// The API's own end marker is an empty page, so this never needs a total
-/// count, which the pinned SDK does not expose. One request beyond the last
-/// page is the cost of not trusting a total that may change mid-read.
+/// count. One request beyond the last page is the cost of not trusting a
+/// total that may change mid-read.
 pub(super) async fn collect_image_pages<Build, Fut>(
     build_page: Build,
 ) -> Result<Vec<Image>, ScalewayBackendError>

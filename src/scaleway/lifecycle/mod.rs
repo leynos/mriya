@@ -30,7 +30,7 @@ pub(super) use wait::ShutdownOutcome;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
 
-/// Per-request timeout for direct HTTP calls to the Instances API.
+/// Per-request timeout for every Scaleway lifecycle HTTP request.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Production base URL for the Instances API, used as the default for
 /// `ScalewayBackend::instance_api_base`.
