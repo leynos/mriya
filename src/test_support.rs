@@ -98,6 +98,8 @@ impl ScriptedRunner {
                 code,
                 stdout: stdout.into(),
                 stderr: stderr.into(),
+                stdout_truncated: false,
+                stderr_truncated: false,
             }));
     }
 
@@ -110,6 +112,35 @@ impl ScriptedRunner {
         self.responses.borrow_mut().push_back(Err(error));
     }
 
+    /// Pushes a successful response whose standard output is marked truncated.
+    ///
+    /// Consumers that require complete output, such as JSON parsers, use this
+    /// to observe how they reject a capture that hit the streaming limit.
+    pub fn push_truncated_stdout(&self, stdout: impl Into<String>) {
+        self.responses
+            .borrow_mut()
+            .push_back(Ok(crate::sync::CommandOutput {
+                code: Some(0),
+                stdout: stdout.into(),
+                stderr: String::new(),
+                stdout_truncated: true,
+                stderr_truncated: false,
+            }));
+    }
+
+    /// Pushes a successful response whose standard error is marked truncated.
+    pub fn push_truncated_stderr(&self, stderr: impl Into<String>) {
+        self.responses
+            .borrow_mut()
+            .push_back(Ok(crate::sync::CommandOutput {
+                code: Some(0),
+                stdout: String::new(),
+                stderr: stderr.into(),
+                stdout_truncated: false,
+                stderr_truncated: true,
+            }));
+    }
+
     /// Pushes a specific exit code ahead of every response already queued.
     pub fn push_front_exit_code(&self, code: i32) {
         self.responses
@@ -118,6 +149,8 @@ impl ScriptedRunner {
                 code: Some(code),
                 stdout: String::new(),
                 stderr: String::new(),
+                stdout_truncated: false,
+                stderr_truncated: false,
             }));
     }
 

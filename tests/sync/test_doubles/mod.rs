@@ -67,6 +67,8 @@ impl CommandRunner for LocalCopyRunner {
             code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         })
     }
 }

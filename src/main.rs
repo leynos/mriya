@@ -186,7 +186,7 @@ async fn run_command(args: RunCommand) -> Result<i32, CliError> {
 
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let syncer = Syncer::new(sync_config, StreamingCommandRunner)
+    let syncer = Syncer::new(sync_config, StreamingCommandRunner::default())
         .map_err(|err| CliError::Sync(err.to_string()))?;
 
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
@@ -223,7 +223,7 @@ async fn init_command(args: InitCommand) -> Result<i32, CliError> {
 
     let backend = ScalewayBackend::new(scaleway_config.clone())
         .map_err(|err| CliError::Backend(err.to_string()))?;
-    let syncer = Syncer::new(sync_config, StreamingCommandRunner)
+    let syncer = Syncer::new(sync_config, StreamingCommandRunner::default())
         .map_err(|err| CliError::Sync(err.to_string()))?;
 
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;

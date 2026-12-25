@@ -5,7 +5,7 @@
 //! that is too narrow leaves the hang it existed to remove. These tests pin the
 //! narrow entry directly: they compile every `exclude_re` with the `regex`
 //! crate, locate the end-of-file exclusion for `forward_stream` in
-//! `src/sync/types/mod.rs`, and probe it with the observed mutant name and
+//! `src/sync/types/process/forwarding.rs`, and probe it with the observed mutant name and
 //! with names that must not match.
 //!
 //! The probes are a model of cargo-mutants' selection, not the tool itself. A
@@ -24,7 +24,7 @@ const CONFIG: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/.cargo/m
 const FORWARD_STREAM: &str = "forward_stream";
 
 /// The file that defines it, as cargo-mutants names it in a mutant name.
-const TYPES_FILE: &str = "src/sync/types/mod.rs";
+const FORWARDING_FILE: &str = "src/sync/types/process/forwarding.rs";
 
 /// The operator replacement the exclusion exists for.
 const EOF_REPLACEMENT: &str = "replace == with != in forward_stream";
@@ -35,7 +35,7 @@ const EOF_REPLACEMENT: &str = "replace == with != in forward_stream";
 /// move whenever anything above the check changes. The exclusion must survive
 /// that, or the next unrelated edit silently restores the hang.
 const SAME_MUTANT_ELSEWHERE: &str =
-    "src/sync/types/mod.rs:412:33: replace == with != in forward_stream";
+    "src/sync/types/process/forwarding.rs:64:17: replace == with != in forward_stream";
 
 /// The single exclusion that must match `SAME_MUTANT_ELSEWHERE`, found by its
 /// effect rather than by its text so a rewrite cannot satisfy it by name alone.
@@ -106,9 +106,9 @@ fn every_exclusion_compiles() -> Result<(), String> {
 
 /// The entry exists, tolerates a moved check, and matches the mutant exactly.
 #[rstest::rstest]
-#[case::observed_name(format!("{TYPES_FILE}:125:21: {EOF_REPLACEMENT}"))]
-#[case::another_line(format!("{TYPES_FILE}:60:21: {EOF_REPLACEMENT}"))]
-#[case::another_column(format!("{TYPES_FILE}:125:9: {EOF_REPLACEMENT}"))]
+#[case::observed_name(format!("{FORWARDING_FILE}:125:21: {EOF_REPLACEMENT}"))]
+#[case::another_line(format!("{FORWARDING_FILE}:60:21: {EOF_REPLACEMENT}"))]
+#[case::another_column(format!("{FORWARDING_FILE}:125:9: {EOF_REPLACEMENT}"))]
 #[case::same_mutant_elsewhere(SAME_MUTANT_ELSEWHERE.to_owned())]
 fn the_exclusion_matches_the_end_of_file_mutant(#[case] name: String) -> Result<(), String> {
     let exclusion = eof_exclusion()?;
@@ -131,10 +131,10 @@ fn the_exclusion_matches_the_end_of_file_mutant(#[case] name: String) -> Result<
 /// silently stop reporting a survivor.
 #[rstest::rstest]
 #[case::other_operator_in_forward_stream(format!(
-    "{TYPES_FILE}:125:21: replace < with <= in {FORWARD_STREAM}"
+    "{FORWARDING_FILE}:125:21: replace < with <= in {FORWARD_STREAM}"
 ))]
 #[case::function_body_replacement(format!(
-    "{TYPES_FILE}:106:5: replace {FORWARD_STREAM} -> thread::JoinHandle<Result<String, SyncError>> with JoinHandle::new()"
+    "{FORWARDING_FILE}:106:5: replace {FORWARD_STREAM} -> thread::JoinHandle<Result<String, SyncError>> with JoinHandle::new()"
 ))]
 #[case::same_operator_in_another_function(String::from(
     "src/scaleway/mod.rs:69:38: replace == with != in ScalewayBackend::is_instance_type_error"
@@ -143,11 +143,14 @@ fn the_exclusion_matches_the_end_of_file_mutant(#[case] name: String) -> Result<
 #[case::same_text_in_the_old_file_location(format!(
     "src/sync/types.rs:125:21: {EOF_REPLACEMENT}"
 ))]
+#[case::same_text_in_the_previous_file_location(format!(
+    "src/sync/types/mod.rs:125:21: {EOF_REPLACEMENT}"
+))]
 #[case::same_text_with_a_longer_function_name(format!(
-    "{TYPES_FILE}:125:21: {EOF_REPLACEMENT}_extra"
+    "{FORWARDING_FILE}:125:21: {EOF_REPLACEMENT}_extra"
 ))]
 #[case::same_text_with_a_prefix(format!(
-    "prefix {TYPES_FILE}:125:21: {EOF_REPLACEMENT}"
+    "prefix {FORWARDING_FILE}:125:21: {EOF_REPLACEMENT}"
 ))]
 fn the_exclusion_reaches_nothing_else(#[case] name: String) -> Result<(), String> {
     let exclusion = eof_exclusion()?;

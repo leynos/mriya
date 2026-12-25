@@ -39,6 +39,7 @@ pub use ssh::BoundedRemoteCommand;
 pub use types::{
     CommandOutput,
     CommandRunner,
+    DEFAULT_CAPTURE_LIMIT,
     DeadlineCommandRunner,
     ProcessCommandRunner,
     RemoteCommandOutput,

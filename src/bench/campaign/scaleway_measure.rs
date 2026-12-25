@@ -210,11 +210,10 @@ impl PreparedAttempt {
     ) -> Result<Measurement, super::ports::AttemptFailure> {
         // The run completed and its teardown was verified, so a later failure
         // leaves nothing behind and is reported without resource identifiers.
-        let probe_stdout = attempt_output.pre_stdout.ok_or_else(|| {
-            super::ports::AttemptFailure::without_resources(
-                "the pre-workload probe produced no output",
-            )
-        })?;
+        let probe_stdout = probe_stdout_for_measurement(
+            attempt_output.pre_stdout,
+            attempt_output.pre_stdout_truncated,
+        )?;
         super::partial::verify_tree(
             super::partial::PartialInputs {
                 campaign_id: seams.campaign_id,
@@ -250,6 +249,29 @@ impl PreparedAttempt {
     }
 }
 
+/// Returns the pre-workload probe output, rejecting a capture that cannot be
+/// parsed as a complete probe.
+///
+/// The probe parser requires every expected `key=value` line, so a truncated
+/// capture is a tail rather than a probe report. Rejecting it explicitly keeps
+/// the failure a clear capture-limit reason instead of a misleading missing-key
+/// parse error. The run's teardown was already verified, so the failure names
+/// no resources.
+fn probe_stdout_for_measurement(
+    probe_stdout: Option<String>,
+    truncated: bool,
+) -> Result<String, super::ports::AttemptFailure> {
+    if truncated {
+        return Err(super::ports::AttemptFailure::without_resources(
+            "the pre-workload probe output exceeded the capture limit and was truncated, so the \
+             probe report could not be read",
+        ));
+    }
+    probe_stdout.ok_or_else(|| {
+        super::ports::AttemptFailure::without_resources("the pre-workload probe produced no output")
+    })
+}
+
 /// Returns the absolute deadline an attempt must finish its work by.
 pub(crate) fn attempt_deadline(
     started: Instant,
@@ -270,3 +292,7 @@ pub(crate) struct SharedObserver(pub(crate) Arc<RecordingObserver>);
 impl RunObserver for SharedObserver {
     fn observe(&self, observation: Observation<'_>) { self.0.observe(observation); }
 }
+
+#[cfg(test)]
+#[path = "scaleway_measure_tests.rs"]
+mod tests;

@@ -13,25 +13,44 @@ use std::{
 use super::{DEADLINE_POLL_INTERVAL, completed_in_time};
 use crate::sync::SyncError;
 
-/// Spawns a thread that copies `reader` to this process's stderr (or stdout)
-/// as it arrives while also capturing it.
+/// The retained tail of one forwarded stream.
 ///
-/// The thread returns the captured text, decoded lossily as UTF-8, or a
+/// `text` is decoded from the retained bytes only. When `truncated` is true,
+/// the first retained byte may be in the middle of a UTF-8 character, so
+/// `text` can start with the replacement character `U+FFFD`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CaptureOutcome {
+    /// Retained stream tail, decoded lossily as UTF-8.
+    pub(crate) text: String,
+    /// Whether any bytes were discarded from the start of the capture.
+    pub(crate) truncated: bool,
+}
+
+/// Spawns a thread that copies `reader` to `writer` as it arrives while also
+/// retaining at most `capture_limit` trailing bytes.
+///
+/// Every chunk is written and flushed to `writer` unchanged. The capture keeps
+/// the most recent `capture_limit` bytes, so memory use is bounded while the
+/// full stream still reaches `writer`. A limit of `usize::MAX` retains the
+/// whole stream and never reports truncation.
+///
+/// The thread returns the retained capture, decoded lossily as UTF-8, or a
 /// `Spawn` error naming `program` when reading or writing fails.
 ///
-/// The process stream's lock is taken per chunk, never across a blocking read.
-/// Holding stdout and stderr locks for the whole forwarder lets two concurrent
-/// bounded calls deadlock: each can hold one stream while waiting for the
-/// other, and the waiting children then block on full pipes.
-pub(crate) fn forward_stream(
+/// The production writer locks the process stream per call, never across a
+/// blocking read. Holding stdout and stderr locks for the whole forwarder lets
+/// two concurrent bounded calls deadlock: each can hold one stream while
+/// waiting for the other, and the waiting children then block on full pipes.
+pub(crate) fn forward_stream<W: Write + Send + 'static>(
     reader: impl Read + Send + 'static,
-    is_stderr: bool,
+    mut writer: W,
     program: &str,
-) -> thread::JoinHandle<Result<String, SyncError>> {
+    capture_limit: usize,
+) -> thread::JoinHandle<Result<CaptureOutcome, SyncError>> {
     let program_name = program.to_owned();
     thread::spawn(move || {
         let mut buffer = [0_u8; 8192];
-        let mut captured = Vec::new();
+        let mut captured = TailBuffer::new(capture_limit);
         let mut buffered_reader = BufReader::new(reader);
 
         loop {
@@ -47,31 +66,75 @@ pub(crate) fn forward_stream(
             }
 
             let (chunk, _) = buffer.split_at(read);
-            write_chunk(chunk, is_stderr, &program_name)?;
-            captured.extend_from_slice(chunk);
+            writer
+                .write_all(chunk)
+                .and_then(|()| writer.flush())
+                .map_err(|err| SyncError::Spawn {
+                    program: program_name.clone(),
+                    message: err.to_string(),
+                })?;
+            captured.push(chunk);
         }
 
-        Ok(String::from_utf8_lossy(&captured).into_owned())
+        Ok(CaptureOutcome {
+            text: captured.text(),
+            truncated: captured.truncated(),
+        })
     })
 }
 
-/// Writes and flushes one chunk to the selected process stream.
+/// A bounded buffer that retains the most recent bytes of a stream.
 ///
-/// The lock lives only for this call, so the forwarder never holds a stream
-/// lock while waiting for the next read.
-fn write_chunk(chunk: &[u8], is_stderr: bool, program: &str) -> Result<(), SyncError> {
-    let result = if is_stderr {
-        let mut stream = std::io::stderr().lock();
-        stream.write_all(chunk).and_then(|()| stream.flush())
-    } else {
-        let mut stream = std::io::stdout().lock();
-        stream.write_all(chunk).and_then(|()| stream.flush())
-    };
+/// The total number of bytes seen is tracked separately from the retained
+/// bytes, so a stream that exceeds the limit is reported as truncated even
+/// when the retained tail is later overwritten by a shorter chunk.
+struct TailBuffer {
+    /// Maximum bytes to retain.
+    limit: usize,
+    /// Retained bytes, oldest first.
+    data: Vec<u8>,
+    /// Total bytes seen, saturating at `usize::MAX`.
+    total_bytes: usize,
+}
 
-    result.map_err(|err| SyncError::Spawn {
-        program: program.to_owned(),
-        message: err.to_string(),
-    })
+impl TailBuffer {
+    /// Creates an empty buffer retaining at most `limit` bytes.
+    const fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            data: Vec::new(),
+            total_bytes: 0,
+        }
+    }
+
+    /// Appends `chunk` and discards the oldest bytes beyond the limit.
+    fn push(&mut self, chunk: &[u8]) {
+        self.total_bytes = self.total_bytes.saturating_add(chunk.len());
+        if self.limit == 0 {
+            return;
+        }
+        if chunk.len() >= self.limit {
+            let (_, tail) = chunk.split_at(chunk.len().saturating_sub(self.limit));
+            self.data.clear();
+            self.data.extend_from_slice(tail);
+            return;
+        }
+        let overflow = self
+            .data
+            .len()
+            .saturating_add(chunk.len())
+            .saturating_sub(self.limit);
+        if overflow > 0 {
+            self.data.drain(..overflow);
+        }
+        self.data.extend_from_slice(chunk);
+    }
+
+    /// Returns whether more bytes were seen than the buffer retains.
+    const fn truncated(&self) -> bool { self.total_bytes > self.limit }
+
+    /// Returns the retained bytes decoded lossily as UTF-8.
+    fn text(&self) -> String { String::from_utf8_lossy(&self.data).into_owned() }
 }
 
 /// Join a forwarder thread, mapping panics and stream errors to
@@ -83,11 +146,11 @@ fn write_chunk(chunk: &[u8], is_stderr: bool, program: &str) -> Result<(), SyncE
 /// without a bound would let that descendant hold the attempt past its
 /// lifetime.
 pub(crate) fn join_forwarder(
-    handle: Option<thread::JoinHandle<Result<String, SyncError>>>,
+    handle: Option<thread::JoinHandle<Result<CaptureOutcome, SyncError>>>,
     wait: &ForwarderWait<'_>,
-) -> Result<String, SyncError> {
+) -> Result<CaptureOutcome, SyncError> {
     let Some(join_handle) = handle else {
-        return Ok(String::new());
+        return Ok(CaptureOutcome::default());
     };
     let Some(limit) = wait.deadline else {
         return join_captured(join_handle, wait);
@@ -107,10 +170,10 @@ pub(crate) fn join_forwarder(
 /// Returns the captured output of a forwarder that finished before `limit`, or
 /// the deadline error after detaching it.
 fn finish_or_timeout(
-    handle: thread::JoinHandle<Result<String, SyncError>>,
+    handle: thread::JoinHandle<Result<CaptureOutcome, SyncError>>,
     wait: &ForwarderWait<'_>,
     limit: Instant,
-) -> Result<String, SyncError> {
+) -> Result<CaptureOutcome, SyncError> {
     if completed_in_time(Instant::now(), limit) {
         return join_captured(handle, wait);
     }
@@ -119,9 +182,9 @@ fn finish_or_timeout(
 
 /// Joins a forwarder and returns its captured output.
 fn join_captured(
-    handle: thread::JoinHandle<Result<String, SyncError>>,
+    handle: thread::JoinHandle<Result<CaptureOutcome, SyncError>>,
     wait: &ForwarderWait<'_>,
-) -> Result<String, SyncError> {
+) -> Result<CaptureOutcome, SyncError> {
     handle
         .join()
         .map_err(|_| forwarder_panicked(wait.program, wait.stream_name))?
@@ -133,7 +196,7 @@ fn join_captured(
 /// been reused; this never signals the group. A descendant that still holds the
 /// pipe can survive, and the cleanup note reports that possibility.
 fn forwarder_deadline_error(
-    handle: thread::JoinHandle<Result<String, SyncError>>,
+    handle: thread::JoinHandle<Result<CaptureOutcome, SyncError>>,
     wait: &ForwarderWait<'_>,
 ) -> Result<SyncError, SyncError> {
     let (_captured, stop_note) = wait_for_forwarder(handle, wait)?;
@@ -160,9 +223,9 @@ pub(crate) struct ForwarderWait<'a> {
 /// captured output and a cleanup note, which is non-empty when the forwarder
 /// had to be detached and a descendant may still hold the pipe.
 pub(crate) fn wait_for_forwarder(
-    handle: thread::JoinHandle<Result<String, SyncError>>,
+    handle: thread::JoinHandle<Result<CaptureOutcome, SyncError>>,
     wait: &ForwarderWait<'_>,
-) -> Result<(String, String), SyncError> {
+) -> Result<(CaptureOutcome, String), SyncError> {
     let deadline = Instant::now() + FORWARDER_CLEANUP_GRACE;
     while !handle.is_finished() && Instant::now() < deadline {
         thread::sleep(DEADLINE_POLL_INTERVAL);
@@ -174,7 +237,7 @@ pub(crate) fn wait_for_forwarder(
         return Ok((captured, String::new()));
     }
     Ok((
-        String::new(),
+        CaptureOutcome::default(),
         String::from(" (output forwarder did not finish; a descendant may remain alive)"),
     ))
 }

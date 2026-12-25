@@ -153,6 +153,34 @@ fn sweep_surfaces_scw_command_failures() {
 }
 
 #[rstest]
+fn sweep_rejects_truncated_list_stdout_before_json_parsing() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+    // The tail is valid JSON on its own, so only the truncation check can
+    // reject it: parsing it would silently accept an incomplete resource list.
+    runner.push_truncated_stdout("{\"servers\":[],\"total_count\":0}");
+
+    let err = Janitor::new(cfg, runner)
+        .sweep()
+        .expect_err("a truncated list must not be parsed");
+
+    match err {
+        JanitorError::CommandFailure {
+            status_text,
+            stderr,
+            ..
+        } => {
+            assert_eq!(status_text, "truncated");
+            assert!(
+                stderr.contains("capture limit") && stderr.contains("truncated"),
+                "the failure must name the truncation: {stderr}"
+            );
+        }
+        other => panic!("expected CommandFailure, got {other:?}"),
+    }
+}
+
+#[rstest]
 #[case("malformed JSON", "not-json", None)]
 #[case(
     "missing resource field",

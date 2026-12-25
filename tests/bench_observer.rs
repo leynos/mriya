@@ -138,6 +138,8 @@ impl CommandRunner for ScriptedRunner {
             code,
             stdout: String::new(),
             stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         })
     }
 }
@@ -364,6 +366,65 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
     assert!(
         result.is_err(),
         "a hook that exits non-zero must not be treated as a measurement"
+    );
+}
+
+/// A command runner whose output for a named program carries a fixed flag.
+///
+/// The other calls, the readiness probe and rsync, succeed with no output, so
+/// only the hook call returns the chosen output.
+#[derive(Clone, Debug)]
+struct TruncatedOutputRunner {
+    /// Program whose call returns the supplied output.
+    program: String,
+    /// Output returned for that program.
+    output: CommandOutput,
+}
+
+impl CommandRunner for TruncatedOutputRunner {
+    fn run(&self, program: &str, _args: &[OsString]) -> Result<CommandOutput, SyncError> {
+        if program == self.program {
+            return Ok(self.output.clone());
+        }
+        Ok(CommandOutput {
+            code: Some(0),
+            ..CommandOutput::default()
+        })
+    }
+}
+
+/// A pre-workload hook capture that was truncated is carried on the observed
+/// run so a complete-output consumer can reject it.
+#[test]
+fn a_truncated_pre_hook_capture_is_reported_on_the_observed_run() {
+    let fixture = fixture().expect("a fixture");
+    let runner = TruncatedOutputRunner {
+        program: String::from("ssh-stub"),
+        output: CommandOutput {
+            code: Some(0),
+            stdout: String::from("tail"),
+            stdout_truncated: true,
+            ..CommandOutput::default()
+        },
+    };
+    let syncer = Syncer::new(fixture.config.clone(), runner).expect("a syncer");
+    let orchestrator =
+        RunOrchestrator::new(ScriptedBackend::default(), syncer).with_pre_workload_command("probe");
+
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let request = request(None).expect("a valid instance request");
+    let observed = runtime
+        .block_on(async {
+            orchestrator
+                .execute_observed(&request, &fixture.source, "cargo test")
+                .await
+        })
+        .expect("a hook that exits 0 still completes the run");
+
+    assert_eq!(observed.pre_stdout.as_deref(), Some("tail"));
+    assert!(
+        observed.pre_stdout_truncated,
+        "the truncation flag must reach the complete-output consumer"
     );
 }
 

@@ -134,9 +134,13 @@ fn observed_run(exit_code: Option<i32>) -> ObservedRun {
             exit_code,
             stdout: String::new(),
             stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         },
         pre_stdout: None,
+        pre_stdout_truncated: false,
         post_stdout: None,
+        post_stdout_truncated: false,
     }
 }
 

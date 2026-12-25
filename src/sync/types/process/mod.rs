@@ -5,12 +5,13 @@
 
 use std::{
     ffi::OsString,
+    io::{self, Write},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use super::{command::CommandRunner, destination::CommandOutput};
+use super::{command::CommandRunner, destination::CommandOutput, runner::DEFAULT_CAPTURE_LIMIT};
 use crate::sync::SyncError;
 
 mod forwarding;
@@ -19,7 +20,7 @@ mod signal_tests;
 
 #[cfg(test)]
 pub(super) use forwarding::wait_for_forwarder;
-pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
+pub(super) use forwarding::{CaptureOutcome, ForwarderWait, forward_stream, join_forwarder};
 #[cfg(unix)]
 use mriya_process_group::{SignallableGroup, send_group_kill};
 
@@ -41,6 +42,8 @@ impl CommandRunner for ProcessCommandRunner {
             code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         })
     }
 
@@ -53,7 +56,7 @@ impl CommandRunner for ProcessCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(deadline))
+        run_streaming(program, args, Some(deadline), DEFAULT_CAPTURE_LIMIT)
     }
 }
 
@@ -70,6 +73,7 @@ pub(super) fn run_streaming(
     program: &str,
     args: &[OsString],
     deadline: Option<Instant>,
+    capture_limit: usize,
 ) -> Result<CommandOutput, SyncError> {
     if deadline.is_some_and(|limit| Instant::now() >= limit) {
         return Err(SyncError::DeadlineExceeded {
@@ -92,14 +96,22 @@ pub(super) fn run_streaming(
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
     let group = deadline.map(|_| child.id());
 
-    let stdout_handle = child
-        .stdout
-        .take()
-        .map(|stdout| forward_stream(stdout, false, program));
-    let stderr_handle = child
-        .stderr
-        .take()
-        .map(|stderr| forward_stream(stderr, true, program));
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        forward_stream(
+            stdout,
+            ProcessStream { is_stderr: false },
+            program,
+            capture_limit,
+        )
+    });
+    let stderr_handle = child.stderr.take().map(|stderr| {
+        forward_stream(
+            stderr,
+            ProcessStream { is_stderr: true },
+            program,
+            capture_limit,
+        )
+    });
 
     let status = match deadline {
         Some(limit) => wait_bounded(&mut child, limit, program, group),
@@ -142,18 +154,44 @@ pub(super) fn run_streaming(
 /// stream must not discard the other stream's warning.
 pub(super) fn collect_output(
     code: Option<i32>,
-    stdout: Result<String, SyncError>,
-    stderr: Result<String, SyncError>,
+    stdout: Result<CaptureOutcome, SyncError>,
+    stderr: Result<CaptureOutcome, SyncError>,
 ) -> Result<CommandOutput, SyncError> {
     match (stdout, stderr) {
         (Ok(captured_out), Ok(captured_err)) => Ok(CommandOutput {
             code,
-            stdout: captured_out,
-            stderr: captured_err,
+            stdout: captured_out.text,
+            stderr: captured_err.text,
+            stdout_truncated: captured_out.truncated,
+            stderr_truncated: captured_err.truncated,
         }),
         (Err(err), other) => Err(with_forwarder_cleanup(err, [None, forwarder_note(&other)])),
         (Ok(_), Err(err)) => Err(with_forwarder_cleanup(err, [None, None])),
     }
+}
+
+/// A writer that forwards each chunk to this process's stdout or stderr.
+///
+/// The stream lock is taken inside `write`, never across a blocking read, so
+/// two forwarders can never deadlock by each holding one stream.
+struct ProcessStream {
+    /// Whether this writer targets stderr rather than stdout.
+    is_stderr: bool,
+}
+
+impl Write for ProcessStream {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        let result = if self.is_stderr {
+            let mut stream = io::stderr().lock();
+            stream.write_all(chunk).and_then(|()| stream.flush())
+        } else {
+            let mut stream = io::stdout().lock();
+            stream.write_all(chunk).and_then(|()| stream.flush())
+        };
+        result.map(|()| chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 
 /// Appends the forwarders' cleanup warnings to a deadline error.
@@ -177,7 +215,7 @@ fn should_merge_note(note: &str, stop_note: &str) -> bool {
 }
 
 /// Returns the cleanup note a detached forwarder reported, if any.
-fn forwarder_note(result: &Result<String, SyncError>) -> Option<&str> {
+fn forwarder_note(result: &Result<CaptureOutcome, SyncError>) -> Option<&str> {
     match result {
         Err(SyncError::DeadlineExceeded { stop_note, .. }) if !stop_note.is_empty() => {
             Some(stop_note)

@@ -76,6 +76,7 @@ pub use run::{ObservedRun, RunError, RunOrchestrator};
 pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 pub use sync::{
     CommandOutput,
+    DEFAULT_CAPTURE_LIMIT,
     DEFAULT_REMOTE_PATH,
     DEFAULT_SSH_READINESS_INTERVAL,
     DEFAULT_SSH_READINESS_TIMEOUT,

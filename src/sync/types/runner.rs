@@ -5,13 +5,53 @@ use std::{ffi::OsString, time::Instant};
 use super::{command::CommandRunner, destination::CommandOutput, process::run_streaming};
 use crate::sync::SyncError;
 
+/// Default number of trailing bytes retained for each captured stream.
+///
+/// Streaming runners forward every byte to the process stream unchanged, but
+/// retain only this many bytes per stream for the returned [`CommandOutput`].
+/// Consumers that need complete output must check `stdout_truncated` and
+/// `stderr_truncated` rather than assuming the capture is whole.
+pub const DEFAULT_CAPTURE_LIMIT: usize = 1024 * 1024;
+
 /// Command runner that streams subprocess stdout/stderr while capturing them.
-#[derive(Clone, Debug, Default)]
-pub struct StreamingCommandRunner;
+///
+/// Captured output is bounded to [`DEFAULT_CAPTURE_LIMIT`] trailing bytes per
+/// stream unless a different limit is set with
+/// [`StreamingCommandRunner::with_capture_limit`]. Truncation is reported on
+/// [`CommandOutput::stdout_truncated`] and [`CommandOutput::stderr_truncated`].
+#[derive(Clone, Debug)]
+pub struct StreamingCommandRunner {
+    /// Maximum bytes retained for each stream.
+    capture_limit: usize,
+}
+
+impl StreamingCommandRunner {
+    /// Creates a runner with the default capture limit.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            capture_limit: DEFAULT_CAPTURE_LIMIT,
+        }
+    }
+
+    /// Sets the maximum number of trailing bytes retained for each stream.
+    ///
+    /// A limit of `0` retains nothing but still forwards every byte to the
+    /// process stream; a limit of `usize::MAX` retains the whole stream.
+    #[must_use]
+    pub const fn with_capture_limit(mut self, capture_limit: usize) -> Self {
+        self.capture_limit = capture_limit;
+        self
+    }
+}
+
+impl Default for StreamingCommandRunner {
+    fn default() -> Self { Self::new() }
+}
 
 impl CommandRunner for StreamingCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, None)
+        run_streaming(program, args, None, self.capture_limit)
     }
 
     fn run_until(
@@ -20,7 +60,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(deadline))
+        run_streaming(program, args, Some(deadline), self.capture_limit)
     }
 }
 
@@ -39,17 +79,34 @@ impl CommandRunner for StreamingCommandRunner {
 pub struct DeadlineCommandRunner {
     /// Absolute time by which every child must finish.
     deadline: Instant,
+    /// Maximum bytes retained for each stream.
+    capture_limit: usize,
 }
 
 impl DeadlineCommandRunner {
     /// Creates a runner whose children must finish before `deadline`.
     #[must_use]
-    pub const fn new(deadline: Instant) -> Self { Self { deadline } }
+    pub const fn new(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            capture_limit: DEFAULT_CAPTURE_LIMIT,
+        }
+    }
+
+    /// Sets the maximum number of trailing bytes retained for each stream.
+    ///
+    /// A limit of `0` retains nothing but still forwards every byte to the
+    /// process stream; a limit of `usize::MAX` retains the whole stream.
+    #[must_use]
+    pub const fn with_capture_limit(mut self, capture_limit: usize) -> Self {
+        self.capture_limit = capture_limit;
+        self
+    }
 }
 
 impl CommandRunner for DeadlineCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(self.deadline))
+        run_streaming(program, args, Some(self.deadline), self.capture_limit)
     }
 
     fn run_until(
@@ -58,6 +115,11 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(self.deadline.min(deadline)))
+        run_streaming(
+            program,
+            args,
+            Some(self.deadline.min(deadline)),
+            self.capture_limit,
+        )
     }
 }

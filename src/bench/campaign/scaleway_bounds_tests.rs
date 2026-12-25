@@ -69,9 +69,13 @@ fn a_teardown_failure_keeps_the_completed_workload() {
             exit_code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
         },
         pre_stdout: None,
+        pre_stdout_truncated: false,
         post_stdout: None,
+        post_stdout_truncated: false,
     };
     let lifecycle = Arc::new(RecordingSink::default());
     let failure = attach_partial(

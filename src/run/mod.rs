@@ -15,9 +15,12 @@ mod error;
 mod lifecycle;
 mod mount;
 mod observation;
+mod observed;
 mod phases;
 
 pub use error::RunError;
+use observed::HookCapture;
+pub use observed::ObservedRun;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
@@ -49,18 +52,6 @@ struct RunPhase<'a> {
     source: &'a Utf8Path,
     /// The command to run.
     remote_command: &'a str,
-}
-
-/// The result of a run that also ran the optional benchmark probes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObservedRun {
-    /// The workload's own output, exactly as [`RunOrchestrator::execute`]
-    /// returns it.
-    pub output: RemoteCommandOutput,
-    /// Standard output of the pre-workload hook, when one was configured.
-    pub pre_stdout: Option<String>,
-    /// Standard output of the post-workload hook, when one was configured.
-    pub post_stdout: Option<String>,
 }
 
 /// Executes the remote run flow using the provided backend and syncer.
@@ -323,13 +314,15 @@ where
         if phase.request.cloud_init_user_data.is_some() {
             self.wait_for_cloud_init(phase.networking).await?;
         }
-        let pre_stdout = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
+        let pre = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
         let output = self.run_remote(phase.networking, phase.remote_command)?;
-        let post_stdout = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
+        let post = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
         Ok(ObservedRun {
             output,
-            pre_stdout,
-            post_stdout,
+            pre_stdout: pre.as_ref().map(|capture| capture.stdout.clone()),
+            pre_stdout_truncated: pre.is_some_and(|capture| capture.truncated),
+            post_stdout: post.as_ref().map(|capture| capture.stdout.clone()),
+            post_stdout_truncated: post.is_some_and(|capture| capture.truncated),
         })
     }
 
@@ -337,12 +330,15 @@ where
     ///
     /// A hook that is not configured is not run at all: there is no empty
     /// command and no extra round trip. Teardown is left to the provisioned
-    /// scope, so this helper only classifies the hook's own failure.
+    /// scope, so this helper only classifies the hook's own failure. The
+    /// capture's truncation flag is returned alongside its text so a consumer
+    /// that needs the whole output can reject a truncated capture rather than
+    /// misread a tail.
     fn run_hook(
         &self,
         networking: &InstanceNetworking,
         hook: Option<&str>,
-    ) -> Result<Option<String>, RunError<B::Error>> {
+    ) -> Result<Option<HookCapture>, RunError<B::Error>> {
         let Some(command) = hook else {
             return Ok(None);
         };
@@ -353,7 +349,10 @@ where
             // A hook that exits non-zero has not done its job: its output may
             // be a partial probe or no probe at all, and a benchmark must not
             // record a measurement the hook did not make.
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(output.stdout)),
+            Ok(output) if output.exit_code == Some(0) => Ok(Some(HookCapture {
+                stdout: output.stdout,
+                truncated: output.stdout_truncated,
+            })),
             Ok(output) => {
                 let status = output
                     .exit_code

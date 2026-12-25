@@ -24,26 +24,50 @@ pub enum SyncDestination {
 }
 
 /// Output captured from a remote command executed over SSH.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// The stream text holds the retained tail of each stream. When
+/// `stdout_truncated` or `stderr_truncated` is `true`, the corresponding text
+/// is the most recent configured number of bytes decoded lossily as UTF-8, and
+/// a retained tail that began in the middle of a multi-byte character starts
+/// with the Unicode replacement character `U+FFFD`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RemoteCommandOutput {
     /// Exit code reported by the remote command (`None` when the process exits
     /// without an exit status, for example after being killed by a signal).
     pub exit_code: Option<i32>,
-    /// Captured standard output stream.
+    /// Captured standard output stream, or its retained tail when truncated.
     pub stdout: String,
-    /// Captured standard error stream.
+    /// Captured standard error stream, or its retained tail when truncated.
     pub stderr: String,
+    /// Whether standard output exceeded the capture limit and retained only
+    /// its tail.
+    pub stdout_truncated: bool,
+    /// Whether standard error exceeded the capture limit and retained only its
+    /// tail.
+    pub stderr_truncated: bool,
 }
 
 /// Result of running an external command.
-#[derive(Clone, Debug, Eq, PartialEq)]
+///
+/// The stream text holds the retained tail of each stream. When
+/// `stdout_truncated` or `stderr_truncated` is `true`, the corresponding text
+/// is the most recent configured number of bytes decoded lossily as UTF-8, and
+/// a retained tail that began in the middle of a multi-byte character starts
+/// with the Unicode replacement character `U+FFFD`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CommandOutput {
     /// Exit code reported by the process, if available.
     pub code: Option<i32>,
-    /// Captured standard output.
+    /// Captured standard output, or its retained tail when truncated.
     pub stdout: String,
-    /// Captured standard error.
+    /// Captured standard error, or its retained tail when truncated.
     pub stderr: String,
+    /// Whether standard output exceeded the capture limit and retained only
+    /// its tail.
+    pub stdout_truncated: bool,
+    /// Whether standard error exceeded the capture limit and retained only its
+    /// tail.
+    pub stderr_truncated: bool,
 }
 
 impl CommandOutput {
@@ -58,6 +82,8 @@ impl From<CommandOutput> for RemoteCommandOutput {
             exit_code: output.code,
             stdout: output.stdout,
             stderr: output.stderr,
+            stdout_truncated: output.stdout_truncated,
+            stderr_truncated: output.stderr_truncated,
         }
     }
 }

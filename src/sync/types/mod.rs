@@ -10,9 +10,11 @@ mod process;
 mod runner;
 
 #[cfg(test)]
+mod forwarding_tests;
+#[cfg(test)]
 mod tests;
 
 pub use command::CommandRunner;
 pub use destination::{CommandOutput, RemoteCommandOutput, SyncDestination};
 pub use process::ProcessCommandRunner;
-pub use runner::{DeadlineCommandRunner, StreamingCommandRunner};
+pub use runner::{DEFAULT_CAPTURE_LIMIT, DeadlineCommandRunner, StreamingCommandRunner};
