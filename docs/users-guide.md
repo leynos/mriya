@@ -291,9 +291,10 @@ comparison, the instance is torn down, and the workload's status is returned.
 When cache routing is active, `CARGO_TARGET_DIR` is scoped per arm while the
 other caches remain shared; the manifest records that cache configuration. When
 a cache volume is attached, each arm destination is resolved on the guest
-before the cache is mounted; an arm or remote path that overlaps the cache
-mount, including through `..` or a remote symlink, is refused before any
-transfer, so the retained cache is not pruned by an exact transfer.
+before the cache is mounted, and revalidated after the mount and before each
+transfer; an arm or remote path that overlaps the cache mount, including through
+`..` or a remote symlink, is refused before any transfer, so the retained
+cache is not pruned by an exact transfer.
 
 ### Bounded lifetimes
 
@@ -324,9 +325,13 @@ bounded in the guest with `timeout` for the remaining lifetime. A process that
 is killed outright cannot run that path, which is why the tags exist: the
 externally scheduled janitor is the backstop.
 
-If the clock cannot be read while resolving a request expiry, the comparison
-still fails closed before provisioning. It is returned and recorded as a failed
-run naming the clock or deadline problem, rather than as an expiry.
+If the clock cannot be read while resolving a request expiry, the run or
+comparison still fails closed before provisioning. It is returned and recorded
+as a failed run rather than as an expiry: the operator diagnostic names the
+clock or deadline problem, and the manifest records a fixed failure category so
+arbitrary clock error text cannot reach the saved record. If guest path
+resolution stops at the declared lifetime, the run or comparison tears the
+instance down and records `expired`.
 
 ## Boot volume
 
@@ -691,9 +696,11 @@ degradation for first-time setups.
 A recorded run's exact transfer deletes remote entries the staged tree does not
 contain. Before the cache is mounted, Mriya rejects a transfer destination that
 equals or sits inside the configured cache mount, after normalizing `..`
-components and resolving the paths on the guest, so a remote symlink cannot
-route the transfer into the retained cache. A rejected destination fails before
-any mount or transfer, leaving the cache intact.
+components and resolving the paths on the guest, and it revalidates the
+resolved destination after the mount before the exact transfer, so a remote
+symlink cannot route the transfer into the retained cache. A post-mount overlap
+is refused before any transfer and the instance is torn down, leaving the cache
+intact.
 
 The mount is followed by two independent steps, each with its own setting:
 

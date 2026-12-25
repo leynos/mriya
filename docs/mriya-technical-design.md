@@ -206,9 +206,13 @@ provisioning) that will guide subsequent optimizations.
   customization of where the cache volume is mounted.
 - Reject an exact-transfer destination that equals or nests inside the cache
   mount before the cache is mounted or any tree is transferred. The configured
-  destination and mount are normalized lexically before provisioning, and both
-  are resolved on the guest with `realpath -m` after readiness; comparison arm
-  directories are checked the same way. A rejected destination leaves the
+  destination and mount are normalized lexically before provisioning, resolved
+  on the guest with `realpath -m` after readiness and before the mount, and
+  revalidated after the mount before any exact transfer, because mounting the
+  volume can change how a guest symlink resolves. Comparison arm directories
+  are checked the same way. A guest path resolution stopped at the declared
+  lifetime is classified `expired` and tears the instance down, rather than
+  being recorded as an invalid destination. A rejected destination leaves the
   retained cache intact. An exact rsync transfer deletes entries the staged
   tree does not contain, so this check is what keeps a recorded run or a
   comparison from pruning the cache.

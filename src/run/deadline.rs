@@ -94,7 +94,7 @@ fn default_command_deadline_at(
 /// A request without an expiry, such as an `init` helper instance, is not
 /// bounded here. A clock that cannot be read is an error rather than an absent
 /// bound: silently returning `None` would remove the lifetime the operator
-/// asked for, so every caller treats the error as expired.
+/// asked for, so every caller fails closed instead.
 ///
 /// # Examples
 ///

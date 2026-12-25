@@ -2,7 +2,7 @@
 //!
 //! A destination that looks safe lexically can still reach the cache mount
 //! through a remote symlink or a parent-directory component. Before a mount
-//! or transfer, the sync adapter asks the guest to canonicalise the paths, so
+//! or transfer, the sync adapter asks the guest to canonicalize the paths, so
 //! the run layer compares the paths rsync will actually write to.
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
@@ -46,10 +46,10 @@ pub(crate) fn paths_overlap(first: &Utf8Path, second: &Utf8Path) -> bool {
         || normalized_second.starts_with(&normalized_first)
 }
 
-/// Program that canonicalises the guest paths.
+/// Program that canonicalizes the guest paths.
 const REALPATH_PROGRAM: &str = "realpath";
 
-/// Builds the guest command that canonicalises `paths`.
+/// Builds the guest command that canonicalizes `paths`.
 ///
 /// `-m` accepts paths whose final components do not exist yet, which is the
 /// case for a destination and a not-yet-created arm directory. `-z` separates
@@ -86,7 +86,7 @@ fn parse_resolved(stdout: &str, expected: usize) -> Result<Vec<Utf8PathBuf>, Syn
 }
 
 impl<R: CommandRunner> Syncer<R> {
-    /// Canonicalises `paths` on the guest and returns them in the same order.
+    /// Canonicalizes `paths` on the guest and returns them in the same order.
     ///
     /// For example, a destination `/work/link/baseline` whose `link` points
     /// at `/mriya` resolves to `/mriya/baseline`, letting a caller reject an

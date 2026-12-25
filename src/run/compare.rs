@@ -76,26 +76,7 @@ where
         spec: &PairedRequest<'_>,
         recorder: &mut RunRecorder<'_>,
     ) -> Result<PairedOutcome, RunError<B::Error>> {
-        let request_deadline = match self.resolve_request_deadline(spec.request) {
-            Ok(deadline) => deadline,
-            Err(err) => {
-                // A clock or deadline failure is not an expiry: the comparison
-                // still fails closed before provisioning, but the operator and
-                // the manifest can tell a broken clock from a declared bound.
-                let error = RunError::DeadlineUnresolved {
-                    message: err.to_string(),
-                };
-                recorder.finish(
-                    crate::provenance::OutcomeRecord::new(
-                        error.status(),
-                        None,
-                        Some(error.manifest_message()),
-                    ),
-                    self.clock.as_ref(),
-                );
-                return Err(error);
-            }
-        };
+        let request_deadline = self.resolve_paired_deadline(spec.request, recorder)?;
         let deadline = earliest_deadline(self.gate.deadline(), request_deadline);
         self.validate_paired(spec, recorder, deadline)?;
         if let Some(stop) = self.stop_now(deadline) {

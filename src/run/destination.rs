@@ -10,11 +10,35 @@ use std::fmt::Display;
 
 use camino::Utf8Path;
 
-use super::{RunError, RunOrchestrator, compare_support::PairedResources};
+use super::{RunError, RunOrchestrator, RunStop, compare_support::PairedResources};
 use crate::{
     backend::{Backend, InstanceNetworking, InstanceRequest},
-    sync::{CommandRunner, paths_overlap},
+    sync::{CommandRunner, SyncError, paths_overlap},
 };
+
+/// Maps a guest path-resolution failure to the run error it represents.
+///
+/// A stop at the declared lifetime keeps its expiry classification, so the
+/// manifest records `expired` and the provisioned scope tears the instance
+/// down; any other failure is an invalid destination naming the problem
+/// without quoting command output.
+fn resolution_failure<E>(err: SyncError, subject: &str) -> RunError<E>
+where
+    E: std::error::Error + 'static,
+{
+    match err {
+        SyncError::DeadlineExceeded { .. } => {
+            let stage = format!("while resolving {subject}");
+            RunStop::Expired.into_error(RunStop::Expired.message(&stage))
+        }
+        other => RunError::InvalidDestination {
+            message: format!(
+                "{subject} could not be resolved: {}",
+                crate::run::error::sync_problem(&other)
+            ),
+        },
+    }
+}
 
 /// A transfer destination and the cache mount it must not reach.
 #[derive(Clone, Copy, Debug)]
@@ -80,14 +104,17 @@ where
     /// Rejects a staged run whose destination reaches the cache through a
     /// remote symlink.
     ///
-    /// Runs after readiness and before the mount or transfer, so a rejected
-    /// destination leaves the cache untouched. A request with no cache volume
-    /// skips the guest round-trip entirely.
+    /// Runs after readiness and before the mount, and again after the mount
+    /// before the exact transfer: mounting the volume can change how a
+    /// symlink on the guest resolves. A rejected destination leaves the cache
+    /// untouched. A request with no cache volume skips the guest round-trip
+    /// entirely.
     ///
     /// # Errors
     ///
     /// Returns [`RunError::InvalidDestination`] when the guest path cannot be
-    /// resolved or the resolved destination overlaps the cache mount.
+    /// resolved or the resolved destination overlaps the cache mount, and
+    /// [`RunError::Expired`] when resolution stopped at the declared lifetime.
     pub(super) fn validate_resolved_destination(
         &self,
         networking: &InstanceNetworking,
@@ -102,12 +129,7 @@ where
         let resolved = self
             .syncer
             .resolve_remote_paths(networking, &[destination, cache_mount], self.env.as_ref())
-            .map_err(|err| RunError::InvalidDestination {
-                message: format!(
-                    "the recorded transfer destination could not be resolved: {}",
-                    crate::run::error::sync_problem(&err)
-                ),
-            })?;
+            .map_err(|err| resolution_failure(err, "the recorded transfer destination"))?;
         let mut resolved_paths = resolved.into_iter();
         let Some(resolved_destination) = resolved_paths.next() else {
             return Err(RunError::InvalidDestination {
@@ -130,8 +152,10 @@ where
     /// Rejects comparison arms that reach the cache through a remote symlink.
     ///
     /// The lexical check runs before provisioning; this guest-side resolution
-    /// runs after readiness and before the cache mount, so a symlinked
-    /// destination cannot prune the retained cache.
+    /// runs after readiness and before the cache mount, and again after the
+    /// mount before an arm is transferred, because mounting the volume can
+    /// change how a symlink on the guest resolves. A symlinked destination
+    /// therefore cannot prune the retained cache.
     pub(super) fn validate_comparison_destinations(
         &self,
         resources: &PairedResources<'_>,
@@ -147,15 +171,16 @@ where
 
     /// Rejects comparison arms that reach the cache through a remote symlink.
     ///
-    /// Runs after readiness and before the cache is mounted or an arm is
-    /// transferred. Each arm directory is resolved on the guest alongside the
-    /// cache mount, so a symlinked `remote_path` or arm directory that lands
-    /// in the mount is caught even when the configured paths look disjoint.
+    /// Each arm directory is resolved on the guest alongside the cache mount,
+    /// so a symlinked `remote_path` or arm directory that lands in the mount is
+    /// caught even when the configured paths look disjoint. The caller runs it
+    /// before the mount and again after the mount before any arm transfer.
     ///
     /// # Errors
     ///
     /// Returns [`RunError::InvalidDestination`] when a guest path cannot be
-    /// resolved, or an arm overlaps the resolved cache mount.
+    /// resolved, or an arm overlaps the resolved cache mount, and
+    /// [`RunError::Expired`] when resolution stopped at the declared lifetime.
     pub(super) fn validate_resolved_arm_destinations(
         &self,
         networking: &InstanceNetworking,
@@ -177,12 +202,7 @@ where
         let resolved = self
             .syncer
             .resolve_remote_paths(networking, &guests, self.env.as_ref())
-            .map_err(|err| RunError::InvalidDestination {
-                message: format!(
-                    "the comparison arm destinations could not be resolved: {}",
-                    crate::run::error::sync_problem(&err)
-                ),
-            })?;
+            .map_err(|err| resolution_failure(err, "the comparison arm destinations"))?;
         let Some(resolved_mount) = resolved.first() else {
             return Err(RunError::InvalidDestination {
                 message: String::from("the cache mount was not resolved on the guest"),

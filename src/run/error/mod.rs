@@ -179,6 +179,11 @@ where
 pub(crate) const WRAPPER_FAILED_REASON: &str =
     "the guest deadline wrapper could not run the workload";
 
+/// The fixed category a manifest records when a request deadline could not be
+/// resolved.
+pub(crate) const DEADLINE_UNRESOLVED_MANIFEST_MESSAGE: &str =
+    "request deadline could not be resolved";
+
 /// The manifest-safe note that an instance may still exist after a failed
 /// teardown.
 pub(crate) const TEARDOWN_FAILED_NOTE: &str = "the instance may still exist";
@@ -292,9 +297,14 @@ where
             | Self::WrapperFailed { message }
             | Self::InvalidCompare { message }
             | Self::InvalidDestination { message }
-            | Self::DeadlineUnresolved { message }
             | Self::Interrupted { message }
             | Self::Expired { message } => without_teardown_note(message),
+            // A clock can return arbitrary text in its error, including a
+            // credential, so the manifest records only the fixed category. The
+            // operator's diagnostic keeps the clock's own detail.
+            Self::DeadlineUnresolved { .. } => {
+                without_teardown_note(DEADLINE_UNRESOLVED_MANIFEST_MESSAGE)
+            }
             Self::Provisioning { source, .. } => {
                 format!("cloud-init provisioning failed: {}", sync_problem(source))
             }

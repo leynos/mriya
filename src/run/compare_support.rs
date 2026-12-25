@@ -331,6 +331,33 @@ where
         }
     }
 
+    /// Resolves the comparison request deadline, finishing the record when it
+    /// cannot be resolved.
+    ///
+    /// A clock or deadline failure is not an expiry: the comparison still
+    /// fails closed before provisioning, but the operator and the manifest can
+    /// tell a broken clock from a declared bound.
+    pub(super) fn resolve_paired_deadline(
+        &self,
+        request: &InstanceRequest,
+        recorder: &mut RunRecorder<'_>,
+    ) -> Result<Option<Instant>, RunError<B::Error>> {
+        self.resolve_request_deadline(request).map_err(|err| {
+            let error = RunError::DeadlineUnresolved {
+                message: err.to_string(),
+            };
+            recorder.finish(
+                crate::provenance::OutcomeRecord::new(
+                    error.status(),
+                    None,
+                    Some(error.manifest_message()),
+                ),
+                self.clock.as_ref(),
+            );
+            error
+        })
+    }
+
     /// Returns why the comparison should stop now, if it should.
     ///
     /// The gate owns cancellation and its configured deadline; `deadline` is

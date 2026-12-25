@@ -198,7 +198,7 @@ fn stop_and_wrapper_cases() -> Vec<Case> {
                 message: String::from("clock unreadable"),
             },
             status: RunStatus::Failed,
-            fragment: "clock unreadable",
+            fragment: "request deadline could not be resolved",
         },
     ]
 }
@@ -285,7 +285,7 @@ fn a_stop_keeps_provider_teardown_text_out_of_the_manifest() {
             RunError::<BackendError>::DeadlineUnresolved {
                 message: String::from("deadline set"),
             },
-            "deadline set",
+            "request deadline could not be resolved",
         ),
     ] {
         let noted = error.with_teardown_note(Some(&"provider api-key secret-123"));
@@ -296,4 +296,23 @@ fn a_stop_keeps_provider_teardown_text_out_of_the_manifest() {
         // The operator's own diagnostic keeps the detail.
         assert!(noted.to_string().contains("secret-123"), "{noted}");
     }
+}
+
+/// A clock whose error text names a credential must not reach a manifest.
+#[test]
+fn sensitive_clock_text_stays_out_of_the_manifest() {
+    let error = RunError::<BackendError>::DeadlineUnresolved {
+        message: String::from("clock failed with api-key secret-123"),
+    };
+
+    let recorded = error.manifest_message();
+    assert_eq!(
+        recorded, "request deadline could not be resolved",
+        "{recorded}"
+    );
+    assert!(!recorded.contains("secret-123"), "{recorded}");
+    assert!(
+        error.to_string().contains("api-key secret-123"),
+        "the operator diagnostic keeps the clock's detail: {error}"
+    );
 }

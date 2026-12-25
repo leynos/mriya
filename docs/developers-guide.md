@@ -887,14 +887,18 @@ boundary exists, rather than restating that map.
 - The guest wrapper protocol lives in `src/sync/remote_command/mod.rs`:
   `WrapperChannel` builds a bounded command and carries the two per-call nonce
   markers, and `classify` maps the exit status and captured stderr to
-  `WrapperOutcome`. A marker counts only as an exact whole line matching the
-  nonce this call generated; a workload that echoes its arguments cannot
-  impersonate a stop. Each marker also needs its own sentinel: the failure
-  marker counts only at `WRAPPER_FAILURE_EXIT_STATUS` (252), and the deadline
-  marker only at `WRAPPER_TIMEOUT_EXIT_STATUS` (251), because the wrapper exits
-  with `252` when it could not run the workload and `251` when the timer
-  stopped it. A workload that prints the text but exits with another status
-  still runs normally. The rule for a new bounded call is to classify through
+  `WrapperOutcome`. A guest path resolution stopped at the declared lifetime
+  keeps its expiry classification: `validate_resolved_destination` and
+  `validate_resolved_arm_destinations` return `RunError::Expired` and tear the
+  instance down, while any other resolution failure is an `InvalidDestination`.
+  A marker counts only as an exact whole line matching the nonce this call
+  generated; a workload that echoes its arguments cannot impersonate a stop.
+  Each marker also needs its own sentinel: the failure marker counts only at
+  `WRAPPER_FAILURE_EXIT_STATUS` (252), and the deadline marker only at
+  `WRAPPER_TIMEOUT_EXIT_STATUS` (251), because the wrapper exits with `252`
+  when it could not run the workload and `251` when the timer stopped it. A
+  workload that prints the text but exits with another status still runs
+  normally. The rule for a new bounded call is to classify through
   `WrapperChannel`, never by matching a status or marker text itself. The
   reason is that exit statuses are workload-chosen, so only the nonce is
   trustworthy. See the [repository layout](repository-layout.md) for the
@@ -908,15 +912,18 @@ boundary exists, rather than restating that map.
   (`src/provenance/clock.rs`); new timestamped records and deadline conversions
   take a `&dyn Clock` rather than reading the system clock, so tests can fix
   time and expiry classification stays deterministic. A clock that cannot be
-  read fails closed as expired rather than removing the bound. The request's
-  absolute expiry is converted to a monotonic deadline in one place,
-  `request_deadline` (`src/run/deadline.rs`), which the CLI and the comparison
-  both call. `Clock::now_instant` supplies the monotonic base that conversion
-  measures from, defaulting to `Instant::now`; a test clock can override it so
-  a deadline is deterministic. `RunGate` compares its deadline against an
-  injected `MonotonicClock` (`src/run/gate.rs`), defaulting to
-  `SystemMonotonicClock`; `RunGate::stop_at` checks a supplied instant and the
-  gate tests use a fixed source so no test sleeps or reads real time.
+  read fails closed rather than removing the bound:
+  `RunError::DeadlineUnresolved` is reported and recorded as a failed run, not
+  as an expiry, and the manifest keeps the fixed category while the operator
+  diagnostic carries the clock's detail, because a clock error can quote
+  arbitrary text. The request's absolute expiry is converted to a monotonic
+  deadline in one place, `request_deadline` (`src/run/deadline.rs`), which the
+  CLI and the comparison both call. `Clock::now_instant` supplies the monotonic
+  base that conversion measures from, defaulting to `Instant::now`; a test
+  clock can override it so a deadline is deterministic. `RunGate` compares its
+  deadline against an injected `MonotonicClock` (`src/run/gate.rs`), defaulting
+  to `SystemMonotonicClock`; `RunGate::stop_at` checks a supplied instant and
+  the gate tests use a fixed source so no test sleeps or reads real time.
 
 - The CLI command workflows take their dependencies through `CliSeams`
   (`src/commands/seams.rs`): the environment, wall and monotonic clocks,

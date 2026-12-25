@@ -53,10 +53,11 @@ where
         // resolve the destination on the guest before the cache is mounted or
         // anything is transferred. A rejected destination leaves the cache
         // intact and the provisioned scope tears the instance down.
-        if phase.sync_exact && phase.request.volume_id.is_some() {
-            self.validate_resolved_destination(phase.networking, phase.request)?;
-        }
+        self.validate_exact_destination(phase)?;
         self.mount_volume_if_needed(phase.networking, phase.request)?;
+        // Mounting the cache can change how a symlink on the guest resolves,
+        // so check again before the exact transfer can prune the cache.
+        self.validate_exact_destination(phase)?;
         check_gate(&self.gate, "before synchronization")?;
         let destination = self.syncer.destination_for(phase.networking);
         self.sync(
@@ -70,6 +71,18 @@ where
         check_gate(&self.gate, "before the cloud-init wait")?;
         if phase.request.cloud_init_user_data.is_some() {
             self.wait_for_cloud_init(phase.networking).await?;
+        }
+        Ok(())
+    }
+
+    /// Resolves a staged exact-transfer destination against the cache mount
+    /// when the request attaches a cache volume.
+    ///
+    /// The check runs before the mount and again after it: mounting the volume
+    /// can change how a guest symlink resolves to the mount.
+    fn validate_exact_destination(&self, phase: &RunPhase<'_>) -> Result<(), RunError<B::Error>> {
+        if phase.sync_exact && phase.request.volume_id.is_some() {
+            self.validate_resolved_destination(phase.networking, phase.request)?;
         }
         Ok(())
     }

@@ -22,7 +22,8 @@ use thiserror::Error;
 
 use super::{
     arm_sources::arm_sources,
-    test_doubles::{CountingBackend, RecordingRunner},
+    backend_double::CountingBackend,
+    test_doubles::RecordingRunner,
 };
 use crate::test_constants::DEFAULT_INSTANCE_TYPE;
 
@@ -54,6 +55,20 @@ impl Clock for UnreadableClock {
 
 /// The clock that cannot be read, for the fail-closed scenario.
 pub static UNREADABLE_CLOCK: UnreadableClock = UnreadableClock;
+
+/// A clock whose error text carries a fake credential.
+pub struct SensitiveClock;
+
+impl Clock for SensitiveClock {
+    fn now_rfc3339(&self) -> String { String::from("2023-11-14T22:13:20Z") }
+
+    fn now_unix_seconds(&self) -> Result<u64, ClockError> {
+        Err(ClockError::new("clock failed with api-key secret-123"))
+    }
+}
+
+/// The clock that reports a sensitive error, for the manifest-redaction test.
+pub static SENSITIVE_CLOCK: SensitiveClock = SensitiveClock;
 
 /// One working tree a comparison arm stages from.
 #[derive(Clone, Debug)]

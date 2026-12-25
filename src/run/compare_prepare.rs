@@ -45,6 +45,11 @@ where
             self.mount_volume_if_needed(resources.networking, request),
         )
         .await?;
+        // Mounting the cache can change how a guest symlink resolves, so
+        // revalidate before arm targets or transfers can touch the cache.
+        let post_mount_check = self.validate_comparison_destinations(resources, request);
+        self.or_fail_paired(resources, recorder, post_mount_check)
+            .await?;
         self.check_paired_gate(resources, recorder, "before preparing arm targets")
             .await?;
         self.prepare_targets_or_destroy(resources, recorder).await?;
