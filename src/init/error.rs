@@ -1,4 +1,9 @@
 //! Error types for the init workflow.
+//!
+//! This module defines the semantic errors returned by `src/init/` and the
+//! `mriya init` command, such as configuration-store and identity failures. It
+//! keeps display strings and error categories in one place so callers can map
+//! each failure to the right operator guidance.
 
 use std::fmt::Display;
 

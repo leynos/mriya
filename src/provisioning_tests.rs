@@ -1,4 +1,9 @@
 //! Unit tests for the report wording.
+//!
+//! These unit tests exercise the provisioning reporter in
+//! `src/provisioning.rs`. They pin the rendered boot-volume and cache-allocation
+//! reports, including fallback wording, so operator-facing messages stay
+//! stable across provider responses.
 
 use rstest::rstest;
 
@@ -40,6 +45,7 @@ fn handle(plan: BootVolumePlan, root_id: &str) -> InstanceHandle {
                 size_bytes: plan.size_bytes,
             },
         }),
+        provisioned: None,
     }
 }
 
@@ -153,6 +159,7 @@ fn allocation_lines_report_an_unknown_boot_record() {
         id: String::from("srv-1"),
         zone: String::from("zone"),
         boot_volume: None,
+        provisioned: None,
     };
     let lines = render_allocation_lines(&handle, None);
     assert_eq!(lines, "boot volume: unknown\ncache volume: none");

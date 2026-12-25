@@ -13,6 +13,9 @@
 
 use rstest::rstest;
 
+#[path = "common/isolated_binary.rs"]
+mod isolated_binary;
+
 #[path = "common/isolated_cli.rs"]
 mod isolated_cli;
 

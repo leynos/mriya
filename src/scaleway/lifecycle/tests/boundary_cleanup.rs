@@ -81,6 +81,7 @@ async fn attachment_failure_cleanup_follows_the_real_patch_status(
                     id: String::from("srv-1"),
                     zone: String::from("zone"),
                     boot_volume: None,
+                    provisioned: None,
                 },
             })
             .await
@@ -145,6 +146,7 @@ async fn a_withheld_attachment_patch_retains_the_server(
                     id: String::from("srv-1"),
                     zone: String::from("zone"),
                     boot_volume: None,
+                    provisioned: None,
                 },
             })
             .await
@@ -229,6 +231,7 @@ async fn a_retained_server_receives_no_late_delete(backend_fixture: ScalewayBack
                 id: String::from("srv-1"),
                 zone: String::from("zone"),
                 boot_volume: None,
+                provisioned: None,
             },
         })
         .await

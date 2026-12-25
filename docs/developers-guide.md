@@ -5,6 +5,10 @@ the project-wide guidance in `AGENTS.md` first.
 
 ## Workspace layout
 
+The [repository layout](repository-layout.md) documents the tree and the
+responsibility of each path; this section records only what the workspace
+membership itself requires of a contributor.
+
 The root `Cargo.toml` is both the `mriya` package and a Cargo workspace root.
 The other members are `crates/mriya-test-macros`, a private (`publish = false`)
 proc-macro crate, and `crates/mriya-process-group`, the private crate that owns
@@ -501,7 +505,10 @@ case, without touching the process environment.
 ### Internal module boundaries
 
 Sibling modules keep their parents inside the 400-line budget or separate a
-distinct boundary, and each publishes only what its parent needs:
+distinct boundary, and each publishes only what its parent needs. The
+[repository layout](repository-layout.md) is the canonical map of which module
+owns which path; the notes below record the operational rule or the reason a
+boundary exists, rather than restating that map.
 
 - `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
   `parse_override` trims a command-line override and rejects a blank one,
@@ -589,13 +596,53 @@ distinct boundary, and each publishes only what its parent needs:
   an `Option<String>`, so a routed response without an address maps to no
   address.
 
-- `src/janitor/scw.rs` holds the `scw` command runner, JSON list parsing, and
-  the four resource operations `list_servers`, `delete_server`, `list_volumes`,
-  and `delete_volume`, all `pub(super)`. `janitor/mod.rs` keeps the sweep
-  policy and re-exports nothing, so a caller still reaches a sweep only through
+- The per-path ownership maps that used to sit here — `src/janitor/`,
+  `src/provenance/`, `src/commands/`, `src/run/`, and `src/sync/` — now live in
+  the [repository layout](repository-layout.md), which is their canonical
+  location. The notes below keep only the rule a change must follow and the
+  reason for it.
+
+- The janitor's provider operations publish only to their parent, and the
+  sweep module re-exports nothing, so a caller reaches a sweep only through
   `Janitor`. The delete operations take their zone from the listed resource
   rather than from configuration, which is what lets one sweep remove a server
   and a volume that report different zones.
+
+- The expiry sweep (`src/janitor/expired/`) runs in a fixed order. It lists
+  servers and selects those tagged `mriya`, `ephemeral` and
+  `mriya-expires-<seconds>` whose expiry second is at or before the clock's
+  Unix second. For each matched server it refuses the server when its root is
+  the configured excluded volume, stops the guest unless the provider already
+  reports `state == "stopped"`, detaches every non-root volume so retained
+  caches survive, tags the root with the run's ownership tags, then deletes the
+  server with `with-ip=true`, `with-volumes=all` and `force-shutdown=true`. A
+  per-server failure skips that server and records the reason without stopping
+  the sweep. After the server phase, the sweep re-lists servers, reads every
+  survivor's attachments, and reclaims residual recorded roots and tagged
+  orphan volumes that no survivor still lists as attached; an unreadable
+  survivor inventory protects every volume and fails the sweep. Any surviving
+  expired server or reclaimable root is reported as `JanitorError::NotClean`. A
+  `--dry-run` sweep reports the matched servers and orphan volumes without
+  deleting anything, and a clock failure is `JanitorError::Clock` rather than a
+  clean result. See the
+  [technical design](mriya-technical-design.md#run-provenance-and-paired-comparisons-30-november-2026)
+  for the lifetime model.
+
+- `EXPIRY_TAG_GRACE_SECONDS` (`src/janitor/mod.rs`, 600 seconds) is the gap
+  between the local command deadline (`request.expires_at_unix_seconds`) and
+  the provider expiry tag. `ScalewayBackend` adds it when writing
+  `mriya-expires-<seconds>` (`src/scaleway/mod.rs`), so a scheduled sweep
+  cannot race the process's own teardown. The local cancellation deadline and
+  the manifest's `expires_at_unix_seconds` do not include the grace period.
+
+- Run orchestration is driven by `RunInputs` (`src/run/execution.rs`):
+  `execute_inputs`, `execute_observed_inputs` and `execute_recorded` take
+  `&RunInputs`, while `execute` and `execute_observed` take the request, source
+  and remote command separately and wrap them in `RunInputs`.
+  `RunInputs.staged` selects exact (checksum) transfer for a staged tree. An
+  unstaged working tree keeps the ordinary `.gitignore` filter, so an ignored
+  file is never sent.
+
 - `src/init/request.rs` holds `InitRequest`, the value that describes a
   volume preparation, and `VolumeIdSource`, the required statement of where the
   volume ID comes from (`None`, `File`, or `Environment(value)`). The module
@@ -639,21 +686,51 @@ distinct boundary, and each publishes only what its parent needs:
   writing the root-level key. It publishes those functions to its parent only,
   plus the two key names for tests. It reads no environment.
 
-- `src/sync/types/destination.rs` owns the destination and output values.
-  `SyncDestination` names a remote user, host, port and path, or a local path
-  for tests. `RemoteCommandOutput` and `CommandOutput` carry an optional exit
-  code, stdout and stderr; `CommandOutput::is_success` is true only for
-  `Some(0)`, and the conversion to `RemoteCommandOutput` keeps all three fields.
+- In the sync types, `CommandOutput::is_success` is true only for `Some(0)`,
+  and the conversion to `RemoteCommandOutput` keeps all three fields (exit
+  code, stdout, and stderr). `SyncDestination` names either a remote user,
+  host, port, and path, or a local path for tests.
 
-- `src/sync/types/command.rs` defines the `CommandRunner` port and its
-  `run_until(program, args, deadline)` default. The default delegates to `run`
-  and ignores the deadline, so a runner that cannot bound its children still
-  satisfies the port; callers must treat the bound as best effort for runners
-  they do not own. `StreamingCommandRunner` and `ProcessCommandRunner` in
-  `src/sync/types/runner.rs` and `src/sync/types/process/mod.rs` enforce the
-  deadline, and `DeadlineCommandRunner` keeps the earlier of its own bound and
+- The `CommandRunner` port includes the `run_until(program, args, deadline)`
+  default and its environment-aware variants. The default delegates to `run`
+  and ignores the deadline, and `supports_deadlines` reports `false` by default
+  so a runner that cannot bound its children still satisfies the port while
+  declaring that limit. A bounded transfer (`sync_staged_until`), a bounded SSH
+  call, or a comparison that declares a lifetime refuses a runner reporting
+  `false` with `SyncError::DeadlineUnsupported` or `RunError::InvalidCompare`
+  before starting work, rather than silently dropping the bound.
+  `ProcessCommandRunner`, `StreamingCommandRunner` and `DeadlineCommandRunner`
+  report `true`; `DeadlineCommandRunner` keeps the earlier of its own bound and
   the caller's, so a benchmark campaign's overall limit is never extended by a
-  single call.
+  single call. The [repository layout](repository-layout.md) names the module
+  that defines each runner.
+
+- The provenance module's ports point inward in the same way. `ToolRunner`
+  (`src/provenance/tool.rs`) runs local Git and tar commands and returns
+  `ToolOutput` or `ToolError`; `src/sync/mod.rs` implements it for every
+  `CommandRunner`. `SourceSyncer` (`src/provenance/staging.rs`) stages a
+  working tree through the sync adapter, and `RunIdSource`
+  (`src/provenance/writer.rs`) generates run identifiers with `SYSTEM_RUN_IDS`
+  as the production source. Commands inject their own `RunIdSource` where they
+  would otherwise read the system source directly, matching the `Clock` seam.
+  `src/provenance/` must not depend on `crate::sync`, `crate::scaleway`,
+  `crate::janitor` or `crate::cli`; `tests/provenance_boundary.rs` scans
+  production provenance sources, including grouped `use` imports, and fails if
+  one of those adapter modules appears. There are no public ambient
+  `now_rfc3339()` or `run_id()` helpers: the system clock and run-ID source sit
+  behind `Clock` and `RunIdSource`, and the writer's internal
+  `system_now_rfc3339` is private to the module so a new production call site
+  must inject the seam.
+
+- `RunRecorder` (`src/run/record.rs`) is the single path that fills a manifest
+  section from facts the orchestrator already holds; it never changes what a
+  run does. `PairedArmSchedule` (`src/run/schedule.rs`) generates the
+  alternating A/B order as an iterator, so an odd-round advantage stays
+  testable and a huge pair count does not allocate the whole schedule.
+  `CacheSettings` (`src/provenance/cache.rs`) is the domain description of the
+  requested cache that `RunRecorder` accepts, keeping the manifest model free
+  of rsync and SSH configuration types. The compare flow uses all three, and the
+  [repository layout](repository-layout.md) maps each to its module.
 
 - `src/bootstrap.rs` owns the shared bootstrap sequence used by `run` and
   `init`: one budget, the backend TCP wait capped by it, and the authenticated
@@ -678,48 +755,48 @@ distinct boundary, and each publishes only what its parent needs:
     probe, the cache mount, rsync's `--rsh`, the workload hooks, the remote
     command and the init format command.
   - `SshReadinessPolicy` carries the adapter timing for callers that need it.
-    It is defined in `src/sync/readiness/policy.rs` with
     `DEFAULT_SSH_READINESS_INTERVAL` (five seconds) and
-    `DEFAULT_SSH_READINESS_TIMEOUT` (300 seconds) feeding its `Default`, and is
-    re-exported from `src/sync/mod.rs` and the crate root.
+    `DEFAULT_SSH_READINESS_TIMEOUT` (300 seconds) feed its `Default`, and it is
+    re-exported from the sync adapter and the crate root.
     `Syncer::wait_for_authenticated_ssh` builds a policy from an
     `AccessReadiness` and the default interval;
     `wait_for_authenticated_ssh_with_policy` consumes an explicit policy.
 
-- `src/sync/ssh.rs` owns every SSH invocation: argument construction,
-  environment-injected identity expansion, and the optional deadline through
-  `SshCall`. Each remote entry point has an env-accepting variant
-  (`sync_with_env`, `run_remote_with_env`, `run_remote_raw_with_env` and
-  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. The
-  readiness gate exposes `wait_for_authenticated_ssh_with_policy_and_env`
-  beside its policy wrapper. `Syncer::mount_cache` also lives here, so the
-  cache-mount payload, its execution and its typed classification stay in the
-  adapter.
+- Every SSH entry point has an env-accepting variant (`sync_with_env`,
+  `run_remote_with_env`, `run_remote_raw_with_env` and
+  `run_remote_raw_until_with_env`); the plain forms use `DefaultEnv`. When a
+  call carries both the configured lifetime bound and its own deadline, the
+  earlier of the two applies. The readiness gate exposes
+  `wait_for_authenticated_ssh_with_policy_and_env` beside its policy wrapper.
+  Only the declared attempt lifetime wraps the guest command, so a readiness
+  probe stays the plain command it advertises. See the
+  [repository layout](repository-layout.md) for which module holds each part.
 
-- `src/sync/readiness/` splits the gate by reason to change: `policy.rs` owns
-  the timing defaults and `SshReadinessPolicy`, `diagnostics.rs` the timeout
-  and command diagnostics, `identity.rs` the identity description, `probe.rs`
-  the probe invocation, `gate.rs` the retry loop, and `deadline.rs` the pure
-  deadline arithmetic. The orchestrator starts one bootstrap budget before the
-  backend readiness wait, caps that wait with it, and passes what remains to
-  the gate, so the TCP and authentication steps share it. A backend wait that
-  outlives the budget becomes `RunError::BootstrapTimeout` or
-  `InitError::BootstrapTimeout` after teardown. The gate resolves the
-  configured identity once, computes one absolute deadline from the remaining
-  budget, and runs `true` as the configured user until status 0.
-  `next_attempt_deadline_at` and `attempt_pause_at` expose the arithmetic to
-  the property tests, and the async loop uses tokio's clock so tests can pause
-  it. The typed timeout payload reports the user, host, identity, attempt
-  count, elapsed time, last probe, and any runner cleanup warning, and is
-  translated into the domain `AccessReadinessFailure`. A probe that cannot
-  start keeps the attempts and elapsed time it had reached. The modules emit no
-  process output and add no logging framework.
+- The authenticated gate splits by reason to change, and the split is recorded
+  in the [repository layout](repository-layout.md). The orchestrator starts one
+  bootstrap budget before the backend readiness wait, caps that wait with it,
+  and passes what remains to the gate, so the TCP and authentication steps
+  share it. A run with a declared lifetime caps the same wait at the run's
+  deadline as well as the bootstrap budget: a single run uses the gate's
+  deadline and a paired comparison uses the earlier of the gate's deadline and
+  the request's expiry. A readiness wait stopped at that lifetime becomes
+  `RunError::Expired` after teardown, so the manifest records an expiry rather
+  than a bootstrap timeout. A backend wait that outlives the bootstrap budget
+  becomes `RunError::BootstrapTimeout` or `InitError::BootstrapTimeout` after
+  teardown. The gate resolves the configured identity once, computes one
+  absolute deadline from the remaining budget, and runs `true` as the
+  configured user until status 0. `next_attempt_deadline_at` and
+  `attempt_pause_at` expose the arithmetic to the property tests, and the async
+  loop uses tokio's clock so tests can pause it. The typed timeout payload
+  reports the user, host, identity, attempt count, elapsed time, last probe,
+  and any runner cleanup warning, and is translated into the domain
+  `AccessReadinessFailure`. A probe that cannot start keeps the attempts and
+  elapsed time it had reached. The modules emit no process output and add no
+  logging framework.
 
-- `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
-  child, including the process-group signal used only while the leader is
-  unreaped. `src/sync/types/process/forwarding.rs` owns the stdout/stderr
-  forwarders and their bounded joins. Keeping them apart lets each file stay
-  inside the module line limit and keeps the unsafe-free process-group
+- The bounded-runner machinery is split across several small modules, listed
+  in the [repository layout](repository-layout.md). Keeping them apart lets
+  each file stay inside the module line limit and keeps the process-group
   invariant next to the code that relies on it.
 
   Every process-group signal goes through the `crates/mriya-process-group`
@@ -727,11 +804,29 @@ distinct boundary, and each publishes only what its parent needs:
   built through `SignallableGroup::new` and admits only IDs in `2..=i32::MAX`.
   `/bin/kill` reads `-<pgid>` as a signed 32-bit value, so `0` would signal the
   caller's own group, `1` every process the user owns, and an ID above
-  `i32::MAX` wraps around (`u32::MAX` also becomes `-1`). `kill_tree` refuses
-  those IDs, records the refusal in the stop note, and still stops the direct
-  child through `Child::kill`, so the deadline holds.
+  `i32::MAX` wraps around (`u32::MAX` also becomes `-1`). `group_for_child`
+  applies that guard when a bounded child's group is created, so a refused ID
+  yields no group at all, and the waiter still stops the direct child through
+  `Child::kill`, so the deadline holds.
 
-  Three suites pin the boundary, and none of them runs `/bin/kill` with a
+  Only the waiter thread signals the group. On Unix it observes the leader's
+  exit with `waitid` and `WNOWAIT`, leaving the exited leader as a zombie so
+  its process-group ID stays reserved until the waiter reaps it. The waiter
+  reaps only after the caller asks it to: when both output pipes close in time,
+  or when the deadline stops the isolated group first. A stop request that
+  arrives after the leader has been reaped therefore cannot signal the group,
+  because the thread that owns the child checks the request, stops the group,
+  and only then reaps. The caller asks for a stop or a reap through shared
+  state and waits a bounded time for the report.
+
+  The bounded pipe wait also differs from a plain join: a descendant can hold
+  an output pipe open after the leader exits, so the caller waits for both
+  forwarders only until the deadline, then asks the waiter to stop the isolated
+  group before reporting `DeadlineExceeded`. The cleanup note says when the
+  stop could not be confirmed, and the waiting caller gives up after a short
+  confirmation grace while the waiter keeps trying to reap the child.
+
+  Four suites pin the boundary, and none of them runs `/bin/kill` with a
   refused ID:
 
   - `crates/mriya-process-group/tests/ui.rs` is a `trybuild` suite. Its pass
@@ -747,15 +842,21 @@ distinct boundary, and each publishes only what its parent needs:
     a proof: a program name assembled at run time would pass it. Its allow list
     names `src/sync/tests/streaming.rs`, whose `kill -0` liveness probe
     delivers no signal.
-  - `src/sync/types/process/signal_tests.rs` drives `stop_tree`, which
-    `kill_tree` delegates to, with a real `sleep` child and a recording
-    signaller, and `stop_group` directly. The crate's own unit tests cover
-    `SignallableGroup::new` and the `kill` arguments.
+  - `src/sync/types/waiter_tests.rs` drives the stop sequence with a real
+    `sleep` child and a recording signaller, and covers the independent
+    publication and delivery of the completion instant, including delivery
+    after expiry. `src/sync/types/waiter_thread_tests.rs` requests a stop in
+    the gap between reaping the leader and reporting, and asserts no group was
+    signalled. The crate's own unit tests cover `SignallableGroup::new` and the
+    `kill` arguments.
 
-  The real signal path is covered by the behavioural test
-  `deadline_runner_kills_the_descendant_it_detaches_from`, which only ever uses
-  the child's own group. Never test a refused ID through the real `/bin/kill`:
-  if the guard regressed, that test would itself run `kill -KILL -1`.
+  The real signal path is covered by the behavioural tests
+  `deadline_runner_kills_the_descendant_it_detaches_from`,
+  `deadline_runner_kills_a_descendant_after_the_leader_exits` and
+  `deadline_runner_stops_a_descendant_that_holds_the_pipe_after_the_leader_exits`,
+  which only ever use the child's own group. Never test a refused ID through
+  the real `/bin/kill`: if the guard regressed, that test would itself run
+  `kill -KILL -1`.
 
 - `src/provisioned/` owns the one post-handle teardown point shared by
   `run` and `init`. Work receives a borrow of the `InstanceHandle`; the
@@ -769,32 +870,101 @@ distinct boundary, and each publishes only what its parent needs:
   closure, after readiness, and returns its error rather than tearing down
   itself.
 
-- `src/run/error.rs` holds `RunError` so the orchestrator and its phases share
-  one failure vocabulary without any file growing past the line limit.
-  `src/run/mount/mod.rs` owns mounting and the `CacheRestore` observation, and
-  `src/run/mount/classification.rs` translates the adapter's typed outcome: a
-  tolerated failure is recorded on the phase with its status and stderr, while
-  a transport failure is `RunError::CacheMount`. A mount call that could not be
-  invoked is `RunError::Mount`, not a sync failure. `src/run/lifecycle.rs` owns
-  the run teardown policy: a failed work closure detaches a configured cache
-  volume first and retains the instance when that detach cannot be confirmed; a
-  completed workload is destroyed without a detach. A teardown failure after
-  completed work carries the workload in `RunError::Teardown`, so the remote
-  status remains visible. The SSH status contract belongs to the sync adapter:
-  `src/sync/remote_command.rs` builds the payload and its 255-to-1 rewrite, and
-  `src/sync/mount_outcome.rs` classifies the completed call into
-  `CacheMountOutcome`. The run layer never matches a raw status.
+- A cache mount is classified by the sync adapter, never by the run layer,
+  which never matches a raw status. A tolerated failure is recorded on the
+  phase with its status and stderr, a transport failure is
+  `RunError::CacheMount`, and a mount call that could not be invoked is
+  `RunError::Mount`, not a sync failure. The modules that hold each rule are
+  listed in the [repository layout](repository-layout.md).
 
-- `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
-  `HOME` remedy that `write_error` would otherwise omit, leaving
-  `src/init/mod.rs` focused on ordering and configuration writes.
-  `src/init/teardown.rs` owns the helper's detach-and-destroy policy, which
-  retains the helper when any work step failed and a detach cannot be
-  confirmed, including a formatting failure; after formatting succeeds, a
-  failed detach still attempts to destroy the helper, and that attempt can fail.
-  `src/init/guards.rs` refuses an unhonourable volume-ID source before any
-  provider call, and `src/init/debug.rs` renders `InitOrchestrator` without
-  requiring the injected environment to implement `Debug`.
+- `RunError` holds the one failure vocabulary the orchestrator and its phases
+  share, so no file grows past the line limit. The run teardown policy is: a
+  failed work closure detaches a configured cache volume first and retains the
+  instance when that detach cannot be confirmed, while a completed workload is
+  destroyed without a detach. A teardown failure after completed work carries
+  the workload in `RunError::Teardown`, so the remote status remains visible.
+
+- The guest wrapper protocol lives in `src/sync/remote_command/mod.rs`:
+  `WrapperChannel` builds a bounded command and carries the two per-call nonce
+  markers, and `classify` maps the exit status and captured stderr to
+  `WrapperOutcome`. A guest path resolution stopped at the declared lifetime
+  keeps its expiry classification: `validate_resolved_destination` and
+  `validate_resolved_arm_destinations` return `RunError::Expired` and tear the
+  instance down, while any other resolution failure is an `InvalidDestination`.
+  Arm destinations are resolved even without a cache volume and compared with
+  each other as well as the mount, so aliased arms are refused before either
+  transfer. Arm-target preparation classifies its SSH and wrapper result the
+  same way; only directory creation inside the guest command stays best-effort.
+  A marker counts only as an exact whole line matching the nonce this call
+  generated; a workload that echoes its arguments cannot impersonate a stop.
+  Each marker also needs its own sentinel: the failure marker counts only at
+  `WRAPPER_FAILURE_EXIT_STATUS` (252), and the deadline marker only at
+  `WRAPPER_TIMEOUT_EXIT_STATUS` (251), because the wrapper exits with `252`
+  when it could not run the workload and `251` when the timer stopped it. A
+  workload that prints the text but exits with another status still runs
+  normally. The rule for a new bounded call is to classify through
+  `WrapperChannel`, never by matching a status or marker text itself. The
+  reason is that exit statuses are workload-chosen, so only the nonce is
+  trustworthy. See the [repository layout](repository-layout.md) for the
+  modules that own the builders and the runner.
+
+- The stop gate and the clock are seams. `Cancellation` is a shared flag the
+  orchestrator reads through `RunGate` (`src/run/gate.rs`); `RunGate::stop`
+  reports `Expired` or `Interrupted` once and every phase checks it between
+  steps, so a stop cannot be mistaken for a failure or be lost between steps.
+  Manifest timestamps and expiry decisions come from the injected `Clock` trait
+  (`src/provenance/clock.rs`); new timestamped records and deadline conversions
+  take a `&dyn Clock` rather than reading the system clock, so tests can fix
+  time and expiry classification stays deterministic. A clock that cannot be
+  read fails closed rather than removing the bound:
+  `RunError::DeadlineUnresolved` is reported and recorded as a failed run, not
+  as an expiry, and the manifest keeps the fixed category while the operator
+  diagnostic carries the clock's detail, because a clock error can quote
+  arbitrary text. The request's absolute expiry is converted to a monotonic
+  deadline in one place, `request_deadline` (`src/run/deadline.rs`), which the
+  CLI and the comparison both call. `Clock::now_instant` supplies the monotonic
+  base that conversion measures from, defaulting to `Instant::now`; a test
+  clock can override it so a deadline is deterministic. `RunGate` compares its
+  deadline against an injected `MonotonicClock` (`src/run/gate.rs`), defaulting
+  to `SystemMonotonicClock`; `RunGate::stop_at` checks a supplied instant and
+  the gate tests use a fixed source so no test sleeps or reads real time.
+
+- The CLI command workflows take their dependencies through `CliSeams`
+  (`src/commands/seams.rs`): the environment, wall and monotonic clocks,
+  run-identifier source, signal flag and a `ConfigLoader` port. `exec_run` and
+  `exec_compare` are the composition roots that install the signal listener and
+  supply the production seams; the preparation and dispatch functions they call
+  read nothing ambient, and `tests/feature_gate_contract.rs` fails if either
+  workflow names `SYSTEM_CLOCK`, `SYSTEM_RUN_IDS`, `DefaultEnv` or
+  `load_without_cli_args`.
+
+- `ManifestWriter` (`src/provenance/writer.rs`) is the only boundary that
+  writes a manifest: on Unix it writes the document to a private temporary file
+  (`0600`) and renames it into place, syncing the directory. On Windows the
+  writer uses default filesystem permissions and does not set a private ACL, so
+  the destination directory must itself be restricted to the owner. Callers own
+  the path and the manifest value but never write the file directly, so a crash
+  cannot leave a partial or world-readable provenance record on Unix. The
+  writer also defines `RunIdSource`; production code reads `SYSTEM_RUN_IDS`
+  through that seam, while command tests inject a fixed source.
+
+- The developer guide defers per-file ownership to the
+  [repository layout](repository-layout.md); the rules above say what a change
+  must preserve.
+
+- `mriya init` keeps its `mkfs.ext4` failure messages beside the format step,
+  because `write_error` prints only the outermost `Display` and no cause chain,
+  so the message must carry the cause and the `HOME` remedy itself. The
+  helper's detach-and-destroy policy retains it when any work step failed and a
+  detach cannot be confirmed, including a formatting failure; after formatting
+  succeeds, a failed detach still attempts to destroy the helper, and that
+  attempt can fail.
+
+- `mriya init` refuses an unhonourable volume-ID source before any provider
+  call, so an invalid source leaves no volume behind, and it renders
+  `InitOrchestrator` without requiring the injected environment to implement
+  `Debug`. The [repository layout](repository-layout.md) names the module that
+  owns each rule.
 
 - `tests/config_support/mod.rs` holds the hermetic integration fixtures: a
   temporary `Workspace` with a home directory and target config path, a
@@ -860,6 +1030,23 @@ backend implements the same translation rather than copying the policy.
 `preflight_reads_only_the_catalogue_and_images` runs it against the loopback
 stub and asserts that only the catalogue and image-list GETs are sent, while a
 locally rejected request sends nothing.
+
+`Backend::volume_type_name` (`src/backend/mod.rs`) is a provided port method
+that maps a `BootVolumeType` to the name a provenance manifest records. The
+default returns the provider-neutral label; `ScalewayBackend` overrides it in
+`src/scaleway/backend_impl.rs` to return the provider identifier, so a new
+backend implements the same mapping rather than letting the run layer import
+one adapter's vocabulary. The manifest's `boot_volume_type` comes from this
+method, not from the request's spelling.
+
+`InstanceHandle::provisioned` carries `Option<ProvisionedDetails>`: the
+submitted image identifier this client resolved and sent is kept apart from the
+provider-reported image identifier, image name and commercial type. The
+manifest records both sets of facts, so a reader can tell what was requested
+from what the provider says it supplied. A backend that cannot read provider
+fields sets `ProvisionedDetails::from_submitted_image`, which leaves the
+provider-reported fields `None` rather than guessing them; an absent
+`provisioned` leaves the whole section unknown.
 
 `Backend::preflight` is a required port method. `ScalewayBackend` applies the
 same resolution rules `create` will apply; both read the catalogue and image

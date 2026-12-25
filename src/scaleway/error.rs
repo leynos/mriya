@@ -1,4 +1,9 @@
 //! Error types for the Scaleway backend.
+//!
+//! This module defines `ScalewayBackendError` and its supporting details,
+//! covering CLI execution, JSON response parsing and create-flow failures. It
+//! gives the backend and its callers semantic variants they can inspect
+//! without exposing raw provider payloads.
 
 use thiserror::Error;
 
@@ -331,11 +336,32 @@ impl From<ImageStorageIncompatibleDetails> for ScalewayBackendError {
 impl From<BackendError> for ScalewayBackendError {
     fn from(value: BackendError) -> Self {
         match value {
-            BackendError::Validation(field) => Self::Validation(field),
+            BackendError::Validation(field) | BackendError::InvalidValue(field) => {
+                Self::Validation(field)
+            }
         }
     }
 }
 
 impl From<ConfigError> for ScalewayBackendError {
     fn from(value: ConfigError) -> Self { Self::Config(value.to_string()) }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Provider error mapping.
+
+    use super::{BackendError, ScalewayBackendError};
+
+    #[test]
+    fn an_invalid_request_value_maps_to_a_validation_error() {
+        let mapped = ScalewayBackendError::from(BackendError::InvalidValue(String::from(
+            "expires_at_unix_seconds",
+        )));
+
+        assert_eq!(
+            mapped,
+            ScalewayBackendError::Validation(String::from("expires_at_unix_seconds"))
+        );
+    }
 }

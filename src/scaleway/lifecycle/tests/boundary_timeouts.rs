@@ -42,6 +42,7 @@ impl WithheldOperation {
             id: String::from("id"),
             zone: String::from("zone"),
             boot_volume: None,
+            provisioned: None,
         };
         match self {
             Self::CreateServer => backend

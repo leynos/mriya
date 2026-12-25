@@ -1,4 +1,9 @@
 //! Shared fixtures for run BDD scenarios.
+//!
+//! This module builds the scripted backend, runner, sync configuration and
+//! temporary source tree shared by the run BDD steps. Keeping them here lets
+//! each scenario start from the same defaults and assert against recorded
+//! invocations and manifests.
 
 use std::time::Duration;
 
@@ -7,6 +12,7 @@ use mriya::{
     AccessReadiness,
     InstanceRequest,
     InstanceRequestBuilder,
+    RunManifest,
     sync::{RemoteCommandOutput, SyncConfig, SyncError},
     test_support::ScriptedRunner,
 };
@@ -34,6 +40,11 @@ pub struct RunContext {
     /// Steps assert against this instead of matching a literal, so a scenario
     /// that changes its command cannot keep passing on a stale text search.
     pub requested_command: Option<String>,
+    /// The manifest a recorded scenario produced.
+    pub manifest: Option<RunManifest>,
+    /// Whether the scenario cancels the run when readiness succeeds.
+    pub cancel_on_ready: bool,
+    /// Keeps the staged source directory alive for the whole scenario.
     pub(crate) source_tmp: std::sync::Arc<TempDir>,
 }
 
@@ -49,6 +60,7 @@ pub enum RunFailureKind {
     CacheMount,
     Remote,
     Teardown,
+    Other,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -63,6 +75,24 @@ pub struct RunFailure {
 pub enum RunResult {
     Success(RemoteCommandOutput),
     Failure(RunFailure),
+}
+
+impl RunContext {
+    /// Rebuilds the context after a step ran the orchestrator on a clone.
+    ///
+    /// The orchestrator takes the backend and runner by clone, so the step
+    /// returns them to the context it also used for its other fields.
+    pub fn after_run(
+        mut self,
+        outcome: RunResult,
+        requested_command: &str,
+        manifest: Option<RunManifest>,
+    ) -> Self {
+        self.outcome = Some(outcome);
+        self.requested_command = Some(requested_command.to_owned());
+        self.manifest = manifest;
+        self
+    }
 }
 
 #[derive(Clone, Debug, Error)]
@@ -102,6 +132,8 @@ pub fn build_run_context() -> RunContextResult {
         access_readiness: None,
         outcome: None,
         requested_command: None,
+        manifest: None,
+        cancel_on_ready: false,
         source_tmp: std::sync::Arc::new(tmp_dir),
     })
 }

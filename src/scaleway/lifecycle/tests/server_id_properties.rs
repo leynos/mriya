@@ -118,6 +118,8 @@ proptest! {
             state: String::from("stopped"),
             allowed_actions: Vec::new(),
             public_ip: None,
+            image: None,
+            commercial_type: None,
             volumes: Some(volumes),
         };
 

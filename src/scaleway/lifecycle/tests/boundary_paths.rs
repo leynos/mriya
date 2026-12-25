@@ -195,6 +195,7 @@ fn instance_handle() -> InstanceHandle {
         id: String::from("id"),
         zone: String::from("zone"),
         boot_volume: None,
+        provisioned: None,
     }
 }
 

@@ -1,4 +1,9 @@
 //! Unit tests for the janitor module.
+//!
+//! These unit tests exercise the Scaleway janitor in `src/janitor/` against
+//! scripted command output and fake providers. They verify expired-instance
+//! selection, tag-failure handling, dry-run reporting and residual-cleanup
+//! outcomes without contacting the Scaleway API.
 
 use rstest::rstest;
 
@@ -28,6 +33,50 @@ fn janitor_config_rejects_blank_fields(
         JanitorError::InvalidConfig {
             field: expected_field.to_owned()
         }
+    );
+}
+
+#[rstest]
+#[case::only_the_test_run_tag(vec!["mriya-test-run-run-1"], 1)]
+#[case::no_test_run_tag(vec![], 0)]
+#[case::another_test_run_tag(vec!["mriya-test-run-other"], 0)]
+fn a_tagged_dry_run_lists_resources_without_deleting(
+    #[case] volume_tags: Vec<&str>,
+    #[case] expected_matched_volumes: usize,
+) {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN)
+        .expect("config")
+        .with_dry_run(true);
+    let runner = ScriptedRunner::new();
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-a",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-test-run-run-1"],
+        )]),
+        "",
+    );
+    runner.push_output(
+        Some(0),
+        json_volumes(&[("vol-a", "fr-par-1", &volume_tags)]),
+        "",
+    );
+
+    let janitor = Janitor::new(cfg, runner.clone());
+    let summary = janitor.sweep().expect("the dry run should succeed");
+
+    assert_eq!(summary.matched_servers, 1);
+    assert_eq!(summary.matched_volumes, expected_matched_volumes);
+    assert_eq!(summary.deleted_servers, 0);
+    assert_eq!(summary.deleted_volumes, 0);
+    assert!(summary.dry_run);
+    assert!(
+        runner.invocations().iter().all(|call| !call
+            .args
+            .iter()
+            .any(|arg| arg.to_string_lossy() == "delete")),
+        "a dry run must not delete"
     );
 }
 
@@ -77,7 +126,8 @@ fn sweep_deletes_only_tagged_resources() {
         summary,
         SweepSummary {
             deleted_servers: 1,
-            deleted_volumes: 1
+            deleted_volumes: 1,
+            ..SweepSummary::default()
         }
     );
 

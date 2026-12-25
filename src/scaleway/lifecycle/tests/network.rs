@@ -61,6 +61,7 @@ fn recorded_handle() -> InstanceHandle {
         id: String::from("srv-sbs-recorded"),
         zone: String::from("zone"),
         boot_volume: None,
+        provisioned: None,
     }
 }
 

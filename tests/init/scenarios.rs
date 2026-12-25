@@ -1,4 +1,8 @@
 //! BDD scenarios for the init workflow.
+//!
+//! These scenarios bind the init feature file to the init step definitions.
+//! They exercise `mriya init` over scripted providers and environments,
+//! checking reported results and configuration-store side effects.
 
 use rstest_bdd_macros::scenario;
 

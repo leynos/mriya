@@ -1,4 +1,8 @@
 //! BDD scenarios for the run workflow.
+//!
+//! These scenarios bind the feature file under `tests/features/` to the run
+//! step definitions. They exercise `mriya run` end to end over scripted
+//! backends and runners, including failures, cache handling and manifests.
 
 use rstest_bdd_macros::scenario;
 
@@ -9,6 +13,11 @@ use super::test_helpers::{RunContextResult, run_context_result};
     name = "Propagate remote exit codes through the CLI orchestrator"
 )]
 fn scenario_propagate_exit_codes(run_context_result: RunContextResult) { drop(run_context_result); }
+
+#[scenario(path = "tests/features/run.feature", name = "Cancel during readiness")]
+fn scenario_cancel_during_readiness(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
 
 #[scenario(
     path = "tests/features/run.feature",
@@ -93,6 +102,22 @@ fn scenario_disable_cache_directory_creation(run_context_result: RunContextResul
     name = "Wait for authentication after the SSH port becomes reachable"
 )]
 fn scenario_authenticate_after_tcp(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Record provenance on a successful run"
+)]
+fn scenario_record_provenance_success(run_context_result: RunContextResult) {
+    drop(run_context_result);
+}
+
+#[scenario(
+    path = "tests/features/run.feature",
+    name = "Record a failed run in the manifest"
+)]
+fn scenario_record_provenance_failure(run_context_result: RunContextResult) {
     drop(run_context_result);
 }
 

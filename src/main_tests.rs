@@ -5,28 +5,15 @@
 //! tests live in the sibling [`main_request_tests`](super::main_request_tests)
 //! module, which keeps both files inside the module-size budget.
 
+use mriya::InstanceRequest;
 use rstest::rstest;
 
 use super::*;
-
-async fn dispatch_with_hook<F, Fut>(hook: F) -> Result<i32, CliError>
-where
-    F: Fn(RunCommand) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<i32, CliError>> + Send + 'static,
-{
-    *RUN_COMMAND_HOOK.lock().await = Some(Box::new(move |cmd| Box::pin(hook(cmd))));
-    let result = exec_run(RunCommand {
-        instance_type: None,
-        image: None,
-        cloud_init: None,
-        cloud_init_file: None,
-        command: vec![String::from("echo")],
-    })
-    .await;
-    // Clear the hook after use to prevent interference with other tests
-    *RUN_COMMAND_HOOK.lock().await = None;
-    result
-}
+use crate::{
+    cli::{RunCommand, RunOverrides},
+    cli_args::{parse_override, render_remote_command, validate_command_args},
+    commands::apply_instance_overrides_with,
+};
 
 #[test]
 fn validate_command_args_rejects_control_characters() {
@@ -69,10 +56,14 @@ fn mock_env(pairs: &[(&str, &str)]) -> mockable::MockEnv {
 
 fn echo_command() -> RunCommand {
     RunCommand {
-        instance_type: None,
-        image: None,
-        cloud_init: None,
-        cloud_init_file: None,
+        overrides: RunOverrides {
+            instance_type: None,
+            image: None,
+            cloud_init: None,
+            cloud_init_file: None,
+            max_lifetime_minutes: None,
+        },
+        manifest: None,
         command: vec![String::from("echo")],
     }
 }
@@ -192,12 +183,6 @@ fn fake_outcome_is_none_unless_enabled_and_selected(#[case] vars: &[(&str, &str)
     assert!(test_backdoors::select_fake_outcome(&env).is_none());
 }
 
-#[tokio::test]
-async fn dispatch_uses_hook_result() {
-    let result = dispatch_with_hook(|_| async { Ok(42) }).await;
-    assert!(matches!(result, Ok(42)));
-}
-
 #[test]
 fn parse_override_trims_and_accepts_nonempty_values() {
     let parsed = parse_override("--instance-type", "  DEV1-M  ")
@@ -231,12 +216,12 @@ fn apply_instance_overrides_updates_request() {
         .build()
         .expect("base request should build");
 
-    let args = RunCommand {
+    let args = RunOverrides {
         instance_type: Some(String::from("  DEV1-M  ")),
         image: Some(String::from("  ubuntu-22-04  ")),
         cloud_init: None,
         cloud_init_file: None,
-        command: vec![String::from("echo"), String::from("ok")],
+        max_lifetime_minutes: None,
     };
 
     apply_instance_overrides_with(&mut request, &args, &mock_env(&[]))
@@ -266,6 +251,7 @@ fn teardown_failure_with_status(exit_code: Option<i32>) -> RunError<ScalewayBack
                 exit_code,
                 stdout: String::new(),
                 stderr: String::new(),
+                wrapper: mriya::sync::WrapperOutcome::WorkloadFinished,
             },
             pre_stdout: None,
             post_stdout: None,

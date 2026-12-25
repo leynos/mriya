@@ -148,6 +148,7 @@ fn timeout_backend(address: std::net::SocketAddr) -> ScalewayBackend {
         boot_volume_size_gb: None,
         cloud_init_user_data: None,
         cloud_init_user_data_file: None,
+        max_lifetime_minutes: 120,
     })
     .expect("valid configuration should build a backend");
     backend.instance_api_base = format!("http://{address}/instance/v1");

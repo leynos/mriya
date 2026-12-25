@@ -120,9 +120,51 @@ fn execution_cases() -> Vec<(RunError<StubError>, &'static str)> {
     ]
 }
 
+/// Comparison, stop and destination errors raised around execution.
+fn comparison_and_stop_cases() -> Vec<(RunError<StubError>, &'static str)> {
+    vec![
+        (
+            RunError::InvalidCompare {
+                message: String::from("arm set"),
+            },
+            "invalid comparison",
+        ),
+        (
+            RunError::InvalidDestination {
+                message: String::from("destination"),
+            },
+            "invalid destination",
+        ),
+        (
+            RunError::DeadlineUnresolved {
+                message: String::from("clock"),
+            },
+            "deadline could not be resolved",
+        ),
+        (
+            RunError::Interrupted {
+                message: String::from("stop"),
+            },
+            "run interrupted",
+        ),
+        (
+            RunError::Expired {
+                message: String::from("lifetime"),
+            },
+            "run lifetime expired",
+        ),
+        (
+            RunError::WrapperFailed {
+                message: String::from("wrapper"),
+            },
+            "deadline wrapper failed",
+        ),
+    ]
+}
+
 #[test]
 fn every_run_error_explains_itself() {
-    for (error, needle) in error_cases() {
+    for (error, needle) in error_cases().into_iter().chain(comparison_and_stop_cases()) {
         assert!(error.to_string().contains(needle), "{error}");
     }
 }
@@ -134,6 +176,7 @@ fn observed_run(exit_code: Option<i32>) -> ObservedRun {
             exit_code,
             stdout: String::new(),
             stderr: String::new(),
+            wrapper: mriya::sync::WrapperOutcome::WorkloadFinished,
         },
         pre_stdout: None,
         post_stdout: None,

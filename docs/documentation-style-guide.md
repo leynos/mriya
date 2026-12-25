@@ -182,6 +182,15 @@ this means operators, end users, or integrators.
   that loader between integration tests and behaviour-driven scenarios, so a
   documented example becomes a contract the implementation must satisfy and
   cannot drift from the behaviour it claims.
+- **Current Mriya examples.** The run-provenance, paired-comparison and
+  expired-janitor examples carry the identifiers `run-manifest`,
+  `compare-five-pairs`, and `janitor-expired`. The user-guide loader in
+  `tests/doc_examples.rs` reads those marked fences from the published text and
+  exercises their command bodies; the run and comparison examples stop before
+  provisioning at a fail-closed argument, and the janitor example runs a dry
+  sweep against a fake `scw`. The loader loads every remaining marker and
+  checks its identifier is unique and its fence terminated; the benchmark
+  command examples are exercised by the benchmark CLI suites.
 
 ### Migration guide
 

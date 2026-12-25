@@ -1,4 +1,8 @@
 //! Tests for sync module path helpers.
+//!
+//! These unit tests exercise the helpers in `src/sync/util/`, including
+//! tilde expansion, `HOME` decoding and remote-shell token encoding. They pin
+//! the quoting and error behaviour the SSH and rsync adapters depend on.
 
 use std::ffi::OsString;
 

@@ -17,6 +17,10 @@ use clap::CommandFactory;
 use clap_mangen::Man;
 use mockable::{DefaultEnv, Env};
 
+#[expect(
+    dead_code,
+    reason = "the build script renders the CLI definition; the binary reads these fields"
+)]
 #[path = "src/cli/mod.rs"]
 mod cli;
 

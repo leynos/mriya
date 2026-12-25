@@ -72,12 +72,15 @@ impl Failures {
 struct State {
     failures: Failures,
     wait_delay: Option<Duration>,
+    wait_calls: u32,
+    wait_entry_at: Option<std::time::Instant>,
     preflight_calls: u32,
     destroy_calls: u32,
     detach_calls: u32,
     destroyed_ids: Vec<String>,
     events: Vec<&'static str>,
     record_boot_volume: bool,
+    cancel_on_ready: Option<mriya::Cancellation>,
 }
 
 impl ScriptedBackend {
@@ -113,11 +116,35 @@ impl ScriptedBackend {
             .record_boot_volume = true;
     }
 
+    /// Cancels `cancellation` when the readiness wait succeeds.
+    pub fn cancel_on_ready(&self, cancellation: mriya::Cancellation) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancel_on_ready = Some(cancellation);
+    }
+
     pub fn preflight_calls(&self) -> u32 {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .preflight_calls
+    }
+
+    /// Returns when the backend readiness wait was last entered.
+    pub fn wait_entry_at(&self) -> Option<std::time::Instant> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wait_entry_at
+    }
+
+    /// Returns how many times the backend readiness wait was entered.
+    pub fn wait_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wait_calls
     }
 
     /// Makes the scripted backend fail a cache detach.
@@ -225,6 +252,7 @@ impl Backend for ScriptedBackend {
                         size_bytes: plan.size_bytes,
                     },
                 }),
+                provisioned: None,
             })
         })
     }
@@ -235,10 +263,12 @@ impl Backend for ScriptedBackend {
     ) -> BackendFuture<'a, InstanceNetworking, Self::Error> {
         Box::pin(async move {
             let (delay, should_fail) = {
-                let state = self
+                let mut state = self
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.wait_calls += 1;
+                state.wait_entry_at = Some(std::time::Instant::now());
                 (state.wait_delay, state.failures.contains(FailureMode::Wait))
             };
             if let Some(pause) = delay {
@@ -246,6 +276,15 @@ impl Backend for ScriptedBackend {
             }
             if should_fail {
                 return Err(ScriptedBackendError::Wait);
+            }
+            let cancellation = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .cancel_on_ready
+                .clone();
+            if let Some(flag) = cancellation {
+                flag.cancel();
             }
             Ok(InstanceNetworking {
                 public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -316,3 +355,5 @@ impl VolumeBackend for ScriptedBackend {
         Box::pin(async move { self.record_detach() })
     }
 }
+// weave: run 'weave explain tests/run/test_doubles.rs' for per-hunk detail, 'weave check' to verify
+// your resolution

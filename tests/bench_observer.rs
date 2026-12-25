@@ -83,6 +83,7 @@ impl Backend for ScriptedBackend {
                 id: String::from("srv-1"),
                 zone: String::from("zone"),
                 boot_volume: None,
+                provisioned: None,
             })
         })
     }
@@ -140,6 +141,8 @@ impl CommandRunner for ScriptedRunner {
             stderr: String::new(),
         })
     }
+
+    fn supports_deadlines(&self) -> bool { true }
 }
 
 /// A temporary workspace and the configuration a run needs.
@@ -238,7 +241,12 @@ fn run_once(
     let request = request(volume_id).context("a valid instance request")?;
     let result = runtime.block_on(async {
         orchestrator
-            .execute(&request, &fixture.source, "cargo test")
+            .execute_inputs(&mriya::RunInputs {
+                request: &request,
+                source: &fixture.source,
+                remote_command: "cargo test",
+                staged: false,
+            })
             .await
     });
     Ok((result.map(|_| ()), observer))
@@ -337,7 +345,12 @@ fn the_default_observer_changes_nothing_about_the_result() {
     let result = runtime
         .block_on(async {
             orchestrator
-                .execute(&request, &fixture.source, "cargo test")
+                .execute_inputs(&mriya::RunInputs {
+                    request: &request,
+                    source: &fixture.source,
+                    remote_command: "cargo test",
+                    staged: false,
+                })
                 .await
         })
         .expect("the run should succeed");
@@ -358,7 +371,12 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
     let request = request(None).expect("a valid instance request");
     let result = runtime.block_on(async {
         orchestrator
-            .execute(&request, &fixture.source, "cargo test")
+            .execute_inputs(&mriya::RunInputs {
+                request: &request,
+                source: &fixture.source,
+                remote_command: "cargo test",
+                staged: false,
+            })
             .await
     });
     assert!(

@@ -119,6 +119,7 @@ mod tests {
     #[case::no_status(None, Expected::Transport(None))]
     fn classifies_a_completed_mount(#[case] exit_code: Option<i32>, #[case] expected: Expected) {
         let output = RemoteCommandOutput {
+            wrapper: crate::sync::WrapperOutcome::WorkloadFinished,
             exit_code,
             stdout: String::new(),
             stderr: String::from("boom\n"),

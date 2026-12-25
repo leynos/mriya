@@ -147,6 +147,44 @@ impl SyncConfig {
     fn require_value(value: &str, field: &str) -> Result<(), SyncError> {
         Self::require_optional_value(Some(value), field)
     }
+
+    /// Builds the provenance cache settings this configuration describes.
+    ///
+    /// The provenance recorder takes these domain values rather than the
+    /// sync adapter's configuration type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use mriya::sync::SyncConfig;
+    /// # fn config() -> SyncConfig {
+    /// #     SyncConfig {
+    /// #         rsync_bin: String::from("rsync"),
+    /// #         ssh_bin: String::from("ssh"),
+    /// #         ssh_user: String::from("ubuntu"),
+    /// #         remote_path: String::from("/remote/path"),
+    /// #         ssh_batch_mode: true,
+    /// #         ssh_strict_host_key_checking: false,
+    /// #         ssh_known_hosts_file: String::from("/dev/null"),
+    /// #         ssh_identity_file: None,
+    /// #         volume_mount_path: String::from("/mriya"),
+    /// #         route_build_caches: true,
+    /// #         create_cache_directories: true,
+    /// #     }
+    /// # }
+    /// let settings = config().cache_settings(Some(String::from("vol-1")));
+    /// assert_eq!(settings.mount_path, "/mriya");
+    /// assert_eq!(settings.volume_id.as_deref(), Some("vol-1"));
+    /// ```
+    #[must_use]
+    pub fn cache_settings(&self, volume_id: Option<String>) -> crate::provenance::CacheSettings {
+        crate::provenance::CacheSettings {
+            volume_id,
+            mount_path: self.volume_mount_path.clone(),
+            route_build_caches: self.route_build_caches,
+            create_cache_directories: self.create_cache_directories,
+        }
+    }
 }
 
 /// Errors surfaced while performing synchronization or remote execution.
@@ -203,6 +241,18 @@ pub enum SyncError {
         /// Empty in the ordinary case. A non-empty note means the direct
         /// child was killed but descendants in its group may have survived.
         stop_note: String,
+    },
+    /// Raised when a bounded transfer asks a runner that ignores deadlines.
+    ///
+    /// The bounded transfer cannot guarantee its deadline with such a runner,
+    /// so it refuses before starting the command rather than letting the
+    /// transfer outlive the comparison's declared lifetime.
+    #[error(
+        "{program} cannot be bounded by a deadline: the command runner does not support deadlines"
+    )]
+    DeadlineUnsupported {
+        /// Program whose bounded transfer was refused.
+        program: String,
     },
     /// Raised when `rsync` completes with a non-zero exit code.
     #[error("{program} exited with status {status_text}: {stderr}")]

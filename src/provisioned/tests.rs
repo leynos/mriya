@@ -78,6 +78,7 @@ fn instance(id: &str) -> InstanceHandle {
         id: id.to_owned(),
         zone: String::from("test-zone"),
         boot_volume: None,
+        provisioned: None,
     }
 }
 

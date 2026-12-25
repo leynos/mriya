@@ -45,15 +45,22 @@ pub(crate) struct BootstrapInputs<'a, B, R: CommandRunner> {
     pub(crate) handle: &'a InstanceHandle,
     /// Budget shared by the TCP wait and authentication.
     pub(crate) readiness: AccessReadiness,
+    /// Absolute run deadline the readiness sequence must not outlast.
+    ///
+    /// When a run or comparison declares a lifetime, the readiness budget is
+    /// capped at the time left before this instant, so teardown can start at
+    /// the deadline rather than after the bootstrap budget.
+    pub(crate) deadline: Option<std::time::Instant>,
 }
 
 /// Runs the shared bootstrap sequence up to authenticated readiness.
 ///
 /// One budget covers the backend's public-IP and TCP waits and authentication.
-/// A backend wait that outlives the budget fails the sequence; authentication
-/// receives only the remaining time. Cleanup is deliberately separate, so a
-/// caller can report the failed readiness step and the teardown as different
-/// phases.
+/// A declared run deadline caps that budget to the time left, so readiness
+/// cannot outlast the run's lifetime. A backend wait that outlives the budget
+/// fails the sequence; authentication receives only the remaining time.
+/// Cleanup is deliberately separate, so a caller can report the failed
+/// readiness step and the teardown as different phases.
 ///
 /// # Errors
 ///
@@ -71,9 +78,13 @@ where
         syncer,
         handle,
         readiness,
+        deadline,
     } = inputs;
+    let capped = deadline.map_or(readiness, |limit| {
+        readiness.capped_to(limit.saturating_duration_since(std::time::Instant::now()))
+    });
     let started = tokio::time::Instant::now();
-    let budget = readiness.budget();
+    let budget = capped.budget();
     let networking = match tokio::time::timeout(budget, backend.wait_for_ready(handle)).await {
         Ok(Ok(networking)) => networking,
         Ok(Err(source)) => {
@@ -91,7 +102,7 @@ where
             });
         }
     };
-    let remaining = readiness.remaining_after(started.elapsed());
+    let remaining = capped.remaining_after(started.elapsed());
     match syncer
         .wait_for_authenticated_ssh_with_env(&networking, remaining, env)
         .await

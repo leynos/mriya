@@ -44,6 +44,8 @@ fn request() -> InstanceRequest {
         volume_id: None,
         boot_volume: crate::boot_volume::BootVolumeRequest::default(),
         cloud_init_user_data: None,
+        run_id: None,
+        expires_at_unix_seconds: None,
     }
 }
 
@@ -69,6 +71,7 @@ fn a_teardown_failure_keeps_the_completed_workload() {
             exit_code: Some(0),
             stdout: String::new(),
             stderr: String::new(),
+            wrapper: crate::sync::WrapperOutcome::WorkloadFinished,
         },
         pre_stdout: None,
         post_stdout: None,
