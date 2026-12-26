@@ -7,7 +7,12 @@ use super::{
     super::{util::decode_remote_shell, *},
     fixtures::{base_config, decoded_remote_shell, networking},
 };
-use crate::{backend::InstanceNetworking, test_support::ScriptedRunner};
+use crate::{
+    backend::InstanceNetworking,
+    sync::CacheMountOutcome,
+    test_helpers::mock_env,
+    test_support::ScriptedRunner,
+};
 
 #[rstest]
 fn common_ssh_options_includes_identity_flag(
@@ -233,4 +238,36 @@ fn collection_ssh_commands_are_bounded_and_carry_the_connect_timeout(
             "expected `{fragment}` in {command}"
         );
     }
+}
+
+/// The mount call expands a `~/` identity through the injected `HOME`.
+#[rstest]
+fn mount_cache_reads_home_from_the_injected_environment(
+    base_config: SyncConfig,
+    networking: InstanceNetworking,
+) {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let config = SyncConfig {
+        ssh_identity_file: Some(String::from("~/.ssh/id_ed25519")),
+        ..base_config
+    };
+    let syncer = Syncer::new(config, runner.clone()).expect("config should validate");
+    let env = mock_env(&[("HOME", "/home/tester")]);
+
+    let outcome = syncer
+        .mount_cache(&networking, &env)
+        .expect("the scripted mount succeeds");
+
+    assert!(matches!(outcome, CacheMountOutcome::Mounted));
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("the mount makes one SSH call");
+    let command = invocation.command_string();
+    assert!(
+        command.contains("/home/tester/.ssh/id_ed25519"),
+        "the injected HOME must expand the identity: {command}"
+    );
 }

@@ -1,4 +1,8 @@
 //! Persistent configuration file updates for Mriya.
+//!
+//! Volume writes take the advisory guard in [`VolumeConfigLock`], which
+//! owned-volume deletion in recovery holds while it checks the effective
+//! configured ID, so a configuration write cannot race a deletion.
 
 use std::io;
 
@@ -7,12 +11,14 @@ use cap_std::{ambient_authority, fs_utf8::Dir};
 use ortho_config::{ConfigDiscovery, toml};
 use thiserror::Error;
 
+mod lock;
 mod selection;
 mod volume;
 
+pub use lock::VolumeConfigLock;
 #[cfg(test)]
 pub(crate) use volume::{LEGACY_SCALEWAY_SECTION, VOLUME_KEY};
-use volume::{read_volume_id, write_volume_id_value};
+use volume::{read_volume_id, write_after_lock};
 
 /// Application name that seeds `OrthoConfig` discovery paths.
 const APP_NAME: &str = "mriya";
@@ -240,35 +246,23 @@ impl ConfigWriter for ConfigStore {
         force: bool,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
         let target = self.resolve_target()?;
-        let contents = if target.exists {
-            read_config(&target.path)?
-        } else {
-            String::new()
-        };
-
-        let mut value = parse_toml(&target.path, &contents)?;
-        if let Some(existing) = read_volume_id(&target.path, &value)?
-            && !force
-        {
-            return Err(ConfigStoreError::VolumeAlreadyConfigured {
-                volume_id: existing,
-            });
-        }
-
-        write_volume_id_value(&target.path, &mut value, volume_id)?;
-        write_config(&target.path, &value)?;
-        Ok(target.path)
+        // Hold the same guard as owned-volume deletion: a recovery that
+        // re-checks the configured ID must not miss this write, and this
+        // write must not name a volume deletion is about to remove. The
+        // guard targets the same resolved path this write uses.
+        let _guard = VolumeConfigLock::acquire(&target.path)?;
+        write_after_lock(&target, volume_id, force)
     }
 }
 
 /// The configuration file chosen for a read or write.
 #[derive(Clone, Debug)]
-struct ConfigTarget {
+pub(super) struct ConfigTarget {
     /// Location of the file, whether or not it exists yet.
-    path: Utf8PathBuf,
+    pub(super) path: Utf8PathBuf,
     /// Whether the file was found on disk; a missing file is treated as empty
     /// and created on write.
-    exists: bool,
+    pub(super) exists: bool,
 }
 
 /// Splits `path` into its directory (`.` when there is none) and file name.
@@ -311,7 +305,7 @@ pub(super) fn path_exists(path: &Utf8Path) -> Result<bool, ConfigStoreError> {
 }
 
 /// Reads the whole configuration file as text.
-fn read_config(path: &Utf8Path) -> Result<String, ConfigStoreError> {
+pub(super) fn read_config(path: &Utf8Path) -> Result<String, ConfigStoreError> {
     let (parent, file_name) = split_config_path(path)?;
 
     let dir =
@@ -329,7 +323,7 @@ fn read_config(path: &Utf8Path) -> Result<String, ConfigStoreError> {
 
 /// Parses `contents` as TOML, treating blank content as an empty table so a
 /// new file can be created from scratch.
-fn parse_toml(path: &Utf8Path, contents: &str) -> Result<toml::Value, ConfigStoreError> {
+pub(super) fn parse_toml(path: &Utf8Path, contents: &str) -> Result<toml::Value, ConfigStoreError> {
     if contents.trim().is_empty() {
         return Ok(toml::Value::Table(toml::value::Table::new()));
     }
@@ -344,7 +338,7 @@ fn parse_toml(path: &Utf8Path, contents: &str) -> Result<toml::Value, ConfigStor
 ///
 /// The whole document is re-rendered, so comments and formatting in an
 /// existing file are not preserved. The write is not atomic.
-fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), ConfigStoreError> {
+pub(super) fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), ConfigStoreError> {
     let (parent, file_name) = split_config_path(path)?;
     Dir::create_ambient_dir_all(parent, ambient_authority()).map_err(|err| {
         ConfigStoreError::Io {
@@ -371,8 +365,12 @@ fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), ConfigStoreE
 }
 
 #[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
+mod path_tests;
+#[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;

@@ -240,12 +240,7 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<RemoteCommandOutput, SyncError> {
         let extra = collection_ssh_options();
         self.run_ssh(
-            &SshCall {
-                networking,
-                command: call.command,
-                deadline: Some(call.deadline),
-                extra_options: &extra,
-            },
+            &SshCall::with_extra_options(networking, call.command, Some(call.deadline), &extra),
             env,
         )
     }

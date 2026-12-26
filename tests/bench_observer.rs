@@ -79,6 +79,7 @@ impl Backend for ScriptedBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
+        _ledger: &'a mriya::ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async {
             Ok(InstanceHandle {
@@ -108,6 +109,22 @@ impl Backend for ScriptedBackend {
                 Err(ScriptedError::Teardown)
             } else {
                 Ok(())
+            }
+        })
+    }
+
+    fn cleanup<'a>(
+        &'a self,
+        _ledger: &'a mriya::ResourceLedger,
+    ) -> BackendFuture<'a, mriya::CleanupReport, mriya::CleanupFailure> {
+        let fail = self.fail_teardown;
+        Box::pin(async move {
+            if fail {
+                let mut failure = mriya::CleanupFailure::new();
+                failure.add_cause("teardown failed");
+                Err(failure)
+            } else {
+                Ok(mriya::CleanupReport::default())
             }
         })
     }
@@ -349,42 +366,16 @@ fn the_default_observer_changes_nothing_about_the_result() {
     assert_eq!(result.exit_code, Some(0));
 }
 
-#[test]
-fn a_hook_that_exits_non_zero_fails_the_run() {
-    let fixture = fixture().expect("a fixture");
-    // The readiness probe succeeds, rsync succeeds, the pre-workload hook exits
-    // 1, and the workload would succeed if it ran.
-    let syncer =
-        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0, 1, 0])).expect("a syncer");
-    let orchestrator =
-        RunOrchestrator::new(ScriptedBackend::default(), syncer).with_pre_workload_command("probe");
-
-    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
-    let request = request(None).expect("a valid instance request");
-    let result = runtime.block_on(async {
-        orchestrator
-            .execute(&request, &fixture.source, "cargo test")
-            .await
-    });
-    assert!(
-        result.is_err(),
-        "a hook that exits non-zero must not be treated as a measurement"
-    );
-}
-
 impl VolumeBackend for ScriptedBackend {
+    fn device_ref(&self, volume_id: &str) -> mriya::DeviceRef {
+        mriya::DeviceRef::new(format!("/dev/disk/by-id/scsi-0SCW_BSSD_{volume_id}"))
+    }
+
     fn create_volume<'a>(
         &'a self,
         _request: &'a VolumeRequest,
+        _ledger: &'a mriya::ResourceLedger,
     ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
         Box::pin(async { Err(ScriptedError::VolumeUnsupported) })
-    }
-
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async { Ok(()) })
     }
 }

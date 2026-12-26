@@ -2,7 +2,11 @@
 
 use std::{ffi::OsString, time::Instant};
 
-use super::{command::CommandRunner, destination::CommandOutput, process::run_streaming};
+use super::{
+    command::CommandRunner,
+    destination::CommandOutput,
+    process::{StreamingRequest, run_streaming},
+};
 use crate::sync::SyncError;
 
 /// Default number of trailing bytes retained for each captured stream.
@@ -15,24 +19,38 @@ pub const DEFAULT_CAPTURE_LIMIT: usize = 1024 * 1024;
 
 /// Command runner that streams subprocess stdout/stderr while capturing them.
 ///
+/// The optional scope ties the runner's children to one cancellation channel,
+/// so terminating one operation cannot stop a child another operation started.
+///
 /// Captured output is bounded to [`DEFAULT_CAPTURE_LIMIT`] trailing bytes per
 /// stream unless a different limit is set with
 /// [`StreamingCommandRunner::with_capture_limit`]. Truncation is reported on
 /// [`CommandOutput::stdout_truncated`] and [`CommandOutput::stderr_truncated`].
 #[derive(Clone, Debug)]
 pub struct StreamingCommandRunner {
+    /// Scope this runner's children register under.
+    scope: Option<u64>,
     /// Maximum bytes retained for each stream.
     capture_limit: usize,
 }
 
 impl StreamingCommandRunner {
-    /// Creates a runner with the default capture limit.
+    /// Creates a runner whose children belong to `scope`.
+    ///
+    /// # Parameters
+    ///
+    /// - `scope`: the cancellation scope to register children under. `None` makes this an unscoped
+    ///   runner, which `kill_active_children` reaches only when called with `None`.
     ///
     /// # Returns
-    /// A runner retaining [`DEFAULT_CAPTURE_LIMIT`] trailing bytes per stream.
+    ///
+    /// A runner that registers every child it spawns, so a signal can
+    /// terminate the child and the descendants it started. It retains
+    /// [`DEFAULT_CAPTURE_LIMIT`] trailing bytes per stream.
     #[must_use]
-    pub const fn new() -> Self {
+    pub const fn new(scope: Option<u64>) -> Self {
         Self {
+            scope,
             capture_limit: DEFAULT_CAPTURE_LIMIT,
         }
     }
@@ -55,12 +73,18 @@ impl StreamingCommandRunner {
 }
 
 impl Default for StreamingCommandRunner {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self { Self::new(None) }
 }
 
 impl CommandRunner for StreamingCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, None, self.capture_limit)
+        run_streaming(StreamingRequest {
+            program,
+            args,
+            deadline: None,
+            scope: self.scope,
+            capture_limit: self.capture_limit,
+        })
     }
 
     fn run_until(
@@ -69,7 +93,13 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(deadline), self.capture_limit)
+        run_streaming(StreamingRequest {
+            program,
+            args,
+            deadline: Some(deadline),
+            scope: self.scope,
+            capture_limit: self.capture_limit,
+        })
     }
 }
 
@@ -127,7 +157,13 @@ impl DeadlineCommandRunner {
 
 impl CommandRunner for DeadlineCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(self.deadline), self.capture_limit)
+        run_streaming(StreamingRequest {
+            program,
+            args,
+            deadline: Some(self.deadline),
+            scope: None,
+            capture_limit: self.capture_limit,
+        })
     }
 
     fn run_until(
@@ -136,11 +172,12 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(
+        run_streaming(StreamingRequest {
             program,
             args,
-            Some(self.deadline.min(deadline)),
-            self.capture_limit,
-        )
+            deadline: Some(self.deadline.min(deadline)),
+            scope: None,
+            capture_limit: self.capture_limit,
+        })
     }
 }

@@ -4,7 +4,10 @@
 //! construction, identity expansion and the optional deadline. The readiness
 //! probe injects its environment; the public entry points use `DefaultEnv`.
 
-use std::{ffi::OsString, time::Instant};
+use std::{
+    ffi::OsString,
+    time::{Duration, Instant},
+};
 
 use mockable::{DefaultEnv, Env};
 
@@ -15,9 +18,13 @@ use super::{
     SyncError,
     Syncer,
     mount_cache_command,
+    remote_command::{CacheReleaseError, release_cache_command, remote_status_detail},
     util::{expand_tilde_with_home, home_from_env},
 };
 use crate::backend::InstanceNetworking;
+
+/// Longest the cache release may take before its SSH child is terminated.
+const CACHE_RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Seconds SSH waits between keepalive probes.
 pub const SSH_KEEPALIVE_INTERVAL_SECONDS: u32 = 15;
@@ -46,6 +53,41 @@ pub(super) struct SshCall<'a> {
     pub(super) deadline: Option<Instant>,
     /// Additional SSH options appended after the shared option set.
     pub(super) extra_options: &'a [String],
+}
+
+impl<'a> SshCall<'a> {
+    /// Builds one SSH invocation from its destination, command, and bound.
+    pub(super) const fn new(
+        networking: &'a InstanceNetworking,
+        command: &'a str,
+        deadline: Option<Instant>,
+    ) -> Self {
+        Self {
+            networking,
+            command,
+            deadline,
+            extra_options: &[],
+        }
+    }
+
+    /// Builds one SSH invocation with extra options appended after the shared
+    /// option set.
+    ///
+    /// Collection uses this to add its `ConnectTimeout` without changing the
+    /// direct `ssh` paths.
+    pub(super) const fn with_extra_options(
+        networking: &'a InstanceNetworking,
+        command: &'a str,
+        deadline: Option<Instant>,
+        extra_options: &'a [String],
+    ) -> Self {
+        Self {
+            networking,
+            command,
+            deadline,
+            extra_options,
+        }
+    }
 }
 
 impl<R: CommandRunner> Syncer<R> {
@@ -89,15 +131,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
-        self.run_ssh(
-            &SshCall {
-                networking,
-                command: remote_command,
-                deadline: None,
-                extra_options: &[],
-            },
-            env,
-        )
+        self.run_ssh(&SshCall::new(networking, remote_command, None), env)
     }
 
     /// Executes `remote_command` over SSH, stopping it at `deadline`.
@@ -150,12 +184,7 @@ impl<R: CommandRunner> Syncer<R> {
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
         self.run_ssh(
-            &SshCall {
-                networking,
-                command: call.command,
-                deadline: Some(call.deadline),
-                extra_options: &[],
-            },
+            &SshCall::new(networking, call.command, Some(call.deadline)),
             env,
         )
     }
@@ -174,15 +203,7 @@ impl<R: CommandRunner> Syncer<R> {
         env: &(impl Env + ?Sized),
     ) -> Result<CacheMountOutcome, SyncError> {
         let command = mount_cache_command(&self.config);
-        let output = self.run_ssh(
-            &SshCall {
-                networking,
-                command: &command,
-                deadline: None,
-                extra_options: &[],
-            },
-            env,
-        )?;
+        let output = self.run_ssh(&SshCall::new(networking, &command, None), env)?;
         let host = networking.public_ip.to_string();
         Ok(CacheMountOutcome::classify(
             &output,
@@ -190,6 +211,44 @@ impl<R: CommandRunner> Syncer<R> {
             &host,
             networking.ssh_port,
         ))
+    }
+
+    /// Releases the cache volume before cleanup so the guest stops writing.
+    ///
+    /// The adapter owns the shell payload and turns the raw status into a
+    /// typed outcome: callers receive `Ok(())` only when the release command
+    /// exited successfully. A non-zero status and a transport failure are
+    /// distinguished, while the orchestrator decides how to present either as
+    /// a warning. `env` supplies `HOME` for a `~/` identity, exactly as for
+    /// the mount and workload calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheReleaseError::CommandFailed`] when the remote command
+    /// ran but exited unsuccessfully, or [`CacheReleaseError::Transport`] when
+    /// the SSH call could not run or was stopped at the release deadline.
+    pub(crate) fn release_cache(
+        &self,
+        networking: &InstanceNetworking,
+        env: &(impl Env + ?Sized),
+    ) -> Result<(), CacheReleaseError> {
+        let command = release_cache_command(&self.config.volume_mount_path);
+        // A stalled unmount must not stop cleanup: the volume is detached
+        // next, and the warning already explains the failure.
+        let deadline = Instant::now() + CACHE_RELEASE_TIMEOUT;
+        let call = BoundedRemoteCommand {
+            command: &command,
+            deadline,
+        };
+        match self.run_remote_raw_until_with_env(networking, &call, env) {
+            Ok(output) if output.exit_code == Some(0) => Ok(()),
+            Ok(output) => Err(CacheReleaseError::CommandFailed {
+                detail: remote_status_detail(&output),
+            }),
+            Err(error) => Err(CacheReleaseError::Transport {
+                message: error.to_string(),
+            }),
+        }
     }
 
     /// Runs one SSH call, bounded when the call carries a deadline.
@@ -227,15 +286,7 @@ impl<R: CommandRunner> Syncer<R> {
         remote_command: &str,
         env: &(impl Env + ?Sized),
     ) -> Result<Vec<OsString>, SyncError> {
-        self.build_ssh_args_for_call(
-            &SshCall {
-                networking,
-                command: remote_command,
-                deadline: None,
-                extra_options: &[],
-            },
-            env,
-        )
+        self.build_ssh_args_for_call(&SshCall::new(networking, remote_command, None), env)
     }
 
     /// Builds the `ssh` argument list for `call`, including any extra options.
@@ -319,55 +370,5 @@ impl<R: CommandRunner> Syncer<R> {
         }
 
         Ok(args)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    //! Environment injection at the cache-mount boundary.
-
-    use rstest::rstest;
-
-    use super::{CacheMountOutcome, Syncer};
-    use crate::{
-        backend::InstanceNetworking,
-        sync::{
-            SyncConfig,
-            tests::fixtures::{base_config, networking},
-        },
-        test_helpers::mock_env,
-        test_support::ScriptedRunner,
-    };
-
-    /// The mount call expands a `~/` identity through the injected `HOME`.
-    #[rstest]
-    fn mount_cache_reads_home_from_the_injected_environment(
-        base_config: SyncConfig,
-        networking: InstanceNetworking,
-    ) {
-        let runner = ScriptedRunner::new();
-        runner.push_success();
-        let config = SyncConfig {
-            ssh_identity_file: Some(String::from("~/.ssh/id_ed25519")),
-            ..base_config
-        };
-        let syncer = Syncer::new(config, runner.clone()).expect("config should validate");
-        let env = mock_env(&[("HOME", "/home/tester")]);
-
-        let outcome = syncer
-            .mount_cache(&networking, &env)
-            .expect("the scripted mount succeeds");
-
-        assert!(matches!(outcome, CacheMountOutcome::Mounted));
-        let invocation = runner
-            .invocations()
-            .into_iter()
-            .next()
-            .expect("the mount makes one SSH call");
-        let command = invocation.command_string();
-        assert!(
-            command.contains("/home/tester/.ssh/id_ed25519"),
-            "the injected HOME must expand the identity: {command}"
-        );
     }
 }

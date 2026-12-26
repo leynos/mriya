@@ -269,13 +269,15 @@ test result: ok. 60 passed; 0 failed; 50 ignored
 `ortho_config` itself is single-version. Older transitive versions remain for
 reasons outside this migration:
 
-- `reqwest` 0.11 is required by `scaleway-rs` 0.1.9, while Mriya depends on
-  `reqwest` 0.12 directly.
-- `thiserror` 1 and 2 coexist because `scaleway-rs` and some dev-dependencies
-  still use 1.x.
-- `toml` 0.5, 0.8, and 1.1 appear through `scaleway-rs`, `figment`, the `toml`
-  dev-dependency, and `ortho_config` respectively. The rebased target no longer
-  resolves a `toml` 0.9.
+- `reqwest` 0.11 was required by `scaleway-rs` 0.1.9 while Mriya depended on
+  `reqwest` 0.12 directly. `scaleway-rs` was removed on 25 December 2026
+  ([ADR 003](adrs/adr-0003-scaleway-http-boundary.md)), so only `reqwest` 0.12
+  remains.
+- `thiserror` 1 and 2 coexist because some dev-dependencies still use 1.x,
+  while the application uses 2.x.
+- `toml` 0.5, 0.8, and 1.1 appear through dev-dependencies, `figment`, and
+  `ortho_config` respectively. The rebased target no longer resolves a `toml`
+  0.9.
 - `cap-std` 3 and 4 coexist because `rstest-bdd-macros` and the build script
   pull 3.x while the application uses 4.x.
 

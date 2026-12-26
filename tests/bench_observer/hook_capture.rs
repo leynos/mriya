@@ -99,3 +99,26 @@ fn assert_observed_capture(observed: &mriya::ObservedRun) {
         "the workload's own truncation state must not inherit the hook's"
     );
 }
+
+#[test]
+fn a_hook_that_exits_non_zero_fails_the_run() {
+    let fixture = fixture().expect("a fixture");
+    // The readiness probe succeeds, rsync succeeds, the pre-workload hook exits
+    // 1, and the workload would succeed if it ran.
+    let syncer =
+        Syncer::new(fixture.config.clone(), ScriptedRunner::new([0, 0, 1, 0])).expect("a syncer");
+    let orchestrator =
+        RunOrchestrator::new(ScriptedBackend::default(), syncer).with_pre_workload_command("probe");
+
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let request = request(None).expect("a valid instance request");
+    let result = runtime.block_on(async {
+        orchestrator
+            .execute(&request, &fixture.source, "cargo test")
+            .await
+    });
+    assert!(
+        result.is_err(),
+        "a hook that exits non-zero must not be treated as a measurement"
+    );
+}

@@ -1,11 +1,11 @@
 //! The real `mriya run` pipeline after CLI parsing and fake dispatch.
 //!
 //! This module validates the command arguments and prepares the collection
-//! destination before provisioning, runs the split lifecycle
-//! (`execute_phases` followed by `teardown_observed`), prints the collection
-//! summary, and writes the run manifest atomically on every resolved path.
-//! The workload exit status stays the CLI's exit status whenever teardown
-//! succeeded, even if collection or manifest writing failed.
+//! destination before provisioning, runs the owned lifecycle with the run's
+//! journal-backed ledger and cancellation view, prints the collection summary,
+//! and writes the run manifest atomically on every resolved path. The workload
+//! exit status stays the CLI's exit status whenever teardown succeeded, even
+//! if collection or manifest writing failed.
 
 use std::{
     io::{self, Write as _},
@@ -15,13 +15,12 @@ use std::{
 
 use camino::{Utf8Path, Utf8PathBuf};
 use mriya::{
+    AllocationScope,
+    Cancellation,
     CollectionReporter,
     InstanceRequest,
-    ObservedRun,
-    RunError,
     RunOrchestrator,
     ScalewayBackend,
-    ScalewayBackendError,
     StderrReporter,
     StreamingCommandRunner,
     SyncConfig,
@@ -41,11 +40,11 @@ use mriya::{
         unix_millis,
         write_manifest,
     },
+    ownership::ResourceLedger,
 };
 
 use crate::{
     CliError,
-    build_backend_and_request,
     cli::RunCommand,
     cli_args::{
         build_collection_request,
@@ -53,6 +52,8 @@ use crate::{
         render_remote_command,
         validate_command_args,
     },
+    cli_commands::{build_backend_and_request, report_pending_journals, report_warnings},
+    cli_state,
 };
 
 /// Shares the recording observer with the orchestrator's boxed observer.
@@ -121,21 +122,40 @@ struct RunCompletion<'a> {
     destination: Option<&'a Utf8Path>,
 }
 
+/// The inputs of one owned run, grouped so the lifecycle call stays within
+/// the repository's argument budget.
+struct RunRequest<'a> {
+    /// The instance request to provision.
+    request: &'a InstanceRequest,
+    /// The run's journal-backed ownership ledger.
+    ledger: &'a ResourceLedger,
+    /// The validated command line sent over SSH.
+    remote_command: &'a str,
+    /// Cancellation view shared with the signal listener.
+    cancellation: &'a Cancellation,
+}
+
 /// Runs the validated `mriya run` command and returns the process exit code.
 ///
 /// # Errors
 ///
 /// Returns the first failure from request construction, validation, sync
-/// configuration, the remote run, teardown, or the exit-status check.
-/// Collection and manifest failures are reported on stderr and never replace
-/// the run's exit status.
-pub(crate) async fn execute_run(args: RunCommand) -> Result<i32, CliError> {
+/// configuration, the remote run, or the exit-status check. Collection and
+/// manifest failures are reported on stderr and never replace the run's exit
+/// status.
+pub(crate) async fn execute_run(
+    args: RunCommand,
+    cancellation: &Cancellation,
+) -> Result<i32, CliError> {
     let (backend, request) = build_backend_and_request(&args)?;
 
     let sync_config =
         SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let syncer = Syncer::new(sync_config, StreamingCommandRunner::default())
-        .map_err(|err| CliError::Sync(err.to_string()))?;
+    let syncer = Syncer::new(
+        sync_config,
+        StreamingCommandRunner::new(cancellation.scope()),
+    )
+    .map_err(|err| CliError::Sync(err.to_string()))?;
 
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
     let source = Utf8PathBuf::from_path_buf(cwd)
@@ -143,6 +163,12 @@ pub(crate) async fn execute_run(args: RunCommand) -> Result<i32, CliError> {
 
     validate_command_args(&args.command)?;
     let collection = build_collection_request(&args.collect, args.collect_to.as_deref())?;
+
+    report_pending_journals();
+    let ledger = cli_state::open_ledger(
+        AllocationScope::new(request.zone.clone(), request.project_id.clone()),
+        &mockable::DefaultEnv,
+    )?;
 
     let remote_command = render_remote_command(&command_with_timeout(&args.command, args.timeout));
     let observer = Arc::new(RecordingObserver::default());
@@ -157,8 +183,14 @@ pub(crate) async fn execute_run(args: RunCommand) -> Result<i32, CliError> {
         orchestrator = orchestrator.with_collection(collection_request.clone(), reporter);
     }
 
+    let user_request = RunRequest {
+        request: &request,
+        ledger: &ledger,
+        remote_command: &remote_command,
+        cancellation,
+    };
     let started_at = SystemTime::now();
-    let (result, facts) = run_and_teardown(&orchestrator, &request, &source, &remote_command).await;
+    let (result, facts) = run_owned(&orchestrator, &source, &user_request).await;
     let ended_at = SystemTime::now();
     let observations = observer.observations();
     let report = collection_reporter.take();
@@ -219,31 +251,29 @@ fn finish_run(completion: RunCompletion<'_>) {
     }
 }
 
-/// Runs the phases and then tears down a successful instance separately.
-///
-/// Splitting teardown from phase execution keeps the workload outcome when
-/// teardown fails, so the manifest still records the exit status. Teardown
-/// failure still takes precedence in the returned error.
-async fn run_and_teardown(
+/// Runs the owned lifecycle once and records the manifest facts it produced.
+async fn run_owned(
     orchestrator: &RunOrchestrator<ScalewayBackend, StreamingCommandRunner>,
-    request: &InstanceRequest,
     source: &Utf8Path,
-    remote_command: &str,
+    request: &RunRequest<'_>,
 ) -> (Result<i32, CliError>, RunFacts) {
-    match orchestrator
-        .execute_phases(request, source, remote_command)
-        .await
-    {
-        Ok((handle, observed)) => {
-            let exit_status = observed.output.exit_code;
-            match orchestrator.teardown_observed(handle).await {
-                Ok(()) => success_result(exit_status),
-                Err(error) => teardown_failure_result(error, observed, exit_status),
-            }
+    let inputs = mriya::run::RunInputs {
+        request: request.request,
+        ledger: request.ledger,
+        source: source.into(),
+        remote_command: request.remote_command,
+        cancellation: request.cancellation,
+    };
+    match orchestrator.execute_owned(inputs).await {
+        Ok(outcome) => {
+            report_warnings(&outcome.warnings);
+            success_result(outcome.output.exit_code)
         }
         Err(error) => {
             let exit_status = error.exit_code();
-            let cli_error = CliError::Run(error);
+            let cli_error = CliError::Run {
+                error: Box::new(error),
+            };
             let facts = RunFacts {
                 outcome: ManifestOutcome::Error,
                 exit_status,
@@ -275,25 +305,4 @@ fn success_result(exit_status: Option<i32>) -> (Result<i32, CliError>, RunFacts)
             (Err(cli_error), facts)
         }
     }
-}
-
-/// Builds the result and manifest facts when teardown failed after a workload.
-fn teardown_failure_result(
-    error: RunError<ScalewayBackendError>,
-    observed: ObservedRun,
-    exit_status: Option<i32>,
-) -> (Result<i32, CliError>, RunFacts) {
-    let cli_error = match error {
-        RunError::Teardown { source, .. } => CliError::Run(RunError::Teardown {
-            completed: Some(Box::new(observed)),
-            source,
-        }),
-        other => CliError::Run(other),
-    };
-    let facts = RunFacts {
-        outcome: ManifestOutcome::Error,
-        exit_status,
-        error: Some(cli_error.to_string()),
-    };
-    (Err(cli_error), facts)
 }

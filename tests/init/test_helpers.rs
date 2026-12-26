@@ -30,6 +30,14 @@ pub struct InitContext {
     pub outcome: Option<InitResult>,
 }
 
+/// Builds an in-memory ledger scoped to the request's volume.
+pub fn ledger_for(request: &mriya::InitRequest) -> mriya::ResourceLedger {
+    mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.volume.zone.clone(),
+        request.volume.project_id.clone(),
+    ))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InitFailureKind {
     Volume,
@@ -37,8 +45,7 @@ pub enum InitFailureKind {
     Wait,
     SshReadiness,
     Format,
-    Detach,
-    Teardown,
+    Cleanup,
     Config,
 }
 

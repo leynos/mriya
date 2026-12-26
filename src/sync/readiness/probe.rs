@@ -27,12 +27,7 @@ impl<R: CommandRunner> Syncer<R> {
         env: &(impl Env + ?Sized),
     ) -> Result<RemoteCommandOutput, SyncError> {
         self.run_ssh(
-            &SshCall {
-                networking,
-                command: AUTHENTICATION_PROBE,
-                deadline: Some(deadline),
-                extra_options: &[],
-            },
+            &SshCall::new(networking, AUTHENTICATION_PROBE, Some(deadline)),
             env,
         )
     }

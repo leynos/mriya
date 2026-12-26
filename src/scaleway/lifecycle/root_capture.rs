@@ -8,12 +8,17 @@
 //! Storage volume's do not, reliably, so those are read from the Block Storage
 //! API instead.
 
+use reqwest::Method;
 use serde::Deserialize;
 
 use super::super::{BootVolumeMismatchDetails, ScalewayBackend, ScalewayBackendError};
 use crate::{
     boot_volume::{BootVolumeAllocation, BootVolumePlan, BootVolumeType, RootVolume},
-    scaleway::lifecycle::create::CreatedServer,
+    ownership::{AllocationScope, StorageFamily},
+    scaleway::lifecycle::{
+        create::CreatedServer,
+        http::{ResponseError, checked_response, decode_json, read_body},
+    },
 };
 
 /// The subset of a Block Storage volume that root capture reads.
@@ -47,9 +52,16 @@ impl ScalewayBackend {
     /// Returns [`ScalewayBackendError::BootVolumeMismatch`] when the response
     /// carries no bootable volume, an
     /// [`ScalewayBackendError::BootVolumeInvalid`] when the selected entry
-    /// cannot be decoded or its reported type is not one this backend models,
-    /// or [`ScalewayBackendError::BlockVolumeReadFailed`] when the Block
-    /// Storage read fails.
+    /// cannot be decoded, reports no size, or reports a type this backend
+    /// cannot model and the identity-checked presence reads cannot decide its
+    /// family, or [`ScalewayBackendError::BlockVolumeReadFailed`] when the
+    /// Block Storage read fails.
+    ///
+    /// A root entry whose reported type is missing or unrecognized is not
+    /// treated as an Instances API volume by default: both APIs are asked
+    /// through identity- and scope-checked presence reads, because the
+    /// identifier namespaces differ and cleanup must call the API that
+    /// actually owns the volume.
     ///
     /// For example, a local 10 GB root yields that identifier, `l_ssd`, and
     /// `10_000_000_000` bytes.
@@ -74,14 +86,29 @@ impl ScalewayBackend {
                 ))
             })?;
 
-        let volume_type = super::create::reported_volume_type(&volume).ok_or_else(|| {
-            ScalewayBackendError::BootVolumeInvalid {
+        // A missing or unrecognized type must not default to the Instances
+        // API: doing so would later act on an identifier the API does not own.
+        // Both identity-checked presence reads decide instead, and a lookup
+        // that cannot decide leaves the create unresolved.
+        let volume_type = match super::create::reported_volume_type(&volume) {
+            Some(volume_type) => volume_type,
+            None => match super::records::resolve_storage_family(
+                self,
+                &AllocationScope::new(zone, self.config.default_project_id.as_str()),
+                &volume.id,
+            )
+            .await
+            .map_err(|error| ScalewayBackendError::BootVolumeInvalid {
                 message: format!(
-                    "instance {instance_id} root volume {} reports unknown type {:?}",
+                    "instance {instance_id} root volume {} reports unknown type {:?} \
+                         and its storage family could not be resolved: {error}",
                     volume.id, volume.volume_type
                 ),
-            }
-        })?;
+            })? {
+                StorageFamily::Block => BootVolumeType::Sbs,
+                StorageFamily::Instance => BootVolumeType::Local,
+            },
+        };
 
         match volume_type {
             BootVolumeType::Local => {
@@ -125,39 +152,27 @@ impl ScalewayBackend {
         zone: &str,
         volume_id: &str,
     ) -> Result<BlockVolume, ScalewayBackendError> {
-        let url = format!("{}/zones/{zone}/volumes/{volume_id}", self.block_api_base);
-        let response = super::HTTP_CLIENT
-            .get(&url)
-            .header("X-Auth-Token", &self.config.secret_key)
-            .timeout(super::HTTP_TIMEOUT)
-            .send()
+        let url = self.block_url(&format!("/zones/{zone}/volumes/{volume_id}"));
+        let response = checked_response(self.request(Method::GET, &url))
             .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
-
-        let status = response.status();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|err| ScalewayBackendError::Provider {
-                message: err.to_string(),
-            })?;
-
-        if status.is_success() {
-            return serde_json::from_slice(&body).map_err(|err| {
-                ScalewayBackendError::BlockVolumeReadFailed {
+            .map_err(|error| match error {
+                ResponseError::Transport(detail) => ScalewayBackendError::Provider {
+                    message: format!("Request: {detail}"),
+                },
+                ResponseError::Status(failure) => ScalewayBackendError::BlockVolumeReadFailed {
                     volume_id: volume_id.to_owned(),
                     zone: zone.to_owned(),
-                    message: err.to_string(),
-                }
-            });
-        }
+                    message: failure.render(),
+                },
+            })?;
 
-        Err(ScalewayBackendError::BlockVolumeReadFailed {
+        let body = read_body(response)
+            .await
+            .map_err(super::http::BodyReadFailure::into_provider)?;
+        decode_json(&body).map_err(|error| ScalewayBackendError::BlockVolumeReadFailed {
             volume_id: volume_id.to_owned(),
             zone: zone.to_owned(),
-            message: String::from_utf8_lossy(&body).into_owned(),
+            message: error.to_string(),
         })
     }
 

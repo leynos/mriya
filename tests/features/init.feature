@@ -7,13 +7,16 @@ Feature: mriya init prepares a cache volume
     Then the init result is successful
     And the volume is formatted
     And the config is updated
+    And the formatted volume is retained
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
-  Scenario: Surface formatting failures and still teardown
+  Scenario: Surface formatting failures and still clean up
     Given a ready init workflow
     And the formatter fails with exit code "1"
     When I prepare the cache volume
     Then the init error kind is "format"
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Reject overwriting an existing volume ID without force
@@ -69,11 +72,12 @@ Feature: mriya init prepares a cache volume
     When I prepare the cache volume
     Then the init error kind is "provision"
 
-  Scenario: Surface readiness failures and still teardown
+  Scenario: Surface readiness failures and still clean up
     Given a ready init workflow
     And instance readiness fails
     When I prepare the cache volume
     Then the init error kind is "wait"
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Surface SSH authentication failure before formatting
@@ -84,15 +88,17 @@ Feature: mriya init prepares a cache volume
     Then the init error kind is "ssh-readiness"
     And the volume is not formatted
     And the cache volume is detached before teardown
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
-  Scenario: Surface SSH authentication failure when cache detachment also fails
+  Scenario: Surface SSH authentication failure when cleanup also fails
     Given a ready init workflow
     And a short SSH readiness policy
     And SSH authentication always fails
-    And volume detachment fails
+    And cleanup fails
     When I prepare the cache volume
     Then the init error kind is "ssh-readiness"
+    And the init error mentions the cleanup failure
     And the init error mentions the cache detach failure
     And the instance is retained
 
@@ -101,15 +107,18 @@ Feature: mriya init prepares a cache volume
     And the formatter succeeds
     And volume detachment fails
     When I prepare the cache volume
-    Then the init error kind is "detach"
-    And the instance is destroyed exactly once
+    Then the init error kind is "cleanup"
+    And the init error mentions the cache detach failure
+    And the instance is retained
 
   Scenario: Surface teardown failures after success
     Given a ready init workflow
     And the formatter succeeds
     And teardown fails
     When I prepare the cache volume
-    Then the init error kind is "teardown"
+    Then the init error kind is "cleanup"
+    And the init error mentions the cleanup failure
+    And the retained volume is named with configuration instructions
 
   Scenario: Preserve the format failure when teardown also fails
     Given a ready init workflow
@@ -117,8 +126,7 @@ Feature: mriya init prepares a cache volume
     And teardown fails
     When I prepare the cache volume
     Then the init error kind is "format"
-    And the init error includes a teardown failure note
-    And the instance is destroyed exactly once
+    And the init error mentions the cleanup failure
 
   Scenario: Retain the helper when formatting fails and detachment also fails
     Given a ready init workflow
@@ -126,6 +134,24 @@ Feature: mriya init prepares a cache volume
     And volume detachment fails
     When I prepare the cache volume
     Then the init error kind is "format"
-    And the init error includes a teardown failure note
+    And the init error mentions the cleanup failure
     And the init error mentions the cache detach failure
     And the instance is retained
+
+  Scenario: Surface cleanup failures and still report the volume
+    Given a ready init workflow
+    And the formatter succeeds
+    And cleanup fails
+    When I prepare the cache volume
+    Then the init error kind is "cleanup"
+    And the retained volume is named with configuration instructions
+
+  Scenario: Keep a formatted volume recoverable when the config write fails
+    Given a ready init workflow
+    And the formatter succeeds
+    And the configuration write fails
+    When I prepare the cache volume
+    Then the init error kind is "config"
+    And the retained volume is named with configuration instructions
+    And the formatted volume is retained
+    And the instance is cleaned up

@@ -1,11 +1,12 @@
 //! Collection integration for the run orchestrator.
 //!
 //! Collection runs once after the remote stage (pre-hook, workload and
-//! post-hook) ends and before teardown, whatever the stage's outcome. The
-//! report goes to a [`CollectionReporter`]; collection failures are reported
-//! there and never become a [`crate::RunError`]. Collection is not run at all
-//! when the remote stage never started, such as after a provisioning,
-//! readiness, sync, mount or cloud-init failure.
+//! post-hook) ends and before teardown, whatever the stage's outcome, unless a
+//! signal has already cancelled the run. The report goes to a
+//! [`CollectionReporter`]; collection failures are reported there and never
+//! become a [`crate::RunError`]. Collection is not run at all when the remote
+//! stage never started, such as after a provisioning, readiness, sync, mount
+//! or cloud-init failure.
 
 use std::sync::Arc;
 

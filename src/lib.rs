@@ -4,15 +4,22 @@
 //! compute instances and a Scaleway implementation that powers the MVP
 //! lifecycle (create → wait for SSH readiness → destroy).
 
+#![cfg_attr(target_os = "linux", feature(linux_pidfd))]
+
 pub mod backend;
 pub mod bench;
 pub mod boot_volume;
 mod bootstrap;
+pub mod cancel;
+pub mod cleanup;
 pub mod cloud_init;
 pub mod collect;
 pub mod config;
 pub mod config_store;
 pub mod init;
+pub mod ownership;
+pub mod presentation;
+pub mod recovery;
 
 mod config_diagnostics;
 mod init_composition;
@@ -46,15 +53,23 @@ pub use boot_volume::{
     CompatibilityDefault,
     RootVolume,
 };
+pub use cancel::{CancelHandle, Cancellation, Signal, until_cancelled};
+pub use cleanup::{CleanupFailure, CleanupReport, ResidualResource};
 pub use config::ScalewayConfig;
 pub use config_store::{ConfigStore, ConfigStoreError, ConfigWriter};
 pub use init::{
+    ConfigLocation,
+    InitCancelState,
+    InitCancellation,
     InitConfig,
     InitError,
+    InitErrorKind,
+    InitNote,
     InitOrchestrator,
     InitOutcome,
     InitRequest,
     InitRequestInputs,
+    InitWarning,
     VolumeIdSource,
 };
 pub use init_composition::{
@@ -71,10 +86,38 @@ pub use janitor::{
     TEST_RUN_ID_ENV,
     TEST_RUN_TAG_PREFIX,
 };
+pub use ownership::{
+    AllocationScope,
+    AllocationTag,
+    ClearOutcome,
+    Disposition,
+    LedgerEntry,
+    LedgerSink,
+    ResourceKind,
+    ResourceLedger,
+    ResourceRef,
+    StorageFamily,
+};
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
-pub use run::{CollectionReporter, NoopCollectionReporter, ObservedRun, RunError, RunOrchestrator};
-pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
+pub use recovery::{JournalError, JournalRecord, JournalStore, RecoveryJournal};
+pub use run::{
+    CollectionReporter,
+    NoopCollectionReporter,
+    ObservedRun,
+    RunCancellation,
+    RunCleanupFailure,
+    RunError,
+    RunOrchestrator,
+    RunOutcome,
+    RunWarning,
+};
+pub use scaleway::{
+    ResourceInventory,
+    ScalewayBackend,
+    ScalewayBackendError,
+    UnreadableCreateResponseDetails,
+};
 pub use sync::{
     CommandOutput,
     DEFAULT_CAPTURE_LIMIT,
@@ -93,4 +136,4 @@ pub use sync::{
     SyncError,
     Syncer,
 };
-pub use volume::{VolumeBackend, VolumeHandle, VolumeRequest};
+pub use volume::{DeviceRef, VolumeBackend, VolumeHandle, VolumeRequest};

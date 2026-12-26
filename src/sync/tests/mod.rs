@@ -11,6 +11,7 @@ mod mount_shell;
 mod raw_until;
 mod readiness;
 mod remote;
+mod remote_release;
 mod rsh;
 mod rsync;
 mod ssh;

@@ -28,7 +28,7 @@ fn streaming_runner_bounds_both_streams_of_a_large_child() {
         "head -c 200000 /dev/zero | tr '\\0' 'b' 1>&2; ",
         "exit 9"
     );
-    let runner = StreamingCommandRunner::new().with_capture_limit(LIMIT);
+    let runner = StreamingCommandRunner::new(None).with_capture_limit(LIMIT);
 
     let output = runner
         .run("sh", &[OsString::from("-c"), OsString::from(script)])

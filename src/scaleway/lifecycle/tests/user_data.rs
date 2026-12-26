@@ -83,7 +83,7 @@ async fn upload_reports_a_provider_rejection(
         error,
         ScalewayBackendError::UserDataFailed {
             instance_id: String::from("id"),
-            message: String::from(r#"{"message":"invalid user data"}"#),
+            message: String::from(r#"status 400: {"message":"invalid user data"}"#),
         }
     );
     assert!(only_request(&requests)?.starts_with("PATCH "));
