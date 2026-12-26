@@ -2,15 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use mriya::{
-    InstanceHandle,
-    InstanceRequest,
-    ProjectKeyStatus,
-    VolumeBackend,
-    VolumeHandle,
-    VolumeRequest,
-    backend::BackendFuture,
-};
+use mriya::{InstanceRequest, ProjectKeyStatus, backend::BackendFuture};
 use thiserror::Error;
 
 mod backend;
@@ -27,7 +19,7 @@ enum FailureMode {
     CreateVolume,
     Provision,
     Wait,
-    Detach,
+    Cleanup,
     Destroy,
 }
 
@@ -38,7 +30,7 @@ impl FailureMode {
             Self::CreateVolume => 0b00_0010,
             Self::Provision => 0b00_0100,
             Self::Wait => 0b00_1000,
-            Self::Detach => 0b01_0000,
+            Self::Cleanup => 0b01_0000,
             Self::Destroy => 0b10_0000,
         }
     }
@@ -62,7 +54,11 @@ struct State {
     instance_creates: u32,
     create_volume_calls: u32,
     destroy_calls: u32,
+    /// Identifiers of the helper handles teardown consumed.
     destroyed_ids: Vec<String>,
+    cleanup_calls: u32,
+    removed: Vec<String>,
+    preserved: Vec<String>,
     events: Vec<&'static str>,
     status: Option<ProjectKeyStatus>,
     status_project: Option<String>,
@@ -124,14 +120,25 @@ impl ScriptedVolumeBackend {
             .set(FailureMode::Wait);
     }
 
+    /// Makes ownership-aware cleanup report a residual resource.
+    pub fn fail_cleanup(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .failures
+            .set(FailureMode::Cleanup);
+    }
+
+    /// Makes the cache detachment inside ownership-aware cleanup fail.
     pub fn fail_detach(&self) {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .failures
-            .set(FailureMode::Detach);
+            .set(FailureMode::Cleanup);
     }
 
+    /// Makes the helper destroy inside ownership-aware cleanup fail.
     pub fn fail_destroy(&self) {
         self.state
             .lock()
@@ -219,6 +226,29 @@ impl ScriptedVolumeBackend {
             .clone()
     }
 
+    /// Returns the identifiers of the handles teardown consumed.
+    ///
+    /// # Returns
+    ///
+    /// A snapshot of every helper identifier the teardown path offered,
+    /// including attempts whose provider operation failed.
+    pub fn destroyed_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .destroyed_ids
+            .clone()
+    }
+
+    /// Returns how many times ownership-aware cleanup ran.
+    pub fn cleanup_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cleanup_calls
+    }
+
+    /// Returns how many helper destroys the teardown path performed.
     pub fn destroy_calls(&self) -> u32 {
         self.state
             .lock()
@@ -226,17 +256,21 @@ impl ScriptedVolumeBackend {
             .destroy_calls
     }
 
-    /// Returns the identifiers of the handles passed to `destroy`.
-    ///
-    /// # Returns
-    ///
-    /// A snapshot of every handle offered to `destroy`, including attempts
-    /// whose provider call failed.
-    pub fn destroyed_ids(&self) -> Vec<String> {
+    /// Returns the identifiers the fake cleanup reported as removed.
+    pub fn removed_ids(&self) -> Vec<String> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .destroyed_ids
+            .removed
+            .clone()
+    }
+
+    /// Returns the identifiers the fake cleanup reported as preserved.
+    pub fn preserved_ids(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .preserved
             .clone()
     }
 
@@ -288,61 +322,14 @@ pub enum ScriptedVolumeBackendError {
     Provision,
     #[error("wait failure")]
     Wait,
-    #[error("detach failure")]
-    Detach,
+    /// Ownership-aware cleanup failed at its detach stage. The message keeps
+    /// naming the detach because that is the stage the fake models.
+    #[error("detach failure during cleanup")]
+    Cleanup,
     #[error("destroy failure")]
     Destroy,
+    #[error("ownership ledger failure: {0}")]
+    Ledger(String),
     #[error("{0}")]
     Lock(String),
-}
-
-impl VolumeBackend for ScriptedVolumeBackend {
-    fn create_volume<'a>(
-        &'a self,
-        _request: &'a VolumeRequest,
-    ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
-        self.run_operation(
-            OperationSpec {
-                context: "create_volume",
-                failure_mode: FailureMode::CreateVolume,
-                error: ScriptedVolumeBackendError::VolumeCreate,
-            },
-            |state| {
-                state.create_volume_calls += 1;
-            },
-            || VolumeHandle {
-                id: String::from("vol-123"),
-                zone: String::from("test-zone"),
-            },
-        )
-    }
-
-    /// Records the detach and reports a scripted failure.
-    ///
-    /// This is written out rather than routed through `run_operation` so the
-    /// double's operations stay visibly distinct: the detach has one boolean
-    /// outcome and one counter, and mirroring the other operations' shape
-    /// makes four copy-pasted-looking methods.
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        let result = self
-            .state
-            .lock()
-            .map_err(|err| {
-                ScriptedVolumeBackendError::Lock(format!("lock poisoned in detach_volume: {err}"))
-            })
-            .and_then(|mut state| {
-                state.events.push("detach_volume");
-                if state.failures.contains(FailureMode::Detach) {
-                    Err(ScriptedVolumeBackendError::Detach)
-                } else {
-                    Ok(())
-                }
-            });
-
-        Box::pin(async move { result })
-    }
 }

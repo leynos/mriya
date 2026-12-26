@@ -8,7 +8,7 @@
 //! index `"1"` claims the cache volume without boot. Detach cases live in the
 //! sibling `volumes_detach` module.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rstest::rstest;
 
 use super::{
@@ -147,9 +147,12 @@ impl Rejection {
                     .attach_volume(handle, "vol-cache", &local_root())
                     .await
             }
-            Self::Detach => backend.detach_volume(handle, "vol-cache").await,
+            Self::Detach => backend.detach_volume(handle, "vol-cache", "proj").await,
             Self::Create => backend
-                .create_volume(&VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"))
+                .create_volume(
+                    &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
+                    &super::test_ledger(),
+                )
                 .await
                 .map(drop),
         }
@@ -230,7 +233,7 @@ async fn create_volume_posts_the_request_and_returns_the_handle(
     let (result, requests) = with_stub(backend_fixture, vec![created_volume()], async |backend| {
         let wanted = VolumeRequest::new("cache", 10_000_000_000, "zone", "proj")
             .organisation_id(organisation_id.map(str::to_owned));
-        backend.create_volume(&wanted).await
+        backend.create_volume(&wanted, &super::test_ledger()).await
     })
     .await?;
     let volume: VolumeHandle = result?;
@@ -243,14 +246,20 @@ async fn create_volume_posts_the_request_and_returns_the_handle(
         "/instance/v1/zones/zone/volumes"
     );
     let body = request_body(request)?;
+    let tags = body
+        .get("tags")
+        .and_then(serde_json::Value::as_array)
+        .context("create volume body has no tags")?;
+    super::assert_tagged(tags, "cache");
+    let mut without_tags = body.as_object().context("body is not an object")?.clone();
+    without_tags.remove("tags");
     assert_eq!(
-        body,
+        serde_json::Value::Object(without_tags),
         serde_json::json!({
             "name": "cache",
             "size": 10_000_000_000u64,
             "volume_type": "b_ssd",
             "project": "proj",
-            "tags": ["mriya", "cache"],
         })
     );
     assert!(

@@ -69,21 +69,30 @@ fn mount_command_cannot_start(
     Ok(Ok(run_context))
 }
 
+/// The cloud-init readiness command the run polls over SSH.
+const CLOUD_INIT_COMMAND: &str = "sudo test -f /var/lib/cloud/instance/boot-finished";
+
 /// Classification of a recorded runner invocation by its role in a run.
-#[derive(Debug, PartialEq, Eq)]
-enum InvocationRole {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InvocationRole {
     /// The authenticated SSH readiness probe.
     Probe,
+    /// The cloud-init completion poll.
+    CloudInit,
+    /// The cache-volume mount command.
     Mount,
+    /// The file-sync transfer.
     Rsync,
     /// An SSH call running the scenario's requested command.
     RemoteCommand,
-    /// Any other SSH call, such as a cloud-init readiness poll.
+    /// The best-effort cache release that precedes ownership-aware cleanup.
+    CacheRelease,
+    /// Any other SSH call.
     OtherSsh,
 }
 
 /// Returns the last argument, which is the remote payload for SSH calls.
-fn last_arg(invocation: &CommandInvocation) -> Option<String> {
+pub(super) fn last_arg(invocation: &CommandInvocation) -> Option<String> {
     invocation
         .args
         .last()
@@ -92,10 +101,14 @@ fn last_arg(invocation: &CommandInvocation) -> Option<String> {
 
 /// Classifies one invocation given the command the scenario requested.
 ///
-/// Matching the payload rather than "anything that is not the mount" is what
-/// makes the ordering assertions meaningful: a run that skipped the remote
-/// command would otherwise still produce an `OtherSsh` tail and pass.
-fn classify_invocation(
+/// The requested workload is matched first through its wrapping structure:
+/// every remote workload is either `cd <path> && <command>` or the cache
+/// routing preamble followed by that same wrapper. Matching the wrapper and
+/// the exact requested command, rather than looking for a keyword inside it,
+/// keeps a workload such as `echo boot-finished` or `umount /dev/vdb` from
+/// being confused with an auxiliary SSH call. Auxiliary calls are then
+/// recognized by their own complete payload structure.
+pub(super) fn classify_invocation(
     invocation: &CommandInvocation,
     ssh_bin: &str,
     command: &str,
@@ -107,14 +120,62 @@ fn classify_invocation(
         return InvocationRole::OtherSsh;
     };
     if payload == "true" {
-        InvocationRole::Probe
-    } else if payload.contains("mount /dev/vdb") {
-        InvocationRole::Mount
-    } else if payload.contains(command) {
-        InvocationRole::RemoteCommand
-    } else {
-        InvocationRole::OtherSsh
+        return InvocationRole::Probe;
     }
+    if payload == CLOUD_INIT_COMMAND {
+        return InvocationRole::CloudInit;
+    }
+    if is_wrapped_remote_command(&payload, command) {
+        return InvocationRole::RemoteCommand;
+    }
+    if is_mount_command(&payload) {
+        return InvocationRole::Mount;
+    }
+    if is_cache_release_command(&payload) {
+        return InvocationRole::CacheRelease;
+    }
+    InvocationRole::OtherSsh
+}
+
+/// Reports whether `payload` is the wrapper around the requested command.
+///
+/// The wrapper is either a bare `cd <path> && <command>` or the cache
+/// routing preamble followed by the same `cd` wrapper. Neither prefix can be
+/// produced by an auxiliary call, so matching the prefix and exact command
+/// suffix identifies the workload without inspecting its text.
+fn is_wrapped_remote_command(payload: &str, command: &str) -> bool {
+    payload.ends_with(&format!("&& {command}"))
+        && (payload.starts_with("cd ") || payload.starts_with("if mountpoint -q "))
+}
+
+/// Reports whether `payload` is the cache-mount command.
+///
+/// The production mount command starts with a mountpoint check whose
+/// alternate branch creates the mount directory and mounts `/dev/vdb`, then
+/// ends by exiting with the recorded status. Requiring those complete
+/// structural parts avoids matching a workload that merely mentions
+/// `mount /dev/vdb`.
+fn is_mount_command(payload: &str) -> bool {
+    payload.starts_with("if mountpoint -q ")
+        && payload.contains("; then status=0; else sudo mkdir -p ")
+        && payload.contains(" && sudo mount /dev/vdb ")
+        && payload.ends_with("exit \"$status\"")
+}
+
+/// Reports whether `payload` is the cache-release command.
+///
+/// The complete payload is `sync; if mountpoint -q <path>; then sudo umount
+/// <path>; fi`, so the structural prefix, the unmount clause, and the closing
+/// `fi` must all be present.
+fn is_cache_release_command(payload: &str) -> bool {
+    payload.starts_with("sync; if mountpoint -q ")
+        && payload.contains("; then sudo umount ")
+        && payload.ends_with("; fi")
+}
+
+/// Reports whether this SSH invocation is a cloud-init readiness poll.
+fn is_cloud_init_check(invocation: &CommandInvocation, ssh_bin: &str, command: &str) -> bool {
+    classify_invocation(invocation, ssh_bin, command) == InvocationRole::CloudInit
 }
 
 /// Classifies every recorded invocation for the scenario's requested command.
@@ -146,6 +207,7 @@ fn mount_precedes_sync(run_context_result: &RunContextResult) -> Result<(), Step
             InvocationRole::Mount,
             InvocationRole::Rsync,
             InvocationRole::RemoteCommand,
+            InvocationRole::CacheRelease,
         ]
     {
         Ok(())
@@ -188,6 +250,7 @@ fn authentication_probes_precede_mount(
             InvocationRole::Mount,
             InvocationRole::Rsync,
             InvocationRole::RemoteCommand,
+            InvocationRole::CacheRelease,
         ]
     {
         Ok(())
@@ -213,11 +276,6 @@ fn no_sync_or_remote_work(run_context_result: &RunContextResult) -> Result<(), S
     Ok(())
 }
 
-/// Reports whether this SSH invocation is a cloud-init readiness poll.
-fn is_cloud_init_check(invocation: &CommandInvocation) -> bool {
-    last_arg(invocation).is_some_and(|payload| payload.contains("boot-finished"))
-}
-
 #[then("cloud-init readiness is checked before executing the remote command")]
 fn cloud_init_checked_before_remote_command(
     run_context_result: &RunContextResult,
@@ -238,30 +296,31 @@ fn cloud_init_checked_before_remote_command(
         )));
     }
 
-    let cloud_init_index = ssh_invocations.iter().position(is_cloud_init_check);
-
-    // The remote command is the final SSH call in the run. Classifying it by
-    // its payload, rather than by position alone, fails a run that ends on a
-    // readiness poll or a mount instead of the command the scenario requested.
-    let Some(last) = ssh_invocations.last() else {
-        return Err(StepError::Assertion(String::from(
-            "expected an ssh invocation",
-        )));
-    };
+    // The workload is the last call that is neither a readiness poll nor the
+    // cache release. Classifying it by its payload, rather than by position
+    // alone, fails a run that ends on a poll or a mount instead of the command
+    // the scenario requested.
     let Some(command) = run_context.requested_command.as_deref() else {
         return Err(StepError::Assertion(String::from(
             "the scenario never requested a remote command",
         )));
     };
-    let last_role = classify_invocation(last, ssh_bin, command);
-    let last_index = ssh_invocations.len() - 1;
+    let cloud_init_index = ssh_invocations
+        .iter()
+        .position(|invocation| is_cloud_init_check(invocation, ssh_bin, command));
+    let Some((last_index, last_role)) = ssh_invocations
+        .iter()
+        .enumerate()
+        .map(|(index, invocation)| (index, classify_invocation(invocation, ssh_bin, command)))
+        .rfind(|(_, role)| *role == InvocationRole::RemoteCommand)
+    else {
+        return Err(StepError::Assertion(String::from(
+            "missing the requested remote command",
+        )));
+    };
 
     match cloud_init_index {
-        Some(check_index)
-            if check_index < last_index && last_role == InvocationRole::RemoteCommand =>
-        {
-            Ok(())
-        }
+        Some(check_index) if check_index < last_index => Ok(()),
         Some(_) => Err(StepError::Assertion(format!(
             "expected the cloud-init check before the remote command, got {last_role:?} last"
         ))),

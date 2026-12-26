@@ -18,7 +18,7 @@ use rstest::fixture;
 
 use super::{
     memory_config_store::MemoryConfigStore,
-    test_helpers::{InitContext, build_init_context},
+    test_helpers::{InitContext, build_init_context, ledger_for},
 };
 
 /// A context whose formatter succeeds, paired with a recording reporter.
@@ -46,7 +46,15 @@ fn run_init(context: &InitContext, reporter: Option<&RecordingReporter>) -> Resu
     };
 
     let runtime = tokio::runtime::Runtime::new()?;
-    runtime.block_on(async { orchestrator.execute(&context.request).await })?;
+    runtime.block_on(async {
+        orchestrator
+            .execute(
+                &context.request,
+                &ledger_for(&context.request),
+                &mriya::Cancellation::never(),
+            )
+            .await
+    })?;
     Ok(())
 }
 

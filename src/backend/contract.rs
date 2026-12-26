@@ -5,8 +5,6 @@
 //! access gate asks a backend for. Keeping them in their own module keeps
 //! `backend/mod.rs` within the repository's file-size budget.
 
-use std::{future::Future, pin::Pin};
-
 /// Whether the provider holds an enabled SSH key for the project.
 ///
 /// The three states are deliberately distinct: a confirmed empty listing must
@@ -42,6 +40,3 @@ pub enum ProjectKeyStatus {
         reason: String,
     },
 }
-
-/// Future returned by backend operations.
-pub type BackendFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;

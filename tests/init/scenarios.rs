@@ -12,7 +12,7 @@ fn scenario_prepare_volume(init_context_result: InitContextResult) { drop(init_c
 
 #[scenario(
     path = "tests/features/init.feature",
-    name = "Surface formatting failures and still teardown"
+    name = "Surface formatting failures and still clean up"
 )]
 fn scenario_format_failure(init_context_result: InitContextResult) { drop(init_context_result); }
 
@@ -70,7 +70,7 @@ fn scenario_provision_failure(init_context_result: InitContextResult) { drop(ini
 
 #[scenario(
     path = "tests/features/init.feature",
-    name = "Surface readiness failures and still teardown"
+    name = "Surface readiness failures and still clean up"
 )]
 fn scenario_wait_failure(init_context_result: InitContextResult) { drop(init_context_result); }
 
@@ -84,9 +84,23 @@ fn scenario_ssh_readiness_failure(init_context_result: InitContextResult) {
 
 #[scenario(
     path = "tests/features/init.feature",
-    name = "Surface SSH authentication failure when cache detachment also fails"
+    name = "Surface SSH authentication failure when cleanup also fails"
 )]
-fn scenario_ssh_readiness_detach_failure(init_context_result: InitContextResult) {
+fn scenario_ssh_readiness_cleanup_failure(init_context_result: InitContextResult) {
+    drop(init_context_result);
+}
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Surface cleanup failures and still report the volume"
+)]
+fn scenario_cleanup_failure(init_context_result: InitContextResult) { drop(init_context_result); }
+
+#[scenario(
+    path = "tests/features/init.feature",
+    name = "Keep a formatted volume recoverable when the config write fails"
+)]
+fn scenario_config_write_failure(init_context_result: InitContextResult) {
     drop(init_context_result);
 }
 

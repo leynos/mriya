@@ -56,7 +56,11 @@ async fn a_stopping_server_is_polled_until_stopped_before_deletion(
     ];
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -112,7 +116,11 @@ async fn a_server_that_never_stops_times_out_without_deleting(
     ];
     let (result, requests) = with_stub(short_wait_backend, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -160,7 +168,11 @@ async fn a_running_server_without_a_stop_action_is_not_deleted(
     let observed = backend_fixture.with_lifecycle_sink(sink.clone());
     let (result, requests) = with_stub(observed, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -217,7 +229,11 @@ async fn a_server_that_disappears_during_shutdown_is_not_deleted(
     ];
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;

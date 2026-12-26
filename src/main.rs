@@ -2,18 +2,18 @@
 //!
 //! This binary provisions a short-lived Scaleway instance, synchronizes the
 //! local workspace via `rsync`, executes a user-supplied command over SSH, and
-//! tears the instance down. The `run` subcommand preserves remote exit codes
-//! locally and reports errors on stderr with meaningful exit statuses.
+//! cleans the instance up. The `run` subcommand preserves remote exit codes
+//! locally and reports errors on stderr with meaningful exit statuses; `init`
+//! prepares a cache volume, and `recover` finishes any allocation an
+//! interrupted command left behind.
 
 #[cfg(test)]
 use std::{future::Future, pin::Pin};
 use std::{
     io::{self, Write},
     process,
-    sync::Arc,
 };
 
-use camino::Utf8PathBuf;
 use clap::Parser;
 use thiserror::Error;
 #[cfg(test)]
@@ -21,48 +21,56 @@ use tokio::sync::Mutex;
 
 mod cli;
 
+mod cli_access;
+mod cli_commands;
+
+mod cli_state;
+
+mod signal_handlers;
+
 #[cfg(test)]
 mod test_backdoors;
 
-use cli::{Cli, InitCommand, RunCommand};
+use cli::{Cli, InitCommand, RecoverCommand, RunCommand};
+#[cfg(test)]
+use cli_args::{parse_override, render_remote_command, validate_command_args};
+#[cfg(test)]
+pub(crate) use cli_commands::{
+    apply_instance_overrides_with,
+    build_backend_and_request,
+    build_backend_and_request_with,
+};
+use cli_commands::{init_command, run_command};
+#[cfg(test)]
+use mriya::InstanceRequest;
 use mriya::{
-    ConfigStore,
-    InitConfig,
+    AllocationTag,
+    CancelHandle,
+    Cancellation,
     InitError,
-    InitOrchestrator,
-    InitRequestInputs,
-    InstanceRequest,
     RunError,
-    RunOrchestrator,
-    ScalewayBackend,
     ScalewayBackendError,
     ScalewayConfig,
-    StderrReporter,
-    StreamingCommandRunner,
-    SyncConfig,
-    Syncer,
-    request_from_loaded_config,
 };
-#[cfg(test)]
-use test_backdoors::{run_fake_outcome, select_fake_outcome};
 
-mod cli_access;
 mod cli_args;
+
 #[cfg(test)]
 mod main_request_tests;
+
+#[cfg(test)]
+mod main_exit_tests;
+
 #[cfg(test)]
 mod main_tests;
 
-#[cfg(test)]
-use cli_args::parse_override;
-use cli_args::{apply_instance_overrides_with, render_remote_command, validate_command_args};
-
 /// Failure modes of a CLI invocation, each rendered as one line on stderr.
 ///
-/// Every variant leads to exit status 1; only a remote command's own exit
-/// code is passed through as the process status.
+/// Most variants lead to exit status 1, a remote command's own exit code is
+/// passed through as the process status, and a cancellation exits 130 or 143 so
+/// a caller can tell an interruption from a failure.
 #[derive(Debug, Error)]
-enum CliError {
+pub(crate) enum CliError {
     /// Configuration could not be loaded, or the working directory could not be
     /// determined as UTF-8.
     #[error("configuration error: {0}")]
@@ -78,8 +86,18 @@ enum CliError {
     #[error("remote command terminated without an exit status")]
     MissingExitCode,
     /// The run workflow failed after validation, from provisioning to teardown.
-    #[error("remote run failed: {0}")]
-    Run(#[from] RunError<ScalewayBackendError>),
+    ///
+    /// The error is boxed because it carries the primary failure, cleanup
+    /// report, remote output, and notes; inlining it would enlarge every
+    /// `Result` in the CLI's error path.
+    #[error(
+        "remote run failed: {rendered}",
+        rendered = mriya::presentation::run::render_run_error(error.as_ref())
+    )]
+    Run {
+        /// The run failure to report, boxed to keep the CLI error small.
+        error: Box<RunError<ScalewayBackendError>>,
+    },
     /// The remote command contains control characters that cannot be passed
     /// safely to the remote shell.
     #[error("invalid command argument: {0}")]
@@ -97,10 +115,22 @@ enum CliError {
     InvalidCloudInit(String),
     /// The `init` workflow failed.
     #[error("init failed: {0}")]
-    Init(#[from] InitError<ScalewayBackendError>),
+    Init(Box<InitError<ScalewayBackendError>>),
     /// SSH access preparation failed before any billable operation.
     #[error("SSH access error: {0}")]
     SshAccess(#[from] mriya::ssh_access::SshAccessError),
+}
+
+impl From<RunError<ScalewayBackendError>> for CliError {
+    fn from(error: RunError<ScalewayBackendError>) -> Self {
+        Self::Run {
+            error: Box::new(error),
+        }
+    }
+}
+
+impl From<InitError<ScalewayBackendError>> for CliError {
+    fn from(error: InitError<ScalewayBackendError>) -> Self { Self::Init(Box::new(error)) }
 }
 
 fn main() {
@@ -130,14 +160,71 @@ fn main() {
 /// prints its message and yields 1.
 async fn async_main() -> i32 {
     let cli = Cli::parse();
-    match cli {
-        Cli::Run(command) => exec_run(command).await,
-        Cli::Init(command) => exec_init(command).await,
+    let (handle, cancellation) = CancelHandle::channel(mriya::sync::kill_active_children);
+    if let Err(error) = signal_handlers::install_signal_handlers(&handle) {
+        writeln!(
+            io::stderr(),
+            "warning: signal handlers are unavailable, so Ctrl+C cannot clean up: {error}"
+        )
+        .ok();
     }
-    .unwrap_or_else(|err| {
+
+    let result = match cli {
+        Cli::Run(command) => exec_run(command, &cancellation).await,
+        Cli::Init(command) => exec_init(command, &cancellation).await,
+        Cli::Recover(command) => exec_recover(command, &cancellation).await,
+    };
+    result.unwrap_or_else(|err| {
         report_error(&err);
-        1
+        exit_code_for(&err)
     })
+}
+
+/// Maps a reported failure to the process exit status.
+///
+/// Cancellation keeps the conventional signal status so a caller can tell an
+/// interrupted run from a failed one; every other failure exits 1.
+fn exit_code_for(err: &CliError) -> i32 {
+    match err {
+        CliError::Run { error } => run_exit_code(error.as_ref()),
+        CliError::Init(error) => init_exit_code(error.as_ref()),
+        _ => 1,
+    }
+}
+
+/// Returns the signal status of a cancellation whose cleanup completed.
+///
+/// A cancellation whose cleanup also failed is a failure: the signal status
+/// would tell a script the interruption was handled when resources may remain.
+fn run_exit_code(error: &RunError<ScalewayBackendError>) -> i32 {
+    match error {
+        RunError::Cancelled(cancelled) if cancelled.cleanup.is_none() => {
+            signal_exit_code(cancelled.signal)
+        }
+        _ => 1,
+    }
+}
+
+/// Returns the signal status of an interrupted `init` whose cleanup completed.
+const fn init_exit_code(error: &InitError<ScalewayBackendError>) -> i32 {
+    match error {
+        InitError::Cancelled {
+            signal, cleanup, ..
+        } if cleanup.is_none() => signal_exit_code(*signal),
+        _ => 1,
+    }
+}
+
+/// Maps a signal to its conventional shell exit status.
+///
+/// The mapping belongs to the CLI adapter: 130 and 143 are a shell-facing
+/// convention, not part of what a signal means to the workflow. The domain
+/// signal type deliberately carries no exit status.
+const fn signal_exit_code(signal: mriya::Signal) -> i32 {
+    match signal {
+        mriya::Signal::Interrupt => 130,
+        mriya::Signal::Terminate => 143,
+    }
 }
 
 /// Runs the `run` subcommand.
@@ -147,174 +234,104 @@ async fn async_main() -> i32 {
 ///
 /// For example, with no hook installed the command is handed to
 /// [`run_command`], whose exit status becomes the process status.
-async fn exec_run(command: RunCommand) -> Result<i32, CliError> {
+async fn exec_run(command: RunCommand, cancellation: &Cancellation) -> Result<i32, CliError> {
     #[cfg(test)]
     if let Some(hook) = RUN_COMMAND_HOOK.lock().await.as_ref() {
-        return hook(command).await;
+        return hook(command, cancellation.clone()).await;
     }
 
-    run_command(command).await
+    run_command(command, cancellation).await
 }
 
 /// Runs the `init` subcommand.
 ///
 /// For example, a successful init yields 0, while an invalid configuration
 /// yields [`CliError::Config`] for the caller to report.
-async fn exec_init(command: InitCommand) -> Result<i32, CliError> { init_command(command).await }
+async fn exec_init(command: InitCommand, cancellation: &Cancellation) -> Result<i32, CliError> {
+    init_command(command, cancellation).await
+}
 
-/// Provisions an instance, syncs the workspace, runs the command remotely,
-/// and returns the remote exit code.
+/// Runs the `recover` subcommand.
 ///
-/// In a unit-test build only, an outcome selected from the environment
-/// short-circuits everything below so tests can assert exit codes and streamed
-/// output without cloud access. That branch is compiled out of every other
-/// build; no Cargo feature or profile can enable it. Command arguments are
-/// validated after the backend and syncer have been constructed.
+/// The process environment and configuration loader are supplied here, the
+/// only production entry point, and passed to the command, which takes them
+/// as parameters so its seams remain testable. The typed report the command
+/// returns is rendered and written here, at the presentation boundary, so the
+/// workflow carries no operator wording.
 ///
-/// For example, a remote command exiting 7 yields 7, so the caller can pass
-/// the remote status straight through as the process exit code.
-///
-/// # Errors
-///
-/// Returns the first failure from request construction, sync configuration,
-/// the remote command, or teardown.
-async fn run_command(args: RunCommand) -> Result<i32, CliError> {
-    #[cfg(test)]
-    {
-        if let Some(outcome) = select_fake_outcome(&mockable::DefaultEnv) {
-            let mut stdout = io::stdout();
-            let mut stderr = io::stderr();
-            return run_fake_outcome(&args, outcome, &mut stdout, &mut stderr);
+/// For example, a state directory holding one verified journal prints what was
+/// removed and exits 0, while residual resources exit non-zero.
+async fn exec_recover(
+    command: RecoverCommand,
+    cancellation: &Cancellation,
+) -> Result<i32, CliError> {
+    let resolutions =
+        parse_tagged_resolutions("--resolve-unproven-root", &command.resolve_unproven_root)?;
+    let address_resolutions = parse_tagged_resolutions(
+        "--resolve-unaccounted-address",
+        &command.resolve_unaccounted_address,
+    )?;
+    let report = cli_state::recover_command(cli_state::RecoverInputs {
+        env: &mockable::DefaultEnv,
+        load_config: ScalewayConfig::load_without_cli_args,
+        cancellation,
+        force: command.force,
+        root_resolutions: &resolutions,
+        address_resolutions: &address_resolutions,
+    })
+    .await
+    .map_err(|failure| match failure {
+        cli_state::RecoverError::Cli(error) => error,
+        cli_state::RecoverError::Conflict(conflict) => CliError::InvalidOverride {
+            field: conflict_flag(&conflict),
+            message: mriya::presentation::recovery::render_override_conflict(&conflict),
+        },
+    })?;
+    let mut stdout = io::stdout();
+    for event in &report.events {
+        write_report_line(
+            &mut stdout,
+            &mriya::presentation::recovery::render_recovery_event(event),
+        );
+    }
+    Ok(cli_state::recover_exit_code(&report.outcomes))
+}
+
+/// Returns the flag that supplied a conflicting recovery resolution.
+const fn conflict_flag(conflict: &mriya::recovery::OverrideConflict) -> &'static str {
+    match conflict {
+        mriya::recovery::OverrideConflict::DuplicateUnprovenRoot { .. } => {
+            "--resolve-unproven-root"
+        }
+        mriya::recovery::OverrideConflict::DuplicateUnaccountedAddress { .. } => {
+            "--resolve-unaccounted-address"
         }
     }
-
-    let env = cli_access::default_env();
-    let sync_config =
-        SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
-    let source = Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|path| CliError::Config(path.display().to_string()))?;
-    let prepared = cli_access::prepare_access(&sync_config, &env, &source)?;
-
-    let (backend, mut request) = build_backend_and_request(&args)?;
-    prepared
-        .apply_run_user_data(&mut request)
-        .map_err(CliError::SshAccess)?;
-    let syncer = Syncer::from_prepared(prepared.config().clone(), StreamingCommandRunner)
-        .map_err(|err| CliError::Sync(err.to_string()))?;
-
-    let orchestrator = RunOrchestrator::new(backend, syncer)
-        .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
-    validate_command_args(&args.command)?;
-    let remote_command = render_remote_command(&args.command);
-    let result = orchestrator
-        .execute(&request, &source, &remote_command)
-        .await;
-    cli_access::close_access(prepared, &mut io::stderr());
-    let output = result?;
-
-    output.exit_code.ok_or(CliError::MissingExitCode)
 }
 
-/// Creates a cache volume for the current project and records it in the
-/// configuration, printing the volume ID and configuration path.
-///
-/// The project name is the working directory's final component, or `mriya`
-/// when there is none.
-///
-/// For example, running in `/home/ada/work` creates a cache volume named
-/// `work` and reports success, while a provider rejection becomes the
-/// corresponding [`CliError`].
-async fn init_command(args: InitCommand) -> Result<i32, CliError> {
-    let scaleway_config =
-        ScalewayConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let init_config =
-        InitConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let sync_config =
-        SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let env = cli_access::default_env();
-    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
-    let cwd_path = Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|path| CliError::Config(path.display().to_string()))?;
-    let prepared = cli_access::prepare_access(&sync_config, &env, &cwd_path)?;
-
-    let backend = ScalewayBackend::new(scaleway_config.clone())
-        .map_err(|err| CliError::Backend(err.to_string()))?;
-    let syncer = Syncer::from_prepared(prepared.config().clone(), StreamingCommandRunner)
-        .map_err(|err| CliError::Sync(err.to_string()))?;
-
-    let project_name = cwd_path.file_name().unwrap_or("mriya");
-
-    // The environment overrides any file value on every run, so the request
-    // records it separately; `init` refuses to replace it even with `--force`.
-    let scan = ortho_config::process_scan_env_source();
-    let mut request = request_from_loaded_config(
-        InitRequestInputs {
-            scaleway: &scaleway_config,
-            init_config: &init_config,
-            project_name,
-            overwrite_existing_volume_id: args.force,
-        },
-        scan.as_ref(),
-    )
-    .map_err(|err| CliError::Config(err.to_string()))?;
-    request.helper_user_data = prepared.helper_user_data().map_err(CliError::SshAccess)?;
-
-    let orchestrator = InitOrchestrator::new(backend, syncer, ConfigStore::new())
-        .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
-    let result = orchestrator.execute(&request).await;
-    cli_access::close_access(prepared, &mut io::stderr());
-    let outcome = result?;
-
-    writeln!(
-        io::stdout(),
-        "created cache volume {} and updated {}",
-        outcome.volume_id,
-        outcome.config_path
-    )
-    .ok();
-
-    Ok(0)
+/// Writes one rendered recovery line, ignoring write failures.
+fn write_report_line(target: &mut impl Write, rendered: &str) {
+    target.write_all(rendered.as_bytes()).ok();
 }
 
-/// Builds the Scaleway backend and its default instance request, then
-/// applies the command-line overrides to that request.
+/// Validates the allocation tags in a recover resolution flag.
 ///
-/// For example, with no overrides the request carries the configured defaults,
-/// while `--instance-type DEV1-M` replaces only the instance type.
-fn build_backend_and_request(
-    args: &RunCommand,
-) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
-    let scaleway_config =
-        ScalewayConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    build_backend_and_request_with(&scaleway_config, args, &mockable::DefaultEnv)
-}
-
-/// Builds the backend and its default instance request from configuration and
-/// environment that have already been resolved, then applies the command-line
-/// overrides.
-///
-/// Loading is split from building so a test can supply both inputs without
-/// reading the process environment, matching `ScalewayConfig::as_request` and
-/// `as_request_with_env`. The environment reaches every read on the way to the
-/// request: `MRIYA_TEST_RUN_ID` for resource tagging during backend
-/// construction, and `HOME` for a `~/` cloud-init path in both the configured
-/// file and the command-line flag. For example, a test passes the documented
-/// defaults and a `MockEnv` and asserts the request the binary would send,
-/// while production passes what `ScalewayConfig::load_without_cli_args` and
-/// `DefaultEnv` resolved.
-fn build_backend_and_request_with(
-    scaleway_config: &ScalewayConfig,
-    args: &RunCommand,
-    env: &impl mockable::Env,
-) -> Result<(ScalewayBackend, InstanceRequest), CliError> {
-    let backend = ScalewayBackend::new_with_env(scaleway_config.clone(), env)
-        .map_err(|err| CliError::Backend(err.to_string()))?;
-    let mut request = backend
-        .default_request_with_env(env)
-        .map_err(|err| CliError::Backend(err.to_string()))?;
-    apply_instance_overrides_with(&mut request, args, env)?;
-    Ok((backend, request))
+/// The CLI parser keeps each tag as text so the build script can reuse the
+/// command definitions without depending on the crate. Each tag is parsed here
+/// before any journal is opened.
+fn parse_tagged_resolutions<T: Clone>(
+    field: &'static str,
+    raw: &[(String, T)],
+) -> Result<Vec<(AllocationTag, T)>, CliError> {
+    raw.iter()
+        .map(|(tag_text, resolution)| {
+            let tag = AllocationTag::parse(tag_text).ok_or_else(|| CliError::InvalidOverride {
+                field,
+                message: format!("invalid allocation tag {tag_text}"),
+            })?;
+            Ok((tag, resolution.clone()))
+        })
+        .collect()
 }
 
 /// Writes `err` to standard error.
@@ -332,8 +349,11 @@ fn report_error(err: &CliError) { write_error(io::stderr(), err); }
 fn write_error(mut target: impl Write, err: &CliError) { writeln!(target, "{err}").ok(); }
 
 #[cfg(test)]
-type RunHook =
-    dyn Fn(RunCommand) -> Pin<Box<dyn Future<Output = Result<i32, CliError>> + Send>> + Send + Sync;
+type RunHook = dyn Fn(RunCommand, Cancellation) -> Pin<Box<dyn Future<Output = Result<i32, CliError>> + Send>>
+    + Send
+    + Sync;
 
 #[cfg(test)]
 static RUN_COMMAND_HOOK: Mutex<Option<Box<RunHook>>> = Mutex::const_new(None);
+// weave: run 'weave explain src/main.rs' for per-hunk detail, 'weave check' to verify your
+// resolution

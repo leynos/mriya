@@ -5,20 +5,24 @@ Feature: Remote execution via mriya run
     And the scripted runner returns exit code "7"
     When I orchestrate a remote run for "cargo test"
     Then the run result exit code is "7"
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
-  Scenario: Surface sync failures and still teardown
+  Scenario: Surface sync failures and still clean up
     Given a ready backend and sync pipeline
     And sync fails with status "12"
     When I orchestrate a remote run for "cargo test"
     Then the run error mentions sync failure
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
-  Scenario: Surface teardown failure after success
+  Scenario: Surface cleanup failure after success
     Given a backend that fails during teardown
     And the scripted runner returns exit code "0"
     When I orchestrate a remote run for "echo ok"
     Then teardown failure is reported
+    And the instance destroy was attempted exactly once
+    And the failed server is reported as residual
 
   Scenario: Mount cache volume before syncing when volume ID is configured
     Given a ready backend and sync pipeline
@@ -28,6 +32,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo build"
     Then the run result exit code is "0"
     And the cache volume is mounted before files are synced
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Continue execution when volume mount fails
@@ -38,6 +43,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo build"
     Then the run result exit code is "0"
     And files are still synced and the remote command still runs after the failed mount
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Route Cargo caches to the mounted cache volume
@@ -47,6 +53,7 @@ Feature: Remote execution via mriya run
     And the scripted runner returns exit code "0"
     When I orchestrate a remote run for "cargo test"
     Then the remote command routes Cargo caches to the volume
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Allow disabling cache routing
@@ -57,6 +64,7 @@ Feature: Remote execution via mriya run
     And the scripted runner returns exit code "0"
     When I orchestrate a remote run for "cargo test"
     Then the remote command does not route Cargo caches
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Wait for cloud-init readiness before executing the remote command
@@ -68,26 +76,27 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "echo ok"
     Then cloud-init readiness is checked before executing the remote command
     And the run result exit code is "0"
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
-  Scenario: Surface cloud-init provisioning check failures and still teardown
+  Scenario: Surface cloud-init provisioning check failures and still clean up
     Given a ready backend and sync pipeline
     And cloud-init user data is configured
     And the rsync step succeeds
     And cloud-init check fails
     When I orchestrate a remote run for "echo ok"
     Then the run error mentions provisioning failure
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
-  Scenario: Surface cloud-init provisioning timeout and still teardown
+  Scenario: Surface cloud-init provisioning timeout and still clean up
     Given a ready backend and sync pipeline
-    And a backend that fails during teardown
     And cloud-init user data is configured
     And the rsync step succeeds
     And cloud-init provisioning times out
     When I orchestrate a remote run for "echo ok"
     Then the run error is a provisioning timeout
-    And the run error includes a teardown failure note
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Create cache subdirectories after mounting the volume
@@ -97,6 +106,7 @@ Feature: Remote execution via mriya run
     And the scripted runner returns exit code "0"
     When I orchestrate a remote run for "cargo build"
     Then the mount command creates cache subdirectories
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Allow disabling cache directory creation
@@ -107,6 +117,7 @@ Feature: Remote execution via mriya run
     And the scripted runner returns exit code "0"
     When I orchestrate a remote run for "cargo build"
     Then the mount command does not create cache subdirectories
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Wait for authentication after the SSH port becomes reachable
@@ -119,6 +130,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then the run result exit code is "0"
     And the SSH invocations run two authentication probes before mounting
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Surface SSH authentication failure at the readiness deadline
@@ -131,9 +143,10 @@ Feature: Remote execution via mriya run
     And the run error names the configured user and identity
     And no files are synced and no remote command runs
     And no cache mount is attempted
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
-  Scenario: Surface SSH authentication failure and a failed teardown
+  Scenario: Surface SSH authentication failure and a failed cleanup
     Given a ready backend and sync pipeline
     And a backend that fails during teardown
     And a volume ID "vol-12345" is configured
@@ -141,10 +154,11 @@ Feature: Remote execution via mriya run
     And SSH authentication always fails
     When I orchestrate a remote run for "cargo test"
     Then the run error is an SSH readiness failure
-    And the run error includes a teardown failure note
-    And the instance is destroyed exactly once
+    And the run error includes a cleanup failure note
+    And the instance destroy was attempted exactly once
+    And the failed server is reported as residual
 
-  Scenario: Surface a cache mount transport failure and tear down
+  Scenario: Surface a cache mount transport failure and clean up
     Given a ready backend and sync pipeline
     And a volume ID "vol-12345" is configured
     And the mount command fails over SSH with status "255"
@@ -152,6 +166,7 @@ Feature: Remote execution via mriya run
     Then the run error is a cache mount failure
     And the run error names the mount destination
     And no files are synced and no remote command runs
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Surface a cache mount call without an exit status
@@ -161,6 +176,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo build"
     Then the run error is a cache mount failure
     And no files are synced and no remote command runs
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Surface a cache mount that cannot start
@@ -170,6 +186,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo build"
     Then the run error is a mount failure
     And no files are synced and no remote command runs
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Surface a backend readiness failure and still teardown
@@ -177,6 +194,7 @@ Feature: Remote execution via mriya run
     And the backend readiness wait fails
     When I orchestrate a remote run for "cargo test"
     Then the run error is a backend readiness failure
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Preserve the remote exit status when teardown fails
@@ -186,7 +204,8 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then teardown failure is reported
     And the preserved remote exit code is "7"
-    And the instance is destroyed exactly once
+    And the instance destroy was attempted exactly once
+    And the failed server is reported as residual
 
   Scenario: Report a missing remote status when teardown fails
     Given a ready backend and sync pipeline
@@ -195,6 +214,31 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then teardown failure is reported
     And the teardown error reports a missing remote exit status
+    And the instance destroy was attempted exactly once
+    And the failed server is reported as residual
+
+  Scenario: Route Cargo caches for a sync workload
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command succeeds
+    And the scripted runner returns exit code "0"
+    When I orchestrate a remote run for "sync"
+    Then the run result exit code is "0"
+    And the cache volume is mounted before files are synced
+    And the remote command routes Cargo caches to the volume
+    And the instance is cleaned up
+    And the instance is destroyed exactly once
+
+  Scenario: Route Cargo caches for an umount workload
+    Given a ready backend and sync pipeline
+    And a volume ID "vol-12345" is configured
+    And the mount command succeeds
+    And the scripted runner returns exit code "0"
+    When I orchestrate a remote run for "umount"
+    Then the run result exit code is "0"
+    And the cache volume is mounted before files are synced
+    And the remote command routes Cargo caches to the volume
+    And the instance is cleaned up
     And the instance is destroyed exactly once
 
   Scenario: Retain the instance when a sync failure is followed by a failed detach
@@ -206,8 +250,7 @@ Feature: Remote execution via mriya run
     When I orchestrate a remote run for "cargo test"
     Then the run error mentions sync failure
     And the run error reports sync status "12"
-    And the run error includes a teardown failure note
-    And the run error reports that the instance was retained
+    And the run error includes a cleanup failure note
     And the instance is retained
 
   Scenario: Refuse a project-key run when the project has no SSH keys

@@ -48,6 +48,29 @@ pub(super) fn create_reply(state: &str) -> Result<Reply> {
 
 /// A create response whose server permits exactly `allowed_actions`.
 pub(super) fn create_reply_with_actions(state: &str, allowed_actions: &[&str]) -> Result<Reply> {
+    create_reply_with_public_ips(state, allowed_actions, None)
+}
+
+/// A create response that reports its public address only in `public_ips`.
+pub(super) fn create_reply_with_public_ip_list(
+    state: &str,
+    allowed_actions: &[&str],
+) -> Result<Reply> {
+    create_reply_with_public_ips(
+        state,
+        allowed_actions,
+        Some(serde_json::json!([
+            {"id": "ip-list", "address": "192.0.2.10", "dynamic": true}
+        ])),
+    )
+}
+
+/// Builds a create reply, optionally replacing the legacy address with a list.
+fn create_reply_with_public_ips(
+    state: &str,
+    allowed_actions: &[&str],
+    public_ips: Option<serde_json::Value>,
+) -> Result<Reply> {
     let mut instance: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/detach-instance.json"))
             .context("detach fixture is not JSON")?;
@@ -73,6 +96,10 @@ pub(super) fn create_reply_with_actions(state: &str, allowed_actions: &[&str]) -
             }
         }),
     )?;
+    if let Some(reported_ips) = public_ips {
+        replace_field(server, "/public_ip", serde_json::Value::Null)?;
+        replace_field(server, "/public_ips", reported_ips)?;
+    }
     Ok(Reply::new(201, serde_json::to_string(&instance)?))
 }
 

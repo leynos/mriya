@@ -85,33 +85,21 @@ async fn an_empty_json_object_is_unknown(backend_fixture: ScalewayBackend) -> Re
     Ok(())
 }
 
-/// A listing that omits the provider-optional `total_count` defaults to zero;
-/// an empty `ssh_keys` with no total is still a valid empty listing.
+/// A listing with one provider-optional field omitted keeps its permitted
+/// default: an empty `ssh_keys` with no total, and a zero `total_count` with
+/// no `ssh_keys`, are both valid empty listings.
 #[rstest]
+#[case(r#"{"ssh_keys":[]}"#, "omitted total_count defaults to zero")]
+#[case(r#"{"total_count":0}"#, "omitted ssh_keys defaults to an empty page")]
 #[tokio::test]
 async fn omitted_defaults_keep_an_empty_listing_valid(
     backend_fixture: ScalewayBackend,
+    #[case] body: &str,
+    #[case] description: &str,
 ) -> Result<()> {
-    let (status, _) = status(backend_fixture, vec![Reply::new(200, r#"{"ssh_keys":[]}"#)]).await?;
+    let (status, _) = status(backend_fixture, vec![Reply::new(200, body)]).await?;
 
-    assert_eq!(status, ProjectKeyStatus::Empty);
-    Ok(())
-}
-
-/// A response carrying only `total_count` is a listing with an omitted
-/// `ssh_keys`, so a zero total is `Empty`.
-#[rstest]
-#[tokio::test]
-async fn a_listing_omitting_ssh_keys_defaults_to_an_empty_page(
-    backend_fixture: ScalewayBackend,
-) -> Result<()> {
-    let (status, _) = status(
-        backend_fixture,
-        vec![Reply::new(200, r#"{"total_count":0}"#)],
-    )
-    .await?;
-
-    assert_eq!(status, ProjectKeyStatus::Empty);
+    assert_eq!(status, ProjectKeyStatus::Empty, "{description}");
     Ok(())
 }
 

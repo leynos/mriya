@@ -1,22 +1,16 @@
 //! Helper utilities for init configuration and formatting.
 
+use crate::volume::DeviceRef;
+
 /// Bytes in one gigabyte as used for volume sizes (binary, 1024^3).
 const BYTES_PER_GB: u64 = 1024 * 1024 * 1024;
-/// Device path prefix under which Scaleway exposes an attached Block Storage
-/// volume; the volume ID completes it.
-const DISK_BY_ID_PREFIX: &str = "/dev/disk/by-id/scsi-0SCW_BSSD_";
 
 /// Builds the remote command that formats the volume as ext4.
 ///
-/// The `-F` flag forces formatting without prompting. For example, `abc`
-/// yields `sudo mkfs.ext4 -F /dev/disk/by-id/scsi-0SCW_BSSD_abc`.
-pub(super) fn format_command(volume_id: &str) -> String {
-    format!(
-        "sudo mkfs.ext4 -F {}{}",
-        DISK_BY_ID_PREFIX,
-        volume_id.trim()
-    )
-}
+/// The `-F` flag forces formatting without prompting. The provider adapter
+/// supplies the device path through [`DeviceRef`]; for example, a device at
+/// `/dev/disk/by-id/abc` yields `sudo mkfs.ext4 -F /dev/disk/by-id/abc`.
+pub(super) fn format_command(device: &DeviceRef) -> String { format!("sudo mkfs.ext4 -F {device}") }
 
 /// Converts a size in gigabytes to bytes, or `None` on overflow.
 pub(super) fn volume_size_bytes(size_gb: u32) -> Option<u64> {

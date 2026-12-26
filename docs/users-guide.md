@@ -471,10 +471,12 @@ The persistent cache volume's `MRIYA_INIT_VOLUME_SIZE_GB` / `volume_size_gb`
 setting is a _different_ setting and still uses binary gibibytes (1024^3
 bytes). Keep the two apart: the boot disk belongs to one instance and is not
 retained across runs, while `default_volume_id` names a retained cache volume.
-Instance teardown is attempted after every run, but removal of the boot volume
-is not yet guaranteed: Scaleway's documentation disagrees about whether a Block
-Storage root survives a server delete, and ownership-aware cleanup is tracked
-in issue #154.
+Instance teardown is ownership-aware after every run: the root volume the
+create response reports is recorded as owned and its absence verified,
+whichever storage family it belongs to. A later server listing never supplies
+that ownership evidence: a different volume that later occupies slot `"0"` is
+preserved rather than deleted. See
+[Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
 
 ### Compatibility default
 
@@ -695,12 +697,12 @@ unverified; the mount's stderr is forwarded rather than discarded. A mount call
 that cannot be started at all is reported as a cache mount failure, not as a
 workspace sync failure, because the mount is not part of the transfer. A mount
 call that does not complete over SSH — status 255, or no exit status at all —
-is a transport failure: the run fails, detaches a configured cache volume, and
-then attempts to destroy the instance. If the detach cannot be confirmed, the
-instance is retained and no destruction is attempted. If that teardown also
-fails, check the provider for a leftover instance, because a failed delete can
-leave it running and billable. Syncing over a connection that has already
-broken would only produce a later, less informative error.
+is a transport failure: the run fails and Mriya runs ownership-aware cleanup,
+which detaches preserved and retained volumes before deleting owned resources.
+If that cleanup cannot verify its postconditions, the error names the resources
+that may remain and the journal `mriya recover` replays, because a failed
+delete can leave a billable resource behind. Syncing over a connection that has
+already broken would only produce a later, less informative error.
 
 > Important: `mriya init` is expected to fail against Scaleway today. It calls
 > the Instances API volume endpoint with the `b_ssd` type, and Scaleway's
@@ -717,18 +719,14 @@ broken would only produce a later, less informative error.
 > while the server is stopped. Responses for SBS-rooted servers used to fail to
 > parse ([issue #177](https://github.com/leynos/mriya/issues/177)); the current
 > local model accepts the shape but has not been verified live.
-> Beyond that, attaching a cache `sbs_volume` sends only the volume ID, but the
-> Instances API expects a `volume_type` alongside the ID for an existing
-> `sbs_volume`. Mriya does not send one for the cache entry, so attaching one
-> is expected to be rejected after the server already exists. A classified 4xx
-> rejection has cleanup attempted; an ambiguous failure retains the server
-> because the cache may be attached, and cleanup can itself fail. The
-> procedure below is therefore usable only for
-> storage whose type the current payload already matches. Follow
-> [issue #153](https://github.com/leynos/mriya/issues/153) for the migration
-> that adds the field, and read
-> [Cleanup: what is and is not verified](#cleanup-what-is-and-is-not-verified)
-> before relying on it.
+> The attachment payload now declares `volume_type` for an SBS cache entry,
+> derived from the server's root volume: the provider accepts only volumes from
+> the server's own storage family. A create that fails after the cache may be
+> attached records the cache as retained and leaves the server in place until
+> cleanup can detach it, so an ambiguous failure no longer risks the volume.
+> Read
+> [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation)
+> before relying on a volume for data you cannot recreate.
 
 An existing, formatted volume can be configured without running `mriya init`.
 The steps are:
@@ -785,26 +783,34 @@ currently succeed against Scaleway, as described above. Use
 `SCW_DEFAULT_VOLUME_ID` is set, the environment value overrides the file on
 every run, so `init` refuses even with `--force`; unset the variable and rerun
 to replace the recorded volume. A variable that is set but blank is rejected
-rather than treated as unset. Once the formatter instance handle exists, any
-later failure — including the instance read it performs before detaching the
-volume — makes the command run its teardown policy before reporting the error.
-That policy attempts a detach and then a destroy. It retains the helper when
-the detach cannot be confirmed after failed work; after formatting succeeds, a
-failed detach still attempts to destroy the helper, and that destroy can fail.
-It adds a note when the teardown also fails. A teardown failure leaves the
-server's final state unknown: the delete may have succeeded before the poll
-failed, or the server may still exist and be billable, so check the provider
-console. A failure during instance creation itself, after the server request
-succeeds but before a handle is returned, is attempted as a cleanup when the
-response still names the server. When work fails, including during readiness or
-formatting, the helper is deliberately retained if its detach fails. After
-formatting succeeds, a failed detach still attempts to destroy the helper, so
-the provider may delete the attached cache volume with it and the destroy can
-fail. The cleanup itself can fail, and a response whose identifier cannot be
-recovered can also leave one behind. `mriya init` sends no explicit
-volume-delete request either: a failed run can leave an unrecorded volume that
-only manual cleanup removes, because the janitor sweeps only resources carrying
-a `mriya-test-run-<id>` tag.
+rather than treated as unset. Cleanup is ownership-aware, and the volume's
+disposition decides what happens to it:
+
+- A failure before formatting starts leaves the new volume **owned**, so
+  verified cleanup deletes it. Nothing is preserved that the run did not finish
+  preparing.
+- A failure after formatting starts may leave a filesystem on the volume, so
+  the run marks it format-pending and cleanup promotes it to **retained**,
+  detaches it, and preserves it. That retains a billable volume even though
+  preparation did not complete; remove it manually if it is no longer needed.
+- A formatted volume is marked **retained** before cleanup runs, so cleanup
+  detaches it and preserves it. The helper instance is destroyed, but the
+  formatted cache volume is kept.
+- The configuration is written only after cleanup verifies its postconditions.
+  If that write fails, the formatted volume is kept and the command prints the
+  exact `default_volume_id` (or `SCW_DEFAULT_VOLUME_ID`) setting to add.
+
+`mriya init` deletes a new volume only through ownership-aware cleanup, which
+acts on what the ledger records as owned. When cleanup cannot confirm an
+absence, the command reports the residual resource identifiers and the journal
+path and exits with status 1; replay that journal with `mriya recover` once no
+run owns the allocation, rather than looking for a bare volume. The
+[recovery section](#the-recovery-journal-and-mriya-recover) has the command
+reference. The tag-scoped janitor belongs to the live test suite: it deletes
+each tagged server, then that server's implicit root volume (an SBS root
+included), then the tagged volumes, and it does not sweep resources a run
+created outside that test run; see
+[Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
 
 Mriya attempts the mount at the configured path, `/mriya` by default, and keeps
 going when it fails. If the mount fails — for example, because the volume has
@@ -915,7 +921,7 @@ they are part of the configuration surface users already have on disk.
 - Creates the server first and, when `SCW_DEFAULT_VOLUME_ID` is configured,
   attaches the cache volume to that stopped server before powering it on. An
   attachment failure at this point is the pre-handle case described under
-  [Cleanup: what is and is not verified](#cleanup-what-is-and-is-not-verified).
+  [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
   After boot, the volume is mounted to `/mriya`. The mount is attempted, not
   guaranteed; see [Persistent cache volume](#persistent-cache-volume).
 - Polls every five seconds until the instance is running with a public IP, then
@@ -935,26 +941,18 @@ they are part of the configuration surface users already have on disk.
   is available locally, set `MRIYA_SYNC_SSH_ACCESS=ephemeral`, or check
   `ssh_user`; a restricted API key cannot list or add project keys.
   `mriya init` runs the same gate before it formats the volume.
-- Sends a delete request for the instance and polls until the API no longer
-  lists it, failing when the server is still listed at the deadline. A live
-  probe using the #176/#177 scratch patches found the raw `DELETE` rejected
-  while the server was running, leaving it up
-  ([issue #154](https://github.com/leynos/mriya/issues/154)); at the time, the
-  unmodified revision could not reach this path because creation failed. With
-  #176 landed it does reach the path, but whether the raw delete succeeds for a
-  running server remains unverified. A failure inside the post-handle work
-  scope attempts to detach the cache before destroying the instance, but the
-  final teardown after a completed run does not; an ambiguous cache-attachment
-  failure during provisioning retains the server instead. Scaleway's
-  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
-  warns that an API deletion can delete attached volumes and advises detaching
-  first. Cache survival through teardown is unverified.
-
-Teardown verification stops at server disappearance. Mriya does not inventory
-attached storage or public IP addresses, and a failure between a successful
-create request and the returned handle leaves a server that it cannot destroy.
-See
-[Cleanup: what is and is not verified](#cleanup-what-is-and-is-not-verified).
+- Runs ownership-aware cleanup on every resolved exit. Before deleting a server
+  it powers the guest off and detaches every volume the ledger records as
+  retained or borrowed, because the provider deletes attached volumes with the
+  server; a volume it cannot detach is reported as residual and the server is
+  kept. It then deletes the server, the volumes the run owns, and the routed
+  public address, and confirms each absence with an identity-checked listing. A
+  retained cache volume is confirmed present and detached rather than deleted.
+  The verification covers servers, both volume families, and public addresses;
+  see
+  [Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation). A
+  cancelled future, a panic, or a process signal can end the scope before
+  cleanup runs; the journal then lets `mriya recover` reconcile the run.
 
 Every Scaleway API request — including product-catalogue and image lookup,
 instance reads and lists, server or volume creation, cloud-init user-data
@@ -964,9 +962,14 @@ detaches the volume, so a hung provider cannot leave the command waiting
 indefinitely. If a request times out, Mriya reports a provider error; check
 connectivity to the Scaleway API and the instance's actual state before
 retrying, as the request may have reached Scaleway even though its response did
-not arrive. A rejected provider response includes the HTTP status and the
-response body when it is readable, or an explicit unreadable-body detail when
-it is not.
+not arrive. A cache-volume create whose request times out is instead treated as
+an ambiguous allocation: the pending marker stays in the journal and the volume
+is reconciled by allocation tag, so cleanup or a later recovery either finds it
+or keeps the journal. A rejected provider response includes the HTTP status and
+the response body when it is readable, or an explicit unreadable-body detail
+when it is not. A server or cache-volume create that receives a 3xx or 5xx
+response, or a body that cannot be read, is reconciled by the run's allocation
+tag before it is reported as an unknown outcome.
 
 The 300-second public-IP deadline, the 300-second TCP readiness deadline and
 the 600-second cloud-init deadline are polling settings, not guarantees about
@@ -1043,10 +1046,15 @@ within that one invocation. It is not a lock: nothing prevents a second
 `make scaleway-test`, or a concurrent `mriya run` that shares a cache volume,
 from running at the same time.
 
-The janitor sweeps only resources whose tag matches the current test run. It
-deletes tagged servers with `with-volumes=none`, then tagged Block Storage
-volumes, and re-lists both to confirm the sweep is clean; IP addresses are not
-listed or checked.
+The janitor sweeps the resources tagged for the current test run, together with
+each tagged server's implicit root volume, which carries no tag of its own. It
+deletes tagged servers with `with-volumes=none`, then removes the recorded root
+volume of each tagged server, then deletes the tagged Block Storage volumes.
+Because a root is untagged, the sweep records it from the server listing and
+deletes it through the API family that owns it: Block Storage for an SBS root,
+the Instances API for a local one. The sweep re-lists the tagged servers and
+volumes and checks the recorded roots to confirm it is clean; IP addresses are
+not listed or checked.
 
 ## Cost and resource lifetime
 
@@ -1131,9 +1139,10 @@ sends.
 Root volumes are billed as storage for as long as they exist. The investigation
 recorded in [issue #154](https://github.com/leynos/mriya/issues/154), also made
 with the #176/#177 scratch patches, observed an SBS root volume surviving
-server deletion and remaining billable. With #176 landed this revision reaches
-that path. Explicit boot storage is implemented here; ownership-aware deletion
-is tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
+server deletion and remaining billable. Ownership-aware cleanup now records
+that root as owned, deletes it through the Block Storage API, and verifies its
+absence; see
+[Cleanup, recovery, and cancellation](#cleanup-recovery-and-cancellation).
 
 ### Cache storage is retained and billed
 
@@ -1148,11 +1157,17 @@ billing is by the hour but does not publish an explicit rounding rule, so
 confirm the provider's actual treatment. Beyond that, a cache retained for a
 week costs far more than the runs that used it.
 
-Two failure modes extend that lifetime unexpectedly:
+Two behaviours affect that lifetime unexpectedly:
 
-- `mriya init` never deletes the volume it creates. If a later step fails, the
-  volume exists with no configuration entry pointing at it, and nothing sweeps
-  it unless it carries a test-run tag.
+- `mriya init` deletes the volume it created only when formatting had not
+  started: a failure before formatting starts leaves it owned, and verified
+  cleanup removes it. Once formatting has started, the volume is marked
+  retained, detached, and kept, and its ID is written to configuration only
+  after cleanup succeeds. A failed configuration write keeps the formatted
+  volume and prints the setting to add. A format that started but whose outcome
+  is uncertain is retained too: the format-pending marker makes the next
+  attempt or recovery preserve the volume, so an incomplete preparation can
+  still leave a billable volume behind.
 - `mriya init --force` replaces the configured ID with a new volume. The
   previously configured volume is not deleted, so both are billed until the old
   one is removed by hand.
@@ -1242,66 +1257,297 @@ Any price stated in a Mriya discussion, issue, or document must name:
 Prefer a formula and a dated link over a hard-coded number. A price without
 those fields is unusable six months later and misleading immediately.
 
-### Cleanup: what is and is not verified
+### Cleanup, recovery, and cancellation
 
-Whenever provisioning has returned a server handle, Mriya attempts teardown. A
-resolved outcome normally deletes the server and polls until the provider stops
-listing it. A failed cache detach deliberately retains it, except for
-`mriya init` after formatting succeeds, where init still attempts to destroy
-the helper, the provider may delete the attached cache volume, and the destroy
-can fail; cancellation, a panic or a signal can also prevent the attempt. That
-is the extent of the guarantee:
+Each `mriya run` and `mriya init` records every allocation it makes in an
+ownership ledger, and persists that ledger to a journal before the provider can
+create anything. Cleanup works from the ledger rather than from one server
+handle, and it verifies the state it leaves behind. The guarantee covers
+resolved outcomes only: a future cancelled at an await, a panic, or a process
+signal can end the scope before cleanup runs, and a provider that deletes a
+resource for its own reasons is not observable here. A teardown that resolves
+successfully is only as strong as the backend's contract that the provider
+confirmed the resource is gone.
 
-- Teardown is **attempted** whenever the workflow resolves with a server
-  handle, and a teardown failure is reported rather than swallowed. A cancelled
-  future, a panic or a signal can end the scope before teardown runs, and a
-  failed cache detach deliberately retains the instance without a delete
-  attempt, except for `mriya init` after formatting succeeds, where init
-  attempts the destroy, which can fail, and the attached volume may be lost. In
-  the reported probe, which used scratch patches for #176 and #177 to reach
-  teardown, the raw `DELETE` was rejected with `precondition_failed` while the
-  server was running, so that server stayed up. At the time, the unmodified
-  revision failed earlier at creation; with #176 landed this revision reaches
-  the teardown path, so whether its delete attempt succeeds for a running
-  server is unverified
-  ([issue #154](https://github.com/leynos/mriya/issues/154)). Mriya does not
-  handle `SIGINT` or `SIGTERM` either, so an interrupted process — including
-  Ctrl+C during a run — exits without sending the delete at all. The roadmap
-  lists that handling as unfinished.
-- Ordinary teardown does not detach the cache volume before deleting the
-  server. Scaleway's
-  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
-  warns that an API deletion can delete attached volumes and advises detaching
-  first, so cache survival through teardown is unverified; Mriya may destroy
-  the cache, and the tests cannot observe it either way. The failed-create path
-  is different: it detaches the cache before the server may be deleted, and
-  keeps the server running when it cannot prove the detach.
-- Verification covers server disappearance only. Attached storage and public IP
-  addresses are not inventoried, so a residual volume or address will not be
-  reported by Mriya. See
-  [issue #154](https://github.com/leynos/mriya/issues/154).
-- If provisioning fails after the create request succeeded, the backend
-  attempts to delete the server before returning the error, including a
-  root-volume verification failure. It deliberately keeps the server, and names
-  it in the error, when the cache volume may still be attached: an ambiguous
-  attachment failure (5xx or a transport error) or a failed detach. When a 2xx
-  response cannot be decoded but still names its server, the error carries that
-  identifier and zone and a delete is attempted. Two cases can still leave a
-  server behind: a response whose body cannot be read at all, and one whose
-  identifier cannot be recovered. Neither can be addressed, so Mriya says the
-  server was not cleaned up instead of guessing a target. A body that cannot be
-  read at all is the same case: no identifier survived. An SBS root volume can
-  also outlive a deleted server; that remains tracked in
-  [issue #154](https://github.com/leynos/mriya/issues/154).
-- A failed `mriya init` leaves its created volume unrecorded; see
-  [Cache storage is retained and billed](#cache-storage-is-retained-and-billed).
-- The janitor used by the live test suite is tag-scoped to a single test run
-  and does not cover resources created outside it.
+- **Owned** resources — the server, the root volume its create response
+  reported, a cache volume `init` created, and every public address the create
+  response reports in either its singular or list field — are deleted through
+  the API that owns each one. Each absence is confirmed by a successful,
+  identity-checked listing; a 404 answered to a delete is evidence, not proof,
+  so the listing decides. A public address is released only when the provider
+  reports it dynamic and the journal does not record it static; a static report
+  is retained as residual without a delete request, because its ownership is
+  not proven. A volume later found in slot `"0"` without matching create-time
+  evidence is borrowed: it is detached and preserved, not deleted.
+- **Retained** volumes — the cache volume when `run` uses one, and the new
+  volume after `init` has formatted it — are confirmed present and detached.
+  They are never deleted by cleanup.
+- **Borrowed** resources, such as the image and any volume attached outside
+  Mriya, are never deleted. A borrowed volume is detached before the server is
+  deleted.
 
-Do not rely on Mriya as a cost control. Check the provider console for retained
-resources periodically, including after runs that reported success, because a
-root volume can outlive its server silently. Delete cache volumes that are no
-longer needed.
+Before deleting a server, cleanup powers it off and detaches every volume the
+ledger does not own, because the provider deletes attached volumes with the
+server. A preserved volume that cannot be detached is reported as residual, and
+the server is left in place rather than risking the data. A detach is verified
+by reading the server again; a read-back naming another server, zone, or
+project, carrying a blank attachment identifier, or still reporting the volume
+keeps the server running, including on the failed-create path after a rejected
+power-on. When an attach request times out or the provider answers with a 5xx
+response, Mriya may not know whether the cache reached the server. The run
+records that uncertainty in its journal; cleanup then refuses to delete the
+server unless it observes the cache attached and verifies its detachment, so an
+uncertain attachment cannot take the cache with the server. Repeated cleanup is
+safe: a resource already confirmed absent counts as success. A resource found
+in memory from a failed journal write is classified again and must be persisted
+durably before the server can be deleted, so retrying cleanup cannot skip an IP
+or volume record that the journal still lacks.
+
+A confirmed absence is never an error. An authentication or authorization
+denial always is: cleanup cannot prove the state, and reporting a leak as clean
+would be worse than failing. If the create response names a root volume whose
+storage family cannot be resolved, Mriya keeps that reported root identifier in
+the journal and leaves the allocation unresolved, so cleanup and replay do not
+settle while the root's removal is unverified. When a create response omits a
+usable root volume, when an unreadable create response names a server without
+create-time root evidence, or when tag reconciliation recovers a server without
+a recorded root, Mriya records the server and the unproven-root marker together
+in the journal and blocks server deletion in both cleanup and `mriya recover`,
+so the server remains as the only route to the unrecorded root. Cleanup powers
+that retained server off without deleting it and reports its identifier and
+zone as residual. After an operator verifies the root or removes it,
+`--resolve-unproven-root` (described under
+[the recovery journal](#the-recovery-journal-and-mriya-recover)) records the
+resolution so cleanup can delete the owned resources and settle the journal. An
+unreadable create response recovers its public-address entries independently: a
+well-formed entry or one with a usable identifier is recorded before rollback
+so a surviving address can be released, while an entry with no usable
+identifier keeps the server and leaves the allocation unresolved instead of
+deleting the route to an address the journal cannot name. A reported address
+whose allocation type cannot be verified is recorded as borrowed, never owned,
+and sets the same guard; a decoded response with a missing, null, or blank
+identifier or an absent type sets it through the ordinary decode path. When the
+response reports the same identifier in both its list and legacy single field,
+the reports are reconciled before ownership is assigned: an address is owned
+only when every report proves it dynamic, so a missing or contradicting type
+keeps it borrowed and unaccounted, and cleanup retains it rather than releasing
+it on the strength of one field. Cleanup also retains an address listed as
+unaccounted even when an older journal recorded the same identifier as owned,
+and an older guard-only journal with no per-address entries retains every owned
+address, because any of them could be the unaccounted one. An owned address the
+provider reports static, or one an older journal recorded as static, is also
+retained as residual without a delete request: an earlier build could keep one
+report of a contradictory address and record it owned with no guard, and
+journal version 1 cannot tell that writer from the current one. Check that
+address in the provider console and remove it there if it is not yours, then
+replay `mriya recover`; once the provider confirms it absent, cleanup settles.
+Every unaccounted address is recorded in that snapshot, and the guard clears
+only after each one is resolved; an address whose ownership remains unproven
+stays borrowed, even if a later server read reports it as dynamic. Resolving
+one guard clears the shared unknown-outcome flag only when no other guard
+remains. A malformed address field, or a journal whose guard predates
+per-address entries, leaves the number of addresses unknown; that guard clears
+only after the operator confirms removal. The guard is written into the journal
+in the same snapshot as the server and reported root before any wait, so a
+later read that omits the address, a failed-create rollback, or a replayed
+journal cannot delete the server while an address remains unaccounted. Cleanup
+powers that server off and reports it as residual. After an operator verifies
+an owned dynamic address for each unaccounted entry, or confirms the
+unaccounted addresses were removed, `--resolve-unaccounted-address` (described
+under [the recovery journal](#the-recovery-journal-and-mriya-recover)) records
+the resolution so recovery can release the addresses and settle the journal
+once none remain. Cleanup runs on every resolved exit — success, a failed step,
+and cancellation — and a failure is reported with the resource identifiers that
+may remain, the remote command's status when one ran, and the journal path.
+
+#### Configure a retained cache volume
+
+`mriya init` records the volume it formatted in the configuration file, and a
+run that attaches a configured volume records it as retained. Both use the same
+root-level key:
+
+<!-- tested-example: cache-volume-setting -->
+```toml
+default_volume_id = "11111111-2222-3333-4444-555555555555"
+```
+
+`SCW_DEFAULT_VOLUME_ID` overrides the file value for one run. The volume must
+be in the instance's zone. If a formatted volume is no longer needed, delete it
+in the provider console; Mriya will not delete a volume it recorded as retained.
+
+#### The recovery journal and `mriya recover`
+
+The journal lives under the Mriya state directory. `MRIYA_STATE_DIR` selects it
+exactly; otherwise `XDG_STATE_HOME/mriya` is used when it is set, and
+`~/.local/state/mriya` otherwise. Each file is written atomically, restricted
+to the owner, and named after the run's allocation tag.
+
+A run removes its journal only after cleanup verified every postcondition. A
+journal therefore means an allocation may not have been settled — the process
+was interrupted, the provider's answer to a create was lost, or cleanup could
+not verify the state. Replay every journal with:
+
+<!-- tested-example: recover-command -->
+```bash
+mriya recover
+```
+
+Recovery reclaims each journal whose owning process is gone, cleans up the
+resources it names, and removes the journal only when cleanup verified its
+postconditions. A journal whose process is still alive is skipped: that run
+still owns the resources. A retained volume is preserved and reported with the
+configuration setting that would make it reusable, so an interrupted `init`
+keeps the cache it formatted.
+
+A journal records no owning process on a host where `/proc` is unavailable, so
+recovery cannot tell an interrupted allocation from a live one. Such a journal
+is kept by default with a diagnostic naming it. Confirm that no `mriya run` or
+`mriya init` owns the allocation, then replay it explicitly:
+
+<!-- tested-example: recover-force -->
+
+```bash
+mriya recover --force
+```
+
+`--force` only affects journals whose owner could not be identified; a journal
+whose recorded process is still alive is skipped regardless.
+
+#### Resolving an unproven root
+
+A journal whose create-time root could not be proven keeps its owned server
+undeleted and powers it off. Resolve that guard only after checking the
+provider's current state, by naming the journal's allocation tag and one of two
+outcomes:
+
+<!-- tested-example: resolve-unproven-root -->
+
+```bash
+mriya recover --resolve-unproven-root mriya-alloc-...=vol-root-id
+mriya recover --resolve-unproven-root mriya-alloc-...=removed
+```
+
+`TAG=VOLUME_ID` records the volume the operator verified as the create-time
+root. Recovery resolves that identifier through both volume APIs, records a
+surviving root as owned for deletion, and accepts a root confirmed absent
+without guessing its storage family. `TAG=removed` confirms that the unproven
+root was removed; recovery records no replacement identifier and continues to
+treat every unrecorded attachment as borrowed, detaching and preserving a
+volume in slot `"0"` before deleting the server. Neither form infers ownership
+from the server's current attachment map. Resolving this guard clears the
+shared unknown-outcome flag only when no unaccounted-address guard remains.
+Repeat `--resolve-unproven-root` for additional journals; more than one value
+for the same tag is rejected.
+
+#### Resolving an unaccounted public address
+
+A journal whose create response reported a public address without a usable
+identifier, or whose allocation type could not be verified, keeps its owned
+server undeleted and powers it off. Resolve that guard only after checking the
+provider's current state, by naming the journal's allocation tag and one of two
+outcomes:
+
+<!-- tested-example: resolve-unaccounted-address -->
+
+```bash
+mriya recover --resolve-unaccounted-address mriya-alloc-...=ip-orphan-id
+mriya recover --resolve-unaccounted-address mriya-alloc-...=ip-second-id
+mriya recover --resolve-unaccounted-address mriya-alloc-...=removed
+```
+
+`TAG=IP_ID` records the address the operator verified as owned and dynamic, so
+recovery records it as an owned address for cleanup to release while the server
+is deleted. Cleanup still retains a present address that the provider reports
+static, or that the journal records as static, because that report does not
+prove ownership; remove such an address in the provider console and confirm the
+outcome with `TAG=removed`. A create response can report more than one
+unaccounted address, so repeat `TAG=IP_ID` once per recorded address for the
+same tag. The guard clears only after the last entry is resolved, and any entry
+still unresolved stays borrowed. Resolving the last entry clears the shared
+unknown-outcome flag only when no unproven-root marker remains. `TAG=IP_ID`
+cannot resolve a journal whose number of unaccounted addresses is unknown, such
+as one written before per-address entries were recorded or one whose create
+response carried a malformed address field; confirm the outcome with
+`TAG=removed` instead. `TAG=removed` confirms that all the unaccounted
+addresses for that tag and their server were removed; recovery records no
+replacement identifier and releases only the addresses the journal already
+recorded. Neither form infers ownership from the server's current attachment
+map. Repeat `--resolve-unaccounted-address` for additional journals; a
+`TAG=removed` value cannot be combined with another value for the same tag, and
+cannot be repeated for that tag.
+
+Current recoveries keep their exclusive claim at `.<journal>.claim` and publish
+a migration fence at the older `.<journal>.lock` path. The fence is valid JSON
+with no owner, so an older build leaves it alone instead of displacing the
+current claim. Any other file at the legacy path — including one recording an
+exited owner — is refused with the claim path named; an older reclaimer may
+already have read that owner and paused before replacing the file.
+
+Before granting a claim, a current recovery also migrates an abandoned
+version-1 journal to schema version 2. It replaces the journal's logical path
+with a migration barrier directory and writes the migrated record to
+`record.json` inside it. The replacement uses an atomic exchange where the
+platform supports one; otherwise it renames the old file aside, moves the
+barrier into place, and removes the old file. An older build opens the journal
+path as a regular file, so it cannot read a barrier directory, and its atomic
+restore rename fails against a directory. An older recovery that already loaded
+the version-1 record therefore cannot rewrite the journal or start cleanup
+beside the new claim. Older journal listings also skip directories, so a later
+older recovery does not discover the barrier.
+
+On a host without atomic exchange, fallback publication renames the old file
+aside before moving the barrier into place. If recovery is interrupted between
+those steps, the logical path is absent, with a hidden backup file and a hidden
+staging directory left beside it. A later journal listing reports the logical
+journal again, and the next `mriya recover` promotes the staged barrier or
+restores the backup before replaying, so the journal's recorded resources are
+not hidden. Once a barrier or original journal is in place, any leftover backup
+or staging directory is obsolete: recovery renames it to a hidden retired name
+that listings and repair ignore, then removes it. Settlement retires these
+artefacts before removing the logical journal, so a failed deletion cannot
+leave an old record that a later recovery would restore and replay.
+
+An older recovery that had already begun cleanup before the barrier was
+published cannot be stopped by that barrier. Before running a current recovery
+on a host that may still have an older build, confirm that no older
+`mriya recover` process is running for the journals. Stop any older recovery
+and wait for it to exit before starting the current one; treat an older
+recovery that was paused or resumed from a stale read as running until it
+exits. On a platform or filesystem without atomic exchange, keep older
+recoveries stopped for the whole migration. An older reclaimer that paused
+before the fence was published can still rename or remove the fence when it
+resumes; replay verifies the fence before starting cleanup and reports a
+missing or replaced fence, so treat that report as a reason to confirm no older
+recovery is running before retrying.
+
+Confirm that no older recovery is running, remove a refused legacy claim file,
+and retry. A claim whose body is empty or malformed, or cannot be read, is
+likewise never reclaimed by age: its writer may still be starting or an older
+recovery may still be using it. Recovery stops and names the claim file;
+confirm that no recovery is running for that journal, remove that claim file,
+and retry.
+
+#### Cancellation
+
+`SIGINT` (Ctrl+C) and `SIGTERM` cancel the run. Mriya stops the SSH children it
+started, runs the same ownership-aware cleanup, and exits with the conventional
+signal status — 130 for `SIGINT`, 143 for `SIGTERM` — when cleanup completed. A
+second signal stops cleanup early and leaves the journal for `mriya recover`;
+the exit status is then 1 because the resources may remain.
+
+#### Limits of the verification
+
+The guarantees above are established by the deterministic suite against a
+loopback provider API and recorded HTTP stubs. They are not a live-account
+attestation: no recorded live run has exercised the full inventory before and
+after a teardown. The opt-in live inventory scenarios compare server, volume,
+and address listings around a run, including around the cache lifecycle, but
+they require credentials and have not been recorded as executed in this
+repository. Treat them as the check to run before relying on cleanup for an
+account with resources you care about.
+
+The janitor used by the live test suite remains tag-scoped to one test run and
+does not cover resources created outside it.
 
 ### Concurrency
 

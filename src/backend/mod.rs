@@ -1,14 +1,20 @@
 //! Backend abstraction for provisioning disposable compute instances.
 
-use std::net::IpAddr;
+use std::{future::Future, net::IpAddr, pin::Pin};
 
-pub use contract::{BackendFuture, ProjectKeyStatus};
-pub use request::{InstanceRequest, InstanceRequestBuilder};
 use thiserror::Error;
 
-use crate::boot_volume::{BootVolumeAllocation, BootVolumePlan};
+use crate::{
+    boot_volume::{BootVolumeAllocation, BootVolumePlan},
+    cleanup::{CleanupFailure, CleanupReport},
+    ownership::ResourceLedger,
+};
+
 mod contract;
 mod request;
+
+pub use contract::ProjectKeyStatus;
+pub use request::{InstanceRequest, InstanceRequestBuilder};
 
 /// Handle returned by a backend once an instance has been created.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,6 +46,9 @@ pub enum BackendError {
     #[error("missing or empty field: {0}")]
     Validation(String),
 }
+
+/// Future returned by backend operations.
+pub type BackendFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
 /// Minimal interface implemented by cloud backends.
 pub trait Backend {
@@ -75,8 +84,13 @@ pub trait Backend {
 
     /// Creates a new instance and returns a handle used for subsequent calls.
     ///
+    /// Every resource the provider confirms is recorded in `ledger` before the
+    /// call returns, including on the error path, so a later
+    /// [`Backend::cleanup`] can act on a partially provisioned run.
+    ///
     /// # Parameters
     /// - `request`: the instance to create, including its boot storage.
+    /// - `ledger`: journal-backed record of every allocation this run owns.
     ///
     /// # Returns
     /// A handle identifying the instance and recording its root volume, when
@@ -84,7 +98,8 @@ pub trait Backend {
     ///
     /// # Errors
     /// Returns the backend's error when the request is impossible or the
-    /// provider rejects the create.
+    /// provider rejects the create. Resources recorded before the failure stay
+    /// in `ledger`, so the caller must still run [`Backend::cleanup`].
     ///
     /// For example, a valid request yields a handle whose identifier and zone
     /// are then passed to every later call, while an unavailable instance type
@@ -92,6 +107,7 @@ pub trait Backend {
     fn create<'a>(
         &'a self,
         request: &'a InstanceRequest,
+        ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error>;
 
     /// Blocks until the instance accepts TCP connections on its SSH port.
@@ -135,43 +151,73 @@ pub trait Backend {
     /// For example, a successful teardown resolves once the instance is gone
     /// from the provider's listing, while a provider rejection returns its
     /// error so the caller can report a possible leak.
+    ///
+    /// This is the narrow teardown used by callers that hold only a handle and
+    /// never attached persistent storage — the benchmark harness and create
+    /// rollback. A workflow that recorded its allocations must use
+    /// [`Backend::cleanup`] instead: deleting a server through the provider
+    /// also deletes volumes attached to it.
     fn destroy(&self, handle: InstanceHandle) -> BackendFuture<'_, (), Self::Error>;
 
-    /// Reports whether the provider holds an enabled project SSH key.
+    /// Removes every owned resource and verifies the resulting state.
     ///
-    /// This is a read-only, advisory query, like [`Backend::preflight`]. The
-    /// orchestrators call it before any billable operation in `project-key`
-    /// mode, always for the project the request targets. A backend that cannot
-    /// answer the query, including one that does not support the listing,
-    /// returns `Ok(ProjectKeyStatus::Unknown { reason })`; the default
-    /// implementation does so with the reason `"not supported by this
-    /// backend"`, so a backend that has no key listing keeps compiling and the
-    /// gate treats the state as unconfirmed rather than empty.
+    /// The postconditions are:
     ///
-    /// `Present` proves only that the provider holds at least one enabled key.
-    /// It does not prove that the key reaches the instance or that the local
-    /// SSH client holds the matching private key.
+    /// - every `Owned` server, volume, and public IP named by `ledger` is confirmed absent;
+    /// - every `Retained` and `Borrowed` volume is confirmed present and detached from any mriya
+    ///   server, with its data untouched;
+    /// - borrowed images and keys are never mutated.
+    ///
+    /// Repeated cleanup is safe: a resource already confirmed absent counts as
+    /// success. A provider denial is a failure, reported with the residual
+    /// resource identifiers.
     ///
     /// # Parameters
-    /// - `project_id`: the provider project the request targets. It is the same identifier `create`
-    ///   sends, so the gate checks the project that would be billed rather than a configured
-    ///   default that may differ.
+    ///
+    /// - `ledger`: every resource the run recorded, with its disposition.
     ///
     /// # Returns
-    /// `Present { count }` when at least one enabled key exists, `Empty` only
-    /// when the provider confirmed there are none, and `Unknown { reason }` for
-    /// every failure or inconsistency, including a backend that does not
-    /// support the query.
+    ///
+    /// A [`CleanupReport`] listing what was removed, what was preserved, and
+    /// any non-fatal warnings.
     ///
     /// # Errors
-    /// Returns the backend's error only when the failure prevents the query
-    /// from producing a status at all, such as a misconfiguration discovered at
-    /// call time. A provider refusal, transport failure or decoding failure is
-    /// reported as `Ok(ProjectKeyStatus::Unknown { reason })`, because the
-    /// gate's contract is a three-state answer and never treats an
-    /// unconfirmable listing as empty.
     ///
-    /// For example, a Scaleway backend with `SSHKeysReadOnly` returns
+    /// Returns [`CleanupFailure`] with the resource identifiers that may remain
+    /// and the causes that prevented verification. A confirmed absence is never
+    /// an error; a permission denial always is.
+    ///
+    /// For example, a ledger holding one server and its root volume resolves
+    /// once both are gone, while a ledger whose volume cannot be detached
+    /// returns [`CleanupFailure`] naming the server and volume that remain.
+    fn cleanup<'a>(
+        &'a self,
+        ledger: &'a ResourceLedger,
+    ) -> BackendFuture<'a, CleanupReport, CleanupFailure>;
+
+    /// Reports whether the provider holds an enabled SSH key for the project.
+    ///
+    /// This is a read-only advisory query used by the pre-allocation SSH
+    /// access gate in `project-key` mode. `Present` proves only that the
+    /// provider holds at least one enabled key; `Empty` must be reported only
+    /// when the provider confirmed zero enabled keys; any failure to establish
+    /// the state becomes `Unknown { reason }` and is never treated as empty.
+    ///
+    /// # Parameters
+    ///
+    /// - `project_id`: the project the create request targets.
+    ///
+    /// # Returns
+    ///
+    /// The three-state key status for the project.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's error when the adapter cannot perform the query
+    /// at all; a provider refusal or decoding failure is reported as
+    /// `Ok(ProjectKeyStatus::Unknown { reason })`.
+    ///
+    /// For example, a backend with read permission returns
     /// `Present { count: 1 }` for a project with one enabled key and `Empty`
     /// for a project with none, while a restricted API key returns `Unknown`.
     fn project_ssh_key_status<'a>(

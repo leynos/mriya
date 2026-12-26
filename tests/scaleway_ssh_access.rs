@@ -298,7 +298,7 @@ async fn run_ephemeral_async(live: &LiveContext) -> Result<EphemeralOutcome, Liv
     let phases = orchestrator
         .execute_phases(&request, &source, "whoami")
         .await;
-    let (handle, observed) = match phases {
+    let (handle, ledger, observed) = match phases {
         Ok(value) => value,
         Err(error) => return Err(close_with_error(prepared, map_run_error(&error))),
     };
@@ -312,7 +312,7 @@ async fn run_ephemeral_async(live: &LiveContext) -> Result<EphemeralOutcome, Liv
         )),
     };
     let teardown_result = orchestrator
-        .teardown_observed(handle)
+        .teardown_observed(handle, &ledger)
         .await
         .map_err(|error| error.to_string());
     let close_result = prepared.close();

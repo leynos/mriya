@@ -1,8 +1,8 @@
-//! Instance create request values and their builder.
+//! Instance request parameters and their builder.
 //!
-//! Kept separate from the backend port module so both files stay within the
-//! repository's module-size budget while the request shape remains a public
-//! re-export of [`crate::backend`].
+//! Kept separate from the backend port so each file stays within the module
+//! budget: the request describes what to provision, while the port describes
+//! the operations a backend performs.
 
 use super::BackendError;
 use crate::{boot_volume::BootVolumeRequest, cloud_init};
@@ -36,7 +36,7 @@ pub struct InstanceRequest {
     /// Boot-storage settings for the instance's root volume.
     ///
     /// Unset settings follow the backend's documented compatibility default,
-    /// which the resolved [`BootVolumePlan`](crate::BootVolumePlan) records.
+    /// which the resolved [`crate::boot_volume::BootVolumePlan`] records.
     pub boot_volume: BootVolumeRequest,
     /// Optional cloud-init user-data payload (cloud-config YAML or script).
     ///

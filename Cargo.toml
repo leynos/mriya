@@ -22,11 +22,16 @@ serde_json = "1.0"
 # `mriya.toml`.
 toml = "1.1"
 thiserror = "1.0"
-tokio = { version = "1.41", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1.41", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 uuid = { version = "1.10", features = ["v4"] }
 camino = "1.1"
 shell-escape = "0.1.5"
 cap-std = { version = "4.0.2", features = ["fs_utf8"] }
+# Advisory file locks on a capability handle. `std::fs::File::lock` would take
+# the lock through an escaped descriptor and bypass the capability-based
+# filesystem policy the Whitaker suite enforces, so the lock is taken on the
+# `cap_std` handle directly.
+rustix = { version = "1.1", features = ["fs", "process"] }
 mockable = { version = "3.0.0", default-features = false }
 # Runtime key generation for `ssh_access = ephemeral`; no host `ssh-keygen`
 # executable is needed.

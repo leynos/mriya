@@ -24,9 +24,6 @@ use mriya::{
     InstanceRequestBuilder,
     RunOrchestrator,
     SyncConfig,
-    VolumeBackend,
-    VolumeHandle,
-    VolumeRequest,
     backend::BackendFuture,
     bench::{
         observe::{Observation, RecordedObservation, RecordingObserver, RunObserver},
@@ -37,6 +34,8 @@ use mriya::{
 use tempfile::TempDir;
 use thiserror::Error;
 
+#[path = "bench_observer/backend.rs"]
+mod backend;
 #[path = "bench_observer/teardown.rs"]
 mod teardown;
 
@@ -77,6 +76,7 @@ impl Backend for ScriptedBackend {
     fn create<'a>(
         &'a self,
         _request: &'a InstanceRequest,
+        _ledger: &'a mriya::ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
         Box::pin(async {
             Ok(InstanceHandle {
@@ -106,6 +106,22 @@ impl Backend for ScriptedBackend {
                 Err(ScriptedError::Teardown)
             } else {
                 Ok(())
+            }
+        })
+    }
+
+    fn cleanup<'a>(
+        &'a self,
+        _ledger: &'a mriya::ResourceLedger,
+    ) -> BackendFuture<'a, mriya::CleanupReport, mriya::CleanupFailure> {
+        let fail = self.fail_teardown;
+        Box::pin(async move {
+            if fail {
+                let mut failure = mriya::CleanupFailure::new();
+                failure.add_cause("teardown failed");
+                Err(failure)
+            } else {
+                Ok(mriya::CleanupReport::default())
             }
         })
     }
@@ -376,21 +392,4 @@ fn a_hook_that_exits_non_zero_fails_the_run() {
         result.is_err(),
         "a hook that exits non-zero must not be treated as a measurement"
     );
-}
-
-impl VolumeBackend for ScriptedBackend {
-    fn create_volume<'a>(
-        &'a self,
-        _request: &'a VolumeRequest,
-    ) -> BackendFuture<'a, VolumeHandle, Self::Error> {
-        Box::pin(async { Err(ScriptedError::VolumeUnsupported) })
-    }
-
-    fn detach_volume<'a>(
-        &'a self,
-        _handle: &'a InstanceHandle,
-        _volume_id: &'a str,
-    ) -> BackendFuture<'a, (), Self::Error> {
-        Box::pin(async { Ok(()) })
-    }
 }

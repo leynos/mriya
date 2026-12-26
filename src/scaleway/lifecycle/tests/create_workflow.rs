@@ -20,30 +20,48 @@ use super::{
         request_without_user_data,
         resolved,
     },
-    http_stub::{CapturedRequest, request_body, request_url, with_stub},
+    http_stub::{CapturedRequest, Reply, request_body, request_url, with_stub},
 };
 use crate::scaleway::ScalewayBackend;
 
+/// The cache's Instances API read: this fixture's cache is a `b_ssd` volume.
+fn instance_cache_reply() -> Reply {
+    Reply::new(
+        200,
+        String::from(r#"{"volume":{"id":"vol-cache","volume_type":"b_ssd","zone":"zone"}}"#),
+    )
+}
+
+/// The Block Storage miss and the terminal listing page that confirm it.
+fn block_cache_miss() -> Vec<Reply> {
+    vec![
+        Reply::new(404, String::from("gone")),
+        Reply::new(200, String::from(r#"{"volumes":[]}"#)),
+    ]
+}
+
 /// Scenario: a create configured with user-data and a cache volume.
 ///
-/// Invariant: the provider sees create, user-data upload, cache attachment,
-/// and power-on in that order. The create body carries neither rejected key,
-/// and the upload sends the payload verbatim, so cloud-init sees it on the
-/// first boot after the cache is in place.
+/// Invariant: the provider sees create, user-data upload, the cache's
+/// family-proving reads, cache attachment, and power-on in that order. The
+/// create body carries neither rejected key, and the upload sends the payload
+/// verbatim, so cloud-init sees it on the first boot after the cache is in
+/// place.
 #[rstest]
 #[tokio::test]
 async fn user_data_is_uploaded_before_attachment_and_power_on(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let replies = vec![
-        create_reply("stopped")?,
-        accepted(),
-        patched(),
-        powered_on(),
-    ];
+    let mut replies = vec![create_reply("stopped")?, accepted(), instance_cache_reply()];
+    replies.extend(block_cache_miss());
+    replies.extend([patched(), powered_on()]);
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_with_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_with_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
@@ -58,9 +76,30 @@ async fn user_data_is_uploaded_before_attachment_and_power_on(
         Some("vol-root")
     );
 
-    let [create, upload, attach, power] = requests.as_slice() else {
-        panic!("expected four provider calls, got {}", requests.len());
+    let [
+        create,
+        upload,
+        instance_read,
+        block_read,
+        block_list,
+        attach,
+        power,
+    ] = requests.as_slice()
+    else {
+        panic!("expected seven provider calls, got {}", requests.len());
     };
+    assert_eq!(
+        request_url(instance_read)?.path(),
+        "/instance/v1/zones/zone/volumes/vol-cache"
+    );
+    assert_eq!(
+        request_url(block_read)?.path(),
+        "/block/v1/zones/zone/volumes/vol-cache"
+    );
+    assert_eq!(
+        request_url(block_list)?.path(),
+        "/block/v1/zones/zone/volumes"
+    );
     assert!(create.starts_with("POST "), "{create}");
     assert_eq!(
         request_url(create)?.path(),
@@ -106,19 +145,28 @@ async fn user_data_is_uploaded_before_attachment_and_power_on(
 async fn a_create_without_user_data_skips_the_upload(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
-    let replies = vec![create_reply("stopped")?, patched(), powered_on()];
+    let mut replies = vec![create_reply("stopped")?, instance_cache_reply()];
+    replies.extend(block_cache_miss());
+    replies.extend([patched(), powered_on()]);
     let (result, requests) = with_stub(backend_fixture, replies, async |backend| {
         backend
-            .create_with_resolved_image(&request_without_user_data(), &resolved())
+            .create_with_resolved_image(
+                &request_without_user_data(),
+                &resolved(),
+                &super::test_ledger(),
+            )
             .await
     })
     .await?;
 
     result?;
-    let [create, attach, power] = requests.as_slice() else {
-        panic!("expected three provider calls, got {}", requests.len());
+    let [create, instance_read, block_read, block_list, attach, power] = requests.as_slice() else {
+        panic!("expected six provider calls, got {}", requests.len());
     };
     assert!(create.starts_with("POST "), "{create}");
+    assert!(instance_read.starts_with("GET "), "{instance_read}");
+    assert!(block_read.starts_with("GET "), "{block_read}");
+    assert!(block_list.starts_with("GET "), "{block_list}");
     assert!(attach.starts_with("PATCH "), "{attach}");
     assert!(power.starts_with("POST "), "{power}");
     assert!(

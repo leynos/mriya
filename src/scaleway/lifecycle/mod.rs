@@ -1,28 +1,48 @@
 //! Instance lifecycle helpers for the Scaleway backend.
 
-use std::{sync::LazyLock, time::Duration};
+use std::time::Duration;
 
 use serde::Deserialize;
 
+pub(in crate::scaleway) mod api;
+pub(in crate::scaleway) mod block_volumes;
 mod boot_capture;
 mod boot_plan;
+mod cache_attach;
+mod cache_family;
+pub(in crate::scaleway) use cache_family::resolve_family_or_absence;
 mod create;
+mod create_models;
+mod create_public_ips;
+mod create_recovery;
 mod create_request;
 mod create_response;
+mod deadline;
 mod http;
 mod iam;
 mod image;
 mod image_model;
 mod image_source;
+mod instances;
+mod ips;
+pub(in crate::scaleway) mod models;
+mod power;
 mod products;
+mod reconcile;
+mod reconcile_create;
+pub(in crate::scaleway) mod records;
+mod recovered_root;
 mod root_capture;
 mod server_id;
 mod user_data;
 mod volume_attach;
 mod volume_create;
 mod volume_detach;
+mod volume_types;
+mod volumes;
 mod wait;
 
+pub(in crate::scaleway) use api::ListQuery;
 #[cfg(test)]
 pub(super) use boot_capture::CreateFailure;
 pub(super) use boot_capture::{CreatedInstance, ResolvedBoot};
@@ -68,17 +88,18 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// Shared HTTP client for direct Instances API calls.
+/// Builds the default HTTP client for direct Scaleway API calls.
 ///
-/// If the timeout-configured builder fails, it falls back to a default
-/// client without the timeout, so callers that must be bounded also set a
-/// per-request timeout.
-static HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+/// If the timeout-configured builder fails, it falls back to a default client
+/// without the timeout, so callers that must be bounded also set a per-request
+/// timeout. The backend stores one client and passes it to every request
+/// builder, so a caller can inject its own client at the adapter boundary.
+pub(in crate::scaleway) fn default_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
-});
+}
 
 /// Point-in-time view of a provider instance, reduced to the fields the
 /// lifecycle logic reads when deciding whether to power on or whether the

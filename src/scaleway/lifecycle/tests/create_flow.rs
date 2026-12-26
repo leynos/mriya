@@ -8,17 +8,18 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rstest::rstest;
 
 use super::{
     backend_fixture,
-    http_stub::{Reply, request_url, with_stub},
+    http_stub::{Reply, request_url, server_read_with_root, with_stub},
 };
 use crate::{
     backend::{Backend, InstanceHandle, InstanceRequest},
     bench::lifecycle::{LifecycleEvent, RecordingSink},
     boot_volume::{BootVolumeRequest, BootVolumeType},
+    ownership::{AllocationScope, ResourceKind, ResourceLedger},
     scaleway::{ScalewayBackend, ScalewayBackendError},
 };
 
@@ -36,6 +37,15 @@ pub(super) fn request() -> InstanceRequest {
         .boot_volume(BootVolumeRequest::new(BootVolumeType::Sbs, 20))
         .build()
         .expect("a complete request should build")
+}
+
+/// A ledger scoped to the request's zone and project.
+///
+/// The create POST and tag reconciliation must use the same scope; the shared
+/// `test_ledger` fixture targets the other suites' `zone`/`proj`, which a
+/// `fr-par-2` request must not silently accept.
+pub(super) fn request_ledger() -> ResourceLedger {
+    ResourceLedger::in_memory(AllocationScope::new(REQUEST_ZONE, "proj"))
 }
 
 /// A catalogue page returning `DEV1-S` with both storage kinds.
@@ -95,28 +105,6 @@ pub(super) fn created_response() -> Reply {
     )
 }
 
-/// The recorded response made undecodable by a non-string `state`.
-fn unreadable_create_response() -> Reply {
-    let mut body: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/create-server-sbs-recorded.json"))
-            .expect("the recorded create fixture should be JSON");
-    *body
-        .pointer_mut("/server/state")
-        .expect("the recorded server should carry a state") = serde_json::json!(42);
-    Reply::new(
-        201,
-        serde_json::to_string(&body).expect("the unreadable variation should encode"),
-    )
-}
-
-/// A create response whose decoded identifier is blank.
-fn blank_id_create_response() -> Reply {
-    Reply::new(
-        201,
-        String::from(r#"{"server":{"id":"   ","state":"stopped"}}"#),
-    )
-}
-
 /// A create response truncated after a complete identifier.
 pub(super) fn truncated_create_response() -> Reply {
     Reply::new(
@@ -159,9 +147,23 @@ pub(super) async fn run_create(
     Vec<String>,
     Vec<LifecycleEvent>,
 )> {
+    run_create_with_ledger(backend, request_ledger(), replies, sink).await
+}
+
+/// Runs `create` with an explicit ledger, so a case can inspect it afterwards.
+pub(super) async fn run_create_with_ledger(
+    backend: ScalewayBackend,
+    ledger: ResourceLedger,
+    replies: Vec<Reply>,
+    sink: Arc<RecordingSink>,
+) -> Result<(
+    Result<crate::backend::InstanceHandle, ScalewayBackendError>,
+    Vec<String>,
+    Vec<LifecycleEvent>,
+)> {
     let observed = backend.with_lifecycle_sink(sink.clone());
     let (result, requests) = with_stub(observed, replies, async |stubbed| {
-        stubbed.create(&request()).await
+        stubbed.create(&request(), &ledger).await
     })
     .await?;
     Ok((result, requests, sink.events()))
@@ -236,147 +238,122 @@ fn assert_one_created_event(events: &[LifecycleEvent]) {
     );
 }
 
-/// Scenario: the provider creates a server but answers with a body that does
-/// not decode, and the best-effort delete is accepted or rejected.
+/// Scenario: a decoded success response omits its root volume.
 ///
-/// Invariant: the error carries the recovered identifier and the request zone,
-/// the DELETE targets that zone and server, and the sink reports exactly one
-/// uncertain allocation naming the same server. No teardown-verified event is
-/// emitted, because the delete never confirms disappearance.
+/// Invariant: an omitted root is not evidence that no root exists, so the
+/// server is recorded with the unproven-root marker in one snapshot, the
+/// create fails with an unknown allocation outcome, and no DELETE is sent.
 #[rstest]
-#[case::delete_accepted(204, false)]
-#[case::delete_rejected(500, true)]
 #[tokio::test]
-async fn a_parse_failure_keeps_the_allocation_identity(
+async fn a_decoded_response_without_a_root_marks_the_create_unproven(
     backend_fixture: ScalewayBackend,
-    #[case] delete_status: u16,
-    #[case] expect_teardown_failure: bool,
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
+    let ledger = request_ledger();
     let replies = vec![
         catalogue_reply(),
         image_page(),
         empty_image_page(),
-        unreadable_create_response(),
-        delete_reply(delete_status),
+        Reply::new(
+            201,
+            String::from(concat!(
+                r#"{"server":{"id":"srv-omitted-root","zone":"fr-par-2","#,
+                r#""project":"proj","state":"stopped","volumes":{}}}"#
+            )),
+        ),
     ];
 
-    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
-    let error = result.expect_err("a non-string state must fail the create");
-    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
-        panic!("expected an unreadable-response failure, got {error:?}");
-    };
-    assert_eq!(details.server_id, "srv-sbs-recorded");
-    assert_eq!(details.zone, REQUEST_ZONE);
-    assert_eq!(details.teardown_failure.is_some(), expect_teardown_failure);
+    let (result, requests, _events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
+    let error = result.expect_err("an omitted root cannot prove create-time ownership");
     assert!(
-        matches!(&*details.source, ScalewayBackendError::Provider { .. }),
-        "the decoding failure must be the source: {:?}",
-        details.source
-    );
-    let text = error.to_string();
-    assert!(text.contains("srv-sbs-recorded"), "{text}");
-    assert_eq!(
-        text.contains("(teardown also failed:"),
-        expect_teardown_failure,
-        "{text}"
-    );
-
-    assert_eq!(requests.len(), 5);
-    let delete = requests.get(4).context("cleanup delete missing")?;
-    assert!(delete.starts_with("DELETE "), "{delete}");
-    assert_eq!(
-        request_url(delete)?.path(),
-        "/instance/v1/zones/fr-par-2/servers/srv-sbs-recorded"
-    );
-
-    let [
-        LifecycleEvent::AllocationUncertain {
-            provider,
-            location,
-            reason,
-            resource_id,
-        },
-    ] = events.as_slice()
-    else {
-        panic!("expected one uncertain allocation, got {events:?}");
-    };
-    assert_eq!(provider, "scaleway");
-    assert_eq!(location, REQUEST_ZONE);
-    assert!(reason.contains("srv-sbs-recorded"), "{reason}");
-    assert_eq!(resource_id.as_deref(), Some("srv-sbs-recorded"));
-    Ok(())
-}
-
-/// Scenario: the create response decodes but its identifier is blank.
-///
-/// Invariant: no handle is built, no DELETE is sent, the message says the
-/// server was not cleaned up, and the sink reports one uncertain allocation
-/// without an identifier.
-#[rstest]
-#[tokio::test]
-async fn a_blank_create_id_sends_no_delete(backend_fixture: ScalewayBackend) -> Result<()> {
-    let sink = Arc::new(RecordingSink::default());
-    let replies = vec![
-        catalogue_reply(),
-        image_page(),
-        empty_image_page(),
-        blank_id_create_response(),
-    ];
-
-    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
-    let error = result.expect_err("a blank identifier cannot produce a handle");
-    assert!(
-        matches!(error, ScalewayBackendError::Provider { .. }),
+        matches!(
+            error,
+            ScalewayBackendError::AllocationOutcomeUnknown { ref detail, .. }
+                if detail.contains("create-time root volume could not be proven")
+        ),
         "{error:?}"
     );
-    assert!(error.to_string().contains("not cleaned up"), "{error}");
-    assert_eq!(requests.len(), 4, "no DELETE may follow a blank id");
-
-    let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
-        panic!("expected one uncertain allocation, got {events:?}");
-    };
-    assert_eq!(*resource_id, None);
+    assert!(
+        ledger
+            .find(ResourceKind::Server, "srv-omitted-root")
+            .is_some(),
+        "the created server must remain recorded for recovery"
+    );
+    assert!(ledger.has_unproven_root());
+    assert!(ledger.reported_root_id().is_none());
+    assert_eq!(ledger.entries_of(ResourceKind::InstanceVolume), Vec::new());
+    assert_eq!(ledger.entries_of(ResourceKind::BlockVolume), Vec::new());
+    assert_eq!(
+        requests.len(),
+        4,
+        "only the create exchange runs: {requests:?}"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|captured| captured.starts_with("DELETE ")),
+        "an unproven root must not delete the server: {requests:?}"
+    );
     Ok(())
 }
 
 /// Scenario: the response body is truncated after a complete identifier.
 ///
-/// Invariant: the identifier is still recovered, so the DELETE targets it and
-/// the error carries it as a field. This is the case that re-parsing the whole
-/// document as JSON would lose.
+/// Invariant: the identifier is still recovered and recorded from the bytes
+/// before truncation. The body carried no usable root volume, so a later
+/// teardown read naming a replacement in slot zero is not create-time
+/// evidence: the server is kept for recovery, the replacement is not recorded
+/// as owned, and the allocation remains unresolved with no DELETE.
 #[rstest]
 #[tokio::test]
-async fn a_truncated_response_still_cleans_up_the_named_server(
+async fn a_truncated_response_keeps_the_server_unresolved_without_a_root(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
+    let ledger = request_ledger();
     let replies = vec![
         catalogue_reply(),
         image_page(),
         empty_image_page(),
         truncated_create_response(),
-        delete_reply(204),
+        server_read_with_root("srv-truncated", REQUEST_ZONE, "vol-replacement-root"),
     ];
 
-    let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
+    let (result, requests, events) =
+        run_create_with_ledger(backend_fixture, ledger.clone(), replies, sink).await?;
     let error = result.expect_err("a truncated body must fail the create");
-    let ScalewayBackendError::UnreadableCreateResponse(details) = &error else {
-        panic!("expected an unreadable-response failure, got {error:?}");
+    let ScalewayBackendError::AllocationOutcomeUnknown { detail, .. } = &error else {
+        panic!("expected an unknown allocation outcome, got {error:?}");
     };
-    assert_eq!(details.server_id, "srv-truncated");
-    assert_eq!(details.zone, REQUEST_ZONE);
+    assert!(detail.contains("srv-truncated"), "{detail}");
     assert!(
-        details.teardown_failure.is_none(),
-        "{:?}",
-        details.teardown_failure
+        ledger.find(ResourceKind::Server, "srv-truncated").is_some(),
+        "the recovered server must remain recorded for recovery"
     );
-
-    assert_eq!(requests.len(), 5);
-    let delete = requests.get(4).context("cleanup delete missing")?;
+    assert!(
+        ledger
+            .find(ResourceKind::InstanceVolume, "vol-replacement-root")
+            .is_none(),
+        "the refreshed root must not be recorded as the created root"
+    );
+    assert!(ledger.reported_root_id().is_none());
     assert_eq!(
-        request_url(delete)?.path(),
+        requests.len(),
+        5,
+        "only the teardown read follows the create"
+    );
+    let teardown = requests.get(4).expect("teardown read missing");
+    assert!(teardown.starts_with("GET "), "{teardown}");
+    assert_eq!(
+        request_url(teardown)?.path(),
         "/instance/v1/zones/fr-par-2/servers/srv-truncated"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|captured| captured.starts_with("DELETE ")),
+        "an unproven root must not delete the server: {requests:?}"
     );
 
     let [LifecycleEvent::AllocationUncertain { resource_id, .. }] = events.as_slice() else {
