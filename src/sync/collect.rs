@@ -71,8 +71,9 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// # Parameters
     /// - `networking`: how to reach the live instance.
-    /// - `relative_path`: path below the remote workspace to copy; leading `./` is removed and
-    ///   trailing slashes are trimmed, and the path must not be absolute.
+    /// - `relative_path`: path below the remote workspace to copy; a leading `./` is removed, any
+    ///   trailing slash is kept so rsync's directory semantics are unchanged, and the path must not
+    ///   be absolute.
     /// - `local_destination`: existing absolute local directory that receives the copied files.
     ///
     /// # Returns
@@ -89,7 +90,7 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// ```ignore
     /// let syncer = Syncer::with_process_runner(config)?;
-    /// syncer.fetch(&networking, "results/", Utf8Path::new("/tmp/out"))?;
+    /// syncer.fetch(&networking, "results", Utf8Path::new("/tmp/out"))?;
     /// ```
     pub fn fetch(
         &self,

@@ -23,6 +23,10 @@ use tempfile::TempDir;
 use super::double::FsRunner;
 
 /// The sync configuration every collection scenario shares.
+///
+/// # Returns
+/// A configuration with no identity file whose tools are named on `PATH`, so
+/// the scenario is independent of the caller's `HOME`.
 #[must_use]
 pub fn sync_config() -> SyncConfig {
     SyncConfig {
@@ -41,6 +45,9 @@ pub fn sync_config() -> SyncConfig {
 }
 
 /// Loopback networking shared by every collection scenario.
+///
+/// # Returns
+/// Networking pointing at `127.0.0.1` on port 22.
 #[must_use]
 pub fn networking() -> InstanceNetworking {
     InstanceNetworking {
