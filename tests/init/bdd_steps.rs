@@ -218,7 +218,7 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
     )
     .map_err(InitTestError::from)
     .map_err(StepError::from)?;
-    execute_init(init_context, syncer)
+    execute_init(init_context, syncer, false)
 }
 
 /// Runs the init orchestrator over `init_context` with `syncer` and records the
@@ -226,9 +226,12 @@ fn prepare_volume(init_context_result: InitContextResult) -> Result<InitContextR
 ///
 /// Shared by the ordinary preparation step and the prepared-SSH-access step,
 /// so both paths assert against the same failure mapping and context shape.
+/// `ssh_access_checked` marks a caller whose gated preparation already queried
+/// the project key status, so the orchestrator does not repeat the query.
 pub(super) fn execute_init(
     init_context: InitContext,
     syncer: Syncer<mriya::test_support::ScriptedRunner>,
+    ssh_access_checked: bool,
 ) -> Result<InitContextResult, StepError> {
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let InitContext {
@@ -251,6 +254,9 @@ pub(super) fn execute_init(
         .with_env(access_env(&identity_home));
     if let Some(readiness) = access_readiness {
         orchestrator = orchestrator.with_ssh_readiness_policy(readiness);
+    }
+    if ssh_access_checked {
+        orchestrator = orchestrator.with_ssh_access_checked();
     }
 
     let request_clone = request.clone();

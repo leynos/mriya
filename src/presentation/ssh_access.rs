@@ -53,7 +53,7 @@ pub fn render_ssh_access_refusal(refusal: &SshAccessRefusal) -> String {
         SshAccessRefusal::AccessUnconfirmed { cause, detail } => {
             let permission = match cause {
                 ProjectKeyUnknownCause::Forbidden => {
-                    "grant the API key the SSHKeysReadOnly permission, or "
+                    "grant the API key the SSHKeysReadOnly permission, "
                 }
                 _ => "",
             };

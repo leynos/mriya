@@ -230,8 +230,8 @@ mod tests {
     }
 
     // Any key string is escaped into one shell word that round-trips through
-    // POSIX `sh` unchanged, including quotes, spaces, `$`, backticks and
-    // newlines.
+    // POSIX `sh` as exactly one argument, including quotes, spaces, `$`,
+    // backticks and newlines.
     #[cfg(unix)]
     proptest! {
         #[test]
@@ -250,7 +250,7 @@ mod tests {
 
             let output = std::process::Command::new("/bin/sh")
                 .arg("-c")
-                .arg(format!("printf '%s' {word}"))
+                .arg(format!("set -- {word}; printf '%s:%s' \"$#\" \"$1\""))
                 .output()
                 .expect("sh runs");
             prop_assert!(
@@ -261,8 +261,8 @@ mod tests {
             );
             prop_assert_eq!(
                 String::from_utf8_lossy(&output.stdout).into_owned(),
-                trimmed.to_owned(),
-                "the escaped key word must round-trip through sh: {}",
+                format!("1:{trimmed}"),
+                "the escaped key word must expand to exactly one shell argument: {}",
                 word
             );
         }

@@ -5,21 +5,27 @@
 //! fixtures live outside the production module to keep it inside the module
 //! size budget.
 
-use std::env::VarError;
+use std::{
+    env::VarError,
+    future::Future,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use camino::Utf8Path;
+use cap_std::{ambient_authority, fs_utf8::Dir};
 use mockable::MockEnv;
 use mriya::{
     InitRequest,
     InstanceRequest,
+    ProjectKeyStatus,
     VolumeIdSource,
     VolumeRequest,
-    ssh_access::AccessContext,
+    ssh_access::{AccessContext, SshAccessError, SshAccessRefusal},
     sync::{SshAccessSetting, SyncConfig},
 };
 use tempfile::TempDir;
 
-use crate::cli_access;
+use crate::{CliError, cli_access};
 
 /// Builds an ephemeral sync configuration with no configured identity.
 fn ephemeral_config() -> SyncConfig {
@@ -87,7 +93,8 @@ fn init_request() -> InitRequest {
 #[rstest::rstest]
 #[case::script_alone(None)]
 #[case::cloud_config(Some("#cloud-config\npackages: [jq]\n"))]
-fn prepare_run_request_attaches_the_key_script(#[case] user_data: Option<&str>) {
+#[tokio::test]
+async fn prepare_run_request_attaches_the_key_script(#[case] user_data: Option<&str>) {
     let workspace_dir = TempDir::new().expect("workspace");
     let workspace = Utf8Path::from_path(workspace_dir.path()).expect("utf8 workspace");
     let home_dir = TempDir::new().expect("home");
@@ -96,14 +103,16 @@ fn prepare_run_request_attaches_the_key_script(#[case] user_data: Option<&str>) 
     let env = home_env(home.as_str());
     let mut request = run_request(user_data);
 
-    let prepared = cli_access::prepare_run_request(
+    let prepared = cli_access::prepare_gated_run_request(
         AccessContext {
             config: &config,
             env: &env,
             workspace,
         },
         &mut request,
+        || std::future::ready(Ok::<_, String>(ProjectKeyStatus::Present { count: 1 })),
     )
+    .await
     .expect("ephemeral run preparation");
 
     let script = prepared.key_script().expect("ephemeral renders a script");
@@ -126,8 +135,8 @@ fn prepare_run_request_attaches_the_key_script(#[case] user_data: Option<&str>) 
 }
 
 /// The production init wrapper hands the helper the key script alone.
-#[test]
-fn prepare_init_request_attaches_only_the_key_script() {
+#[tokio::test]
+async fn prepare_init_request_attaches_only_the_key_script() {
     let workspace_dir = TempDir::new().expect("workspace");
     let workspace = Utf8Path::from_path(workspace_dir.path()).expect("utf8 workspace");
     let home_dir = TempDir::new().expect("home");
@@ -136,14 +145,16 @@ fn prepare_init_request_attaches_only_the_key_script() {
     let env = home_env(home.as_str());
     let mut request = init_request();
 
-    let prepared = cli_access::prepare_init_request(
+    let prepared = cli_access::prepare_gated_init_request(
         AccessContext {
             config: &config,
             env: &env,
             workspace,
         },
         &mut request,
+        || std::future::ready(Ok::<_, String>(ProjectKeyStatus::Present { count: 1 })),
     )
+    .await
     .expect("ephemeral init preparation");
 
     let script = prepared.key_script().expect("ephemeral renders a script");
@@ -160,8 +171,8 @@ fn prepare_init_request_attaches_only_the_key_script() {
 
 /// A refused preparation is reported through `CliError::SshAccess` with the
 /// operator remedy rendered.
-#[test]
-fn a_refused_preparation_renders_the_operator_remedy() {
+#[tokio::test]
+async fn a_refused_preparation_renders_the_operator_remedy() {
     let workspace_dir = TempDir::new().expect("workspace");
     let workspace = Utf8Path::from_path(workspace_dir.path()).expect("utf8 workspace");
     let home_dir = TempDir::new().expect("home");
@@ -172,14 +183,16 @@ fn a_refused_preparation_renders_the_operator_remedy() {
     let env = home_env(&home_string);
     let mut request = run_request(None);
 
-    let error = cli_access::prepare_run_request(
+    let error = cli_access::prepare_gated_run_request(
         AccessContext {
             config: &config,
             env: &env,
             workspace,
         },
         &mut request,
+        || std::future::ready(Ok::<_, String>(ProjectKeyStatus::Present { count: 1 })),
     )
+    .await
     .expect_err("a missing identity file is refused");
 
     assert!(
@@ -203,4 +216,151 @@ fn close_access_is_silent_for_a_non_ephemeral_route() {
     cli_access::close_access(prepared, &mut stderr);
 
     assert!(stderr.is_empty(), "no warning is expected: {stderr:?}");
+}
+
+/// A status future returning `Present` and recording its calls.
+fn counted_status(
+    calls: &AtomicUsize,
+) -> impl Future<Output = Result<ProjectKeyStatus, String>> + '_ {
+    calls.fetch_add(1, Ordering::SeqCst);
+    std::future::ready(Ok(ProjectKeyStatus::Present { count: 1 }))
+}
+
+/// The gated run wrapper refuses a missing identity file before querying the
+/// project-key status.
+#[tokio::test]
+async fn a_missing_identity_file_refuses_before_the_gate_status_query() {
+    let workspace_dir = TempDir::new().expect("workspace");
+    let workspace = Utf8Path::from_path(workspace_dir.path()).expect("utf8 workspace");
+    let mut config = ephemeral_config();
+    config.ssh_access = SshAccessSetting::ProjectKey;
+    config.ssh_identity_file = Some(String::from("/nonexistent/mriya/id_ed25519"));
+    let env = home_env("/tmp");
+    let mut request = run_request(None);
+    let calls = AtomicUsize::new(0);
+
+    let error = cli_access::prepare_gated_run_request(
+        AccessContext {
+            config: &config,
+            env: &env,
+            workspace,
+        },
+        &mut request,
+        || counted_status(&calls),
+    )
+    .await
+    .expect_err("a missing identity file is refused");
+
+    assert!(matches!(
+        error,
+        CliError::SshAccess {
+            error: SshAccessError::IdentityFile { .. }
+        }
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no status query may run");
+}
+
+/// The gated init wrapper refuses a missing identity file before querying the
+/// project-key status.
+#[tokio::test]
+async fn init_missing_identity_refuses_before_the_gate_status_query() {
+    let workspace_dir = TempDir::new().expect("workspace");
+    let workspace = Utf8Path::from_path(workspace_dir.path()).expect("utf8 workspace");
+    let mut config = ephemeral_config();
+    config.ssh_access = SshAccessSetting::ProjectKey;
+    config.ssh_identity_file = Some(String::from("/nonexistent/mriya/id_ed25519"));
+    let env = home_env("/tmp");
+    let mut request = init_request();
+    let calls = AtomicUsize::new(0);
+
+    let error = cli_access::prepare_gated_init_request(
+        AccessContext {
+            config: &config,
+            env: &env,
+            workspace,
+        },
+        &mut request,
+        || counted_status(&calls),
+    )
+    .await
+    .expect_err("a missing identity file is refused");
+
+    assert!(matches!(
+        error,
+        CliError::SshAccess {
+            error: SshAccessError::IdentityFile { .. }
+        }
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no status query may run");
+}
+
+/// The gated run wrapper maps an empty project-key listing to the refusal.
+#[tokio::test]
+async fn the_gated_run_wrapper_refuses_an_empty_project_key_listing() {
+    let workspace_dir = TempDir::new().expect("workspace");
+    let workspace = Utf8Path::from_path(workspace_dir.path()).expect("utf8 workspace");
+    let identity_dir = TempDir::new().expect("identity");
+    let identity_root = Utf8Path::from_path(identity_dir.path()).expect("utf8 identity");
+    let dir = Dir::open_ambient_dir(identity_root, ambient_authority()).expect("open identity");
+    dir.write("id_ed25519", "key").expect("write identity");
+    let mut config = ephemeral_config();
+    config.ssh_access = SshAccessSetting::ProjectKey;
+    config.ssh_identity_file = Some(identity_root.join("id_ed25519").into_string());
+    let env = home_env("/tmp");
+    let mut request = run_request(None);
+    let calls = AtomicUsize::new(0);
+
+    let error = cli_access::prepare_gated_run_request(
+        AccessContext {
+            config: &config,
+            env: &env,
+            workspace,
+        },
+        &mut request,
+        || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty))
+        },
+    )
+    .await
+    .expect_err("an empty listing is refused");
+
+    assert!(matches!(
+        error,
+        CliError::SshAccess {
+            error: SshAccessError::Refused(SshAccessRefusal::NoProjectKeys)
+        }
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// Non-project-key modes pass the gated wrappers without querying the status.
+#[rstest::rstest]
+#[case::ephemeral(SshAccessSetting::Ephemeral)]
+#[case::external(SshAccessSetting::External)]
+#[tokio::test]
+async fn non_project_key_modes_skip_the_gate_status_query(#[case] mode: SshAccessSetting) {
+    let workspace_dir = TempDir::new().expect("workspace");
+    let workspace = Utf8Path::from_path(workspace_dir.path()).expect("utf8 workspace");
+    let mut config = ephemeral_config();
+    config.ssh_access = mode;
+    config.ssh_identity_file = None;
+    let env = home_env("/tmp");
+    let mut request = run_request(None);
+    let calls = AtomicUsize::new(0);
+
+    let prepared = cli_access::prepare_gated_run_request(
+        AccessContext {
+            config: &config,
+            env: &env,
+            workspace,
+        },
+        &mut request,
+        || counted_status(&calls),
+    )
+    .await
+    .expect("the route passes the gate");
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no status query may run");
+    prepared.close().expect("close removes any key");
 }

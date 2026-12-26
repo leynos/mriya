@@ -12,6 +12,7 @@ use std::{
 use camino::Utf8PathBuf;
 use mriya::{
     AllocationScope,
+    Backend,
     Cancellation,
     ConfigStore,
     InitConfig,
@@ -51,8 +52,8 @@ use crate::{
 ///
 /// In a unit-test build only, environment-selected fake modes can
 /// short-circuit everything below; that branch is compiled out of every other
-/// build. Command arguments are validated after the backend and syncer have
-/// been constructed.
+/// build. Command arguments are validated after the backend is constructed
+/// and before the gated SSH access preparation can query the provider.
 pub(crate) async fn run_command(
     args: RunCommand,
     cancellation: &Cancellation,
@@ -74,17 +75,24 @@ pub(crate) async fn run_command(
         .map_err(|path| CliError::Config(path.display().to_string()))?;
 
     let (backend, mut request) = build_backend_and_request(&args)?;
+    // Command arguments are local input, so they are checked before the gated
+    // preparation can query the provider.
+    validate_command_args(&args.command)?;
     // Access preparation runs before the syncer exists and before any billable
     // call. The request is fully overridden first so the ephemeral key script
-    // composes with the operator's final user-data.
-    let prepared = cli_access::prepare_run_request(
+    // composes with the operator's final user-data. The gated preparation
+    // checks the local identity file before it queries the project key state.
+    let project_id = request.project_id.clone();
+    let prepared = cli_access::prepare_gated_run_request(
         mriya::ssh_access::AccessContext {
             config: &sync_config,
             env: &env,
             workspace: &source,
         },
         &mut request,
-    )?;
+        || backend.project_ssh_key_status(&project_id),
+    )
+    .await?;
     let syncer = Syncer::from_prepared(
         prepared.config().clone(),
         StreamingCommandRunner::new(cancellation.scope()),
@@ -98,8 +106,8 @@ pub(crate) async fn run_command(
     )?;
 
     let orchestrator = RunOrchestrator::new(backend, syncer)
-        .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
-    validate_command_args(&args.command)?;
+        .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
+        .with_ssh_access_checked();
     let remote_command = render_remote_command(&args.command);
     let result = orchestrator
         .execute_owned(mriya::run::RunInputs {
@@ -189,14 +197,17 @@ pub(crate) async fn init_command(
         scan.as_ref(),
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
-    let prepared = cli_access::prepare_init_request(
+    let project_id = request.instance_request.project_id.clone();
+    let prepared = cli_access::prepare_gated_init_request(
         mriya::ssh_access::AccessContext {
             config: &sync_config,
             env: &env,
             workspace: &cwd_path,
         },
         &mut request,
-    )?;
+        || backend.project_ssh_key_status(&project_id),
+    )
+    .await?;
     let syncer = Syncer::from_prepared(
         prepared.config().clone(),
         StreamingCommandRunner::new(cancellation.scope()),
@@ -213,7 +224,8 @@ pub(crate) async fn init_command(
     )?;
 
     let orchestrator = InitOrchestrator::new(backend, syncer, ConfigStore::new())
-        .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
+        .with_reporter(Arc::new(StderrReporter::new(io::stderr())))
+        .with_ssh_access_checked();
     let result = orchestrator.execute(&request, &ledger, cancellation).await;
     cli_access::close_access(prepared, &mut io::stderr());
     let outcome = result?;

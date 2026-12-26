@@ -12,13 +12,14 @@ use mriya::{
     sync::Syncer,
 };
 use rstest_bdd_macros::{given, when};
+use tokio::runtime::Runtime;
 
 use super::{
     bdd_steps::{StepError, execute_init},
     test_helpers::{InitContext, InitContextResult, InitFailure, InitFailureKind, InitResult},
 };
 use crate::{
-    init_access_support::prepare_scenario_init,
+    init_access_support::prepare_gated_scenario_init,
     ssh_access_support::{FORBIDDEN_DETAIL, MISSING_IDENTITY_PATH, ScenarioAccess},
 };
 
@@ -140,22 +141,28 @@ fn caller_user_data(
     Ok(Ok(init_context))
 }
 
-/// Prepares the scenario's SSH access and attaches the helper payload.
+/// Prepares the scenario's SSH access through the production gated path and
+/// attaches the helper payload.
 ///
 /// Returns `None` after recording an access failure on `init_context`, so the
 /// step can finish without touching the orchestrator.
 fn prepare_helper_request(
+    runtime: &Runtime,
     init_context: &mut InitContext,
 ) -> Option<mriya::ssh_access::PreparedAccess> {
-    match prepare_scenario_init(
-        ScenarioAccess {
-            config: &init_context.sync_config,
-            home: init_context.identity_home.as_str(),
-            workspace: &init_context.workspace,
-            key_generation_fails: init_context.key_generation_fails,
-        },
+    let backend = init_context.backend.clone();
+    let scenario = ScenarioAccess {
+        config: &init_context.sync_config,
+        home: init_context.identity_home.as_str(),
+        workspace: &init_context.workspace,
+        key_generation_fails: init_context.key_generation_fails,
+    };
+    let result = runtime.block_on(prepare_gated_scenario_init(
+        scenario,
         &mut init_context.request,
-    ) {
+        &backend,
+    ));
+    match result {
         Ok(prepared) => {
             init_context.ephemeral_key_path =
                 prepared.key().map(|key| key.private_key_path().to_string());
@@ -179,8 +186,9 @@ fn close_prepared(prepared: mriya::ssh_access::PreparedAccess) -> Result<(), Ste
 fn prepare_cli_sequence(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
+    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let mut init_context = init_context_result?;
-    if let Some(prepared) = prepare_helper_request(&mut init_context) {
+    if let Some(prepared) = prepare_helper_request(&runtime, &mut init_context) {
         close_prepared(prepared)?;
     }
     Ok(Ok(init_context))
@@ -190,14 +198,15 @@ fn prepare_cli_sequence(
 fn prepare_with_access(
     init_context_result: InitContextResult,
 ) -> Result<InitContextResult, StepError> {
+    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let mut init_context = init_context_result?;
-    let Some(prepared) = prepare_helper_request(&mut init_context) else {
+    let Some(prepared) = prepare_helper_request(&runtime, &mut init_context) else {
         return Ok(Ok(init_context));
     };
     let syncer = Syncer::from_prepared(prepared.config().clone(), init_context.runner.clone())
         .map_err(super::test_helpers::InitTestError::from)
         .map_err(StepError::from)?;
-    let result = execute_init(init_context, syncer)?;
+    let result = execute_init(init_context, syncer, true)?;
     close_prepared(prepared)?;
     Ok(result)
 }

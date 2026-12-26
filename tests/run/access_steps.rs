@@ -23,7 +23,7 @@ use super::{
     test_helpers::{RunContext, RunContextResult, RunFailure, RunFailureKind, RunResult},
 };
 use crate::{
-    run_access_support::prepare_scenario_run,
+    run_access_support::prepare_gated_scenario_run,
     ssh_access_support::{FORBIDDEN_DETAIL, MISSING_IDENTITY_PATH, ScenarioAccess, access_env},
     sync_config::sync_config,
 };
@@ -168,20 +168,28 @@ fn reset_sync_config(run_context_result: RunContextResult) -> Result<RunContextR
     Ok(Ok(run_context))
 }
 
-/// Prepares the scenario's SSH access and applies it to the run request.
+/// Prepares the scenario's SSH access through the production gated path and
+/// applies it to the run request.
 ///
 /// Returns `None` after recording an access failure, so the step can finish
 /// without building an orchestrator.
-fn prepare_run_access(run_context: &mut RunContext) -> Option<mriya::ssh_access::PreparedAccess> {
-    match prepare_scenario_run(
-        ScenarioAccess {
-            config: &run_context.sync_config,
-            home: run_context.identity_home.as_str(),
-            workspace: &run_context.source,
-            key_generation_fails: run_context.key_generation_fails,
-        },
+fn prepare_run_access(
+    runtime: &Runtime,
+    run_context: &mut RunContext,
+) -> Option<mriya::ssh_access::PreparedAccess> {
+    let backend = run_context.backend.clone();
+    let scenario = ScenarioAccess {
+        config: &run_context.sync_config,
+        home: run_context.identity_home.as_str(),
+        workspace: &run_context.source,
+        key_generation_fails: run_context.key_generation_fails,
+    };
+    let result = runtime.block_on(prepare_gated_scenario_run(
+        scenario,
         &mut run_context.request,
-    ) {
+        &backend,
+    ));
+    match result {
         Ok(prepared) => {
             run_context.ephemeral_key_path = prepared
                 .key()
@@ -206,8 +214,9 @@ fn close_prepared(prepared: mriya::ssh_access::PreparedAccess) -> Result<(), Ste
 fn prepare_cli_sequence(
     run_context_result: RunContextResult,
 ) -> Result<RunContextResult, StepError> {
+    let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let mut run_context = run_context_result?;
-    if let Some(prepared) = prepare_run_access(&mut run_context) {
+    if let Some(prepared) = prepare_run_access(&runtime, &mut run_context) {
         close_prepared(prepared)?;
     }
     Ok(Ok(run_context))
@@ -219,7 +228,7 @@ fn orchestrate_prepared(
 ) -> Result<RunContextResult, StepError> {
     let runtime = Runtime::new().map_err(|err| StepError::Assertion(err.to_string()))?;
     let mut run_context = run_context_result?;
-    let Some(prepared) = prepare_run_access(&mut run_context) else {
+    let Some(prepared) = prepare_run_access(&runtime, &mut run_context) else {
         return Ok(Ok(run_context));
     };
 
@@ -228,7 +237,8 @@ fn orchestrate_prepared(
         .map_err(StepError::from)?;
     let mut orchestrator: RunOrchestrator<ScriptedBackend, _> =
         RunOrchestrator::new(run_context.backend.clone(), syncer)
-            .with_env(access_env(&run_context.identity_home));
+            .with_env(access_env(&run_context.identity_home))
+            .with_ssh_access_checked();
     if let Some(interval) = run_context.cloud_init_poll_interval_override {
         orchestrator = orchestrator.with_cloud_init_poll_interval(interval);
     }

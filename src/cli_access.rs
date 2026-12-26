@@ -2,47 +2,71 @@
 //!
 //! Both commands prepare the access route before any provider operation. The
 //! preparation validates the configuration, generates an ephemeral key when
-//! requested, and then checks that a configured identity file is readable
-//! through the injected environment.
+//! requested, and checks that a configured identity file is readable through
+//! the injected environment. The gated wrappers then confirm the pre-allocation
+//! project-key gate before the orchestrator runs, so the provider is queried
+//! only after the local identity check and at most once per invocation.
 
-use std::io::Write;
+use std::{fmt::Display, future::Future, io::Write};
 
 use mockable::{DefaultEnv, Env};
-use mriya::ssh_access::{self, AccessContext, PreparedAccess};
+use mriya::{
+    ProjectKeyStatus,
+    ssh_access::{self, AccessContext, PreparedAccess},
+};
 
 use crate::CliError;
 
-/// Prepares an ephemeral SSH route and attaches its key script to a run
-/// request.
+/// Prepares an ephemeral SSH route, attaches the run request's user-data, and
+/// confirms the project-key gate.
 ///
-/// This is the production `mriya run` sequence: preparation, identity check,
-/// and composition land on the request before the syncer or backend is used.
+/// Preparation, including the identity-file check, runs before `status` is
+/// called, so a missing identity file refuses without a provider query.
 ///
 /// # Errors
 ///
-/// Returns [`CliError::SshAccess`] when preparation, identity checking, or
-/// user-data composition fails.
-pub(crate) fn prepare_run_request(
-    context: AccessContext<'_, impl Env>,
+/// Returns [`CliError::SshAccess`] when preparation, identity checking, or the
+/// project-key gate refuses.
+pub(crate) async fn prepare_gated_run_request<E, F, Fut, U>(
+    context: AccessContext<'_, E>,
     request: &mut mriya::InstanceRequest,
-) -> Result<PreparedAccess, CliError> {
-    ssh_access::prepare_run_request(context, request).map_err(CliError::from)
+    status: F,
+) -> Result<PreparedAccess, CliError>
+where
+    E: Env + ?Sized,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<ProjectKeyStatus, U>>,
+    U: Display,
+{
+    ssh_access::prepare_gated_run_request(context, request, status)
+        .await
+        .map_err(CliError::from)
 }
 
-/// Prepares an ephemeral SSH route and attaches the key script as the `init`
-/// helper payload.
+/// Prepares an ephemeral SSH route for `init` and confirms the project-key
+/// gate.
 ///
-/// The helper receives the key script alone; caller user-data is untouched.
+/// Preparation, including the identity-file check, runs before `status` is
+/// called, so a missing identity file refuses without a provider query.
 ///
 /// # Errors
 ///
-/// Returns [`CliError::SshAccess`] when preparation or identity checking
-/// fails.
-pub(crate) fn prepare_init_request(
-    context: AccessContext<'_, impl Env>,
+/// Returns [`CliError::SshAccess`] when preparation, identity checking, or the
+/// project-key gate refuses.
+pub(crate) async fn prepare_gated_init_request<E, F, Fut, U>(
+    context: AccessContext<'_, E>,
     request: &mut mriya::InitRequest,
-) -> Result<PreparedAccess, CliError> {
-    ssh_access::prepare_init_request(context, request).map_err(CliError::from)
+    status: F,
+) -> Result<PreparedAccess, CliError>
+where
+    E: Env + ?Sized,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<ProjectKeyStatus, U>>,
+    U: Display,
+{
+    ssh_access::prepare_gated_init_request(context, request, status)
+        .await
+        .map_err(CliError::from)
 }
 
 /// Removes the ephemeral key after a workflow completes and warns on failure.

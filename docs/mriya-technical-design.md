@@ -584,9 +584,12 @@ The following decisions close that gap for both `mriya run` and `mriya init`.
   keys, and returns `Empty` only after every page decoded with a consistent
   total and no enabled key. Forbidden, unavailable, undecodable, or
   inconsistent responses (including a changed `total_count` or more keys than
-  the total) return `Unknown` and never `Empty`. The run and init orchestrators
-  check `project-key` mode before any billable operation; `ephemeral` and
-  `external` make no status request.
+  the total) return `Unknown` and never `Empty`. The CLI runs the gated request
+  preparation, which checks the local identity file before querying the project
+  key status, and then marks the orchestrator `with_ssh_access_checked` so the
+  provider is queried once per invocation. The run and init orchestrators still
+  check `project-key` mode before any billable operation for direct callers;
+  `ephemeral` and `external` make no status request.
 - **Refusal vocabulary and presentation:** `SshAccessRefusal::NoProjectKeys`
   states that no project key is registered.
   `AccessUnconfirmed { cause, detail }` quotes the detail and carries the

@@ -152,6 +152,13 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// `None` by default, so an orchestrator built without a reporter keeps
     /// the same silent behaviour.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
+    /// Whether the caller already ran the pre-allocation SSH access gate.
+    ///
+    /// `mriya run` confirms the gate through
+    /// [`crate::ssh_access::prepare_gated_run_request`] before building the
+    /// orchestrator and sets this to avoid a second provider query. Direct
+    /// callers leave it false and keep the gate before allocation.
+    ssh_access_checked: bool,
 }
 
 impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
@@ -191,7 +198,21 @@ where
             pre_workload_command: None,
             post_workload_command: None,
             reporter: None,
+            ssh_access_checked: false,
         }
+    }
+
+    /// Records that the pre-allocation SSH access gate already ran.
+    ///
+    /// `mriya run` calls
+    /// [`crate::ssh_access::prepare_gated_run_request`], which checks the
+    /// identity file and queries the project key status once, then builds the
+    /// orchestrator with this flag so the query is not repeated. Direct
+    /// callers leave the default and keep the gate before allocation.
+    #[must_use]
+    pub const fn with_ssh_access_checked(mut self) -> Self {
+        self.ssh_access_checked = true;
+        self
     }
 
     /// Sets a remote command to run immediately before the workload.
