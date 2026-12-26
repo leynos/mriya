@@ -117,17 +117,18 @@ of the MVP include:
   state**([3](https://docs.charlielabs.ai/how-it-works#:~:text=,devbox%20when%20edits%20are%20needed))([3](https://docs.charlielabs.ai/how-it-works#:~:text=,from%20the%20run%20is%20kept)).
 
 - **Minimal Configuration (`mriya.toml`):** The MVP supports a minimal config
-  file to hold settings like cloud credentials and defaults. For example, a
-  `mriya.toml` might define a profile for Scaleway:
+  file to hold settings like cloud credentials and defaults. The current format
+  is a flat document with root-level keys; section tables such as
+  `[profile.scaleway]` were never read and are ignored. For example, a
+  `mriya.toml` might contain:
 
 ```toml
-[profile.scaleway]
-api_token      = "<SCW_API_TOKEN>"
-project_id     = "<SCW_PROJECT_ID>"      # Project to bill the VM
-default_zone   = "fr-par-1"              # e.g. Paris zone
-default_type   = "DEV1-S"                # Instance type (small dev instance)
-default_image  = "ubuntu_focal"          # Base image name or ID
-ssh_public_key = "~/.ssh/id_rsa.pub"     # Path to SSH pub key to use on VM
+secret_key = "<SCW_SECRET_KEY>"
+default_project_id = "<SCW_PROJECT_ID>"  # Project to bill the VM
+default_zone = "fr-par-1"                # e.g. Paris zone
+default_instance_type = "DEV1-S"         # Instance type (small dev instance)
+default_image = "Ubuntu 24.04 Noble Numbat"
+ssh_access = "project-key"               # project-key, ephemeral or external
 ```
 
 In MVP, the **Scaleway API token** and a **project ID** are required to
@@ -136,13 +137,15 @@ filter the project-scoped image lookup: the Instances API accepts precisely one
 of `project` and `organization` on create, marks `organization` deprecated, and
 rejects a body containing both, so Mriya sends `project` alone and never the
 organization ID in a create request. We also allow configuration of the default
-instance type and image to use for the test VM. The `ssh_public_key` is the key
-that will be injected into the VM for SSH access – on Scaleway this can be done
-by referencing an SSH key that’s been added to the account or by using
-cloud-init user-data (though in v0 we might simply rely on the key being
-pre-registered in the Scaleway console). Mriya will read this config to know
-how to start the VM. The config format is designed to be extensible for other
-providers in future versions (each under its own profile section).
+instance type and image to use for the test VM. SSH access is selected by
+`ssh_access`: `project-key` is the default and relies on a key already
+registered on the Scaleway project; `ephemeral` generates and installs a
+per-invocation key through user-data; `external` skips the project-key listing
+because the operator installs keys another way. See
+[SSH access decision (25 December 2026)](#ssh-access-decision-25-december-2026).
+Mriya will read this config to know how to start the VM. The config format is
+designed to be extensible for other providers in future versions; the current
+flat shape keeps all keys at the root.
 
 **Rationale:** Focusing on Scaleway and a basic end-to-end flow keeps the
 initial implementation manageable. At this stage we validate that we can
@@ -480,7 +483,10 @@ proceed into rsync and fail with `Permission denied (publickey)`.
   late result. No probe starts after the deadline.
 - Retry every completed non-zero probe, including status 255. Report a timeout
   with the user, host, port, identity, attempt count, and last status and
-  stderr.
+  stderr. Classify the last completed probe as a publickey denial, a connection
+  failure, or another failure, and include the last stderr line and actionable
+  guidance naming `MRIYA_SYNC_SSH_ACCESS=ephemeral` and the restricted-API-key
+  limit.
 - Run the same gate in `mriya init` before `mkfs.ext4`, so a helper instance is
   not used before its configured user can authenticate.
 - Classify the cache mount by its own exit status inside the sync adapter.
@@ -528,15 +534,115 @@ sequenceDiagram
     Note over O,B: failed work detaches first, completed work does not
 ```
 
+### SSH access decision (25 December 2026)
+
+A project with no registered SSH keys had no login route: `scw-fetch-ssh-keys`
+installed only comments in `/root/.ssh/authorized_keys`, and the default
+`project-key` route failed late in rsync with `Permission denied (publickey)`.
+The following decisions close that gap for both `mriya run` and `mriya init`.
+
+- **Access modes (`ssh_access`):** `project-key` (default) uses a key already
+  registered on the project and the matching local key or agent; `ephemeral`
+  generates and installs a per-invocation key; `external` skips the listing
+  because the operator installs keys another way. The mode is loaded from
+  `MRIYA_SYNC_SSH_ACCESS` or the root-level `ssh_access` key. `ephemeral`
+  combined with `ssh_identity_file` is rejected before allocation, because the
+  generated key would otherwise silently replace or ignore the configured one.
+- **Key-installation channel:** a first-boot POSIX shell script delivered as
+  cloud-init user-data installs the public key for `root` and, when `ssh_user`
+  differs, for that account too. The script resolves each home with
+  `getent passwd`, creates and protects `.ssh` and `authorized_keys`, installs
+  the key idempotently, and sets ownership. The live probe on 7 November 2026
+  found this route worked for `root` and `ubuntu`; a top-level
+  `ssh_authorized_keys` cloud-config failed for `root` for an unknown cause.
+  Scaleway's `AUTHORIZED_KEY=` server tag route is documented but untested.
+- **Delivery route:** user-data is uploaded with
+  `PATCH /instance/v1/zones/{zone}/servers/{id}/user_data/cloud-init` as raw
+  text after creation and before attachment and power-on, as described in the
+  cloud-init decision. The create body omits `stopped` and `cloud_init`. A
+  create response that is not `stopped`, or a rejected upload, triggers the
+  rollback described in the status notes.
+- **User-data composition:** with no user payload the key script is sent alone;
+  with a single-part payload whose first line is a complete `#!`,
+  `#cloud-config`, `#cloud-boothook`, or `#include` header the script and
+  payload are wrapped in `multipart/mixed` with the key part first and a
+  filename that sorts before the user part. The user part carries the MIME type
+  cloud-init routes to the header's handler: `text/x-shellscript`,
+  `text/cloud-config`, `text/cloud-boothook`, or `text/x-include-url`. A header
+  must be the whole first line, so variants such as `#cloud-config-archive` and
+  `#cloud-config-jsonp` are not mislabelled as `text/cloud-config`. An existing
+  MIME document, a cloud-init archive header, or an unrecognized header is
+  refused with guidance; a manual MIME document requires `external` and a
+  matching local identity.
+- **Pre-allocation gate:** `Backend::project_ssh_key_status(&self, project_id)`
+  returns a three-state `ProjectKeyStatus`: `Present { count }`, `Empty`, or
+  `Unknown { cause, detail }` for the project the request targets. `cause` is a
+  domain `ProjectKeyUnknownCause` (`Forbidden`, `Unavailable`, `Undecodable`,
+  `Inconsistent`, or `Unsupported`) and `detail` carries provider text. The
+  Scaleway implementation pages through `GET /iam/v1alpha1/ssh-keys` with
+  `project_id`, `disabled=false`, `page`, and `page_size=100`, filters disabled
+  keys, and returns `Empty` only after every page decoded with a consistent
+  total and no enabled key. Forbidden, unavailable, undecodable, or
+  inconsistent responses (including a changed `total_count` or more keys than
+  the total) return `Unknown` and never `Empty`. The CLI runs the gated request
+  preparation, which checks the local identity file before querying the project
+  key status, and then marks the orchestrator `with_ssh_access_checked` so the
+  provider is queried once per invocation. The run and init orchestrators still
+  check `project-key` mode before any billable operation for direct callers;
+  `ephemeral` and `external` make no status request.
+- **Refusal vocabulary and presentation:** `SshAccessRefusal::NoProjectKeys`
+  states that no project key is registered.
+  `AccessUnconfirmed { cause, detail }` quotes the detail and carries the
+  backend cause; it never claims the project has no keys. Domain errors carry no
+  `MRIYA_SYNC_SSH_ACCESS` or `SSHKeysReadOnly` text:
+  `src/presentation/ssh_access.rs` renders the fixes from the variant, naming
+  `MRIYA_SYNC_SSH_ACCESS=ephemeral`, granting `SSHKeysReadOnly` when the cause
+  is `Forbidden`, or `MRIYA_SYNC_SSH_ACCESS=external`.
+- **Mode ownership:** the domain `SshAccessMode` lives in
+  `src/ssh_access/mode.rs` without serde derives; `sync::SshAccessSetting` owns
+  the serialized configuration spelling and maps onto the domain mode at the
+  configuration boundary.
+- **Identity file check and identity isolation:** a configured
+  `ssh_identity_file` is expanded through the injected `HOME` and checked for
+  readability before the gate and allocation. `ephemeral` sets
+  `ssh_identities_only` and adds `-F none`, so every SSH and rsync call ignores
+  OpenSSH configuration files and presents only the generated key with
+  `-o IdentitiesOnly=yes`; the rsync `--rsh` identity path is shell-escaped.
+- **Key lifetime:** `EphemeralKey` generates an Ed25519 pair with the `ssh-key`
+  crate, writes the private key into a private temporary directory that
+  resolves outside the synchronized workspace with Unix modes `0700`/`0600` or
+  a Windows current-account-only access control list, redacts `Debug`, and
+  removes the directory on `close`, error return, or `Drop`. Because `TMPDIR`
+  can point inside the workspace directly or through a symbolic link, both the
+  workspace and each candidate directory are canonicalized; a candidate that
+  resolves inside the workspace is skipped in favour of `/tmp` or `/var/tmp`,
+  and preparation fails if no candidate lies outside. Cleanup does not cover a
+  killed process.
+- **Init helper:** `InitRequest.helper_user_data` carries Mriya's key script to
+  the formatter helper. Caller user-data is still cleared from the helper
+  request and is never forwarded; preflight receives the caller's original
+  request. Volume creation still has the separate `b_ssd` blocker tracked in
+  [issue #153](https://github.com/leynos/mriya/issues/153).
+- **Benchmarks:** `ScalewayDriver` rejects `ssh_access = ephemeral` with a
+  clear "not supported for benchmark campaigns" error.
+
+The user guide documents the modes, gate messages, IAM permission table,
+project-ID discovery with a restricted key, the `root` and
+`/home/ubuntu/project` recommendation, and the tested key-installation script.
+The script example is verified locally against the renderer and `sh -n`; live
+verification of the ephemeral route is pending because this environment has no
+Scaleway credentials.
+
 ### Implementation status (25 December 2026)
 
 - **Backend API boundary:** Every lifecycle request uses one shared HTTP
-  boundary in `src/scaleway/lifecycle/http.rs`, with configurable Instance and
-  Block Storage API bases, a 30-second per-request timeout, and status-and-body
-  provider errors. That covers catalogue and image lookup, the single-instance
-  read used by detachment, instance creation and user-data upload, volume
-  creation and attachment or detachment, snapshot listing, power-on, and
-  deletion. `scaleway-rs` has been removed; see
+  boundary in `src/scaleway/lifecycle/http.rs`, with configurable Instance,
+  Block Storage and IAM API bases, a 30-second per-request timeout, and
+  status-and-body provider errors. That covers catalogue and image lookup, the
+  single-instance read used by detachment, instance creation and user-data
+  upload, volume creation and attachment or detachment, snapshot listing,
+  power-on, deletion, and the project SSH-key listing used by the
+  pre-allocation access gate. `scaleway-rs` has been removed; see
   [ADR 003](adrs/adr-0003-scaleway-http-boundary.md).
 - **Configuration:** Credentials and defaults are layered via `ortho-config`
   with the `SCW_*` prefix. The loader honours defaults (zone `fr-par-1`, type
@@ -704,15 +810,16 @@ sequenceDiagram
 
 Snapshot listing, the single-instance read, power-on, deletion, server
 creation, volume creation, volume attachment and detachment, image and product
-catalogue lookups, and the cloud-init user-data upload all use the shared HTTP
-client through `src/scaleway/lifecycle/http.rs`; the client is defined in
-`src/scaleway/lifecycle/mod.rs`. The private `instance_api_base` and
-`block_api_base` fields default to Scaleway's official Instance and Block
-Storage APIs and let tests substitute a loopback server. Every request has a
-30-second per-request timeout, not a hard lifecycle timeout; `wait_timeout`
-remains the polling-loop deadline. Volume detachment re-reads the instance
-through that boundary so the caller supplies the root volume it preserves.
-Image lookup was moved off the former SDK in
+catalogue lookups, the cloud-init user-data upload, and the IAM project SSH-key
+listing all use the shared HTTP client through
+`src/scaleway/lifecycle/http.rs`; the client is defined in
+`src/scaleway/lifecycle/mod.rs`. The private `instance_api_base`,
+`block_api_base` and `iam_api_base` fields default to Scaleway's official
+Instance, Block Storage and IAM APIs and let tests substitute a loopback
+server. Every request has a 30-second per-request timeout, not a hard lifecycle
+timeout; `wait_timeout` remains the polling-loop deadline. Volume detachment
+re-reads the instance through that boundary so the caller supplies the root
+volume it preserves. Image lookup was moved off the former SDK in
 [ADR 003](adrs/adr-0003-scaleway-http-boundary.md), which also removes
 `scaleway-rs` and its transitive `reqwest` 0.11 dependency. The readiness
 wrapper groups its settings in `PollSettings`, and the production
@@ -924,13 +1031,16 @@ differences:
   key([5](https://www.scaleway.com/en/docs/instances/reference-content/add-instance-specific-ssh-keys-using-tags/#:~:text=Using%20tags%20to%20add%20Instance,tags%20for%20each%20SSH%20key)).
   DigitalOcean requires specifying the *ID of an SSH key* that’s been added to
   your DO account when creating the droplet. AWS requires a key pair name (the
-  key must be pre-created or uploaded in that region). We plan for the profile
-  config to include an identifier or name for the SSH key to use per provider,
-  and the backend implementations will inject that into the creation request.
-  If a provider doesn’t support direct key injection, we could fall back to
-  cloud-init user-data to install the key (see v0.2). The `Backend` trait might
-  thus accept a prepared user-data script (which could contain the public key)
-  as part of `CreateOpts`.
+  key must be pre-created or uploaded in that region). The current Scaleway
+  design uses an explicit `ssh_access` mode rather than a key name: the
+  `project-key` mode relies on a project-registered key and gates on the IAM
+  key listing, while the `ephemeral` mode installs a generated public key
+  through a first-boot shell script delivered as user-data (the route the live
+  probe verified for `root` and `ubuntu`). The `AUTHORIZED_KEY` tag route is
+  documented but remains untested. The `Backend` trait carries the prepared
+  user-data script on the request and exposes the read-only
+  `project_ssh_key_status` query for the gate, scoped to the request's project
+  identifier.
 
 - **Instance Identification & Networking:** After creating an instance, we need
   its IP address for SSH. Some APIs (like AWS) may return the IP only once the
@@ -1174,10 +1284,12 @@ This would ensure certain base packages are installed and maybe pre-run an
 extremely flexible; it can handle tasks like *installing apt packages, adding
 users, configuring environment variables, and importing SSH
 keys*([7](https://cloudinit.readthedocs.io/en/latest/explanation/format.html#:~:text=,first%20boot)).
-We will especially use it to ensure our SSH key is authorized on the instance
-if not using the provider’s built-in key mechanism. For example, the user-data
-might contain an `ssh_authorized_keys:` section with the key from config, or
-simply rely on the provider’s key injection.
+For the `ephemeral` SSH access mode, Mriya uses cloud-init to install the
+generated public key through a first-boot POSIX shell script rather than an
+`ssh_authorized_keys:` cloud-config section, because the live probe found the
+shell route worked for both `root` and `ubuntu` while the cloud-config route
+failed for `root`. When operator user-data is also configured, the script is
+combined with it in a `multipart/mixed` document.
 
 **Backend Changes:** Our `Backend::create_vm` will take an optional user_data
 string. Scaleway accepts user data through its separate user-data endpoint, so
@@ -1579,10 +1691,13 @@ introduce host key handling:
 - Russh library likely requires us to provide a verifier callback for host
   keys; we can implement that to check against our known set or auto-add.
 
-**SSH Key Management per Backend:** Currently, we rely on the user’s
-pre-existing SSH key. We might generate and use ephemeral key pairs in the
-future (for ultimate security, a one-time key per run). But per the design,
-each backend profile can specify which key to use. By v1.0, we ensure that:
+**SSH Key Management per Backend:** Earlier revisions relied on the user’s
+pre-existing SSH key. The Scaleway path now implements the `ssh_access` modes
+described in the SSH access decision: `project-key` lists the project’s enabled
+keys through IAM and gates before allocation, `ephemeral` generates and
+installs a per-invocation key, and `external` lets the operator install keys
+another way. The network-wide plan remains that each backend profile can
+specify which key to use:
 
 - Mriya either uses the same key across all backends (if user wants simplicity)
   or allow different keys per profile. This is useful if, for example, the user
@@ -1594,7 +1709,8 @@ each backend profile can specify which key to use. By v1.0, we ensure that:
 
 - If a user forgets to configure an SSH key for a backend, Mriya should give an
   actionable error (like “No SSH key specified for DigitalOcean profile; please
-  provide one in config or upload one to your cloud account”).
+  provide one in config or upload one to your cloud account”). For Scaleway,
+  the pre-allocation gate and refusal messages implement that expectation.
 
 **Timeouts and Cancellation:** We will add an overall timeout for the remote
 command execution, configurable in `mriya.toml` (e.g.,
@@ -2010,15 +2126,14 @@ pair. We give flexibility:
   do that (like “Add your SSH key in AWS EC2 Console and put its name in
   config”).
 
-- **Ephemeral Key Option:** A possible advanced feature is to generate a
-  one-time key per run and pass the pubkey in the VM’s user-data (cloud-init
-  can put it into
-  `~/.ssh/authorized_keys`([7](https://cloudinit.readthedocs.io/en/latest/explanation/format.html#:~:text=,setup))).
-  We mention this as an idea since it means even if someone got hold of the
-  ephemeral VM, the key dies with it (and not used elsewhere). However,
-  implementing this means we have to manage multiple keys and still need to
-  keep the private part temporarily. This might be a future security
-  enhancement.
+- **Ephemeral Key Option:** Implemented for Scaleway as the
+  `ssh_access = ephemeral` mode: Mriya generates a one-time Ed25519 key pair
+  per invocation, installs the public key through a first-boot shell script
+  delivered as user-data (not a cloud-config `ssh_authorized_keys` section,
+  which failed for `root` in the live probe), presents only the generated key
+  with `IdentitiesOnly=yes` and `-F none`, and removes the temporary private
+  key after teardown. The key dies with the VM's lifetime and is not reused
+  elsewhere.
 
 **Cloud Resource Cleanup on Failure:** Failures can happen at any step – we
 ensure that we don’t leak resources:

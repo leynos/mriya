@@ -4,6 +4,39 @@
 //! invalid volume source leaves no volume behind.
 
 use super::{InitError, InitRequest, VolumeIdSource};
+use crate::{
+    backend::Backend,
+    ssh_access::{SshAccessError, check_project_keys},
+    sync::{CommandRunner, Syncer},
+};
+
+/// Refuses before allocation when the configured SSH access route cannot be
+/// confirmed.
+///
+/// The gate runs after the existing-volume guard and before the cache volume
+/// is created, so a refusal leaves no billable resource. In `project-key` mode
+/// the backend is asked for the project's enabled key state; `ephemeral` and
+/// `external` skip the query. Local prerequisites such as a readable identity
+/// file are checked by the CLI preparation before the orchestrator is
+/// constructed.
+pub(super) async fn refuse_unconfirmed_access<B, R>(
+    backend: &B,
+    syncer: &Syncer<R>,
+    project_id: &str,
+) -> Result<(), InitError<B::Error>>
+where
+    B: Backend,
+    B::Error: std::error::Error + 'static,
+    R: CommandRunner,
+{
+    check_project_keys(syncer.ssh_access(), || {
+        backend.project_ssh_key_status(project_id)
+    })
+    .await
+    .map_err(|refusal| InitError::SshAccess {
+        error: SshAccessError::Refused(refusal),
+    })
+}
 
 /// Refuses any environment-supplied volume ID, even with `--force`.
 pub(super) fn refuse_environment_source<BackendError>(

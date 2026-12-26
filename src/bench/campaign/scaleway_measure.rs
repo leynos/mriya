@@ -60,6 +60,8 @@ impl ScalewayDriver {
         attempt: &PlannedAttempt,
         request: &InstanceRequest,
     ) -> Result<Measurement, super::ports::AttemptFailure> {
+        self.ensure_supported_access()
+            .map_err(super::ports::AttemptFailure::without_resources)?;
         let lifecycle = Arc::new(RecordingSink::default());
         let backend = self
             .backend(campaign_id, Some(lifecycle.clone()))

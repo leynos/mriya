@@ -163,6 +163,13 @@ impl Backend for FakeBackend {
         Box::pin(async { Err(FakeError) })
     }
 
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        _project_id: &'a str,
+    ) -> BackendFuture<'a, crate::backend::ProjectKeyStatus, Self::Error> {
+        Box::pin(async { Ok(crate::backend::ProjectKeyStatus::Present { count: 1 }) })
+    }
+
     fn cleanup<'a>(
         &'a self,
         ledger: &'a ResourceLedger,
@@ -292,6 +299,8 @@ pub(crate) fn sync_config() -> SyncConfig {
         volume_mount_path: String::from("/mriya"),
         route_build_caches: true,
         create_cache_directories: true,
+        ssh_access: crate::sync::SshAccessSetting::ProjectKey,
+        ssh_identities_only: false,
     }
 }
 

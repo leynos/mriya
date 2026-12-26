@@ -8,7 +8,14 @@
 
 use super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
-    backend::{Backend, BackendFuture, InstanceHandle, InstanceNetworking, InstanceRequest},
+    backend::{
+        Backend,
+        BackendFuture,
+        InstanceHandle,
+        InstanceNetworking,
+        InstanceRequest,
+        ProjectKeyStatus,
+    },
     boot_volume::BootVolumePlan,
     cleanup::{CleanupFailure, CleanupReport},
     ownership::{Disposition, PendingCreate, ResourceLedger, ResourceRef},
@@ -130,6 +137,13 @@ impl Backend for ScalewayBackend {
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, CleanupReport, CleanupFailure> {
         Box::pin(async move { super::cleanup::cleanup_ledger(self, ledger).await })
+    }
+
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BackendFuture<'a, ProjectKeyStatus, Self::Error> {
+        Box::pin(async move { Ok(self.project_key_status(project_id).await) })
     }
 }
 

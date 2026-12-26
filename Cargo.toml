@@ -33,6 +33,12 @@ cap-std = { version = "4.0.2", features = ["fs_utf8"] }
 # `cap_std` handle directly.
 rustix = { version = "1.1", features = ["fs", "process"] }
 mockable = { version = "3.0.0", default-features = false }
+# Runtime key generation for `ssh_access = ephemeral`; no host `ssh-keygen`
+# executable is needed.
+ssh-key = { version = "0.7.1", default-features = false, features = ["ed25519", "getrandom", "sha2", "std"] }
+# Runtime use: the ephemeral key guard creates a private temporary directory
+# under the system temp directory and removes it on close or drop.
+tempfile = "3.14"
 
 [build-dependencies]
 clap = { version = "4.5", features = ["derive"] }
@@ -48,7 +54,6 @@ rstest = "0.29"
 rstest-bdd = "0.6.0"
 rstest-bdd-macros = "0.6.0"
 assert_cmd = "2.0"
-tempfile = "3.14"
 predicates = "3.1.0"
 proptest = "1.11"
 regex = "1.11"

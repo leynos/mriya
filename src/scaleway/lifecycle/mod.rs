@@ -19,6 +19,7 @@ mod create_request;
 mod create_response;
 mod deadline;
 mod http;
+mod iam;
 mod image;
 mod image_model;
 mod image_source;
@@ -46,6 +47,9 @@ pub(in crate::scaleway) use api::ListQuery;
 pub(super) use boot_capture::CreateFailure;
 pub(super) use boot_capture::{CreatedInstance, ResolvedBoot};
 pub(super) use create::CreatedServer;
+#[cfg(test)]
+pub(super) use iam::ProjectSshKey;
+pub(super) use iam::{PAGE_SIZE, SshKeyPage};
 pub(super) use wait::ShutdownOutcome;
 
 use crate::scaleway::types::{Action, InstanceId, InstanceState};
@@ -58,6 +62,9 @@ pub(super) const SCALEWAY_INSTANCE_API_BASE: &str = "https://api.scaleway.com/in
 /// Production base URL for the Block Storage API, used as the default for
 /// `ScalewayBackend::block_api_base`.
 pub(super) const SCALEWAY_BLOCK_API_BASE: &str = "https://api.scaleway.com/block/v1";
+/// Production base URL for the IAM API, used as the default for
+/// `ScalewayBackend::iam_api_base`.
+pub(super) const SCALEWAY_IAM_API_BASE: &str = "https://api.scaleway.com";
 
 /// Reads a missing or `null` value as the type's default.
 ///

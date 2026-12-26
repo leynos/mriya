@@ -4,9 +4,11 @@
 //! associated error types. Configuration is loaded via `ortho-config` which
 //! merges defaults, configuration files, and environment variables.
 
+use std::fmt;
+
 use camino::Utf8PathBuf;
 use ortho_config::OrthoConfig;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::types::SyncDestination;
@@ -17,6 +19,85 @@ pub const DEFAULT_REMOTE_PATH: &str = "/home/ubuntu/project";
 
 /// Default mount path for the persistent cache volume.
 pub const DEFAULT_VOLUME_MOUNT_PATH: &str = "/mriya";
+
+/// Configuration spelling of the SSH access route.
+///
+/// The serialized values live here, with the configuration layer, while the
+/// domain vocabulary is [`crate::ssh_access::SshAccessMode`]. Mapping happens
+/// at the configuration boundary so the domain type carries no serde derives.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::{ssh_access::SshAccessMode, sync::SshAccessSetting};
+///
+/// assert_eq!(SshAccessSetting::default(), SshAccessSetting::ProjectKey);
+/// assert_eq!(SshAccessSetting::Ephemeral.mode(), SshAccessMode::Ephemeral);
+/// assert_eq!(
+///     serde_json::from_str::<SshAccessSetting>("\"project-key\"").expect("valid mode"),
+///     SshAccessSetting::ProjectKey
+/// );
+/// ```
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SshAccessSetting {
+    /// Authenticate with a project-registered SSH key and the matching local
+    /// key or agent.
+    #[default]
+    ProjectKey,
+    /// Generate a per-invocation Ed25519 key and install it through
+    /// cloud-init.
+    Ephemeral,
+    /// The operator installs keys another way.
+    External,
+}
+
+impl SshAccessSetting {
+    /// Returns the configuration spelling of the setting.
+    ///
+    /// For example, [`SshAccessSetting::ProjectKey`] renders as `project-key`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProjectKey => "project-key",
+            Self::Ephemeral => "ephemeral",
+            Self::External => "external",
+        }
+    }
+
+    /// Returns the domain access mode this setting selects.
+    ///
+    /// For example, `Ephemeral` maps to
+    /// [`crate::ssh_access::SshAccessMode::Ephemeral`].
+    #[must_use]
+    pub const fn mode(self) -> crate::ssh_access::SshAccessMode {
+        match self {
+            Self::ProjectKey => crate::ssh_access::SshAccessMode::ProjectKey,
+            Self::Ephemeral => crate::ssh_access::SshAccessMode::Ephemeral,
+            Self::External => crate::ssh_access::SshAccessMode::External,
+        }
+    }
+}
+
+impl From<SshAccessSetting> for crate::ssh_access::SshAccessMode {
+    fn from(setting: SshAccessSetting) -> Self { setting.mode() }
+}
+
+impl From<crate::ssh_access::SshAccessMode> for SshAccessSetting {
+    fn from(mode: crate::ssh_access::SshAccessMode) -> Self {
+        match mode {
+            crate::ssh_access::SshAccessMode::ProjectKey => Self::ProjectKey,
+            crate::ssh_access::SshAccessMode::Ephemeral => Self::Ephemeral,
+            crate::ssh_access::SshAccessMode::External => Self::External,
+        }
+    }
+}
+
+impl fmt::Display for SshAccessSetting {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
 
 /// Synchronization and SSH settings loaded via `ortho-config`.
 #[derive(Clone, Debug, Deserialize, OrthoConfig, PartialEq, Eq)]
@@ -73,6 +154,21 @@ pub struct SyncConfig {
     /// mounting. Defaults to true so toolchains can write immediately.
     #[ortho_config(default = true)]
     pub create_cache_directories: bool,
+    /// How Mriya establishes SSH access to the instance.
+    ///
+    /// Loaded from `MRIYA_SYNC_SSH_ACCESS` or the root-level `ssh_access` key.
+    /// `project-key` lists the project's enabled keys before allocation,
+    /// `ephemeral` generates and installs a per-invocation key, and `external`
+    /// skips the listing because the operator installs keys another way.
+    #[ortho_config(skip_cli, default = SshAccessSetting::ProjectKey)]
+    pub ssh_access: SshAccessSetting,
+    /// Whether SSH is told to present only the configured identity.
+    ///
+    /// Mriya sets this for the ephemeral mode so agent keys cannot exhaust
+    /// `MaxAuthTries`; it stays false by default to preserve the default
+    /// argument list.
+    #[ortho_config(default = false)]
+    pub ssh_identities_only: bool,
 }
 
 /// Errors raised when loading the sync configuration from layered sources.
@@ -88,8 +184,32 @@ impl SyncConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`SyncError::InvalidConfig`] when any required field is empty.
+    /// Returns [`SyncError::InvalidConfig`] when any required field is empty,
+    /// and [`SyncError::SshAccessConflict`] when `ssh_access = ephemeral` is
+    /// combined with `ssh_identity_file`.
     pub fn validate(&self) -> Result<(), SyncError> {
+        self.validate_fields()?;
+        if self.ssh_access == SshAccessSetting::Ephemeral && self.ssh_identity_file.is_some() {
+            return Err(SyncError::SshAccessConflict);
+        }
+        Ok(())
+    }
+
+    /// Validates a configuration derived by Mriya's SSH access preparation.
+    ///
+    /// The preparation step sets `ssh_identity_file` to the generated key for
+    /// `ssh_access = ephemeral`; that combination is intentional and only the
+    /// user-configured combination is refused by [`SyncConfig::validate`].
+    /// Every other field is checked exactly as [`SyncConfig::validate`] checks
+    /// it, so a derived configuration cannot carry an empty required value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SyncError::InvalidConfig`] when any required field is empty.
+    pub fn validate_prepared(&self) -> Result<(), SyncError> { self.validate_fields() }
+
+    /// Checks the required fields and the optional identity value.
+    fn validate_fields(&self) -> Result<(), SyncError> {
         Self::require_value(&self.rsync_bin, "rsync_bin")?;
         Self::require_value(&self.ssh_bin, "ssh_bin")?;
         Self::require_value(&self.ssh_user, "ssh_user")?;
@@ -160,6 +280,17 @@ pub enum SyncError {
         /// Configuration field that failed validation.
         field: String,
     },
+    /// Raised when `ssh_access = ephemeral` is combined with an identity file.
+    ///
+    /// The ephemeral mode generates its own identity, so a configured key would
+    /// either be silently ignored or silently replace the generated one. Both
+    /// settings are named so the operator can choose which to drop.
+    #[error(
+        "ssh_access = ephemeral cannot be combined with ssh_identity_file; unset \
+         MRIYA_SYNC_SSH_IDENTITY_FILE or remove ssh_identity_file from mriya.toml, or \
+         set MRIYA_SYNC_SSH_ACCESS to project-key or external"
+    )]
+    SshAccessConflict,
     /// Raised when a `~/` path needs a `HOME` the environment cannot decode.
     ///
     /// The expansion helper reports the environment failure without a path,

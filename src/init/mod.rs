@@ -9,14 +9,12 @@
 use std::{fmt::Display, sync::Arc};
 
 use finish::InitContext;
-use format::{format_failure_message, format_spawn_failure};
 use guards::{refuse_environment_source, refuse_file_source};
-use helpers::{format_command, volume_name_for_project, volume_size_bytes};
+use helpers::{volume_name_for_project, volume_size_bytes};
 use mockable::{DefaultEnv, Env};
 
 use crate::{
-    backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
-    bootstrap::BootstrapFailure,
+    backend::{Backend, InstanceHandle, InstanceRequest},
     cancel::{Cancellation, until_cancelled},
     cleanup::{CleanupFailure, CleanupReport},
     config_store::{ConfigStoreError, ConfigWriter},
@@ -156,6 +154,35 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     /// Production constructors install [`DefaultEnv`]; a caller can inject a
     /// fixed environment with [`Self::with_env`].
     env: Box<dyn Env>,
+    /// Whether the caller already ran the pre-allocation SSH access gate.
+    ///
+    /// `mriya init` confirms the gate through
+    /// [`crate::ssh_access::prepare_gated_request`] before building the
+    /// orchestrator and sets this to avoid a second provider query. Direct
+    /// callers leave it false and keep the gate after the existing-volume guard
+    /// and before volume creation.
+    ssh_access_checked: bool,
+}
+
+impl<B, R, W> InitOrchestrator<B, R, W>
+where
+    B: Backend + VolumeBackend,
+    B::Error: Display + Send + Sync + std::error::Error + 'static,
+    R: CommandRunner,
+    W: ConfigWriter,
+{
+    /// Records that the pre-allocation SSH access gate already ran.
+    ///
+    /// `mriya init` calls
+    /// [`crate::ssh_access::prepare_gated_request`], which checks the
+    /// identity file and queries the project key status once, then builds the
+    /// orchestrator with this flag so the query is not repeated. Direct
+    /// callers leave the default and keep the gate before volume creation.
+    #[must_use]
+    pub const fn with_ssh_access_checked(mut self) -> Self {
+        self.ssh_access_checked = true;
+        self
+    }
 }
 
 impl<B, R, W> InitOrchestrator<B, R, W>
@@ -175,6 +202,7 @@ where
             reporter: None,
             access_readiness: AccessReadiness::default(),
             env: Box::new(DefaultEnv),
+            ssh_access_checked: false,
         }
     }
 
@@ -235,6 +263,14 @@ where
         cancellation: &Cancellation,
     ) -> Result<InitOutcome, InitError<B::Error>> {
         self.ensure_configurable(request)?;
+        if !self.ssh_access_checked {
+            guards::refuse_unconfirmed_access(
+                &self.backend,
+                &self.syncer,
+                &request.instance_request.project_id,
+            )
+            .await?;
+        }
         let context = InitContext {
             request,
             ledger,
@@ -318,69 +354,6 @@ where
             ));
         }
         Ok(())
-    }
-
-    /// Waits for the helper to accept authenticated SSH.
-    async fn wait_for_ready(
-        &self,
-        handle: &InstanceHandle,
-        cancellation: &Cancellation,
-    ) -> Result<InstanceNetworking, StepFailure<B::Error>> {
-        let readiness = crate::bootstrap::wait_for_readiness(
-            crate::bootstrap::BootstrapInputs {
-                backend: &self.backend,
-                syncer: &self.syncer,
-                handle,
-                readiness: self.access_readiness,
-            },
-            self.env.as_ref(),
-        );
-        match until_cancelled(readiness, cancellation).await {
-            None => Err(StepFailure::Cancelled),
-            Some(Ok(networking)) => Ok(networking),
-            Some(Err(stop)) => Err(StepFailure::Error(match stop.failure {
-                BootstrapFailure::Backend(source) => InitError::Wait {
-                    message: stop.message,
-                    source,
-                },
-                BootstrapFailure::BackendTimeout => InitError::BootstrapTimeout {
-                    message: stop.message,
-                },
-                BootstrapFailure::Authentication(source) => InitError::SshReadiness {
-                    message: stop.message,
-                    source,
-                },
-            })),
-        }
-    }
-
-    /// Formats the volume on the helper instance, failing when the command
-    /// cannot be run or exits with anything other than 0.
-    fn format_volume(
-        &self,
-        networking: &InstanceNetworking,
-        volume_id: &str,
-    ) -> Result<(), InitError<B::Error>> {
-        let device = self.backend.device_ref(volume_id);
-        let output = self
-            .syncer
-            .run_remote_raw_with_env(networking, &format_command(&device), self.env.as_ref())
-            .map_err(|err| {
-                let failure = format_spawn_failure(err);
-                InitError::Format {
-                    message: failure.message,
-                    source: failure.source,
-                }
-            })?;
-
-        if output.exit_code == Some(0) {
-            return Ok(());
-        }
-
-        Err(InitError::Format {
-            message: format_failure_message(&output),
-            source: None,
-        })
     }
 }
 

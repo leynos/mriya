@@ -16,6 +16,7 @@ use mriya::{
     InstanceHandle,
     InstanceNetworking,
     InstanceRequest,
+    ProjectKeyStatus,
     ResourceKind,
     ResourceLedger,
     VolumeBackend,
@@ -34,16 +35,18 @@ impl Backend for ScriptedVolumeBackend {
     /// all; the backend's own tests assert resolution.
     fn preflight<'a>(
         &'a self,
-        _request: &'a InstanceRequest,
+        request: &'a InstanceRequest,
     ) -> BackendFuture<'a, BootVolumePlan, Self::Error> {
+        let recorded = request.clone();
         self.run_operation(
             OperationSpec {
                 context: "preflight",
                 failure_mode: FailureMode::Preflight,
                 error: ScriptedVolumeBackendError::Preflight,
             },
-            |state| {
+            move |state| {
                 state.preflight_calls += 1;
+                state.preflight_request = Some(recorded);
             },
             || {
                 BootVolumePlan::new(
@@ -57,16 +60,20 @@ impl Backend for ScriptedVolumeBackend {
 
     fn create<'a>(
         &'a self,
-        _request: &'a InstanceRequest,
+        request: &'a InstanceRequest,
         ledger: &'a ResourceLedger,
     ) -> BackendFuture<'a, InstanceHandle, Self::Error> {
+        let recorded = request.clone();
         let future = self.run_operation(
             OperationSpec {
                 context: "create",
                 failure_mode: FailureMode::Provision,
                 error: ScriptedVolumeBackendError::Provision,
             },
-            |_| {},
+            move |state| {
+                state.instance_creates += 1;
+                state.created_request = Some(recorded);
+            },
             || InstanceHandle {
                 id: String::from("instance-123"),
                 zone: String::from("test-zone"),
@@ -128,6 +135,25 @@ impl Backend for ScriptedVolumeBackend {
         // `destroy_calls` and `destroyed_ids` itself. The handle-based path is
         // not reached, so simulating a failure here would be dead code.
         Box::pin(async { Ok(()) })
+    }
+
+    fn project_ssh_key_status<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> BackendFuture<'a, ProjectKeyStatus, Self::Error> {
+        let target_project = project_id.to_owned();
+        Box::pin(async move {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.status_calls += 1;
+            state.status_project = Some(target_project);
+            Ok(state
+                .status
+                .clone()
+                .unwrap_or(ProjectKeyStatus::Present { count: 1 }))
+        })
     }
 
     fn cleanup<'a>(

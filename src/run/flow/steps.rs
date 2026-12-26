@@ -51,6 +51,7 @@ where
         ledger: &ResourceLedger,
         cancellation: &Cancellation,
     ) -> Result<InstanceHandle, RunError<B::Error>> {
+        self.check_ssh_access(&request.project_id).await?;
         let created = until_cancelled(
             self.observe_async(
                 crate::bench::record::PhaseKind::Allocate,
@@ -92,6 +93,31 @@ where
         };
         self.report_created(&handle, request);
         Ok(handle)
+    }
+
+    /// Refuses before allocation when the configured SSH access route cannot
+    /// be confirmed.
+    ///
+    /// In `project-key` mode the backend is asked for the project's enabled
+    /// key state; `ephemeral` and `external` skip that query entirely. A
+    /// confirmed empty listing or an unconfirmed state stops the run before
+    /// `backend.create`, so no billable instance exists. Local prerequisites
+    /// such as a readable identity file are checked by the CLI preparation
+    /// before the orchestrator is constructed. The CLI runs the same check
+    /// through [`crate::ssh_access::prepare_gated_request`] and marks the
+    /// orchestrator with `with_ssh_access_checked`, so the provider is queried
+    /// once per invocation.
+    async fn check_ssh_access(&self, project_id: &str) -> Result<(), RunError<B::Error>> {
+        if self.ssh_access_checked {
+            return Ok(());
+        }
+        crate::ssh_access::check_project_keys(self.syncer.ssh_access(), || {
+            self.backend.project_ssh_key_status(project_id)
+        })
+        .await
+        .map_err(|refusal| RunError::SshAccess {
+            error: crate::ssh_access::SshAccessError::Refused(refusal),
+        })
     }
 
     /// Runs every phase with a scratch ledger, keeping the handle.

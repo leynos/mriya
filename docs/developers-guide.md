@@ -523,6 +523,60 @@ case, without touching the process environment.
 
 ### Internal module boundaries
 
+- `src/ssh_access/` owns the three SSH access routes and the pre-allocation
+  checks:
+
+  - `mode.rs` holds the domain `SshAccessMode` vocabulary without serde
+    derives; `sync::SshAccessSetting` owns the serialized configuration
+    spelling and maps onto it at the configuration boundary.
+  - `key.rs` and `directory.rs` generate the Ed25519 key with the `ssh-key`
+    crate into a private temporary directory outside the synchronized
+    workspace; `restrict.rs` applies Unix `0700`/`0600` modes or a Windows
+    current-account-only access control list. `EphemeralKey` owns the key
+    lifetime, redacts `Debug`, and removes the directory on `close`, error
+    return, and `Drop`.
+  - `script.rs` renders the key-installation POSIX shell script and
+    `multipart.rs` plus `user_data/mod.rs` own `compose_user_data`, the
+    `multipart/mixed` composition of that script with operator user-data.
+  - `identity.rs` checks a configured identity file through an injected
+    `Env`; `gate.rs` holds `check_project_keys`, the pure pre-allocation
+    policy; `error.rs` holds `SshAccessError` and `SshAccessRefusal` with
+    typed domain causes and no configuration-variable or credential text.
+  - `prepare.rs` derives the invocation's configuration and `PreparedAccess`;
+    `request/` (`mod.rs` and `tests.rs`) owns `prepare_access`,
+    `prepare_run_request`, `prepare_init_request`, and the gated
+    `prepare_gated_request` entry point (which takes a preparation closure so
+    `run` and `init` share one prepare-before-query sequence) and is the exact
+    wiring the CLI calls and the BDD scenarios drive. `prepare_access` checks
+    identity and preparation before allocation; `prepare_gated_request` then
+    runs `check_project_keys` after that local check, so a missing identity
+    file refuses with zero provider queries. The binary's `cli_access` wraps
+    the gated entry point for each request type, and `run_command` and
+    `init_command` mark the orchestrator `with_ssh_access_checked`, so the CLI
+    queries the provider once per invocation; the orchestrators still call
+    `check_project_keys` before any billable operation for direct callers, and
+    `ephemeral` plus `external` skip the provider query entirely.
+    `SshAccessRefusal` and `SshAccessError` remedies, including
+    `MRIYA_SYNC_SSH_ACCESS` and `SSHKeysReadOnly`, are rendered only by
+    `src/presentation/ssh_access.rs`; the binary's `CliError` and the run and
+    init renderers call it.
+
+- `Backend::project_ssh_key_status(&self, project_id)` is a read-only,
+  advisory port method returning `ProjectKeyStatus`. Its provided
+  implementation returns `Unknown` with the `Unsupported` cause and the detail
+  "not supported by this backend", so a backend that does not override it is
+  treated as unconfirmed by the gate. `Present` proves only that the provider
+  holds at least one enabled key, not that it reaches an instance or that the
+  local client holds the matching private key. `Unknown` carries a
+  `ProjectKeyUnknownCause` (`Forbidden`, `Unavailable`, `Undecodable`,
+  `Inconsistent`, `Unsupported`) beside provider detail, so the gate and the
+  presentation layer act on the cause without parsing text. The Scaleway
+  adapter pages through `GET /iam/v1alpha1/ssh-keys` with `project_id`,
+  `disabled=false`, `page`, and `page_size=100` against an injectable
+  `iam_api_base`, filters disabled keys, requires consistent `total_count` and
+  page sizes across every page, and reports only the enabled count and error
+  detail; key material never leaves the decoder.
+
 Sibling modules keep their parents inside the 400-line budget or separate a
 distinct boundary, and each publishes only what its parent needs:
 
@@ -1367,6 +1421,29 @@ distinct boundary, and each publishes only what its parent needs:
   testable without HTTP; `ScalewayBackend` implements the ports by delegating
   to its provider operations. The backend also carries an injected
   `reqwest::Client` at this boundary (`ScalewayBackend::with_http_client`).
+
+- The SSH access behaviour suites share `tests/common/ssh_access_support.rs`,
+  which supplies a temporary identity home, an injected `HOME` environment, and
+  the scenario inputs. `tests/common/run_access_support.rs` and
+  `tests/common/init_access_support.rs` hold the thin wrappers that call the
+  production `prepare_gated_request` entry point with an injectable
+  key-generation failure, so the scenarios drive the same
+  identity-check-before-gate order as the CLI and the orchestrators are marked
+  `with_ssh_access_checked`; they are split per suite so neither behaviour
+  crate reports the other's wrapper as dead code. The default tests in
+  `src/cli_access_tests.rs` call the CLI's gated wrappers and assert that a
+  missing identity file refuses with zero project-key status queries.
+  `tests/run/test_doubles/access.rs` scripts `project_ssh_key_status` and its
+  call counters for the run double, and `tests/init/test_doubles/backend.rs`
+  implements the same method and counters for the init double; both default to
+  `Present { count: 1 }` so existing scenarios pass the gate unchanged.
+  `tests/scaleway_ssh_access.rs` is the opt-in live scenario beside
+  `tests/scaleway_cloud_init.rs`; it runs only when
+  `MRIYA_RUN_SCALEWAY_TESTS=1` and Scaleway credentials are present, and
+  reports a gate refusal as a skip. The live ephemeral route is verified
+  locally against the renderer and `sh -n`; live verification on a Scaleway
+  instance is pending because the development environment holds no Scaleway
+  credentials.
 
 ### Boot-volume domain and adapter boundary
 

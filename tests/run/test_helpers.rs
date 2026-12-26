@@ -15,7 +15,11 @@ use tempfile::TempDir;
 use thiserror::Error;
 
 use super::test_doubles::ScriptedBackend;
-use crate::{sync_config::sync_config, test_constants::DEFAULT_INSTANCE_TYPE};
+use crate::{
+    ssh_access_support::fixture_home,
+    sync_config::sync_config,
+    test_constants::DEFAULT_INSTANCE_TYPE,
+};
 
 #[derive(Clone, Debug)]
 pub struct RunContext {
@@ -34,11 +38,22 @@ pub struct RunContext {
     /// Steps assert against this instead of matching a literal, so a scenario
     /// that changes its command cannot keep passing on a stale text search.
     pub requested_command: Option<String>,
+    /// Whether this scenario injects an ephemeral key-generation failure.
+    pub key_generation_fails: bool,
+    /// Path of a prepared ephemeral private key, when one was generated.
+    ///
+    /// The preparation step records it before closing the guard so a scenario
+    /// can assert the directory was removed after teardown.
+    pub ephemeral_key_path: Option<Utf8PathBuf>,
+    /// Temporary home whose `.ssh/id_ed25519` backs the fixture identity.
+    pub identity_home: String,
+    pub(crate) identity_home_tmp: std::sync::Arc<TempDir>,
     pub(crate) source_tmp: std::sync::Arc<TempDir>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunFailureKind {
+    SshAccess,
     Provision,
     Wait,
     SshReadiness,
@@ -87,6 +102,7 @@ pub fn build_run_context() -> RunContextResult {
         RunTestError::Workspace(format!("non-utf8 tempdir path: {}", path.display()))
     })?;
 
+    let (identity_home_tmp, identity_home) = fixture_home().map_err(RunTestError::Workspace)?;
     let runner = ScriptedRunner::new();
     // The authenticated readiness gate runs before every scenario's own remote
     // work, so its successful probe is always the first scripted response.
@@ -103,6 +119,10 @@ pub fn build_run_context() -> RunContextResult {
         access_readiness: None,
         outcome: None,
         requested_command: None,
+        key_generation_fails: false,
+        ephemeral_key_path: None,
+        identity_home,
+        identity_home_tmp,
         source_tmp: std::sync::Arc::new(tmp_dir),
     })
 }

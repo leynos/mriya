@@ -138,6 +138,79 @@ Feature: mriya init prepares a cache volume
     And the init error mentions the cache detach failure
     And the instance is retained
 
+  Scenario: Refuse an init when the project has no SSH keys
+    Given a ready init workflow
+    And the init project key listing is empty
+    When I prepare the cache volume
+    Then the init error kind is "ssh-access"
+    And the init error is exactly the no-project-keys refusal
+    And the init project key status was queried for the requested project
+    And no helper instance is created
+    And the volume is not created
+
+  Scenario: Refuse an init when the key listing is forbidden
+    Given a ready init workflow
+    And the init project key listing is forbidden
+    When I prepare the cache volume
+    Then the init error kind is "ssh-access"
+    And the init error is exactly the unconfirmed-listing refusal
+    And the init error does not claim the project has no keys
+    And no helper instance is created
+    And the volume is not created
+
+  Scenario: Refuse an init before allocation when the identity file is missing
+    Given a ready init workflow
+    And the init configured SSH identity file is missing
+    When I prepare the init SSH access with the CLI sequence
+    Then the init error kind is "ssh-access"
+    And the init error is exactly the missing-identity refusal
+    And no helper instance is created
+    And the volume is not created
+
+  Scenario: Refuse an ephemeral init before allocation when key generation fails
+    Given a ready init workflow
+    And the init SSH access mode is "ephemeral"
+    And ephemeral init key generation fails
+    When I prepare the cache volume with the prepared SSH access
+    Then the init error kind is "ssh-access"
+    And the init error is exactly the key-generation failure
+    And no helper instance is created
+    And the volume is not created
+
+  Scenario: External SSH access skips the project-key query for init
+    Given a ready init workflow
+    And the init SSH access mode is "external"
+    And the formatter succeeds
+    When I prepare the cache volume with the prepared SSH access
+    Then the init result is successful
+    And the init project key status was not queried
+    And the helper instance is created exactly once
+    And the instance is destroyed exactly once
+
+  Scenario: Ephemeral init gives the helper only the key script
+    Given a ready init workflow
+    And the init SSH access mode is "ephemeral"
+    And the caller supplied cloud-init user data
+    And the formatter succeeds
+    When I prepare the cache volume with the prepared SSH access
+    Then the init result is successful
+    And the init project key status was not queried
+    And the helper instance is created exactly once
+    And the created helper request carries only the key-installation script
+    And the preflight request keeps the caller cloud-init user data
+    And the created helper request attaches the created cache volume
+    And the ephemeral init key directory is removed after teardown
+
+  Scenario: Give actionable guidance when helper SSH authentication times out
+    Given a ready init workflow
+    And a short SSH readiness policy
+    And SSH authentication is refused with a publickey denial
+    When I prepare the cache volume
+    Then the init error kind is "ssh-readiness"
+    And the init error gives authentication guidance
+    And the volume is not formatted
+    And the cache volume is detached before teardown
+    And the instance is destroyed exactly once
   Scenario: Surface cleanup failures and still report the volume
     Given a ready init workflow
     And the formatter succeeds

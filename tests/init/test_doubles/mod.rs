@@ -2,8 +2,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use mriya::backend::BackendFuture;
+use mriya::{InstanceRequest, ProjectKeyStatus, backend::BackendFuture};
 use thiserror::Error;
+
+mod backend;
 
 /// Scripted backend that simulates volume and instance lifecycle operations.
 #[derive(Clone, Debug)]
@@ -48,6 +50,8 @@ struct State {
     failures: Failures,
     wait_delay: Option<std::time::Duration>,
     preflight_calls: u32,
+    status_calls: u32,
+    instance_creates: u32,
     create_volume_calls: u32,
     destroy_calls: u32,
     /// Identifiers of the helper handles teardown consumed.
@@ -56,6 +60,10 @@ struct State {
     removed: Vec<String>,
     preserved: Vec<String>,
     events: Vec<&'static str>,
+    status: Option<ProjectKeyStatus>,
+    status_project: Option<String>,
+    preflight_request: Option<InstanceRequest>,
+    created_request: Option<InstanceRequest>,
 }
 
 #[derive(Clone)]
@@ -144,6 +152,62 @@ impl ScriptedVolumeBackend {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .preflight_calls
+    }
+
+    /// Scripts the result `project_ssh_key_status` returns.
+    ///
+    /// The default is [`ProjectKeyStatus::Present`] with one key, so existing
+    /// scenarios pass the `project-key` gate unchanged.
+    pub fn with_project_key_status(&self, status: ProjectKeyStatus) -> &Self {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status = Some(status);
+        self
+    }
+
+    /// Returns the project identifier the last `project_ssh_key_status` call
+    /// received, if any.
+    pub fn status_project(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status_project
+            .clone()
+    }
+
+    /// Returns how many times `project_ssh_key_status` was called.
+    pub fn status_calls(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .status_calls
+    }
+
+    /// Returns how many instances were created.
+    pub fn instance_creates(&self) -> u32 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .instance_creates
+    }
+
+    /// Returns the request the last preflight received.
+    pub fn preflight_request(&self) -> Option<InstanceRequest> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .preflight_request
+            .clone()
+    }
+
+    /// Returns the request the last instance create received.
+    pub fn created_request(&self) -> Option<InstanceRequest> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .created_request
+            .clone()
     }
 
     pub fn create_volume_calls(&self) -> u32 {
@@ -269,5 +333,3 @@ pub enum ScriptedVolumeBackendError {
     #[error("{0}")]
     Lock(String),
 }
-
-mod backend;

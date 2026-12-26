@@ -73,13 +73,15 @@ fn cancelled_init(
     },
     1
 )]
-#[case::init_sigint_clean(CliError::Init(Box::new(cancelled_init(Signal::Interrupt, None))), 130)]
-#[case::init_sigterm_clean(CliError::Init(Box::new(cancelled_init(Signal::Terminate, None))), 143)]
+#[case::init_sigint_clean(CliError::Init { error: Box::new(cancelled_init(Signal::Interrupt, None)) }, 130)]
+#[case::init_sigterm_clean(CliError::Init { error: Box::new(cancelled_init(Signal::Terminate, None)) }, 143)]
 #[case::init_failed_cleanup(
-    CliError::Init(Box::new(cancelled_init(
-        Signal::Interrupt,
-        Some(Box::new(CleanupFailure::new())),
-    ))),
+    CliError::Init {
+        error: Box::new(cancelled_init(
+            Signal::Interrupt,
+            Some(Box::new(CleanupFailure::new())),
+        )),
+    },
     1
 )]
 #[case::other_failure(CliError::MissingExitCode, 1)]
