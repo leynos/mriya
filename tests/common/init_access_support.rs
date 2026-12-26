@@ -10,8 +10,9 @@ use mriya::{
     ssh_access::{
         PreparedAccess,
         SshAccessError,
-        prepare_gated_init_request,
-        prepare_gated_init_request_with,
+        prepare_gated_request,
+        prepare_init_request,
+        prepare_init_request_with,
     },
 };
 
@@ -33,16 +34,17 @@ pub async fn prepare_gated_scenario_init<B: Backend>(
     let context = access_context_for(&access, &env);
     let project_id = request.instance_request.project_id.clone();
     if access.key_generation_fails {
-        return prepare_gated_init_request_with(
+        return prepare_gated_request(
             context,
-            request,
+            |ctx| prepare_init_request_with(ctx, request, generate_failure),
             || backend.project_ssh_key_status(&project_id),
-            generate_failure,
         )
         .await;
     }
-    prepare_gated_init_request(context, request, || {
-        backend.project_ssh_key_status(&project_id)
-    })
+    prepare_gated_request(
+        context,
+        |ctx| prepare_init_request(ctx, request),
+        || backend.project_ssh_key_status(&project_id),
+    )
     .await
 }

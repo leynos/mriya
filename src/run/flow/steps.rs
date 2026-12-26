@@ -104,7 +104,7 @@ where
     /// `backend.create`, so no billable instance exists. Local prerequisites
     /// such as a readable identity file are checked by the CLI preparation
     /// before the orchestrator is constructed. The CLI runs the same check
-    /// through [`crate::ssh_access::prepare_gated_run_request`] and marks the
+    /// through [`crate::ssh_access::prepare_gated_request`] and marks the
     /// orchestrator with `with_ssh_access_checked`, so the provider is queried
     /// once per invocation.
     async fn check_ssh_access(&self, project_id: &str) -> Result<(), RunError<B::Error>> {

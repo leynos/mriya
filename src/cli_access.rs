@@ -38,9 +38,13 @@ where
     Fut: Future<Output = Result<ProjectKeyStatus, U>>,
     U: Display,
 {
-    ssh_access::prepare_gated_run_request(context, request, status)
-        .await
-        .map_err(CliError::from)
+    ssh_access::prepare_gated_request(
+        context,
+        |ctx| ssh_access::prepare_run_request(ctx, request),
+        status,
+    )
+    .await
+    .map_err(CliError::from)
 }
 
 /// Prepares an ephemeral SSH route for `init` and confirms the project-key
@@ -64,9 +68,13 @@ where
     Fut: Future<Output = Result<ProjectKeyStatus, U>>,
     U: Display,
 {
-    ssh_access::prepare_gated_init_request(context, request, status)
-        .await
-        .map_err(CliError::from)
+    ssh_access::prepare_gated_request(
+        context,
+        |ctx| ssh_access::prepare_init_request(ctx, request),
+        status,
+    )
+    .await
+    .map_err(CliError::from)
 }
 
 /// Removes the ephemeral key after a workflow completes and warns on failure.

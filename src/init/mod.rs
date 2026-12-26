@@ -157,7 +157,7 @@ pub struct InitOrchestrator<B, R: CommandRunner, W> {
     /// Whether the caller already ran the pre-allocation SSH access gate.
     ///
     /// `mriya init` confirms the gate through
-    /// [`crate::ssh_access::prepare_gated_init_request`] before building the
+    /// [`crate::ssh_access::prepare_gated_request`] before building the
     /// orchestrator and sets this to avoid a second provider query. Direct
     /// callers leave it false and keep the gate after the existing-volume guard
     /// and before volume creation.
@@ -174,7 +174,7 @@ where
     /// Records that the pre-allocation SSH access gate already ran.
     ///
     /// `mriya init` calls
-    /// [`crate::ssh_access::prepare_gated_init_request`], which checks the
+    /// [`crate::ssh_access::prepare_gated_request`], which checks the
     /// identity file and queries the project key status once, then builds the
     /// orchestrator with this flag so the query is not repeated. Direct
     /// callers leave the default and keep the gate before volume creation.

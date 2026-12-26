@@ -543,16 +543,17 @@ case, without touching the process environment.
     policy; `error.rs` holds `SshAccessError` and `SshAccessRefusal` with
     typed domain causes and no configuration-variable or credential text.
   - `prepare.rs` derives the invocation's configuration and `PreparedAccess`;
-    `request/` (`mod.rs` and `tests.rs`) owns `prepare_access`, `prepare_run_request`,
-    `prepare_init_request`, and the gated `prepare_gated_run_request` and
-    `prepare_gated_init_request` (plus their injectable `_with` variants) and
-    is the exact wiring the CLI calls and the BDD scenarios drive.
-    `prepare_access` checks identity and preparation before allocation; the
-    gated functions then run `check_project_keys` after that local check, so a
-    missing identity file refuses with zero provider queries. The binary's
-    `cli_access` wraps the gated functions, and `run_command` and
-    `init_command` mark the orchestrator `with_ssh_access_checked`, so the
-    CLI queries the provider once per invocation; the orchestrators still call
+    `request/` (`mod.rs` and `tests.rs`) owns `prepare_access`,
+    `prepare_run_request`, `prepare_init_request`, and the gated
+    `prepare_gated_request` entry point (which takes a preparation closure so
+    `run` and `init` share one prepare-before-query sequence) and is the exact
+    wiring the CLI calls and the BDD scenarios drive. `prepare_access` checks
+    identity and preparation before allocation; `prepare_gated_request` then
+    runs `check_project_keys` after that local check, so a missing identity
+    file refuses with zero provider queries. The binary's `cli_access` wraps
+    the gated entry point for each request type, and `run_command` and
+    `init_command` mark the orchestrator `with_ssh_access_checked`, so the CLI
+    queries the provider once per invocation; the orchestrators still call
     `check_project_keys` before any billable operation for direct callers, and
     `ephemeral` plus `external` skip the provider query entirely.
     `SshAccessRefusal` and `SshAccessError` remedies, including
@@ -1425,11 +1426,11 @@ distinct boundary, and each publishes only what its parent needs:
   which supplies a temporary identity home, an injected `HOME` environment, and
   the scenario inputs. `tests/common/run_access_support.rs` and
   `tests/common/init_access_support.rs` hold the thin wrappers that call the
-  production `prepare_gated_run_request` and `prepare_gated_init_request`
-  functions with an injectable key-generation failure, so the scenarios drive
-  the same identity-check-before-gate order as the CLI and the orchestrators
-  are marked `with_ssh_access_checked`; they are split per suite so neither
-  behaviour crate reports the other's wrapper as dead code. The default tests in
+  production `prepare_gated_request` entry point with an injectable
+  key-generation failure, so the scenarios drive the same
+  identity-check-before-gate order as the CLI and the orchestrators are marked
+  `with_ssh_access_checked`; they are split per suite so neither behaviour
+  crate reports the other's wrapper as dead code. The default tests in
   `src/cli_access_tests.rs` call the CLI's gated wrappers and assert that a
   missing identity file refuses with zero project-key status queries.
   `tests/run/test_doubles/access.rs` scripts `project_ssh_key_status` and its

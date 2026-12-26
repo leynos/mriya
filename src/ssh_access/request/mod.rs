@@ -183,116 +183,40 @@ pub fn prepare_init_request_with<E: Env + ?Sized>(
     Ok(prepared)
 }
 
-/// Prepares a run request and confirms the pre-allocation project-key gate.
+/// Prepares access through `prepare`, then confirms the pre-allocation
+/// project-key gate through `status`.
 ///
-/// Preparation, including the identity-file check, runs before `status` is
-/// called, so a missing identity file is refused with
-/// [`SshAccessError::IdentityFile`] and no provider query. The gate then runs
-/// only in `project-key` mode; `ephemeral` and `external` never call `status`.
-/// A gate refusal drops the prepared access, removing any generated key
-/// directory.
+/// `prepare` runs first, including the identity-file check, so a missing
+/// identity file is refused with [`SshAccessError::IdentityFile`] and no
+/// provider query. The gate then runs only in `project-key` mode; `ephemeral`
+/// and `external` never call `status`. A gate refusal drops the prepared
+/// access, removing any generated key directory.
+///
+/// Callers pass [`prepare_run_request`] or [`prepare_init_request`] (or their
+/// `_with` variants) as `prepare`, which keeps the prepare-before-query order
+/// in one place.
 ///
 /// # Errors
 ///
-/// Returns the preparation failures of [`prepare_run_request`] and
+/// Returns the preparation failures of `prepare` and
 /// [`SshAccessError::Refused`] when the project-key gate refuses.
-pub async fn prepare_gated_run_request<E, F, Fut, U>(
-    context: AccessContext<'_, E>,
-    request: &mut InstanceRequest,
+pub async fn prepare_gated_request<'a, E, F, Fut, U, P>(
+    context: AccessContext<'a, E>,
+    prepare: P,
     status: F,
 ) -> Result<PreparedAccess, SshAccessError>
 where
     E: Env + ?Sized,
+    P: FnOnce(AccessContext<'a, E>) -> Result<PreparedAccess, SshAccessError>,
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<ProjectKeyStatus, U>>,
     U: Display,
 {
-    let prepared = prepare_run_request(context, request)?;
-    confirm_gate(context.config, status).await?;
-    Ok(prepared)
-}
-
-/// Prepares a gated run request with an injected key generator.
-///
-/// # Errors
-///
-/// Returns the failures of [`prepare_gated_run_request`], plus whatever
-/// `generate` returns.
-pub async fn prepare_gated_run_request_with<E, F, Fut, U>(
-    context: AccessContext<'_, E>,
-    request: &mut InstanceRequest,
-    status: F,
-    generate: impl FnOnce(&str) -> Result<EphemeralKey, SshAccessError>,
-) -> Result<PreparedAccess, SshAccessError>
-where
-    E: Env + ?Sized,
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<ProjectKeyStatus, U>>,
-    U: Display,
-{
-    let prepared = prepare_run_request_with(context, request, generate)?;
-    confirm_gate(context.config, status).await?;
-    Ok(prepared)
-}
-
-/// Prepares an init request and confirms the pre-allocation project-key gate.
-///
-/// Preparation, including the identity-file check, runs before `status` is
-/// called. The helper payload is set only when the route passes the gate.
-///
-/// # Errors
-///
-/// Returns the preparation failures of [`prepare_init_request`] and
-/// [`SshAccessError::Refused`] when the project-key gate refuses.
-pub async fn prepare_gated_init_request<E, F, Fut, U>(
-    context: AccessContext<'_, E>,
-    request: &mut InitRequest,
-    status: F,
-) -> Result<PreparedAccess, SshAccessError>
-where
-    E: Env + ?Sized,
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<ProjectKeyStatus, U>>,
-    U: Display,
-{
-    let prepared = prepare_init_request(context, request)?;
-    confirm_gate(context.config, status).await?;
-    Ok(prepared)
-}
-
-/// Prepares a gated init request with an injected key generator.
-///
-/// # Errors
-///
-/// Returns the failures of [`prepare_gated_init_request`], plus whatever
-/// `generate` returns.
-pub async fn prepare_gated_init_request_with<E, F, Fut, U>(
-    context: AccessContext<'_, E>,
-    request: &mut InitRequest,
-    status: F,
-    generate: impl FnOnce(&str) -> Result<EphemeralKey, SshAccessError>,
-) -> Result<PreparedAccess, SshAccessError>
-where
-    E: Env + ?Sized,
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<ProjectKeyStatus, U>>,
-    U: Display,
-{
-    let prepared = prepare_init_request_with(context, request, generate)?;
-    confirm_gate(context.config, status).await?;
-    Ok(prepared)
-}
-
-/// Runs the project-key gate for `config` through `status`.
-async fn confirm_gate<F, Fut, U>(config: &SyncConfig, status: F) -> Result<(), SshAccessError>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<ProjectKeyStatus, U>>,
-    U: Display,
-{
-    check_project_keys(config.ssh_access.mode(), status)
+    let prepared = prepare(context)?;
+    check_project_keys(context.config.ssh_access.mode(), status)
         .await
-        .map_err(SshAccessError::Refused)
+        .map_err(SshAccessError::Refused)?;
+    Ok(prepared)
 }
 
 #[cfg(test)]

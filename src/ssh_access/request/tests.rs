@@ -234,10 +234,14 @@ async fn a_missing_identity_refuses_before_the_gate_query() {
     let mut request = run_request(None);
     let calls = AtomicUsize::new(0);
 
-    let error = prepare_gated_run_request(context, &mut request, || {
-        calls.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty))
-    })
+    let error = prepare_gated_request(
+        context,
+        |ctx| prepare_run_request(ctx, &mut request),
+        || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty))
+        },
+    )
     .await
     .expect_err("a missing identity file must refuse");
 
@@ -259,9 +263,11 @@ async fn an_empty_listing_refuses_the_gated_run_request() {
     let mut request = run_request(Some("#cloud-config\npackages: [jq]\n"));
     let before = request.clone();
 
-    let error = prepare_gated_run_request(context, &mut request, || {
-        std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty))
-    })
+    let error = prepare_gated_request(
+        context,
+        |ctx| prepare_run_request(ctx, &mut request),
+        || std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty)),
+    )
     .await
     .expect_err("an empty listing must refuse");
 
@@ -285,9 +291,11 @@ async fn an_empty_listing_refuses_the_gated_init_request() {
     };
     let mut request = init_request("#cloud-config\npackages: [jq]\n");
 
-    let error = prepare_gated_init_request(context, &mut request, || {
-        std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty))
-    })
+    let error = prepare_gated_request(
+        context,
+        |ctx| prepare_init_request(ctx, &mut request),
+        || std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty)),
+    )
     .await
     .expect_err("an empty listing must refuse");
 
@@ -314,10 +322,14 @@ async fn non_project_key_gated_requests_skip_the_query(#[case] mode: SshAccessSe
     let mut request = run_request(None);
     let calls = AtomicUsize::new(0);
 
-    let prepared = prepare_gated_run_request(context, &mut request, || {
-        calls.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty))
-    })
+    let prepared = prepare_gated_request(
+        context,
+        |ctx| prepare_run_request(ctx, &mut request),
+        || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok::<_, String>(ProjectKeyStatus::Empty))
+        },
+    )
     .await
     .expect("the route passes the gate");
 

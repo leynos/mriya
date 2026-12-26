@@ -274,14 +274,14 @@ recommendation.
   `SshAccessCause`, `UserDataCompositionCause`, `classify_project_key_status`,
   `EphemeralKey`, `KeyAccounts`, `PreparedAccess`, `SshAccessMode`, `prepare`,
   `prepare_with`, `AccessContext`, `prepare_access`, `prepare_run_request`,
-  `prepare_init_request`, `prepare_gated_run_request`,
-  `prepare_gated_init_request`, `render_install_script`, `compose_user_data`,
-  `check_identity_file`, and `check_project_keys`. The gated preparation
-  functions check the local identity file before the project-key query and map
-  a gate refusal to `SshAccessError::Refused`; `RunOrchestrator` and
-  `InitOrchestrator` gain `with_ssh_access_checked` for callers that already
-  ran that gate, so the provider is not queried twice. `SshAccessMode` moved
-  from `mriya::sync` to the domain module and is re-exported at the crate root;
+  `prepare_init_request`, `prepare_gated_request`, `render_install_script`,
+  `compose_user_data`, `check_identity_file`, and `check_project_keys`. The
+  gated preparation entry point takes a preparation closure, checks the local
+  identity file before the project-key query, and maps a gate refusal to
+  `SshAccessError::Refused`; `RunOrchestrator` and `InitOrchestrator` gain
+  `with_ssh_access_checked` for callers that already ran that gate, so the
+  provider is not queried twice. `SshAccessMode` moved from `mriya::sync` to
+  the domain module and is re-exported at the crate root;
   `sync::SshAccessSetting` now owns the serialized `ssh_access` configuration
   spelling and maps onto `SshAccessMode` at the boundary.
   `prepare(config, workspace)` and `EphemeralKey::generate(comment, workspace)`
