@@ -40,7 +40,8 @@ pub trait CollectionReporter: std::fmt::Debug + Send + Sync {
     ///   than returned as an error.
     ///
     /// # Returns
-    /// Nothing; the report is consumed for its side effect.
+    /// `()`; implementations may inspect the borrowed report but cannot alter
+    /// it, and the default implementation has no side effect.
     fn collection_finished(&self, _report: &CollectionReport) {}
 }
 
