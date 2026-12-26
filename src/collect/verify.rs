@@ -135,8 +135,22 @@ impl VerificationResult {
 /// # Errors
 ///
 /// Returns [`VerifyError::MalformedRecord`] when a non-empty record lacks the
-/// digest, separator or `./` prefix.
+/// digest, separator or `./` prefix, or when a non-empty listing does not end
+/// with a NUL terminator, so a truncated final record is never accepted.
 pub fn parse_digest_listing(bytes: &[u8]) -> Result<Vec<DigestEntry>, VerifyError> {
+    if bytes.last().is_some_and(|byte| *byte != 0) {
+        // Every record before the last is NUL-terminated, so the count of
+        // non-empty fragments gives the last record's zero-based index.
+        let record_index = bytes
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+            .count()
+            .saturating_sub(1);
+        return Err(malformed(
+            record_index,
+            "listing record is not NUL-terminated",
+        ));
+    }
     let mut entries = Vec::new();
     for (record_index, record) in bytes
         .split(|byte| *byte == 0)

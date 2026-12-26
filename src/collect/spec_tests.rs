@@ -253,6 +253,45 @@ fn manifest_and_staging_paths_live_under_the_destination() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_absolute_symlinked_destination_resolves_to_its_target() {
+    let temp = TempDir::new().expect("temp dir");
+    let root = temp_path(&temp);
+    let target = root.join("real/artefacts");
+    let link = root.join("link");
+    let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("root opens");
+    dir.create_dir_all("real/artefacts")
+        .expect("target creates");
+    dir.symlink_contents(target.as_str(), "link")
+        .expect("symlink creates");
+
+    let request = CollectionRequest::new(Vec::new(), &link)
+        .expect("an absolute symlink resolves to its target");
+
+    assert_eq!(request.destination(), target.as_std_path());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_absolute_symlinked_ancestor_resolves_to_its_target() {
+    let temp = TempDir::new().expect("temp dir");
+    let root = temp_path(&temp);
+    let real = root.join("real");
+    let link = root.join("link");
+    let dir = Dir::open_ambient_dir(&root, ambient_authority()).expect("root opens");
+    dir.create_dir("real").expect("target creates");
+    dir.symlink_contents(real.as_str(), "link")
+        .expect("symlink creates");
+    let destination = link.join("artefacts");
+
+    let request = CollectionRequest::new(Vec::new(), &destination)
+        .expect("an absolute symlink ancestor resolves to its target");
+
+    assert_eq!(request.destination(), real.join("artefacts").as_std_path());
+    assert!(destination.is_dir(), "the destination should be created");
+}
+
 #[rstest]
 #[case::staging_upper(".MRIYA-COLLECT", STAGING_DIRECTORY_NAME)]
 #[case::staging_mixed(".Mriya-Collect", STAGING_DIRECTORY_NAME)]

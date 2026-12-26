@@ -128,9 +128,31 @@ fn sync_config_validate_rejects_dot_components_in_remote_path(
 
     assert_eq!(
         error,
-        SyncError::InvalidConfig {
-            field: String::from("remote_path")
+        SyncError::RemotePathDotComponent {
+            path: String::from(remote_path)
         }
+    );
+}
+
+#[rstest]
+fn a_dot_component_error_names_the_forbidden_component(base_config: SyncConfig) {
+    let cfg = SyncConfig {
+        remote_path: String::from("/tmp/./workspace"),
+        ..base_config
+    };
+
+    let error = cfg
+        .validate()
+        .expect_err("a remote_path with a dot component must be rejected");
+    let message = error.to_string();
+
+    assert!(
+        message.contains("forbidden `.` component"),
+        "the message must name the forbidden component: {message}"
+    );
+    assert!(
+        !message.contains("missing"),
+        "the value is present, so the message must not say it is missing: {message}"
     );
 }
 

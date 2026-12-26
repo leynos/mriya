@@ -8,6 +8,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
+use anyhow::{Result, anyhow};
 use camino::Utf8Path;
 use mriya::{
     InstanceNetworking,
@@ -51,16 +52,16 @@ fn networking() -> InstanceNetworking {
 }
 
 /// Parses the decoded `--rsh` tokens from an rsync argument vector.
-fn rsh_tokens(args: &[std::ffi::OsString]) -> Vec<String> {
+fn rsh_tokens(args: &[std::ffi::OsString]) -> Result<Vec<String>> {
     let position = args
         .iter()
         .position(|arg| arg.to_str() == Some("--rsh"))
-        .expect("rsync arguments contain --rsh");
+        .ok_or_else(|| anyhow!("rsync arguments contain --rsh"))?;
     let encoded = args
         .get(position + 1)
         .and_then(|arg| arg.to_str())
-        .expect("--rsh has a value");
-    decode_remote_shell(encoded)
+        .ok_or_else(|| anyhow!("--rsh has a value"))?;
+    Ok(decode_remote_shell(encoded))
 }
 
 /// A minimal reference decoder for rsync's remote-shell string, matching the
@@ -159,7 +160,7 @@ fn fetch_adds_a_collection_only_connect_timeout_after_the_shared_options() {
         .into_iter()
         .next()
         .expect("rsync called");
-    let tokens = rsh_tokens(&invocation.args);
+    let tokens = rsh_tokens(&invocation.args).expect("--rsh tokens are present");
     let connect = format!("ConnectTimeout={COLLECTION_CONNECT_TIMEOUT_SECONDS}");
     let Some(position) = tokens.iter().position(|token| *token == connect) else {
         panic!("ConnectTimeout must be passed as an option value: {tokens:?}");
@@ -176,6 +177,36 @@ fn fetch_adds_a_collection_only_connect_timeout_after_the_shared_options() {
     assert!(
         position > last_shared,
         "the collection timeout follows the shared options: {tokens:?}"
+    );
+}
+
+#[test]
+fn fetch_brackets_an_ipv6_host_in_the_remote_operand() {
+    let runner = ScriptedRunner::new();
+    runner.push_success();
+    let syncer = Syncer::new(config(), runner.clone()).expect("config validates");
+    let mut v6 = networking();
+    v6.public_ip = "2001:db8::1".parse().expect("IPv6 address");
+
+    syncer
+        .fetch(&v6, "results", Utf8Path::new("/tmp/abs-dest"))
+        .expect("the scripted fetch succeeds");
+
+    let invocation = runner
+        .invocations()
+        .into_iter()
+        .next()
+        .expect("rsync called");
+    let args: Vec<String> = invocation
+        .args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let terminator = args.iter().position(|arg| arg == "--").expect("-- present");
+    assert_eq!(
+        args.get(terminator + 1).map(String::as_str),
+        Some("ubuntu@[2001:db8::1]:/remote/./results"),
+        "an IPv6 host must be bracketed before the rsync path separator"
     );
 }
 

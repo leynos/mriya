@@ -9,7 +9,7 @@
 //! own `ConnectTimeout` option, added only to this remote shell so a dropped
 //! link fails promptly instead of hanging.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, net::IpAddr};
 
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
@@ -69,6 +69,15 @@ impl<R: CommandRunner> Syncer<R> {
     /// `local_destination` must already exist and be absolute; a local operand
     /// containing `:` would otherwise be read as a remote operand by rsync.
     ///
+    /// # Parameters
+    /// - `networking`: how to reach the live instance.
+    /// - `relative_path`: path below the remote workspace to copy; leading `./` is removed and
+    ///   trailing slashes are trimmed, and the path must not be absolute.
+    /// - `local_destination`: existing absolute local directory that receives the copied files.
+    ///
+    /// # Returns
+    /// `Ok(())` once rsync has copied the path below `local_destination`.
+    ///
     /// # Errors
     ///
     /// Returns [`SyncError::NonAbsoluteDestination`] when `local_destination`
@@ -120,6 +129,16 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// For example, `/tmp/list.sha256` lands at
     /// `<local_destination>/tmp/list.sha256`. Used to fetch a digest listing.
+    /// `local_destination` must already exist and be absolute.
+    ///
+    /// # Parameters
+    /// - `networking`: how to reach the live instance.
+    /// - `remote_absolute`: absolute path of the guest file to copy.
+    /// - `local_destination`: existing absolute local directory that receives the file below its
+    ///   stripped guest path.
+    ///
+    /// # Returns
+    /// `Ok(())` once rsync has copied the file below `local_destination`.
     ///
     /// # Errors
     ///
@@ -277,7 +296,7 @@ impl<R: CommandRunner> Syncer<R> {
         let extra = collection_ssh_options();
         let remote_shell =
             self.build_remote_shell_with_extra(context.networking.ssh_port, &extra, context.env)?;
-        let host = context.networking.public_ip;
+        let host = remote_host(context.networking.public_ip);
         let user = &self.config().ssh_user;
         Ok(vec![
             OsString::from("-a"),
@@ -291,6 +310,17 @@ impl<R: CommandRunner> Syncer<R> {
             OsString::from(format!("{user}@{host}:{remote_operand}")),
             OsString::from(local_destination.as_str()),
         ])
+    }
+}
+
+/// Renders an IP address for an rsync remote operand.
+///
+/// rsync splits `host:path` at the first colon, so an IPv6 address must be
+/// enclosed in square brackets; an IPv4 address is left unchanged.
+fn remote_host(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => format!("[{address}]"),
     }
 }
 

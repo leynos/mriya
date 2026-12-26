@@ -55,14 +55,32 @@ fn an_empty_listing_has_no_entries() {
 
 #[test]
 fn trailing_nul_separators_are_ignored() {
-    let mut listing = format!("{}  ./a", sha256_hex(b"a")).into_bytes();
-    listing.extend_from_slice(&[0, 0]);
-    let mut second = format!("{}  ./b", sha256_hex(b"b")).into_bytes();
-    listing.append(&mut second);
+    let mut listing = record("a", b"a");
+    listing.push(0);
+    listing.extend_from_slice(&record("b", b"b"));
 
     let entries = parse_digest_listing(&listing).expect("listing parses");
 
     assert_eq!(entries.len(), 2);
+}
+
+#[test]
+fn an_unterminated_final_record_is_rejected() {
+    let mut listing = record("a", b"a");
+    let truncated = sha256_hex(b"b");
+    listing.extend_from_slice(truncated.as_bytes());
+    listing.extend_from_slice(b"  ./b");
+
+    let error = parse_digest_listing(&listing).expect_err("unterminated record is rejected");
+
+    assert!(
+        matches!(
+            error,
+            super::super::verify::VerifyError::MalformedRecord { record: 1, ref reason }
+                if reason.contains("NUL-terminated")
+        ),
+        "expected a malformed-record error naming the missing terminator, got {error:?}"
+    );
 }
 
 #[rstest]
@@ -70,6 +88,7 @@ fn trailing_nul_separators_are_ignored() {
 #[case::non_hex(&format!("{}  ./a\0", "z".repeat(64)))]
 #[case::missing_separator(&format!("{} ./a\0", "0".repeat(64)))]
 #[case::missing_dot_slash(&format!("{}  a\0", "0".repeat(64)))]
+#[case::unterminated_final_record(&format!("{}  ./a", "0".repeat(64)))]
 fn malformed_records_are_rejected(#[case] listing: &str) {
     let error = parse_digest_listing(listing.as_bytes()).expect_err("record should be rejected");
 

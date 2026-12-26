@@ -5,118 +5,14 @@
 //! exercise the driver, command construction, digest fetch, verification and
 //! retry policy against real bytes without a paid VM.
 
-use std::{
-    net::{IpAddr, Ipv4Addr},
-    time::Duration,
-};
-
-use camino::Utf8PathBuf;
-use cap_std::{ambient_authority, fs_utf8::Dir};
-use mriya::{
-    InstanceNetworking,
-    collect::{
-        CollectPath,
-        CollectStatus,
-        CollectionPolicy,
-        CollectionRequest,
-        Collector,
-        HASH_BUFFER_BYTES,
-        VerificationStatus,
-    },
-    sync::{SyncConfig, Syncer},
-};
+use mriya::collect::{CollectStatus, HASH_BUFFER_BYTES, VerificationStatus};
 use rstest::rstest;
-use sha2::{Digest, Sha256};
-use tempfile::TempDir;
 
-use super::double::FsRunner;
-
-/// The sync configuration every collection scenario shares.
-fn sync_config() -> SyncConfig {
-    SyncConfig {
-        rsync_bin: String::from("rsync"),
-        ssh_bin: String::from("ssh"),
-        ssh_user: String::from("ubuntu"),
-        remote_path: String::from("/remote"),
-        ssh_batch_mode: true,
-        ssh_strict_host_key_checking: false,
-        ssh_known_hosts_file: String::from("/dev/null"),
-        ssh_identity_file: None,
-        volume_mount_path: String::from("/mriya"),
-        route_build_caches: false,
-        create_cache_directories: false,
-    }
-}
-
-/// Loopback networking shared by every collection scenario.
-fn networking() -> InstanceNetworking {
-    InstanceNetworking {
-        public_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
-        ssh_port: 22,
-    }
-}
-
-/// A complete scenario fixture.
-struct Scenario {
-    request: CollectionRequest,
-    runner: FsRunner,
-    syncer: Syncer<FsRunner>,
-    networking: InstanceNetworking,
-    destination: Utf8PathBuf,
-    _temp: TempDir,
-}
-
-/// Builds a scenario whose destination sits inside a fresh temporary dir.
-fn scenario(paths: &[&str]) -> Scenario { scenario_with_leaf(paths, "artefacts") }
-
-/// Builds a scenario whose destination leaf name is `leaf`.
-fn scenario_with_leaf(paths: &[&str], leaf: &str) -> Scenario {
-    let temp = TempDir::new().expect("temp dir");
-    let destination = Utf8PathBuf::from_path_buf(temp.path().to_path_buf())
-        .expect("UTF-8 path")
-        .join(leaf);
-    let parsed = paths
-        .iter()
-        .map(|raw| CollectPath::parse(raw).expect("valid path"))
-        .collect::<Vec<_>>();
-    let request = CollectionRequest::new(parsed, &destination).expect("destination prepares");
-    let runner = FsRunner::new("/remote").expect("double creates");
-    let syncer = Syncer::new(sync_config(), runner.clone()).expect("config validates");
-    Scenario {
-        request,
-        runner,
-        syncer,
-        networking: networking(),
-        destination,
-        _temp: temp,
-    }
-}
-
-impl Scenario {
-    /// Runs the collector with a zero-delay policy of `attempts`.
-    fn collect(&self, attempts: u32) -> mriya::collect::CollectionReport {
-        Collector::new(&self.syncer, &self.networking, &self.request)
-            .with_policy(CollectionPolicy {
-                max_attempts: attempts,
-                retry_delay: Duration::ZERO,
-            })
-            .run(&mockable::DefaultEnv)
-    }
-
-    /// Reads a file below the destination.
-    fn read_destination(&self, relative: &str) -> Vec<u8> {
-        let dir = Dir::open_ambient_dir(&self.destination, ambient_authority())
-            .expect("destination opens");
-        dir.read(relative).expect("file reads")
-    }
-}
-
-/// Returns the lowercase hex SHA-256 of `bytes`.
-fn sha256_hex(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+use super::fixture::{scenario, scenario_with_leaf, sha256_hex};
 
 #[test]
 fn a_binary_file_with_every_byte_value_arrives_intact_and_verifies() {
-    let scenario = scenario(&["results"]);
+    let scenario = scenario(&["results"]).expect("scenario builds");
     let content: Vec<u8> = (0..=255_u8).collect();
     scenario
         .runner
@@ -130,7 +26,9 @@ fn a_binary_file_with_every_byte_value_arrives_intact_and_verifies() {
     let verification = path.verification.as_ref().expect("verification");
     assert_eq!(verification.status, VerificationStatus::Verified);
     assert_eq!(
-        scenario.read_destination("results/data.bin"),
+        scenario
+            .read_destination("results/data.bin")
+            .expect("file reads"),
         content,
         "binary bytes must arrive unchanged"
     );
@@ -142,7 +40,7 @@ fn a_binary_file_with_every_byte_value_arrives_intact_and_verifies() {
 
 #[test]
 fn a_file_larger_than_the_hash_buffer_arrives_intact_and_verifies() {
-    let scenario = scenario(&["results"]);
+    let scenario = scenario(&["results"]).expect("scenario builds");
     let content: Vec<u8> = (0..(HASH_BUFFER_BYTES + 7_000))
         .map(|index| u8::try_from(index.rem_euclid(253)).unwrap_or(0))
         .collect();
@@ -155,12 +53,17 @@ fn a_file_larger_than_the_hash_buffer_arrives_intact_and_verifies() {
 
     let path = report.paths.first().expect("one path");
     assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
-    assert_eq!(scenario.read_destination("results/large.bin"), content);
+    assert_eq!(
+        scenario
+            .read_destination("results/large.bin")
+            .expect("file reads"),
+        content
+    );
 }
 
 #[test]
 fn difficult_file_names_arrive_intact_and_verify() {
-    let scenario = scenario(&["results"]);
+    let scenario = scenario(&["results"]).expect("scenario builds");
     let names = [
         "with space.txt",
         "with'quote.txt",
@@ -191,7 +94,9 @@ fn difficult_file_names_arrive_intact_and_verify() {
     assert_eq!(verification.files.len(), names.len());
     for name in names {
         assert_eq!(
-            scenario.read_destination(&format!("results/{name}")),
+            scenario
+                .read_destination(&format!("results/{name}"))
+                .expect("file reads"),
             name.as_bytes(),
             "file `{name}` must arrive intact"
         );
@@ -204,7 +109,7 @@ fn difficult_file_names_arrive_intact_and_verify() {
 fn a_modified_file_is_reported_as_a_mismatch(#[case] relative: &str, #[case] content: &[u8]) {
     // The guest digest is taken before the transfer; corrupting during the
     // transfer models a byte changing between the two steps.
-    let scenario = scenario(&["results"]);
+    let scenario = scenario(&["results"]).expect("scenario builds");
     scenario
         .runner
         .write_file(relative, content)
@@ -229,7 +134,7 @@ fn a_modified_file_is_reported_as_a_mismatch(#[case] relative: &str, #[case] con
 
 #[test]
 fn a_missing_remote_path_fails_after_the_attempt_budget() {
-    let scenario = scenario(&["results"]);
+    let scenario = scenario(&["results"]).expect("scenario builds");
 
     let report = scenario.collect(2);
 
@@ -248,7 +153,7 @@ fn a_missing_remote_path_fails_after_the_attempt_budget() {
 
 #[test]
 fn a_failed_digest_command_leaves_verification_unavailable_but_transfers_the_files() {
-    let scenario = scenario(&["results"]);
+    let scenario = scenario(&["results"]).expect("scenario builds");
     scenario
         .runner
         .write_file("results/data.bin", b"still copied")
@@ -269,7 +174,9 @@ fn a_failed_digest_command_leaves_verification_unavailable_but_transfers_the_fil
         path.last_error
     );
     assert_eq!(
-        scenario.read_destination("results/data.bin"),
+        scenario
+            .read_destination("results/data.bin")
+            .expect("file reads"),
         b"still copied"
     );
     assert_eq!(
@@ -281,7 +188,7 @@ fn a_failed_digest_command_leaves_verification_unavailable_but_transfers_the_fil
 
 #[test]
 fn a_transient_transfer_failure_recovers_on_retry() {
-    let scenario = scenario(&["results"]);
+    let scenario = scenario(&["results"]).expect("scenario builds");
     scenario
         .runner
         .write_file("results/data.bin", b"retry me")
@@ -293,12 +200,17 @@ fn a_transient_transfer_failure_recovers_on_retry() {
     let path = report.paths.first().expect("one path");
     assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
     assert_eq!(path.attempts, 2);
-    assert_eq!(scenario.read_destination("results/data.bin"), b"retry me");
+    assert_eq!(
+        scenario
+            .read_destination("results/data.bin")
+            .expect("file reads"),
+        b"retry me"
+    );
 }
 
 #[test]
 fn two_declared_paths_are_collected_independently() {
-    let scenario = scenario(&["results", "logs"]);
+    let scenario = scenario(&["results", "logs"]).expect("scenario builds");
     scenario
         .runner
         .write_file("results/a.bin", b"a")
@@ -314,13 +226,21 @@ fn two_declared_paths_are_collected_independently() {
     for path in &report.paths {
         assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
     }
-    assert_eq!(scenario.read_destination("results/a.bin"), b"a");
-    assert_eq!(scenario.read_destination("logs/b.txt"), b"b");
+    assert_eq!(
+        scenario
+            .read_destination("results/a.bin")
+            .expect("file reads"),
+        b"a"
+    );
+    assert_eq!(
+        scenario.read_destination("logs/b.txt").expect("file reads"),
+        b"b"
+    );
 }
 
 #[test]
 fn a_destination_path_containing_a_colon_stays_local() {
-    let scenario = scenario_with_leaf(&["results"], "run:one");
+    let scenario = scenario_with_leaf(&["results"], "run:one").expect("scenario builds");
     assert!(
         scenario.request.destination().as_str().ends_with("run:one"),
         "the colon must survive canonicalization: {}",
@@ -335,12 +255,17 @@ fn a_destination_path_containing_a_colon_stays_local() {
 
     let path = report.paths.first().expect("one path");
     assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
-    assert_eq!(scenario.read_destination("results/a.txt"), b"colon");
+    assert_eq!(
+        scenario
+            .read_destination("results/a.txt")
+            .expect("file reads"),
+        b"colon"
+    );
 }
 
 #[test]
 fn a_bracketed_name_is_transferred_literally() {
-    let scenario = scenario(&["results[1]"]);
+    let scenario = scenario(&["results[1]"]).expect("scenario builds");
     scenario
         .runner
         .write_file("results[1]/a.txt", b"literal")
@@ -354,12 +279,17 @@ fn a_bracketed_name_is_transferred_literally() {
 
     let path = report.paths.first().expect("one path");
     assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
-    assert_eq!(scenario.read_destination("results[1]/a.txt"), b"literal");
+    assert_eq!(
+        scenario
+            .read_destination("results[1]/a.txt")
+            .expect("file reads"),
+        b"literal"
+    );
 }
 
 #[test]
 fn a_declared_regular_file_is_transferred_and_verified() {
-    let scenario = scenario(&["report.json"]);
+    let scenario = scenario(&["report.json"]).expect("scenario builds");
     scenario
         .runner
         .write_file("report.json", b"{\"ok\":true}")
@@ -371,12 +301,17 @@ fn a_declared_regular_file_is_transferred_and_verified() {
     assert_eq!(path.status, CollectStatus::Collected, "{path:?}");
     let verification = path.verification.as_ref().expect("verification");
     assert_eq!(verification.status, VerificationStatus::Verified);
-    assert_eq!(scenario.read_destination("report.json"), b"{\"ok\":true}");
+    assert_eq!(
+        scenario
+            .read_destination("report.json")
+            .expect("file reads"),
+        b"{\"ok\":true}"
+    );
 }
 
 #[test]
 fn the_guest_digest_directory_is_removed_after_collection() {
-    let scenario = scenario(&["results"]);
+    let scenario = scenario(&["results"]).expect("scenario builds");
     scenario
         .runner
         .write_file("results/a.txt", b"cleanup")

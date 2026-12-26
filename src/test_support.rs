@@ -119,6 +119,9 @@ impl ScriptedRunner {
     ///
     /// # Parameters
     /// - `stdout`: retained tail of the stream, not the discarded prefix.
+    ///
+    /// # Returns
+    /// `()` after the response is queued.
     pub fn push_truncated_stdout(&self, stdout: impl Into<String>) {
         self.responses
             .borrow_mut()
@@ -135,6 +138,9 @@ impl ScriptedRunner {
     ///
     /// # Parameters
     /// - `stderr`: retained tail of the stream, not the discarded prefix.
+    ///
+    /// # Returns
+    /// `()` after the response is queued.
     pub fn push_truncated_stderr(&self, stderr: impl Into<String>) {
         self.responses
             .borrow_mut()
