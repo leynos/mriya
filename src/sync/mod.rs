@@ -22,7 +22,7 @@ pub use camino::Utf8PathBuf;
 pub use config::{
     DEFAULT_REMOTE_PATH,
     DEFAULT_VOLUME_MOUNT_PATH,
-    SshAccessMode,
+    SshAccessSetting,
     SyncConfig,
     SyncConfigLoadError,
     SyncError,
@@ -124,14 +124,18 @@ impl<R: CommandRunner> Syncer<R> {
     ///
     /// The orchestrators read it to decide whether the pre-allocation project-key
     /// gate applies. For example, a syncer built from the default configuration
-    /// reports [`SshAccessMode::ProjectKey`], while one configured with
-    /// `MRIYA_SYNC_SSH_ACCESS=ephemeral` reports [`SshAccessMode::Ephemeral`].
+    /// reports [`crate::ssh_access::SshAccessMode::ProjectKey`], while one
+    /// configured with `MRIYA_SYNC_SSH_ACCESS=ephemeral` reports
+    /// [`crate::ssh_access::SshAccessMode::Ephemeral`].
     ///
     /// # Returns
-    /// The configured [`SshAccessMode`], which also selects whether SSH and
+    /// The configured [`crate::ssh_access::SshAccessMode`], which also selects
+    /// whether SSH and
     /// rsync ignore OpenSSH configuration for ephemeral identity isolation.
     #[must_use]
-    pub const fn ssh_access(&self) -> SshAccessMode { self.config.ssh_access }
+    pub const fn ssh_access(&self) -> crate::ssh_access::SshAccessMode {
+        self.config.ssh_access.mode()
+    }
 
     /// Runs git-aware rsync from `source` to the chosen destination.
     ///

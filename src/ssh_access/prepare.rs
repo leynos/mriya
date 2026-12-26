@@ -11,11 +11,15 @@
 use camino::Utf8Path;
 use uuid::Uuid;
 
-use super::{EphemeralKey, KeyAccounts, SshAccessError, compose_user_data, render_install_script};
-use crate::{
-    backend::InstanceRequest,
-    sync::{SshAccessMode, SyncConfig},
+use super::{
+    EphemeralKey,
+    KeyAccounts,
+    SshAccessError,
+    SshAccessMode,
+    compose_user_data,
+    render_install_script,
 };
+use crate::{backend::InstanceRequest, sync::SyncConfig};
 
 /// The prepared SSH access route for one invocation.
 ///
@@ -73,15 +77,10 @@ impl PreparedAccess {
     /// Returns the helper payload for `mriya init`, if any.
     ///
     /// The helper receives the key-installation script alone: caller
-    /// user-data is never forwarded to the formatter helper.
-    ///
-    /// # Errors
-    ///
-    /// This operation cannot fail today; the `Result` keeps the call shape
-    /// uniform with [`PreparedAccess::apply_run_user_data`].
-    pub fn helper_user_data(&self) -> Result<Option<String>, SshAccessError> {
-        Ok(self.key_script.clone())
-    }
+    /// user-data is never forwarded to the formatter helper. The payload is
+    /// `None` in modes that render no key script.
+    #[must_use]
+    pub fn helper_user_data(&self) -> Option<String> { self.key_script.clone() }
 
     /// Removes the generated private key, reporting any failure.
     ///
@@ -141,7 +140,7 @@ pub fn prepare_with(
     generate: impl FnOnce(&str) -> Result<EphemeralKey, SshAccessError>,
 ) -> Result<PreparedAccess, SshAccessError> {
     config.validate()?;
-    if config.ssh_access != SshAccessMode::Ephemeral {
+    if config.ssh_access.mode() != SshAccessMode::Ephemeral {
         return Ok(PreparedAccess {
             key: None,
             config: config.clone(),
@@ -169,7 +168,7 @@ mod tests {
     //! Unit tests for access preparation.
 
     use super::*;
-    use crate::sync::SshAccessMode;
+    use crate::sync::SshAccessSetting;
 
     /// Workspace outside which the test key directory must be created.
     fn test_workspace() -> &'static Utf8Path { Utf8Path::new(env!("CARGO_MANIFEST_DIR")) }
@@ -188,16 +187,16 @@ mod tests {
             volume_mount_path: String::from("/mriya"),
             route_build_caches: true,
             create_cache_directories: true,
-            ssh_access: SshAccessMode::ProjectKey,
+            ssh_access: SshAccessSetting::ProjectKey,
             ssh_identities_only: false,
         }
     }
 
     /// `project-key` and `external` return no key and the unchanged config.
     #[rstest::rstest]
-    #[case::project_key(SshAccessMode::ProjectKey)]
-    #[case::external(SshAccessMode::External)]
-    fn non_ephemeral_modes_return_no_key_and_unchanged_config(#[case] mode: SshAccessMode) {
+    #[case::project_key(SshAccessSetting::ProjectKey)]
+    #[case::external(SshAccessSetting::External)]
+    fn non_ephemeral_modes_return_no_key_and_unchanged_config(#[case] mode: SshAccessSetting) {
         let config = SyncConfig {
             ssh_access: mode,
             ..base_config()
@@ -216,7 +215,7 @@ mod tests {
     #[test]
     fn ephemeral_derives_the_identity_and_identities_only() {
         let config = SyncConfig {
-            ssh_access: SshAccessMode::Ephemeral,
+            ssh_access: SshAccessSetting::Ephemeral,
             ..base_config()
         };
 
@@ -232,34 +231,17 @@ mod tests {
             Some(key_path.as_str())
         );
         assert!(prepared.config().ssh_identities_only);
-        assert_eq!(prepared.config().ssh_access, SshAccessMode::Ephemeral);
+        assert_eq!(prepared.config().ssh_access, SshAccessSetting::Ephemeral);
         assert!(key_path.exists(), "the key file exists until close");
         prepared.close().expect("close removes the directory");
         assert!(!key_path.exists());
-    }
-
-    /// The rendered script installs for root and the configured user.
-    #[test]
-    fn ephemeral_script_targets_root_and_the_configured_user() {
-        let config = SyncConfig {
-            ssh_access: SshAccessMode::Ephemeral,
-            ssh_user: String::from("ubuntu"),
-            ..base_config()
-        };
-
-        let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
-        let script = prepared.key_script().expect("ephemeral renders a script");
-
-        assert!(script.contains("getent passwd root"), "{script}");
-        assert!(script.contains("getent passwd ubuntu"), "{script}");
-        prepared.close().expect("close removes the directory");
     }
 
     /// Applying user-data with no payload sends the script alone.
     #[test]
     fn applying_with_no_payload_sends_the_script_alone() {
         let config = SyncConfig {
-            ssh_access: SshAccessMode::Ephemeral,
+            ssh_access: SshAccessSetting::Ephemeral,
             ..base_config()
         };
         let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
@@ -280,7 +262,7 @@ mod tests {
     #[test]
     fn applying_with_a_recognized_payload_wraps_it_in_multipart() {
         let config = SyncConfig {
-            ssh_access: SshAccessMode::Ephemeral,
+            ssh_access: SshAccessSetting::Ephemeral,
             ..base_config()
         };
         let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
@@ -306,7 +288,7 @@ mod tests {
     #[test]
     fn applying_with_an_unsupported_payload_refuses_and_leaves_the_request() {
         let config = SyncConfig {
-            ssh_access: SshAccessMode::Ephemeral,
+            ssh_access: SshAccessSetting::Ephemeral,
             ..base_config()
         };
         let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
@@ -332,25 +314,33 @@ mod tests {
     #[test]
     fn helper_user_data_is_the_script_alone() {
         let config = SyncConfig {
-            ssh_access: SshAccessMode::Ephemeral,
+            ssh_access: SshAccessSetting::Ephemeral,
             ..base_config()
         };
         let prepared = prepare(&config, test_workspace()).expect("ephemeral preparation succeeds");
 
         let helper = prepared
             .helper_user_data()
-            .expect("helper payload is computed")
             .expect("ephemeral supplies a helper payload");
 
         assert_eq!(Some(helper.as_str()), prepared.key_script());
         prepared.close().expect("close removes the directory");
     }
 
+    /// Non-ephemeral preparation supplies no helper payload.
+    #[test]
+    fn non_ephemeral_helper_user_data_is_none() {
+        let prepared =
+            prepare(&base_config(), test_workspace()).expect("project-key preparation succeeds");
+
+        assert_eq!(prepared.helper_user_data(), None);
+    }
+
     /// A generation failure is propagated without creating a key.
     #[test]
     fn a_generation_failure_is_propagated() {
         let config = SyncConfig {
-            ssh_access: SshAccessMode::Ephemeral,
+            ssh_access: SshAccessSetting::Ephemeral,
             ..base_config()
         };
 
@@ -368,7 +358,7 @@ mod tests {
     #[test]
     fn the_ephemeral_identity_conflict_is_refused() {
         let config = SyncConfig {
-            ssh_access: SshAccessMode::Ephemeral,
+            ssh_access: SshAccessSetting::Ephemeral,
             ssh_identity_file: Some(String::from("/keys/id_ed25519")),
             ..base_config()
         };

@@ -10,9 +10,12 @@ use rstest::rstest;
 use super::{
     backend_fixture,
     http_stub::Reply,
-    iam_keys::{KeyState, key_page, status, unknown_reason},
+    iam_keys::{KeyState, key_page, status, unknown_parts},
 };
-use crate::{backend::ProjectKeyStatus, scaleway::ScalewayBackend};
+use crate::{
+    backend::{ProjectKeyStatus, ProjectKeyUnknownCause},
+    scaleway::ScalewayBackend,
+};
 
 /// An enabled key on a page that exceeds `total_count` is inconsistent and
 /// must be `Unknown`, never `Present`.
@@ -24,11 +27,12 @@ async fn an_enabled_key_with_total_count_zero_is_unknown(
     let (status, requests) =
         status(backend_fixture, vec![key_page(KeyState::Enabled, 1, 0)]).await?;
 
-    let reason = unknown_reason(
+    let (cause, detail) = unknown_parts(
         status,
         "one enabled key with total_count 0 must be Unknown, not Present",
     )?;
-    assert!(reason.contains("across pages"), "{reason}");
+    assert_eq!(cause, ProjectKeyUnknownCause::Inconsistent);
+    assert!(detail.contains("across pages"), "{detail}");
     assert_eq!(
         requests.len(),
         1,
@@ -45,11 +49,12 @@ async fn an_enabled_key_exceeding_total_count_is_unknown(
 ) -> Result<()> {
     let (status, _) = status(backend_fixture, vec![key_page(KeyState::Enabled, 2, 1)]).await?;
 
-    let reason = unknown_reason(
+    let (cause, detail) = unknown_parts(
         status,
         "two entries with total_count 1 must be Unknown, not Present",
     )?;
-    assert!(reason.contains("across pages"), "{reason}");
+    assert_eq!(cause, ProjectKeyUnknownCause::Inconsistent);
+    assert!(detail.contains("across pages"), "{detail}");
     Ok(())
 }
 
@@ -66,11 +71,12 @@ async fn a_json_error_object_lacking_listing_fields_is_unknown(
     );
     let (status, _) = status(backend_fixture, vec![error_body]).await?;
 
-    let reason = unknown_reason(
+    let (cause, detail) = unknown_parts(
         status,
         "a JSON error object without listing fields must be Unknown",
     )?;
-    assert!(reason.contains("not an SSH-key listing"), "{reason}");
+    assert_eq!(cause, ProjectKeyUnknownCause::Undecodable);
+    assert!(detail.contains("not an SSH-key listing"), "{detail}");
     Ok(())
 }
 
@@ -80,8 +86,9 @@ async fn a_json_error_object_lacking_listing_fields_is_unknown(
 async fn an_empty_json_object_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
     let (status, _) = status(backend_fixture, vec![Reply::new(200, "{}")]).await?;
 
-    let reason = unknown_reason(status, "an empty JSON object must be Unknown")?;
-    assert!(reason.contains("not an SSH-key listing"), "{reason}");
+    let (cause, detail) = unknown_parts(status, "an empty JSON object must be Unknown")?;
+    assert_eq!(cause, ProjectKeyUnknownCause::Undecodable);
+    assert!(detail.contains("not an SSH-key listing"), "{detail}");
     Ok(())
 }
 
@@ -116,10 +123,71 @@ async fn a_listing_omitting_ssh_keys_with_a_nonzero_total_is_unknown(
     )
     .await?;
 
-    let reason = unknown_reason(
+    let (cause, detail) = unknown_parts(
         status,
         "an omitted ssh_keys page with a non-zero total must be Unknown",
     )?;
-    assert!(reason.contains("empty page"), "{reason}");
+    assert_eq!(cause, ProjectKeyUnknownCause::Inconsistent);
+    assert!(detail.contains("empty page"), "{detail}");
+    Ok(())
+}
+
+/// An enabled key on a short page before `total_count` is inconsistent and
+/// must be `Unknown`, never `Present`.
+#[rstest]
+#[tokio::test]
+async fn an_enabled_key_on_a_short_page_is_unknown(backend_fixture: ScalewayBackend) -> Result<()> {
+    let (status, requests) =
+        status(backend_fixture, vec![key_page(KeyState::Enabled, 1, 5)]).await?;
+
+    let (cause, detail) = unknown_parts(
+        status,
+        "an enabled key on a short page must be Unknown, not Present",
+    )?;
+    assert_eq!(cause, ProjectKeyUnknownCause::Inconsistent);
+    assert!(detail.contains("short page"), "{detail}");
+    assert_eq!(requests.len(), 1, "the short page is detected on page 1");
+    Ok(())
+}
+
+/// An enabled key on the first page does not hide an inconsistent later page;
+/// the later page is still checked and its contradiction is `Unknown`.
+#[rstest]
+#[tokio::test]
+async fn an_enabled_key_does_not_skip_later_page_checks(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let first = key_page(KeyState::Enabled, 100, 150);
+    let second = key_page(KeyState::Disabled, 10, 150);
+    let (status, requests) = status(backend_fixture, vec![first, second]).await?;
+
+    let (cause, detail) = unknown_parts(
+        status,
+        "a short later page after an enabled key must be Unknown, not Present",
+    )?;
+    assert_eq!(cause, ProjectKeyUnknownCause::Inconsistent);
+    assert!(detail.contains("short page"), "{detail}");
+    assert_eq!(requests.len(), 2, "the later page must still be requested");
+    Ok(())
+}
+
+/// A later page whose total changes is rejected even when the first page held
+/// an enabled key.
+#[rstest]
+#[tokio::test]
+async fn a_changed_total_after_an_enabled_key_is_unknown(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let first = key_page(KeyState::Enabled, 100, 101);
+    let second = key_page(KeyState::Disabled, 1, 100);
+    let (status, requests) = status(backend_fixture, vec![first, second]).await?;
+
+    let (cause, detail) = unknown_parts(
+        status,
+        "a changed total after an enabled key must be Unknown, not Present",
+    )?;
+    assert_eq!(cause, ProjectKeyUnknownCause::Inconsistent);
+    assert!(detail.contains("changed total_count"), "{detail}");
+    assert_eq!(requests.len(), 2, "both pages must be requested");
     Ok(())
 }

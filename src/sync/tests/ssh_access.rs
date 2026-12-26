@@ -3,7 +3,7 @@
 use rstest::rstest;
 
 use super::{
-    super::{SshAccessMode, Syncer},
+    super::{SshAccessSetting, Syncer},
     fixtures::base_config,
 };
 use crate::{
@@ -19,7 +19,7 @@ fn ephemeral_syncer(
     let cfg = SyncConfig {
         ssh_identity_file: identity_file.map(str::to_owned),
         ssh_identities_only: true,
-        ssh_access: SshAccessMode::Ephemeral,
+        ssh_access: SshAccessSetting::Ephemeral,
         ..base_config
     };
     Syncer::from_prepared(cfg, ScriptedRunner::new()).expect("prepared config")
@@ -103,11 +103,11 @@ fn ephemeral_remote_shell_ignores_openssh_configuration(base_config: SyncConfig)
 
 /// Non-ephemeral modes keep their existing argument list, with no `-F`.
 #[rstest]
-#[case::project_key(SshAccessMode::ProjectKey)]
-#[case::external(SshAccessMode::External)]
+#[case::project_key(SshAccessSetting::ProjectKey)]
+#[case::external(SshAccessSetting::External)]
 fn non_ephemeral_modes_keep_openssh_configuration(
     base_config: SyncConfig,
-    #[case] mode: SshAccessMode,
+    #[case] mode: SshAccessSetting,
 ) {
     let cfg = SyncConfig {
         ssh_access: mode,

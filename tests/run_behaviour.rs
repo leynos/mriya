@@ -2,6 +2,8 @@
 
 #[path = "common/operand_source.rs"]
 mod operand_source;
+#[path = "common/run_access_support.rs"]
+mod run_access_support;
 #[path = "common/ssh_access_support.rs"]
 mod ssh_access_support;
 #[path = "common/sync_config.rs"]

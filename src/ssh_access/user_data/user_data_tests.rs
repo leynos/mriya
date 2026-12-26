@@ -73,7 +73,12 @@ fn the_key_part_is_first_and_sorts_first() {
 fn a_mime_payload_is_refused_with_guidance(#[case] payload: &str) {
     let error = compose_user_data(SCRIPT, Some(payload)).expect_err("MIME must be refused");
 
-    let message = error.to_string();
+    let SshAccessError::UserDataComposition { cause, detail } = &error else {
+        panic!("a MIME payload must be a composition error: {error:?}");
+    };
+    assert_eq!(*cause, UserDataCompositionCause::AlreadyMime);
+    assert!(detail.contains("already a MIME document"), "{detail}");
+    let message = crate::presentation::ssh_access::render_ssh_access_error(&error);
     assert!(
         message.contains("install the key-installation script as its first part"),
         "the error must tell the operator how to manage the MIME document: {message}"
@@ -94,10 +99,14 @@ fn an_unrecognized_payload_is_refused() {
     let error = compose_user_data(SCRIPT, Some("just some text\n"))
         .expect_err("unrecognized payload must be refused");
 
-    let message = error.to_string();
-    assert!(message.contains("#cloud-config"), "{message}");
-    assert!(message.contains("#cloud-boothook"), "{message}");
-    assert!(message.contains("#include"), "{message}");
+    let SshAccessError::UserDataComposition { cause, detail } = &error else {
+        panic!("an unrecognized payload must be a composition error: {error:?}");
+    };
+    assert_eq!(*cause, UserDataCompositionCause::UnrecognizedHeader);
+    assert!(detail.contains("#cloud-config"), "{detail}");
+    assert!(detail.contains("#cloud-boothook"), "{detail}");
+    assert!(detail.contains("#include"), "{detail}");
+    let message = crate::presentation::ssh_access::render_ssh_access_error(&error);
     assert!(
         message.contains("MRIYA_SYNC_SSH_ACCESS=external"),
         "{message}"
@@ -116,11 +125,16 @@ fn a_cloud_config_archive_has_its_own_refusal() {
         error.is_err(),
         "a cloud-config archive must not be composed as text/cloud-config"
     );
-    let message = error.expect_err("the archive is refused").to_string();
+    let refusal = error.expect_err("the archive is refused");
+    let SshAccessError::UserDataComposition { cause, detail } = &refusal else {
+        panic!("the archive must be a composition error: {refusal:?}");
+    };
+    assert_eq!(*cause, UserDataCompositionCause::UnsupportedArchive);
     assert!(
-        message.contains("unsupported `#cloud-config-archive` header"),
-        "{message}"
+        detail.contains("unsupported `#cloud-config-archive` header"),
+        "{detail}"
     );
+    let message = crate::presentation::ssh_access::render_ssh_access_error(&refusal);
     assert!(
         message.contains("MRIYA_SYNC_SSH_ACCESS=external"),
         "{message}"
@@ -134,10 +148,13 @@ fn a_cloud_config_prefix_variant_is_refused() {
     let error = compose_user_data(SCRIPT, Some(payload))
         .expect_err("a cloud-config variant must not be treated as cloud-config");
 
-    let message = error.to_string();
+    let SshAccessError::UserDataComposition { cause, detail } = &error else {
+        panic!("the variant must be a composition error: {error:?}");
+    };
+    assert_eq!(*cause, UserDataCompositionCause::UnrecognizedHeader);
     assert!(
-        message.contains("does not start with a supported cloud-init header"),
-        "{message}"
+        detail.contains("does not start with a supported cloud-init header"),
+        "{detail}"
     );
 }
 
@@ -148,11 +165,13 @@ fn a_header_must_end_at_the_first_line() {
     let error =
         compose_user_data(SCRIPT, Some(payload)).expect_err("the variant header is refused");
 
+    let SshAccessError::UserDataComposition { cause, detail } = &error else {
+        panic!("the variant must be a composition error: {error:?}");
+    };
+    assert_eq!(*cause, UserDataCompositionCause::UnrecognizedHeader);
     assert!(
-        error
-            .to_string()
-            .contains("does not start with a supported cloud-init header"),
-        "{error}"
+        detail.contains("does not start with a supported cloud-init header"),
+        "{detail}"
     );
 }
 

@@ -44,7 +44,7 @@ use crate::{
     },
     janitor::{DEFAULT_SCW_BIN, Janitor, JanitorConfig},
     scaleway::ScalewayBackend,
-    sync::{DeadlineCommandRunner, SshAccessMode, SyncConfig},
+    sync::{DeadlineCommandRunner, SshAccessSetting, SyncConfig},
 };
 
 /// An error the driver reports as a message, because the campaign stops anyway.
@@ -113,7 +113,7 @@ impl ScalewayDriver {
     /// the mode with an actionable message rather than silently benchmarking a
     /// different route.
     pub(super) fn ensure_supported_access(&self) -> DriverResult<()> {
-        if self.sync_config.ssh_access == SshAccessMode::Ephemeral {
+        if self.sync_config.ssh_access == SshAccessSetting::Ephemeral {
             return Err(String::from(
                 "ssh_access = ephemeral is not supported for benchmark campaigns; \
                  set MRIYA_SYNC_SSH_ACCESS=project-key or external",

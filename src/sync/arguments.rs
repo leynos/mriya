@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use camino::Utf8Path;
 use mockable::Env;
 
-use super::{SshAccessMode, SyncDestination, SyncError, Syncer, util};
+use super::{SshAccessSetting, SyncDestination, SyncError, Syncer, util};
 use crate::{
     backend::InstanceNetworking,
     sync::{CommandRunner, expand_tilde_with_home, home_from_env, remote_command},
@@ -108,7 +108,7 @@ impl<R: CommandRunner> Syncer<R> {
     ) -> Result<Vec<OsString>, SyncError> {
         let mut args = vec![OsString::from("-p"), OsString::from(port.to_string())];
 
-        let is_ephemeral = self.config.ssh_access == SshAccessMode::Ephemeral;
+        let is_ephemeral = self.config.ssh_access == SshAccessSetting::Ephemeral;
 
         if let Some(ref identity_file) = self.config.ssh_identity_file {
             let home =

@@ -43,6 +43,7 @@ pub use backend::{
     InstanceRequest,
     InstanceRequestBuilder,
     ProjectKeyStatus,
+    ProjectKeyUnknownCause,
 };
 pub use boot_volume::{
     BootVolumeAllocation,
@@ -117,7 +118,14 @@ pub use scaleway::{
     ScalewayBackendError,
     UnreadableCreateResponseDetails,
 };
-pub use ssh_access::{EphemeralKey, KeyAccounts, PreparedAccess, SshAccessError, SshAccessRefusal};
+pub use ssh_access::{
+    EphemeralKey,
+    KeyAccounts,
+    PreparedAccess,
+    SshAccessError,
+    SshAccessMode,
+    SshAccessRefusal,
+};
 pub use sync::{
     CommandOutput,
     DEFAULT_REMOTE_PATH,
@@ -125,7 +133,6 @@ pub use sync::{
     DEFAULT_SSH_READINESS_TIMEOUT,
     ProcessCommandRunner,
     RemoteCommandOutput,
-    SshAccessMode,
     SshReadinessError,
     SshReadinessPolicy,
     SshReadinessTimeout,

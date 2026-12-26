@@ -7,36 +7,42 @@
 
 use std::io::Write;
 
-use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
-use mriya::{
-    ssh_access::{self, PreparedAccess},
-    sync::SyncConfig,
-};
+use mriya::ssh_access::{self, AccessContext, PreparedAccess};
 
 use crate::CliError;
 
-/// Checks the configured SSH access route before any billable operation.
+/// Prepares an ephemeral SSH route and attaches its key script to a run
+/// request.
 ///
-/// Preparation runs first so an invalid combination such as `ssh_access =
-/// ephemeral` with `ssh_identity_file` is reported as the configuration
-/// conflict. The ephemeral key directory is created outside `workspace`, the
-/// synchronized source tree, so rsync cannot copy the private key. A
-/// configured identity file is then checked for readability through `env`,
-/// expanding a leading `~/` exactly as SSH and rsync do.
+/// This is the production `mriya run` sequence: preparation, identity check,
+/// and composition land on the request before the syncer or backend is used.
 ///
 /// # Errors
 ///
-/// Returns [`CliError::SshAccess`] when preparation fails, the configuration
-/// is invalid, or the identity file is missing or unreadable.
-pub(crate) fn prepare_access(
-    config: &SyncConfig,
-    env: &(impl Env + ?Sized),
-    workspace: &Utf8Path,
+/// Returns [`CliError::SshAccess`] when preparation, identity checking, or
+/// user-data composition fails.
+pub(crate) fn prepare_run_request(
+    context: AccessContext<'_, impl Env>,
+    request: &mut mriya::InstanceRequest,
 ) -> Result<PreparedAccess, CliError> {
-    let prepared = ssh_access::prepare(config, workspace).map_err(CliError::SshAccess)?;
-    ssh_access::check_identity_file(config, env).map_err(CliError::SshAccess)?;
-    Ok(prepared)
+    ssh_access::prepare_run_request(context, request).map_err(CliError::from)
+}
+
+/// Prepares an ephemeral SSH route and attaches the key script as the `init`
+/// helper payload.
+///
+/// The helper receives the key script alone; caller user-data is untouched.
+///
+/// # Errors
+///
+/// Returns [`CliError::SshAccess`] when preparation or identity checking
+/// fails.
+pub(crate) fn prepare_init_request(
+    context: AccessContext<'_, impl Env>,
+    request: &mut mriya::InitRequest,
+) -> Result<PreparedAccess, CliError> {
+    ssh_access::prepare_init_request(context, request).map_err(CliError::from)
 }
 
 /// Removes the ephemeral key after a workflow completes and warns on failure.

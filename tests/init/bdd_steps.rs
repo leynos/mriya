@@ -268,7 +268,7 @@ pub(super) fn execute_init(
         Ok(_) => InitResult::Success,
         Err(err) => InitResult::Failure(InitFailure {
             kind: map_failure_kind(&err),
-            message: err.to_string(),
+            message: mriya::presentation::init::render_init_error(&err),
         }),
     };
 

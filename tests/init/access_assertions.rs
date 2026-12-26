@@ -14,7 +14,7 @@ use super::{
     bdd_steps::StepError,
     test_helpers::{InitContext, InitContextResult, InitFailure, InitResult},
 };
-use crate::ssh_access_support::{FORBIDDEN_REASON, KEY_GENERATION_FAILURE, MISSING_IDENTITY_PATH};
+use crate::ssh_access_support::{FORBIDDEN_DETAIL, KEY_GENERATION_FAILURE, MISSING_IDENTITY_PATH};
 
 /// Borrows the init context from a fixture result.
 fn init_context(init_context_result: &InitContextResult) -> Result<&InitContext, StepError> {
@@ -88,7 +88,8 @@ fn unconfirmed_listing_refusal(init_context_result: &InitContextResult) -> Resul
     assert_exact_failure(
         init_context_result,
         &SshAccessError::Refused(SshAccessRefusal::AccessUnconfirmed {
-            reason: String::from(FORBIDDEN_REASON),
+            cause: mriya::backend::ProjectKeyUnknownCause::Forbidden,
+            detail: String::from(FORBIDDEN_DETAIL),
         }),
     )
 }

@@ -8,8 +8,8 @@
 
 use mriya::{
     ProjectKeyStatus,
-    ssh_access::SshAccessError,
-    sync::{SshAccessMode, Syncer},
+    ssh_access::{SshAccessError, SshAccessMode},
+    sync::Syncer,
 };
 use rstest_bdd_macros::{given, when};
 
@@ -17,7 +17,10 @@ use super::{
     bdd_steps::{StepError, execute_init},
     test_helpers::{InitContext, InitContextResult, InitFailure, InitFailureKind, InitResult},
 };
-use crate::ssh_access_support::{FORBIDDEN_REASON, MISSING_IDENTITY_PATH, prepare_cli_access};
+use crate::{
+    init_access_support::prepare_scenario_init,
+    ssh_access_support::{FORBIDDEN_DETAIL, MISSING_IDENTITY_PATH, ScenarioAccess},
+};
 
 /// Applies `mode` to the scenario's sync configuration.
 fn apply_mode(
@@ -25,7 +28,7 @@ fn apply_mode(
     mode: SshAccessMode,
 ) -> Result<InitContextResult, StepError> {
     let mut init_context = init_context_result?;
-    init_context.sync_config.ssh_access = mode;
+    init_context.sync_config.ssh_access = mode.into();
     if mode == SshAccessMode::Ephemeral {
         init_context.sync_config.ssh_identity_file = None;
     }
@@ -36,7 +39,7 @@ fn apply_mode(
 fn record_access_failure(init_context: &mut InitContext, error: &SshAccessError) {
     init_context.outcome = Some(InitResult::Failure(InitFailure {
         kind: InitFailureKind::SshAccess,
-        message: error.to_string(),
+        message: mriya::presentation::ssh_access::render_ssh_access_error(error),
     }));
 }
 
@@ -48,7 +51,7 @@ pub(super) fn assert_exact_failure(
     let init_context = init_context_result
         .as_ref()
         .map_err(|err| StepError::Assertion(err.to_string()))?;
-    let expected_message = expected.to_string();
+    let expected_message = mriya::presentation::ssh_access::render_ssh_access_error(expected);
     match &init_context.outcome {
         Some(InitResult::Failure(InitFailure { kind, message }))
             if *kind == InitFailureKind::SshAccess && *message == expected_message =>
@@ -85,7 +88,8 @@ fn project_keys_forbidden(
     set_project_key_status(
         init_context_result,
         ProjectKeyStatus::Unknown {
-            reason: String::from(FORBIDDEN_REASON),
+            cause: mriya::backend::ProjectKeyUnknownCause::Forbidden,
+            detail: String::from(FORBIDDEN_DETAIL),
         },
     )
 }
@@ -143,28 +147,21 @@ fn caller_user_data(
 fn prepare_helper_request(
     init_context: &mut InitContext,
 ) -> Option<mriya::ssh_access::PreparedAccess> {
-    let prepared = match prepare_cli_access(
-        &init_context.sync_config,
-        &init_context.identity_home,
-        &init_context.workspace,
-        init_context.key_generation_fails,
+    match prepare_scenario_init(
+        ScenarioAccess {
+            config: &init_context.sync_config,
+            home: init_context.identity_home.as_str(),
+            workspace: &init_context.workspace,
+            key_generation_fails: init_context.key_generation_fails,
+        },
+        &mut init_context.request,
     ) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            record_access_failure(init_context, &error);
-            return None;
-        }
-    };
-    init_context.ephemeral_key_path = prepared.key().map(|key| key.private_key_path().to_string());
-    match prepared.helper_user_data() {
-        Ok(helper) => {
-            init_context.request.helper_user_data = helper;
+        Ok(prepared) => {
+            init_context.ephemeral_key_path =
+                prepared.key().map(|key| key.private_key_path().to_string());
             Some(prepared)
         }
         Err(error) => {
-            prepared
-                .close()
-                .expect("prepared access cleanup should succeed");
             record_access_failure(init_context, &error);
             None
         }

@@ -20,46 +20,42 @@ pub const DEFAULT_REMOTE_PATH: &str = "/home/ubuntu/project";
 /// Default mount path for the persistent cache volume.
 pub const DEFAULT_VOLUME_MOUNT_PATH: &str = "/mriya";
 
-/// How Mriya establishes SSH access to a provisioned instance.
+/// Configuration spelling of the SSH access route.
 ///
-/// The mode selects which route Mriya relies on and which pre-allocation check
-/// it runs. It never changes silently: an operator who configured an identity
-/// file keeps that identity in every mode except `ephemeral`, and the
-/// combination of `ephemeral` with an identity file is refused.
+/// The serialized values live here, with the configuration layer, while the
+/// domain vocabulary is [`crate::ssh_access::SshAccessMode`]. Mapping happens
+/// at the configuration boundary so the domain type carries no serde derives.
 ///
 /// # Examples
 ///
 /// ```
-/// use mriya::sync::SshAccessMode;
+/// use mriya::{ssh_access::SshAccessMode, sync::SshAccessSetting};
 ///
-/// assert_eq!(SshAccessMode::default(), SshAccessMode::ProjectKey);
-/// assert_eq!(SshAccessMode::Ephemeral.as_str(), "ephemeral");
+/// assert_eq!(SshAccessSetting::default(), SshAccessSetting::ProjectKey);
+/// assert_eq!(SshAccessSetting::Ephemeral.mode(), SshAccessMode::Ephemeral);
 /// assert_eq!(
-///     serde_json::from_str::<SshAccessMode>("\"project-key\"").expect("valid mode"),
-///     SshAccessMode::ProjectKey
+///     serde_json::from_str::<SshAccessSetting>("\"project-key\"").expect("valid mode"),
+///     SshAccessSetting::ProjectKey
 /// );
 /// ```
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum SshAccessMode {
+pub enum SshAccessSetting {
     /// Authenticate with a project-registered SSH key and the matching local
     /// key or agent.
-    ///
-    /// Mriya lists the project's enabled keys before any billable operation.
     #[default]
     ProjectKey,
-    /// Generate a per-invocation Ed25519 key, install it through cloud-init,
-    /// and delete the private key after teardown.
+    /// Generate a per-invocation Ed25519 key and install it through
+    /// cloud-init.
     Ephemeral,
-    /// The operator installs keys another way, such as a custom image or their
-    /// own user-data. Mriya skips the project-key listing.
+    /// The operator installs keys another way.
     External,
 }
 
-impl SshAccessMode {
-    /// Returns the configuration spelling of the mode.
+impl SshAccessSetting {
+    /// Returns the configuration spelling of the setting.
     ///
-    /// For example, [`SshAccessMode::ProjectKey`] renders as `project-key`.
+    /// For example, [`SshAccessSetting::ProjectKey`] renders as `project-key`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -68,9 +64,36 @@ impl SshAccessMode {
             Self::External => "external",
         }
     }
+
+    /// Returns the domain access mode this setting selects.
+    ///
+    /// For example, `Ephemeral` maps to
+    /// [`crate::ssh_access::SshAccessMode::Ephemeral`].
+    #[must_use]
+    pub const fn mode(self) -> crate::ssh_access::SshAccessMode {
+        match self {
+            Self::ProjectKey => crate::ssh_access::SshAccessMode::ProjectKey,
+            Self::Ephemeral => crate::ssh_access::SshAccessMode::Ephemeral,
+            Self::External => crate::ssh_access::SshAccessMode::External,
+        }
+    }
 }
 
-impl fmt::Display for SshAccessMode {
+impl From<SshAccessSetting> for crate::ssh_access::SshAccessMode {
+    fn from(setting: SshAccessSetting) -> Self { setting.mode() }
+}
+
+impl From<crate::ssh_access::SshAccessMode> for SshAccessSetting {
+    fn from(mode: crate::ssh_access::SshAccessMode) -> Self {
+        match mode {
+            crate::ssh_access::SshAccessMode::ProjectKey => Self::ProjectKey,
+            crate::ssh_access::SshAccessMode::Ephemeral => Self::Ephemeral,
+            crate::ssh_access::SshAccessMode::External => Self::External,
+        }
+    }
+}
+
+impl fmt::Display for SshAccessSetting {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -137,8 +160,8 @@ pub struct SyncConfig {
     /// `project-key` lists the project's enabled keys before allocation,
     /// `ephemeral` generates and installs a per-invocation key, and `external`
     /// skips the listing because the operator installs keys another way.
-    #[ortho_config(skip_cli, default = SshAccessMode::ProjectKey)]
-    pub ssh_access: SshAccessMode,
+    #[ortho_config(skip_cli, default = SshAccessSetting::ProjectKey)]
+    pub ssh_access: SshAccessSetting,
     /// Whether SSH is told to present only the configured identity.
     ///
     /// Mriya sets this for the ephemeral mode so agent keys cannot exhaust
@@ -166,7 +189,7 @@ impl SyncConfig {
     /// combined with `ssh_identity_file`.
     pub fn validate(&self) -> Result<(), SyncError> {
         self.validate_fields()?;
-        if self.ssh_access == SshAccessMode::Ephemeral && self.ssh_identity_file.is_some() {
+        if self.ssh_access == SshAccessSetting::Ephemeral && self.ssh_identity_file.is_some() {
             return Err(SyncError::SshAccessConflict);
         }
         Ok(())

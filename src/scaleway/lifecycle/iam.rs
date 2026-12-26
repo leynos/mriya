@@ -21,7 +21,7 @@ use super::http::{
     join_url,
     read_body,
 };
-use crate::scaleway::ScalewayBackend;
+use crate::{backend::ProjectKeyUnknownCause, scaleway::ScalewayBackend};
 
 /// Path of the IAM SSH-key listing endpoint, below `iam_api_base`.
 const SSH_KEYS_PATH: &str = "/iam/v1alpha1/ssh-keys";
@@ -110,13 +110,24 @@ pub(in crate::scaleway) enum SshKeyListError {
 }
 
 impl SshKeyListError {
-    /// Returns a concise reason suitable for a [`crate::backend::ProjectKeyStatus::Unknown`].
-    pub(in crate::scaleway) fn reason(&self) -> String {
+    /// Returns the domain cause the gate acts on.
+    ///
+    /// The remediation for a forbidden listing belongs to the presentation
+    /// layer, so the adapter reports only the cause and the provider detail.
+    pub(in crate::scaleway) const fn cause(&self) -> ProjectKeyUnknownCause {
         match self {
-            Self::Forbidden { status, message } => format!(
-                "the API key cannot list project SSH keys (HTTP {status}: {message}); grant the \
-                 SSHKeysReadOnly permission set"
-            ),
+            Self::Forbidden { .. } => ProjectKeyUnknownCause::Forbidden,
+            Self::Unavailable { .. } => ProjectKeyUnknownCause::Unavailable,
+            Self::Decode { .. } => ProjectKeyUnknownCause::Undecodable,
+        }
+    }
+
+    /// Returns the provider detail for [`crate::backend::ProjectKeyStatus::Unknown`].
+    pub(in crate::scaleway) fn detail(&self) -> String {
+        match self {
+            Self::Forbidden { status, message } => {
+                format!("the API key cannot list project SSH keys (HTTP {status}: {message})")
+            }
             Self::Unavailable { message } => {
                 format!("the project SSH key listing could not be read: {message}")
             }
@@ -290,19 +301,20 @@ mod tests {
         );
     }
 
-    /// A forbidden error is classified as forbidden and mentions the
-    /// permission set in its reason.
+    /// A forbidden error is classified as forbidden and reports the provider
+    /// detail and domain cause without embedding the permission remedy.
     #[test]
-    fn forbidden_errors_name_the_permission_set() {
+    fn forbidden_errors_report_cause_and_provider_detail() {
         let error = SshKeyListError::Forbidden {
             status: 403,
             message: String::from("permissions_denied: denied"),
         };
 
-        let reason = error.reason();
-        assert!(reason.contains("HTTP 403"), "{reason}");
-        assert!(reason.contains("permissions_denied"), "{reason}");
-        assert!(reason.contains("SSHKeysReadOnly"), "{reason}");
+        assert_eq!(error.cause(), ProjectKeyUnknownCause::Forbidden);
+        let detail = error.detail();
+        assert!(detail.contains("HTTP 403"), "{detail}");
+        assert!(detail.contains("permissions_denied"), "{detail}");
+        assert!(!detail.contains("SSHKeysReadOnly"), "{detail}");
     }
 
     /// A 401 with a `permissions_denied` body is forbidden, not unavailable.

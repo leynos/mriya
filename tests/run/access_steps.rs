@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 use mriya::{
     ProjectKeyStatus,
     RunOrchestrator,
-    ssh_access::SshAccessError,
-    sync::{SshAccessMode, Syncer},
+    ssh_access::{SshAccessError, SshAccessMode},
+    sync::Syncer,
 };
 use rstest_bdd_macros::{given, when};
 use tokio::runtime::Runtime;
@@ -23,7 +23,8 @@ use super::{
     test_helpers::{RunContext, RunContextResult, RunFailure, RunFailureKind, RunResult},
 };
 use crate::{
-    ssh_access_support::{FORBIDDEN_REASON, MISSING_IDENTITY_PATH, access_env, prepare_cli_access},
+    run_access_support::prepare_scenario_run,
+    ssh_access_support::{FORBIDDEN_DETAIL, MISSING_IDENTITY_PATH, ScenarioAccess, access_env},
     sync_config::sync_config,
 };
 
@@ -36,7 +37,7 @@ fn apply_mode(
     mode: SshAccessMode,
 ) -> Result<RunContextResult, StepError> {
     let mut run_context = run_context_result?;
-    run_context.sync_config.ssh_access = mode;
+    run_context.sync_config.ssh_access = mode.into();
     if mode == SshAccessMode::Ephemeral {
         run_context.sync_config.ssh_identity_file = None;
     }
@@ -47,7 +48,7 @@ fn apply_mode(
 fn record_access_failure(run_context: &mut RunContext, error: &SshAccessError) {
     run_context.outcome = Some(RunResult::Failure(RunFailure {
         kind: RunFailureKind::SshAccess,
-        message: error.to_string(),
+        message: mriya::presentation::ssh_access::render_ssh_access_error(error),
         exit_code: None,
     }));
 }
@@ -61,7 +62,7 @@ pub(super) fn assert_exact_failure(
     let Some(RunResult::Failure(failure)) = &run_context.outcome else {
         return Err(StepError::Assertion(String::from("missing failure")));
     };
-    let expected_message = expected.to_string();
+    let expected_message = mriya::presentation::ssh_access::render_ssh_access_error(expected);
     if failure.kind == RunFailureKind::SshAccess && failure.message == expected_message {
         Ok(())
     } else {
@@ -99,7 +100,8 @@ fn project_keys_forbidden(
     run_context
         .backend
         .with_project_key_status(ProjectKeyStatus::Unknown {
-            reason: String::from(FORBIDDEN_REASON),
+            cause: mriya::backend::ProjectKeyUnknownCause::Forbidden,
+            detail: String::from(FORBIDDEN_DETAIL),
         });
     Ok(Ok(run_context))
 }
@@ -171,29 +173,26 @@ fn reset_sync_config(run_context_result: RunContextResult) -> Result<RunContextR
 /// Returns `None` after recording an access failure, so the step can finish
 /// without building an orchestrator.
 fn prepare_run_access(run_context: &mut RunContext) -> Option<mriya::ssh_access::PreparedAccess> {
-    let prepared = match prepare_cli_access(
-        &run_context.sync_config,
-        &run_context.identity_home,
-        &run_context.source,
-        run_context.key_generation_fails,
+    match prepare_scenario_run(
+        ScenarioAccess {
+            config: &run_context.sync_config,
+            home: run_context.identity_home.as_str(),
+            workspace: &run_context.source,
+            key_generation_fails: run_context.key_generation_fails,
+        },
+        &mut run_context.request,
     ) {
-        Ok(prepared) => prepared,
+        Ok(prepared) => {
+            run_context.ephemeral_key_path = prepared
+                .key()
+                .map(|key| key.private_key_path().to_path_buf());
+            Some(prepared)
+        }
         Err(error) => {
             record_access_failure(run_context, &error);
-            return None;
+            None
         }
-    };
-    run_context.ephemeral_key_path = prepared
-        .key()
-        .map(|key| key.private_key_path().to_path_buf());
-    if let Err(error) = prepared.apply_run_user_data(&mut run_context.request) {
-        prepared
-            .close()
-            .expect("prepared access cleanup should succeed");
-        record_access_failure(run_context, &error);
-        return None;
     }
-    Some(prepared)
 }
 
 /// Closes `prepared`, surfacing a cleanup failure as a step error.

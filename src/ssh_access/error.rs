@@ -4,10 +4,29 @@
 //! failure to prepare the route: key generation, writing the private key, or
 //! composing the user-data payload. [`SshAccessRefusal`] reports the
 //! pre-allocation gate deciding that the `project-key` route cannot be
-//! confirmed. Keeping them separate lets the gate's wording stay stable while
-//! the preparation failures carry their underlying causes.
+//! confirmed. Both carry typed causes, and both keep configuration-variable
+//! and credential guidance out of the domain text: the presentation layer
+//! renders the operator-facing remedies from the variant.
 
 use thiserror::Error;
+
+use crate::backend::{ProjectKeyStatus, ProjectKeyUnknownCause};
+
+/// Why a configured user-data payload could not be combined with the key
+/// script.
+///
+/// The cause is a domain value so the presentation layer can choose the
+/// operator guidance without parsing the appended detail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UserDataCompositionCause {
+    /// The payload is already a MIME document.
+    AlreadyMime,
+    /// The payload starts with `#cloud-config-archive`, which Mriya does not
+    /// compose.
+    UnsupportedArchive,
+    /// The payload's first line is not a recognized cloud-init header.
+    UnrecognizedHeader,
+}
 
 /// Why Mriya cannot proceed with the configured SSH access mode.
 ///
@@ -19,42 +38,47 @@ use thiserror::Error;
 /// # Examples
 ///
 /// ```
-/// use mriya::ssh_access::SshAccessRefusal;
+/// use mriya::{backend::ProjectKeyUnknownCause, ssh_access::SshAccessRefusal};
 ///
 /// let refusal = SshAccessRefusal::NoProjectKeys;
-/// assert!(
-///     refusal
-///         .to_string()
-///         .contains("MRIYA_SYNC_SSH_ACCESS=ephemeral")
-/// );
+/// assert!(refusal.to_string().contains("no project SSH key"));
 ///
 /// let unknown = SshAccessRefusal::AccessUnconfirmed {
-///     reason: String::from("permission denied"),
+///     cause: ProjectKeyUnknownCause::Forbidden,
+///     detail: String::from("permission denied"),
 /// };
-/// assert!(!unknown.to_string().contains("no project keys"));
+/// assert!(!unknown.to_string().contains("no project SSH key"));
 /// ```
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum SshAccessRefusal {
     /// The provider confirmed that the project has no enabled SSH keys.
-    #[error(
-        "no project SSH key is registered for this project; register a project SSH key, \
-         set MRIYA_SYNC_SSH_ACCESS=ephemeral, or set MRIYA_SYNC_SSH_ACCESS=external if you \
-         install keys another way"
-    )]
+    #[error("no project SSH key is registered for this project")]
     NoProjectKeys,
     /// Mriya could not confirm whether the project has an enabled key.
     ///
-    /// The reason is quoted verbatim so an operator can see the provider's
+    /// The detail is quoted verbatim so an operator can see the provider's
     /// message, and the message never claims the project has no keys.
-    #[error(
-        "cannot confirm a project SSH key before allocation: {reason}; set \
-         MRIYA_SYNC_SSH_ACCESS=ephemeral, grant the API key the SSHKeysReadOnly permission, \
-         or set MRIYA_SYNC_SSH_ACCESS=external if you install keys another way"
-    )]
+    #[error("cannot confirm a project SSH key before allocation: {detail}")]
     AccessUnconfirmed {
-        /// Why the key listing could not establish the state.
-        reason: String,
+        /// Domain cause the gate can act on without parsing text.
+        cause: ProjectKeyUnknownCause,
+        /// Provider detail or consistency failure that explains the cause.
+        detail: String,
     },
+}
+
+impl SshAccessRefusal {
+    /// Returns the domain cause when the listing could not be confirmed.
+    ///
+    /// For example, `NoProjectKeys` returns `None`, while `AccessUnconfirmed`
+    /// returns the cause the backend reported.
+    #[must_use]
+    pub const fn cause(&self) -> Option<ProjectKeyUnknownCause> {
+        match self {
+            Self::AccessUnconfirmed { cause, .. } => Some(*cause),
+            Self::NoProjectKeys => None,
+        }
+    }
 }
 
 /// Errors raised while preparing an ephemeral SSH route.
@@ -103,25 +127,22 @@ pub enum SshAccessError {
     ///
     /// A manually maintained MIME document cannot be merged automatically:
     /// keeping `ephemeral` after adding the key script by hand would fail the
-    /// same composition check on the next attempt, so the guidance names the
-    /// access mode and local identity a manual document needs.
+    /// same composition check on the next attempt, so the presentation layer
+    /// renders the guidance from [`Self::UserDataComposition::cause`].
     #[error(
-        "cannot combine the ephemeral SSH key with the configured cloud-init user-data: \
-         {reason}; set MRIYA_SYNC_SSH_ACCESS=project-key or external if the key is \
-         managed another way"
+        "cannot combine the ephemeral SSH key with the configured cloud-init user-data: {detail}"
     )]
     UserDataComposition {
         /// Why the payload could not be wrapped.
-        reason: String,
+        cause: UserDataCompositionCause,
+        /// Explanation of the refusal, including any cloud-init header detail.
+        detail: String,
     },
     /// The sync configuration refused the access preparation.
     #[error(transparent)]
     InvalidConfig(#[from] crate::sync::SyncError),
     /// The configured SSH identity file is missing or unreadable.
-    #[error(
-        "cannot read SSH identity file `{path}`: {message}; fix the path, set \
-         MRIYA_SYNC_SSH_ACCESS=ephemeral, or configure a readable ssh_identity_file"
-    )]
+    #[error("cannot read SSH identity file `{path}`: {message}")]
     IdentityFile {
         /// Path that was checked, after `~/` expansion.
         path: String,
@@ -137,4 +158,78 @@ pub enum SshAccessError {
         /// Underlying filesystem failure.
         message: String,
     },
+}
+
+impl SshAccessError {
+    /// Returns the structured cause when the error carries one.
+    ///
+    /// Composition failures and gate refusals expose their domain cause here
+    /// so the presentation layer can render the operator remedy without
+    /// matching on detail text.
+    #[must_use]
+    pub const fn cause(&self) -> Option<SshAccessCause> {
+        match self {
+            Self::UserDataComposition { cause, .. } => Some(SshAccessCause::UserData(*cause)),
+            Self::Refused(refusal) => match refusal {
+                SshAccessRefusal::NoProjectKeys => Some(SshAccessCause::NoProjectKeys),
+                SshAccessRefusal::AccessUnconfirmed { cause, .. } => {
+                    Some(SshAccessCause::AccessUnconfirmed(*cause))
+                }
+            },
+            _ => None,
+        }
+    }
+}
+
+/// Structured cause of an SSH access error that needs operator guidance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SshAccessCause {
+    /// The provider confirmed the project has no enabled key.
+    NoProjectKeys,
+    /// The listing could not be confirmed for `cause`.
+    AccessUnconfirmed(ProjectKeyUnknownCause),
+    /// The configured user-data could not be combined with the key script.
+    UserData(UserDataCompositionCause),
+}
+
+/// Classifies a project-key status into the refusal vocabulary.
+///
+/// `Present` returns `Ok(())`; `Empty` becomes `NoProjectKeys`; `Unknown`
+/// becomes `AccessUnconfirmed` carrying the cause and detail.
+///
+/// # Errors
+///
+/// Returns [`SshAccessRefusal::NoProjectKeys`] for a confirmed empty listing
+/// and [`SshAccessRefusal::AccessUnconfirmed`] for an unconfirmed state.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::{
+///     backend::{ProjectKeyStatus, ProjectKeyUnknownCause},
+///     ssh_access::classify_project_key_status,
+/// };
+///
+/// assert!(classify_project_key_status(ProjectKeyStatus::Present { count: 1 }).is_ok());
+/// assert_eq!(
+///     classify_project_key_status(ProjectKeyStatus::Empty),
+///     Err(mriya::ssh_access::SshAccessRefusal::NoProjectKeys)
+/// );
+/// let unconfirmed = classify_project_key_status(ProjectKeyStatus::Unknown {
+///     cause: ProjectKeyUnknownCause::Forbidden,
+///     detail: String::from("HTTP 403"),
+/// });
+/// assert!(matches!(
+///     unconfirmed,
+///     Err(mriya::ssh_access::SshAccessRefusal::AccessUnconfirmed { .. })
+/// ));
+/// ```
+pub fn classify_project_key_status(status: ProjectKeyStatus) -> Result<(), SshAccessRefusal> {
+    match status {
+        ProjectKeyStatus::Present { .. } => Ok(()),
+        ProjectKeyStatus::Empty => Err(SshAccessRefusal::NoProjectKeys),
+        ProjectKeyStatus::Unknown { cause, detail } => {
+            Err(SshAccessRefusal::AccessUnconfirmed { cause, detail })
+        }
+    }
 }

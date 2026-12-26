@@ -8,57 +8,10 @@
 
 use std::fmt::Display;
 
-use mockable::Env;
+use super::{SshAccessMode, SshAccessRefusal, classify_project_key_status};
+use crate::backend::ProjectKeyStatus;
 
-use super::{SshAccessError, SshAccessRefusal, identity::check_identity_file};
-use crate::{
-    backend::ProjectKeyStatus,
-    sync::{SshAccessMode, SyncConfig},
-};
-
-/// Runs the local prerequisite checks and the pre-allocation gate.
-///
-/// The identity file is checked first, so a missing or unreadable key is
-/// reported before any provider query. The project-key gate then runs only in
-/// [`SshAccessMode::ProjectKey`] mode; `ephemeral` and `external` skip the
-/// provider query entirely.
-///
-/// # Errors
-///
-/// Returns [`SshAccessError::IdentityFile`] when a configured identity file is
-/// missing or unreadable, and [`SshAccessError::Refused`] when the gate refuses
-/// the access route.
-///
-/// # Examples
-///
-/// ```no_run
-/// # use mriya::{backend::ProjectKeyStatus, ssh_access::enforce_access, sync::{SshAccessMode, SyncConfig}};
-/// # async fn demo(config: &SyncConfig) -> Result<(), mriya::ssh_access::SshAccessError> {
-/// let env = mockable::DefaultEnv;
-/// enforce_access(config, &env, || async {
-///     Ok::<_, std::convert::Infallible>(ProjectKeyStatus::Present { count: 1 })
-/// })
-/// .await?;
-/// # Ok(())
-/// # }
-/// ```
-pub async fn enforce_access<F, Fut, E>(
-    config: &SyncConfig,
-    env: &(impl Env + ?Sized),
-    status: F,
-) -> Result<(), SshAccessError>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<ProjectKeyStatus, E>>,
-    E: Display,
-{
-    check_identity_file(config, env)?;
-    check_project_keys(config.ssh_access, status)
-        .await
-        .map_err(SshAccessError::Refused)
-}
-
-/// Result of the pre-allocation access check for one workflow.
+/// Runs the pre-allocation project-key check for one workflow.
 ///
 /// `Ok(())` means the configured route is allowed to proceed; `Err` carries
 /// the refusal the CLI reports.
@@ -68,6 +21,22 @@ where
 /// Returns [`SshAccessRefusal::NoProjectKeys`] when the backend confirmed the
 /// project has no enabled keys and [`SshAccessRefusal::AccessUnconfirmed`]
 /// when the state could not be established.
+///
+/// # Examples
+///
+/// ```no_run
+/// use mriya::{
+///     backend::ProjectKeyStatus,
+///     ssh_access::{SshAccessMode, check_project_keys},
+/// };
+///
+/// # async fn demo() -> Result<(), mriya::ssh_access::SshAccessRefusal> {
+/// check_project_keys(SshAccessMode::ProjectKey, || async {
+///     Ok::<_, std::convert::Infallible>(ProjectKeyStatus::Present { count: 1 })
+/// })
+/// .await
+/// # }
+/// ```
 pub async fn check_project_keys<F, Fut, E>(
     mode: SshAccessMode,
     status: F,
@@ -83,16 +52,13 @@ where
         // the query is skipped entirely.
         return Ok(());
     }
-    match status().await {
-        Ok(ProjectKeyStatus::Present { .. }) => Ok(()),
-        Ok(ProjectKeyStatus::Empty) => Err(SshAccessRefusal::NoProjectKeys),
-        Ok(ProjectKeyStatus::Unknown { reason }) => {
-            Err(SshAccessRefusal::AccessUnconfirmed { reason })
-        }
-        Err(error) => Err(SshAccessRefusal::AccessUnconfirmed {
-            reason: error.to_string(),
-        }),
-    }
+    let answer = status()
+        .await
+        .map_err(|error| SshAccessRefusal::AccessUnconfirmed {
+            cause: crate::backend::ProjectKeyUnknownCause::Unavailable,
+            detail: error.to_string(),
+        })?;
+    classify_project_key_status(answer)
 }
 
 #[cfg(test)]
@@ -104,6 +70,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::backend::ProjectKeyUnknownCause;
 
     /// A future returning a fixed status.
     fn fixed(status: ProjectKeyStatus) -> std::future::Ready<Result<ProjectKeyStatus, String>> {
@@ -130,28 +97,32 @@ mod tests {
         assert_eq!(result, Err(SshAccessRefusal::NoProjectKeys));
     }
 
-    /// `project-key` with an unknown state refuses as `AccessUnconfirmed` and
-    /// never claims the project has no keys.
+    /// `project-key` with an unknown state refuses as `AccessUnconfirmed` with
+    /// the backend's cause and detail preserved.
     #[tokio::test]
     async fn project_key_with_unknown_refuses_access_unconfirmed() {
         let result = check_project_keys(SshAccessMode::ProjectKey, || {
             fixed(ProjectKeyStatus::Unknown {
-                reason: String::from("forbidden"),
+                cause: ProjectKeyUnknownCause::Forbidden,
+                detail: String::from("forbidden"),
             })
         })
         .await;
 
         let refusal = result.expect_err("unknown must refuse");
-        assert_eq!(
-            refusal,
-            SshAccessRefusal::AccessUnconfirmed {
-                reason: String::from("forbidden")
+        assert_eq!(refusal.cause(), Some(ProjectKeyUnknownCause::Forbidden));
+        match &refusal {
+            SshAccessRefusal::AccessUnconfirmed { detail, .. } => {
+                assert_eq!(detail, "forbidden");
             }
-        );
-        assert!(!refusal.to_string().contains("no project keys"));
+            other @ SshAccessRefusal::NoProjectKeys => {
+                panic!("expected AccessUnconfirmed, got {other:?}")
+            }
+        }
+        assert!(!refusal.to_string().contains("no project SSH key"));
     }
 
-    /// A backend error is treated as unconfirmed rather than empty.
+    /// A backend error is treated as unconfirmed with the `Unavailable` cause.
     #[tokio::test]
     async fn a_backend_error_is_unconfirmed() {
         let result = check_project_keys(SshAccessMode::ProjectKey, || async {
@@ -160,8 +131,9 @@ mod tests {
         .await;
 
         match result {
-            Err(SshAccessRefusal::AccessUnconfirmed { reason }) => {
-                assert!(reason.contains("provider exploded"), "{reason}");
+            Err(SshAccessRefusal::AccessUnconfirmed { cause, detail }) => {
+                assert_eq!(cause, ProjectKeyUnknownCause::Unavailable);
+                assert!(detail.contains("provider exploded"), "{detail}");
             }
             other => panic!("expected AccessUnconfirmed, got {other:?}"),
         }

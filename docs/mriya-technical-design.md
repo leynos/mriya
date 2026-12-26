@@ -576,20 +576,29 @@ The following decisions close that gap for both `mriya run` and `mriya init`.
   matching local identity.
 - **Pre-allocation gate:** `Backend::project_ssh_key_status(&self, project_id)`
   returns a three-state `ProjectKeyStatus`: `Present { count }`, `Empty`, or
-  `Unknown { reason }` for the project the request targets. The Scaleway
-  implementation pages through `GET /iam/v1alpha1/ssh-keys` with `project_id`,
-  `disabled=false`, `page`, and `page_size=100`, filters disabled keys, and
-  returns `Empty` only after every page decoded with a consistent total and no
-  enabled key. Forbidden, unavailable, undecodable, or inconsistent responses
-  (including a changed `total_count` or more keys than the total) return
-  `Unknown` and never `Empty`. The run and init orchestrators check
-  `project-key` mode before any billable operation; `ephemeral` and `external`
-  make no status request.
-- **Refusal vocabulary:** `SshAccessRefusal::NoProjectKeys` states that no
-  project key is registered and names the fixes. `AccessUnconfirmed { reason }`
-  quotes the reason and names `MRIYA_SYNC_SSH_ACCESS=ephemeral`, granting
-  `SSHKeysReadOnly`, or `MRIYA_SYNC_SSH_ACCESS=external`; it never claims the
-  project has no keys.
+  `Unknown { cause, detail }` for the project the request targets. `cause` is a
+  domain `ProjectKeyUnknownCause` (`Forbidden`, `Unavailable`, `Undecodable`,
+  `Inconsistent`, or `Unsupported`) and `detail` carries provider text. The
+  Scaleway implementation pages through `GET /iam/v1alpha1/ssh-keys` with
+  `project_id`, `disabled=false`, `page`, and `page_size=100`, filters disabled
+  keys, and returns `Empty` only after every page decoded with a consistent
+  total and no enabled key. Forbidden, unavailable, undecodable, or
+  inconsistent responses (including a changed `total_count` or more keys than
+  the total) return `Unknown` and never `Empty`. The run and init orchestrators
+  check `project-key` mode before any billable operation; `ephemeral` and
+  `external` make no status request.
+- **Refusal vocabulary and presentation:** `SshAccessRefusal::NoProjectKeys`
+  states that no project key is registered.
+  `AccessUnconfirmed { cause, detail }` quotes the detail and carries the
+  backend cause; it never claims the project has no keys. Domain errors carry no
+  `MRIYA_SYNC_SSH_ACCESS` or `SSHKeysReadOnly` text:
+  `src/presentation/ssh_access.rs` renders the fixes from the variant, naming
+  `MRIYA_SYNC_SSH_ACCESS=ephemeral`, granting `SSHKeysReadOnly` when the cause
+  is `Forbidden`, or `MRIYA_SYNC_SSH_ACCESS=external`.
+- **Mode ownership:** the domain `SshAccessMode` lives in
+  `src/ssh_access/mode.rs` without serde derives; `sync::SshAccessSetting` owns
+  the serialized configuration spelling and maps onto the domain mode at the
+  configuration boundary.
 - **Identity file check and identity isolation:** a configured
   `ssh_identity_file` is expanded through the injected `HOME` and checked for
   readability before the gate and allocation. `ephemeral` sets

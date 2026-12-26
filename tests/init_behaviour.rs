@@ -1,5 +1,7 @@
 //! Behavioural scenarios for `mriya init`.
 
+#[path = "common/init_access_support.rs"]
+mod init_access_support;
 #[path = "common/size_constants.rs"]
 mod size_constants;
 #[path = "common/ssh_access_support.rs"]

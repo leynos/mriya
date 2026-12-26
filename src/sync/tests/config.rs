@@ -201,10 +201,13 @@ fn load_sync_from_vars(vars: &[(&str, &str)]) -> Result<SyncConfig, String> {
 
 /// Each documented mode loads through the real environment route.
 #[rstest]
-#[case::default("project-key", SshAccessMode::ProjectKey)]
-#[case::ephemeral("ephemeral", SshAccessMode::Ephemeral)]
-#[case::external("external", SshAccessMode::External)]
-fn ssh_access_mode_loads_from_the_environment(#[case] raw: &str, #[case] expected: SshAccessMode) {
+#[case::default("project-key", SshAccessSetting::ProjectKey)]
+#[case::ephemeral("ephemeral", SshAccessSetting::Ephemeral)]
+#[case::external("external", SshAccessSetting::External)]
+fn ssh_access_mode_loads_from_the_environment(
+    #[case] raw: &str,
+    #[case] expected: SshAccessSetting,
+) {
     let config = load_sync_from_vars(&[("MRIYA_SYNC_SSH_ACCESS", raw)])
         .expect("a documented mode should load");
 
@@ -217,7 +220,7 @@ fn ssh_access_mode_loads_from_the_environment(#[case] raw: &str, #[case] expecte
 fn ssh_access_defaults_to_project_key_and_identities_only_off() {
     let config = load_sync_from_vars(&[]).expect("defaults should load");
 
-    assert_eq!(config.ssh_access, SshAccessMode::ProjectKey);
+    assert_eq!(config.ssh_access, SshAccessSetting::ProjectKey);
     assert!(!config.ssh_identities_only);
 }
 
@@ -272,9 +275,9 @@ fn ephemeral_with_an_identity_file_is_refused_naming_both_settings() {
 
 /// `project-key` and `external` may still carry an identity file.
 #[rstest]
-#[case::project_key(SshAccessMode::ProjectKey)]
-#[case::external(SshAccessMode::External)]
-fn non_ephemeral_modes_accept_an_identity_file(#[case] mode: SshAccessMode) {
+#[case::project_key(SshAccessSetting::ProjectKey)]
+#[case::external(SshAccessSetting::External)]
+fn non_ephemeral_modes_accept_an_identity_file(#[case] mode: SshAccessSetting) {
     let config = SyncConfig {
         ssh_access: mode,
         ssh_identity_file: Some(String::from("/keys/id_ed25519")),

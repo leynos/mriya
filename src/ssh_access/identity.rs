@@ -40,7 +40,7 @@ use crate::sync::{SyncConfig, expand_tilde_with_home, home_from_env};
 ///     volume_mount_path: String::from("/mriya"),
 ///     route_build_caches: true,
 ///     create_cache_directories: true,
-///     ssh_access: mriya::sync::SshAccessMode::ProjectKey,
+///     ssh_access: mriya::sync::SshAccessSetting::ProjectKey,
 ///     ssh_identities_only: false,
 /// };
 /// check_identity_file(&config, &mockable::DefaultEnv).expect("no identity file needs no check");
@@ -110,7 +110,7 @@ mod tests {
             volume_mount_path: String::from("/mriya"),
             route_build_caches: true,
             create_cache_directories: true,
-            ssh_access: crate::sync::SshAccessMode::ProjectKey,
+            ssh_access: crate::sync::SshAccessSetting::ProjectKey,
             ssh_identities_only: false,
         }
     }
@@ -136,7 +136,8 @@ mod tests {
         check_identity_file(&config, &mock_env(&[])).expect("a readable file must pass");
     }
 
-    /// A missing file is refused, naming the file and suggesting ephemeral mode.
+    /// A missing file is refused with a domain error naming the path; the
+    /// presentation layer adds the operator remedy.
     #[test]
     fn a_missing_file_is_refused_naming_the_path() {
         let temp = TempDir::new().expect("temp dir");
@@ -149,8 +150,13 @@ mod tests {
 
         assert!(message.contains("missing_ed25519"), "{message}");
         assert!(
-            message.contains("MRIYA_SYNC_SSH_ACCESS=ephemeral"),
-            "{message}"
+            !message.contains("MRIYA_SYNC_SSH_ACCESS"),
+            "the domain error must not carry the operator remedy: {message}"
+        );
+        let rendered = crate::presentation::ssh_access::render_ssh_access_error(&error);
+        assert!(
+            rendered.contains("MRIYA_SYNC_SSH_ACCESS=ephemeral"),
+            "{rendered}"
         );
     }
 

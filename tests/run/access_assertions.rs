@@ -15,7 +15,7 @@ use super::{
     test_doubles::ScriptedBackend,
     test_helpers::{RunContextResult, RunFailure, RunFailureKind, RunResult},
 };
-use crate::ssh_access_support::{FORBIDDEN_REASON, KEY_GENERATION_FAILURE, MISSING_IDENTITY_PATH};
+use crate::ssh_access_support::{FORBIDDEN_DETAIL, KEY_GENERATION_FAILURE, MISSING_IDENTITY_PATH};
 
 /// Borrows `run_context` and returns its recorded failure, if any.
 pub(super) fn recorded_failure(
@@ -102,7 +102,8 @@ fn unconfirmed_listing_refusal(run_context_result: &RunContextResult) -> Result<
     assert_exact_failure(
         run_context_result,
         &SshAccessError::Refused(SshAccessRefusal::AccessUnconfirmed {
-            reason: String::from(FORBIDDEN_REASON),
+            cause: mriya::backend::ProjectKeyUnknownCause::Forbidden,
+            detail: String::from(FORBIDDEN_DETAIL),
         }),
     )
 }
@@ -137,11 +138,10 @@ fn composition_refusal(run_context_result: &RunContextResult) -> Result<(), Step
     assert_exact_failure(
         run_context_result,
         &SshAccessError::UserDataComposition {
-            reason: String::from(
+            cause: mriya::ssh_access::UserDataCompositionCause::UnrecognizedHeader,
+            detail: String::from(
                 "the configured user-data does not start with a supported cloud-init header \
-                 (`#!`, `#cloud-config`, `#cloud-boothook` or `#include`) as its first line; \
-                 set MRIYA_SYNC_SSH_ACCESS=external with a matching local ssh_identity_file \
-                 to use it with a manually managed key",
+                 (`#!`, `#cloud-config`, `#cloud-boothook` or `#include`) as its first line",
             ),
         },
     )

@@ -47,6 +47,8 @@ pub(in crate::scaleway) use api::ListQuery;
 pub(super) use boot_capture::CreateFailure;
 pub(super) use boot_capture::{CreatedInstance, ResolvedBoot};
 pub(super) use create::CreatedServer;
+#[cfg(test)]
+pub(super) use iam::ProjectSshKey;
 pub(super) use iam::{PAGE_SIZE, SshKeyPage};
 pub(super) use wait::ShutdownOutcome;
 

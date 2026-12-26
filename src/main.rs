@@ -56,6 +56,9 @@ use mriya::{
 mod cli_args;
 
 #[cfg(test)]
+mod cli_access_tests;
+
+#[cfg(test)]
 mod main_request_tests;
 
 #[cfg(test)]
@@ -114,11 +117,28 @@ pub(crate) enum CliError {
     #[error("invalid cloud-init configuration: {0}")]
     InvalidCloudInit(String),
     /// The `init` workflow failed.
-    #[error("init failed: {0}")]
-    Init(Box<InitError<ScalewayBackendError>>),
+    #[error(
+        "init failed: {rendered}",
+        rendered = mriya::presentation::init::render_init_error(error.as_ref())
+    )]
+    Init {
+        /// The init workflow failure to report, boxed to keep the CLI error
+        /// small.
+        error: Box<InitError<ScalewayBackendError>>,
+    },
     /// SSH access preparation failed before any billable operation.
-    #[error("SSH access error: {0}")]
-    SshAccess(#[from] mriya::ssh_access::SshAccessError),
+    #[error(
+        "SSH access error: {rendered}",
+        rendered = mriya::presentation::ssh_access::render_ssh_access_error(error)
+    )]
+    SshAccess {
+        /// Failure reported while preparing or checking SSH access.
+        error: mriya::ssh_access::SshAccessError,
+    },
+}
+
+impl From<mriya::ssh_access::SshAccessError> for CliError {
+    fn from(error: mriya::ssh_access::SshAccessError) -> Self { Self::SshAccess { error } }
 }
 
 impl From<RunError<ScalewayBackendError>> for CliError {
@@ -130,7 +150,11 @@ impl From<RunError<ScalewayBackendError>> for CliError {
 }
 
 impl From<InitError<ScalewayBackendError>> for CliError {
-    fn from(error: InitError<ScalewayBackendError>) -> Self { Self::Init(Box::new(error)) }
+    fn from(error: InitError<ScalewayBackendError>) -> Self {
+        Self::Init {
+            error: Box::new(error),
+        }
+    }
 }
 
 fn main() {
@@ -187,7 +211,7 @@ async fn async_main() -> i32 {
 fn exit_code_for(err: &CliError) -> i32 {
     match err {
         CliError::Run { error } => run_exit_code(error.as_ref()),
-        CliError::Init(error) => init_exit_code(error.as_ref()),
+        CliError::Init { error } => init_exit_code(error.as_ref()),
         _ => 1,
     }
 }

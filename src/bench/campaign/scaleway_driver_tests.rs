@@ -32,7 +32,7 @@ fn test_driver() -> ScalewayDriver {
             volume_mount_path: String::from("/mriya"),
             route_build_caches: true,
             create_cache_directories: true,
-            ssh_access: crate::sync::SshAccessMode::ProjectKey,
+            ssh_access: crate::sync::SshAccessSetting::ProjectKey,
             ssh_identities_only: false,
         },
         scw_bin: String::from("scw"),
@@ -78,7 +78,7 @@ fn the_debug_output_names_the_zone_and_product() {
 #[test]
 fn ephemeral_access_is_rejected_for_campaigns() {
     let mut driver = test_driver();
-    driver.sync_config.ssh_access = crate::sync::SshAccessMode::Ephemeral;
+    driver.sync_config.ssh_access = crate::sync::SshAccessSetting::Ephemeral;
     driver.sync_config.ssh_identity_file = None;
     let error = driver
         .ensure_supported_access()
@@ -92,8 +92,8 @@ fn ephemeral_access_is_rejected_for_campaigns() {
 #[test]
 fn project_key_and_external_access_are_accepted_for_campaigns() {
     for mode in [
-        crate::sync::SshAccessMode::ProjectKey,
-        crate::sync::SshAccessMode::External,
+        crate::sync::SshAccessSetting::ProjectKey,
+        crate::sync::SshAccessSetting::External,
     ] {
         let mut driver = test_driver();
         driver.sync_config.ssh_access = mode;

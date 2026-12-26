@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 
 use ssh_key::getrandom;
 
-use super::{SshAccessError, multipart::MultipartDocument};
+use super::{SshAccessError, UserDataCompositionCause, multipart::MultipartDocument};
 
 /// Media type cloud-init expects for a `#!/bin/...` script payload.
 const SHELL_USER_TYPE: &str = "text/x-shellscript";
@@ -51,8 +51,8 @@ const UNSUPPORTED_CLOUD_CONFIG_ARCHIVE: &str = "#cloud-config-archive";
 /// - A single-part payload with a recognized prefix: returns a `multipart/mixed` document whose
 ///   first part is the key script and whose second part is the payload verbatim, labelled with the
 ///   MIME type cloud-init routes to that prefix.
-/// - Anything else: returns [`SshAccessError::UserDataComposition`] explaining that a manually
-///   managed payload requires the `external` mode and a matching local identity.
+/// - Anything else: returns [`SshAccessError::UserDataComposition`] whose cause tells the
+///   presentation layer what remedy to show.
 ///
 /// # Errors
 ///
@@ -84,9 +84,8 @@ pub fn compose_user_data(
 
     let payload = UserPayload(raw_payload);
     let Some(content_type) = payload.mime_type() else {
-        return Err(SshAccessError::UserDataComposition {
-            reason: payload.refusal_reason(),
-        });
+        let (cause, detail) = payload.composition_refusal();
+        return Err(SshAccessError::UserDataComposition { cause, detail });
     };
 
     let boundary = fresh_boundary(&payload, &script)?;
@@ -131,34 +130,35 @@ impl<'a> UserPayload<'a> {
             })
     }
 
-    /// Describes why the payload cannot be wrapped, distinguishing MIME, an
-    /// unsupported archive, and an unrecognized header so the operator knows
-    /// what to change.
+    /// Classifies why the payload cannot be wrapped and describes the
+    /// problem without operator remediation.
     ///
     /// A manually maintained MIME document fails here because any `ephemeral`
     /// composition attempt expects to build the multipart wrapper itself;
     /// adding the key script alone would leave the same MIME payload that
-    /// fails the next attempt. The guidance therefore names the access mode
-    /// and identity a manually managed document needs.
-    fn refusal_reason(&self) -> String {
+    /// fails the next attempt. The presentation layer renders the remedy
+    /// from the returned cause.
+    fn composition_refusal(&self) -> (UserDataCompositionCause, String) {
         if self.0.contains("Content-Type: multipart/") || self.0.starts_with("Content-Type:") {
-            String::from(
-                "the configured user-data is already a MIME document; to manage it manually, \
-                 install the key-installation script as its first part and set \
-                 MRIYA_SYNC_SSH_ACCESS=external with a matching local ssh_identity_file",
+            (
+                UserDataCompositionCause::AlreadyMime,
+                String::from("the configured user-data is already a MIME document"),
             )
         } else if first_line(self.0) == UNSUPPORTED_CLOUD_CONFIG_ARCHIVE {
-            format!(
-                "the configured user-data uses the unsupported `{UNSUPPORTED_CLOUD_CONFIG_ARCHIVE}` \
-                 header; set MRIYA_SYNC_SSH_ACCESS=external with a matching local \
-                 ssh_identity_file to use it with a manually managed key"
+            (
+                UserDataCompositionCause::UnsupportedArchive,
+                format!(
+                    "the configured user-data uses the unsupported \
+                     `{UNSUPPORTED_CLOUD_CONFIG_ARCHIVE}` header"
+                ),
             )
         } else {
-            String::from(
-                "the configured user-data does not start with a supported cloud-init header \
-                 (`#!`, `#cloud-config`, `#cloud-boothook` or `#include`) as its first line; \
-                 set MRIYA_SYNC_SSH_ACCESS=external with a matching local ssh_identity_file \
-                 to use it with a manually managed key",
+            (
+                UserDataCompositionCause::UnrecognizedHeader,
+                String::from(
+                    "the configured user-data does not start with a supported cloud-init header \
+                     (`#!`, `#cloud-config`, `#cloud-boothook` or `#include`) as its first line",
+                ),
             )
         }
     }

@@ -135,6 +135,9 @@ fn render_account_block(account: &str, escaped_key: &str) -> String {
 mod tests {
     //! Unit tests for the key-installation script renderer.
 
+    #[cfg(unix)]
+    use proptest::prelude::*;
+
     use super::*;
 
     /// The public key line used by the script tests.
@@ -224,6 +227,45 @@ mod tests {
             !script.contains(";touch /tmp/pwned >>"),
             "the metacharacter must not become a command separator: {script}"
         );
+    }
+
+    // Any key string is escaped into one shell word that round-trips through
+    // POSIX `sh` unchanged, including quotes, spaces, `$`, backticks and
+    // newlines.
+    #[cfg(unix)]
+    proptest! {
+        #[test]
+        fn any_key_string_round_trips_as_one_shell_word(
+            key in "[\x20-\x7e\n]{0,200}",
+        ) {
+            const CHECK_PREFIX: &str = "if ! grep -qxF ";
+            const CHECK_SUFFIX: &str = " \"$authorized_keys\"; then\n";
+            let trimmed = key.trim();
+            let script = render_install_script(&key, &KeyAccounts::for_user("root"));
+            let word = script
+                .split_once(CHECK_PREFIX)
+                .and_then(|(_, rest)| rest.split_once(CHECK_SUFFIX))
+                .map(|(word, _)| word)
+                .expect("the script contains one key check word");
+
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("printf '%s' {word}"))
+                .output()
+                .expect("sh runs");
+            prop_assert!(
+                output.status.success(),
+                "sh rejected {}: {:?}",
+                word,
+                output
+            );
+            prop_assert_eq!(
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                trimmed.to_owned(),
+                "the escaped key word must round-trip through sh: {}",
+                word
+            );
+        }
     }
 
     /// An empty configured user renders only `root`.

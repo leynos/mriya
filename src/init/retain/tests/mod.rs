@@ -299,7 +299,7 @@ pub(crate) fn sync_config() -> SyncConfig {
         volume_mount_path: String::from("/mriya"),
         route_build_caches: true,
         create_cache_directories: true,
-        ssh_access: crate::sync::SshAccessMode::ProjectKey,
+        ssh_access: crate::sync::SshAccessSetting::ProjectKey,
         ssh_identities_only: false,
     }
 }

@@ -106,7 +106,7 @@ fn build_live_context() -> Result<LiveContext, String> {
 
     let mut sync_config = SyncConfig::load_without_cli_args()
         .map_err(|err| format!("failed to load sync config: {err}"))?;
-    sync_config.ssh_access = mriya::sync::SshAccessMode::Ephemeral;
+    sync_config.ssh_access = mriya::sync::SshAccessSetting::Ephemeral;
     sync_config.ssh_user = String::from("ubuntu");
     sync_config.ssh_identity_file = None;
     sync_config.ssh_bin = wrapper_path.into_string();

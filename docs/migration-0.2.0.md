@@ -263,22 +263,31 @@ recommendation.
   exhaustive matches.
 - `Backend` gains `project_ssh_key_status(&self, project_id: &str)`,
   returning the new `ProjectKeyStatus` (`Present { count }`, `Empty`, or
-  `Unknown { reason }`) for the project the request targets. The provided
-  implementation returns `Unknown` with the reason "not supported by this
-  backend", so an implementation that does not override it is treated as
-  unconfirmed by the gate. `mriya::ProjectKeyStatus` is re-exported at the
-  crate root.
+  `Unknown { cause, detail }`) for the project the request targets, where
+  `cause` is a `ProjectKeyUnknownCause` (`Forbidden`, `Unavailable`,
+  `Undecodable`, `Inconsistent`, or `Unsupported`). The provided implementation
+  returns `Unknown` with the `Unsupported` cause and the detail "not supported
+  by this backend", so an implementation that does not override it is treated
+  as unconfirmed by the gate. `mriya::ProjectKeyStatus` and
+  `mriya::ProjectKeyUnknownCause` are re-exported at the crate root.
 - `mriya::ssh_access` is new. It exposes `SshAccessError`, `SshAccessRefusal`,
-  `EphemeralKey`, `KeyAccounts`, `PreparedAccess`, `prepare`, `prepare_with`,
-  `render_install_script`, `compose_user_data`, `check_identity_file`,
-  `check_project_keys`, and `enforce_access`; `SshAccessMode` remains in
-  `mriya::sync` and is re-exported at the crate root.
+  `SshAccessCause`, `UserDataCompositionCause`, `classify_project_key_status`,
+  `EphemeralKey`, `KeyAccounts`, `PreparedAccess`, `SshAccessMode`, `prepare`,
+  `prepare_with`, `AccessContext`, `prepare_access`, `prepare_run_request`,
+  `prepare_init_request`, `render_install_script`, `compose_user_data`,
+  `check_identity_file`, and `check_project_keys`. `SshAccessMode` moved from
+  `mriya::sync` to the domain module and is re-exported at the crate root;
+  `sync::SshAccessSetting` now owns the serialized `ssh_access` configuration
+  spelling and maps onto `SshAccessMode` at the boundary.
   `prepare(config, workspace)` and `EphemeralKey::generate(comment, workspace)`
   take the synchronized workspace path so the generated private key directory
   is created outside it, even when `TMPDIR` or a symbolic link resolves inside.
   `prepare_with` keeps its two-argument shape and receives an injected
-  generator.
-- `SyncConfig` gains `ssh_access: SshAccessMode` and
+  generator. `SshAccessError::UserDataComposition` now carries `cause` and
+  `detail`, and `SshAccessRefusal::AccessUnconfirmed` carries `cause` and
+  `detail`; operator remedies for SSH access failures render through
+  `mriya::presentation::ssh_access`.
+- `SyncConfig` gains `ssh_access: SshAccessSetting` and
   `ssh_identities_only: bool`; `SyncError` gains `SshAccessConflict`. `Syncer`
   gains `from_prepared(config, runner)` and `ssh_access()`. `InitRequest` gains
   the `helper_user_data: Option<String>` field.

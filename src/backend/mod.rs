@@ -13,7 +13,7 @@ use crate::{
 mod contract;
 mod request;
 
-pub use contract::ProjectKeyStatus;
+pub use contract::{ProjectKeyStatus, ProjectKeyUnknownCause};
 pub use request::{InstanceRequest, InstanceRequestBuilder};
 
 /// Handle returned by a backend once an instance has been created.
@@ -201,7 +201,8 @@ pub trait Backend {
     /// access gate in `project-key` mode. `Present` proves only that the
     /// provider holds at least one enabled key; `Empty` must be reported only
     /// when the provider confirmed zero enabled keys; any failure to establish
-    /// the state becomes `Unknown { reason }` and is never treated as empty.
+    /// the state becomes `Unknown { cause, detail }` and is never treated as
+    /// empty.
     ///
     /// # Parameters
     ///
@@ -214,8 +215,8 @@ pub trait Backend {
     /// # Errors
     ///
     /// Returns the backend's error when the adapter cannot perform the query
-    /// at all; a provider refusal or decoding failure is reported as
-    /// `Ok(ProjectKeyStatus::Unknown { reason })`.
+    /// at all; a provider refusal, transport failure, decoding failure or
+    /// unsupported query is reported as `Ok(ProjectKeyStatus::Unknown { .. })`.
     ///
     /// For example, a backend with read permission returns
     /// `Present { count: 1 }` for a project with one enabled key and `Empty`
@@ -227,7 +228,8 @@ pub trait Backend {
         let _ = project_id;
         Box::pin(async {
             Ok(ProjectKeyStatus::Unknown {
-                reason: String::from("not supported by this backend"),
+                cause: ProjectKeyUnknownCause::Unsupported,
+                detail: String::from("not supported by this backend"),
             })
         })
     }

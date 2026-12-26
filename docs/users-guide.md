@@ -156,11 +156,15 @@ The `project-key` gate runs before `mriya run` creates an instance and before
 - The listing could not be read, for example because the API key is forbidden
   from listing keys, the provider returned an error, or the response could not
   be decoded: the run fails before allocation with
-  `cannot confirm a project SSH key before allocation: <reason>; set
+  `cannot confirm a project SSH key before allocation: <detail>; set
   MRIYA_SYNC_SSH_ACCESS=ephemeral, grant the API key the SSHKeysReadOnly
   permission, or set MRIYA_SYNC_SSH_ACCESS=external if you install keys another
-  way`.
-  This message never claims that the project has no keys.
+  way`
+  for a forbidden listing, and with the same opening and detail followed by
+  `set MRIYA_SYNC_SSH_ACCESS=ephemeral, or set MRIYA_SYNC_SSH_ACCESS=external
+  if you install keys another way`
+  for an unavailable, undecodable, or inconsistent listing. This message never
+  claims that the project has no keys.
 
 A forbidden listing therefore stops the run before any billable resource
 exists. Set `MRIYA_SYNC_SSH_ACCESS=ephemeral`, set

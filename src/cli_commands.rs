@@ -72,12 +72,19 @@ pub(crate) async fn run_command(
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
     let source = Utf8PathBuf::from_path_buf(cwd)
         .map_err(|path| CliError::Config(path.display().to_string()))?;
-    let prepared = cli_access::prepare_access(&sync_config, &env, &source)?;
 
     let (backend, mut request) = build_backend_and_request(&args)?;
-    prepared
-        .apply_run_user_data(&mut request)
-        .map_err(CliError::SshAccess)?;
+    // Access preparation runs before the syncer exists and before any billable
+    // call. The request is fully overridden first so the ephemeral key script
+    // composes with the operator's final user-data.
+    let prepared = cli_access::prepare_run_request(
+        mriya::ssh_access::AccessContext {
+            config: &sync_config,
+            env: &env,
+            workspace: &source,
+        },
+        &mut request,
+    )?;
     let syncer = Syncer::from_prepared(
         prepared.config().clone(),
         StreamingCommandRunner::new(cancellation.scope()),
@@ -163,15 +170,9 @@ pub(crate) async fn init_command(
     let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
     let cwd_path = Utf8PathBuf::from_path_buf(cwd)
         .map_err(|path| CliError::Config(path.display().to_string()))?;
-    let prepared = cli_access::prepare_access(&sync_config, &env, &cwd_path)?;
 
     let backend = ScalewayBackend::new(scaleway_config.clone())
         .map_err(|err| CliError::Backend(err.to_string()))?;
-    let syncer = Syncer::from_prepared(
-        prepared.config().clone(),
-        StreamingCommandRunner::new(cancellation.scope()),
-    )
-    .map_err(|err| CliError::Sync(err.to_string()))?;
 
     let project_name = cwd_path.file_name().unwrap_or("mriya");
 
@@ -188,7 +189,19 @@ pub(crate) async fn init_command(
         scan.as_ref(),
     )
     .map_err(|err| CliError::Config(err.to_string()))?;
-    request.helper_user_data = prepared.helper_user_data().map_err(CliError::SshAccess)?;
+    let prepared = cli_access::prepare_init_request(
+        mriya::ssh_access::AccessContext {
+            config: &sync_config,
+            env: &env,
+            workspace: &cwd_path,
+        },
+        &mut request,
+    )?;
+    let syncer = Syncer::from_prepared(
+        prepared.config().clone(),
+        StreamingCommandRunner::new(cancellation.scope()),
+    )
+    .map_err(|err| CliError::Sync(err.to_string()))?;
 
     report_pending_journals();
     let ledger = cli_state::open_ledger(

@@ -232,14 +232,17 @@ fn common_ssh_options_toggles_identities_only(
 fn syncer_reports_the_configured_ssh_access_mode(base_config: SyncConfig) {
     let syncer = Syncer::new(
         SyncConfig {
-            ssh_access: SshAccessMode::External,
+            ssh_access: SshAccessSetting::External,
             ..base_config
         },
         ScriptedRunner::new(),
     )
     .expect("config should validate");
 
-    assert_eq!(syncer.ssh_access(), SshAccessMode::External);
+    assert_eq!(
+        syncer.ssh_access(),
+        crate::ssh_access::SshAccessMode::External
+    );
 }
 
 /// The rsync remote shell carries the identities-only flag when enabled, with
