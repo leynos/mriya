@@ -47,6 +47,35 @@ pub(crate) struct RunCommand {
     /// Provide cloud-init user-data from a local file for this run.
     #[arg(long, value_name = "PATH", conflicts_with = "cloud_init")]
     pub(crate) cloud_init_file: Option<String>,
+    /// Copy each declared remote path into `--collect-to` before teardown.
+    ///
+    /// Repeat the flag once per path. Paths are relative to the remote
+    /// workspace and validated before provisioning; a trailing slash and a
+    /// leading `./` are normalized away.
+    #[arg(
+        long = "collect",
+        value_name = "PATH",
+        action = clap::ArgAction::Append,
+        requires = "collect_to"
+    )]
+    pub(crate) collect: Vec<String>,
+    /// Local directory that receives collected files and the run manifest.
+    ///
+    /// The directory is created when absent and must be empty when present.
+    /// Used without `--collect`, it writes only the manifest.
+    #[arg(long = "collect-to", value_name = "DIR")]
+    pub(crate) collect_to: Option<String>,
+    /// Stop the remote command after this many seconds.
+    ///
+    /// The command runs under `timeout --kill-after=30s <N>s`, so an
+    /// overrunning workload exits 124 and one that ignores `SIGTERM` exits 137
+    /// after the grace period. Collection still runs afterwards.
+    #[arg(
+        long = "timeout",
+        value_name = "SECONDS",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    pub(crate) timeout: Option<u64>,
     /// Command to execute on the remote host (use -- to separate flags).
     #[arg(required = true, trailing_var_arg = true)]
     pub(crate) command: Vec<String>,

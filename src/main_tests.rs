@@ -3,11 +3,14 @@
 //! Keeping these tests in a separate module helps keep `src/main.rs` focused
 //! and within the repository's file size limits. The request-construction
 //! tests live in the sibling [`main_request_tests`](super::main_request_tests)
-//! module, which keeps both files inside the module-size budget.
+//! module and the collection and timeout parser tests in
+//! [`main_collection_tests`](super::main_collection_tests), which keeps every
+//! file inside the module-size budget.
 
 use rstest::rstest;
 
 use super::*;
+use crate::cli_args::{command_with_timeout, render_remote_command, validate_command_args};
 
 async fn dispatch_with_hook<F, Fut>(hook: F) -> Result<i32, CliError>
 where
@@ -20,6 +23,9 @@ where
         image: None,
         cloud_init: None,
         cloud_init_file: None,
+        collect: Vec::new(),
+        collect_to: None,
+        timeout: None,
         command: vec![String::from("echo")],
     })
     .await;
@@ -42,6 +48,35 @@ fn validate_command_args_rejects_control_characters() {
 #[test]
 fn validate_command_args_accepts_safe_arguments() {
     assert!(validate_command_args(&[String::from("echo"), String::from("ok")]).is_ok());
+}
+
+#[test]
+fn command_with_timeout_wraps_the_arguments_before_escaping() {
+    let args = vec![String::from("cargo"), String::from("test")];
+
+    let wrapped = command_with_timeout(&args, Some(30));
+
+    assert_eq!(
+        wrapped,
+        vec![
+            String::from("timeout"),
+            String::from("--kill-after=30s"),
+            String::from("30s"),
+            String::from("cargo"),
+            String::from("test"),
+        ]
+    );
+    assert_eq!(
+        render_remote_command(&wrapped),
+        "timeout --kill-after=30s 30s cargo test"
+    );
+}
+
+#[test]
+fn command_with_timeout_leaves_arguments_unchanged_when_unset() {
+    let args = vec![String::from("echo"), String::from("a b")];
+
+    assert_eq!(command_with_timeout(&args, None), args);
 }
 
 #[test]
@@ -73,6 +108,9 @@ fn echo_command() -> RunCommand {
         image: None,
         cloud_init: None,
         cloud_init_file: None,
+        collect: Vec::new(),
+        collect_to: None,
+        timeout: None,
         command: vec![String::from("echo")],
     }
 }
@@ -236,6 +274,9 @@ fn apply_instance_overrides_updates_request() {
         image: Some(String::from("  ubuntu-22-04  ")),
         cloud_init: None,
         cloud_init_file: None,
+        collect: Vec::new(),
+        collect_to: None,
+        timeout: None,
         command: vec![String::from("echo"), String::from("ok")],
     };
 

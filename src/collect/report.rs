@@ -1,14 +1,15 @@
-//! Collection report model and retry policy.
+//! Collection report model, retry policy and stderr summary.
 //!
 //! Kept apart from the driver so the serializable shape a manifest records is
 //! reviewable on its own and the driver stays within the repository's
-//! file-size budget.
+//! file-size budget. The summary renderer turns the same report into the
+//! one-line-per-path text the CLI prints.
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::verify::VerificationResult;
+use super::verify::{VerificationResult, VerificationStatus};
 
 /// Default number of attempts for the digest step and for the transfer.
 pub const DEFAULT_COLLECTION_ATTEMPTS: u32 = 3;
@@ -74,3 +75,107 @@ pub struct CollectionReport {
     /// Total collection time, in nanoseconds.
     pub total_duration_nanos: u64,
 }
+
+/// The phrase used when no verification result was recorded.
+const VERIFICATION_NOT_CHECKED: &str = "not verified";
+
+/// Formats a one-line-per-path summary of `report` for stderr.
+///
+/// Each path line names the path, its status, its attempts, its verification
+/// status, the number of received files and the last error; the final line
+/// gives the total collection time. An empty report renders the empty string,
+/// so a manifest-only run prints nothing.
+///
+/// # Parameters
+/// - `report`: the collection report to summarize.
+///
+/// # Returns
+/// The summary lines joined by newlines, or the empty string when no paths
+/// were declared.
+///
+/// # Examples
+///
+/// ```
+/// use mriya::collect::{CollectionReport, render_collection_summary};
+///
+/// let report = CollectionReport {
+///     paths: Vec::new(),
+///     total_duration_nanos: 5,
+/// };
+/// assert_eq!(render_collection_summary(&report), "");
+/// ```
+#[must_use]
+pub fn render_collection_summary(report: &CollectionReport) -> String {
+    if report.paths.is_empty() {
+        return String::new();
+    }
+    let total = report.total_duration_nanos;
+    let mut lines: Vec<String> = report.paths.iter().map(render_path_line).collect();
+    lines.push(format!("collection: total time {total} ns"));
+    lines.join("\n")
+}
+
+/// Formats the summary line for one collected path.
+fn render_path_line(entry: &PathReport) -> String {
+    let name = &entry.path;
+    let status = status_word(entry.status);
+    let attempts = entry.attempts;
+    let verification = entry
+        .verification
+        .as_ref()
+        .map_or(VERIFICATION_NOT_CHECKED, verification_phrase);
+    let files = entry
+        .verification
+        .as_ref()
+        .map_or(0, |result| result.files.len());
+    let reason = entry
+        .last_error
+        .as_deref()
+        .map_or_else(String::new, |detail| format!(" ({detail})"));
+    format!(
+        concat!(
+            "collection: {name}: {status} after {attempts} attempt(s), ",
+            "{verification}, {files} file(s){reason}"
+        ),
+        name = name,
+        status = status,
+        attempts = attempts,
+        verification = verification,
+        files = files,
+        reason = reason
+    )
+}
+
+/// Returns the report word for `status`.
+///
+/// # Parameters
+/// - `status`: the collection outcome to name.
+///
+/// # Returns
+/// The lowercase word for `status`.
+const fn status_word(status: CollectStatus) -> &'static str {
+    match status {
+        CollectStatus::Collected => "collected",
+        CollectStatus::Failed => "failed",
+        CollectStatus::Unverified => "unverified",
+    }
+}
+
+/// Returns the summary phrase for `result`.
+///
+/// # Parameters
+/// - `result`: the verification result recorded for a path.
+///
+/// # Returns
+/// The phrase describing `result.status`, such as `verification verified`.
+const fn verification_phrase(result: &VerificationResult) -> &'static str {
+    match result.status {
+        VerificationStatus::Verified => "verification verified",
+        VerificationStatus::Unavailable => "verification unavailable",
+        VerificationStatus::Mismatch => "verification mismatch",
+    }
+}
+
+#[cfg(test)]
+#[path = "report_tests.rs"]
+mod tests;

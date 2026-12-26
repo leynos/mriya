@@ -460,19 +460,70 @@ case, without touching the process environment.
 Sibling modules keep their parents inside the 400-line budget or separate a
 distinct boundary, and each publishes only what its parent needs:
 
-- `src/cli_args.rs` holds the three pure helpers that prepare a remote command:
-  `parse_override` trims a command-line override and rejects a blank one,
-  `validate_command_args` rejects arguments containing ASCII control
-  characters, and `render_remote_command` quotes each argument with
-  `shell_escape` and joins them into one line. None of them holds state or
-  performs I/O, which is what makes the boundary clean: each is a function of
-  its arguments alone, so the unit tests in `main_tests` exercise them without
-  constructing a backend. `main.rs` declares the module and imports the three
-  names it calls with a private `use`, rather than reaching into the module by
-  path; nothing is re-exported, so the boundary stays one-way. These helpers
-  are reachable from the real run path, unlike the test-backdoor scaffolding
-  below, so they are **not** listed in `.cargo/mutants.toml`: an exclusion
-  there would hide mutants a production path can reach.
+- `src/cli_args.rs` holds the helpers that translate command-line arguments
+  into run inputs: `parse_override` trims a command-line override and rejects
+  a blank one; `validate_command_args` rejects arguments containing ASCII
+  control characters; `render_remote_command` quotes each argument with
+  `shell_escape` and joins them into one line; `command_with_timeout` prepends
+  `timeout --kill-after=30s <N>s` when `--timeout` is set; and
+  `build_collection_request` validates `--collect` paths and prepares the
+  `--collect-to` destination. The first four are pure functions of their
+  arguments, so the unit tests in `main_tests` exercise them without
+  constructing a backend. `build_collection_request` is the one helper here
+  that performs I/O: it creates an absent destination and refuses a non-empty
+  one, before provisioning, so a bad path or destination is reported without
+  allocating an instance. `main.rs` declares the module and its callers import
+  the names they use with a private `use`, rather than reaching into the
+  module by path; nothing is re-exported, so the boundary stays one-way. These
+  helpers are reachable from the real run path, unlike the test-backdoor
+  scaffolding below, so they are **not** listed in `.cargo/mutants.toml`: an
+  exclusion there would hide mutants a production path can reach.
+
+- `src/cli_run.rs` owns the real `mriya run` pipeline after parsing and the
+  test-only fake dispatch: it builds the backend, request and collection
+  request, installs the recording observer and the report-storing collection
+  reporter, runs `RunOrchestrator::execute_phases` and
+  `RunOrchestrator::teardown_observed` separately so the workload outcome
+  survives a teardown failure, prints the collection summary to stderr, and
+  writes `<collect-to>/mriya-manifest.json`. `src/main.rs` keeps `run_command`
+  as the thin entry point that preserves the single `#[cfg(test)]`
+  fake-dispatch guard the feature-gate contract pins.
+
+- `src/run/collection.rs` owns the orchestrator's collection seam.
+  `CollectionReporter::collection_finished` receives the `CollectionReport`
+  with a no-op default, `NoopCollectionReporter` is the default quiet reporter,
+  and `RunOrchestrator::with_collection` installs a request and reporter. The
+  orchestrator calls collection once after the pre-hook, workload and post-hook
+  stage ends, before teardown, whatever that stage's outcome, and never turns a
+  collection failure into a `RunError`. No collection runs when provisioning,
+  readiness, sync, mount or cloud-init fails, because the remote stage never
+  started.
+
+- `src/collect/manifest.rs` holds the closed, versioned `RunManifest` model,
+  the `phase_timings` and `teardown_outcome` helpers that derive manifest fields
+  from `RecordedObservation`s, the `is_timed_out` hint, and `write_manifest`,
+  which writes a temporary file in the destination directory through a
+  `cap-std` handle and renames it over `mriya-manifest.json`. The model follows
+  the benchmark records: kebab-case outcome vocabularies, integer nanosecond
+  durations, and `deny_unknown_fields` on every struct.
+
+- `src/collect/report.rs` keeps the serializable `CollectionReport` beside
+  `render_collection_summary`, which formats the one-line-per-path stderr
+  summary. The summary names each path, its status, its attempts, its
+  verification status, the file count and the last error, then the total
+  collection time; an empty report renders nothing.
+
+- `tests/collect/double.rs` holds `FsRunner`, the filesystem double that maps
+  the guest workspace to a temporary directory and answers digest commands and
+  rsync with real file operations, so the collection suite exercises the
+  driver, command construction, digest fetch, verification and retry policy
+  against real bytes without a paid VM. It records leaves behind after
+  collection and offers corruption, failed-digest and failed-rsync hooks.
+  `tests/collect/fixture.rs` builds the shared `Scenario` around that double: a
+  collection request over a fresh destination, a scripted syncer and helpers to
+  collect, read received bytes and hash them. `tests/collect/fetch_args.rs`
+  pins the rsync argument shape and `tests/collect/transfer.rs` covers the
+  end-to-end outcomes.
 
 - `src/config_diagnostics.rs` renders configuration load errors for the
   binary-facing loaders. `render_without_cli_routes` rebuilds a

@@ -33,7 +33,6 @@ use mriya::{
     InitRequestInputs,
     InstanceRequest,
     RunError,
-    RunOrchestrator,
     ScalewayBackend,
     ScalewayBackendError,
     ScalewayConfig,
@@ -47,12 +46,15 @@ use mriya::{
 use test_backdoors::{run_fake_outcome, select_fake_outcome};
 
 mod cli_args;
+mod cli_run;
+#[cfg(test)]
+mod main_collection_tests;
 #[cfg(test)]
 mod main_request_tests;
 #[cfg(test)]
 mod main_tests;
 
-use cli_args::{parse_override, render_remote_command, validate_command_args};
+use cli_args::parse_override;
 
 /// Failure modes of a CLI invocation, each rendered as one line on stderr.
 ///
@@ -92,6 +94,10 @@ enum CliError {
     /// The cloud-init flags were conflicting, empty, or named an unreadable file.
     #[error("invalid cloud-init configuration: {0}")]
     InvalidCloudInit(String),
+    /// A `--collect` path broke a rule, or the `--collect-to` destination
+    /// could not be prepared.
+    #[error("invalid collection configuration: {0}")]
+    InvalidCollection(String),
     /// The `init` workflow failed.
     #[error("init failed: {0}")]
     Init(#[from] InitError<ScalewayBackendError>),
@@ -156,22 +162,23 @@ async fn exec_run(command: RunCommand) -> Result<i32, CliError> {
 /// yields [`CliError::Config`] for the caller to report.
 async fn exec_init(command: InitCommand) -> Result<i32, CliError> { init_command(command).await }
 
-/// Provisions an instance, syncs the workspace, runs the command remotely,
-/// and returns the remote exit code.
+/// Runs the `run` subcommand and returns the process exit status.
 ///
 /// In a unit-test build only, an outcome selected from the environment
-/// short-circuits everything below so tests can assert exit codes and streamed
+/// short-circuits the real pipeline so tests can assert exit codes and streamed
 /// output without cloud access. That branch is compiled out of every other
-/// build; no Cargo feature or profile can enable it. Command arguments are
-/// validated after the backend and syncer have been constructed.
+/// build; no Cargo feature or profile can enable it. Otherwise the command is
+/// handed to [`cli_run::execute_run`], which validates the command and
+/// collection flags, runs the workflow, prints the collection summary, and
+/// writes the run manifest.
 ///
 /// For example, a remote command exiting 7 yields 7, so the caller can pass
 /// the remote status straight through as the process exit code.
 ///
 /// # Errors
 ///
-/// Returns the first failure from request construction, sync configuration,
-/// the remote command, or teardown.
+/// Returns the first failure from request construction, validation, sync
+/// configuration, the remote command, or teardown.
 async fn run_command(args: RunCommand) -> Result<i32, CliError> {
     #[cfg(test)]
     {
@@ -182,26 +189,7 @@ async fn run_command(args: RunCommand) -> Result<i32, CliError> {
         }
     }
 
-    let (backend, request) = build_backend_and_request(&args)?;
-
-    let sync_config =
-        SyncConfig::load_without_cli_args().map_err(|err| CliError::Config(err.to_string()))?;
-    let syncer = Syncer::new(sync_config, StreamingCommandRunner::default())
-        .map_err(|err| CliError::Sync(err.to_string()))?;
-
-    let cwd = std::env::current_dir().map_err(|err| CliError::Config(err.to_string()))?;
-    let source = Utf8PathBuf::from_path_buf(cwd)
-        .map_err(|path| CliError::Config(path.display().to_string()))?;
-
-    let orchestrator = RunOrchestrator::new(backend, syncer)
-        .with_reporter(Arc::new(StderrReporter::new(io::stderr())));
-    validate_command_args(&args.command)?;
-    let remote_command = render_remote_command(&args.command);
-    let output = orchestrator
-        .execute(&request, &source, &remote_command)
-        .await?;
-
-    output.exit_code.ok_or(CliError::MissingExitCode)
+    cli_run::execute_run(args).await
 }
 
 /// Creates a cache volume for the current project and records it in the

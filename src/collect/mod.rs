@@ -14,6 +14,7 @@ mod digest;
 mod driver;
 mod guest;
 mod local;
+mod manifest;
 mod report;
 mod spec;
 mod spec_error;
@@ -23,6 +24,20 @@ mod verify;
 mod driver_tests;
 
 pub use driver::{Collector, collected_file_count, collected_files};
+pub use manifest::{
+    MANIFEST_SCHEMA_VERSION,
+    MRIYA_VERSION,
+    ManifestError,
+    ManifestOutcome,
+    PhaseTiming,
+    RunManifest,
+    TeardownOutcome,
+    is_timed_out,
+    phase_timings,
+    teardown_outcome,
+    unix_millis,
+    write_manifest,
+};
 pub use report::{
     CollectStatus,
     CollectionPolicy,
@@ -30,6 +45,7 @@ pub use report::{
     DEFAULT_COLLECTION_ATTEMPTS,
     DEFAULT_COLLECTION_RETRY_DELAY,
     PathReport,
+    render_collection_summary,
 };
 pub use spec::{CollectPath, CollectionRequest, MANIFEST_FILE_NAME, STAGING_DIRECTORY_NAME};
 pub use spec_error::CollectSpecError;
