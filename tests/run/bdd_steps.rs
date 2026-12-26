@@ -3,7 +3,7 @@
 //! This module contains the core step definitions. Cache-related steps are
 //! in the `cache_steps` submodule.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use mriya::{
     RunOrchestrator,
@@ -14,7 +14,7 @@ use rstest_bdd_macros::{given, then, when};
 use tokio::runtime::Runtime;
 
 use super::{
-    test_doubles::{ScriptedBackend, ScriptedBackendError},
+    test_doubles::{RecordingCollectionReporter, ScriptedBackend, ScriptedBackendError},
     test_helpers::{
         RunContext,
         RunContextResult,
@@ -198,6 +198,9 @@ fn outcome(
         cloud_init_poll_interval_override,
         cloud_init_wait_timeout_override,
         access_readiness,
+        collection,
+        collection_reports,
+        collection_tmp,
         source_tmp,
         ..
     } = run_context;
@@ -214,6 +217,11 @@ fn outcome(
     }
     if let Some(readiness) = access_readiness {
         orchestrator = orchestrator.with_ssh_readiness_policy(readiness);
+    }
+    if let Some(collection_request) = collection.as_ref() {
+        let reporter =
+            RecordingCollectionReporter::new(backend.clone(), Arc::clone(&collection_reports));
+        orchestrator = orchestrator.with_collection(collection_request.clone(), Arc::new(reporter));
     }
 
     let request_clone = request.clone();
@@ -238,6 +246,9 @@ fn outcome(
         access_readiness,
         outcome: Some(result_enum),
         requested_command: Some(requested_command),
+        collection,
+        collection_reports,
+        collection_tmp,
         source_tmp,
     }))
 }

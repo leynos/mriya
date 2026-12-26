@@ -1,12 +1,16 @@
 //! Shared fixtures for run BDD scenarios.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use camino::Utf8PathBuf;
 use mriya::{
     AccessReadiness,
     InstanceRequest,
     InstanceRequestBuilder,
+    collect::{CollectionReport, CollectionRequest},
     sync::{RemoteCommandOutput, SyncConfig, SyncError},
     test_support::ScriptedRunner,
 };
@@ -34,6 +38,12 @@ pub struct RunContext {
     /// Steps assert against this instead of matching a literal, so a scenario
     /// that changes its command cannot keep passing on a stale text search.
     pub requested_command: Option<String>,
+    /// The collection request configured for the scenario, when any.
+    pub collection: Option<CollectionRequest>,
+    /// Every collection report delivered during the scenario.
+    pub collection_reports: Arc<Mutex<Vec<CollectionReport>>>,
+    /// Retains the temporary directory holding the collection destination.
+    pub collection_tmp: Option<Arc<TempDir>>,
     pub(crate) source_tmp: std::sync::Arc<TempDir>,
 }
 
@@ -102,6 +112,9 @@ pub fn build_run_context() -> RunContextResult {
         access_readiness: None,
         outcome: None,
         requested_command: None,
+        collection: None,
+        collection_reports: Arc::new(Mutex::new(Vec::new())),
+        collection_tmp: None,
         source_tmp: std::sync::Arc::new(tmp_dir),
     })
 }

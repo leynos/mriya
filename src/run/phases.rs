@@ -10,7 +10,7 @@ use std::time::Instant;
 use camino::Utf8Path;
 use tokio::time::sleep;
 
-use super::{RunError, RunOrchestrator};
+use super::{ObservedRun, RunError, RunOrchestrator, RunPhase, observed::HookCapture};
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking},
     bench::{observe::Observation, record::PhaseKind},
@@ -113,6 +113,82 @@ where
             message: failure.to_string(),
             source: failure,
         })
+    }
+
+    /// Runs the remote stage: the optional pre-hook, the workload and the
+    /// optional post-hook.
+    ///
+    /// The stage is split from [`RunOrchestrator::prepare_and_run`] so
+    /// collection can run once after any outcome, including a hook or workload
+    /// failure, before teardown. A hook that is not configured is not run at
+    /// all: there is no empty command and no extra round trip.
+    pub(super) fn run_remote_stage(
+        &self,
+        phase: &RunPhase<'_>,
+    ) -> Result<ObservedRun, RunError<B::Error>> {
+        let pre = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
+        let output = self.run_remote(phase.networking, phase.remote_command)?;
+        let post = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
+        Ok(ObservedRun {
+            output,
+            pre_stdout: pre.as_ref().map(|capture| capture.stdout.clone()),
+            pre_stdout_truncated: pre.is_some_and(|capture| capture.truncated),
+            post_stdout: post.as_ref().map(|capture| capture.stdout.clone()),
+            post_stdout_truncated: post.is_some_and(|capture| capture.truncated),
+        })
+    }
+
+    /// Runs an optional hook command.
+    ///
+    /// A hook that is not configured is not run at all: there is no empty
+    /// command and no extra round trip. Teardown is left to the provisioned
+    /// scope, so this helper only classifies the hook's own failure. The
+    /// capture's truncation flag is returned alongside its text so a consumer
+    /// that needs the whole output can reject a truncated capture rather than
+    /// misread a tail.
+    fn run_hook(
+        &self,
+        networking: &InstanceNetworking,
+        hook: Option<&str>,
+    ) -> Result<Option<HookCapture>, RunError<B::Error>> {
+        let Some(command) = hook else {
+            return Ok(None);
+        };
+        match self
+            .syncer
+            .run_remote_raw_with_env(networking, command, self.env.as_ref())
+        {
+            // A hook that exits non-zero has not done its job: its output may
+            // be a partial probe or no probe at all, and a benchmark must not
+            // record a measurement the hook did not make.
+            Ok(output) if output.exit_code == Some(0) => Ok(Some(HookCapture {
+                stdout: output.stdout,
+                truncated: output.stdout_truncated,
+            })),
+            Ok(output) => {
+                let status = output
+                    .exit_code
+                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
+                let err = SyncError::CommandFailure {
+                    program: self.syncer.config().ssh_bin.clone(),
+                    status: output.exit_code,
+                    status_text: status,
+                    stderr: output.stderr,
+                };
+                let message = err.to_string();
+                Err(RunError::Remote {
+                    message,
+                    source: err,
+                })
+            }
+            Err(err) => {
+                let message = err.to_string();
+                Err(RunError::Remote {
+                    message,
+                    source: err,
+                })
+            }
+        }
     }
 
     /// Polls for cloud-init's `boot-finished` marker until it appears or the

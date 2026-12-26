@@ -73,7 +73,7 @@ pub use janitor::{
 };
 pub use provisioning::{NoopReporter, ProvisioningReporter, StderrReporter};
 pub use readiness::{AccessReadiness, AccessReadinessFailure};
-pub use run::{ObservedRun, RunError, RunOrchestrator};
+pub use run::{CollectionReporter, NoopCollectionReporter, ObservedRun, RunError, RunOrchestrator};
 pub use scaleway::{ScalewayBackend, ScalewayBackendError, UnreadableCreateResponseDetails};
 pub use sync::{
     CommandOutput,

@@ -11,6 +11,7 @@ use std::{convert::Infallible, fmt::Display, sync::Arc, time::Duration};
 use camino::Utf8Path;
 use mockable::{DefaultEnv, Env};
 
+mod collection;
 mod error;
 mod lifecycle;
 mod mount;
@@ -18,17 +19,18 @@ mod observation;
 mod observed;
 mod phases;
 
+pub use collection::{CollectionReporter, NoopCollectionReporter};
 pub use error::RunError;
-use observed::HookCapture;
 pub use observed::ObservedRun;
 
 use crate::{
     backend::{Backend, InstanceHandle, InstanceNetworking, InstanceRequest},
     bench::observe::{NoopObserver, RunObserver},
+    collect::CollectionRequest,
     provisioned,
     provisioning::ProvisioningReporter,
     readiness::AccessReadiness,
-    sync::{CommandRunner, RemoteCommandOutput, SyncError, Syncer},
+    sync::{CommandRunner, RemoteCommandOutput, Syncer},
     volume::VolumeBackend,
 };
 
@@ -93,6 +95,12 @@ pub struct RunOrchestrator<B, R: CommandRunner> {
     /// `None` by default, so an orchestrator built without a reporter keeps
     /// the same silent behaviour.
     reporter: Option<Arc<dyn ProvisioningReporter>>,
+    /// Optional artefact collection and the reporter for its report.
+    ///
+    /// `None` on every ordinary run, so a run without collection makes exactly
+    /// the remote calls it always did. Collection runs once after the remote
+    /// stage ends and before teardown.
+    collection: Option<collection::CollectionConfig>,
 }
 
 impl<B, R> std::fmt::Debug for RunOrchestrator<B, R>
@@ -132,6 +140,7 @@ where
             pre_workload_command: None,
             post_workload_command: None,
             reporter: None,
+            collection: None,
         }
     }
 
@@ -185,6 +194,27 @@ where
     #[must_use]
     pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
         self.reporter = Some(reporter);
+        self
+    }
+
+    /// Installs artefact collection for this run.
+    ///
+    /// Collection runs once after the remote stage (pre-hook, workload and
+    /// post-hook) ends and before teardown, whether that stage succeeded, exited
+    /// non-zero or failed. The reporter receives the report on every path
+    /// collection runs, and a collection failure is never returned as a
+    /// [`RunError`].
+    ///
+    /// For example, installing a request with a recording reporter makes a run
+    /// copy the declared paths before the instance is destroyed and hand the
+    /// per-path results to that reporter.
+    #[must_use]
+    pub fn with_collection(
+        mut self,
+        request: CollectionRequest,
+        reporter: Arc<dyn CollectionReporter>,
+    ) -> Self {
+        self.collection = Some(collection::CollectionConfig { request, reporter });
         self
     }
 
@@ -304,6 +334,8 @@ where
     /// Split from [`RunOrchestrator::execute_observed`] so the sequence reads
     /// as one list of phases. No step destroys the instance: a resolved error
     /// leaves the work closure and the provisioned scope runs teardown once.
+    /// Collection runs after the remote stage whatever that stage returned, so
+    /// a failed or timed-out workload still leaves its artefacts behind.
     async fn prepare_and_run(
         &self,
         phase: &RunPhase<'_>,
@@ -314,68 +346,8 @@ where
         if phase.request.cloud_init_user_data.is_some() {
             self.wait_for_cloud_init(phase.networking).await?;
         }
-        let pre = self.run_hook(phase.networking, self.pre_workload_command.as_deref())?;
-        let output = self.run_remote(phase.networking, phase.remote_command)?;
-        let post = self.run_hook(phase.networking, self.post_workload_command.as_deref())?;
-        Ok(ObservedRun {
-            output,
-            pre_stdout: pre.as_ref().map(|capture| capture.stdout.clone()),
-            pre_stdout_truncated: pre.is_some_and(|capture| capture.truncated),
-            post_stdout: post.as_ref().map(|capture| capture.stdout.clone()),
-            post_stdout_truncated: post.is_some_and(|capture| capture.truncated),
-        })
-    }
-
-    /// Runs an optional hook command.
-    ///
-    /// A hook that is not configured is not run at all: there is no empty
-    /// command and no extra round trip. Teardown is left to the provisioned
-    /// scope, so this helper only classifies the hook's own failure. The
-    /// capture's truncation flag is returned alongside its text so a consumer
-    /// that needs the whole output can reject a truncated capture rather than
-    /// misread a tail.
-    fn run_hook(
-        &self,
-        networking: &InstanceNetworking,
-        hook: Option<&str>,
-    ) -> Result<Option<HookCapture>, RunError<B::Error>> {
-        let Some(command) = hook else {
-            return Ok(None);
-        };
-        match self
-            .syncer
-            .run_remote_raw_with_env(networking, command, self.env.as_ref())
-        {
-            // A hook that exits non-zero has not done its job: its output may
-            // be a partial probe or no probe at all, and a benchmark must not
-            // record a measurement the hook did not make.
-            Ok(output) if output.exit_code == Some(0) => Ok(Some(HookCapture {
-                stdout: output.stdout,
-                truncated: output.stdout_truncated,
-            })),
-            Ok(output) => {
-                let status = output
-                    .exit_code
-                    .map_or_else(|| String::from("unknown"), |code| code.to_string());
-                let err = SyncError::CommandFailure {
-                    program: self.syncer.config().ssh_bin.clone(),
-                    status: output.exit_code,
-                    status_text: status,
-                    stderr: output.stderr,
-                };
-                let message = err.to_string();
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-            Err(err) => {
-                let message = err.to_string();
-                Err(RunError::Remote {
-                    message,
-                    source: err,
-                })
-            }
-        }
+        let remote = self.run_remote_stage(phase);
+        self.collect_after_remote_stage(phase.networking);
+        remote
     }
 }

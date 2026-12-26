@@ -14,6 +14,7 @@ use mriya::{
     BootVolumeAllocation,
     BootVolumePlan,
     BootVolumeType,
+    CollectionReporter,
     CompatibilityDefault,
     InstanceHandle,
     InstanceNetworking,
@@ -23,6 +24,7 @@ use mriya::{
     VolumeHandle,
     VolumeRequest,
     backend::BackendFuture,
+    collect::CollectionReport,
 };
 use thiserror::Error;
 
@@ -161,11 +163,50 @@ impl ScriptedBackend {
             .clone()
     }
 
+    /// Records a caller-defined lifecycle event in the shared event log.
+    ///
+    /// The collection reporter calls this so a scenario can prove collection
+    /// finished before teardown destroyed the instance.
+    pub fn record_event(&self, event: &'static str) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .events
+            .push(event);
+    }
+
     pub fn destroy_calls(&self) -> u32 {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .destroy_calls
+    }
+}
+
+/// Records every collection report and marks the collection event on the
+/// backend, so scenarios can assert ordering against teardown.
+#[derive(Clone, Debug)]
+pub struct RecordingCollectionReporter {
+    /// Backend whose event log receives the `collect` marker.
+    backend: ScriptedBackend,
+    /// Reports delivered so far, in arrival order.
+    reports: Arc<Mutex<Vec<CollectionReport>>>,
+}
+
+impl RecordingCollectionReporter {
+    /// Creates a reporter that stores reports in `reports`.
+    pub fn new(backend: ScriptedBackend, reports: Arc<Mutex<Vec<CollectionReport>>>) -> Self {
+        Self { backend, reports }
+    }
+}
+
+impl CollectionReporter for RecordingCollectionReporter {
+    fn collection_finished(&self, report: &CollectionReport) {
+        self.backend.record_event("collect");
+        self.reports
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(report.clone());
     }
 }
 
