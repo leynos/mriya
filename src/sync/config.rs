@@ -189,6 +189,36 @@ pub enum SyncError {
         /// Operating system error string.
         message: String,
     },
+    /// Raised when a started command's output could not be forwarded.
+    ///
+    /// Kept separate from [`SyncError::Spawn`] because the command has
+    /// already started: a caller deciding whether a remote action may have
+    /// run must not treat this failure as proof it never began.
+    #[error("failed to forward output from {program}: {message}")]
+    Forwarding {
+        /// Command whose output could not be forwarded.
+        program: String,
+        /// Operating system or forwarder error string.
+        message: String,
+    },
+    /// Raised when waiting for a started command failed.
+    ///
+    /// Kept separate from [`SyncError::Spawn`] for the same reason as
+    /// [`SyncError::Forwarding`]: the command has already started.
+    #[error("failed to wait for {program}: {message}{stop_note}")]
+    Wait {
+        /// Command whose completion could not be observed.
+        program: String,
+        /// Original operating system error string.
+        message: String,
+        /// Why the process could not be signalled after the wait failure.
+        ///
+        /// Empty when the failure did not affect signalling. A non-empty note
+        /// means ownership of the leader could not be established, so neither
+        /// its process group nor its process ID was signalled and a descendant
+        /// may remain alive.
+        stop_note: String,
+    },
     /// Raised when a command was killed because the attempt deadline passed.
     ///
     /// This is distinct from a command failure: the command may have been
@@ -202,6 +232,22 @@ pub enum SyncError {
         ///
         /// Empty in the ordinary case. A non-empty note means the direct
         /// child was killed but descendants in its group may have survived.
+        stop_note: String,
+    },
+    /// Raised when cancellation stopped a command that declared no deadline.
+    ///
+    /// This is distinct from [`SyncError::DeadlineExceeded`]: no lifetime was
+    /// declared, so the stop was requested rather than caused by an expired
+    /// budget. `stop_note` carries a surviving-descendant warning when an
+    /// output drain had to be detached.
+    #[error("{program} was stopped because the operation was cancelled{stop_note}")]
+    Cancelled {
+        /// Command that was stopped.
+        program: String,
+        /// Why output collection had to be detached, when it did.
+        ///
+        /// Empty when the drain finished within its grace period. A non-empty
+        /// note means a descendant may still hold an output pipe.
         stop_note: String,
     },
     /// Raised when `rsync` completes with a non-zero exit code.

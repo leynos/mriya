@@ -13,6 +13,12 @@ publish = false
 [lints]
 workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# A spawn-time pidfd names the original leader without resolving its numeric
+# PID or PGID again, and supplies `SIGKILL` and the raw `ESRCH` errno for the
+# safe signalling wrappers.
+libc = "0.2"
+
 [dev-dependencies]
 rstest = "0.29"
 proptest = "1.11"

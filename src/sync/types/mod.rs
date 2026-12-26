@@ -14,5 +14,14 @@ mod tests;
 
 pub use command::CommandRunner;
 pub use destination::{CommandOutput, RemoteCommandOutput, SyncDestination};
+#[cfg(unix)]
+pub(in crate::sync) use process::GROUP_UNREAPED_WARNING;
 pub use process::ProcessCommandRunner;
+#[cfg(all(test, unix))]
+pub(in crate::sync) use process::stop_tree;
+pub(in crate::sync) use process::{
+    LEADER_IDENTITY_LOST_WARNING,
+    StopOutcome,
+    kill_tree as process_kill_tree,
+};
 pub use runner::{DeadlineCommandRunner, StreamingCommandRunner};

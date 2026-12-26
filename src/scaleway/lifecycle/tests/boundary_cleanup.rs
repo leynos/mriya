@@ -16,6 +16,7 @@ use super::{
     http_stub::{Reply, with_stub},
     instances::local_plan,
     root_volume::{sbs_plan, sbs_server},
+    test_ledger,
 };
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
@@ -25,6 +26,20 @@ use crate::{
 /// A truncated error body advertising more bytes than the stub sends.
 fn truncated_error(status: u16) -> Reply {
     Reply::new(status, String::from(r#"{"message":"partial"}"#)).interrupted(16)
+}
+
+/// The three cache-family reads the attach performs before its PATCH: the
+/// Instances row proves the cache, and the Block Storage miss and empty list
+/// confirm the identifier belongs to the Instances API.
+fn cache_family_replies() -> Vec<Reply> {
+    vec![
+        Reply::new(
+            200,
+            String::from(r#"{"volume":{"id":"vol-cache","volume_type":"b_ssd","zone":"zone"}}"#),
+        ),
+        Reply::new(404, String::from("gone")),
+        Reply::new(200, String::from(r#"{"volumes":[]}"#)),
+    ]
 }
 
 /// The request carrying a cache volume for attach cases.
@@ -64,7 +79,8 @@ async fn attachment_failure_cleanup_follows_the_real_patch_status(
     #[case] expect_delete: bool,
 ) -> Result<()> {
     let expected_status = reply.status;
-    let mut replies = vec![reply];
+    let mut replies = cache_family_replies();
+    replies.push(reply);
     if expect_delete {
         replies.push(Reply::new(204, String::new()));
     }
@@ -73,16 +89,19 @@ async fn attachment_failure_cleanup_follows_the_real_patch_status(
         let server = super::root_volume::local_server().expect("local server fixture");
         let plan = local_plan();
         let failure = backend
-            .finish_created_server(crate::scaleway::lifecycle::CreatedInstance {
-                request: &request,
-                server: &server,
-                plan: &plan,
-                handle: InstanceHandle {
-                    id: String::from("srv-1"),
-                    zone: String::from("zone"),
-                    boot_volume: None,
+            .finish_created_server(
+                crate::scaleway::lifecycle::CreatedInstance {
+                    request: &request,
+                    server: &server,
+                    plan: &plan,
+                    handle: InstanceHandle {
+                        id: String::from("srv-1"),
+                        zone: String::from("zone"),
+                        boot_volume: None,
+                    },
                 },
-            })
+                &test_ledger(),
+            )
             .await
             .expect_err("the PATCH must fail");
         Ok::<_, ScalewayBackendError>(backend.clean_up_after_failed_create(failure).await)
@@ -98,10 +117,10 @@ async fn attachment_failure_cleanup_follows_the_real_patch_status(
             ),
             "expected the original attachment failure, got {error:?}"
         );
-        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_eq!(requests.len(), 5, "{requests:?}");
         assert!(
             requests
-                .get(1)
+                .last()
                 .is_some_and(|request| request.starts_with("DELETE ")),
             "{requests:?}"
         );
@@ -112,7 +131,7 @@ async fn attachment_failure_cleanup_follows_the_real_patch_status(
         );
         assert_eq!(
             requests.len(),
-            1,
+            4,
             "no DELETE may follow an uncertain attach"
         );
     }
@@ -130,29 +149,35 @@ async fn a_withheld_attachment_patch_retains_the_server(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let mut backend = backend_fixture;
-    let stub = super::http_stub::StubApi::start(vec![Reply::withheld()]).await?;
+    let mut replies = cache_family_replies();
+    replies.push(Reply::withheld());
+    let stub = super::http_stub::StubApi::start(replies).await?;
     backend.instance_api_base.clone_from(&stub.base_url);
+    backend.block_api_base.clone_from(&stub.block_base_url);
     let request = cache_request();
     let server = super::root_volume::local_server().expect("local server fixture");
     let plan = local_plan();
     let mut call = tokio::spawn(async move {
         let failure = backend
-            .finish_created_server(crate::scaleway::lifecycle::CreatedInstance {
-                request: &request,
-                server: &server,
-                plan: &plan,
-                handle: InstanceHandle {
-                    id: String::from("srv-1"),
-                    zone: String::from("zone"),
-                    boot_volume: None,
+            .finish_created_server(
+                crate::scaleway::lifecycle::CreatedInstance {
+                    request: &request,
+                    server: &server,
+                    plan: &plan,
+                    handle: InstanceHandle {
+                        id: String::from("srv-1"),
+                        zone: String::from("zone"),
+                        boot_volume: None,
+                    },
                 },
-            })
+                &test_ledger(),
+            )
             .await
             .expect_err("the withheld PATCH must fail");
         assert!(failure.keep_server, "a timeout must retain the server");
         backend.clean_up_after_failed_create(failure).await
     });
-    stub.wait_for_requests(1).await?;
+    stub.wait_for_requests(4).await?;
     // Pause only after the request is captured so socket work cannot let the
     // clock auto-advance before the production deadline is armed.
     tokio::time::pause();
@@ -175,7 +200,7 @@ async fn a_withheld_attachment_patch_retains_the_server(
     );
     assert_eq!(
         stub.requests().len(),
-        1,
+        4,
         "no DELETE may follow a withheld PATCH"
     );
     stub.shutdown().await;
@@ -215,22 +240,28 @@ async fn block_read_truncation_maps_to_provider(backend_fixture: ScalewayBackend
 #[tokio::test]
 async fn a_retained_server_receives_no_late_delete(backend_fixture: ScalewayBackend) -> Result<()> {
     let mut backend = backend_fixture;
-    let stub = super::http_stub::StubApi::start(vec![Reply::new(500, "boom")]).await?;
+    let mut replies = cache_family_replies();
+    replies.push(Reply::new(500, "boom"));
+    let stub = super::http_stub::StubApi::start(replies).await?;
     backend.instance_api_base.clone_from(&stub.base_url);
+    backend.block_api_base.clone_from(&stub.block_base_url);
     let request = cache_request();
     let server = super::root_volume::local_server().expect("local server fixture");
     let plan = local_plan();
     let failure = backend
-        .finish_created_server(crate::scaleway::lifecycle::CreatedInstance {
-            request: &request,
-            server: &server,
-            plan: &plan,
-            handle: InstanceHandle {
-                id: String::from("srv-1"),
-                zone: String::from("zone"),
-                boot_volume: None,
+        .finish_created_server(
+            crate::scaleway::lifecycle::CreatedInstance {
+                request: &request,
+                server: &server,
+                plan: &plan,
+                handle: InstanceHandle {
+                    id: String::from("srv-1"),
+                    zone: String::from("zone"),
+                    boot_volume: None,
+                },
             },
-        })
+            &test_ledger(),
+        )
         .await
         .expect_err("a 500 PATCH must fail");
     let error = backend.clean_up_after_failed_create(failure).await;
@@ -241,10 +272,10 @@ async fn a_retained_server_receives_no_late_delete(backend_fixture: ScalewayBack
     let requests = stub
         .observe_no_further_requests(std::time::Duration::from_millis(50))
         .await?;
-    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests.len(), 4, "{requests:?}");
     assert!(
         requests
-            .first()
+            .last()
             .is_some_and(|captured| captured.starts_with("PATCH ")),
         "{requests:?}"
     );

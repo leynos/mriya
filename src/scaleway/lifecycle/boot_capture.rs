@@ -14,6 +14,7 @@ use super::super::{ScalewayBackend, ScalewayBackendError};
 use crate::{
     backend::{InstanceHandle, InstanceRequest},
     boot_volume::{BootVolumePlan, ImageStorage},
+    ownership::ResourceLedger,
     scaleway::lifecycle::{
         boot_plan::{ImageFacts, Resolution, resolve_boot_volume},
         create::CreatedServer,
@@ -148,8 +149,8 @@ impl ScalewayBackend {
     /// the cache is attached, so a verification failure can destroy the server
     /// with nothing but the ephemeral boot disk on it. A power-on failure
     /// happens with the cache attached, and deleting the server would delete
-    /// that cache, so the cache is detached first; a failed detach leaves the
-    /// server running instead.
+    /// that cache, so the cache is detached and a fresh read confirms its
+    /// absence first; an unverified detach leaves the server running instead.
     ///
     /// # Errors
     ///
@@ -157,6 +158,7 @@ impl ScalewayBackend {
     pub(in crate::scaleway) async fn finish_created_server(
         &self,
         created: CreatedInstance<'_>,
+        ledger: &ResourceLedger,
     ) -> Result<InstanceHandle, Box<CreateFailure>> {
         let CreatedInstance {
             request,
@@ -179,30 +181,8 @@ impl ScalewayBackend {
             .map_err(|error| fail(error, &handle))?;
         handle.boot_volume = Some(allocation);
 
-        if let Some(cache_volume_id) = request.volume_id.as_deref() {
-            let root = handle
-                .boot_volume
-                .as_ref()
-                .map(|record| record.root.clone())
-                .ok_or_else(|| {
-                    fail(
-                        ScalewayBackendError::VolumeNotFound {
-                            volume_id: String::from("0"),
-                            zone: request.zone.clone(),
-                        },
-                        &handle,
-                    )
-                })?;
-            Self::validate_cache_volume_id(cache_volume_id, &root.id, &handle)
-                .map_err(|error| fail(error, &handle))?;
-            if let Err(attach_error) = self.attach_volume(&handle, cache_volume_id, &root).await {
-                return Err(Self::classify_attachment_failure(
-                    &handle,
-                    cache_volume_id,
-                    attach_error,
-                ));
-            }
-        }
+        self.attach_cache_for_request(request, &handle, ledger)
+            .await?;
 
         let zone = crate::scaleway::types::Zone::from(request.zone.as_str());
         if let Err(power_error) = self.power_on_if_needed(&zone, &server.snapshot_ref()).await {
@@ -212,7 +192,9 @@ impl ScalewayBackend {
             // A failed detach leaves the server running rather than trading a
             // billing instance for someone's data.
             if let Some(cache_volume_id) = request.volume_id.as_deref()
-                && let Err(detach_error) = self.detach_volume(&handle, cache_volume_id).await
+                && let Err(detach_error) = self
+                    .detach_volume(&handle, cache_volume_id, &request.project_id)
+                    .await
             {
                 let message = format!(
                     "{power_error} (the cache volume {cache_volume_id} could not be \
@@ -232,48 +214,6 @@ impl ScalewayBackend {
         }
 
         Ok(handle)
-    }
-
-    /// Decides whether the server may be destroyed after an attachment
-    /// failure.
-    ///
-    /// Only a client error proves the PATCH did not apply: the provider
-    /// rejected the request outright. A server error or a transport failure
-    /// leaves the outcome unknown — a proxy can report 5xx after the provider
-    /// acted, and a timed-out request can still commit after any read-back — so
-    /// the server is kept and named in the error instead. Destroying it could
-    /// delete the cache the retention exists to protect.
-    pub(in crate::scaleway) fn classify_attachment_failure(
-        handle: &InstanceHandle,
-        cache_volume_id: &str,
-        attach_error: ScalewayBackendError,
-    ) -> Box<CreateFailure> {
-        let rejected = matches!(
-            attach_error,
-            ScalewayBackendError::VolumeAttachmentFailed { status, .. }
-                if (400..500).contains(&status)
-        );
-        if rejected {
-            return Box::new(CreateFailure {
-                error: attach_error,
-                handle: handle.clone(),
-                keep_server: false,
-            });
-        }
-
-        Box::new(CreateFailure {
-            error: ScalewayBackendError::CreateCleanupFailed {
-                message: format!(
-                    "{attach_error} (the cache volume {cache_volume_id} may be attached; \
-                     instance {} in zone {} was left running rather than risk deleting \
-                     the cache)",
-                    handle.id, handle.zone
-                ),
-                source: Box::new(attach_error),
-            },
-            handle: handle.clone(),
-            keep_server: true,
-        })
     }
 
     /// Destroys the instance after a failed create and returns the original

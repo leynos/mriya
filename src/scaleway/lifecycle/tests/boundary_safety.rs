@@ -17,8 +17,12 @@ use super::{
     backend_fixture,
     base_request,
     create_flow::run_create,
+    create_flow_recovery::empty_server_page,
     http_stub::{Reply, with_stub},
     instances::local_plan,
+    one_listing_reconcile_window,
+    resolved_boot,
+    test_ledger,
 };
 use crate::{
     bench::lifecycle::RecordingSink,
@@ -31,75 +35,130 @@ fn truncated_error(status: u16) -> Reply {
     Reply::new(status, String::from(r#"{"message":"partial"}"#)).interrupted(16)
 }
 
-/// Runs a create with `reply` and returns its error.
-async fn create_error(backend: ScalewayBackend, reply: Reply) -> Result<ScalewayBackendError> {
-    let (result, _) = with_stub(backend, vec![reply], async |stubbed| {
+/// Runs a create against a short reconciliation window and returns its error.
+async fn create_short(
+    mut backend: ScalewayBackend,
+    replies: Vec<Reply>,
+) -> Result<ScalewayBackendError> {
+    backend.poll_interval = std::time::Duration::from_millis(100);
+    backend.wait_timeout = std::time::Duration::from_millis(50);
+    let (result, _) = with_stub(backend, replies, async |stubbed| {
         stubbed
-            .create_instance_stopped(&base_request(), "img-test", &local_plan())
+            .create_instance_stopped(
+                &base_request(),
+                &resolved_boot("img-test", &local_plan()),
+                &test_ledger(),
+            )
             .await
             .map(drop)
     })
     .await?;
-    Ok(result.expect_err("a rejection must fail the create"))
+    Ok(result.expect_err("a failed create must report its error"))
 }
 
-/// Scenario: a readable create 5xx is classified as a rejection, not an
-/// uncertain allocation.
+/// A malformed 2xx create body naming its server and root, so the cleanup can
+/// record the root and DELETE the server without a provider root read.
+fn malformed_with_root(id: &str) -> Reply {
+    Reply::new(
+        201,
+        serde_json::json!({
+            "server": {
+                "id": id,
+                "state": 42,
+                "volumes": {
+                    "0": {
+                        "id": "vol-recovered-root",
+                        "volume_type": "l_ssd",
+                        "boot": true,
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// Scenario: a readable create 5xx is ambiguous, not a definite rejection.
 ///
-/// Invariant: the create wrapper reports `Rejected` and the lifecycle sink
-/// emits no `AllocationUncertain` event. A readable 5xx does not prove the
-/// provider left no server behind; this is the retained policy recorded in ADR
-/// 0003.
+/// Invariant: the create wrapper reconciles by allocation tag, reports an
+/// unknown outcome when the listing finds nothing, and emits an
+/// `AllocationUncertain` event. A readable 5xx does not prove the provider
+/// left no server behind.
 #[rstest]
 #[tokio::test]
-async fn a_readable_create_5xx_emits_no_uncertain_event(
+async fn a_readable_create_5xx_emits_an_uncertain_event(
     backend_fixture: ScalewayBackend,
 ) -> Result<()> {
     let sink = Arc::new(RecordingSink::default());
     let backend = backend_fixture.with_lifecycle_sink(sink.clone());
-    let error = create_error(backend, Reply::new(503, "upstream unavailable")).await?;
-    assert_eq!(
-        error,
-        ScalewayBackendError::Rejected {
-            message: String::from("status 503: upstream unavailable"),
-        }
-    );
+    let error = create_short(
+        backend,
+        vec![Reply::new(503, "upstream unavailable"), empty_server_page()],
+    )
+    .await?;
     assert!(
-        sink.events().is_empty(),
-        "a readable rejection must not emit an uncertain allocation: {:?}",
+        matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        sink.events().len(),
+        1,
+        "an ambiguous create must emit one uncertain allocation: {:?}",
         sink.events()
     );
     Ok(())
 }
 
-/// Scenario: a readable create rejection on the full workflow still reports no
-/// uncertainty event.
-///
-/// Invariant: the workflow stops after the create POST and never emits a
-/// resource-created or uncertain-allocation event, including for a readable
-/// 5xx response.
+/// Scenario: a readable create rejection on the full workflow reports no
+/// resource-created or uncertainty event for a definite 4xx refusal, while a
+/// 5xx is reconciled and emits one uncertainty event.
 #[rstest]
-#[case::client_error(400, r#"{"type":"denied","message":"bad image"}"#, "status 400: ")]
-#[case::server_error(503, "upstream unavailable", "status 503: upstream unavailable")]
+#[case::client_error(400, r#"{"type":"denied","message":"bad image"}"#, false)]
+#[case::server_error(503, "upstream unavailable", true)]
 #[tokio::test]
 async fn a_readable_create_rejection_does_not_emit_a_lifecycle_event(
-    backend_fixture: ScalewayBackend,
+    mut backend_fixture: ScalewayBackend,
     #[case] status: u16,
     #[case] body: &'static str,
-    #[case] expected_message: &'static str,
+    #[case] expects_reconcile: bool,
 ) -> Result<()> {
+    let expected_message = format!("status {status}: ");
+    if expects_reconcile {
+        backend_fixture.poll_interval = std::time::Duration::from_millis(100);
+        backend_fixture.wait_timeout = std::time::Duration::from_millis(50);
+    }
     let sink = Arc::new(RecordingSink::default());
-    let replies = vec![
+    let mut replies = vec![
         super::create_flow::catalogue_reply(),
         super::create_flow::image_page(),
         super::create_flow::empty_image_page(),
         Reply::new(status, body),
     ];
+    if expects_reconcile {
+        replies.push(empty_server_page());
+    }
     let (result, _, events) = run_create(backend_fixture, replies, sink).await?;
+    if expects_reconcile {
+        assert!(
+            matches!(
+                result,
+                Err(ScalewayBackendError::AllocationOutcomeUnknown { .. })
+            ),
+            "expected reconciliation for {status}, got {result:?}"
+        );
+        assert!(
+            matches!(
+                events.as_slice(),
+                [crate::bench::lifecycle::LifecycleEvent::AllocationUncertain { .. }]
+            ),
+            "a 5xx must emit one uncertain allocation: {events:?}"
+        );
+        return Ok(());
+    }
     assert!(
         matches!(
             result,
-            Err(ScalewayBackendError::Rejected { ref message }) if message.starts_with(expected_message)
+            Err(ScalewayBackendError::Rejected { ref message }) if message.starts_with(&expected_message)
         ),
         "expected Rejected with {expected_message:?}, got {result:?}"
     );
@@ -112,8 +171,9 @@ async fn a_readable_create_rejection_does_not_emit_a_lifecycle_event(
 
 /// Scenario: a malformed 2xx create body that still names its server.
 ///
-/// Invariant: the recovery DELETE targets the named server and the allocation
-/// is reported uncertain with the recovered identifier.
+/// Invariant: the server is recorded with its create-time root, the recovery
+/// DELETE targets the named server, the absence is verified, and the
+/// allocation is reported uncertain with the recovered identifier.
 #[rstest]
 #[tokio::test]
 async fn a_malformed_create_body_recovers_the_server_id(
@@ -124,8 +184,10 @@ async fn a_malformed_create_body_recovers_the_server_id(
         super::create_flow::catalogue_reply(),
         super::create_flow::image_page(),
         super::create_flow::empty_image_page(),
-        Reply::new(201, r#"{"server":{"id":"srv-recovered","state":42}}"#),
+        malformed_with_root("srv-recovered"),
         Reply::new(204, String::new()),
+        Reply::new(404, String::from(r#"{"message":"not found"}"#)),
+        empty_server_page(),
     ];
     let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
     let ScalewayBackendError::UnreadableCreateResponse(details) = result.expect_err("must fail")
@@ -133,12 +195,13 @@ async fn a_malformed_create_body_recovers_the_server_id(
         panic!("expected UnreadableCreateResponse");
     };
     assert_eq!(details.server_id, "srv-recovered");
-    let delete = requests.last().expect("cleanup delete missing");
+    let delete = requests.get(4).expect("cleanup delete missing");
     assert!(delete.starts_with("DELETE "), "{delete}");
     assert!(
         delete.contains("/zones/fr-par-2/servers/srv-recovered"),
         "{delete}"
     );
+    assert_eq!(requests.len(), 7, "{requests:?}");
     let [crate::bench::lifecycle::LifecycleEvent::AllocationUncertain { resource_id, .. }] =
         events.as_slice()
     else {
@@ -151,27 +214,31 @@ async fn a_malformed_create_body_recovers_the_server_id(
 /// Scenario: an interrupted 2xx create body with no identifier.
 ///
 /// Invariant: no DELETE is sent, because there is no server identifier to
-/// address, and the allocation is reported uncertain without an identifier.
+/// address; the create reconciles by tag, reports an unknown outcome when the
+/// listing finds nothing, and emits an uncertain allocation without an id.
 #[rstest]
 #[tokio::test]
 async fn an_interrupted_create_body_without_id_sends_no_delete(
-    backend_fixture: ScalewayBackend,
+    mut backend_fixture: ScalewayBackend,
 ) -> Result<()> {
+    one_listing_reconcile_window(&mut backend_fixture);
     let sink = Arc::new(RecordingSink::default());
     let replies = vec![
         super::create_flow::catalogue_reply(),
         super::create_flow::image_page(),
         super::create_flow::empty_image_page(),
         Reply::new(201, r#"{"server":{"id":"srv-"#).interrupted(16),
+        empty_server_page(),
     ];
     let (result, requests, events) = run_create(backend_fixture, replies, sink).await?;
     assert!(
-        result
-            .expect_err("must fail")
-            .to_string()
-            .contains("not cleaned up")
+        matches!(
+            result.expect_err("must fail"),
+            ScalewayBackendError::AllocationOutcomeUnknown { .. }
+        ),
+        "an unresolved create must report an unknown outcome"
     );
-    assert_eq!(requests.len(), 4, "no DELETE may follow an unknown id");
+    assert_eq!(requests.len(), 5, "no DELETE may follow an unknown id");
     let [crate::bench::lifecycle::LifecycleEvent::AllocationUncertain { resource_id, .. }] =
         events.as_slice()
     else {
@@ -197,7 +264,10 @@ async fn a_volume_create_transport_failure_emits_no_event(
     backend_fixture.instance_api_base = base_url;
     let error = backend_fixture
         .with_lifecycle_sink(sink.clone())
-        .create_volume(&VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"))
+        .create_volume(
+            &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
+            &test_ledger(),
+        )
         .await
         .expect_err("a connection failure must fail");
     assert!(
@@ -214,44 +284,71 @@ async fn a_volume_create_transport_failure_emits_no_event(
 
 /// Scenario: a volume-create response whose body cannot be read.
 ///
-/// Invariant: both a truncated 2xx body and a truncated error body emit
-/// `AllocationUncertain(None)`, because the provider may have created a volume
-/// whose identifier was never learned.
+/// Invariant: both a truncated 2xx body and a truncated 4xx body fail without
+/// creating a handle; a truncated 2xx is reconciled by tag and emits
+/// `AllocationUncertain(None)`, while a truncated 4xx is the provider's
+/// definite refusal and emits no event.
 #[rstest]
-#[case::truncated_success(Reply::new(201, r#"{"volume":{"id":"vol-1","zone":"zone"}}"#).interrupted(16))]
-#[case::truncated_error(truncated_error(500))]
+#[case::truncated_success(Reply::new(201, r#"{"volume":{"id":"vol-1","zone":"zone"}}"#).interrupted(16), true)]
+#[case::truncated_client_error(truncated_error(400), false)]
 #[tokio::test]
 async fn a_volume_create_unreadable_body_emits_uncertainty(
-    backend_fixture: ScalewayBackend,
+    mut backend_fixture: ScalewayBackend,
     #[case] reply: Reply,
+    #[case] expects_reconcile: bool,
 ) -> Result<()> {
+    if expects_reconcile {
+        backend_fixture.poll_interval = std::time::Duration::from_millis(100);
+        backend_fixture.wait_timeout = std::time::Duration::from_millis(50);
+    }
     let sink = Arc::new(RecordingSink::default());
     let backend = backend_fixture.with_lifecycle_sink(sink.clone());
-    let (result, _) = with_stub(backend, vec![reply], async |stubbed| {
+    let mut replies = vec![reply];
+    if expects_reconcile {
+        replies.push(Reply::new(200, String::from(r#"{"volumes":[]}"#)));
+        replies.push(Reply::new(200, String::from(r#"{"volumes":[]}"#)));
+    }
+    let ledger = test_ledger();
+    let (result, _) = with_stub(backend, replies, async |stubbed| {
         stubbed
-            .create_volume(&VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"))
+            .create_volume(
+                &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
+                &ledger,
+            )
             .await
             .map(drop)
     })
     .await?;
     let error = result.expect_err("an unreadable response must fail");
-    assert!(
-        matches!(error, ScalewayBackendError::Provider { .. }),
-        "{error:?}"
-    );
-    let events = sink.events();
-    assert!(
-        matches!(
-            events.as_slice(),
-            [
-                crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
-                    resource_id: None,
-                    ..
-                }
-            ]
-        ),
-        "expected one uncertain allocation, got {events:?}"
-    );
+    if expects_reconcile {
+        assert!(
+            matches!(error, ScalewayBackendError::AllocationOutcomeUnknown { .. }),
+            "{error:?}"
+        );
+        let events = sink.events();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    crate::bench::lifecycle::LifecycleEvent::AllocationUncertain {
+                        resource_id: None,
+                        ..
+                    }
+                ]
+            ),
+            "expected one uncertain allocation, got {events:?}"
+        );
+    } else {
+        assert!(
+            matches!(error, ScalewayBackendError::VolumeCreateFailed { .. }),
+            "{error:?}"
+        );
+        assert!(
+            sink.events().is_empty(),
+            "unexpected events: {:?}",
+            sink.events()
+        );
+    }
     Ok(())
 }
 
@@ -271,7 +368,10 @@ async fn a_readable_volume_create_rejection_emits_no_event(
         vec![Reply::new(404, r#"{"message":"no such project"}"#)],
         async |stubbed| {
             stubbed
-                .create_volume(&VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"))
+                .create_volume(
+                    &VolumeRequest::new("cache", 10_000_000_000, "zone", "proj"),
+                    &test_ledger(),
+                )
                 .await
                 .map(drop)
         },

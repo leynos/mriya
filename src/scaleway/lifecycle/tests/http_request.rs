@@ -6,6 +6,8 @@
 use anyhow::{Context, Result, bail};
 use tokio::{io::AsyncReadExt, net::TcpStream};
 
+use super::http_reply::Reply;
+
 /// Returns the single captured request, failing when a call was skipped.
 ///
 /// For example, a script expecting one DELETE yields that request, while an
@@ -130,4 +132,23 @@ pub(super) async fn read_request(stream: &mut TcpStream) -> Result<String> {
             }
         }
     }
+}
+
+/// A teardown read reply reporting `root` at slot `"0"` for `id` in `zone`.
+pub(super) fn server_read_with_root(id: &str, zone: &str, root: &str) -> Reply {
+    Reply::new(
+        200,
+        serde_json::json!({
+            "server": {
+                "id": id,
+                "zone": zone,
+                "project": "proj",
+                "state": "stopped",
+                "volumes": {
+                    "0": {"id": root, "volume_type": "l_ssd", "zone": zone}
+                }
+            }
+        })
+        .to_string(),
+    )
 }

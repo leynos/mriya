@@ -115,10 +115,15 @@ proptest! {
             .collect();
         let server = CreatedServer {
             id: String::from("srv-1"),
+            zone: String::new(),
+            project: String::new(),
             state: String::from("stopped"),
             allowed_actions: Vec::new(),
             public_ip: None,
+            public_ips: Vec::new(),
             volumes: Some(volumes),
+            from_create_response: false,
+            unaccounted_addresses: Vec::new(),
         };
 
         let selected = server

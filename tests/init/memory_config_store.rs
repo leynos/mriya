@@ -19,6 +19,7 @@ pub struct MemoryConfigStore {
 struct ConfigState {
     existing_volume_id: Option<String>,
     write_calls: u32,
+    fail_writes: bool,
 }
 
 impl MemoryConfigStore {
@@ -36,6 +37,14 @@ impl MemoryConfigStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .existing_volume_id = Some(volume_id.to_owned());
         store
+    }
+
+    /// Makes every later write fail, modelling an unwritable config file.
+    pub fn fail_write(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .fail_writes = true;
     }
 
     pub fn write_calls(&self) -> u32 {
@@ -70,6 +79,12 @@ impl ConfigWriter for MemoryConfigStore {
         force: bool,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
         let mut state = self.lock_state("write_volume_id")?;
+        if state.fail_writes {
+            return Err(ConfigStoreError::Io {
+                path: Utf8PathBuf::from("mriya.toml"),
+                message: String::from("simulated write failure"),
+            });
+        }
         if let Some(existing) = state.existing_volume_id.as_ref()
             && !force
         {

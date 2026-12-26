@@ -92,22 +92,28 @@ to diagnose in production.
   and power-on accept a 2xx response without reading its body. Image and
   product JSON is decoded through `decode_json`; an undecodable selected
   product entry remains `ProductCatalogueUnavailable`.
-- Server creation keeps its payload and success contract. Transport errors
-  and unreadable non-2xx bodies map to `Provider`; readable non-2xx bodies map
+- Server creation keeps its payload and success contract. A connect failure
+  or timeout maps to `Provider` without reconciliation. A readable 4xx maps
   matching `ApiErrorBody` errors to `InstanceTypeUnavailable` and other errors
-  to `Rejected` with the status and body, including final 3xx and 5xx
-  responses. A failed 2xx body read without a recoverable server identifier
-  keeps the warning that a server may exist and was not cleaned up. With a
-  recovered identifier, it attempts best-effort deletion and reports
+  to `Rejected` with the status and body; an unreadable 4xx maps to `Provider`
+  with the status and unreadable-body detail. A 3xx, 5xx or unreadable response
+  with any other status is reconciled by allocation tag; an unresolved
+  reconciliation returns `AllocationOutcomeUnknown` and emits
+  `AllocationUncertain`. A failed 2xx body read without a recoverable server
+  identifier keeps the warning that a server may exist and was not cleaned up.
+  With a recovered identifier, it attempts best-effort deletion and reports
   `UnreadableCreateResponse`, recording any teardown failure. Readable 2xx
   bytes pass unchanged to `finish_create_response`, preserving identifier
   recovery and best-effort deletion.
 - Cache-volume creation uses `instance_url` and keeps the Instance endpoint
-  and `b_ssd` payload. Transport failures remain `Provider` without a lifecycle
-  event. Unreadable non-2xx bodies, failed 2xx body reads and failed 2xx
-  decoding map to `Provider` and emit `AllocationUncertain(None)`. Readable
-  rejections map to `VolumeCreateFailed` with the common rendering, and decoded
-  successes emit `ResourceCreated`.
+  and `b_ssd` payload. A connect failure maps to `Provider` without a lifecycle
+  event. A timeout may have followed a sent POST, so it is reconciled by
+  allocation tag like any other ambiguous send failure. A readable or
+  unreadable 4xx maps to `VolumeCreateFailed` with the status and body or
+  unreadable-body detail. A 3xx, 5xx, timeout, unreadable success body or
+  undecodable success body is reconciled by allocation tag; an unresolved
+  reconciliation returns `AllocationOutcomeUnknown` and emits
+  `AllocationUncertain`. A decoded success emits `ResourceCreated`.
 - `patch_instance_volumes` uses `instance_url` and does not read a 2xx body.
   Rejections map to `VolumeAttachmentFailed` or `VolumeDetachFailed` with the
   numeric status and the body or unreadable-body detail; transport failures
@@ -138,9 +144,10 @@ to diagnose in production.
   `ApiErrorBody` for classification but are not repeated in that rendering,
   while `InstanceTypeUnavailable` names the requested type and zone without
   repeating the provider body.
-- A readable create 5xx stays `Rejected` rather than being reclassified as an
-  uncertain `Provider` failure. It emits no `AllocationUncertain` event.
-  Reclassifying that policy is outside this decision.
+- A create 3xx or 5xx is reconciled by allocation tag instead of being
+  reported as a definite `Rejected` failure, because only a 4xx proves the
+  provider refused the request. An unresolved reconciliation keeps the
+  allocation unknown and emits `AllocationUncertain`.
 - The janitor's `scw` subprocess and the live boot-volume probe client
   (`tests/scaleway_boot_volume/api.rs`) are outside the lifecycle HTTP boundary.
 

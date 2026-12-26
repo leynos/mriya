@@ -6,12 +6,34 @@ use super::{command::CommandRunner, destination::CommandOutput, process::run_str
 use crate::sync::SyncError;
 
 /// Command runner that streams subprocess stdout/stderr while capturing them.
+///
+/// The optional scope ties the runner's children to one cancellation channel,
+/// so terminating one operation cannot stop a child another operation started.
 #[derive(Clone, Debug, Default)]
-pub struct StreamingCommandRunner;
+pub struct StreamingCommandRunner {
+    /// Scope this runner's children register under.
+    scope: Option<u64>,
+}
+
+impl StreamingCommandRunner {
+    /// Creates a runner whose children belong to `scope`.
+    ///
+    /// # Parameters
+    ///
+    /// - `scope`: the cancellation scope to register children under. `None` makes this an unscoped
+    ///   runner, which `kill_active_children` reaches only when called with `None`.
+    ///
+    /// # Returns
+    ///
+    /// A runner that registers every child it spawns, so a signal can
+    /// terminate the child and the descendants it started.
+    #[must_use]
+    pub const fn new(scope: Option<u64>) -> Self { Self { scope } }
+}
 
 impl CommandRunner for StreamingCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, None)
+        run_streaming(program, args, None, self.scope)
     }
 
     fn run_until(
@@ -20,7 +42,7 @@ impl CommandRunner for StreamingCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(deadline))
+        run_streaming(program, args, Some(deadline), self.scope)
     }
 }
 
@@ -49,7 +71,7 @@ impl DeadlineCommandRunner {
 
 impl CommandRunner for DeadlineCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(self.deadline))
+        run_streaming(program, args, Some(self.deadline), None)
     }
 
     fn run_until(
@@ -58,6 +80,6 @@ impl CommandRunner for DeadlineCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(self.deadline.min(deadline)))
+        run_streaming(program, args, Some(self.deadline.min(deadline)), None)
     }
 }

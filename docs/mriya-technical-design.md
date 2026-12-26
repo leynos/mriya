@@ -42,9 +42,11 @@ clustered hermetic test system like Maelstrom, `mriya` is intentionally
 constrained:
 
 - exactly **one VM per run**,
-- **ephemeral by default** (VMs never persist across runs),
+- **ephemeral by default** (the VM is torn down after each resolved run, though
+  a cleanup failure can leave an allocation behind with a failing exit status),
 - a **Git-aware rsync** of the current working tree,
-- a single remote command whose exit status becomes `mriya`’s exit status.
+- a single remote command whose exit status becomes `mriya`’s exit status when
+  teardown succeeds; a teardown failure exits 1 and reports the teardown error.
 
 Everything else is layered on top of that core:
 
@@ -194,10 +196,10 @@ provisioning) that will guide subsequent optimizations.
   unmounted reports 1. A remote 255 is mapped to 1 so SSH's reserved status
   stays unambiguous. Mount stderr is not suppressed. An ordinary non-zero mount
   status degrades gracefully; a 255 or missing status is a transport failure
-  that aborts the run. A failed run detaches a configured cache volume before
-  attempting destroy and retains the instance when that detach cannot be
-  confirmed; a completed run destroys without detaching. Any teardown failure
-  is appended to the error.
+  that aborts the run. Every resolved exit runs ownership-aware cleanup, which
+  detaches preserved volumes before deleting owned resources and reports a
+  detach it cannot confirm as residual rather than destroying the instance. Any
+  cleanup failure is reported beside the primary failure.
 - Device path `/dev/vdb` is used because Scaleway assigns block devices
   sequentially: root at `/dev/vda`, first additional volume at `/dev/vdb`.
 - Add `volume_mount_path` to `SyncConfig` (default `/mriya`) to allow
@@ -267,20 +269,105 @@ provisioning) that will guide subsequent optimizations.
   server response type can drop the `boot` flag on volume entries, which is the
   field that identifies the root volume, so it cannot answer the question
   capture asks.
-- On any post-POST failure, destroy the server best-effort and return the
-  original error, appending the teardown outcome as the shared
-  `src/provisioned/mod.rs` scope does for run and init. Do not delete volumes
-  explicitly: ownership-aware boot-volume cleanup is issue #154's scope.
-- The one exception is the cache. Because deleting a server through the API
-  deletes its attached volumes, a failure that leaves the cache attached — or
-  that cannot prove it is detached — records that the server must be kept, and
-  the cleanup step refuses to delete it. An attachment failure is classified by
-  HTTP status: a 4xx response is a definitive rejection, while a transport
-  error or a 5xx status proves neither that the PATCH applied nor that it did
-  not, so the server is retained. A read-back cannot rule out a delayed commit.
-- Include `volume_type: "sbs_volume"` on the root entry of attach and detach
-  PATCH bodies, and only there. The provider requires it for Block Storage and
-  rejects it for local volumes, so the root's own type decides.
+- Record the server, every public address the create response reports in
+  either its singular or list field, and the root identifier it reported in the
+  run's ownership ledger as soon as the create response names them, before any
+  storage-family lookup awaits and before user-data, attachment, or power-on
+  can fail. Only a body decoded from the create response supplies create-time
+  root evidence. If a decoded success response reports no usable root, or
+  records a server without a reported root identifier, the server and the
+  unproven-root marker are written in one durable snapshot and the create fails
+  with an unknown allocation outcome; a later attachment map, whether empty or
+  naming a replacement volume, is not create-time evidence. The root's resolved
+  family is recorded in a second durable write; if the lookup is cancelled or
+  fails, the original identifier stays durable and the allocation remains
+  unresolved, so cleanup and journal replay keep the original evidence and do
+  not settle while its removal is unverified. A server recovered by tag
+  reconciliation or a later re-read is a later observation: it may record its
+  server and addresses, but not a slot-zero volume or a replacement root
+  identifier; with no already-recorded reported root identifier, it is marked
+  unproven in the same snapshot. The original `reported_root_id` is preserved
+  against later observations. Before deleting any owned server, cleanup
+  resolves and verifies that reported root through identity- and scope-checked
+  presence reads of both volume APIs even when the server no longer reports it.
+  A Block Storage GET 404 is never treated as proof of the Instances family;
+  two confirmed absences settle without a family guess, overlapping
+  representations must agree, and either failed read keeps the allocation
+  unknown and leaves the server undeleted. A post-POST failure then returns the
+  original error, and the run's single top-level exit cleans up from the ledger
+  through the shared provisioned scope; nothing deletes a server from inside
+  the create path except two guarded rollbacks: the user-data failure, which
+  runs while nothing persistent is attached, and the recovered identifier from
+  an unreadable create, which records the server first and verifies its absence
+  only when the create response itself reported its root volume and every
+  reported public-address entry could be accounted for. An unreadable create
+  recovers public-address entries independently: a well-formed entry or one
+  with a usable identifier is recorded before rollback, while an entry with no
+  usable identifier keeps the server and leaves the allocation unresolved with
+  no DELETE. The decoded path applies the same guard: every reported entry with
+  a missing, null, or blank identifier, or an allocation type that cannot be
+  verified, is recorded in `unaccounted_public_addresses` and sets
+  `public_addresses_unaccounted` in the same durable snapshot as the server and
+  reported root before any await, and an unverified type is recorded as
+  borrowed rather than owned. Repeated reports of one identifier across the
+  list and legacy single field are reconciled before ownership is assigned: the
+  address is owned only when every report agrees it is dynamic, so a missing or
+  contradicting type keeps it borrowed and unaccounted, independent of field
+  order, and cleanup retains an address listed as unaccounted even when an
+  older journal also recorded it as owned; an older guard-only journal with no
+  per-address entries retains every owned address because any of them could be
+  the unaccounted allocation. An owned address is released only when the
+  provider reports it dynamic and the journal does not record it static: an
+  earlier build could keep one report of a contradictory address and record it
+  owned with no guard, and journal version 1 cannot tell that writer from the
+  current one, so a static provider report or recorded static entry is retained
+  as residual without a delete request. The create returns an unknown
+  allocation outcome before its root lookup or rollback, and cleanup and replay
+  keep an owned server undeleted, powering it off and reporting it as residual,
+  until every entry is resolved. An unresolved entry stays borrowed, so cleanup
+  preserves it. An unreadable create with no usable create-time root, a decoded
+  response that omitted its root, and a tag-reconciled server with no recorded
+  root all write the server and the unproven-root marker into one durable
+  ledger snapshot before any teardown read awaits, leaving the allocation
+  unresolved instead of deleting the only route to it; immediate cleanup and
+  `mriya recover` replay both keep the server undeleted while that marker is
+  set, power a retained server off without deleting it, and report its
+  identifier and zone as residual. An operator may resolve the guard with
+  `mriya recover --resolve-unproven-root TAG=VOLUME_ID|TAG=removed`: the first
+  form records operator-verified root evidence for identity-checked resolution,
+  while the second records that the unproven root was removed and still treats
+  every unrecorded attachment as borrowed. Both clear the marker and, when no
+  public-address guard remains, the unknown-outcome flag in one durable
+  snapshot without inferring ownership from a replacement volume in slot `"0"`.
+- An unaccounted public-address guard is resolved only by operator evidence:
+  `mriya recover --resolve-unaccounted-address TAG=IP_ID|TAG=removed`. The
+  first form records one owned dynamic address and may be repeated once per
+  recorded unaccounted address for the same tag; the guard and, when no
+  unproven-root marker remains, the unknown-outcome flag clear in one durable
+  snapshot only after the last entry is resolved. It cannot resolve an
+  unknown-count entry, which records a guard-only journal or a malformed create
+  field whose address count cannot be established. The second form confirms all
+  the unaccounted addresses for that tag and their server were removed without
+  inventing an identifier, and clears every entry and, when no unproven-root
+  marker remains, both flags. Neither form infers ownership from a later
+  attachment map. Resolving one guard therefore never clears the shared
+  unknown-outcome flag while the other still blocks cleanup and journal
+  clearance.
+- A cache volume is recorded as retained before its attach PATCH, and the
+  ledger durably marks the attachment uncertain before the PATCH is sent. An
+  attachment failure is classified by HTTP status: a 4xx response is a
+  definitive rejection and clears the marker, while a transport error or a 5xx
+  status proves neither that the PATCH applied nor that it did not, so the
+  marker, cache record, and server are retained for cleanup. Cleanup refuses to
+  delete a server while an uncertain cache is not observed in its attachments,
+  and clears the marker only after a verified detach. On a power-on failure
+  after attachment, the cache is detached and a fresh server read confirms it
+  is gone before the failed-create delete proceeds; a rejected or
+  still-attached read-back leaves the server running.
+- Declare `volume_type` on both entries of attach and detach PATCH bodies, from
+  each volume's storage family: the provider requires it for Block Storage and
+  rejects it for local volumes. A server accepts only volumes from its own
+  family, so the root's type also names the cache's.
 
 Unverified values, recorded rather than assumed:
 
@@ -291,9 +378,9 @@ Unverified values, recorded rather than assumed:
   schema does not publish a size range.
 - Deleting a server through the Instances API is documented in the Block
   Storage FAQ as deleting all attached local and Block Storage volumes, while
-  the Instances API notes say an `sbs_volume` is only detached. The opt-in live
-  check measures which happens and reaps a surviving root by its captured
-  identifier; #154 owns the policy.
+  the Instances API notes say an `sbs_volume` is only detached. Cleanup does
+  not rely on either: it records the root by family and deletes it through the
+  API that owns it, confirming absence with a listing.
 - The `sbs_volume` boot template is documented as optional
   `volume_type`/`size`/`boot` derived from `image`, but creating a Block
   Storage boot disk this way is not exercised by any example in the public
@@ -328,6 +415,29 @@ Unverified values, recorded rather than assumed:
 - The Makefile target `make scaleway-test` runs a pre-sweep, executes the
   Scaleway integration suite, and ensures a post-sweep runs via a shell `trap`
   so cleanup executes even when tests fail.
+
+### Volume-configuration lock decision (December 2026)
+
+- `mriya init` can record the cache volume in `mriya.toml` while
+  `mriya recover` is deleting the volumes an interrupted run owned. Deleting
+  the volume the operator just configured would destroy the cache, so both
+  paths take an exclusive advisory lock on a `.<file>.lock` file beside the
+  selected configuration before their check-and-act.
+- The lock is an OS advisory lock taken on a `cap_std` capability handle
+  through `rustix::fs::flock`. `std::fs::File::lock` would escape the handle to
+  a raw descriptor and bypass the capability-based filesystem policy the
+  Whitaker suite enforces, so `rustix` is a direct dependency for this one use.
+  The lock file is never unlinked, because removing a locked file would let a
+  third process lock a new inode beside it and acquire a second lock.
+- `rustix::fs::flock` is Unix-only, so each target takes an equivalent
+  cross-process exclusive lock behind a `#[cfg]` function and the guard API
+  stays the same. Windows clones the capability handle, converts the clone to a
+  standard handle, and takes the standard library's exclusive lock, which is
+  `LockFileEx` there. There is no no-op and no in-process mutex fallback: an
+  in-process mutex cannot serialize separate `mriya init` and `mriya recover`
+  processes, so a fallback would leave the check-and-act race this lock exists
+  to close. Only a clone is converted, so the guard's capability handle keeps
+  the lock alive.
 
 ### Remote execution flow decision (December 2025)
 
@@ -377,11 +487,11 @@ proceed into rsync and fail with `Permission denied (publickey)`.
   `Syncer::mount_cache` returns a typed `CacheMountOutcome`, and a remote 255
   is mapped to 1 in the remote payload so the SSH client's reserved status
   remains unambiguous. Ordinary non-zero mount statuses are best-effort; 255 or
-  a missing status aborts the run. A failed run detaches a configured cache
-  volume before attempting destroy and retains the instance when that detach
-  cannot be confirmed; a completed run destroys without detaching. Any teardown
-  failure is appended to the error. The run layer observes the typed outcome
-  and never matches a raw SSH status.
+  a missing status aborts the run. Every resolved exit runs ownership-aware
+  cleanup, which detaches preserved volumes before deleting owned resources and
+  reports a detach it cannot confirm as residual rather than destroying the
+  instance. Any cleanup failure is reported beside the primary failure. The run
+  layer observes the typed outcome and never matches a raw SSH status.
 
 The resulting provisioning order is:
 
@@ -484,30 +594,40 @@ sequenceDiagram
   live verification needs only a credentialed capture, which this environment
   did not have.
 - **Allocation identity survives a parse failure:** a successful create whose
-  response cannot be decoded now returns
+  response cannot be decoded records the recovered server, plus any root volume
+  and public address the response reports, durably in the ownership ledger
+  before rollback. Public-address entries are recovered individually: a
+  well-formed entry or one with a usable identifier is kept so a surviving
+  address can be released, while an entry with no usable identifier leaves the
+  allocation unresolved with the server retained and no delete. Only the create
+  response itself supplies create-time root evidence. When it reported no
+  usable root volume, a refreshed teardown attachment map, whether empty or
+  naming a replacement volume in slot zero, does not prove the original root:
+  the server and the unproven-root marker are written in one durable ledger
+  snapshot before that read awaits, and the allocation stays unresolved, with
+  no delete, so the route to the root is not lost and later cleanup or recovery
+  replay keeps the server undeleted. A proven create-time root with every
+  public-address entry accounted for lets rollback delete the server and
+  confirm its absence with an identity-checked read. A confirmed absence returns
   `ScalewayBackendError::UnreadableCreateResponse`, carrying the recovered
-  server identifier and zone as fields alongside the best-effort teardown
-  outcome. A blank or unsafe identifier is treated as unrecoverable, so no
-  delete is aimed at a value that could name a different server. SBS root
-  volumes surviving a server delete remain tracked in
-  [issue #154](https://github.com/leynos/mriya/issues/154).
-- **The reported probe could not delete a running server:** the live report in
-  [issue #154](https://github.com/leynos/mriya/issues/154) found the raw
-  `DELETE /servers/{id}` rejected with `precondition_failed` while the server
-  was running. The delete succeeded on a stopped server, and an SBS root volume
-  survived in both cases. The probe used scratch patches for #176 and #177 so
-  that a server could be created first; the #176 behaviour is now in the code,
-  but teardown of a running server remains unverified while #154 is open.
-- **Cache survival through teardown is unverified:** a completed run's
-  `destroy` does not detach the cache volume before deleting the server. A
-  failed run detaches a configured cache volume first and retains the instance
-  when that detach cannot be confirmed; `mriya init` after successful
-  formatting still attempts to destroy the helper, which can fail and can
-  delete the attached cache volume. Scaleway's
-  [Block Storage FAQ](https://www.scaleway.com/en/docs/block-storage/faq/)
-  warns that an API deletion can delete attached volumes and advises detaching
-  before termination. Do not read that as proof that Mriya's raw `DELETE`
-  removes a cache; it is a risk that the current tests cannot observe.
+  server identifier and zone as fields; a recording, address-recovery, or
+  verification that cannot settle the outcome marks the ledger unknown and
+  returns `ScalewayBackendError::AllocationOutcomeUnknown` instead. A blank or
+  unsafe identifier is treated as unrecoverable, so no delete is aimed at a
+  value that could name a different server. A case whose response is lost
+  entirely is reconciled by the run's allocation tag, and the journal keeps the
+  outcome unknown for `mriya recover` when that finds nothing.
+- **Deleting a running server is refused by the provider:** a live report found
+  the raw `DELETE /servers/{id}` rejected with `precondition_failed` while the
+  server was running. Ownership-aware cleanup therefore powers the guest off
+  with the advertised action, confirms the `stopped` state (or a confirmed
+  absence), and only then detaches preserved volumes and deletes the server.
+  The postconditions are asserted against a loopback provider API; no live run
+  of this revision has confirmed them.
+- **Cache survival through teardown:** cleanup detaches every retained or
+  borrowed volume before deleting a server, because an API deletion can delete
+  attached volumes. A detach it cannot confirm leaves the server in place and
+  is reported as residual; the cache is never traded for a clean report.
 - **Volume creation contract:** Cache volumes are still created by posting to
   the Instances API volume endpoint with the hard-coded `b_ssd` type, and the
   format command assumes the `scsi-0SCW_BSSD_` device prefix. Scaleway's
@@ -515,8 +635,8 @@ sequenceDiagram
   Instances API on 30 April 2025, so this path rests on a retired creation
   contract. Attachment remains at the documented server boundary, but the
   payload carries only the volume identifier and boot flag. The Instances API
-  expects a `volume_type` for an existing `sbs_volume`, so attaching one is
-  expected to be rejected until that field is added. Migration is tracked in
+  expects a `volume_type` for an existing `sbs_volume`; the attach payload now
+  declares it from the server's root family. Creation migration is tracked in
   [issue #153](https://github.com/leynos/mriya/issues/153).
 - **Boot storage is explicit:** Mriya resolves a boot-volume plan against the
   zone catalogue and the image, sends it as `volumes["0"]`, reads the created
@@ -525,25 +645,56 @@ sequenceDiagram
   created, found the provider's implicit 10 GB SBS root volume with 5.9 GB free
   after boot; that observation motivated the change recorded in
   [issue #155](https://github.com/leynos/mriya/issues/155).
-- **Teardown is server disappearance only:** `destroy` sends the delete request
-  and polls until the instance stops being listed. It does not inventory
-  attached storage or public IP addresses. A failed run detaches a configured
-  cache volume first and retains the instance when detachment cannot be
-  confirmed, so a resolved failure can leave a billable instance with a
-  retention note; a completed run destroys without detaching. A post-POST
-  failure inside `create` is different: the backend attempts to delete the
-  server before returning the error, including a root-verification failure. It
-  keeps the server, and names it in the error, when the cache may still be
-  attached (an ambiguous attachment failure or a failed detach); a 2xx body
-  whose identifier cannot be recovered can also leave one behind. The remaining
-  gaps are tracked in [issue #154](https://github.com/leynos/mriya/issues/154).
+- **Teardown is ownership-aware:** each run records its allocations in a
+  journal-backed ledger, and cleanup deletes only what the ledger marks owned,
+  confirming each absence with an identity-checked listing. Servers, both
+  volume families, and routed public addresses are covered; retained and
+  borrowed volumes are confirmed present and detached. An owned public address
+  is released only when the provider reports it dynamic and the journal did not
+  record it static; a static report or recorded static entry is retained as
+  residual without a delete request, covering unguarded journals an earlier
+  build wrote after contradictory address metadata. A root volume is owned only
+  when the create response reported that identifier; a volume merely occupying
+  slot `"0"` in a later listing is borrowed and preserved, and a server
+  recovered by tag reconciliation without a reported root keeps the
+  unproven-root marker so cleanup retains the server rather than settling an
+  unaccounted root; a retained server is powered off and reported as residual
+  with its identifier and zone until an operator supplies
+  `--resolve-unproven-root TAG=VOLUME_ID|TAG=removed`. A memory-only cache
+  attachment, IP, or volume record is re-planned and persisted before any
+  server delete, including on cleanup retries. A create whose response is lost
+  is reconciled by its allocation tag, including a volume create whose request
+  times out, which stays pending rather than being treated as a refusal; a
+  journal left by a crash or an interrupted cleanup is replayed by
+  `mriya recover`. A current recovery publishes a migration fence at the legacy
+  claim path and migrates a replayable version-1 journal before granting its
+  claim: the journal's logical path becomes a migration barrier directory
+  holding `record.json` at version 2, published by atomic exchange where
+  supported and by rename-aside otherwise. An older reclaimer cannot load the
+  barrier, rename a file over it, or list it, so one that already loaded the
+  version-1 record cannot rewrite the journal or start cleanup beside the new
+  claim. Replayable covers an exited owner and a forced ownerless or
+  unidentified-owner journal, since the older build also accepts `--force`; a
+  live owner is never migrated. Hidden backup and staging artefacts left by an
+  interrupted rename-aside publication are still listed as the logical journal,
+  and the next claim promotes the staged barrier or restores the backup before
+  replay. Obsolete artefacts are renamed to a retired name that listing and
+  repair ignore before deletion, and settlement retires them before removing
+  the logical journal, so a failed deletion cannot restore an old record. An
+  older recovery already inside cleanup cannot be stopped by the barrier, so
+  the user guide documents the operator quiescence procedure required before a
+  mixed-version recovery and on hosts without atomic exchange. The live
+  inventory scenarios compare provider listings around a run but have no
+  recorded executed result.
 - **Shared teardown scope:** `src/provisioned/` is the one post-handle scope
   shared by run and init. `RunError::Mount { message, source }` reports a mount
-  invocation failure, and `RunError::Teardown { completed, source }` carries
-  the completed run so the CLI reports the preserved remote status and exits 1.
-  `mriya init` uses the same scope; after successful formatting it still
-  attempts to destroy the helper when the detach fails, so the attached volume
-  may be lost. See `docs/developers-guide.md` and `docs/migration-0.2.0.md`.
+  invocation failure, and `RunError::Teardown { completed, source, warnings }`
+  carries the completed run and its notes so the presentation layer reports the
+  preserved remote status and the CLI exits 1. The scope's teardown step runs
+  the ownership-aware cleanup, so a resolved outcome cleans up exactly once.
+  `mriya init` promotes a formatted volume to `Retained` before cleanup, so the
+  cache is detached and preserved rather than deleted with the helper. See
+  `docs/developers-guide.md` and `docs/migration-0.2.0.md`.
 - **Volume size is binary:** root-level `volume_size_gb` is multiplied by 1024³
   in `src/init/helpers.rs`, so the configured number counts gibibytes (GiB),
   not decimal gigabytes. The `_gb` and `_GB` identifiers keep their current
@@ -568,10 +719,11 @@ wrapper groups its settings in `PollSettings`, and the production
 `poll_for_public_ip` and `poll_until_gone` loops receive an instance-fetch
 closure. The boundary preserves the HTTP status and body, or an explicit
 unreadable-body detail, while each caller keeps its operation-specific error
-variant (`Provider` for generic failures, `Rejected` for create,
-`InstanceTypeUnavailable` for a matching type error, `BlockVolumeReadFailed`
-for Block Storage reads, and the attachment and detach variants with their
-numeric status); no public error variants changed.
+variant (`Provider` for generic failures, `Rejected` for a readable 4xx create
+refusal, `InstanceTypeUnavailable` for a matching type error,
+`BlockVolumeReadFailed` for Block Storage reads, and the attachment and detach
+variants with their numeric status), while an ambiguous create or volume-create
+response is reconciled by allocation tag. No public error variants changed.
 
 ## Backend Abstraction Design
 
@@ -795,10 +947,11 @@ differences:
   assumes the provider cleans attached resources (Scaleway by default deletes
   the attached root volume with the instance). That assumption did not hold in
   a later live inspection, which found an SBS root volume surviving server
-  deletion; see the status notes and
-  [issue #154](https://github.com/leynos/mriya/issues/154). In the future, our
-  trait might need to handle explicit cleanup of things like volumes or
-  floating IPs if they were allocated separately.
+  deletion. The backend port therefore exposes an ownership-aware
+  `cleanup(ledger)` operation, and each allocation a run makes — server, root
+  volume, created cache volume, routed address — is recorded in the run's
+  ledger so cleanup can delete and verify it without assuming the provider
+  cascades.
 
 **Evolving the Trait:** We anticipate adding more capabilities to the Backend
 trait as Mriya gains features (volumes, snapshots, etc.). Initially, we keep it
@@ -1625,12 +1778,13 @@ not evidence for it. This section records how Mriya measures the cost of a
 completed gate, and why the measurement is shaped the way it is.
 
 The contract is a protocol plus a persisted record format, both defined in
-`docs/backend-cost-benchmark-protocol.md` and `src/bench/record.rs`. The split
-is deliberate: the protocol states what must be pinned and how phases are
+`docs/backend-cost-benchmark-protocol.md` and `src/bench/record/mod.rs`. The
+split is deliberate: the protocol states what must be pinned and how phases are
 bounded, and the record states what a file must carry. A validator
-(`src/bench/validate.rs`) and a billing calculator (`src/bench/billing.rs`)
-read the records without a provider, a credential, or a clock, so a campaign
-can be checked and priced by a reviewer who cannot run it.
+(`src/bench/validate/mod.rs`) and a billing calculator
+(`src/bench/billing/mod.rs`) read the records without a provider, a credential,
+or a clock, so a campaign can be checked and priced by a reviewer who cannot
+run it.
 
 Three ports connect the harness to the pipeline:
 
@@ -1655,12 +1809,17 @@ a two-minute Scaleway run is correctly priced as an hour. Marginal cost is what
 one more identical gate costs; total-account cost is what the campaign adds to
 the bill. They differ exactly when a plan includes usage, and both are printed.
 
-Comparison rules are enforced in `src/bench/report.rs`: equal command,
-revision, and architecture; CPU results never ranked against GPU ones; and a
-difference in cache class or storage capability printed as a capability
-difference rather than averaged into a cost. A backend adapter may claim a
-measured advantage only after passing the protocol's conformance checklist,
-which for Scaleway depends on issues #153–#155.
+Comparison rules are enforced in the `src/bench/report/` modules (merging and
+comparison in `merge.rs`): equal command, revision, and architecture; CPU
+results never ranked against GPU ones; and a difference in cache class or
+storage capability printed as a capability difference rather than averaged into
+a cost. A backend adapter may claim a measured advantage only after passing the
+protocol's conformance checklist, which for Scaleway depends on issues
+[#153][issue-153], [#154][issue-154], and [#155][issue-155].
+
+[issue-153]: https://github.com/leynos/mriya/issues/153
+[issue-154]: https://github.com/leynos/mriya/issues/154
+[issue-155]: https://github.com/leynos/mriya/issues/155
 
 ## Toolchain and Performance Optimization
 
@@ -1868,11 +2027,10 @@ ensure that we don’t leak resources:
   nothing needs cleanup (no VM was created).
 
   Status signpost: this holds only when creation is known not to have happened.
-  A timed-out create response, or a post-create volume or power-on failure, can
-  leave a server behind; see the status notes above and
-  [issue #154](https://github.com/leynos/mriya/issues/154). Live provisioning
-  on this head is unverified; the status notes above record the create-request
-  and user-data contract.
+  A timed-out create response, or a post-create volume or power-on failure, is
+  recorded in the run's ledger and reconciled at cleanup or by `mriya recover`.
+  Live provisioning on this head is unverified; the status notes above record
+  the create-request and user-data contract.
 
 - If VM created but we fail to SSH (maybe cloud-init misconfigured the key, or
   network issue), Mriya will **attempt teardown**, which normally destroys the

@@ -1,19 +1,41 @@
 //! Process-backed command execution and its polling helpers.
 //!
-//! The stream-forwarding machinery lives in [`forwarding`], so this module
-//! stays focused on spawning, bounding and stopping the child process.
+//! The stream-forwarding machinery lives in [`forwarding`] and the rules for
+//! composing a finished child's status with its captured streams live in
+//! [`result`], so this module stays focused on spawning, bounding and stopping
+//! the child process.
 
 use std::{
     ffi::OsString,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 use super::{command::CommandRunner, destination::CommandOutput};
-use crate::sync::SyncError;
+#[cfg(unix)]
+use crate::sync::registry::should_isolate_group;
+use crate::sync::{
+    SyncError,
+    registry::{
+        Registration,
+        complete_registered_child,
+        poll_registered_child,
+        register_child,
+        terminate_registered_child,
+        wait_for_registered_child,
+    },
+};
 
 mod forwarding;
+mod group_stop;
+mod result;
+
+#[cfg(test)]
+pub(super) use result::collect_output;
+pub(super) use result::{RunResultParts, compose_run_result};
+#[cfg(test)]
+mod process_tests;
 #[cfg(all(test, unix))]
 mod signal_tests;
 
@@ -21,7 +43,10 @@ mod signal_tests;
 pub(super) use forwarding::wait_for_forwarder;
 pub(super) use forwarding::{ForwarderWait, forward_stream, join_forwarder};
 #[cfg(unix)]
-use mriya_process_group::{SignallableGroup, send_group_kill};
+pub(in crate::sync) use group_stop::GROUP_UNREAPED_WARNING;
+#[cfg(all(test, unix))]
+pub(in crate::sync) use group_stop::stop_tree;
+pub(in crate::sync) use group_stop::{LEADER_IDENTITY_LOST_WARNING, StopOutcome, kill_tree};
 
 /// Real command runner that shells out to the host operating system.
 #[derive(Clone, Debug, Default)]
@@ -29,13 +54,13 @@ pub struct ProcessCommandRunner;
 
 impl CommandRunner for ProcessCommandRunner {
     fn run(&self, program: &str, args: &[OsString]) -> Result<CommandOutput, SyncError> {
-        let output = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
-            .output()
-            .map_err(|err| SyncError::Spawn {
-                program: program.to_owned(),
-                message: err.to_string(),
-            })?;
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = run_captured(program, &mut command, wait_for_output)?;
 
         Ok(CommandOutput {
             code: output.status.code(),
@@ -53,12 +78,29 @@ impl CommandRunner for ProcessCommandRunner {
         args: &[OsString],
         deadline: Instant,
     ) -> Result<CommandOutput, SyncError> {
-        run_streaming(program, args, Some(deadline))
+        run_streaming(program, args, Some(deadline), None)
     }
 }
 
 /// How often a deadline-bounded wait checks whether its child has exited.
 const DEADLINE_POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// The stop operation a streaming run uses at its deadline and when its scope
+/// was already cancelled.
+type StopCallback<'a> = &'a dyn Fn(u64) -> String;
+
+/// What a streaming run executes.
+#[derive(Clone, Copy)]
+struct StreamingRequest<'a> {
+    /// Program to execute.
+    program: &'a str,
+    /// Arguments passed to the program.
+    args: &'a [OsString],
+    /// Optional deadline bounding the run.
+    deadline: Option<Instant>,
+    /// Operation scope whose cancellation may terminate the child.
+    scope: Option<u64>,
+}
 
 /// Runs a child, forwarding its streams, and waits for it.
 ///
@@ -70,27 +112,41 @@ pub(super) fn run_streaming(
     program: &str,
     args: &[OsString],
     deadline: Option<Instant>,
+    scope: Option<u64>,
 ) -> Result<CommandOutput, SyncError> {
-    if deadline.is_some_and(|limit| Instant::now() >= limit) {
-        return Err(SyncError::DeadlineExceeded {
-            program: program.to_owned(),
-            stop_note: String::new(),
-        });
-    }
+    let request = StreamingRequest {
+        program,
+        args,
+        deadline,
+        scope,
+    };
+    run_streaming_with_stop(request, &terminate_registered_child)
+}
+
+/// [`run_streaming`] with the deadline stop supplied by the caller.
+///
+/// Tests inject a stop that fails without reaping the leader, so the
+/// registration-retention path after the runner returns is exercised
+/// deterministically without relying on a real failed signal.
+fn run_streaming_with_stop(
+    request: StreamingRequest<'_>,
+    stop: StopCallback<'_>,
+) -> Result<CommandOutput, SyncError> {
+    let StreamingRequest {
+        program,
+        args,
+        deadline,
+        scope,
+    } = request;
+    ensure_before_deadline(program, deadline)?;
     let mut command = Command::new(program);
     command
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A bounded command gets its own process group, so a timeout can stop the
-    // descendants it started rather than only the direct child.
-    #[cfg(unix)]
-    if deadline.is_some() {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
-    }
+    request_spawn_pidfd(&mut command);
+    let isolated = isolate_process_group(&mut command, deadline);
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
-    let group = deadline.map(|_| child.id());
 
     let stdout_handle = child
         .stdout
@@ -101,89 +157,175 @@ pub(super) fn run_streaming(
         .take()
         .map(|stderr| forward_stream(stderr, true, program));
 
-    let status = match deadline {
-        Some(limit) => wait_bounded(&mut child, limit, program, group),
-        None => child.wait().map_err(|err| spawn_error(program, &err)),
-    };
+    let (id, already_cancelled) = register_child(scope, child, isolated);
+    let _registration = Registration { id };
+    // Cancellation may have won the race between spawn and registration. The
+    // direct child is stopped either way; the group-stop note is carried into
+    // the result because a refused group can leave a descendant running even
+    // though the leader was reaped.
+    if already_cancelled {
+        drop(stop(id));
+    }
 
-    // Join both forwarders even when the child failed: each reports whether
-    // output collection had to be detached, and dropping a handle would hide a
-    // descendant that still holds the other stream open.
-    let stdout = join_forwarder(
-        stdout_handle,
+    let status = wait_for_child(program, id, deadline, stop);
+    let (stdout, stderr) = join_streams(
+        program,
+        deadline,
+        scope,
+        StreamHandles {
+            stdout: stdout_handle,
+            stderr: stderr_handle,
+        },
+    );
+    // A cancellation sweep during the wait handles the child from the signal
+    // path, which has no caller, and stores the group-stop note on the
+    // registration. The leader is preserved unreaped until this point so a
+    // sweep can still signal its group safely; complete reaps it now and
+    // returns the stored note.
+    let cancelled_stop_note = complete_registered_child(id);
+    compose_run_result(
+        program,
+        RunResultParts {
+            status,
+            stdout,
+            stderr,
+        },
+        cancelled_stop_note,
+    )
+}
+
+/// The two forwarder handles a streaming child produced.
+struct StreamHandles {
+    /// Captures and forwards the child's standard output.
+    stdout: Option<thread::JoinHandle<Result<String, SyncError>>>,
+    /// Captures and forwards the child's standard error.
+    stderr: Option<thread::JoinHandle<Result<String, SyncError>>>,
+}
+
+/// Joins both stream forwarders, keeping each stream's outcome separate.
+///
+/// Both joins happen even when the child failed: each reports whether output
+/// collection had to be detached, and dropping a handle would hide a
+/// descendant that still holds the other stream open.
+fn join_streams(
+    program: &str,
+    deadline: Option<Instant>,
+    scope: Option<u64>,
+    handles: StreamHandles,
+) -> (Result<String, SyncError>, Result<String, SyncError>) {
+    let StreamHandles { stdout, stderr } = handles;
+    let joined_stdout = join_forwarder(
+        stdout,
         &ForwarderWait {
             program,
             stream_name: "stdout",
             deadline,
+            scope,
         },
     );
-    let stderr = join_forwarder(
-        stderr_handle,
+    let joined_stderr = join_forwarder(
+        stderr,
         &ForwarderWait {
             program,
             stream_name: "stderr",
             deadline,
+            scope,
         },
     );
-
-    match status {
-        Err(err) => Err(with_forwarder_cleanup(
-            err,
-            [forwarder_note(&stdout), forwarder_note(&stderr)],
-        )),
-        Ok(exit_status) => collect_output(exit_status.code(), stdout, stderr),
-    }
+    (joined_stdout, joined_stderr)
 }
 
-/// Returns the captured output, or the first forwarder error with the other
-/// forwarder's cleanup warning merged in.
+/// Returns an error when `deadline` has already passed.
+fn ensure_before_deadline(program: &str, deadline: Option<Instant>) -> Result<(), SyncError> {
+    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        return Err(SyncError::DeadlineExceeded {
+            program: program.to_owned(),
+            stop_note: String::new(),
+        });
+    }
+    Ok(())
+}
+
+/// Requests a pidfd bound to the child at spawn on Linux.
 ///
-/// Both joins have already completed when this runs, so an error from one
-/// stream must not discard the other stream's warning.
-pub(super) fn collect_output(
-    code: Option<i32>,
-    stdout: Result<String, SyncError>,
-    stderr: Result<String, SyncError>,
-) -> Result<CommandOutput, SyncError> {
-    match (stdout, stderr) {
-        (Ok(captured_out), Ok(captured_err)) => Ok(CommandOutput {
-            code,
-            stdout: captured_out,
-            stderr: captured_err,
-        }),
-        (Err(err), other) => Err(with_forwarder_cleanup(err, [None, forwarder_note(&other)])),
-        (Ok(_), Err(err)) => Err(with_forwarder_cleanup(err, [None, None])),
-    }
+/// Binding at spawn is what makes the pin race-free: a pidfd opened from a
+/// numeric PID after spawn can name a replacement if the original child was
+/// reaped and its PID reused first. Standard library spawn requests a pidfd
+/// only when it can create one without that race; if none is available, the
+/// registration refuses to signal and reports a survivor warning.
+#[cfg(target_os = "linux")]
+fn request_spawn_pidfd(command: &mut Command) {
+    use std::os::linux::process::CommandExt as _;
+
+    command.create_pidfd(true);
 }
 
-/// Appends the forwarders' cleanup warnings to a deadline error.
+/// Does nothing where pidfds do not exist; pinning is refused there.
+#[cfg(not(target_os = "linux"))]
+fn request_spawn_pidfd(_command: &mut Command) {}
+
+/// Moves `command` into its own process group when it must be stoppable.
 ///
-/// The child's own error stays the primary failure; a non-empty note from
-/// either forwarder is merged into it, without signalling any process group.
-fn with_forwarder_cleanup(mut err: SyncError, notes: [Option<&str>; 2]) -> SyncError {
-    if let SyncError::DeadlineExceeded { stop_note, .. } = &mut err {
-        for note in notes.into_iter().flatten() {
-            if should_merge_note(note, stop_note) {
-                stop_note.push_str(note);
-            }
+/// A bounded command — and any command cancellation can reach — gets its own
+/// process group, so stopping it also stops the descendants it started. A
+/// command that inherits a terminal keeps the foreground group: moving it
+/// would stop the command on `SIGTTIN` at its first read from standard input.
+fn isolate_process_group(command: &mut Command, deadline: Option<Instant>) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let isolate = deadline.is_some() || should_isolate_group();
+        if isolate {
+            command.process_group(0);
         }
+        isolate
     }
-    err
+    #[cfg(not(unix))]
+    {
+        let _ = (command, deadline);
+        false
+    }
 }
 
-/// Returns whether `note` adds information the diagnostic does not have yet.
-fn should_merge_note(note: &str, stop_note: &str) -> bool {
-    !note.is_empty() && !stop_note.contains(note)
+/// Runs a captured command, classifying only a start failure as
+/// [`SyncError::Spawn`].
+///
+/// `Command::output()` can fail while reading the child's streams or waiting
+/// for it after the child has already started. Only [`Command::spawn`]
+/// proves that no process ran, so the wait step is supplied separately and
+/// its failure is reported with [`SyncError::Wait`]. The wait parameter is a
+/// seam so tests can exercise a post-start failure without relying on an
+/// operating-system wait error.
+fn run_captured(
+    program: &str,
+    command: &mut Command,
+    wait: impl FnOnce(&str, Child) -> Result<Output, SyncError>,
+) -> Result<Output, SyncError> {
+    let child = command.spawn().map_err(|err| spawn_error(program, &err))?;
+    wait(program, child)
 }
 
-/// Returns the cleanup note a detached forwarder reported, if any.
-fn forwarder_note(result: &Result<String, SyncError>) -> Option<&str> {
-    match result {
-        Err(SyncError::DeadlineExceeded { stop_note, .. }) if !stop_note.is_empty() => {
-            Some(stop_note)
-        }
-        _ => None,
-    }
+/// Waits for a started child and captures its output streams.
+fn wait_for_output(program: &str, child: Child) -> Result<Output, SyncError> {
+    child
+        .wait_with_output()
+        .map_err(|err| wait_error(program, &err))
+}
+
+/// Waits for the registered child, bounded by `deadline` when present.
+fn wait_for_child(
+    program: &str,
+    id: u64,
+    deadline: Option<Instant>,
+    stop: StopCallback<'_>,
+) -> Result<ExitStatus, SyncError> {
+    deadline.map_or_else(
+        || {
+            wait_for_registered_child(id)
+                .map_err(|failure| wait_error_with_note(program, &failure.error, failure.stop_note))
+        },
+        |limit| wait_bounded(id, limit, program, stop),
+    )
 }
 
 /// Waits for `child`, killing it once `deadline` passes.
@@ -193,18 +335,20 @@ fn forwarder_note(result: &Result<String, SyncError>) -> Option<&str> {
 /// budget applies to observing the result as well as to waiting for it, so a
 /// caller cannot report success from an attempt that outlived its allowance.
 fn wait_bounded(
-    child: &mut Child,
+    id: u64,
     deadline: Instant,
     program: &str,
-    group: Option<u32>,
+    stop: StopCallback<'_>,
 ) -> Result<ExitStatus, SyncError> {
     loop {
-        if let Some(status) = child.try_wait().map_err(|err| spawn_error(program, &err))? {
+        if let Some(status) = poll_registered_child(id)
+            .map_err(|failure| wait_error_with_note(program, &failure.error, failure.stop_note))?
+        {
             if completed_in_time(Instant::now(), deadline) {
                 return Ok(status);
             }
-            // The child has been reaped, so its group ID may have been
-            // reused; do not signal it.
+            // The child was observed to exit only after the deadline; leave
+            // the group alone and report the exceeded budget.
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
                 stop_note: String::new(),
@@ -212,7 +356,9 @@ fn wait_bounded(
         }
         let now = Instant::now();
         if now >= deadline {
-            let stop_note = kill_tree(child, group);
+            // The stopped process group may have refused the signal or lost
+            // its kill helper; carry that note with the deadline error.
+            let stop_note = stop(id);
             return Err(SyncError::DeadlineExceeded {
                 program: program.to_owned(),
                 stop_note,
@@ -228,75 +374,25 @@ fn wait_bounded(
 /// left implicit in the polling loop.
 pub(super) fn completed_in_time(now: Instant, deadline: Instant) -> bool { now < deadline }
 
-/// Stops a bounded child and every descendant that stayed in its group.
-///
-/// The caller must invoke this only while `child` is unreaped. A zombie leader
-/// keeps its process-group ID from being reused, so signalling the group here
-/// cannot reach an unrelated process. Once the leader has been reaped, its
-/// group ID may be reassigned and must not be signalled.
-///
-/// Returns why the group could not be signalled, if it could not. The direct
-/// child is killed either way, so the attempt still returns at its deadline.
-/// The group signal is sent by `mriya_process_group::send_group_kill`, the
-/// only code in the workspace allowed to signal a process; see
-/// `tests/process_group_boundary.rs`.
-#[cfg(unix)]
-fn kill_tree(child: &mut Child, group: Option<u32>) -> String {
-    stop_tree(child, group, send_group_kill)
-}
-
-/// [`kill_tree`] with the group signaller supplied by the caller.
-///
-/// Tests drive this with a real child and a recording signaller, so the
-/// whole stop sequence, including the refusal note, is checked without
-/// ever running `/bin/kill`.
-#[cfg(unix)]
-fn stop_tree(
-    child: &mut Child,
-    group: Option<u32>,
-    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
-) -> String {
-    let stop_note = stop_group(group, signal);
-    child.kill().ok();
-    child.wait().ok();
-    stop_note
-}
-
-/// Non-Unix builds create no process group, so only the child is stopped.
-#[cfg(not(unix))]
-fn kill_tree(child: &mut Child, _group: Option<u32>) -> String {
-    child.kill().ok();
-    child.wait().ok();
-    String::new()
-}
-
-/// Applies the group-ID guard, then hands an admitted group to `signal`.
-///
-/// `signal` accepts only a [`SignallableGroup`], which nothing outside the
-/// `mriya-process-group` crate can construct without the guard. Tests pass a
-/// recording signaller here, so none of them reaches `/bin/kill` with a
-/// refused ID.
-#[cfg(unix)]
-fn stop_group(
-    group: Option<u32>,
-    signal: impl FnOnce(SignallableGroup) -> std::io::Result<()>,
-) -> String {
-    let Some(requested) = group else {
-        return String::new();
-    };
-    let Some(admitted) = SignallableGroup::new(requested) else {
-        return format!(" (refused to signal process group {requested}: not an ordinary group ID)");
-    };
-    match signal(admitted) {
-        Ok(()) => String::new(),
-        Err(err) => format!(" (could not stop the process group: {err})"),
-    }
-}
-
-/// Builds the error a failed spawn or wait reports.
+/// Builds the error a failed spawn reports.
 fn spawn_error(program: &str, err: &std::io::Error) -> SyncError {
     SyncError::Spawn {
         program: program.to_owned(),
         message: err.to_string(),
+    }
+}
+
+/// Builds the error a failed wait for a started child reports.
+fn wait_error(program: &str, err: &std::io::Error) -> SyncError {
+    wait_error_with_note(program, err, String::new())
+}
+
+/// Builds the error a failed wait reports, keeping the original wait failure
+/// and any survivor warning from the registry.
+fn wait_error_with_note(program: &str, err: &std::io::Error, stop_note: String) -> SyncError {
+    SyncError::Wait {
+        program: program.to_owned(),
+        message: err.to_string(),
+        stop_note,
     }
 }

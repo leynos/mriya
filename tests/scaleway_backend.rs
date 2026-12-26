@@ -83,8 +83,12 @@ fn provision_and_cleanup(
     backend: &ScalewayBackend,
     request: &InstanceRequest,
 ) -> Result<InstanceNetworking, ScalewayBackendError> {
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
     block_on(async {
-        let handle: InstanceHandle = match backend.create(request).await {
+        let handle: InstanceHandle = match backend.create(request, &ledger).await {
             Ok(handle) => handle,
             Err(err) if err.to_string().contains("permissions_denied") => {
                 skip!("permissions denied during create: {err}")
@@ -121,8 +125,12 @@ fn test_invalid_request(
     let mut request = base_request;
     modify_request(&mut request);
 
+    let ledger = mriya::ResourceLedger::in_memory(mriya::AllocationScope::new(
+        request.zone.clone(),
+        request.project_id.clone(),
+    ));
     block_on(async {
-        match scaleway_backend.create(&request).await {
+        match scaleway_backend.create(&request, &ledger).await {
             Ok(handle) => {
                 scaleway_backend.destroy(handle).await?;
                 Err(ScalewayBackendError::Provider {
