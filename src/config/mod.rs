@@ -112,7 +112,13 @@ fn default_architecture() -> String { String::from("x86_64") }
 impl ScalewayConfig {
     /// Loads configuration using the `ortho-config` derive. Values merge
     /// defaults, configuration files, environment variables, and CLI flags in
-    /// that order of precedence.
+    /// that order of precedence, then applies the legacy cache volume ID
+    /// fallback when the merged value is absent or unusable.
+    ///
+    /// # Returns
+    ///
+    /// The merged configuration after processing CLI arguments and the legacy
+    /// cache-ID fallback.
     ///
     /// # Errors
     ///
@@ -130,7 +136,14 @@ impl ScalewayConfig {
     }
 
     /// Loads configuration without attempting to parse CLI arguments. Values
-    /// still merge defaults, configuration files, and environment variables.
+    /// still merge defaults, configuration files, and environment variables,
+    /// then applies the legacy cache volume ID fallback when the merged value
+    /// is absent or unusable.
+    ///
+    /// # Returns
+    ///
+    /// The merged configuration after applying the legacy cache-ID fallback,
+    /// without processing CLI arguments.
     ///
     /// # Errors
     ///

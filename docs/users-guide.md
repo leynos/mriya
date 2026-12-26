@@ -446,10 +446,11 @@ Sync settings use `ortho-config` layering with the `MRIYA_SYNC_` prefix:
 - `MRIYA_SYNC_CREATE_CACHE_DIRECTORIES` — set to `false` to disable automatic
   creation of cache subdirectories on the mounted volume (default: `true`).
 
-The volume mount path is carried in the single-line cache-device status
-protocol. A value containing a newline or carriage return is refused with an
-`invalid volume_mount_path` error, because it would truncate every report that
-names the path; paths containing spaces remain valid.
+The volume mount path is configured on a single line. A value containing a
+newline or carriage return is refused with an `invalid volume_mount_path`
+error. The cache-device status protocol escapes and decodes line breaks, so
+the restriction is a configuration rule rather than a protocol limit; paths
+containing spaces remain valid.
 
 ## Persistent cache volume
 

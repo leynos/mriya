@@ -197,16 +197,19 @@ impl EchoOutcome {
     }
 }
 
+/// Literal printf format the guard must use to frame a marker on a fresh line.
+///
+/// Kept independent of the production constant so losing the leading newline
+/// in the command cannot hide behind a matching test expectation.
+const EXPECTED_MARKER_PRINTF: &str = "printf '\\n%s\\n' ";
+
 /// Returns the separator the guard command prints before `marker`.
 ///
 /// The simulated output follows the framing embedded in the command so these
 /// tests fail if the guard stops printing markers on fresh lines.
 fn marker_separator(command: CommandText<'_>, marker: Marker<'_>) -> &'static str {
     let escaped_marker = shell_escape::unix::escape(marker.0.into());
-    let framed = format!(
-        "{printf}{escaped_marker}",
-        printf = super::super::remote_command::GUARD_MARKER_PRINTF
-    );
+    let framed = format!("{EXPECTED_MARKER_PRINTF}{escaped_marker}");
     assert!(
         command.0.contains(&framed),
         "the guard must print {marker} on a fresh line; command: {command}",

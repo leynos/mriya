@@ -7,7 +7,7 @@
 use camino::Utf8Path;
 use ortho_config::toml;
 
-use super::{ConfigStoreError, INIT_SECTION, INIT_SIZE_KEY, INIT_TIER_KEY, read::parse_toml};
+use super::{ConfigStoreError, INIT_SECTION, INIT_SIZE_KEY, INIT_TIER_KEY};
 
 /// Documented `[init]` settings read from the configuration file.
 ///
@@ -48,26 +48,25 @@ pub(crate) enum InitField {
     VolumeTier,
 }
 
-/// Parses the `[init]` settings from `contents`, validating the size.
+/// Parses the `[init]` settings from a resolved document, validating the size.
 ///
 /// Returns `None` when the document has no `[init]` table.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigStoreError::Parse`] for invalid TOML and
-/// [`ConfigStoreError::InvalidStructure`] when the table or a key has the
-/// wrong type or an out-of-range size.
+/// Returns [`ConfigStoreError::InvalidStructure`] when the table or a key has
+/// the wrong type or an out-of-range size.
 pub(super) fn read_init_settings(
     path: &Utf8Path,
-    contents: &str,
+    value: &toml::Value,
 ) -> Result<Option<InitSettings>, ConfigStoreError> {
-    read_raw_init_settings(path, contents, &|_: InitField| false)?
+    read_raw_init_settings(path, value, &|_: InitField| false)?
         .map(|raw| raw.into_settings(path))
         .transpose()
 }
 
-/// Parses the `[init]` settings from `contents` without range-checking the
-/// size.
+/// Parses the `[init]` settings from a resolved document without range-checking
+/// the size.
 ///
 /// Returns `None` when the document has no `[init]` table. A key the file
 /// supplies and `is_overridden` reports as replaced is decoded leniently: a
@@ -77,16 +76,15 @@ pub(super) fn read_init_settings(
 ///
 /// # Errors
 ///
-/// Returns [`ConfigStoreError::Parse`] for invalid TOML and
-/// [`ConfigStoreError::InvalidStructure`] when the table or an effective key
-/// has the wrong type. An integer size outside the `u32` range is kept as its
-/// raw value, because the caller may replace it with an environment override.
+/// Returns [`ConfigStoreError::InvalidStructure`] when the table or an
+/// effective key has the wrong type. An integer size outside the `u32` range
+/// is kept as its raw value, because the caller may replace it with an
+/// environment override.
 pub(super) fn read_raw_init_settings(
     path: &Utf8Path,
-    contents: &str,
+    value: &toml::Value,
     is_overridden: &dyn Fn(InitField) -> bool,
 ) -> Result<Option<RawInitSettings>, ConfigStoreError> {
-    let value = parse_toml(path, contents)?;
     let table = value
         .as_table()
         .ok_or_else(|| ConfigStoreError::InvalidStructure {

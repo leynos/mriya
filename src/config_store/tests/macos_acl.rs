@@ -12,7 +12,7 @@ use std::process::Command;
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs::PermissionsExt as _, fs_utf8::Dir};
 
-use super::{super::access::has_macos_acl, config_fixture};
+use super::{super::acl::has_macos_acl, config_fixture};
 use crate::{ConfigWriter, ExpectedPrevious};
 
 /// Opens the directory containing `path` as a capability directory.

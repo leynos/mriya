@@ -13,8 +13,10 @@ use super::refuse_unserialized_replacement;
 use super::{
     ConfigStore,
     ConfigStoreError,
+    chain::load_effective_toml,
     lock_config,
-    read::{parse_toml, read_config_following_links, read_config_if_present, split_config_path},
+    read::{parse_toml, read_config_if_present, split_config_path},
+    refuse_non_toml,
     volume::{read_volume_id, write_volume_id_value},
     write::write_config,
 };
@@ -22,16 +24,20 @@ use crate::init::{ConfigWriter, ExpectedPrevious, VolumeConfigError, VolumeConfi
 
 impl ConfigStore {
     /// Reads the configured volume ID, returning the store error unchanged.
+    ///
+    /// The read follows the selected file's `extends` chain and any symbolic
+    /// link, matching the loader. A selected non-UTF-8 path is read through its
+    /// native candidate; a legacy `[scaleway]` ID in that file is still
+    /// reported under [`ConfigStoreError::UnsupportedFormat`] only when the
+    /// format is not TOML, never as `Ok(None)`.
     pub(crate) fn current_volume_id_raw(&self) -> Result<Option<String>, ConfigStoreError> {
-        let target = self.resolve_target()?;
-        if !target.exists {
+        let Some(target) = self.selected_read_target()? else {
             return Ok(None);
-        }
-
-        // The loader follows a symlinked selection, so this read-only lookup
-        // must follow it too rather than refuse a configuration that loads.
-        let contents = read_config_following_links(&target.path)?;
-        let value = parse_toml(&target.path, &contents)?;
+        };
+        refuse_non_toml(&target.path)?;
+        let Some(value) = load_effective_toml(&target.path, &target.native)? else {
+            return Ok(None);
+        };
         read_volume_id(&target.path, &value)
     }
 
@@ -43,6 +49,7 @@ impl ConfigStore {
         force: bool,
         expected_previous: ExpectedPrevious<'_>,
     ) -> Result<Utf8PathBuf, ConfigStoreError> {
+        self.preflight_write_raw()?;
         let target = self.resolve_target()?;
         // Without an advisory lock the expected-value comparison and the
         // publication are not atomic, so a bound replacement is refused before
@@ -69,10 +76,20 @@ impl ConfigStore {
         // Another writer may have published the file since discovery, so the
         // decision is made from the state read under the lock. Only a typed
         // `NotFound` is treated as an empty document.
-        let contents = read_config_if_present(&target.path)?.unwrap_or_default();
+        let local = read_config_if_present(&target.path)?;
 
-        let mut value = parse_toml(&target.path, &contents)?;
-        let existing = read_volume_id(&target.path, &value)?;
+        let mut value = parse_toml(&target.path, local.as_deref().unwrap_or_default())?;
+        // The check must compare the effective value, including IDs inherited
+        // through `extends`, because a parent change to a legacy volume after
+        // the caller's check is exactly what the bound write must see.
+        let existing = if local.is_some() {
+            load_effective_toml(&target.path, target.path.as_std_path())?
+                .map(|effective| read_volume_id(&target.path, &effective))
+                .transpose()?
+                .flatten()
+        } else {
+            None
+        };
         if !expected_previous.is_satisfied_by(existing.as_deref()) {
             return Err(ConfigStoreError::VolumeChangedSinceCheck {
                 path: target.path.clone(),
@@ -97,6 +114,10 @@ impl ConfigStore {
 impl ConfigWriter for ConfigStore {
     fn current_volume_id(&self) -> Result<Option<String>, VolumeConfigError> {
         self.current_volume_id_raw().map_err(translate_store_error)
+    }
+
+    fn preflight_write(&self) -> Result<(), VolumeConfigError> {
+        self.preflight_write_raw().map_err(translate_store_error)
     }
 
     fn write_volume_id(

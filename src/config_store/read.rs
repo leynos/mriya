@@ -50,6 +50,41 @@ pub(super) fn path_exists(path: &Utf8Path) -> Result<bool, ConfigStoreError> {
     }
 }
 
+/// Refuses a write target that is a symbolic link, without modifying it.
+///
+/// The read-only loader follows links, so this check exists for callers that
+/// need to know a later replacement would fail before they allocate resources.
+/// A missing parent or missing target is accepted; the write path creates it.
+///
+/// # Errors
+///
+/// Returns [`ConfigStoreError::Symlinked`] when the target is a link, or
+/// [`ConfigStoreError::Io`] when its metadata cannot be inspected.
+pub(super) fn refuse_symlink_target(path: &Utf8Path) -> Result<(), ConfigStoreError> {
+    let (parent, file_name) = split_config_path(path)?;
+    let dir = match Dir::open_ambient_dir(parent, ambient_authority()) {
+        Ok(dir) => dir,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(ConfigStoreError::Io {
+                path: parent.to_path_buf(),
+                message: err.to_string(),
+            });
+        }
+    };
+    match dir.symlink_metadata(file_name) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(ConfigStoreError::Symlinked {
+            path: path.to_path_buf(),
+        }),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(ConfigStoreError::Io {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        }),
+    }
+}
+
 /// Reads the configuration file, or `None` when it does not exist.
 ///
 /// A symbolic link is refused: the write path replaces the directory entry,

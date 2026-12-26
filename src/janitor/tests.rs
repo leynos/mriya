@@ -251,6 +251,66 @@ fn sweep_refuses_a_reference_without_an_id() {
     );
 }
 
+/// A server deletion failure names every pre-listed, non-excluded volume too,
+/// and stops before deleting any volume.
+#[rstest]
+fn a_server_delete_failure_names_the_pre_listed_volumes() {
+    let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");
+    let runner = ScriptedRunner::new();
+    runner.push_output(
+        Some(0),
+        json_servers(&[(
+            "srv-a",
+            "fr-par-1",
+            &["mriya", "ephemeral", "mriya-test-run-run-1"],
+        )]),
+        "",
+    );
+    runner.push_output(
+        Some(0),
+        json_volumes(&[
+            ("vol-a", "fr-par-1", &["mriya-test-run-run-1"]),
+            ("vol-b", "fr-par-2", &["mriya-test-run-run-1"]),
+        ]),
+        "",
+    );
+    runner.push_output(Some(1), "", "the provider rejected the server delete");
+
+    let error = Janitor::new(cfg, runner.clone())
+        .sweep()
+        .expect_err("a failed server delete is not a clean sweep");
+    match error {
+        JanitorError::DeleteFailed {
+            resource_ids,
+            message,
+        } => {
+            assert_eq!(
+                resource_ids,
+                vec![
+                    String::from("srv-a@fr-par-1"),
+                    String::from("vol-a@fr-par-1"),
+                    String::from("vol-b@fr-par-2"),
+                ]
+            );
+            assert!(
+                message.contains("rejected the server delete"),
+                "the server failure must remain the reported cause: {message}"
+            );
+        }
+        other => panic!("expected DeleteFailed, got {other:?}"),
+    }
+    let delete_calls: Vec<_> = runner
+        .invocations()
+        .into_iter()
+        .filter(|call| call.args.iter().any(|arg| arg == "delete"))
+        .collect();
+    assert_eq!(
+        delete_calls.len(),
+        1,
+        "no volume deletion may follow a failed server deletion"
+    );
+}
+
 #[rstest]
 fn a_failed_delete_names_the_resource_it_could_not_remove() {
     let cfg = JanitorConfig::new("project", "run-1", DEFAULT_SCW_BIN).expect("config");

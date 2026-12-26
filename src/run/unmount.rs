@@ -1,9 +1,11 @@
 //! Guest cache unmount cleanup for a run.
 //!
-//! The unmount flushes and detaches the cache volume before the provider
-//! teardown deletes the server. The ordinary cleanup path and the benchmark's
-//! deadline-bounded cleanup share this helper, so an unverified unmount is
-//! reported the same way and never skips the provider teardown.
+//! The helper attempts a guest flush and unmount before the backend detaches
+//! the cache volume from the provider. The ordinary cleanup path and the
+//! benchmark's deadline-bounded cleanup share it, so an unverified guest
+//! unmount is reported the same way and never skips provider teardown. The
+//! provider teardown still runs for an unverified unmount; a failed provider
+//! detach may leave the instance attached.
 
 use std::time::{Duration, Instant};
 
@@ -39,7 +41,8 @@ pub(super) struct UnmountTarget<'a> {
 /// Outcome and duration of one guest unmount attempt.
 #[derive(Clone, Debug)]
 pub(super) struct UnmountReport {
-    /// Failure note, or `None` when the unmount was verified.
+    /// Failure note, or `None` when the unmount was verified or no attempt was
+    /// made; [`Self::attempted`] distinguishes skipped from verified.
     pub(super) note: Option<String>,
     /// Time spent in the guest unmount call.
     pub(super) elapsed: Duration,
@@ -50,15 +53,16 @@ pub(super) struct UnmountReport {
 /// Unmounts the cache path using `syncer` and describes a failure, if any.
 ///
 /// Split from the orchestrator so a cleanup path can supply its own runner.
-/// The guest unmount is bounded by [`UNMOUNT_CLEANUP_TIMEOUT`], so a hung
-/// `sync -f` or `umount` cannot block the provider teardown that follows. A
-/// deadline failure is reported as an unverified unmount, not as proof that the
-/// cache was flushed.
+/// The guest unmount is bounded by [`UNMOUNT_CLEANUP_TIMEOUT`] only when the
+/// runner honours the deadline passed through `run_until`; a runner keeping the
+/// default `run_until` ignores it, so a hung `sync -f` or `umount` can delay
+/// provider teardown until it returns. A deadline failure is reported as an
+/// unverified unmount, not as proof that the cache was flushed.
 ///
-/// `note` is `None` only when the report is `Unmounted` and the command exited
-/// zero. An `unmounted` line from an SSH call that failed or reported no status
-/// is not proof that the guest flushed and detached the volume, so it stays a
-/// note and the caller keeps the provider fallback.
+/// `note` is `None` when the report is `Unmounted` and the command exited
+/// zero, or when no volume was configured and no attempt was made. An `unmounted` line from an SSH
+/// call that failed or reported no status is not proof that the guest flushed and detached the
+/// volume, so it stays a note and the caller keeps the provider fallback.
 pub(super) fn unmount_cache_with<R: CommandRunner>(
     syncer: &Syncer<R>,
     env: &dyn mockable::Env,

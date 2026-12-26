@@ -1,4 +1,6 @@
-#![deny(unsafe_code)] // The macOS ACL reader in `config_store::macos_acl` is the reviewed exception.
+#![deny(unsafe_code)]
+// The macOS ACL reader in `config_store::macos_acl` and the FreeBSD ACL helper in
+// `config_store::freebsd_acl` are the reviewed exceptions.
 
 //! CLI entry point for Mriya.
 //!

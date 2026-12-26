@@ -121,7 +121,7 @@ pub enum VolumeConfigError {
     },
     /// Native ACLs cannot be preserved on this platform.
     #[error(
-        "refusing to replace {path}: ACLs cannot be preserved here while the file grants group or other access"
+        "refusing to replace {path}: native ACLs cannot be preserved on this platform, or the file grants group or other access that the replacement cannot preserve"
     )]
     AccessControlUnsupported {
         /// Configuration path whose ACLs would be lost.
@@ -181,14 +181,30 @@ impl ExpectedPrevious<'_> {
 pub trait ConfigWriter {
     /// Returns the currently configured volume ID, if present.
     ///
-    /// A read-only lookup follows a symbolic link the way the loader does; the
-    /// write path still refuses one.
+    /// A read-only lookup follows a symbolic link and an `extends` chain the
+    /// way the loader does; the write path still refuses a link.
     ///
     /// # Errors
     ///
     /// Returns [`VolumeConfigError`] when the configuration file cannot be
     /// accessed or parsed.
     fn current_volume_id(&self) -> Result<Option<String>, VolumeConfigError>;
+
+    /// Checks that the configuration file can be replaced before allocation.
+    ///
+    /// The init workflow calls this before its first provider call so a write
+    /// target that the final replacement will refuse, such as a symbolic link,
+    /// does not provision and format a volume first.
+    ///
+    /// # Returns
+    ///
+    /// `Ok(())` when the target passes the checks the write path would apply.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VolumeConfigError`] for the same selection, format, symlink,
+    /// or access failures the write path reports.
+    fn preflight_write(&self) -> Result<(), VolumeConfigError>;
 
     /// Writes the volume ID to the configuration file.
     ///

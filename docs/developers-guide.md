@@ -632,7 +632,14 @@ cache-volume work added these boundaries:
   `mriya_volume_reconcile_total`, `mriya_cache_unmount_total` and
   `mriya_janitor_volume_skipped_total`, with bounded labels (expected/observed
   status, outcome, verified boolean, reason) and never volume IDs, tokens,
-  credentials or request bodies. No diagnostics carry those values.
+  credentials or request bodies. Metric labels are restricted to those
+  bounded values; diagnostics may name resource identifiers, and a recovery
+  message after a failed stop or detach names both the instance and volume so
+  an operator can find the retained resources. The project deliberately has no
+  metrics layer, exporter or dashboard: operators diagnose cache-volume
+  failures from the typed error fields, the one-line `StderrReporter` records
+  and provider listings searched by the reported identifiers. No raw remote
+  stdout, token or secret is printed in a diagnostic.
 
 - `src/config_store/mod.rs` owns target selection for the configuration store.
   `ConfigStore::resolve_target` asks discovery to compose the first loaded
@@ -757,7 +764,7 @@ cache-volume work added these boundaries:
 
 - `src/sync/types/process/mod.rs` owns spawning, bounding and stopping one
   child, including the process-group signal used only while the leader is
-  unreaped. `src/sync/types/process/forwarding.rs` owns the stdout/stderr
+  unreaped. `src/sync/types/process/forwarding/mod.rs` owns the stdout/stderr
   forwarders and their bounded joins. Keeping them apart lets each file stay
   inside the module line limit and keeps the unsafe-free process-group
   invariant next to the code that relies on it.
@@ -870,10 +877,10 @@ cache-volume work added these boundaries:
 - `src/init/format.rs` owns the `mkfs.ext4` failure messages, including the
   `HOME` remedy that `write_error` would otherwise omit. `src/init/steps.rs`
   owns the ordered init steps, including `teardown_formatter` and
-  `delete_detached_volume`: a stop or detach failure retains the helper and
-  keeps the volume attached, while a destroy failure after a confirmed detach
-  allows the detached volume to be deleted, preserving the detach-before-delete
-  rule. `src/init/rollback.rs` owns ownership-safe rollback of a failed init:
+  `delete_detached_volume`: a stop or detach failure retains the helper, and
+  the cache may still be attached because detachment is unconfirmed; a destroy
+  failure after a confirmed detach allows the detached volume to be deleted,
+  preserving the detach-before-delete rule. `src/init/rollback.rs` owns ownership-safe rollback of a failed init:
   it deletes only the volume this run created, and only when the cache is known
   to be detached; `RollbackTarget` records whether a formatter exists and
   whether the cache may still be attached. `src/init/recovery.rs` renders the
@@ -998,8 +1005,13 @@ copy their inventory.
   `disallowed-methods` list.
 
 The rust table denies `unknown_lints`, `renamed_and_removed_lints` and
-`missing_docs`, and forbids `unsafe_code`, so no member may contain `unsafe`
-and it cannot be re-allowed. The rustdoc table denies `broken_intra_doc_links`,
+`missing_docs`, and denies `unsafe_code`. The workspace table does not permit
+any member to enable `unsafe_code`; the only exceptions are two scoped
+`#[expect(unsafe_code, reason = "...")]` annotations on the reviewed descriptor
+bindings in `src/config_store/macos_acl.rs` and
+`src/config_store/freebsd_acl.rs`. Each annotation is confined to the specific
+FFI declaration or wrapper that needs it, and no file-wide allowance exists.
+The rustdoc table denies `broken_intra_doc_links`,
 `private_intra_doc_links`, `bare_urls`, `invalid_html_tags`,
 `invalid_codeblock_attributes` and `unescaped_backticks`; `make lint` builds
 the documentation under `RUSTDOC_FLAGS = --cfg docsrs -D warnings`, while the
@@ -1397,6 +1409,19 @@ supplying the documented defaults so the cases read no process environment.
   before it starts.
 - Documentation tests are outside nextest's limits: `make test` runs them
   separately with `cargo test --doc`, and the coverage action does the same.
+
+### macOS configuration tests
+
+The configuration writer's native ACL refusal is `#[cfg(target_os = "macos")]`,
+so the Linux suite can neither compile nor run it. The `macos-config-tests` job
+in `ci.yml` runs on `macos-15` and executes
+`cargo test --lib config_store::tests::macos_acl -- --nocapture`. These tests
+need a macOS host because they drive the real `/bin/chmod +a` ACL editor and the
+native `acl_get_fd_np` descriptor reader; they are not part of `make test` on
+Linux or Windows. The job first records `sw_vers` and the root filesystem mount
+so the image and ACL support are visible in the run log. The tests themselves
+live in `src/config_store/tests/macos_acl.rs` and are documented in
+[ADR 003](adrs/adr-0003-configuration-write-safety.md).
 
 A real `rsync` is a local test prerequisite. The `sync_behaviour` target's
 `rsh_transport` module runs the installed `rsync` against an argv-capturing

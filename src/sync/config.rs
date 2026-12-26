@@ -86,6 +86,12 @@ pub enum SyncConfigLoadError {
 impl SyncConfig {
     /// Ensures configuration values are present after trimming whitespace.
     ///
+    /// # Returns
+    ///
+    /// `Ok(())` when required values are present and guest path spellings pass
+    /// configuration validation. It does not check that the paths exist or are
+    /// mounted on the guest.
+    ///
     /// # Errors
     ///
     /// Returns [`SyncError::InvalidConfig`] when any required field is empty,
@@ -150,8 +156,10 @@ impl SyncConfig {
 
     /// Rejects a value carrying a newline or carriage return.
     ///
-    /// The cache-device status protocol carries the mount path on one line, so
-    /// either character would truncate every report that names it.
+    /// This is a configuration restriction, not a protocol limitation: the
+    /// cache-device status protocol escapes and decodes line breaks, so the
+    /// report cannot be truncated. The restriction keeps configured paths
+    /// single-line for clear diagnostics and shell handling.
     fn require_single_line(value: &str, field: &str) -> Result<(), SyncError> {
         if value.contains(['\n', '\r']) {
             return Err(SyncError::MountPathLineBreak {
@@ -212,10 +220,11 @@ pub enum SyncError {
     },
     /// Raised when the cache mount path spans more than one line.
     ///
-    /// The cache-device status protocol carries the path on a single line, so
-    /// a newline or carriage return would truncate every report that names it.
-    /// This is distinct from [`SyncError::InvalidConfig`] because the setting
-    /// is present; it is the value that is unusable.
+    /// This is a configuration restriction rather than a protocol limitation:
+    /// the cache-device status protocol escapes and decodes line breaks, so a
+    /// report is not truncated. This is distinct from
+    /// [`SyncError::InvalidConfig`] because the setting is present; it is the
+    /// value that is unusable.
     #[error(
         "invalid {field}: the cache mount path must be a single line and must not contain a newline or carriage return"
     )]
@@ -273,6 +282,19 @@ pub enum SyncError {
     )]
     RemotePathNotAbsolute {
         /// Configured remote workspace path.
+        remote_path: String,
+    },
+    /// Raised when an attached-cache transfer names a wildcard destination.
+    ///
+    /// Rsync leaves `*`, `?`, `[` and `]` active in a remote operand, so the
+    /// remote login shell can expand a configured path to a different
+    /// directory than the guard checked. `--delete` would then remove entries
+    /// from that directory, so attached transfers refuse such spellings.
+    #[error(
+        "remote_path `{remote_path}` contains wildcard characters that rsync can expand while a cache is attached; use a literal path"
+    )]
+    RemotePathWildcard {
+        /// Configured remote workspace path containing a wildcard character.
         remote_path: String,
     },
     /// Raised when `volume_mount_path` is not an absolute guest path.

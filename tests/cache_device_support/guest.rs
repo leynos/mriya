@@ -40,9 +40,13 @@ impl Guest {
             StateFile::RootSource("/dev/sda1"),
             StateFile::PknameSda1("sda"),
             StateFile::Scsi(serial_line("sdb", VOLUME_ID).trim_end()),
-            // A brand-new volume has no signature, so both probes exit 2.
+            // The default signature probe reports no filesystem: format
+            // cases overwrite the TYPE probe with `ext4`, while mount cases
+            // that need a filesystem set it explicitly. The partition-table
+            // probe exits 0 with an empty value, as for an unpartitioned
+            // ext4 volume.
             StateFile::SignatureType("code=2"),
-            StateFile::SignaturePartitionTable("code=2"),
+            StateFile::SignaturePartitionTable("\n"),
             StateFile::MkfsExit("0"),
             StateFile::UmountExit("0"),
         ] {

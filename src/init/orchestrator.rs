@@ -34,10 +34,14 @@ pub struct InitOutcome {
 pub struct InitOrchestrator<B, G: GuestFormatter, W> {
     /// Backend that creates the volume and manages the helper instance.
     ///
-    /// The orchestrator owns exactly the volume it created. A later failure
-    /// tears the formatter down and deletes that volume, never a previously
-    /// configured ID. If deletion fails, the error names the volume and the
-    /// `scw block volume delete` command for manual recovery.
+    /// The orchestrator owns exactly the volume it created, never a previously
+    /// configured ID. On a later failure it attempts to tear the formatter down
+    /// and delete that volume, but does not guarantee cleanup: a failed detach
+    /// retains both the formatter and the volume so the cache is not lost, and
+    /// an unconfirmed configuration write retains the volume because the file
+    /// may already name it. When deletion is attempted and fails, the error
+    /// names the volume and the `scw block volume delete` command for manual
+    /// recovery.
     pub(super) backend: B,
     /// Waits for authenticated SSH and formats the volume on the helper.
     pub(super) guest: G,
@@ -94,6 +98,14 @@ where
     /// The default probes every five seconds for up to 300 seconds, matching
     /// the Scaleway backend's TCP readiness settings. A shorter policy is
     /// primarily useful in tests that need the gate to give up quickly.
+    ///
+    /// # Parameters
+    ///
+    /// - `readiness`: policy replacing the configured SSH readiness gate.
+    ///
+    /// # Returns
+    ///
+    /// The orchestrator using `readiness`.
     #[must_use]
     pub const fn with_ssh_readiness_policy(mut self, readiness: AccessReadiness) -> Self {
         self.access_readiness = readiness;
@@ -104,6 +116,14 @@ where
     ///
     /// Production constructors use [`DefaultEnv`]; tests and embedding callers
     /// can install a fixed environment so no process-wide `HOME` is read.
+    ///
+    /// # Parameters
+    ///
+    /// - `env`: environment replacing the default process environment used for identity expansion.
+    ///
+    /// # Returns
+    ///
+    /// The orchestrator using `env`.
     #[must_use]
     pub fn with_env(mut self, env: impl Env + 'static) -> Self {
         self.env = Box::new(env);
@@ -116,6 +136,15 @@ where
     /// this command formats. For example, wiring a
     /// [`crate::provisioning::StderrReporter`] makes `mriya init` state the
     /// helper's boot disk before it creates the cache volume.
+    ///
+    /// # Parameters
+    ///
+    /// - `reporter`: shared reporter replacing any previously installed reporter for the boot plan
+    ///   and created allocation.
+    ///
+    /// # Returns
+    ///
+    /// The orchestrator using `reporter`.
     #[must_use]
     pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
         self.reporter = Some(reporter);
@@ -143,6 +172,7 @@ where
     pub async fn execute(&self, request: &InitRequest) -> Result<InitOutcome, InitError<B::Error>> {
         let file_volume_id = self.config_writer.current_volume_id()?;
         Self::ensure_configurable(request, file_volume_id.as_deref())?;
+        self.config_writer.preflight_write()?;
         if request.overwrite_existing_volume_id {
             self.ensure_replaceable(request, file_volume_id.as_deref())
                 .await?;

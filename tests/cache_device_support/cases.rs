@@ -162,11 +162,22 @@ pub(super) const MOUNT_CASES: &[MountCase] = &[
         mounts: true,
     },
     // `blkid -s PTTYPE` exits 0 with no output for an ext4 disk without a
-    // partition table, so an empty result must not be read as a table.
+    // partition table, so an empty zero-status result must not be read as a
+    // table.
     MountCase {
         state: &[("signature-TYPE", "ext4\n"), ("signature-PTTYPE", "\n")],
         status: "verified",
         mounts: true,
+    },
+    // A PTTYPE probe that cannot complete is not proof that no partition
+    // table exists, even when the TYPE probe succeeded.
+    MountCase {
+        state: &[
+            ("signature-TYPE", "ext4\n"),
+            ("signature-PTTYPE", "code=2\n"),
+        ],
+        status: "not-ext4",
+        mounts: false,
     },
     MountCase {
         state: &[("signature-TYPE", "xfs\n")],

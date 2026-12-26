@@ -40,10 +40,18 @@ pub struct ReportedAllocation {
 
 impl RecordingReporter {
     /// Creates a reporter with nothing recorded.
+    ///
+    /// # Returns
+    ///
+    /// A reporter whose history starts empty.
     #[must_use]
     pub fn new() -> Self { Self::default() }
 
     /// Returns every event recorded so far, in call order.
+    ///
+    /// # Returns
+    ///
+    /// An owned snapshot of the recorded events in call order.
     #[must_use]
     pub fn events(&self) -> Vec<ReportEvent> {
         self.events
@@ -53,6 +61,10 @@ impl RecordingReporter {
     }
 
     /// Returns the plans recorded so far, in call order.
+    ///
+    /// # Returns
+    ///
+    /// An owned snapshot of the recorded boot plans in call order.
     #[must_use]
     pub fn plans(&self) -> Vec<crate::boot_volume::BootVolumePlan> {
         self.events()
@@ -73,6 +85,10 @@ impl RecordingReporter {
     }
 
     /// Returns the allocations recorded so far, in call order.
+    ///
+    /// # Returns
+    ///
+    /// An owned snapshot of the recorded allocations in call order.
     #[must_use]
     pub fn allocations(&self) -> Vec<ReportedAllocation> {
         self.events()

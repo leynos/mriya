@@ -231,11 +231,16 @@ fn format_refusals_map_to_typed_errors(
     #[case] expected: Refusal,
     #[case] marker: &str,
 ) {
+    let diagnostic = failure.message().to_owned();
     let error = format_error::<std::io::Error>("volume-1", &failure);
     let rendered = error.to_string();
     assert!(
         rendered.contains(marker),
         "expected `{marker}` in {rendered}"
+    );
+    assert!(
+        rendered.contains(&diagnostic),
+        "expected the parsed diagnostic `{diagnostic}` in {rendered}"
     );
     assert!(rendered.contains("volume-1"), "{rendered}");
     assert!(

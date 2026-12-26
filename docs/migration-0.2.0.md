@@ -275,15 +275,25 @@ locations; blank values remain rejected.
   `RemotePathNotAbsolute { remote_path }`, raised by `SyncConfig::validate` for
   a `remote_path` that is not an absolute guest path;
   `MountPathLineBreak { field }` for a `volume_mount_path` containing a newline
-  or carriage return, because the single-line status protocol cannot carry it;
+  or carriage return; the status protocol escapes line breaks, so this is a
+  configuration restriction, not a protocol limitation;
   `CacheSetup { message }` for a cache guard that refuses before the workload
   starts, classified only from the per-invocation
   `MRIYA_CACHE_GUARD=refused:<uuid>` token, so a workload that prints the
   marker itself is not misreported; and
   `WorkspaceInsideCache { remote_path, mount_path }` for a workspace at or
-  inside the cache mount. Add match arms for exhaustive matches. `validate` now
-  applies the absolute-path and single-line rules, so a loaded configuration is
-  refused before a `Syncer` is built.
+  inside the cache mount, and `RemotePathWildcard { remote_path }` when an
+  attached cache is transferred to a destination containing `*`, `?`, `[` or
+  `]`, because rsync could let the remote shell expand it; an unprotected
+  transfer keeps its original path behaviour. Add match arms for exhaustive
+  matches. `validate` now applies the absolute-path and single-line rules, so a
+  loaded configuration is refused before a `Syncer` is built.
+- `create_cache_directories_command` now takes the mount path and owner as
+  separate arguments (`create_cache_directories_command(mount_path, owner)`)
+  instead of one argument. The generated command refuses a symlink at any
+  managed cache-directory component and no longer masks a directory-creation
+  failure; callers must check its exit status. Public callers of the old
+  single-argument form must pass `ssh_user` as the owner.
 - `RunError` and `InitError` gain `BootstrapTimeout { message }` for a backend
   readiness wait that outlives the shared budget. `RunError::SshReadiness` and
   `InitError::SshReadiness` carry `source: AccessReadinessFailure`.

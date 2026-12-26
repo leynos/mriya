@@ -185,6 +185,15 @@ impl ScalewayBackend {
     ///
     /// The reporter receives only bounded identifiers, statuses and elapsed
     /// times, never credentials or request bodies.
+    ///
+    /// # Parameters
+    ///
+    /// - `reporter`: shared reporter replacing any previously installed reporter for volume polling
+    ///   and reconciliation.
+    ///
+    /// # Returns
+    ///
+    /// The backend using `reporter`.
     #[must_use]
     pub fn with_reporter(mut self, reporter: Arc<dyn ProvisioningReporter>) -> Self {
         self.reporter = Some(reporter);

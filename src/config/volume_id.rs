@@ -66,7 +66,10 @@ impl ScalewayConfig {
     ///
     /// The updated configuration. An explicit CLI value is kept as-is, and the
     /// legacy section is consulted only when the merged configuration holds no
-    /// usable root-level ID.
+    /// usable root-level ID. A read-only lookup follows the selected config
+    /// file's native path, so a non-UTF-8 path that the loader accepted still
+    /// contributes its `[scaleway]` volume ID; writes to that path remain
+    /// refused because the store cannot edit it losslessly.
     ///
     /// # Errors
     ///

@@ -58,6 +58,19 @@ pub enum CacheDeviceStatus {
 impl CacheDeviceStatus {
     /// Maps the script token to the typed status.
     ///
+    /// Unknown tokens are preserved in [`CacheDeviceStatus::Unknown`] rather
+    /// than rejected, so a newer script can report a status this client does
+    /// not know yet.
+    ///
+    /// # Parameters
+    ///
+    /// - `token`: status token printed after `MRIYA_CACHE_STATUS=`.
+    ///
+    /// # Returns
+    ///
+    /// The matching status, or [`CacheDeviceStatus::Unknown`] holding an
+    /// unrecognized token.
+    ///
     /// # Examples
     ///
     /// ```
@@ -96,6 +109,12 @@ impl CacheDeviceStatus {
     }
 
     /// Returns the script token.
+    ///
+    /// # Returns
+    ///
+    /// The canonical token for a known status, or the original unrecognized
+    /// token for [`CacheDeviceStatus::Unknown`], so parsing and rendering
+    /// round-trip unknown values verbatim.
     #[must_use]
     pub const fn as_str(&self) -> &str {
         match self {
@@ -124,6 +143,13 @@ impl CacheDeviceStatus {
     }
 
     /// Reports whether the script completed its operation successfully.
+    ///
+    /// # Returns
+    ///
+    /// `true` only for [`CacheDeviceStatus::Verified`],
+    /// [`CacheDeviceStatus::Formatted`] and [`CacheDeviceStatus::Unmounted`];
+    /// every other status, including [`CacheDeviceStatus::Unknown`], is a
+    /// failure for the operation that ran.
     #[must_use]
     pub const fn is_success(&self) -> bool {
         matches!(self, Self::Verified | Self::Formatted | Self::Unmounted)
@@ -178,6 +204,11 @@ impl CacheDeviceReport {
     pub fn field(&self, key: &str) -> Option<&str> { self.fields.get(key).map(String::as_str) }
 
     /// Renders the status and fields for an error message.
+    ///
+    /// # Returns
+    ///
+    /// The status token followed by its `KEY=value` fields in key order, or
+    /// just the status token when no fields were reported.
     #[must_use]
     pub fn describe(&self) -> String {
         let fields = self
@@ -353,44 +384,5 @@ mod tests {
 }
 
 #[cfg(test)]
-mod path_tests {
-    //! Tests for the space-preserving path line.
-    use super::parse_report;
-
-    #[test]
-    fn the_path_line_preserves_spaces() {
-        let report = parse_report(concat!(
-            "MRIYA_CACHE_PATH=/srv/build cache\n",
-            "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb PATH=/srv/build\n",
-        ))
-        .expect("status line parses");
-        assert_eq!(report.path(), Some("/srv/build cache"));
-    }
-
-    #[test]
-    fn the_path_line_preserves_a_trailing_space() {
-        let report = parse_report(concat!(
-            "MRIYA_CACHE_PATH=/srv/cache \n",
-            "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb\n",
-        ))
-        .expect("status line parses");
-        assert_eq!(report.path(), Some("/srv/cache "));
-    }
-
-    #[test]
-    fn the_path_line_decodes_escaped_line_breaks_and_backslashes() {
-        let report = parse_report(concat!(
-            "MRIYA_CACHE_PATH=/srv/build\\cache\\r\\n \n",
-            "MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb\n",
-        ))
-        .expect("status line parses");
-        assert_eq!(report.path(), Some("/srv/build\\cache\r\n "));
-    }
-
-    #[test]
-    fn the_status_line_path_is_used_when_the_path_line_is_absent() {
-        let report = parse_report("MRIYA_CACHE_STATUS=verified DEVICE=/dev/sdb PATH=/mriya\n")
-            .expect("status line parses");
-        assert_eq!(report.path(), Some("/mriya"));
-    }
-}
+#[path = "parse_path_tests.rs"]
+mod path_tests;

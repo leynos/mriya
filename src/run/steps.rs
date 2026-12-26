@@ -2,7 +2,10 @@
 //!
 //! A configured cache is resolved by its `volume-<uuid>` serial, verified as
 //! ext4, mounted, and confirmed with `findmnt` before the user command runs.
-//! Teardown also flushes and unmounts it before the server is deleted.
+//! Teardown also attempts to flush and unmount the guest cache before the
+//! provider deletes the server, and reports a failure if it cannot verify
+//! them. Provider teardown still runs after an unverified unmount, so a
+//! deleted server does not prove that cache writes were flushed.
 
 use std::fmt::Display;
 

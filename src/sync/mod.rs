@@ -133,12 +133,22 @@ impl Syncer<ProcessCommandRunner> {
 impl<R: CommandRunner> Syncer<R> {
     /// Creates a new syncer using the provided runner and configuration.
     ///
+    /// # Parameters
+    ///
+    /// - `config`: sync configuration to validate and use for transfers.
+    /// - `runner`: command runner used for local and remote commands.
+    ///
+    /// # Returns
+    ///
+    /// A syncer holding the validated configuration and `runner`.
+    ///
     /// # Errors
     ///
     /// Returns [`SyncError::InvalidConfig`] when configuration validation
     /// fails, and [`SyncError::MountPathLineBreak`] when the mount path carries
-    /// a newline or carriage return, because the status protocol carries the
-    /// path on one line. Paths containing spaces remain valid.
+    /// a newline or carriage return. That is a configuration restriction, not
+    /// a protocol limitation: the status protocol escapes line breaks. Paths
+    /// containing spaces remain valid.
     pub fn new(config: SyncConfig, runner: R) -> Result<Self, SyncError> {
         config.validate()?;
         Ok(Self { config, runner })

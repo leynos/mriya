@@ -120,7 +120,7 @@ pub enum ConfigStoreError {
     },
     /// Raised when native ACLs cannot be preserved on this platform.
     #[error(
-        "refusing to replace {path}: ACLs cannot be preserved here while the file grants group or other access"
+        "refusing to replace {path}: native ACLs cannot be preserved on this platform, or the file grants group or other access that the replacement cannot preserve"
     )]
     AccessControlUnsupported {
         /// Configuration path whose ACLs would be lost.

@@ -7,14 +7,12 @@
 //! current dependency surface, so this module is the crate's single, tightly
 //! scoped `unsafe_code` exception.
 //!
-//! `acl_get_fd_np` returns `NULL` with `errno == ENOENT` both for a file with
-//! no extended ACL and for an explicitly empty ACL on APFS, which is treated
-//! as "no ACL" here. Any other error fails closed. When a non-null ACL is
-//! returned, the macOS `acl_get_entry` contract reports a first entry with `0`
-//! and a failure with `-1`; either way, the ACL is freed before returning, and
-//! also before a panic could propagate out of this module.
-
-#![expect(unsafe_code, reason = "the macOS ACL C API has no safe binding")]
+//! `acl_get_fd_np` returns `NULL` with `errno == ENOENT` for a file with no
+//! extended ACL, which is treated as "no ACL" here. Any other error fails
+//! closed. When a non-null ACL is returned, `acl_get_entry` reports a first
+//! entry with `0` and a failure with `-1`; a zero-entry ACL reports `EINVAL`,
+//! which is also treated as "no ACL". The non-null ACL is freed before
+//! returning, including when constructing an error.
 
 use std::{
     ffi::{c_int, c_void},
@@ -32,6 +30,7 @@ const ACL_TYPE_EXTENDED: c_int = 0x100;
 /// `ACL_FIRST_ENTRY`: ask `acl_get_entry` for the first entry.
 const ACL_FIRST_ENTRY: c_int = 0;
 
+#[expect(unsafe_code, reason = "the macOS ACL C API has no safe binding")]
 unsafe extern "C" {
     /// Returns the extended ACL of `fd`, or null with `errno` set.
     fn acl_get_fd_np(fd: c_int, acl_type: c_int) -> Acl;
@@ -47,6 +46,7 @@ unsafe extern "C" {
 ///
 /// Returns the OS error when the ACL cannot be read, so the caller can refuse
 /// the write instead of treating an unknown state as safe.
+#[expect(unsafe_code, reason = "calls the macOS ACL C API through a descriptor")]
 pub(super) fn has_acl(fd: BorrowedFd<'_>) -> io::Result<bool> {
     // SAFETY: `acl_get_fd_np` reads the ACL of a valid borrowed descriptor and
     // returns either an owned pointer or null; the descriptor stays open for
@@ -54,8 +54,8 @@ pub(super) fn has_acl(fd: BorrowedFd<'_>) -> io::Result<bool> {
     let acl = unsafe { acl_get_fd_np(fd.as_raw_fd(), ACL_TYPE_EXTENDED) };
     if acl.is_null() {
         let error = io::Error::last_os_error();
-        // Both "no ACL" and an explicitly empty ACL on APFS are reported as
-        // ENOENT on macOS; every other failure is still refused.
+        // A file with no extended ACL reports ENOENT on macOS; every other
+        // failure is still refused.
         return if error.kind() == io::ErrorKind::NotFound {
             Ok(false)
         } else {
@@ -78,6 +78,7 @@ pub(super) fn has_acl(fd: BorrowedFd<'_>) -> io::Result<bool> {
 ///
 /// macOS reports success from `acl_get_entry` with `0`; any other value is a
 /// failure. The caller owns `acl` and frees it after this call returns.
+#[expect(unsafe_code, reason = "calls the macOS ACL C API through a descriptor")]
 fn first_entry_present(acl: Acl) -> io::Result<bool> {
     let mut entry: AclEntry = std::ptr::null_mut();
     // SAFETY: `acl` is a non-null pointer returned by `acl_get_fd_np`, and
@@ -88,18 +89,31 @@ fn first_entry_present(acl: Acl) -> io::Result<bool> {
         return Ok(true);
     }
     let error = io::Error::last_os_error();
-    // A non-null ACL with no entries can report ENOENT on macOS; that state is
-    // ACL-free rather than an unreadable ACL, while every other failure is
-    // still refused.
-    if error.kind() == io::ErrorKind::NotFound {
+    // A non-null ACL with no entries is reported as EINVAL on macOS. Other
+    // EINVAL causes are an invalid ACL handle or entry selector; this call
+    // uses the non-null handle returned by `acl_get_fd_np`, the fixed
+    // ACL_FIRST_ENTRY selector, and a non-null local entry slot, so those
+    // causes cannot arise here. Every other failure is still refused.
+    if is_acl_absent_error(&error) {
         return Ok(false);
     }
     Err(error)
 }
 
+/// Reports whether `error` means the ACL has no entries.
+///
+/// `acl_get_entry` returns `EINVAL` for a zero-entry ACL; the other `EINVAL`
+/// cases are invalid arguments that `first_entry_present` cannot supply.
+fn is_acl_absent_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || error.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error())
+}
+
 /// Counts ACL reads before injecting a failure, for the macOS tests.
 #[cfg(test)]
 mod failure_injection {
+    //! Test-only countdown that injects a failure into a future ACL read.
+
     use std::cell::Cell;
 
     thread_local! {

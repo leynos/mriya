@@ -2,10 +2,14 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::fs_utf8::Dir;
-use ortho_config::ConfigDiscovery;
+use ortho_config::{ConfigDiscovery, toml};
 
 mod access;
+mod acl;
+mod chain;
 mod error;
+#[cfg(target_os = "freebsd")]
+mod freebsd_acl;
 mod init;
 #[cfg(target_os = "macos")]
 mod macos_acl;
@@ -16,7 +20,7 @@ mod write;
 pub use error::ConfigStoreError;
 pub use init::InitSettings;
 pub(crate) use init::{InitField, RawInitSettings};
-use read::read_config_following_links;
+use read::refuse_symlink_target;
 
 mod selection;
 mod volume;
@@ -116,33 +120,54 @@ impl ConfigStore {
         &self,
         is_overridden: &dyn Fn(InitField) -> bool,
     ) -> Result<Option<RawInitSettings>, ConfigStoreError> {
-        self.read_init_table(|path, contents| {
-            init::read_raw_init_settings(path, contents, is_overridden)
-        })
+        self.read_init_table(|path, value| init::read_raw_init_settings(path, value, is_overridden))
     }
 
     /// Reads the discovered `[init]` table with `read`.
     ///
     /// Both readers share this so an absent configuration means the same thing
     /// to each: no candidate file, or no `[init]` table, yields `None`. The
-    /// read follows a symbolic link the way the loader does, so a symlinked
-    /// `MRIYA_CONFIG_PATH` supplies settings; only the write path refuses a
-    /// link, because a rename would replace it rather than update its referent.
+    /// read merges the selected file's `extends` chain and follows a symbolic
+    /// link the way the loader does, so inherited and symlinked settings are
+    /// applied; only the write path refuses a link, because a rename would
+    /// replace it rather than update its referent.
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigStoreError`] when selection or reading fails, or when
-    /// `read` rejects the table.
+    /// Returns [`ConfigStoreError`] when selection, reading, or format
+    /// validation fails, or when `read` rejects the table.
     fn read_init_table<T>(
         &self,
-        read: impl FnOnce(&Utf8Path, &str) -> Result<Option<T>, ConfigStoreError>,
+        read: impl FnOnce(&Utf8Path, &toml::Value) -> Result<Option<T>, ConfigStoreError>,
     ) -> Result<Option<T>, ConfigStoreError> {
+        let Some(target) = self.selected_read_target()? else {
+            return Ok(None);
+        };
+        refuse_non_toml(&target.path)?;
+        let Some(value) = chain::load_effective_toml(&target.path, &target.native)? else {
+            return Ok(None);
+        };
+        read(&target.path, &value)
+    }
+
+    /// Refuses a write target that cannot be edited safely before allocation.
+    ///
+    /// This runs the same target selection as the write path and rejects a
+    /// symbolic link, so `init` does not provision and format a volume for a
+    /// file that the final replacement would refuse. The final symlink check
+    /// inside [`write::write_config`] remains as the authoritative guard under
+    /// the lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the selection, format, non-UTF-8, I/O, or symlink error the
+    /// write path would report.
+    pub(crate) fn preflight_write_raw(&self) -> Result<(), ConfigStoreError> {
         let target = self.resolve_target()?;
         if !target.exists {
-            return Ok(None);
+            return Ok(());
         }
-        let contents = read_config_following_links(&target.path)?;
-        read(&target.path, &contents)
+        refuse_symlink_target(&target.path)
     }
 
     /// Picks the file discovery loaded, or the last TOML candidate (marked as
@@ -183,11 +208,17 @@ impl ConfigStore {
 
 /// The target for a discovered file that exists, refusing a non-TOML format.
 fn existing_target(path: &Utf8Path) -> Result<ConfigTarget, ConfigStoreError> {
+    refuse_non_toml(path)?;
+    Ok(ConfigTarget {
+        path: path.to_path_buf(),
+        exists: true,
+    })
+}
+
+/// Refuses a selected file whose format the store cannot edit.
+fn refuse_non_toml(path: &Utf8Path) -> Result<(), ConfigStoreError> {
     if parses_as_toml(path) {
-        return Ok(ConfigTarget {
-            path: path.to_path_buf(),
-            exists: true,
-        });
+        return Ok(());
     }
     Err(ConfigStoreError::UnsupportedFormat {
         path: path.to_path_buf(),

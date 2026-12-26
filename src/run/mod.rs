@@ -296,6 +296,17 @@ where
     /// billing. A caller that needs that confirmation must not cancel once
     /// provisioning has begun.
     ///
+    /// # Parameters
+    ///
+    /// - `request`: instance and cache-volume settings for the run.
+    /// - `source`: local workspace transferred to the guest.
+    /// - `remote_command`: command executed on the guest.
+    ///
+    /// # Returns
+    ///
+    /// The workload's [`RemoteCommandOutput`], without any optional pre- or
+    /// post-workload probe output.
+    ///
     /// # Errors
     ///
     /// Returns [`RunError`] when provisioning, readiness checks,
@@ -318,6 +329,18 @@ where
     /// [`RunOrchestrator::execute`] performs and makes no extra remote calls,
     /// so an ordinary run is unchanged. A benchmark sets both hooks and reads
     /// the guest facts they report.
+    ///
+    /// # Parameters
+    ///
+    /// - `request`: instance and cache-volume settings for the run.
+    /// - `source`: local workspace transferred to the guest.
+    /// - `remote_command`: command executed on the guest.
+    ///
+    /// # Returns
+    ///
+    /// The workload output together with the optional pre- and post-workload
+    /// probe outputs, which are `None` when the corresponding hook is not
+    /// configured.
     ///
     /// # Errors
     ///

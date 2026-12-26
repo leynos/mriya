@@ -115,7 +115,7 @@ impl ScalewayBackend {
         // delete request would address no volume, or a different one.
         if !is_usable_volume_id(&volume.id) {
             self.report_refusal(attempt_tag, &volume);
-            return String::from(UNUSABLE_VOLUME_REFUSAL);
+            return unusable_volume_refusal(attempt_tag);
         }
         self.report_reconciliation(
             attempt_tag,
@@ -172,10 +172,20 @@ impl ScalewayBackend {
 }
 
 /// Refusal for a listed entry that has no usable volume identifier.
-const UNUSABLE_VOLUME_REFUSAL: &str = concat!(
-    "refusing to delete a volume that the provider listed without a usable ",
-    "identifier; verify it in the provider console before removing it"
-);
+///
+/// The attempt tag is the only identity a provider reply without a usable ID
+/// leaves, so it is retained in the diagnostic an operator uses to find the
+/// possible allocation.
+fn unusable_volume_refusal(attempt_tag: &str) -> String {
+    format!(
+        concat!(
+            "refusing to delete a volume that the provider listed without a usable ",
+            "identifier; verify it in the provider console before removing it ",
+            "(attempt tag {tag})"
+        ),
+        tag = attempt_tag,
+    )
+}
 
 /// Checks that a listing reply proves this attempt created `volume`.
 fn volume_is_owned(volume: &SbsVolume, request: &VolumeRequest, attempt_tag: &str) -> bool {

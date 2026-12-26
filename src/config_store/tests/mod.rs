@@ -31,9 +31,15 @@ fn write_volume_id_creates_config_file(
         .write_volume_id("vol-123", true, ExpectedPrevious::Unbound)
         .context("write volume id should succeed")?;
 
+    #[cfg(unix)]
     ensure!(
         matches!(&outcome, VolumeConfigOutcome::Published(written) if written == &path),
         "written path should match fixture: {outcome:?}"
+    );
+    #[cfg(not(unix))]
+    ensure!(
+        matches!(&outcome, VolumeConfigOutcome::Unconfirmed(written) if written == &path),
+        "a write without confirmed durability must remain unconfirmed: {outcome:?}"
     );
     let contents = read_config_following_links(&path).context("read config should succeed")?;
     let value = parse_toml(&path, &contents).context("parse config should succeed")?;
@@ -342,6 +348,8 @@ fn a_symlinked_target_is_refused() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+mod linux_acl;
 #[cfg(target_os = "macos")]
 mod macos_acl;
 mod read;

@@ -44,8 +44,10 @@ where
     B::Error: std::fmt::Display + Send + Sync + std::error::Error + 'static,
     R: CommandRunner,
 {
-    /// Waits for the backend to report SSH readiness, destroying the instance
-    /// if that fails.
+    /// Waits for the backend to report SSH readiness, attempting to tear the
+    /// instance down if that fails. The attempt may retain the instance when
+    /// cache detachment cannot be confirmed; the readiness error stays the
+    /// primary diagnostic.
     pub(super) async fn wait_for_ready_or_destroy(
         &self,
         handle: &InstanceHandle,
@@ -122,7 +124,9 @@ where
         })
     }
 
-    /// Syncs the workspace to `dest`, destroying the instance if that fails.
+    /// Syncs the workspace to `dest`, attempting to tear the instance down if
+    /// that fails. A failed detach can leave the instance in place, and the
+    /// sync error stays the primary diagnostic.
     ///
     /// For example, a failed rsync returns the sync error with the teardown
     /// outcome appended, so a leaked instance is never reported as a plain
@@ -166,8 +170,9 @@ where
     /// root filesystem.
     ///
     /// For example, a command exiting 7 returns that status in
-    /// [`RemoteCommandOutput`], while a failure to start the command destroys
-    /// the instance and returns the error text.
+    /// [`RemoteCommandOutput`], while a failure to start the command attempts
+    /// teardown (which can retain the instance if detach is unconfirmed) and
+    /// returns the error text.
     pub(super) async fn run_remote_or_destroy(
         &self,
         context: StepContext<'_>,
@@ -197,7 +202,8 @@ where
         }
     }
 
-    /// Runs an optional hook command, destroying the instance if it cannot run.
+    /// Runs an optional hook command, attempting to tear the instance down if
+    /// it cannot run. A failed detach can retain the instance.
     ///
     /// A hook that is not configured is not run at all: there is no empty
     /// command and no extra round trip.
@@ -253,13 +259,14 @@ where
     /// Each check runs under `timeout` with the remaining budget, so a remote
     /// command that hangs while the SSH session stays responsive cannot
     /// overrun the deadline. A failure to run the check, or a timeout,
-    /// destroys the instance. Identity expansion uses the orchestrator's
+    /// attempts teardown; a failed detach can retain the instance. Identity
+    /// expansion uses the orchestrator's
     /// injected environment, so polling selects the same SSH identity as
     /// readiness and sync.
     ///
     /// For example, the marker `/var/lib/cloud/instance/boot-finished`
     /// appearing ends the wait successfully, while the deadline passing
-    /// destroys the instance and reports the timeout.
+    /// attempts teardown and reports the timeout.
     pub(super) async fn wait_for_cloud_init(
         &self,
         context: StepContext<'_>,

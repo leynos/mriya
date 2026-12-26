@@ -110,8 +110,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`RunError`] for a failure in any phase before the workload
-    /// completes; cleanup is attempted as described above.
+    /// Returns [`RunError`] for a failure in any phase through the end of the
+    /// post-workload probe, including a probe failure after the workload
+    /// itself exited successfully; cleanup is attempted as described above.
     pub async fn execute_phases(
         &self,
         request: &InstanceRequest,
@@ -159,8 +160,10 @@ where
     ///
     /// This method imposes no caller-supplied deadline on either cleanup:
     /// provider teardown runs until it finishes. The guest unmount is bounded
-    /// by its own fixed cleanup budget, so a hung remote command cannot block
-    /// teardown indefinitely.
+    /// by its own fixed cleanup budget only when the installed runner honours
+    /// the deadline in `CommandRunner::run_until`. A runner that keeps the
+    /// default `run_until` ignores that budget, and a hung remote command then
+    /// blocks provider teardown until it returns.
     ///
     /// # Parameters
     ///
@@ -253,8 +256,10 @@ where
     /// when the teardown also fails.
     ///
     /// A configured cache is flushed and unmounted first when the instance is
-    /// reachable; teardown then stops the server, detaches the volume, waits
-    /// for it to become `available`, and only then deletes the server.
+    /// reachable; teardown then attempts the provider path—stopping the server,
+    /// detaching the volume, waiting for it to become `available`, and only
+    /// then deleting the server. An unverified unmount still reaches provider
+    /// teardown, and a failed detach can leave the instance in place.
     ///
     /// For example, `teardown` failing yields `"<err> (teardown also failed:
     /// ...)"` rather than discarding the original error.

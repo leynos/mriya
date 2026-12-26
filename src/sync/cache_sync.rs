@@ -173,6 +173,15 @@ impl<R: CommandRunner> Syncer<R> {
                 remote_path: path.to_string(),
             });
         }
+        // Rsync leaves wildcard characters active in a remote operand, so the
+        // remote shell could expand the destination to a directory the guard
+        // did not check. Refuse such spellings before rsync starts instead of
+        // risking `--delete` in an unintended directory.
+        if path.as_str().contains(['*', '?', '[', ']']) {
+            return Err(SyncError::RemotePathWildcard {
+                remote_path: path.to_string(),
+            });
+        }
         if remote_command::destination_within_cache(&mount_path, path) {
             return Err(SyncError::WorkspaceInsideCache {
                 remote_path: path.to_string(),

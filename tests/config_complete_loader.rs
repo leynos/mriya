@@ -326,6 +326,51 @@ fn the_complete_loader_accepts_an_init_section_over_an_invalid_root_value() {
     );
 }
 
+/// Scenario: a child file overrides root keys while a base file supplies
+/// `[init]`.
+///
+/// Invariant: the `[init]` table inherited through `extends` supplies the
+/// effective size and tier even though the child's root keys win over the
+/// inherited root keys during composition.
+#[test]
+fn the_complete_loader_applies_an_inherited_init_section() {
+    const BASE_MARKER: &str = "MRIYA_CONFIG_ROUNDTRIP_INHERITED_INIT_CHILD";
+    Probe {
+        test_name: "the_complete_loader_applies_an_inherited_init_section",
+        marker: BASE_MARKER,
+        extra_env: &[],
+    }
+    .run(
+        |dir| {
+            write_fixture(
+                dir,
+                "base.toml",
+                concat!(
+                    "volume_size_gb = 20\n",
+                    "volume_tier = \"sbs_5k\"\n",
+                    "[init]\n",
+                    "volume_size_gb = 42\n",
+                    "volume_tier = \"sbs_15k\"\n",
+                ),
+            )
+            .expect("write base config");
+            write_toml_config(
+                dir,
+                concat!(
+                    "extends = \"base.toml\"\n",
+                    "volume_size_gb = 30\n",
+                    "volume_tier = \"sbs_5k\"\n",
+                ),
+            )
+        },
+        || {
+            let loaded = load_init_in_child();
+            assert_eq!(loaded.volume_size_gb, 42);
+            assert_eq!(loaded.volume_tier, "sbs_15k");
+        },
+    );
+}
+
 /// Scenario: the root init value is effective and invalid.
 ///
 /// Invariant: an invalid root value still fails when neither the section nor

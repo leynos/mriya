@@ -4,6 +4,9 @@
 use std::process::{Command, Output};
 
 #[cfg(unix)]
+use rstest::rstest;
+
+#[cfg(unix)]
 use super::steps::mount_script_with_workspace_guard;
 
 /// Runs the guard under `/bin/sh` with a fake `readlink` that reports the
@@ -47,65 +50,64 @@ fn run_guard(
 /// Equivalent workspace and mount spellings compare against their normalized
 /// paths, so `/work/.` and `/mriya/.` pass when they resolve without aliases.
 #[cfg(unix)]
-#[test]
-fn workspace_guard_accepts_equivalent_spellings() {
-    for (remote_path, mount_path, workspace_resolved, mount_resolved) in [
-        ("/work/.", "/mriya", "/work", "/mriya"),
-        ("/work//", "/mriya", "/work", "/mriya"),
-        ("/work/./sub", "/mriya", "/work/sub", "/mriya"),
-        ("/work", "/mriya/.", "/work", "/mriya"),
-        ("/work", "/mriya//", "/work", "/mriya"),
-        ("/work", "/mriya/./cache", "/work", "/mriya/cache"),
-    ] {
-        let output = run_guard(remote_path, mount_path, workspace_resolved, mount_resolved);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+#[rstest]
+#[case::trailing_dot("/work/.", "/mriya", "/work", "/mriya")]
+#[case::double_slash("/work//", "/mriya", "/work", "/mriya")]
+#[case::dot_segment("/work/./sub", "/mriya", "/work/sub", "/mriya")]
+#[case::mount_trailing_dot("/work", "/mriya/.", "/work", "/mriya")]
+#[case::mount_double_slash("/work", "/mriya//", "/work", "/mriya")]
+#[case::mount_dot_segment("/work", "/mriya/./cache", "/work", "/mriya/cache")]
+fn workspace_guard_accepts_equivalent_spellings(
+    #[case] remote_path: &str,
+    #[case] mount_path: &str,
+    #[case] workspace_resolved: &str,
+    #[case] mount_resolved: &str,
+) {
+    let output = run_guard(remote_path, mount_path, workspace_resolved, mount_resolved);
+    let stdout = String::from_utf8_lossy(&output.stdout);
 
-        assert!(
-            output.status.success(),
-            "the guard should pass for {remote_path} at {mount_path}: {stdout}"
-        );
-        assert!(
-            stdout.contains("mount-ran"),
-            "the mount script should run for {remote_path} at {mount_path}: {stdout}"
-        );
-        assert!(
-            !stdout.contains("aliased"),
-            "an equivalent spelling must not report an alias: {stdout}"
-        );
-    }
+    assert!(
+        output.status.success(),
+        "the guard should pass for {remote_path} at {mount_path}: {stdout}"
+    );
+    assert!(
+        stdout.contains("mount-ran"),
+        "the mount script should run for {remote_path} at {mount_path}: {stdout}"
+    );
+    assert!(
+        !stdout.contains("aliased"),
+        "an equivalent spelling must not report an alias: {stdout}"
+    );
 }
 
 /// A workspace that resolves through a symlink is refused before the mount
 /// script runs, even when written with a trailing dot.
 #[cfg(unix)]
-#[test]
-fn workspace_guard_refuses_a_symlinked_path() {
-    for (remote_path, resolved) in [
-        ("/work/alias", "/srv/real"),
-        ("/work/alias/.", "/srv/real"),
-        ("/work", "/srv/work"),
-    ] {
-        let output = run_guard(remote_path, "/mriya", resolved, "/mriya");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+#[rstest]
+#[case::symlink("/work/alias", "/srv/real")]
+#[case::trailing_dot("/work/alias/.", "/srv/real")]
+#[case::workspace_root_resolves_elsewhere("/work", "/srv/work")]
+fn workspace_guard_refuses_a_symlinked_path(#[case] remote_path: &str, #[case] resolved: &str) {
+    let output = run_guard(remote_path, "/mriya", resolved, "/mriya");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
 
-        assert!(
-            output.status.success(),
-            "the guard reports the refusal as a status line: {stderr}"
-        );
-        assert!(
-            stdout.contains("MRIYA_CACHE_STATUS=workspace-aliased"),
-            "a symlinked workspace must be refused for {remote_path}: {stdout}"
-        );
-        assert!(
-            !stdout.contains("mount-ran"),
-            "the mount script must not run after an alias refusal: {stdout}"
-        );
-        assert!(
-            stderr.contains("resolves to"),
-            "the alias diagnostic should reach stderr: {stderr}"
-        );
-    }
+    assert!(
+        output.status.success(),
+        "the guard reports the refusal as a status line: {stderr}"
+    );
+    assert!(
+        stdout.contains("MRIYA_CACHE_STATUS=workspace-aliased"),
+        "a symlinked workspace must be refused for {remote_path}: {stdout}"
+    );
+    assert!(
+        !stdout.contains("mount-ran"),
+        "the mount script must not run after an alias refusal: {stdout}"
+    );
+    assert!(
+        stderr.contains("resolves to"),
+        "the alias diagnostic should reach stderr: {stderr}"
+    );
 }
 
 /// A cache mount path that resolves through a symlink is refused even when the

@@ -203,7 +203,8 @@ provisioning) that will guide subsequent optimizations.
 - Detach before deleting a server. Scaleway deletes every volume attached to a
   server when the server is deleted, so teardown unmounts, stops, detaches,
   waits for `available`, and only then deletes. A failed detach retains the
-  server and reports both IDs with a recovery command.
+  server because the cache may still be attached, and reports both IDs with a
+  recovery command.
 - Refuse legacy `b_ssd` volumes with a pointer to
   `docs/cache-volume-migration.md`; never reformat or reinterpret them.
 - Device names such as `/dev/vdb` are not stable. The earlier assumption that
@@ -219,10 +220,10 @@ provisioning) that will guide subsequent optimizations.
 - Keep the boot disk and the retained cache volume on separate fields and
   separate report lines. `default_volume_id` is the cache; it never selects the
   boot disk.
-- Units: boot sizes are decimal gigabytes (10^9 bytes) on the configuration
-  surface, bytes in provider payloads, and both in reports. The cache volume's
-  `volume_init_size_gb` keeps its binary GiB conversion because it is a
-  different setting with a different unit.
+- Units: boot sizes and the cache volume's `[init].volume_size_gb` are both
+  decimal gigabytes (10^9 bytes) on the configuration surface; bytes in
+  provider payloads, and both in reports. The cache volume has no binary GiB
+  conversion.
 - Validate against the zone product catalogue
   (`GET /instance/v1/zones/{zone}/products/servers`, paginated) and the image's
   own root volume. The rule order is architecture, storage availability, size
@@ -382,12 +383,13 @@ proceed into rsync and fail with `Permission denied (publickey)`.
 - Resolve and verify the cache through the cache-device script before routing
   any build cache. A configured cache is required: a script that cannot start,
   a transport failure (255 or no status), an unverified mount, or a failure to
-  create the cache subdirectories fails the run and tears the VM down. Teardown
+  create the cache subdirectories fails the run and attempts teardown. Teardown
   unmounts the cache, stops the server, detaches the volume, waits for
   `available`, and only then deletes the server. The guest unmount is bounded
   at 300 seconds; an expiry is an unverified unmount, and provider teardown
-  still runs without an overall bound. A failed detach retains the instance,
-  and any teardown failure is appended to the error.
+  still runs without an overall bound. A failed detach retains the instance
+  because the cache may still be attached, and any teardown failure is appended
+  to the error.
 
 The resulting provisioning order is:
 
@@ -1171,6 +1173,48 @@ setup required for caching.
   `MRIYA_INIT_VOLUME_SIZE_GB` or `[init].volume_size_gb`. Default the tier to
   `sbs_5k`, with `sbs_15k` accepted, via `MRIYA_INIT_VOLUME_TIER` or
   `[init].volume_tier`.
+
+#### Configuration write safety decisions (19 December 2026)
+
+The configuration replacement must never publish a file whose owner, group,
+permission mode, or access controls differ from the target it replaces. These
+decisions are recorded in full in
+[ADR 0003](adrs/adr-0003-configuration-write-safety.md).
+
+- **Effective values include `extends`:** the store merges the selected file's
+  `extends` chain and reads `[init]` and the root-level volume ID from the
+  effective document. A forced replacement is bound under the advisory lock to
+  the effective previous value, so a concurrent parent edit cannot replace a
+  volume that was not checked. Read-only lookups resolve a selected native
+  non-UTF-8 path by matching the lossy discovery display against native
+  candidates; writes still refuse a non-UTF-8 path.
+- **Refuse symlink targets before allocation:** `preflight_write` checks the
+  target and is called by init before any provider call, so a symlink is
+  refused before a volume or formatter exists. `write_config` repeats the check
+  under the same name-resolution rules before creating a temporary file.
+- **Order the access-control steps:** ownership and group are verified first,
+  the target mode is inherited next, and native ACLs are copied last, because
+  a `chmod` after the ACL copy rewrites the POSIX ACL mask or NFSv4 ACL. On
+  Linux the `system.posix_acl_access` extended attribute is copied to the
+  replacement and an inherited default-directory ACL is removed from it; an
+  ACL failure discards the replacement. macOS refuses a target or temporary
+  file carrying native ACL entries and refuses an existing target that grants
+  group or other access, because its native ACLs are not copied. FreeBSD
+  copies native NFSv4 or POSIX.1e ACLs descriptor to descriptor and falls back
+  to the same mode refusal when neither model is supported; other Unix
+  platforms and non-Unix platforms are mode-only.
+- **Durability:** Unix writes flush the file and the parent directory. On
+  non-Unix platforms the write returns `Unconfirmed` rather than claiming the
+  directory entry is durable, and init keeps the created volume because the
+  file may already name it.
+- **Scoped `unsafe_code`:** the workspace lint is `deny`. Only the two
+  descriptor-bound native ACL modules (`src/config_store/macos_acl.rs` and
+  `src/config_store/freebsd_acl.rs`) carry scoped `#[expect(unsafe_code)]`
+  annotations on their FFI declarations and wrappers; no file-wide allowance
+  exists. The macOS ACL contract runs in the hosted `macos-config-tests` job,
+  which needs a macOS host because the implementation is `cfg(target_os =
+  "macos")`. Linux ACL preservation is covered on Linux by the configuration
+  store tests.
 
 **Mounting Convention:** We decide on a standard mount point (like `/mnt/mriya`
 or `/home`). For Scaleway, perhaps we mount at `/mnt/mriya` and then in

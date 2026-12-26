@@ -305,6 +305,32 @@ async fn create_volume_treats_an_incomplete_listing_as_unverified(
     Ok(())
 }
 
+/// Scenario: reconciliation lists a volume whose identifier is empty.
+///
+/// Invariant: no delete request addresses an unusable ID, and both the refusal
+/// and the attempt tag needed to locate the allocation appear in the error.
+#[rstest]
+#[tokio::test]
+async fn create_volume_refuses_an_unusable_listed_id_with_the_attempt_tag(
+    backend_fixture: ScalewayBackend,
+) -> Result<()> {
+    let listing = volume_reply(concat!(
+        "{\"volumes\":[{\"id\":\"\",\"name\":\"mriya-cache\",",
+        "\"type\":\"sbs_5k\",\"size\":20000000000,\"project_id\":\"proj\",",
+        "\"zone\":\"zone\",\"status\":\"available\",",
+        "\"tags\":[\"mriya\",\"cache\",\"{{attempt_tag}}\"],\"references\":[]}],",
+        "\"total_count\":1}"
+    ));
+    let (tag, error) = reconcile_failure(backend_fixture, listing).await?;
+
+    assert!(error.contains("without a usable identifier"), "{error}");
+    assert!(
+        error.contains(&tag),
+        "the attempt tag must be retained: {error}"
+    );
+    Ok(())
+}
+
 /// Scenario: the listing returns a volume without the attempt tag.
 ///
 /// Invariant: a volume the response does not prove is owned by this attempt is

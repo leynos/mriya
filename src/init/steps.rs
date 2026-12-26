@@ -25,8 +25,9 @@ where
     /// Creates the formatter with the new volume attached, then prepares it.
     ///
     /// The created instance is destroyed by [`Self::teardown_formatter`] on
-    /// success; a failure here rolls it back instead, so no server is left
-    /// billing.
+    /// success. A failure here rolls it back instead: the rollback attempt
+    /// stops and detaches the formatter, but if detach cannot be confirmed the
+    /// server is retained rather than deleted with the cache still attached.
     ///
     /// # Errors
     ///
@@ -179,8 +180,9 @@ where
 
     /// Creates the cache volume and waits for its documented ready state.
     ///
-    /// A failure after creation rolls the owned volume back, so a volume that
-    /// never becomes available does not outlive the command that made it.
+    /// A failure after creation attempts to roll the owned volume back. If the
+    /// rollback deletion also fails, the error reports the undeleted volume so
+    /// it can be removed manually.
     pub(super) async fn create_ready_volume(
         &self,
         request: &InitRequest,
@@ -278,9 +280,10 @@ where
     /// Resolves and reports the formatter's boot plan before any allocation.
     ///
     /// Rejecting an impossible boot-storage combination here means a preflight
-    /// refusal costs no cache volume. A failure after the volume exists leaves
-    /// it in place: deleting volumes is ownership-aware cleanup, tracked in
-    /// issue #154.
+    /// refusal happens before allocation and costs no cache volume. A failure
+    /// after the cache volume exists rolls that volume back on a best-effort
+    /// basis, retaining it when deletion cannot be completed. Boot-volume
+    /// cleanup after allocation remains tracked in issue #154.
     pub(super) async fn report_boot_plan(
         &self,
         request: &InitRequest,

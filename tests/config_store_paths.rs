@@ -69,6 +69,104 @@ fn store_refuses_a_non_utf8_selected_path() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The read-only lookup reads the native non-UTF-8 selected path, so the
+/// loader's accepted configuration still resolves its recorded ID while the
+/// write path keeps refusing that path.
+#[cfg(unix)]
+#[test]
+fn store_reads_a_non_utf8_selected_path() -> anyhow::Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+
+    let workspace = Workspace::new()?;
+    let name = OsStr::from_bytes(b"mriya-\xff.toml");
+    let root = workspace.root.as_std_path();
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, ambient_authority())
+        .context("open fixture root")?;
+    dir.write(name, "default_volume_id = \"native-volume\"\n")
+        .context("write non-UTF-8 fixture")?;
+    let selected = root.join(name);
+    let env = Arc::new(
+        MapEnv::new()
+            .with_var("MRIYA_CONFIG_PATH", selected.as_os_str())
+            .with_current_dir(root)
+            .with_var("HOME", workspace.home.as_str())
+            .with_var("XDG_CONFIG_HOME", workspace.home.as_str())
+            .with_var("XDG_CONFIG_DIRS", workspace.home.as_str()),
+    );
+    let discovery = ConfigDiscovery::builder("mriya")
+        .env_var("MRIYA_CONFIG_PATH")
+        .config_file_name("mriya.toml")
+        .dotfile_name(".mriya.toml")
+        .project_file_name("mriya.toml")
+        .env_source(env)
+        .clear_project_roots()
+        .add_project_root(root)
+        .build();
+    let store = ConfigStore::with_discovery(discovery);
+
+    let volume_id = store
+        .current_volume_id()
+        .context("read non-UTF-8 configuration")?;
+    ensure!(
+        volume_id.as_deref() == Some("native-volume"),
+        "unexpected volume id: {volume_id:?}"
+    );
+    let Err(err) = store.write_volume_id("volume-123", true, ExpectedPrevious::Unbound) else {
+        bail!("a non-UTF-8 selected path must stay refused for writes");
+    };
+    ensure!(
+        matches!(err, VolumeConfigError::NonUtf8Path),
+        "expected NonUtf8Path, got {err:?}"
+    );
+    Ok(())
+}
+
+/// A symlinked write target is refused by the preflight without touching its
+/// referent, so init can reject it before allocating resources.
+#[cfg(unix)]
+#[test]
+fn preflight_refuses_a_symlinked_write_target() -> anyhow::Result<()> {
+    let workspace = Workspace::new()?;
+    workspace.write("real.toml", "default_volume_id = \"target\"\n")?;
+    let link = workspace.root.join("mriya.toml");
+    std::os::unix::fs::symlink(
+        workspace.root.join("real.toml").as_std_path(),
+        link.as_std_path(),
+    )
+    .context("create symlinked config")?;
+    let vars = [
+        ("HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_HOME", workspace.home.as_str()),
+        ("XDG_CONFIG_DIRS", workspace.home.as_str()),
+        ("MRIYA_CONFIG_PATH", workspace.config.as_str()),
+    ];
+    let (discovery_env, _merge) = shared_env(&vars, &workspace.root);
+    let discovery = ConfigDiscovery::builder("mriya")
+        .env_var("MRIYA_CONFIG_PATH")
+        .config_file_name("mriya.toml")
+        .dotfile_name(".mriya.toml")
+        .project_file_name("mriya.toml")
+        .env_source(discovery_env)
+        .clear_project_roots()
+        .add_project_root(&workspace.root)
+        .build();
+    let store = ConfigStore::with_discovery(discovery);
+
+    let Err(err) = store.preflight_write() else {
+        bail!("a symlinked write target must fail preflight");
+    };
+    ensure!(
+        matches!(err, VolumeConfigError::Symlinked { ref path } if path == &workspace.root.join("mriya.toml")),
+        "expected Symlinked, got {err:?}"
+    );
+    let real = cap_std::fs_utf8::Dir::open_ambient_dir(&workspace.root, ambient_authority())
+        .context("open fixture root")?
+        .read_to_string("real.toml")
+        .context("read referent")?;
+    ensure!(real.contains("target"), "the referent must be untouched");
+    Ok(())
+}
+
 /// Reads the fixture's project file as text.
 fn read_config(workspace: &Workspace) -> anyhow::Result<String> {
     cap_std::fs_utf8::Dir::open_ambient_dir(&workspace.root, ambient_authority())

@@ -53,6 +53,7 @@ fn assert_legacy_refusal(error: &InitError<ScriptedVolumeBackendError>) {
     assert_eq!(volume_id, LEGACY_ID);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_forced_init_refuses_a_legacy_file_volume() {
     let context = context();
@@ -65,6 +66,32 @@ fn a_forced_init_refuses_a_legacy_file_volume() {
         context.backend.create_volume_calls(),
         0,
         "no replacement may be created"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_preflight_symlink_refusal_allocates_nothing() {
+    let context = context();
+    let store = MemoryConfigStore::new().with_symlinked_target();
+
+    let error = run(&context, &store).expect_err("a symlinked target must be refused");
+    assert!(
+        matches!(
+            error,
+            InitError::Config(VolumeConfigError::Symlinked { .. })
+        ),
+        "a symlinked target must fail before allocation: {error:?}"
+    );
+    assert_eq!(
+        context.backend.create_volume_calls(),
+        0,
+        "preflight must run before any volume is created"
+    );
+    assert_eq!(
+        context.backend.preflight_calls(),
+        0,
+        "preflight must run before the boot-plan provider call"
     );
 }
 
@@ -110,6 +137,7 @@ fn a_forced_init_refuses_a_legacy_environment_volume() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_legacy_lookup_is_not_read_as_safe_to_replace() {
     let context = context();
@@ -124,6 +152,7 @@ fn a_failed_legacy_lookup_is_not_read_as_safe_to_replace() {
     assert_eq!(context.backend.create_volume_calls(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_forced_init_replaces_a_supported_volume() {
     let context = context();
@@ -134,6 +163,7 @@ fn a_forced_init_replaces_a_supported_volume() {
     assert_eq!(store.write_calls(), 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_non_durable_write_keeps_the_created_volume() {
     // A file that was renamed but not flushed may already name the new volume,
@@ -151,5 +181,30 @@ fn a_non_durable_write_keeps_the_created_volume() {
         context.backend.delete_volume_calls(),
         0,
         "the created volume must not be rolled back after a non-durable write"
+    );
+}
+
+/// A forced init on a platform without an advisory file lock refuses before
+/// allocating, after the source guards and before any provider call.
+#[cfg(not(unix))]
+#[test]
+fn a_forced_init_is_refused_before_allocation_without_a_lock() {
+    let context = context();
+    let store = MemoryConfigStore::with_existing(LEGACY_ID);
+
+    let error = run(&context, &store).expect_err("a forced write needs a lock");
+    assert!(
+        matches!(error, InitError::ForcedWriteUnsupported),
+        "unexpected refusal: {error:?}"
+    );
+    assert_eq!(
+        context.backend.create_volume_calls(),
+        0,
+        "no replacement may be created"
+    );
+    assert_eq!(
+        context.backend.preflight_calls(),
+        0,
+        "the forced-write refusal must precede provider calls"
     );
 }

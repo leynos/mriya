@@ -55,7 +55,7 @@ pub(super) fn quoted(value: &str) -> String { escape(value.into()).into_owned() 
 /// Backslashes are doubled and carriage returns and newlines become `\r` and
 /// `\n`, so the path occupies exactly one line and ordinary paths containing
 /// spaces are unchanged. [`super::parse::parse_report`] reverses this.
-fn encode_path_line(path: &str) -> String {
+pub(super) fn encode_path_line(path: &str) -> String {
     path.replace('\\', "\\\\")
         .replace('\r', "\\r")
         .replace('\n', "\\n")
@@ -167,8 +167,10 @@ pub fn mount_script(volume_id: &str, mount_path: &str, owner: &str) -> String {
             "fi\n",
             // `-s PTTYPE` filters the printed tags; it does not change the exit
             // status, so an ext4 disk without a partition table still exits 0
-            // with an empty value. Only a non-empty value is a partition table.
-            "if [ \"$mriya_type_code\" -ne 0 ] || [ \"$mriya_type\" != \"ext4\" ] || [ -n \"$mriya_pttype\" ]; then\n",
+            // with an empty value. A non-zero PTTYPE read is not a clean
+            // negative, and only a zero status with an empty value proves no
+            // partition table.
+            "if [ \"$mriya_type_code\" -ne 0 ] || [ \"$mriya_pttype_code\" -ne 0 ] || [ \"$mriya_type\" != \"ext4\" ] || [ -n \"$mriya_pttype\" ]; then\n",
             "  echo \"{prefix}not-ext4 DEVICE=$mriya_device FSTYPE=$mriya_type PTTYPE=$mriya_pttype\"\n",
             "  exit 0\n",
             "fi\n",

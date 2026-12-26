@@ -9,6 +9,7 @@ use ortho_config::toml;
 use super::{
     ConfigStoreError,
     access::{Names, ensure_owner, inherit_permissions, refuse_symlink},
+    acl::preserve_access_controls,
     read::split_config_path,
 };
 
@@ -71,6 +72,9 @@ pub(super) fn write_config(path: &Utf8Path, value: &toml::Value) -> Result<(), C
     };
     ensure_owner(&dir, &names, path)?;
     inherit_permissions(&dir, &names, path)?;
+    // Restore the target mode before the ACL copy: `chmod` would otherwise
+    // rewrite a copied POSIX ACL mask or NFSv4 ACL.
+    preserve_access_controls(&dir, &names, path)?;
     dir.rename(names.replacement, &dir, names.target)
         .map_err(|err| ConfigStoreError::Io {
             path: path.to_path_buf(),
@@ -113,7 +117,7 @@ fn macos_target_is_private(
             if metadata.permissions().mode() & 0o077 != 0 {
                 return Ok(false);
             }
-            Ok(!super::access::has_macos_acl(&file, path)?)
+            Ok(!super::acl::has_macos_acl(&file, path)?)
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(err) => Err(ConfigStoreError::Io {
@@ -146,9 +150,16 @@ fn sync_directory(parent: &Utf8Path, path: &Utf8Path) -> Result<(), ConfigStoreE
     Ok(())
 }
 
-/// Leaves directory durability to the platform on non-Unix targets.
+/// Reports that directory durability cannot be confirmed on non-Unix targets.
+///
+/// The file write is not followed by an explicit file synchronisation there,
+/// so the rename has been published but cannot be reported as durable.
 #[cfg(not(unix))]
-fn sync_directory(_parent: &Utf8Path, _path: &Utf8Path) -> Result<(), ConfigStoreError> { Ok(()) }
+fn sync_directory(_parent: &Utf8Path, path: &Utf8Path) -> Result<(), ConfigStoreError> {
+    Err(ConfigStoreError::NotDurable {
+        path: path.to_path_buf(),
+    })
+}
 
 /// Removes the temporary file unless the rename has published it.
 struct TempFile<'a> {
@@ -202,7 +213,7 @@ fn write_private(
     // parent path cannot hide inherited entries.
     #[cfg(target_os = "macos")]
     {
-        let inherited = match super::access::has_macos_acl(&file, path) {
+        let inherited = match super::acl::has_macos_acl(&file, path) {
             Ok(value) => value,
             Err(error) => {
                 drop(file);

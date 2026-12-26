@@ -16,6 +16,7 @@ struct ConfigState {
     existing_volume_id: Option<String>,
     write_calls: u32,
     fail_not_durable: bool,
+    symlinked_target: bool,
 }
 
 impl MemoryConfigStore {
@@ -41,6 +42,15 @@ impl MemoryConfigStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .fail_not_durable = true;
+    }
+
+    /// Makes the store report a symlinked write target during preflight.
+    pub fn with_symlinked_target(self) -> Self {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .symlinked_target = true;
+        self
     }
 
     pub fn write_calls(&self) -> u32 {
@@ -69,6 +79,16 @@ impl ConfigWriter for MemoryConfigStore {
             .clone())
     }
 
+    fn preflight_write(&self) -> Result<(), VolumeConfigError> {
+        let state = self.lock_state("preflight_write")?;
+        if state.symlinked_target {
+            return Err(VolumeConfigError::Symlinked {
+                path: Utf8PathBuf::from("mriya.toml"),
+            });
+        }
+        Ok(())
+    }
+
     fn write_volume_id(
         &self,
         volume_id: &str,
@@ -91,9 +111,10 @@ impl ConfigWriter for MemoryConfigStore {
             });
         }
         state.write_calls += 1;
-        if state.fail_not_durable {
+        if std::mem::take(&mut state.fail_not_durable) {
             // The file may already name the new volume, so the caller must not
-            // roll back the volume it just created.
+            // roll back the volume it just created. The flag is one-shot and
+            // consumed only by this accepted write.
             state.existing_volume_id = Some(volume_id.to_owned());
             return Ok(VolumeConfigOutcome::Unconfirmed(Utf8PathBuf::from(
                 "mriya.toml",

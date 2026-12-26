@@ -55,6 +55,18 @@ pub trait CommandRunner {
     /// lets the caller classify the protocol and remove only that first
     /// occurrence, preserving identical lines a workload prints afterwards.
     ///
+    /// # Parameters
+    ///
+    /// - `program`: executable to run.
+    /// - `args`: arguments passed to `program`.
+    /// - `_protocol_line`: marker line to suppress from forwarded standard error; it is retained in
+    ///   the captured result.
+    ///
+    /// # Returns
+    ///
+    /// The command's [`CommandOutput`], with the matching protocol line still
+    /// present in captured standard error.
+    ///
     /// # Errors
     ///
     /// Returns the same failures as [`CommandRunner::run`].

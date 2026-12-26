@@ -118,6 +118,50 @@ fn an_attached_cache_allows_a_destination_outside_the_mount(base_config: SyncCon
     );
 }
 
+/// A wildcard spelling of the remote destination is refused while a cache is
+/// attached, because rsync could let the remote shell expand it.
+#[rstest]
+#[case("/work/build*")]
+#[case("/work/build?")]
+#[case("/work/build[1]")]
+#[case("/work/build]")]
+fn an_attached_cache_refuses_a_wildcard_destination(
+    base_config: SyncConfig,
+    #[case] destination: &str,
+) {
+    let err = args_with(
+        base_config,
+        "/mriya",
+        destination,
+        CacheProtection::Attached,
+    )
+    .expect_err("a wildcard destination must be refused while a cache is attached");
+
+    match err {
+        SyncError::RemotePathWildcard { remote_path } => {
+            assert_eq!(remote_path, destination);
+        }
+        other => panic!("expected RemotePathWildcard, got {other:?}"),
+    }
+}
+
+/// Without an attached cache, a wildcard destination still transfers as before.
+#[rstest]
+fn an_unprotected_transfer_allows_a_wildcard_destination(base_config: SyncConfig) {
+    let args = args_with(
+        base_config,
+        "/mriya",
+        "/work/build[1]",
+        CacheProtection::Unprotected,
+    )
+    .expect("an unprotected transfer keeps its existing path behaviour");
+
+    assert!(
+        args.iter().any(|arg| arg == "-az"),
+        "the builder should still produce a complete argv: {args:?}"
+    );
+}
+
 /// Alias refusal reported by the guest for one direct transfer.
 #[derive(Clone, Copy, Debug)]
 enum AliasCase {

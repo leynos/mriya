@@ -15,6 +15,7 @@ mod guard_streaming;
 mod raw_until;
 mod readiness;
 mod remote;
+mod remote_paths;
 mod rsh;
 mod rsync;
 mod ssh;

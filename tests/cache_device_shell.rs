@@ -6,6 +6,8 @@
 //! `mkfs.ext4`, `sync` and `sleep` are fakes that log every call. The log is
 //! the evidence that a refusal never ran a destructive command.
 
+#![cfg(unix)]
+
 #[path = "cache_device_support/cases.rs"]
 mod cases;
 #[path = "cache_device_support/guest.rs"]
@@ -100,7 +102,7 @@ fn format_refuses_unsafe_devices(
 
 #[rstest]
 fn mount_refuses_unsafe_sources(
-    #[values(0, 1, 2, 3, 4, 5, 6, 7, 8, 9)] index: usize,
+    #[values(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)] index: usize,
 ) -> Result<()> {
     let case = MOUNT_CASES
         .get(index)
